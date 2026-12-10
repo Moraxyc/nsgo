@@ -22,6 +22,7 @@ core.Image{
 - `Sampling: core.ImageSamplingNearest` 让像素画保持清晰。
 - 给图片设置尺寸，或在来源中给出尺寸：都没有时它是 0×0。
 - GIF 和 WebP 动画会播放；SVG 在任何尺寸下都清晰。
+- `core.RasterizeSVG` 用纯 Go 在任意 goroutine 上把 SVG 文档按固定尺寸栅格化为 RGBA 像素，保持宽高比居中缩放，可交给 `core.ImageSource.Pixels` 显示。
 
 ## 资源
 
