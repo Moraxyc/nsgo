@@ -99,6 +99,7 @@ textview.TextView{
 - **公式和图表**：把 [NSGo Rich](https://github.com/nsgo-dev/nsgo-rich)（同时启用两者用 `rich.Plugins()`，或按需单独导入 `nsgo-rich/formula` / `nsgo-rich/diagram` 以隔离链接体积）加入 `Plugins`，即可绘制 TeX 和 Mermaid。任何 `textview.Plugin` 都可以绘制一种代码语言。
 - **流式内容**：`Options.Streaming` 显示分段到达的文档（比如聊天回复），不会闪现写了一半的 Markdown，`TextView` 也会对增长中的 `MarkdownFunc` 自动进行增量解析（缓存已定型的块、围栏代码块和管道表格）。如果在传给 `TextView` 之前需要先变换 `Document`，可使用 `textview.NewMarkdownStream(opts, extensions...)` 并在每个分片调用 `stream.Update(source)`。`FadeIn` 让新字符淡入。
 - **Span 与剧透**：要求颜色的 HTML `<span>` 和 `<font>` 元素，或带 `data-*` 属性的元素，会读作带颜色和属性的 `textview.Span`，应用可据此映射自己的标记；`textview.Spoiler` 把内容藏在 `PartSpoiler` 的遮挡条后，按下才显示，`TextView.SpoilerTooltip` 说明原因，隐藏剧透中的附件不可见也不接收按下。
+- **代码块**：`CodeBlockMaxLines` 把每个代码块限制在该行数内，其余部分在固定高度内纵向滚动；高度在布局前由代码的行高和 `PartCodeBlockScroll` 的上下内边距算出，代码块尺寸因此不会变化；没有代码行高时不限制。
 - **搜索**：`textview.Search` 在多个视图中查找并高亮文字：
 
 ```go
