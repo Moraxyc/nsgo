@@ -41,9 +41,9 @@ type picture struct {
 	// than it is, to fit its view; zero when width and height are all of
 	// them.
 	srcW, srcH int
-	// native holds pix and the frames' pixels when glycin decoded them,
-	// outside Go's heap; nil when they are Go's.
-	native *nativePixels
+	// data is what views showing the same decode share: its pixels outside
+	// Go's heap, when glycin or fitPicture made them, and its textures.
+	data *pictureData
 }
 
 // sourceSize returns the pixels of the source p was decoded from.
@@ -72,14 +72,8 @@ type imageSlot struct {
 	tint            driver.Color
 	canvasTint      uintptr
 	canvasTintColor driver.Color
-	// textures are pic's frames as GDK textures, made as each first shows
-	// and kept while the slot shows pic: GSK keeps a texture it drew on
-	// the GPU, so a frame drawn again, at any size, tint or opacity, is
-	// not uploaded again.
-	textures []uintptr
-	// owns marks pic as the slot's own decode, whose native pixels the
-	// slot frees when it lets pic go.
-	owns bool
+	// holds marks the slot as one of pic.data's holders (setPicture).
+	holds bool
 	// redecode is a load of the source at a larger size, for a view that
 	// grew past the one it was decoded for, which replaces pic when done.
 	redecode *imageLoad
@@ -122,8 +116,7 @@ func (s *imageSlot) stopLoads() {
 	}
 }
 
-// dropDrawn frees what s made of its picture to draw it: its surfaces
-// and textures.
+// dropDrawn frees the Cairo surfaces s made of its picture to draw it.
 func (s *imageSlot) dropDrawn() {
 	if s.surface != 0 {
 		cairoSurfaceDestroy(s.surface)
@@ -133,22 +126,22 @@ func (s *imageSlot) dropDrawn() {
 		cairoSurfaceDestroy(s.canvasTint)
 		s.canvasTint = 0
 	}
-	for _, t := range s.textures {
-		if t != 0 {
-			gObjectUnref(t)
-		}
-	}
-	s.textures = nil
 }
 
-// setPicture makes pic what s shows, freeing what it showed; owns marks
-// pic as s's own decode.
-func (s *imageSlot) setPicture(pic *picture, owns bool) {
+// setPicture makes pic what s shows and holds its data, letting go of
+// what it showed, which is freed once nothing else holds it.
+func (s *imageSlot) setPicture(pic *picture) {
 	s.dropDrawn()
-	if s.owns && s.pic != nil && s.pic != pic {
-		s.pic.native.free()
+	if s.holds && s.pic != nil && s.pic.data != nil {
+		s.pic.data.release()
 	}
-	s.pic, s.owns = pic, owns
+	s.pic, s.holds = pic, pic != nil
+	if pic != nil {
+		if pic.data == nil {
+			pic.data = newPictureData(nil)
+		}
+		pic.data.hold()
+	}
 }
 
 // showPixels makes src's pixels the slot's picture, in place of the one it shows: no load, no blank, no fade. The surface is made again when it is drawn.
@@ -163,7 +156,7 @@ func (s *imageSlot) showPixels(src driver.ImageSource) {
 		img := imagedecode.FromPixels(p, imagedecode.BGRA)
 		pic = &picture{width: img.Width, height: img.Height, pix: img.Frames[0].Pix, size: img.Size}
 	}
-	s.setPicture(pic, false)
+	s.setPicture(pic)
 	s.src = src
 	s.frame, s.played, s.frameAt = 0, 0, time.Time{}
 	s.fade = 0
@@ -172,7 +165,7 @@ func (s *imageSlot) showPixels(src driver.ImageSource) {
 // reset stops the slot's load and frees its picture, for src.
 func (s *imageSlot) reset(src driver.ImageSource) {
 	s.stopLoads()
-	s.setPicture(nil, false)
+	s.setPicture(nil)
 	s.asked = 0
 	s.src = src
 	s.frame, s.played, s.frameAt = 0, 0, time.Time{}
@@ -221,10 +214,22 @@ func (w *window) setImage(v *view, c *driver.ImageConfig) bool {
 // load fetches and decodes s's source on a goroutine of its own and hands
 // the picture to the window thread. Only the source, not the placeholder,
 // reports its loading. A bitmap decodes no larger than v shows it, as
-// laid out now.
+// laid out now. A decode pictureCache keeps shows at once, without a fade.
 func (w *window) load(v *view, s *imageSlot, report bool) {
 	if s.load != nil || s.pic != nil || s.empty() {
 		return
+	}
+	src := s.src
+	r := w.decodeRequest(v, s)
+	key, cacheable := pictureCacheKey(src, r)
+	if cacheable {
+		if pic := pictures.get(key); pic != nil {
+			if report {
+				w.report(v, driver.Event{Kind: driver.EventLoadStart, ID: v.id})
+			}
+			w.showLoaded(v, s, pic, report, false)
+			return
+		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	ld := &imageLoad{cancel: cancel}
@@ -246,8 +251,6 @@ func (w *window) load(v *view, s *imageSlot, report bool) {
 			}
 		}
 	}
-	src := s.src
-	r := w.decodeRequest(v, s)
 	go func() {
 		var pic *picture
 		var err error
@@ -282,29 +285,38 @@ func (w *window) load(v *view, s *imageSlot, report bool) {
 				}
 				return
 			}
-			s.setPicture(pic, true)
-			s.asked = max(pic.width, pic.height)
-			if report {
-				// The source's size: an SVG's in whole points, a bitmap's
-				// pixels, however many it decoded.
-				pw, ph := pic.sourceSize()
-				size := driver.Size{Width: driver.Points(pw), Height: driver.Points(ph)}
-				if pic.vector {
-					size = driver.Size{Width: driver.Points(math.Round(float64(pic.size.Width))),
-						Height: driver.Points(math.Round(float64(pic.size.Height)))}
-				}
-				w.report(v, driver.Event{Kind: driver.EventLoad, ID: v.id, Size: size})
-				w.report(v, driver.Event{Kind: driver.EventLoadEnd, ID: v.id})
-				if fade := v.image.FadeDuration; fade > 0 {
-					s.fadeAt, s.fade = time.Now(), fade
-					w.fading = append(w.fading, v)
-					w.startClock()
-				}
+			if cacheable {
+				pic = pictures.put(key, pic)
 			}
-			w.playImage(v)
-			w.changed(v)
+			w.showLoaded(v, s, pic, report, true)
 		})
 	}()
+}
+
+// showLoaded makes pic, s's source loaded, what s shows, reports it when
+// report is set and fades it in when fade is and v asks.
+func (w *window) showLoaded(v *view, s *imageSlot, pic *picture, report, fade bool) {
+	s.setPicture(pic)
+	s.asked = max(pic.width, pic.height)
+	if report {
+		// The source's size: an SVG's in whole points, a bitmap's
+		// pixels, however many it decoded.
+		pw, ph := pic.sourceSize()
+		size := driver.Size{Width: driver.Points(pw), Height: driver.Points(ph)}
+		if pic.vector {
+			size = driver.Size{Width: driver.Points(math.Round(float64(pic.size.Width))),
+				Height: driver.Points(math.Round(float64(pic.size.Height)))}
+		}
+		w.report(v, driver.Event{Kind: driver.EventLoad, ID: v.id, Size: size})
+		w.report(v, driver.Event{Kind: driver.EventLoadEnd, ID: v.id})
+		if d := v.image.FadeDuration; fade && d > 0 {
+			s.fadeAt, s.fade = time.Now(), d
+			w.fading = append(w.fading, v)
+			w.startClock()
+		}
+	}
+	w.playImage(v)
+	w.changed(v)
 }
 
 // decodeRequest returns how to decode s's source for v as v is laid out:
@@ -340,10 +352,18 @@ func (w *window) refitPicture(v *view, s *imageSlot) {
 		return
 	}
 	s.asked = need
+	src := s.src
+	key, cacheable := pictureCacheKey(src, r)
+	if cacheable {
+		if pic := pictures.get(key); pic != nil {
+			s.refit(pic)
+			w.changed(v)
+			return
+		}
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	ld := &imageLoad{cancel: cancel}
 	s.redecode = ld
-	src := s.src
 	go func() {
 		var pic *picture
 		var err error
@@ -373,15 +393,24 @@ func (w *window) refitPicture(v *view, s *imageSlot) {
 				pic.free()
 				return
 			}
-			frame := s.frame
-			s.setPicture(pic, true)
-			s.frame = 0
-			if pic.frames != nil && frame < len(pic.frames) {
-				s.show(frame)
+			if cacheable {
+				pic = pictures.put(key, pic)
 			}
+			s.refit(pic)
 			w.changed(v)
 		})
 	}()
+}
+
+// refit makes pic, s's source decoded again for another size, what s
+// shows, on the frame it showed.
+func (s *imageSlot) refit(pic *picture) {
+	frame := s.frame
+	s.setPicture(pic)
+	s.frame = 0
+	if pic.frames != nil && frame < len(pic.frames) {
+		s.show(frame)
+	}
 }
 
 // report dispatches ev when v still exists and its events hold ev's kind.
@@ -493,8 +522,8 @@ func decodeImageFile(ctx context.Context, lf imageload.LocalFile, r decodeReques
 
 // free gives back p's native pixels now, for a picture nothing shows.
 func (p *picture) free() {
-	if p != nil {
-		p.native.free()
+	if p != nil && p.data != nil && p.data.refs == 0 && p.data.entry == nil {
+		p.data.native.free()
 	}
 }
 
@@ -792,7 +821,9 @@ const (
 )
 
 // textureOf returns the frame s shows as a GDK texture, made the first
-// time the frame shows and kept until s lets its picture go. A texture
+// time the frame shows and kept with the picture's data, which every view
+// showing the same decode shares, until none shows it and pictureCache
+// lets it go. A texture
 // over glycin's pixels shares their memory; one over pixels in Go's heap
 // copies them out of it once. GSK uploads a texture to the GPU when it
 // first draws it and keeps it there while the texture lives, so the
@@ -807,21 +838,30 @@ func (s *imageSlot) textureOf() uintptr {
 	if p.frames != nil {
 		n, i = len(p.frames), min(s.frame, len(p.frames)-1)
 	}
-	if len(s.textures) != n {
-		for _, t := range s.textures {
-			if t != 0 {
-				gObjectUnref(t)
-			}
-		}
-		s.textures = make([]uintptr, n)
+	if p.data == nil {
+		// A picture set without setPicture, as an offscreen frame is.
+		p.data = newPictureData(nil)
 	}
-	if t := s.textures[i]; t != 0 {
+	if !s.holds {
+		p.data.hold()
+		s.holds = true
+	}
+	d := p.data
+	if len(d.textures) != n {
+		d.textures = make([]uintptr, n)
+	}
+	if t := d.textures[i]; t != 0 {
 		return t
 	}
 	bindNativeBytes()
 	row := 4 * p.width
 	var bytes uintptr
-	if nat := p.native; nat != nil && i < len(nat.bytes) && !nat.freed.Load() {
+	if nat := d.native; nat != nil {
+		// The pixels live in nat alone: once freed, p.pix points at memory
+		// that is no longer the picture's.
+		if i >= len(nat.bytes) || nat.freed.Load() {
+			return 0
+		}
 		bytes = glyGBytesRef(nat.bytes[i])
 	} else {
 		pix := p.pix
@@ -839,7 +879,7 @@ func (s *imageSlot) textureOf() uintptr {
 	}
 	t := gdkMemoryTextureNew(int32(p.width), int32(p.height), format, bytes, uintptr(row))
 	glyGBytesUnref(bytes)
-	s.textures[i] = t
+	d.textures[i] = t
 	return t
 }
 

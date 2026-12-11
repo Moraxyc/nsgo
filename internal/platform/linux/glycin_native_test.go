@@ -56,8 +56,8 @@ func TestGlycinDecodesPremultipliedBGRAOutsideTheHeap(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pic.free()
-	if pic.width != 6 || pic.height != 4 || pic.reduced() || pic.native == nil || pic.frames != nil {
-		t.Fatalf("picture = %d×%d reduced %v native %v frames %d", pic.width, pic.height, pic.reduced(), pic.native != nil, len(pic.frames))
+	if pic.width != 6 || pic.height != 4 || pic.reduced() || pic.nat() == nil || pic.frames != nil {
+		t.Fatalf("picture = %d×%d reduced %v native %v frames %d", pic.width, pic.height, pic.reduced(), pic.nat() != nil, len(pic.frames))
 	}
 	// Red at half alpha, premultiplied, blue first.
 	if got := pic.pix[:4]; got[0] != 0 || got[1] != 0 || got[2] < 126 || got[2] > 129 || got[3] != 128 {
@@ -86,8 +86,8 @@ func TestGlycinDecodesAtTheViewsSize(t *testing.T) {
 		if sw != 800 || sh != 600 {
 			t.Errorf("%s: source size = %d×%d, want 800×600", name, sw, sh)
 		}
-		if pic.width != 200 || pic.height != 150 || pic.native == nil {
-			t.Errorf("%s: decoded %d×%d native %v, want the view's 200×150 pixels outside the heap", name, pic.width, pic.height, pic.native != nil)
+		if pic.width != 200 || pic.height != 150 || pic.nat() == nil {
+			t.Errorf("%s: decoded %d×%d native %v, want the view's 200×150 pixels outside the heap", name, pic.width, pic.height, pic.nat() != nil)
 		}
 		pic.free()
 	}
@@ -112,7 +112,7 @@ func TestGlycinDecodesAnimations(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pic.free()
-	if pic.native == nil {
+	if pic.nat() == nil {
 		t.Fatal("glycin did not decode the GIF")
 	}
 	if len(pic.frames) != 3 || pic.plays != 3 {
@@ -145,9 +145,9 @@ func TestGlycinDecodesAnimations(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer wp.free()
-	if wp.native == nil || len(wp.frames) != len(want.Frames) || wp.plays != want.Plays {
+	if wp.nat() == nil || len(wp.frames) != len(want.Frames) || wp.plays != want.Plays {
 		t.Fatalf("WebP: native %v, %d frames playing %d; want %d frames playing %d",
-			wp.native != nil, len(wp.frames), wp.plays, len(want.Frames), want.Plays)
+			wp.nat() != nil, len(wp.frames), wp.plays, len(want.Frames), want.Plays)
 	}
 	for i := range wp.frames {
 		if wp.frames[i].Delay != want.Frames[i].Delay {
@@ -165,8 +165,8 @@ func TestDecodeFallsBackWithoutGlycin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pic.native != nil || pic.width != 3 || pic.height != 2 {
-		t.Fatalf("fallback picture = %d×%d native %v", pic.width, pic.height, pic.native != nil)
+	if pic.nat() != nil || pic.width != 3 || pic.height != 2 {
+		t.Fatalf("fallback picture = %d×%d native %v", pic.width, pic.height, pic.nat() != nil)
 	}
 }
 
@@ -237,9 +237,9 @@ func TestGlycinShrinksAnAnimationsFramesWithinItsBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pic.free()
-	if pic.native == nil || len(pic.frames) != 60 || pic.width != 160 || pic.height != 160 {
+	if pic.nat() == nil || len(pic.frames) != 60 || pic.width != 160 || pic.height != 160 {
 		t.Fatalf("decoded native %v, %d frames of %d×%d; want glycin's 60 frames of 160×160",
-			pic.native != nil, len(pic.frames), pic.width, pic.height)
+			pic.nat() != nil, len(pic.frames), pic.width, pic.height)
 	}
 }
 
@@ -285,8 +285,8 @@ func TestGlycinDecodingLeavesTheGoHeapAlone(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if (pic.native != nil) != wantNative {
-					t.Fatalf("decoded %d×%d native %v, want %v", pic.width, pic.height, pic.native != nil, wantNative)
+				if (pic.nat() != nil) != wantNative {
+					t.Fatalf("decoded %d×%d native %v, want %v", pic.width, pic.height, pic.nat() != nil, wantNative)
 				}
 				n := len(pic.frames)
 				if n == 0 {
@@ -438,7 +438,7 @@ func TestGlycinLocalFileDecodingLeavesTheGoHeapAlone(t *testing.T) {
 			if err != nil {
 				t.Fatalf("decodeImageFile(%s): %v", f.uri, err)
 			}
-			if pic.native == nil {
+			if pic.nat() == nil {
 				pic.free()
 				t.Fatalf("decodeImageFile(%s) did not decode with glycin GFile", f.uri)
 			}

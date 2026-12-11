@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -204,11 +203,9 @@ func (n *nativePixels) free() {
 	}
 }
 
-// own makes p's frames' pixels n's, freed with p if no slot frees them
-// first.
+// own makes p's frames' pixels n's, a decode no view holds yet.
 func (p *picture) own(n *nativePixels) {
-	p.native = n
-	runtime.AddCleanup(p, func(n *nativePixels) { n.free() }, n)
+	p.data = newPictureData(n)
 }
 
 // glycinDecode decodes data with glycin into premultiplied BGRA pixels

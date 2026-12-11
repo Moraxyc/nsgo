@@ -892,7 +892,7 @@ func (w *window) canvasImage(src driver.ImageSource, v *view) *imageSlot {
 				logging.Errorf("nsgo: canvas: image %s: %v", key, err)
 				return
 			}
-			s.setPicture(pic, true)
+			s.setPicture(pic)
 			s.bytes = nbytes
 			w.redrawWaiting(waiting)
 			if _, unkeptBytes := w.unkeptCanvasStats(); unkeptBytes > w.canvasImageBytesLimit() {
@@ -933,6 +933,7 @@ func (w *window) canvasImageBytesLimit() int64 {
 
 func (w *window) setCanvasImageCacheLimit(maxBytes int64) {
 	imageload.SetCacheLimit(maxBytes)
+	pictures.setLimit(maxBytes)
 	if maxBytes < 0 {
 		maxBytes = 0
 	}

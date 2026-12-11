@@ -119,14 +119,13 @@ func fitPicture(pic *picture, r decodeRequest) {
 		native.bytes = append(native.bytes, b)
 		shrunk[i] = imagedecode.Frame{Pix: out, Delay: f.Delay}
 	}
-	old := pic.native
+	old := pic.nat()
 	pic.srcW, pic.srcH = sw, sh
 	pic.width, pic.height = tw, th
 	pic.pix = shrunk[0].Pix
 	if pic.frames != nil {
 		pic.frames = shrunk
 	}
-	pic.native = nil
 	pic.own(native)
 	old.free()
 }
