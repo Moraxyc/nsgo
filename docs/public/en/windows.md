@@ -20,6 +20,8 @@ func App(app *core.Scope) {
 
 `nsgo.Run(App, nsgo.StartHidden())` opens the main window hidden, for a tray app; `app.MainWindow().Show()` shows it. This works on macOS, Windows and Linux.
 
+`desktop.RestartWith` and `desktop.RequestRestartWith` restart the app with the arguments a function makes of those it launched with, NSGo's launch flags such as `--nsgo-fps` among them, so a mode for the next launch alone needs no saved state; `desktop.Restart` keeps the arguments it started with.
+
 ## Size and placement
 
 - `desktop.SetWindowConstraints` limits the size and turns off resizing, minimizing or maximizing.

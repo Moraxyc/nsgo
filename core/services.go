@@ -1611,12 +1611,25 @@ func (cx *Scope) Quit() { cx.rt.quit(false) }
 // restarting holds what starts the program again once an app that asked to restart has quit, for nsgo.Run: driver.AppRestarter's method, which only Restart takes, so an app that never restarts links none of it.
 var restarting atomic.Pointer[func(args []string) error]
 
+// restartArgs is the function RestartWith gave, which turns the arguments the program started with into those it starts again with; nil keeps them.
+var restartArgs atomic.Pointer[func(args []string) []string]
+
 // Restart is the core's part of desktop.Restart, which apps use: the app
 // quits as Quit ends it, and nsgo.Run starts it again.
-func (cx *Scope) Restart() {
+func (cx *Scope) Restart() { cx.restart(nil) }
+
+// RestartWith is the core's part of desktop.RestartWith, which apps use: Restart, starting the program again with the arguments args returns from those it started with.
+func (cx *Scope) RestartWith(args func(launched []string) []string) { cx.restart(args) }
+
+func (cx *Scope) restart(args func([]string) []string) {
 	start := func([]string) error { return errors.New("core: this platform cannot restart the app") }
 	if r, ok := driver.AppRestarter.(driver.Restarter); ok {
 		start = r.RestartApp
+	}
+	if args != nil {
+		restartArgs.Store(&args)
+	} else {
+		restartArgs.Store(nil)
 	}
 	restarting.Store(&start)
 	cx.rt.quit(true)
@@ -1626,9 +1639,12 @@ func (cx *Scope) Restart() {
 // nsgo.Run.
 func Restarting() bool { return restarting.Load() != nil }
 
-// StartAgain starts the program again with args, for nsgo.Run once an app that asked to restart has quit (Restarting).
+// StartAgain starts the program again with args, the arguments it started with, or those RestartWith's function makes of them, for nsgo.Run once an app that asked to restart has quit (Restarting).
 func StartAgain(args []string) error {
 	if start := restarting.Load(); start != nil {
+		if edit := restartArgs.Load(); edit != nil {
+			args = (*edit)(slices.Clone(args))
+		}
 		return (*start)(args)
 	}
 	return errors.New("core: the app did not ask to restart")

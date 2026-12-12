@@ -1291,3 +1291,41 @@ func TestFilesErrorNoFileChooser(t *testing.T) {
 		t.Fatalf("filesError(other) = %v, want plain error", other)
 	}
 }
+
+// RestartWith starts the program again with the arguments its function makes of those it started with, and a later Restart with them unchanged.
+func TestRestartWith(t *testing.T) {
+	var cx *Scope
+	h := newHost(t, Size{Width: 100, Height: 100}, func(c *Scope) Node { cx = c; return View{} })
+	h.commit()
+	var started []string
+	start := func(args []string) error { started = args; return nil }
+	defer restarting.Store(nil)
+	defer restartArgs.Store(nil)
+
+	launched := []string{"--nsgo-fps", "--log-level", "debug"}
+	cx.RestartWith(func(args []string) []string {
+		return slices.DeleteFunc(args, func(a string) bool { return a == "--nsgo-fps" })
+	})
+	if it := command(h.commit(), driver.ItemQuit); it == nil || !it.On || !Restarting() {
+		t.Fatalf("restart's quit is %+v", it)
+	}
+	restarting.Store(&start)
+	if err := StartAgain(launched); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(started, []string{"--log-level", "debug"}) {
+		t.Fatalf("started again with %q", started)
+	}
+	if !slices.Equal(launched, []string{"--nsgo-fps", "--log-level", "debug"}) {
+		t.Fatalf("the function changed the launch's own arguments to %q", launched)
+	}
+
+	cx.Restart()
+	restarting.Store(&start)
+	if err := StartAgain(launched); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(started, launched) {
+		t.Fatalf("Restart after RestartWith started again with %q, want %q", started, launched)
+	}
+}

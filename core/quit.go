@@ -92,6 +92,15 @@ func (cx *Scope) RequestRestart() {
 	})
 }
 
+// RequestRestartWith is the core's part of desktop.RequestRestartWith: RequestRestart, starting the program again with the arguments args returns (RestartWith).
+func (cx *Scope) RequestRestartWith(args func(launched []string) []string) {
+	cx.rt.requestQuit(false, func(approved bool) {
+		if approved {
+			cx.RestartWith(args)
+		}
+	})
+}
+
 func (rt *runtime) quitRequest(id uint32, forced bool) {
 	rt.requestQuit(forced, func(quit bool) {
 		rt.app(driver.MountItem{Kind: driver.ItemQuitResponse, Count: id, On: quit})

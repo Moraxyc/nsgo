@@ -20,6 +20,8 @@ func App(app *core.Scope) {
 
 `nsgo.Run(App, nsgo.StartHidden())` 隐藏地打开主窗口，适合托盘应用；`app.MainWindow().Show()` 显示它。适用于 macOS、Windows 和 Linux。
 
+`desktop.RestartWith` 和 `desktop.RequestRestartWith` 用函数从启动时收到的参数（其中包含 `--nsgo-fps` 等 NSGo 启动标志）造出的参数重新启动应用，所以只对下次启动生效的模式不必先写入状态；`desktop.Restart` 沿用启动时的参数。
+
 ## 尺寸与位置
 
 - `desktop.SetWindowConstraints` 限制尺寸，并可禁止调整大小、最小化或最大化。
