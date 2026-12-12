@@ -135,7 +135,7 @@ go func() {
 | macOS | Uma senha genérica do keychain de login: `kSecAttrService` é o serviço, `kSecAttrAccount` a conta |
 | iOS, tvOS, watchOS | Uma senha genérica do keychain, da mesma forma |
 | Windows | Uma credencial genérica do Gerenciador de Credenciais cujo destino é `service/account`, com no máximo 2560 bytes |
-| Linux | Um item do Secret Service (GNOME Keyring, KWallet) com os atributos `service` e `account`; indisponível onde a sessão não executa nenhum |
+| Linux | Um item do Secret Service (GNOME Keyring, KWallet) com os atributos `service` e `account`; indisponível onde a sessão não executa nenhum ou ele não tem um chaveiro padrão |
 | Android | Criptografado com uma chave AES do Android Keystore, nos arquivos privados do app, fora dos backups; as leituras também recorrem a valores que o `expo-secure-store` criptografou em suas `SharedPreferences` `SecureStore` |
 | Miniprogramas do WeChat | Armazenamento criptografado pela plataforma (`wx.setStorage` / `wx.getStorage` com `encrypt: true`, biblioteca base 2.21.3+); indisponível em bibliotecas base mais antigas |
 | Web, outros miniprogramas | Indisponível (`core.ErrSecretsUnavailable`): os navegadores não têm um store de segredos do cliente protegido pelo SO (mantenha as sessões web em cookies `HttpOnly` definidos pelo servidor), e os miniprogramas do QQ, Alipay e Douyin não têm armazenamento criptografado |

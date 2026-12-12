@@ -21,7 +21,6 @@ type secretService struct{}
 const (
 	secretName            = "org.freedesktop.secrets"
 	secretPath            = "/org/freedesktop/secrets"
-	secretDefault         = "/org/freedesktop/secrets/aliases/default"
 	secretServiceIface    = "org.freedesktop.Secret.Service"
 	secretItemIface       = "org.freedesktop.Secret.Item"
 	secretCollectionIface = "org.freedesktop.Secret.Collection"
@@ -287,6 +286,20 @@ func secretValue(session, value string) uintptr {
 	return gVariantNewTuple(&parts[0], uintptr(len(parts)))
 }
 
+// secretDefaultCollection is the collection the service's default alias names. An alias naming none, as when the login keyring was never made or was deleted, is driver.ErrNoSecretStore: NSGo leaves making a keyring to the user rather than prompting for one.
+func secretDefaultCollection(bus uintptr) (string, error) {
+	reply, err := secretCall(bus, secretPath, secretServiceIface, "ReadAlias", gVariantNewString(cstr("default")))
+	if err != nil {
+		return "", err
+	}
+	path := secretChildPath(reply, 0)
+	gVariantUnref(reply)
+	if path == "" || path == "/" {
+		return "", fmt.Errorf("secret service: no default collection: %w", driver.ErrNoSecretStore)
+	}
+	return path, nil
+}
+
 func (secretService) WriteSecret(item driver.SecretItem, value string) error {
 	return secretRun(func(bus uintptr, session string) error {
 		items, err := secretFind(bus, item)
@@ -300,7 +313,11 @@ func (secretService) WriteSecret(item driver.SecretItem, value string) error {
 			}
 			return err
 		}
-		if err := secretUnlock(bus, []string{secretDefault}); err != nil {
+		collection, err := secretDefaultCollection(bus)
+		if err != nil {
+			return err
+		}
+		if err := secretUnlock(bus, []string{collection}); err != nil {
 			return err
 		}
 		str := func(s string) uintptr { return gVariantNewString(cstr(s)) }
@@ -311,7 +328,7 @@ func (secretService) WriteSecret(item driver.SecretItem, value string) error {
 		t := gVariantTypeNew(cstr("{sv}"))
 		array := gVariantNewArray(t, &props[0], uintptr(len(props)))
 		gVariantTypeFree(t)
-		reply, err := secretCall(bus, secretDefault, secretCollectionIface, "CreateItem", array, secretValue(session, value), gVariantNewBoolean(1))
+		reply, err := secretCall(bus, collection, secretCollectionIface, "CreateItem", array, secretValue(session, value), gVariantNewBoolean(1))
 		if err != nil {
 			return err
 		}

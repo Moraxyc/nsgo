@@ -155,7 +155,7 @@ go func() {
 | macOS | A generic password of the login keychain: `kSecAttrService` is the service, `kSecAttrAccount` the account; setting `AccessGroup` moves the item to the data protection keychain |
 | iOS, tvOS, watchOS | A generic password of the data protection keychain under an explicit `kSecAttrAccessGroup` (`<TEAM>.<bundle id>` on devices, `<bundle id>` on simulators, unless `AccessGroup` is set) |
 | Windows | A generic credential of the Credential Manager whose target is `service/account`, at most 2560 bytes |
-| Linux | An item of the Secret Service (GNOME Keyring, KWallet) with `service` and `account` attributes; unavailable where the session runs none |
+| Linux | An item of the Secret Service (GNOME Keyring, KWallet) with `service` and `account` attributes; unavailable where the session runs none or it has no default keyring |
 | Android | Encrypted with an AES key of the Android Keystore, in the app's private files, outside backups; reads also fall back to values `expo-secure-store` encrypted into its `SecureStore` `SharedPreferences` |
 | WeChat mini programs | Platform-encrypted storage (`wx.setStorage` / `wx.getStorage` with `encrypt: true`, base library 2.21.3+); unavailable on older base libraries |
 | Web, other mini programs | Unavailable (`core.ErrSecretsUnavailable`): browsers have no OS-protected client secret store (keep web sessions in server-set `HttpOnly` cookies), and QQ, Alipay and Douyin mini programs lack encrypted storage |

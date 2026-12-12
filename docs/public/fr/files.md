@@ -135,7 +135,7 @@ go func() {
 | macOS | Un mot de passe générique du trousseau de session : `kSecAttrService` est le service, `kSecAttrAccount` le compte |
 | iOS, tvOS, watchOS | Un mot de passe générique du trousseau, de la même manière |
 | Windows | Un identifiant générique du Gestionnaire d’identification dont la cible est `service/account`, 2560 octets au plus |
-| Linux | Un élément du Secret Service (GNOME Keyring, KWallet) avec les attributs `service` et `account` ; indisponible lorsque la session n’en exécute aucun |
+| Linux | Un élément du Secret Service (GNOME Keyring, KWallet) avec les attributs `service` et `account` ; indisponible lorsque la session n’en exécute aucun ou qu’il n’a pas de trousseau par défaut |
 | Android | Chiffré avec une clé AES de l’Android Keystore, dans les fichiers privés de l’application, hors des sauvegardes ; les lectures se rabattent aussi sur les valeurs qu’`expo-secure-store` a chiffrées dans ses `SharedPreferences` `SecureStore` |
 | Mini-programmes WeChat | Stockage chiffré par la plateforme (`wx.setStorage` / `wx.getStorage` avec `encrypt: true`, bibliothèque de base 2.21.3+) ; indisponible avec les bibliothèques de base plus anciennes |
 | Web, autres mini-programmes | Indisponible (`core.ErrSecretsUnavailable`) : les navigateurs n’ont pas de magasin de secrets client protégé par le système d’exploitation (conservez les sessions web dans des cookies `HttpOnly` définis par le serveur), et les mini-programmes QQ, Alipay et Douyin n’ont pas de stockage chiffré |

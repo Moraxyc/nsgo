@@ -135,7 +135,7 @@ go func() {
 | macOS | Kata sandi generik di keychain login: `kSecAttrService` adalah layanannya, `kSecAttrAccount` adalah akunnya |
 | iOS, tvOS, watchOS | Kata sandi generik di keychain, dengan cara yang sama |
 | Windows | Kredensial generik di Credential Manager yang targetnya `service/account`, paling banyak 2560 byte |
-| Linux | Item di Secret Service (GNOME Keyring, KWallet) dengan atribut `service` dan `account`; tidak tersedia jika sesi tidak menjalankan layanan tersebut |
+| Linux | Item di Secret Service (GNOME Keyring, KWallet) dengan atribut `service` dan `account`; tidak tersedia jika sesi tidak menjalankan layanan tersebut atau layanan itu tidak memiliki keyring bawaan |
 | Android | Dienkripsi dengan kunci AES dari Android Keystore, di file privat aplikasi, di luar cadangan; pembacaan juga beralih ke nilai yang dienkripsi `expo-secure-store` ke dalam `SharedPreferences` `SecureStore` miliknya |
 | Mini program WeChat | Penyimpanan terenkripsi platform (`wx.setStorage` / `wx.getStorage` dengan `encrypt: true`, pustaka dasar 2.21.3+); tidak tersedia di pustaka dasar yang lebih lama |
 | Web, mini program lain | Tidak tersedia (`core.ErrSecretsUnavailable`): peramban tidak memiliki penyimpanan rahasia klien yang dilindungi OS (simpan sesi web di cookie `HttpOnly` yang diatur server), dan mini program QQ, Alipay, dan Douyin tidak memiliki penyimpanan terenkripsi |

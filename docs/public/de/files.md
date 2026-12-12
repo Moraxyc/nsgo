@@ -135,7 +135,7 @@ go func() {
 | macOS | Ein generisches Passwort im Anmelde-Schlüsselbund: `kSecAttrService` ist der Dienst, `kSecAttrAccount` das Konto |
 | iOS, tvOS, watchOS | Ein generisches Passwort im Schlüsselbund, auf dieselbe Weise |
 | Windows | Eine generische Anmeldeinformation der Anmeldeinformationsverwaltung, deren Ziel `service/account` ist, höchstens 2560 Bytes |
-| Linux | Ein Element des Secret Service (GNOME Keyring, KWallet) mit den Attributen `service` und `account`; nicht verfügbar, wo die Sitzung keinen ausführt |
+| Linux | Ein Element des Secret Service (GNOME Keyring, KWallet) mit den Attributen `service` und `account`; nicht verfügbar, wo die Sitzung keinen ausführt oder er keinen Standard-Schlüsselbund hat |
 | Android | Verschlüsselt mit einem AES-Schlüssel des Android Keystore, in den privaten Dateien der App, außerhalb von Backups; Lesevorgänge greifen außerdem auf Werte zurück, die `expo-secure-store` in seine `SecureStore`-`SharedPreferences` verschlüsselt hat |
 | WeChat-Miniprogramme | Von der Plattform verschlüsselter Speicher (`wx.setStorage` / `wx.getStorage` mit `encrypt: true`, Basisbibliothek 2.21.3+); auf älteren Basisbibliotheken nicht verfügbar |
 | Web, andere Miniprogramme | Nicht verfügbar (`core.ErrSecretsUnavailable`): Browser haben keinen vom Betriebssystem geschützten clientseitigen Geheimnisspeicher (bewahre Websitzungen in vom Server gesetzten `HttpOnly`-Cookies auf), und QQ-, Alipay- und Douyin-Miniprogrammen fehlt verschlüsselter Speicher |

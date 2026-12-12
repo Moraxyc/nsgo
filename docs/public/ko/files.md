@@ -135,7 +135,7 @@ go func() {
 | macOS | 로그인 키체인의 일반 암호: `kSecAttrService`가 서비스, `kSecAttrAccount`가 계정 |
 | iOS, tvOS, watchOS | 같은 방식의 키체인 일반 암호 |
 | Windows | 대상이 `service/account`인 자격 증명 관리자의 일반 자격 증명, 최대 2560바이트 |
-| Linux | `service`와 `account` 속성을 가진 Secret Service(GNOME Keyring, KWallet)의 항목. 세션에서 Secret Service가 실행되지 않으면 사용할 수 없음 |
+| Linux | `service`와 `account` 속성을 가진 Secret Service(GNOME Keyring, KWallet)의 항목. 세션에서 Secret Service가 실행되지 않거나 기본 키링이 없으면 사용할 수 없음 |
 | Android | Android Keystore의 AES 키로 암호화되어 앱의 비공개 파일에 저장되며 백업에서 제외됨. 읽기 시에는 `expo-secure-store`가 자신의 `SecureStore` `SharedPreferences`에 암호화해 둔 값으로도 대체함 |
 | WeChat 미니 프로그램 | 플랫폼이 암호화하는 저장소(`encrypt: true`를 지정한 `wx.setStorage` / `wx.getStorage`, 기본 라이브러리 2.21.3 이상). 이전 기본 라이브러리에서는 사용할 수 없음 |
 | 웹, 기타 미니 프로그램 | 사용할 수 없음(`core.ErrSecretsUnavailable`): 브라우저에는 OS가 보호하는 클라이언트 비밀 저장소가 없으며(웹 세션은 서버가 설정하는 `HttpOnly` 쿠키에 보관하세요), QQ, Alipay, Douyin 미니 프로그램에는 암호화 저장소가 없음 |

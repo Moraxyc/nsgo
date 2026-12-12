@@ -135,7 +135,7 @@ go func() {
 | macOS | 登入鑰匙串中的通用密碼：`kSecAttrService` 為服務，`kSecAttrAccount` 為賬戶 |
 | iOS、tvOS、watchOS | 鑰匙串中的通用密碼，方式相同 |
 | Windows | 憑據管理器中目標為 `service/account` 的普通憑據，最多 2560 位元組 |
-| Linux | Secret Service（GNOME Keyring、KWallet）中帶 `service` 和 `account` 屬性的條目；會話中沒有執行 Secret Service 時不可用 |
+| Linux | Secret Service（GNOME Keyring、KWallet）中帶 `service` 和 `account` 屬性的條目；會話中沒有執行 Secret Service 或沒有預設鑰匙圈時不可用 |
 | Android | 用 Android Keystore 中的 AES 金鑰加密，儲存在應用程式的私有檔案中，不進入備份；讀取時也會回退讀取 `expo-secure-store` 加密儲存在 `SecureStore` `SharedPreferences` 中的值 |
 | 微信小程式 | 平台加密儲存（`wx.setStorage` / `wx.getStorage` 的 `encrypt: true`，需基礎函式庫 2.21.3+）；舊版基礎函式庫不可用 |
 | Web、其他小程式 | 不可用（`core.ErrSecretsUnavailable`）：瀏覽器沒有受作業系統保護的客戶端機密儲存（Web 會話應儲存在服務端下發的 `HttpOnly` Cookie 中），QQ、支付寶和抖音小程式也沒有加密儲存 |

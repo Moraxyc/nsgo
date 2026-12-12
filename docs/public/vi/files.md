@@ -135,7 +135,7 @@ go func() {
 | macOS | Một generic password của login keychain: `kSecAttrService` là service, `kSecAttrAccount` là account |
 | iOS, tvOS, watchOS | Một generic password của keychain, theo cùng cách |
 | Windows | Một generic credential của Credential Manager có target là `service/account`, tối đa 2560 byte |
-| Linux | Một mục của Secret Service (GNOME Keyring, KWallet) với các thuộc tính `service` và `account`; không khả dụng ở nơi phiên làm việc không chạy dịch vụ nào |
+| Linux | Một mục của Secret Service (GNOME Keyring, KWallet) với các thuộc tính `service` và `account`; không khả dụng ở nơi phiên làm việc không chạy dịch vụ nào hoặc dịch vụ không có chuỗi khóa mặc định |
 | Android | Được mã hóa bằng một khóa AES của Android Keystore, trong các tệp riêng của ứng dụng, nằm ngoài bản sao lưu; việc đọc cũng lùi về các giá trị mà `expo-secure-store` đã mã hóa vào `SharedPreferences` `SecureStore` của nó |
 | Mini program WeChat | Bộ lưu trữ được nền tảng mã hóa (`wx.setStorage` / `wx.getStorage` với `encrypt: true`, base library 2.21.3+); không khả dụng trên các base library cũ hơn |
 | Web, các mini program khác | Không khả dụng (`core.ErrSecretsUnavailable`): trình duyệt không có kho bí mật phía client được hệ điều hành bảo vệ (hãy giữ phiên web trong cookie `HttpOnly` do máy chủ đặt), và các mini program QQ, Alipay và Douyin thiếu bộ lưu trữ mã hóa |

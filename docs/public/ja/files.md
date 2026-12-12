@@ -135,7 +135,7 @@ go func() {
 | macOS | ログインキーチェーンの汎用パスワード。`kSecAttrService` がサービス、`kSecAttrAccount` がアカウント |
 | iOS、tvOS、watchOS | キーチェーンの汎用パスワード。方式は同じ |
 | Windows | 資格情報マネージャーの汎用資格情報で、ターゲットは `service/account`、最大 2560 バイト |
-| Linux | `service` と `account` 属性を持つ Secret Service（GNOME Keyring、KWallet）のアイテム。セッションで何も動いていない場合は利用不可 |
+| Linux | `service` と `account` 属性を持つ Secret Service（GNOME Keyring、KWallet）のアイテム。セッションで何も動いていない場合や既定のキーリングがない場合は利用不可 |
 | Android | Android Keystore の AES キーで暗号化し、アプリのプライベートファイル内、バックアップ対象外に保存。読み取りでは、`expo-secure-store` が `SecureStore` の `SharedPreferences` に暗号化して保存した値にもフォールバック |
 | WeChat ミニプログラム | プラットフォームによる暗号化ストレージ（`encrypt: true` を付けた `wx.setStorage` / `wx.getStorage`、基礎ライブラリ 2.21.3 以上）。それより古い基礎ライブラリでは利用不可 |
 | Web、その他のミニプログラム | 利用不可（`core.ErrSecretsUnavailable`）。ブラウザーには OS が保護するクライアント側のシークレットストアがなく（Web のセッションはサーバーが設定する `HttpOnly` Cookie に保持してください）、QQ、Alipay、Douyin のミニプログラムには暗号化ストレージがありません |

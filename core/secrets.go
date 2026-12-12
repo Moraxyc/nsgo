@@ -9,7 +9,7 @@ import (
 	"github.com/nsgo-dev/nsgo/internal/driver"
 )
 
-// ErrSecretsUnavailable is what Secrets fails with where the platform has no secure store, such as the web, or a Linux session without a Secret Service: NSGo never keeps a secret in plain storage instead.
+// ErrSecretsUnavailable is what Secrets fails with where the platform has no secure store, such as the web, or a Linux session without a Secret Service or a default keyring: NSGo never keeps a secret in plain storage instead.
 var ErrSecretsUnavailable = &Error{Code: CodeUnavailable, Message: "core: the platform has no secure store for secrets", Err: driver.ErrNoSecretStore}
 
 // SecretItem names a secret in the platform's secure store, SecretStore is where a platform keeps secrets (RootOptions.Secrets), and MemorySecrets is one in memory, which tests keep theirs in (nsgotest.App.Secrets).

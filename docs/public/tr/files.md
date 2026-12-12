@@ -135,7 +135,7 @@ go func() {
 | macOS | Oturum açma anahtar zincirinin genel bir parolası: `kSecAttrService` hizmet, `kSecAttrAccount` hesaptır |
 | iOS, tvOS, watchOS | Anahtar zincirinin genel bir parolası, aynı şekilde |
 | Windows | Hedefi `service/account` olan, en fazla 2560 baytlık bir Credential Manager genel kimlik bilgisi |
-| Linux | `service` ve `account` özniteliklerine sahip bir Secret Service (GNOME Keyring, KWallet) öğesi; oturumun hiçbirini çalıştırmadığı yerde kullanılamaz |
+| Linux | `service` ve `account` özniteliklerine sahip bir Secret Service (GNOME Keyring, KWallet) öğesi; oturumun hiçbirini çalıştırmadığı ya da varsayılan bir anahtarlığın olmadığı yerde kullanılamaz |
 | Android | Android Keystore'un bir AES anahtarıyla şifrelenmiş olarak, uygulamanın özel dosyalarında, yedeklerin dışında; okumalar ayrıca `expo-secure-store`'un kendi `SecureStore` `SharedPreferences`'ı içine şifrelediği değerlere de geri döner |
 | WeChat mini programları | Platform tarafından şifrelenmiş depolama (`encrypt: true` ile `wx.setStorage` / `wx.getStorage`, temel kitaplık 2.21.3+); daha eski temel kitaplıklarda kullanılamaz |
 | Web, diğer mini programlar | Kullanılamaz (`core.ErrSecretsUnavailable`): tarayıcıların işletim sistemi tarafından korunan bir istemci gizli bilgi deposu yoktur (web oturumlarını sunucunun ayarladığı `HttpOnly` çerezlerinde tutun) ve QQ, Alipay ile Douyin mini programlarında şifrelenmiş depolama yoktur |
