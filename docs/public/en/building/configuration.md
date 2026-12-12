@@ -87,6 +87,7 @@ build_number: 1         # CFBundleVersion and Android's versionCode; else from v
 # copyright: © 2026 Example  # the Windows executable's details and installer, and the macOS About panel
 # licenses: { unknown: error, copyleft: warn, allow: [example.org/reviewed-module], notices: [{ path: THIRD_PARTY_NOTICES.md }, { name: Fox model, license: CC-BY-4.0, author: Example Studio, source: https://example.com/fox }] }  # license checks and extra non-Go asset notices bundled into THIRD_PARTY_NOTICES.txt and core.ThirdPartyNotices()
 # appearance: dark      # light or dark whatever the system's
+# single_instance: strict  # for data two processes must never share: dev builds also take the one-copy lock, quitting beside a running copy, the app does not start without the lock, and nsgo dev stops the old process before a reload starts the new one
 # i18n: { dir: locales, source: en, coverage: warn }  # coverage: off allows dependency translations to fall back without a warning
 icon:
   apple: assets/AppIcon.icon  # macOS, iOS and watchOS, or an .icns for macOS

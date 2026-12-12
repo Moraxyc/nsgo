@@ -85,6 +85,8 @@ type Options struct {
 	LaunchFiles func(args []string) []string
 	// SkipSingleInstance disables the single-instance lock, as nsgo dev builds do so they do not hand off to an installed copy.
 	SkipSingleInstance bool
+	// StrictSingleInstance claims the lock even where SkipSingleInstance is set, quitting there rather than handing the launch to a running copy, and keeps the app from starting when the lock cannot be taken (nsgo.yaml's single_instance: strict).
+	StrictSingleInstance bool
 	// Host is what an embedding host gives the view (NewView).
 	Host engine.HostOptions
 }
@@ -810,11 +812,16 @@ var sparkle objc.ID
 // as NSH's run_app does.
 func Run(app engine.App, opts Options) {
 	args := engine.Launched(opts.LaunchFiles)
-	// One copy runs per app ID and optional InstanceKey; an app without an ID, or a dev build, runs as many as it is started. Direct executable launches (from a terminal, script or symlink) hand their files and links to the running instance here before AppKit or a second engine starts (#3691).
+	// One copy runs per app ID and optional InstanceKey; an app without an ID, or a dev build of an app without single_instance: strict, runs as many as it is started. Direct executable launches (from a terminal, script or symlink) hand their files and links to the running instance here before AppKit or a second engine starts (#3691).
 	var inst *unixinstance.Instance
-	if opts.ID != "" && !opts.SkipSingleInstance {
+	if opts.ID != "" && (opts.StrictSingleInstance || !opts.SkipSingleInstance) {
 		var alreadyRunning bool
-		if inst, alreadyRunning = unixinstance.Claim(opts.ID, opts.InstanceKey, args); alreadyRunning {
+		if opts.StrictSingleInstance {
+			inst, alreadyRunning = unixinstance.ClaimStrict(opts.ID, opts.InstanceKey, args, !opts.SkipSingleInstance)
+		} else {
+			inst, alreadyRunning = unixinstance.Claim(opts.ID, opts.InstanceKey, args)
+		}
+		if alreadyRunning {
 			return
 		}
 		defer inst.Close()

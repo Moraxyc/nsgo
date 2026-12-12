@@ -295,6 +295,9 @@ func (p *project) ldflags(extra ...string) string {
 	if p.Appearance != "" {
 		flags += fmt.Sprintf(" -X %s.appearance=%s", pkg, p.Appearance)
 	}
+	if p.SingleInstance != "" {
+		flags += fmt.Sprintf(" -X %s/internal/backend.singleInstance=%s", pkg, p.SingleInstance)
+	}
 	if p.devURL != "" {
 		flags += fmt.Sprintf(" -X '%s.devServer=%s'", devPkg, p.devURL)
 	}

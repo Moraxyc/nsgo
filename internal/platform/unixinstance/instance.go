@@ -127,26 +127,46 @@ func (i *Instance) Listening() bool {
 
 // Claim makes this process the owner, or hands its launch to the owner and reports that the caller should exit. The lock decides, as Windows' mutex does: whoever holds it owns the app ID and key, so two launches at once never both start an engine, and a socket a dead process left behind is replaced without asking it.
 func Claim(id, key string, args engine.Launch) (*Instance, bool) {
+	i, running, err := claim(id, key, args, true)
+	if err != nil {
+		logging.Errorf("nsgo: %v", err)
+	}
+	return i, running
+}
+
+// ClaimStrict is Claim for an app two of whose processes must never run at once (nsgo.yaml's single_instance: strict). A lock it cannot take reports the app as running, so the caller does not start without it, and with handoff false, as in a dev build, a later launch quits without sending its files and links to the running copy, which is another build.
+func ClaimStrict(id, key string, args engine.Launch, handoff bool) (*Instance, bool) {
+	i, running, err := claim(id, key, args, handoff)
+	if err != nil {
+		logging.Errorf("nsgo: not starting without the lock single_instance: strict asks for: %v", err)
+		return nil, true
+	}
+	if running && !handoff {
+		logging.Infof("nsgo: not starting, as another copy of the app is running (single_instance: strict)")
+	}
+	return i, running
+}
+
+func claim(id, key string, args engine.Launch, handoff bool) (*Instance, bool, error) {
 	path, err := Path(id, key)
 	if err != nil {
-		logging.Errorf("nsgo: single-instance setup: %v", err)
-		return nil, false
+		return nil, false, fmt.Errorf("single-instance setup: %w", err)
 	}
 	lock, err := os.OpenFile(path+".lock", os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
-		logging.Errorf("nsgo: single-instance lock: %v", err)
-		return nil, false
+		return nil, false, fmt.Errorf("single-instance lock: %w", err)
 	}
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		lock.Close()
 		if !errors.Is(err, syscall.EWOULDBLOCK) {
-			logging.Errorf("nsgo: single-instance lock: %v", err)
-			return nil, false
+			return nil, false, fmt.Errorf("single-instance lock: %w", err)
 		}
-		if err := sendInstance(path, args); err != nil {
-			logging.Errorf("nsgo: could not hand the launch to the running instance: %v", err)
+		if handoff {
+			if err := sendInstance(path, args); err != nil {
+				logging.Errorf("nsgo: could not hand the launch to the running instance: %v", err)
+			}
 		}
-		return nil, true
+		return nil, true, nil
 	}
 	i := &Instance{lock: lock, path: path, done: make(chan struct{})}
 	_ = os.Remove(path)
@@ -154,12 +174,12 @@ func Claim(id, key string, args engine.Launch) (*Instance, bool) {
 	if err != nil {
 		// The lock stays held, so later launches still find this owner, which hears none of them.
 		logging.Errorf("nsgo: single-instance listener: %v", err)
-		return i, false
+		return i, false, nil
 	}
 	_ = os.Chmod(path, 0o600)
 	i.listener = listener
 	go i.serve()
-	return i, false
+	return i, false, nil
 }
 
 // Path is the socket of app id and key, beside its lock (the path with ".lock"), in a directory only this user may write and only this host sees: $XDG_RUNTIME_DIR (or on macOS a private $TMPDIR such as /var/folders/.../T or the App Sandbox container's Data/tmp), or else a private directory of this user's in the temporary one. A directory another user could write would let them take the launches, and one on a network share, as a home directory can be, would let a copy on another host hold the lock. The name is a digest of both, as Unix sockets limit sun_path (108 bytes on Linux, 104 on macOS).

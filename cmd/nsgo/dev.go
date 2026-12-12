@@ -362,7 +362,8 @@ func dev(ctx context.Context, p *project, opts devOptions) error {
 				srv.prepareHandoff(ctx, 300*time.Millisecond)
 				handoffDur = time.Since(handoffStart)
 			}
-			overlap := reloadNow && s.overlap
+			// An app with single_instance: strict cannot run two copies, so the old one stops before the new one starts.
+			overlap := reloadNow && s.overlap && p.SingleInstance != "strict"
 			readsBefore := srv.stateReadCount()
 			// The web target only serves unless -automation starts its own browser; the others start an app, which may boot, install and launch on a device first.
 			var starting *Step

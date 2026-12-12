@@ -108,6 +108,8 @@ type Config struct {
 	// URLSchemes are the schemes of the app's own links, which its desktop, iOS
 	// and Android packages register.
 	URLSchemes []string `yaml:"url_schemes"`
+	// SingleInstance is "strict" for an app whose data two of its processes must never share, such as a database: on macOS, Windows and Linux its dev builds claim the single-instance lock too, quitting rather than handing their launch to a running copy, a lock it cannot take keeps it from starting, and nsgo dev stops the old process before it starts a reloaded one. Empty keeps the default, where dev builds run beside any copy.
+	SingleInstance string `yaml:"single_instance"`
 	// AppLinks are the HTTPS hosts associated with the full app on iOS and
 	// Android; the app's server supplies their association files.
 	AppLinks []string `yaml:"app_links"`
@@ -1191,6 +1193,11 @@ func (c *Config) Validate() error {
 	}
 	if err := c.validateURLSchemes(); err != nil {
 		return fmt.Errorf("nsgo.yaml: %w", err)
+	}
+	switch c.SingleInstance {
+	case "", "strict":
+	default:
+		return fmt.Errorf("nsgo.yaml: single_instance is %q; use strict or leave it out", c.SingleInstance)
 	}
 	if err := c.validateBeforeUninstall(); err != nil {
 		return fmt.Errorf("nsgo.yaml: %w", err)

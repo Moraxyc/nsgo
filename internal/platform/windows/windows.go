@@ -75,6 +75,8 @@ type Options struct {
 	LaunchFiles func(args []string) []string
 	// SkipSingleInstance disables the single-instance lock, as nsgo dev builds do so they do not hand off to an installed copy or an overlapping reload.
 	SkipSingleInstance bool
+	// StrictSingleInstance claims the lock even where SkipSingleInstance is set, quitting there rather than handing the launch to a running copy, and keeps the app from starting when the lock cannot be taken (nsgo.yaml's single_instance: strict).
+	StrictSingleInstance bool
 	// Components are the native components Native elements name.
 	Components driver.NativeComponents
 	// Material is the material behind the window's content, where the app
@@ -747,9 +749,22 @@ func (w *window) launched(args launch) {
 	}
 }
 
-// claimRunInstance claims the single-instance lock for Run unless the app has no ID, opts.SkipSingleInstance is set (nsgo dev), or Run is hosting a test.
+// claimRunInstance claims the single-instance lock for Run unless the app has no ID, opts.SkipSingleInstance is set (nsgo dev) without opts.StrictSingleInstance, or Run is hosting a test. With opts.StrictSingleInstance a lock it cannot take reports the app as running, so it does not start without it.
 func claimRunInstance(opts Options, args launch) (*instance, bool, error) {
-	if opts.ID == "" || opts.SkipSingleInstance || opts.test != nil {
+	if opts.ID == "" || opts.test != nil {
+		return nil, false, nil
+	}
+	if opts.StrictSingleInstance {
+		i, running, err := claimInstanceWith(opts.ID, opts.InstanceKey, args, !opts.SkipSingleInstance)
+		switch {
+		case err != nil && !running:
+			return nil, true, fmt.Errorf("not starting without the lock single_instance: strict asks for: %w", err)
+		case running && opts.SkipSingleInstance:
+			return nil, true, errors.New("not starting, as another copy of the app is running (single_instance: strict)")
+		}
+		return i, running, err
+	}
+	if opts.SkipSingleInstance {
 		return nil, false, nil
 	}
 	return claimInstance(opts.ID, opts.InstanceKey, args)
@@ -799,7 +814,7 @@ func startRun(app engine.App, opts Options) (w *window, end func()) {
 	if opts.test == nil {
 		args = launch{Launch: engine.Launched(opts.LaunchFiles), Task: opts.DockTask}
 	}
-	// One copy runs per app ID; an app without one, a test's window, or a dev build runs as many as it is started.
+	// One copy runs per app ID; an app without one, a test's window, or a dev build of an app without single_instance: strict runs as many as it is started.
 	single, alreadyRunning, instErr := claimRunInstance(opts, args)
 	if instErr != nil {
 		logging.Errorf("nsgo: single-instance: %v", instErr)

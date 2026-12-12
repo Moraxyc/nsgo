@@ -74,6 +74,11 @@ type launch struct {
 }
 
 func claimInstance(id, key string, args launch) (*instance, bool, error) {
+	return claimInstanceWith(id, key, args, true)
+}
+
+// claimInstanceWith is claimInstance where handoff false, as in a dev build of an app with single_instance: strict, finds a running copy without sending it the launch.
+func claimInstanceWith(id, key string, args launch, handoff bool) (*instance, bool, error) {
 	mutexName, pipeName := instanceNames(id, key)
 	h, _, err := createMutexW.Call(0, 1, uintptr(unsafe.Pointer(mutexName)))
 	if h == 0 {
@@ -81,6 +86,9 @@ func claimInstance(id, key string, args launch) (*instance, bool, error) {
 	}
 	if err == syscall.Errno(instanceMutexExists) {
 		closeHandle.Call(h)
+		if !handoff {
+			return nil, true, nil
+		}
 		if sendErr := sendInstance(pipeName, args); sendErr != nil {
 			return nil, true, fmt.Errorf("could not hand launch to the running instance: %w", sendErr)
 		}

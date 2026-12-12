@@ -71,6 +71,8 @@ type Options struct {
 	LaunchFiles func(args []string) []string
 	// SkipSingleInstance disables the single-instance lock, as nsgo dev builds do so they do not hand off to an installed copy or an overlapping reload.
 	SkipSingleInstance bool
+	// StrictSingleInstance claims the lock even where SkipSingleInstance is set, quitting there rather than handing the launch to a running copy, and keeps the app from starting when the lock cannot be taken (nsgo.yaml's single_instance: strict).
+	StrictSingleInstance bool
 	// Components are the native components Native elements name.
 	Components driver.NativeComponents
 	// Fonts are font files under the app's resources, registered before
@@ -496,7 +498,7 @@ func InstalledBy() string {
 // main; it returns when the window closes.
 func Run(app engine.App, opts Options) {
 	args := engine.Launched(opts.LaunchFiles)
-	// One copy runs per app ID; an app without one, a test's window, or a dev build runs as many as it is started.
+	// One copy runs per app ID; an app without one, a test's window, or a dev build of an app without single_instance: strict runs as many as it is started.
 	instance, alreadyRunning := claimRunInstance(opts, args)
 	if alreadyRunning {
 		return
@@ -524,9 +526,15 @@ func Run(app engine.App, opts Options) {
 	w.run()
 }
 
-// claimRunInstance claims the single-instance lock for Run unless the app has no ID, opts.SkipSingleInstance is set (nsgo dev), or Run is hosting a test.
+// claimRunInstance claims the single-instance lock for Run unless the app has no ID, opts.SkipSingleInstance is set (nsgo dev) without opts.StrictSingleInstance, or Run is hosting a test.
 func claimRunInstance(opts Options, args engine.Launch) (*instance, bool) {
-	if opts.ID == "" || opts.SkipSingleInstance || opts.test != nil {
+	if opts.ID == "" || opts.test != nil {
+		return nil, false
+	}
+	if opts.StrictSingleInstance {
+		return claimStrictInstance(opts.ID, opts.InstanceKey, args, !opts.SkipSingleInstance)
+	}
+	if opts.SkipSingleInstance {
 		return nil, false
 	}
 	return claimInstance(opts.ID, opts.InstanceKey, args)
