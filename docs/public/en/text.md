@@ -100,6 +100,7 @@ textview.TextView{
 
 - **Formulas and diagrams**: add [NSGo Rich](https://github.com/nsgo-dev/nsgo-rich) (`rich.Plugins()` for both, or `nsgo-rich/formula` / `nsgo-rich/diagram` individually for link isolation) to `Plugins` to draw TeX and Mermaid. Any `textview.Plugin` can draw a code language.
 - **Streaming**: `Options.Streaming` shows a document arriving in pieces, such as a chat reply, without flashing half-written Markdown, while `TextView` parses growing `MarkdownFunc` inputs incrementally (checkpointing settled blocks, fenced code and pipe tables). Apps that transform a streaming `Document` before passing it to `TextView` can use `textview.NewMarkdownStream(opts, extensions...)` and call `stream.Update(source)` on each chunk. `FadeIn` fades new characters in. Set `RenderCustomLive` to update custom blocks in place from a reactive `live func() textview.Custom` getter instead of remounting on every change (returning `nil` falls back to `RenderCustom`).
+- **Spans and spoilers**: HTML `<span>` and `<font>` elements that ask for a color, or carry `data-*` attributes, read as `textview.Span` with their colors and those attributes, so an app maps its own markup onto it; `textview.Spoiler` hides its content behind a bar in `PartSpoiler` until pressed, `TextView.SpoilerTooltip` states why, and attachments inside a hidden spoiler take no presses.
 - **Search**: a `textview.Search` finds and highlights text across views:
 
 ```go
