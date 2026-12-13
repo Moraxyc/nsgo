@@ -97,6 +97,20 @@ func aligned16(n int) []float32 {
 	return buf[off : off+n]
 }
 
+// scaleSteps is how finely quantizeScale keeps a scale: 1/512 moves the
+// edge of a 512-point box by under half a point.
+const scaleSteps = 512.0
+
+// quantizeScale rounds s to a multiple of 1/scaleSteps. GSK draws text under
+// a scale with a font Pango makes for that exact scale, and Pango keeps every
+// such font for good, in a table whose hash only tells apart whole pixel
+// sizes: each new scale an animation passes through makes every later text
+// draw slower, until an app that has animated for an hour drops frames.
+// Rounded, an animation keeps meeting the same few scales and their glyphs.
+func quantizeScale(s float64) float64 {
+	return math.Round(s*scaleSteps) / scaleSteps
+}
+
 // gskMatrixTransform returns a new GskTransform of m after next. A flat
 // m is GSK's own translation, rotation, skew and scale, which keep it a
 // 2D transform every renderer draws, Cairo's too; only depth takes a
@@ -124,7 +138,7 @@ func gskMatrixTransform(next uintptr, m driver.Matrix3D) uintptr {
 		if skew != 0 {
 			t = gskTransformSkew(t, float32(skew), 0)
 		}
-		return gskTransformScale(t, float32(sx), float32(sy))
+		return gskTransformScale(t, float32(quantizeScale(sx)), float32(quantizeScale(sy)))
 	}
 	// graphene multiplies row vectors, so its rows are m's columns, the
 	// order m keeps them in.
