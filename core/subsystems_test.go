@@ -314,6 +314,7 @@ var coreFileSubsystem = map[string]coreSubsystem{
 	"speech.go":             subServices,
 	"storage.go":            subServices,
 	"systemgestures.go":     subServices,
+	"systemfonts.go":        subServices,
 	"systemswitch.go":       subServices,
 	"taskprogress.go":       subServices,
 	"updater.go":            subServices,
