@@ -2049,18 +2049,19 @@ func TestWheelEasesNotchesAndCarriesScrollBy(t *testing.T) {
 	eng := engine.Start(noopPlatform{}, func(*core.Scope) core.Node { return core.View{} }, engine.Options{})
 	t.Cleanup(eng.Close)
 	w, scroll := scrollByWindow(eng)
+	step := wheelNotchStep(scroll.frame.Size.Height)
 	scroll.offset.Y = 1000
 	at := driver.Point{X: 150, Y: 200}
 
-	w.wheel(at, 0, 48, true)
-	w.wheel(at, 0, 48, true)
+	w.wheel(at, 0, 1, true)
+	w.wheel(at, 0, 1, true)
 	m := scroll.wheeling
-	if m == nil || scroll.offset.Y != 1000 || m.From.Y != 1000 || m.To.Y != 1096 {
-		t.Fatalf("two notches: offset %v, motion %+v; want 1000 easing to 1096", scroll.offset.Y, m)
+	if m == nil || scroll.offset.Y != 1000 || m.From.Y != 1000 || m.To.Y != 1000+2*step {
+		t.Fatalf("two notches: offset %v, motion %+v; want 1000 easing to %v", scroll.offset.Y, m, 1000+2*step)
 	}
 	w.step(scroll, m.Start.Add(100*time.Millisecond))
-	if y := scroll.offset.Y; y <= 1000 || y >= 1096 {
-		t.Fatalf("mid-ease offset = %v, want between 1000 and 1096", y)
+	if y := scroll.offset.Y; y <= 1000 || y >= 1000+2*step {
+		t.Fatalf("mid-ease offset = %v, want between 1000 and %v", y, 1000+2*step)
 	}
 	scroll.size.Height += 960
 	w.scrollBy(scroll, driver.Point{Y: 960})
@@ -2068,16 +2069,16 @@ func TestWheelEasesNotchesAndCarriesScrollBy(t *testing.T) {
 		t.Fatal("the ease ended early")
 	}
 	w.step(scroll, m.Start.Add(scrollbar.Animation))
-	if scroll.wheeling != nil || scroll.offset.Y != 2056 {
-		t.Fatalf("after rows landed above, the ease ended at %v (motion %+v), want 2056", scroll.offset.Y, scroll.wheeling)
+	if scroll.wheeling != nil || scroll.offset.Y != 1960+2*step {
+		t.Fatalf("after rows landed above, the ease ended at %v (motion %+v), want %v", scroll.offset.Y, scroll.wheeling, 1960+2*step)
 	}
 
-	w.wheel(at, 0, 48, true)
+	w.wheel(at, 0, 1, true)
 	w.step(scroll, scroll.wheeling.Start.Add(50*time.Millisecond))
 	shown := scroll.offset.Y
-	w.wheel(at, 0, -48, true)
-	if m := scroll.wheeling; m == nil || m.From.Y != shown || m.To.Y != shown-48 {
-		t.Fatalf("reversed notch = %+v, want %v easing to %v", m, shown, shown-48)
+	w.wheel(at, 0, -1, true)
+	if m := scroll.wheeling; m == nil || m.From.Y != shown || m.To.Y != shown-step {
+		t.Fatalf("reversed notch = %+v, want %v easing to %v", m, shown, shown-step)
 	}
 
 	w.wheel(at, 0, 10, false)
@@ -2102,8 +2103,12 @@ func TestWheelNotchesPassOnAtThePendingEdge(t *testing.T) {
 	w.views = append(w.views, inner)
 	at := driver.Point{X: 150, Y: 50}
 
-	w.wheel(at, 0, 48, true)
-	w.wheel(at, 0, 48, true)
+	outerStep := wheelNotchStep(outer.frame.Size.Height)
+	innerStep := wheelNotchStep(inner.frame.Size.Height)
+
+	w.wheel(at, 0, 1, true)
+	w.wheel(at, 0, 1, true)
+	w.wheel(at, 0, 1, true)
 	if inner.wheeling == nil || inner.wheeling.To.Y != 50 || outer.wheeling != nil {
 		t.Fatalf("inner motion %+v, outer motion %+v; want only the inner easing to its end at 50", inner.wheeling, outer.wheeling)
 	}
@@ -2115,14 +2120,15 @@ func TestWheelNotchesPassOnAtThePendingEdge(t *testing.T) {
 	}
 	// After a pause the next notch finds its view anew and passes on.
 	w.wheelLast = time.Time{}
-	w.wheel(at, 0, 48, true)
-	if outer.wheeling == nil || outer.wheeling.To.Y != 48 || inner.wheeling == nil {
-		t.Fatalf("outer motion %+v, inner motion %+v; want the outer easing to 48 while the inner goes on", outer.wheeling, inner.wheeling)
+	w.wheel(at, 0, 1, true)
+	if outer.wheeling == nil || outer.wheeling.To.Y != outerStep || inner.wheeling == nil {
+		t.Fatalf("outer motion %+v, inner motion %+v; want the outer easing to %v while the inner goes on", outer.wheeling, inner.wheeling, outerStep)
 	}
 
 	// Once inner has settled at its bottom edge while outer still eases down,
-	// a reversed upward turn is taken by inner and must stop outer's downward ease
-	// while leaving an orthogonal horizontal inner scroll untouched.
+	// a horizontal turn switches axes immediately, and a reversed upward turn
+	// is taken by inner and must stop outer's downward ease while leaving an
+	// orthogonal horizontal inner scroll untouched.
 	horiz := &view{
 		id: 4, kind: driver.KindScroll, style: visible, parent: inner,
 		scroll: driver.ScrollConfig{Horizontal: true},
@@ -2133,18 +2139,16 @@ func TestWheelNotchesPassOnAtThePendingEdge(t *testing.T) {
 	w.views = append(w.views, horiz)
 	inner.wheeling = nil
 	inner.offset.Y = 50
-	w.wheelLast = time.Time{}
-	w.wheel(at, 48, 0, true) // start horizontal ease
+	w.wheel(at, 1, 0, true) // start horizontal ease (different axis breaks vertical latch)
 	if horiz.wheeling == nil {
 		t.Fatal("horizontal view did not start easing")
 	}
-	w.wheelLast = time.Time{} // a new scroll, not the horizontal one
-	w.wheel(at, 0, -48, true) // reverse vertically
+	w.wheel(at, 0, -1, true) // reverse vertically (different axis breaks horizontal latch)
 	if outer.wheeling != nil {
 		t.Fatalf("outer wheeling = %+v after vertical reversal, want stopped", outer.wheeling)
 	}
-	if inner.wheeling == nil || inner.wheeling.To.Y != 2 {
-		t.Fatalf("inner wheeling = %+v, want easing up to 2", inner.wheeling)
+	if inner.wheeling == nil || inner.wheeling.To.Y != 50-innerStep {
+		t.Fatalf("inner wheeling = %+v, want easing up to %v", inner.wheeling, 50-innerStep)
 	}
 	if horiz.wheeling == nil {
 		t.Fatal("vertical reversal stopped an unrelated horizontal ease")
@@ -2391,12 +2395,141 @@ func TestWheelTurnsSidewaysRow(t *testing.T) {
 		t.Fatalf("list motion %+v, row motion %+v; want the list to take the wheel", list.wheeling, row.wheeling)
 	}
 
+	// Reaching an edge of a scrollable vertical list never diverts a vertical
+	// wheel turn into a nested horizontal row.
 	list.wheeling = nil
+	list.offset.Y = 0
+	row.offset.X = 100
+	w.wheelLast = time.Time{}
+	w.wheel(at, 0, -1, true)
+	if row.wheeling != nil || list.wheeling != nil {
+		t.Fatalf("at vertical edge: row motion %+v, list motion %+v; want neither moving", row.wheeling, list.wheeling)
+	}
+
+	row.offset.X = 0
 	list.size.Height = 400    // nothing to scroll vertically
 	w.wheelLast = time.Time{} // a new scroll
+	// A touchpad's vertical swipe never turns sideways.
+	w.wheelBegin()
+	w.wheel(at, 0, 10, false)
+	w.wheelEnd()
+	if row.offset.X != 0 || list.offset.Y != 0 {
+		t.Fatalf("touchpad vertical swipe moved row=%v list=%v, want 0/0", row.offset.X, list.offset.Y)
+	}
+
 	w.wheel(at, 0, 1, true)
 	if row.wheeling == nil || row.wheeling.To.X != 45 || list.wheeling != nil {
 		t.Fatalf("row motion %+v, list motion %+v; want the row easing to 45", row.wheeling, list.wheeling)
 	}
+}
 
+// TestWheelLatchLifecycle checks that scroll ownership ends cleanly on
+// touchpad gesture end, pointer leave, and view deletion, does not leak
+// across unrelated views or resurrect expired latches, and is not stolen
+// by an OnWheel view sliding under the pointer.
+func TestWheelLatchLifecycle(t *testing.T) {
+	eng := engine.Start(noopPlatform{}, func(*core.Scope) core.Node { return core.View{} }, engine.Options{})
+	t.Cleanup(eng.Close)
+	visible := driver.ViewStyle{Opacity: 1}
+	root := &view{id: 1, kind: driver.KindView, style: visible, frame: driver.Bounds{Size: driver.Size{Width: 600, Height: 400}}}
+	left := &view{
+		id: 2, kind: driver.KindScroll, style: visible, parent: root,
+		frame: driver.Bounds{Origin: driver.Point{X: 0, Y: 0}, Size: driver.Size{Width: 300, Height: 400}},
+		size:  driver.Size{Width: 300, Height: 1200},
+	}
+	right := &view{
+		id: 3, kind: driver.KindScroll, style: visible, parent: root,
+		frame: driver.Bounds{Origin: driver.Point{X: 300, Y: 0}, Size: driver.Size{Width: 300, Height: 400}},
+		size:  driver.Size{Width: 300, Height: 1200},
+	}
+	root.children = []*view{left, right}
+	w := &window{
+		engine:   eng,
+		root:     1,
+		views:    []*view{nil, root, left, right},
+		animator: driver.NewAnimator(func(driver.Event) {}),
+		ticking:  true,
+	}
+	atLeft := driver.Point{X: 100, Y: 100}
+	atRight := driver.Point{X: 400, Y: 100}
+
+	// 1. After wheelEnd, a smooth scroll over another view targets that view
+	// instead of staying stuck on left.
+	w.wheelBegin()
+	w.wheel(atLeft, 0, 20, false)
+	if left.offset.Y != 20 {
+		t.Fatalf("left offset = %v, want 20", left.offset.Y)
+	}
+	w.wheelEnd()
+	w.wheel(atRight, 0, 15, false)
+	if right.offset.Y != 15 || left.offset.Y != 20 {
+		t.Fatalf("after wheelEnd: left=%v right=%v, want 20/15", left.offset.Y, right.offset.Y)
+	}
+
+	// 2. Pointer leave breaks both gesture and notch latches, while leaving
+	// w.wheeled set when a touchpad glide is still in flight.
+	w.wheelBegin()
+	w.wheel(atLeft, 0, 10, false)
+	h := registerWindow(w)
+	w.handle = h
+	t.Cleanup(func() { windowHandles.Delete(h) })
+	leaveCallback(0, h)
+	if w.wheelGesture || !w.wheelLast.IsZero() || w.wheeled != nil {
+		t.Fatalf("leave without glide left gesture=%v last=%v wheeled=%v", w.wheelGesture, w.wheelLast, w.wheeled)
+	}
+	w.wheelBegin()
+	w.wheel(atLeft, 0, 10, false)
+	w.wheelDecelerate(0, 0, 2000, true)
+	if left.glide == nil || w.wheelMotion == nil || w.wheelGesture {
+		t.Fatalf("after decelerate: glide=%v motion=%v gesture=%v", left.glide, w.wheelMotion, w.wheelGesture)
+	}
+	leaveCallback(0, h)
+	if w.wheeled != left || w.wheelMotion == nil {
+		t.Fatalf("leave during glide cleared wheeled=%v motion=%v", w.wheeled, w.wheelMotion)
+	}
+	w.stopWheelGlide()
+
+	// 3. Deleting the latched view mid-scroll clears w.wheeled cleanly.
+	w.wheelBegin()
+	w.wheel(atLeft, 0, 10, false)
+	w.delete(left)
+	if w.wheeled != nil || !w.wheelLast.IsZero() {
+		t.Fatalf("delete left wheeled=%v last=%v, want nil/zero", w.wheeled, w.wheelLast)
+	}
+	w.wheel(atRight, 0, 10, false)
+	if right.offset.Y != 25 {
+		t.Fatalf("after deleting left, right offset = %v, want 25", right.offset.Y)
+	}
+
+	// 4. An OnWheel child sliding under the pointer does not steal an active
+	// touchpad gesture on right, while Ctrl+wheel still reaches OnWheel.
+	onWheel := &view{
+		id: 4, kind: driver.KindView, style: visible, parent: right,
+		events: 1 << driver.EventWheel,
+		frame:  driver.Bounds{Size: driver.Size{Width: 300, Height: 400}},
+	}
+	w.views = append(w.views, onWheel)
+	w.wheelBegin()
+	w.wheel(atRight, 0, 10, false) // right owns the gesture before onWheel appears
+	right.children = []*view{onWheel}
+	if w.wheelTaken(0, atRight, 0, 10, true) {
+		t.Fatal("OnWheel child stole an active touchpad scroll from its scroll view")
+	}
+	if !w.wheelTaken(gdkControl, atRight, 0, -wheelNotch, false) {
+		t.Fatal("Ctrl+wheel did not reach OnWheel view")
+	}
+	right.children = nil
+	w.wheelEnd()
+
+	// 5. An expired latch followed by a no-op turn at an edge is not resurrected.
+	right.offset.Y = 0
+	right.wheeling = nil
+	w.wheel(atRight, 0, 1, true)
+	w.wheelLast = time.Time{} // expire the latch
+	right.wheeling = nil
+	right.offset.Y = 0
+	w.wheel(atRight, 0, -1, true) // at top edge: cannot move
+	if w.wheeled != nil || !w.wheelLast.IsZero() {
+		t.Fatalf("no-op turn after expiry left wheeled=%v last=%v, want nil/zero", w.wheeled, w.wheelLast)
+	}
 }

@@ -369,6 +369,11 @@ func leaveCallback(controller uintptr, data uintptr) {
 		return
 	}
 	w.pointerIn = false
+	w.wheelGesture = false
+	w.wheelLast = time.Time{}
+	if w.wheelMotion == nil {
+		w.wheeled = nil
+	}
 	if w.caption.pressed == caption.None {
 		w.setCaptionHover(caption.None)
 	}
@@ -642,7 +647,24 @@ func scrollBeginCallback(_, data uintptr) {
 func (w *window) wheelBegin() {
 	w.stopWheelGlide()
 	w.wheeled = nil
+	w.wheelLast = time.Time{}
+	w.wheelGesture = true
 	w.wheelTaker = nil // the scroll finds its view anew
+}
+
+// scrollEndCallback follows a touchpad's fingers lifting, ending the
+// scroll gesture's view latch even when no glide follows.
+func scrollEndCallback(_, data uintptr) {
+	if w := windowOf(data); w != nil && !w.ignoreTestInput() {
+		w.wheelEnd()
+	}
+}
+
+// wheelEnd ends a touchpad scroll gesture when its fingers lift so the
+// next scroll outside the gesture finds its view anew, while keeping
+// wheeled for the decelerate callback that follows.
+func (w *window) wheelEnd() {
+	w.wheelGesture = false
 }
 
 // scrollDecelerateCallback follows a touchpad's fingers lifting at a
@@ -665,6 +687,7 @@ func scrollDecelerateCallback(controller uintptr, vx, vy float64, data uintptr) 
 // points per second, gliding the scroll view it moved or reporting the
 // end's velocity to a view taking OnWheel; a scroll view glides only for deltas inPoints, as a touchpad's are.
 func (w *window) wheelDecelerate(state uint32, vx, vy float64, inPoints bool) {
+	w.wheelEnd()
 	if state&gdkControl != 0 {
 		return
 	}
@@ -699,6 +722,14 @@ func (w *window) wheelTaken(state uint32, p driver.Point, dx, dy float64, touchp
 		if root == nil {
 			return false
 		}
+		if state&gdkControl == 0 {
+			if touchpad && w.wheelGesture && w.wheeled != nil && !w.wheeled.deleted {
+				return false
+			}
+			if !touchpad && w.wheelLatched(scrollsAt(root, p, nil), true, math.Abs(dx) > math.Abs(dy), time.Now()) != nil {
+				return false
+			}
+		}
 		under, _ := viewsAt(root, p, func(v *view) bool { return v.kind == driver.KindScroll || v.events.Has(driver.EventWheel) }, nil)
 		if len(under) == 0 || under[len(under)-1].kind == driver.KindScroll {
 			return false
@@ -707,6 +738,10 @@ func (w *window) wheelTaken(state uint32, p driver.Point, dx, dy float64, touchp
 		if touchpad {
 			w.wheelTaker = v
 			began = true
+		}
+		w.wheelLast = time.Time{}
+		if w.wheelMotion == nil {
+			w.wheeled = nil
 		}
 	}
 	ev := w.wheelEventAt(v, p, state)
@@ -910,6 +945,7 @@ func (w *window) setupPointerInputs(widget, handle uintptr) {
 	scroll := gtkEventControllerScrollNew(scrollBothAxes | scrollKinetic)
 	gSignalConnect(scroll, "scroll", cbScroll, handle)
 	gSignalConnect(scroll, "scroll-begin", cbScrollBegin, handle)
+	gSignalConnect(scroll, "scroll-end", cbScrollEnd, handle)
 	gSignalConnect(scroll, "decelerate", cbScrollDecelerate, handle)
 	gtkWidgetAddController(widget, scroll)
 }
@@ -1792,8 +1828,9 @@ const (
 	gdkTouchpadHold  = 28
 	gdkScrollSmooth  = 4
 
-	gdkTouchpadPhaseBegin = 0
-	gdkTouchpadPhaseEnd   = 2
+	gdkTouchpadPhaseBegin  = 0
+	gdkTouchpadPhaseEnd    = 2
+	gdkTouchpadPhaseCancel = 3
 
 	scrollBothAxes       = 3 // GTK_EVENT_CONTROLLER_SCROLL_BOTH_AXES
 	scrollKinetic        = 8 // GTK_EVENT_CONTROLLER_SCROLL_KINETIC
@@ -1971,9 +2008,10 @@ func (w *window) shieldTouchpadHold(phase int32, evMS uint32, now time.Time) {
 	case gdkTouchpadPhaseBegin:
 		w.wheelBegin()
 		w.shieldScroll.hold(evMS, now)
-	case gdkTouchpadPhaseEnd:
+	case gdkTouchpadPhaseEnd, gdkTouchpadPhaseCancel:
 		if !w.shieldScroll.moved {
 			w.shieldScroll.reset()
+			w.wheelEnd()
 		}
 	}
 }
@@ -2003,6 +2041,7 @@ func (w *window) shieldScrollEvent(state uint32, at driver.Point, dx, dy float64
 			}
 			w.wheelEventKnown(state, at, dx, dy, true, gdkScrollEventGetUnit != nil)
 		}
+		w.wheelEnd()
 		if vx, vy, ok := w.shieldScroll.stop(evMS, now); ok {
 			w.wheelDecelerate(state, vx, vy, true)
 		}

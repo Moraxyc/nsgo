@@ -29,6 +29,7 @@ package linux
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"runtime"
 	"slices"
@@ -429,9 +430,13 @@ type window struct {
 	// its glide after the touchpad's fingers lifted.
 	wheeled     *view
 	wheelMotion *scrollbar.Motion
-	// wheelLast is when the last wheel turn or touchpad scroll came, which
-	// keeps wheel notches on wheeled (wheelLatched).
-	wheelLast time.Time
+	// wheelLast is when the last wheel turn or touchpad scroll came,
+	// wheelHoriz whether its raw axis was horizontal, and wheelGesture
+	// whether a touchpad scroll gesture is in progress between scroll-begin
+	// and scroll-end/decelerate (wheelLatched).
+	wheelLast    time.Time
+	wheelHoriz   bool
+	wheelGesture bool
 	// roles are the accessible roles of the views the batch being applied
 	// creates (access.go).
 	roles           map[driver.NodeID]int32
@@ -1360,6 +1365,8 @@ func (w *window) shutdown(forced bool) {
 	w.clearWaylandParent()
 	w.restoreMenuFocus()
 	w.shieldScroll.reset()
+	w.wheelGesture = false
+	w.wheelLast = time.Time{}
 	if forced {
 		w.closeEngine(true)
 		engine.SyncStorage()
@@ -2367,6 +2374,7 @@ func (w *window) delete(v *view) {
 			w.wheelMotion = nil
 		}
 		w.wheeled = nil
+		w.wheelLast = time.Time{}
 	}
 	if w.wheelTaker == v {
 		w.wheelTaker = nil
@@ -2585,36 +2593,47 @@ func (w *window) moveOffset(v *view, offset driver.Point) {
 }
 
 // wheel scrolls the innermost scroll view under at that can move in the
-// wheel's direction. dx and dy are GTK's scroll deltas in points. A
-// mouse wheel's turns ease there (wheelEase) unless the user turned
-// animation effects off; a touchpad's follow the fingers.
+// wheel's direction. dx and dy are discrete wheel notches when eased is
+// true, and surface points when eased is false. A mouse wheel's turns
+// ease there (wheelEase) unless the user turned animation effects off;
+// a touchpad's follow the fingers.
 func (w *window) wheel(at driver.Point, dx, dy float64, eased bool) {
 	root := w.view(w.root)
 	if root == nil {
 		return
 	}
 	w.stopWheelGlide()
-	if dy != 0 {
+	if eased {
+		w.wheelGesture = false
+	}
+	under := scrollsAt(root, at, nil)
+	now := time.Now()
+	horiz := math.Abs(dx) > math.Abs(dy)
+	latched := w.wheelLatched(under, eased, horiz, now)
+	if latched == nil && dy != 0 {
 		hitScrolls, _ := viewsAt(root, at, func(v *view) bool {
 			return v.kind == driver.KindScroll || v.kind == driver.KindInput && v.textView != 0
 		}, nil)
 		if n := len(hitScrolls); n > 0 && hitScrolls[n-1].kind == driver.KindInput {
 			if w.wheelInput(hitScrolls[n-1], dy, eased) {
+				w.wheeled = nil
+				w.wheelLast = time.Time{}
 				return
 			}
 		}
 	}
-	under := scrollsAt(root, at, nil)
-	now := time.Now()
-	if v := w.wheelLatched(under, eased, now); v != nil {
-		under = []*view{v}
+	if latched != nil {
+		under = []*view{latched}
+		w.wheelLast = now
+	} else {
+		w.wheeled = nil
+		w.wheelLast = time.Time{}
 	}
-	w.wheelLast = now
 	if eased && dx == 0 && wheelSideways(under, dy) {
 		dx, dy = dy, 0
 	}
 	if eased && !w.motionReduced() {
-		w.wheelEase(under, dx, dy)
+		w.wheelEase(under, dx, dy, horiz, now)
 		return
 	}
 	for _, v := range slices.Backward(under) {
@@ -2645,6 +2664,8 @@ func (w *window) wheel(at driver.Point, dx, dy float64, eased bool) {
 		w.interruptScrollAnimation(v) // the wheel takes over
 		if w.scrollTo(v, offset) {
 			w.wheeled = v
+			w.wheelLast = now
+			w.wheelHoriz = horiz
 			w.wheelTurned(v, v.offset.X-from.X+v.offset.Y-from.Y)
 			return
 		}
@@ -2658,21 +2679,25 @@ const wheelLatchGap = 200 * time.Millisecond
 
 // wheelLatched is the scroll view a wheel turn or touchpad scroll at now
 // stays on, or nil when it finds its view anew among under, innermost
-// last: a touchpad's scroll stays on the view it moved until the fingers
-// land again (wheelBegin), and wheel notches while they come within
-// wheelLatchGap and the pointer stays over it, so a view the content
-// brings under the pointer does not take a scroll already going. A
-// latched view at its edge takes the scroll without moving, as no other
-// view moves in the same scroll.
-func (w *window) wheelLatched(under []*view, notches bool, now time.Time) *view {
+// last: an active touchpad gesture (between wheelBegin and wheelEnd)
+// stays on the view it moved however long it pauses, while wheel notches
+// (and smooth scrolls outside a gesture) stay on it while they come
+// within wheelLatchGap and the pointer stays over it, matching the wheel
+// axis for notches, so a view the content brings under the pointer does
+// not take a scroll already going. A latched view at its edge takes the
+// scroll without moving, as no other view moves in the same scroll.
+func (w *window) wheelLatched(under []*view, notches, horiz bool, now time.Time) *view {
 	v := w.wheeled
 	if v == nil || v.deleted {
 		return nil
 	}
-	if !notches {
+	if !notches && w.wheelGesture {
 		return v
 	}
 	if now.Sub(w.wheelLast) > wheelLatchGap || !slices.Contains(under, v) {
+		return nil
+	}
+	if notches && w.wheelHoriz != horiz {
 		return nil
 	}
 	return v
@@ -2680,7 +2705,7 @@ func (w *window) wheelLatched(under []*view, notches bool, now time.Time) *view 
 
 // wheelSideways reports whether a mouse wheel's vertical turn of dy moves a
 // horizontal scroll view among under, innermost last, as no view scrolling
-// vertically there can move by it: a row that only scrolls sideways takes the
+// vertically there can scroll: a row that only scrolls sideways takes the
 // wheel, as on the web and in GTK's own scrolled windows.
 func wheelSideways(under []*view, dy float64) bool {
 	if dy == 0 {
@@ -2691,21 +2716,27 @@ func wheelSideways(under []*view, dy float64) bool {
 		if v.scroll.Behavior.NoScroll {
 			continue
 		}
-		d := v.wheelDelta(0, dy, true)
-		if v.scroll.Horizontal && !v.scroll.Zooms() {
-			d = v.wheelDelta(dy, 0, true)
+		if v.scroll.Zooms() {
+			ylo, yhi := scrollbar.ZoomAxisLimits(&v.scroll, v.frame.Size, v.size, v.zoomScale(), false)
+			if yhi > ylo {
+				return false
+			}
+			continue
 		}
+		if !v.scroll.Horizontal {
+			lo, hi := scrollbar.Limits(&v.scroll, v.frame.Size, v.size, false)
+			if hi > lo {
+				return false
+			}
+			continue
+		}
+		d := v.wheelDelta(dy, 0, true)
 		base, _ := scrollbar.WheelBase(&v.scroll, v.frame.Size, v.size, v.zoomScale(), v.offset, v.wheeling, d, false)
 		to := base
 		to.X += d.X
-		to.Y += d.Y
-		if v.clampOffset(to, false) == base {
-			continue
+		if v.clampOffset(to, false) != base {
+			sideways = true
 		}
-		if d.X == 0 {
-			return false
-		}
-		sideways = true
 	}
 	return sideways
 }

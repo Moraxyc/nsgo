@@ -299,8 +299,7 @@ func absPoints(v driver.Points) driver.Points {
 // Scroll turns the wheel 20 points at a time, 16 ms apart.
 func (t *testSurface) Scroll(at driver.Point, delta driver.Point) error {
 	t.scripted(func() {
-		t.w.stopWheelGlide()
-		t.w.wheelTaker = nil
+		t.w.wheelBegin()
 	})
 	n := int(max(absPoints(delta.X), absPoints(delta.Y))/20) + 1
 	for range n {
@@ -308,6 +307,7 @@ func (t *testSurface) Scroll(at driver.Point, delta driver.Point) error {
 		time.Sleep(16 * time.Millisecond)
 	}
 	t.scripted(func() {
+		t.w.wheelEnd()
 		if v := t.w.wheelTaker; v != nil && !v.deleted {
 			ev := t.w.wheelEventAt(v, at, 0)
 			ev.Phase, ev.Precise = driver.GestureEnded, true

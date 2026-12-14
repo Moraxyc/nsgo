@@ -36,6 +36,7 @@ var (
 	cbGestureEnd       uintptr
 	cbScroll           uintptr
 	cbScrollBegin      uintptr
+	cbScrollEnd        uintptr
 	cbScrollDecelerate uintptr
 	cbKeyPressed       uintptr
 	cbKeyReleased      uintptr
@@ -67,6 +68,7 @@ var (
 	cbWebMotion              uintptr
 	cbWebScroll              uintptr
 	cbWebScrollBegin         uintptr
+	cbWebScrollEnd           uintptr
 	cbWebScrollDecelerate    uintptr
 	cbWebDownloadStarted     uintptr
 	cbWebDownloadDestination uintptr
@@ -154,6 +156,7 @@ func init() {
 	cbGestureEnd = newCallback(gestureEndCallback)
 	cbScroll = newCallback(scrollCallback)
 	cbScrollBegin = newCallback(scrollBeginCallback)
+	cbScrollEnd = newCallback(scrollEndCallback)
 	cbScrollDecelerate = newCallback(scrollDecelerateCallback)
 	cbKeyPressed = newCallback(keyPressedCallback)
 	cbKeyReleased = newCallback(keyReleasedCallback)

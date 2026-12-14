@@ -200,7 +200,7 @@ func (w *window) stopWheelScrolls(under []*view, target *view) {
 // going where they were; a reversed turn moves on from where the view
 // shows, and a reversed view the turn does not move stops there and
 // settles as the wheel rests.
-func (w *window) wheelEase(under []*view, dx, dy float64) {
+func (w *window) wheelEase(under []*view, dx, dy float64, horiz bool, now time.Time) {
 	var reversed []*view
 	var target *view
 	var targetBase, targetTo driver.Point
@@ -235,8 +235,10 @@ func (w *window) wheelEase(under []*view, dx, dy float64) {
 		return
 	}
 	w.interruptScrollAnimation(target) // the wheel takes over
-	target.wheeling = &scrollbar.OffsetAnimation{From: target.offset, To: targetTo, Start: time.Now()}
+	target.wheeling = &scrollbar.OffsetAnimation{From: target.offset, To: targetTo, Start: now}
 	w.wheeled = target
+	w.wheelLast = now
+	w.wheelHoriz = horiz
 	w.wheelTurned(target, targetTo.X-targetBase.X+targetTo.Y-targetBase.Y)
 }
 
