@@ -605,6 +605,9 @@ func copyStillRGBA(img uintptr) (*StillRGBA, error) {
 	if w <= 0 || h <= 0 {
 		return nil, errors.New("apple: image has no pixels")
 	}
+	if int64(w) > math.MaxInt/4/int64(h) {
+		return nil, svgdecode.ErrTooLarge
+	}
 	bitmapsLoaded.Do(loadBitmaps)
 	const premultipliedLast = 1
 	ctx := cgBitmapContextCreate(0, uintptr(w), uintptr(h), 8, uintptr(w*4), srgb, premultipliedLast)

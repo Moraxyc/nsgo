@@ -44,6 +44,9 @@ func readImageIO(ctx context.Context, r raster.Request) (driver.DecodedImage, er
 	if err != nil {
 		return d, err
 	}
+	if w > math.MaxInt32 || h > math.MaxInt32 {
+		return d, driver.ErrImageTooLarge
+	}
 	width, height := int(math.Round(w)), int(math.Round(h))
 	if err := r.CheckSize(width, height); err != nil {
 		return d, err

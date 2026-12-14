@@ -100,7 +100,7 @@ ui.Image{
 
 ## 不依赖视图解码
 
-`core.DecodeImage` 和 `core.DecodeImageFile` 在任意 goroutine 上用平台自带的解码器解码位图（Apple 平台用 ImageIO，Linux 用 glycin，Windows 用 WIC），按 EXIF 方向摆正并输出预乘 sRGB；Linux 和 Windows 会回退到 Go 解码器。`core.ProbeImage` 和 `core.ProbeImageFile` 不请求帧，只读出摆正后的尺寸：
+`core.DecodeImage` 和 `core.DecodeImageFile` 在任意 goroutine 上用平台自带的解码器解码位图（Apple 平台用 ImageIO，Linux 用 glycin，Windows 用 WIC），按 EXIF 方向摆正并输出预乘 sRGB；Linux 和 Windows 会回退到 Go 解码器，其余目标返回 `core.ErrImageDecodeUnsupported`。`core.ProbeImage` 和 `core.ProbeImageFile` 不请求帧，只读出摆正后的尺寸：
 
 ```go
 decoded, err := core.DecodeImageFile(ctx, path, core.DecodeImageOptions{MaxEdge: 1024})

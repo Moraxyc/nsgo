@@ -125,7 +125,7 @@ Set `Format` to `gpu.FormatRGBA8UnormSRGB` for sRGB sampling, `AlphaMode` to `gp
 
 ## Decode without a view
 
-`core.DecodeImage` and `core.DecodeImageFile` decode a raster image off the main thread with the platform's native decoder (ImageIO on Apple platforms, glycin on Linux and WIC on Windows), upright by its EXIF orientation and in premultiplied sRGB; Linux and Windows fall back to the Go codecs. `core.ProbeImage` and `core.ProbeImageFile` read the upright dimensions without decoding a frame:
+`core.DecodeImage` and `core.DecodeImageFile` decode a raster image off the main thread with the platform's native decoder (ImageIO on Apple platforms, glycin on Linux and WIC on Windows), upright by its EXIF orientation and in premultiplied sRGB; Linux and Windows fall back to the Go codecs, and other targets return `core.ErrImageDecodeUnsupported`. `core.ProbeImage` and `core.ProbeImageFile` read the upright dimensions without decoding a frame:
 
 ```go
 decoded, err := core.DecodeImageFile(ctx, path, core.DecodeImageOptions{MaxEdge: 1024})

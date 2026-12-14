@@ -15,7 +15,7 @@ import (
 type imageDecodeHost struct{}
 
 func init() {
-	driver.ImageDecodeHost = raster.Host{Native: imageDecodeHost{}, Fallback: gofallback.Read}
+	driver.ImageDecodeHost = raster.Host{Native: imageDecodeHost{}, Fallback: gofallback.Reader{}}
 }
 
 func (imageDecodeHost) ReadRaster(ctx context.Context, r raster.Request) (driver.DecodedImage, error) {

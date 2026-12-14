@@ -25,6 +25,14 @@ func (s stubNative) ReadRaster(ctx context.Context, r raster.Request) (driver.De
 	return s.fn(ctx, r)
 }
 
+type stubFallback struct {
+	fn func(context.Context, raster.Request, error) (driver.DecodedImage, error)
+}
+
+func (s stubFallback) ReadFallback(ctx context.Context, r raster.Request, nativeErr error) (driver.DecodedImage, error) {
+	return s.fn(ctx, r, nativeErr)
+}
+
 func testPNG(t *testing.T, w, h int, c color.RGBA) []byte {
 	t.Helper()
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
@@ -69,7 +77,7 @@ func TestHostNativeFirstThenGoFallback(t *testing.T) {
 			nativeCalls++
 			return driver.DecodedImage{}, errors.New("native declined")
 		}},
-		Fallback: gofallback.Read,
+		Fallback: gofallback.Reader{},
 	}
 
 	d, err := h.DecodeImage(context.Background(), raw, 0, 1<<20)
@@ -105,10 +113,10 @@ func TestHostSkipsFallbackOnTooLargeAndRejectsSVG(t *testing.T) {
 		Native: stubNative{fn: func(_ context.Context, r raster.Request) (driver.DecodedImage, error) {
 			return driver.DecodedImage{}, driver.ErrImageTooLarge
 		}},
-		Fallback: func(ctx context.Context, r raster.Request, nativeErr error) (driver.DecodedImage, error) {
+		Fallback: stubFallback{fn: func(ctx context.Context, r raster.Request, nativeErr error) (driver.DecodedImage, error) {
 			fallbackCalls++
 			return gofallback.Read(ctx, r, nativeErr)
-		},
+		}},
 	}
 	if _, err := h.DecodeImage(context.Background(), raw, 0, 100); !errors.Is(err, driver.ErrImageTooLarge) {
 		t.Fatalf("DecodeImage too-large err = %v, want ErrImageTooLarge", err)

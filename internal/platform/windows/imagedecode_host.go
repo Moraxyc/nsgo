@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"image"
+	"math"
 	"os"
 	"runtime"
 	"unsafe"
@@ -20,7 +21,11 @@ import (
 type imageDecodeHost struct{}
 
 func init() {
-	driver.ImageDecodeHost = raster.Host{Native: imageDecodeHost{}, Fallback: gofallback.Read}
+	driver.ImageDecodeHost = raster.Host{Native: imageDecodeHost{}, Fallback: gofallback.Reader{}}
+}
+
+func isAnimatedWebPHeader(h []byte) bool {
+	return len(h) >= 30 && string(h[12:16]) == "VP8X" && h[20]&0x02 != 0
 }
 
 func (imageDecodeHost) ReadRaster(ctx context.Context, r raster.Request) (driver.DecodedImage, error) {
@@ -29,7 +34,9 @@ func (imageDecodeHost) ReadRaster(ctx context.Context, r raster.Request) (driver
 		return d, driver.ErrImageDecodeUnsupported
 	}
 	format := imagedecode.Sniff(r.Header)
-	if format == imagedecode.WebP && !wicMayDecodeWebP() {
+	// GIF and animated WebP frame 0 may occupy a sub-rectangle of the logical
+	// canvas; let gofallback report the logical dimensions and composite frame 0.
+	if format == imagedecode.GIF || (format == imagedecode.WebP && (!wicMayDecodeWebP() || isAnimatedWebPHeader(r.Header))) {
 		return d, driver.ErrImageDecodeUnsupported
 	}
 	factory, closeFactory, err := openWICFactory()
@@ -45,14 +52,17 @@ func (imageDecodeHost) ReadRaster(ctx context.Context, r raster.Request) (driver
 			genericRead                    = 0x80000000
 			wicDecodeMetadataCacheOnDemand = 0
 		)
-		if hr := factory.call(
+		pathUTF16 := wide(r.Path)
+		hr := factory.call(
 			wicFactoryCreateDecoderFromFilename,
-			uintptr(unsafe.Pointer(wide(r.Path))),
+			uintptr(unsafe.Pointer(pathUTF16)),
 			0,
 			genericRead,
 			wicDecodeMetadataCacheOnDemand,
 			uintptr(unsafe.Pointer(&decoder)),
-		); failed(hr) || decoder == nil {
+		)
+		runtime.KeepAlive(pathUTF16)
+		if failed(hr) || decoder == nil {
 			return d, hresultError("wic: CreateDecoderFromFilename", hr)
 		}
 		closeDecoder = decoder.release
@@ -118,6 +128,9 @@ func (imageDecodeHost) ReadRaster(ctx context.Context, r raster.Request) (driver
 	}
 	if err := ctx.Err(); err != nil {
 		return driver.DecodedImage{}, err
+	}
+	if int64(outW) > math.MaxUint32/4 || int64(outW)*int64(outH) > math.MaxUint32/4 {
+		return driver.DecodedImage{}, driver.ErrImageTooLarge
 	}
 	pix := make([]byte, outW*outH*4)
 	if hr := source.call(wicSourceCopyPixels, 0, uintptr(outW)*4, uintptr(len(pix)), uintptr(unsafe.Pointer(&pix[0]))); failed(hr) {

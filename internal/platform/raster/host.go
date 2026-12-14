@@ -5,19 +5,22 @@ import (
 	"context"
 	"errors"
 	"image"
+	"math"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
 	"github.com/nsgo-dev/nsgo/internal/platform/imageload"
 	"github.com/nsgo-dev/nsgo/internal/platform/svgdecode"
 )
 
-// Host adapts one native reader to driver.ImageByteDecoder. Keeping the reader
-// behind an interface lets the linker drop it when the app never calls core.
+// Host adapts one native reader to driver.ImageByteDecoder. Keeping both
+// readers behind interfaces lets the linker drop them when the app never calls core.
 type Host struct {
 	Native interface {
 		ReadRaster(context.Context, Request) (driver.DecodedImage, error)
 	}
-	Fallback func(context.Context, Request, error) (driver.DecodedImage, error)
+	Fallback interface {
+		ReadFallback(context.Context, Request, error) (driver.DecodedImage, error)
+	}
 }
 
 // Request carries either Data or an absolute Path. Header is the leading bytes
@@ -67,7 +70,7 @@ func (h Host) read(ctx context.Context, r Request) (driver.DecodedImage, error) 
 	}
 	d, err := h.Native.ReadRaster(ctx, r)
 	if err != nil && h.Fallback != nil && ctx.Err() == nil && !errors.Is(err, driver.ErrImageTooLarge) && !errors.Is(err, svgdecode.ErrTooLarge) {
-		d, err = h.Fallback(ctx, r, err)
+		d, err = h.Fallback.ReadFallback(ctx, r, err)
 	}
 	if ctx.Err() != nil {
 		return driver.DecodedImage{}, ctx.Err()
@@ -82,6 +85,9 @@ func (h Host) read(ctx context.Context, r Request) (driver.DecodedImage, error) 
 func (r Request) CheckSize(width, height int) error {
 	if width <= 0 || height <= 0 {
 		return image.ErrFormat
+	}
+	if !r.Probe && int64(width) > int64(math.MaxInt/4)/int64(height) {
+		return driver.ErrImageTooLarge
 	}
 	if r.MaxPixels > 0 && int64(width) > r.MaxPixels/int64(height) {
 		return driver.ErrImageTooLarge

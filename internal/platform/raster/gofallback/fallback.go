@@ -15,6 +15,14 @@ import (
 	"github.com/nsgo-dev/nsgo/internal/platform/raster"
 )
 
+// Reader adapts Read to raster.Host's fallback interface so minimal apps
+// that never call core.DecodeImage or ProbeImage drop the fallback codecs.
+type Reader struct{}
+
+func (Reader) ReadFallback(ctx context.Context, r raster.Request, nativeErr error) (driver.DecodedImage, error) {
+	return Read(ctx, r, nativeErr)
+}
+
 // Read decodes or probes r with imagedecode and applies JPEG EXIF orientation.
 func Read(ctx context.Context, r raster.Request, nativeErr error) (driver.DecodedImage, error) {
 	var d driver.DecodedImage
@@ -62,6 +70,9 @@ func Read(ctx context.Context, r raster.Request, nativeErr error) (driver.Decode
 	img, err := imagedecode.Decode(r.Data, imagedecode.Options{Layout: imagedecode.RGBA, Still: true})
 	if err != nil {
 		return driver.DecodedImage{}, err
+	}
+	if len(img.Frames) == 0 {
+		return driver.DecodedImage{}, image.ErrFormat
 	}
 	d.Image = &image.RGBA{Pix: img.Frames[0].Pix, Stride: 4 * img.Width, Rect: image.Rect(0, 0, img.Width, img.Height)}
 	if turn > 1 {

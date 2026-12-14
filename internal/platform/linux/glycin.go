@@ -277,10 +277,7 @@ func glycinDecodeLoader(loader uintptr, r decodeRequest) (pic *picture, err erro
 		return nil, driver.ErrImageTooLarge
 	}
 	tw, th := r.decodeSize(w, h)
-	maxOut := int64(imagedecode.MaxBitmapPixels)
-	if r.maxPixels > maxOut {
-		maxOut = r.maxPixels
-	}
+	maxOut := max(r.maxPixels, int64(imagedecode.MaxBitmapPixels))
 	if int64(tw) > maxOut/int64(th) {
 		return nil, fmt.Errorf("%w: %d×%d pixels", imagedecode.ErrTooLarge, tw, th)
 	}
