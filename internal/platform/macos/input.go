@@ -44,10 +44,11 @@ type input struct {
 	embedded   bool // in a host's view, whose app's accent is the host's
 	// applying is a change made here, clipping an insertion cut to
 	// maxLength, editing an edit allowed and not reported yet, focusing a
-	// field taking the focus.
+	// field taking the focus, caretAtEnd a programmatic focus placing the
+	// caret at the end.
 	applying, clipping, editing, focusing, caretAtEnd bool
-	keyMods                               uint // of the key a text view handles
-	pendingSelection                      *driver.TextRange
+	keyMods                                           uint // of the key a text view handles
+	pendingSelection                                  *driver.TextRange
 	// Multiline scrolling: applied counts ItemScrollTo commands applied; lastScroll* deduplicate bounds-change notifications.
 	scrollApplied     uint32
 	lastScroll        driver.Point
@@ -481,6 +482,9 @@ func (in *input) selection() (driver.TextRange, bool) {
 		return driver.TextRange{}, false
 	}
 	r := objc.Send[apple.NSRange](e, selSelectedRange)
+	if r.Location == nsNotFound {
+		return driver.TextRange{}, false
+	}
 	return driver.TextRange{Start: int(r.Location), End: int(r.Location + r.Length)}, true
 }
 
@@ -808,14 +812,18 @@ func (in *input) focusChanged(focused bool) {
 		in.styleEditor()
 		if r := in.pendingSelection; r != nil {
 			in.pendingSelection = nil
+			prevApplying := in.applying
+			in.applying = true
 			in.selectRange(*r)
+			in.applying = prevApplying
 		} else if in.caretAtEnd && !in.multiline {
 			in.caretAtEnd = false
 			if e := in.editor(); e != 0 {
 				n := objc.Send[uint](e.Send(selString), selLength)
+				prevApplying := in.applying
 				in.applying = true
 				e.Send(selSetSelRange, apple.NSRange{Location: n})
-				in.applying = false
+				in.applying = prevApplying
 			}
 		}
 	} else {
@@ -1082,9 +1090,11 @@ func (in *input) focus() {
 	if e := in.editor(); e != 0 && !in.multiline && !pending {
 		n := objc.Send[uint](e.Send(selString), selLength)
 		if r, ok := in.selection(); !ok || r.Start != int(n) || r.End != int(n) {
+			prevApplying := in.applying
 			in.applying = true
 			e.Send(selSetSelRange, apple.NSRange{Location: n})
-			in.applying = false
+			in.applying = prevApplying
+			in.fs.SetSelection(driver.TextRange{Start: int(n), End: int(n)})
 		}
 	}
 }
@@ -1556,19 +1566,32 @@ func inputLayout(self objc.ID, cmd objc.SEL) {
 	want := apple.Rect(x, y, w, h)
 	if objc.Send[apple.CGRect](in.field, selFrame) != want {
 		// Resizing an active single-line NSTextField can make AppKit restart
-		// its field editor and re-select all text; keep the active selection.
+		// its field editor and re-select all text; keep the active selection
+		// without reporting AppKit's transient select-all or disturbing an
+		// active IME composition.
 		var saved driver.TextRange
 		preserve := in.stillEditing()
 		if preserve {
-			saved, preserve = in.selection()
-		}
-		in.field.Send(selSetFrame, want)
-		if preserve && in.stillEditing() {
-			if cur, ok := in.selection(); ok && cur != saved {
-				in.applying = true
-				in.selectRange(saved)
-				in.applying = false
+			if e := in.editor(); e != 0 && objc.Send[bool](e, selHasMarkedText) {
+				preserve = false
+			} else {
+				saved, preserve = in.selection()
 			}
+		}
+		if preserve {
+			prevApplying := in.applying
+			in.applying = true
+			in.field.Send(selSetFrame, want)
+			if in.stillEditing() {
+				if e := in.editor(); e == 0 || !objc.Send[bool](e, selHasMarkedText) {
+					if cur, ok := in.selection(); ok && cur != saved {
+						in.selectRange(saved)
+					}
+				}
+			}
+			in.applying = prevApplying
+		} else {
+			in.field.Send(selSetFrame, want)
 		}
 	}
 	if v.surface != nil {

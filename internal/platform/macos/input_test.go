@@ -1238,9 +1238,11 @@ func TestFocusPrefilledFieldWithoutPriorLayoutKeepsCaretAtEnd(t *testing.T) {
 			}
 		}
 
-		// Resizing the field while focused keeps a mid-text caret intact.
+		// Resizing the field while focused keeps a mid-text caret intact
+		// without emitting a transient select-all event or desyncing fs.Selection.
 		mid := driver.TextRange{Start: 4, End: 4}
 		v.input.setSelection(mid)
+		selEvents = nil
 		v.native.Send(selSetFrame, apple.Rect(0, 0, 320, 36))
 		cfg.Content = driver.Bounds{Size: driver.Size{Width: 320, Height: 36}}
 		v.configure(&cfg)
@@ -1248,8 +1250,82 @@ func TestFocusPrefilledFieldWithoutPriorLayoutKeepsCaretAtEnd(t *testing.T) {
 		if got, ok := v.input.selection(); !ok || got != mid {
 			t.Fatalf("selection after resize = %+v (ok=%v), want %+v", got, ok, mid)
 		}
+		if got := v.input.fs.Selection(); got != mid {
+			t.Errorf("fs.Selection after resize = %+v, want %+v", got, mid)
+		}
+		if len(selEvents) != 0 {
+			t.Errorf("resize emitted unexpected selection events: %+v", selEvents)
+		}
+
+		// A non-empty selection range is also preserved across resize.
+		span := driver.TextRange{Start: 2, End: 6}
+		v.input.setSelection(span)
+		selEvents = nil
+		v.native.Send(selSetFrame, apple.Rect(0, 0, 280, 36))
+		cfg.Content = driver.Bounds{Size: driver.Size{Width: 280, Height: 36}}
+		v.configure(&cfg)
+		v.native.Send(sel("layoutSubtreeIfNeeded"))
+		if got, ok := v.input.selection(); !ok || got != span {
+			t.Fatalf("selection range after resize = %+v (ok=%v), want %+v", got, ok, span)
+		}
+		if len(selEvents) != 0 {
+			t.Errorf("range resize emitted unexpected selection events: %+v", selEvents)
+		}
 
 		window.Send(selMakeFirstResponer, objc.ID(0))
 		s.delete(v, false)
+	})
+
+	t.Run("masked-and-empty", func(t *testing.T) {
+		onMain(func() {
+			loadAppKit()
+			window := objc.ID(apple.Class("NSWindow")).Send(selAlloc).Send(sel("initWithContentRect:styleMask:backing:defer:"),
+				apple.Rect(0, 0, 400, 200), uint(0), uint(2), false)
+			window.Send(sel("setReleasedWhenClosed:"), false)
+			defer window.Send(selRelease)
+			root := window.Send(sel("contentView"))
+
+			s := &surface{window: window, native: root, views: make([]*view, 3), animator: driver.NewAnimator(func(driver.Event) {})}
+			for _, tc := range []struct {
+				id     driver.NodeID
+				masked bool
+				text   string
+			}{
+				{1, true, "secret-token"},
+				{2, false, ""},
+			} {
+				v := s.create(driver.KindInput, tc.id)
+				s.views[v.id] = v
+				v.input.fs.Dispatch = func(driver.Event) {}
+				root.Send(selAddSubview, v.native)
+				v.native.Send(selSetFrame, apple.Rect(0, 0, 240, 36))
+				cfg := driver.InputConfig{
+					Masked:  tc.masked,
+					Style:   driver.TextStyle{Font: driver.Font{Size: 14, Weight: 400}, Color: driver.RGB(0)},
+					Content: driver.Bounds{Size: driver.Size{Width: 240, Height: 36}},
+				}
+				v.configure(&cfg)
+				v.input.value(tc.text, 0)
+				v.input.focus()
+				v.native.Send(sel("layoutSubtreeIfNeeded"))
+
+				if !v.input.stillEditing() || !v.input.focused {
+					t.Fatalf("masked=%v text=%q did not stay focused", tc.masked, tc.text)
+				}
+				wantEnd := driver.TextRange{Start: len(tc.text), End: len(tc.text)}
+				if got, ok := v.input.selection(); !ok || got != wantEnd {
+					t.Fatalf("masked=%v text=%q selection after focus = %+v (ok=%v), want %+v", tc.masked, tc.text, got, ok, wantEnd)
+				}
+				v.native.Send(selSetFrame, apple.Rect(0, 0, 300, 36))
+				cfg.Content = driver.Bounds{Size: driver.Size{Width: 300, Height: 36}}
+				v.configure(&cfg)
+				v.native.Send(sel("layoutSubtreeIfNeeded"))
+				if got, ok := v.input.selection(); !ok || got != wantEnd {
+					t.Fatalf("masked=%v text=%q selection after resize = %+v (ok=%v), want %+v", tc.masked, tc.text, got, ok, wantEnd)
+				}
+				window.Send(selMakeFirstResponer, objc.ID(0))
+				s.delete(v, false)
+			}
+		})
 	})
 }
