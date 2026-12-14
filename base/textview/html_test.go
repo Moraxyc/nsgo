@@ -299,8 +299,11 @@ func TestHTMLSpans(t *testing.T) {
 	checkHTML(t, `<span style="color: #336699; background-color: red">a</span> <font color="#abc">b</font>`,
 		p(Span{Content: text("a"), Color: core.RGB(0x336699), Background: core.RGB(0xff0000)}, Text{" "},
 			Span{Content: text("b"), Color: core.RGB(0xaabbcc)}))
-	checkHTML(t, `<span data-mx-spoiler="plot" class="x">a</span>`,
-		p(Span{Content: text("a"), Attributes: map[string]string{"data-mx-spoiler": "plot"}}))
+	checkHTML(t, `<font color="bogus" style="color: red">c</font>`,
+		p(Span{Content: text("c"), Color: core.RGB(0xff0000)}))
+	checkHTML(t, `<span data-mx-spoiler="plot" class="x">a</span> <span data-mx-spoiler="">b</span>`,
+		p(Span{Content: text("a"), Attributes: map[string]string{"data-mx-spoiler": "plot"}}, Text{" "},
+			Span{Content: text("b"), Attributes: map[string]string{"data-mx-spoiler": ""}}))
 	// A span that gives no color and no data is its content.
 	checkHTML(t, `<span class="x" title="t">a <b>b</b></span>`, p(Text{"a "}, Strong{text("b")}))
 	checkBlocks(t, "md", Parse(`<span style="color: red">**a**</span>`).Blocks,

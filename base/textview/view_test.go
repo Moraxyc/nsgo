@@ -541,6 +541,8 @@ func TestTextViewPluginsDrawCodeBlocks(t *testing.T) {
 
 func TestTextViewColorsSpansAndRevealsSpoilers(t *testing.T) {
 	text, bar, red := core.RGB(0x101010), core.RGB(0x808080), core.RGB(0xe01b24)
+	hiddenColor := core.SetColor(bar.Faded(0))
+	var opened []string
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		return textview.TextView{
 			Document: textview.Document{Blocks: []textview.Block{textview.Paragraph{Content: []textview.Inline{
@@ -548,10 +550,16 @@ func TestTextViewColorsSpansAndRevealsSpoilers(t *testing.T) {
 				textview.Text{Text: " then "},
 				textview.Spoiler{Content: []textview.Inline{textview.Text{Text: "secret"}}, Reason: "plot"},
 				textview.Text{Text: " and "},
-				textview.Spoiler{Content: []textview.Inline{textview.Span{Content: []textview.Inline{textview.Text{Text: "red"}}, Color: red}, textview.Mark{Content: []textview.Inline{textview.Text{Text: "marked"}}}}},
+				textview.Spoiler{Content: []textview.Inline{
+					textview.Span{Content: []textview.Inline{textview.Text{Text: "red"}}, Color: red},
+					textview.Mark{Content: []textview.Inline{textview.Text{Text: "marked"}}},
+					textview.Link{URL: "https://example.com", Content: []textview.Inline{textview.Strong{Content: []textview.Inline{textview.Text{Text: "linked"}}}}},
+				}},
 			}}}},
+			OnLinkPress: func(ev textview.LinkPressEvent) { opened = append(opened, ev.URL) },
 			Styles: textview.Styles{
 				textview.PartRoot:    {Color: text},
+				textview.PartLink:    {Color: core.RGB(0x0066cc), TextDecoration: core.TextDecorationUnderline},
 				textview.PartSpoiler: {Background: bar},
 			},
 		}
@@ -560,13 +568,17 @@ func TestTextViewColorsSpansAndRevealsSpoilers(t *testing.T) {
 		t.Errorf("span color = %08x, want 336699ff", got)
 	}
 	hidden := app.Span("text:secret")
-	if hidden.Style.Color != bar || hidden.Background.Color != bar {
-		t.Errorf("hidden spoiler color %08x on %08x, want both %08x", hidden.Style.Color, hidden.Background.Color, bar)
+	if hidden.Style.Color != hiddenColor || hidden.Background.Color != bar {
+		t.Errorf("hidden spoiler color %08x on %08x, want %08x on %08x", hidden.Style.Color, hidden.Background.Color, hiddenColor, bar)
 	}
-	// What the content asks for stays under the bar until it is revealed.
-	for _, chars := range []string{"red", "marked"} {
-		if sp := app.Span("text:" + chars); sp.Style.Color != bar || sp.Background.Color != bar {
-			t.Errorf("hidden %s color %08x on %08x, want both %08x", chars, sp.Style.Color, sp.Background.Color, bar)
+	// What the content asks for (colors, marks, decorations) stays hidden until revealed.
+	for _, chars := range []string{"red", "marked", "linked"} {
+		sp := app.Span("text:" + chars)
+		if sp.Style.Color != hiddenColor || sp.Background.Color != bar {
+			t.Errorf("hidden %s color %08x on %08x, want %08x on %08x", chars, sp.Style.Color, sp.Background.Color, hiddenColor, bar)
+		}
+		if sp.Style.Decoration != 0 {
+			t.Errorf("hidden %s decoration = %v, want none", chars, sp.Style.Decoration)
 		}
 	}
 	app.Press("text:secret")
@@ -575,9 +587,130 @@ func TestTextViewColorsSpansAndRevealsSpoilers(t *testing.T) {
 	if shown.Style.Color != text || shown.Background.Color != 0 {
 		t.Errorf("revealed spoiler color %08x on %08x, want %08x on none", shown.Style.Color, shown.Background.Color, text)
 	}
-	app.Press("text:red")
+	// First press on a hidden linked spoiler reveals it without firing OnLinkPress.
+	app.Press("text:linked")
 	app.Settle()
+	if len(opened) != 0 {
+		t.Fatalf("pressing hidden link fired OnLinkPress: %v", opened)
+	}
 	if got := app.SpanStyle("text:red").Color; got != red {
 		t.Errorf("revealed span color %08x, want %08x", got, red)
 	}
+	if got := app.Span("text:linked").Style.Decoration; got != core.TextDecorationUnderline {
+		t.Errorf("revealed link decoration = %v, want underline", got)
+	}
+	app.Press("text:linked")
+	app.Settle()
+	if len(opened) != 1 || opened[0] != "https://example.com" {
+		t.Errorf("pressing revealed link opened %v, want [https://example.com]", opened)
+	}
+}
+
+func TestTextViewSpoilerEdgeCases(t *testing.T) {
+	// Default unstyled PartSpoiler falls back to the text's color for its bar.
+	t.Run("unstyled_bar_uses_text_color", func(t *testing.T) {
+		text := core.RGB(0x222222)
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			return textview.TextView{
+				Document: textview.Document{Blocks: []textview.Block{textview.Paragraph{Content: []textview.Inline{
+					textview.Spoiler{Content: []textview.Inline{textview.Text{Text: "plain"}}},
+				}}}},
+				Styles: textview.Styles{textview.PartRoot: {Color: text}},
+			}
+		})
+		sp := app.Span("text:plain")
+		if sp.Style.Color != text || sp.Background.Color != text {
+			t.Errorf("unstyled hidden spoiler = %08x on %08x, want both %08x", sp.Style.Color, sp.Background.Color, text)
+		}
+	})
+
+	// Translucent PartSpoiler background keeps text alpha at zero so it cannot double-composite visibly.
+	t.Run("translucent_bar_hides_text_alpha", func(t *testing.T) {
+		bar := core.RGBA(0x333333, 0.55)
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			return textview.TextView{
+				Document: textview.Document{Blocks: []textview.Block{textview.Paragraph{Content: []textview.Inline{
+					textview.Spoiler{Content: []textview.Inline{textview.Text{Text: "faded"}}},
+				}}}},
+				Styles: textview.Styles{textview.PartSpoiler: {Background: bar}},
+			}
+		})
+		sp := app.Span("text:faded")
+		if sp.Style.Color&0xff != 0 || sp.Background.Color != bar {
+			t.Errorf("translucent spoiler = %08x on %08x, want alpha 0 on %08x", sp.Style.Color, sp.Background.Color, bar)
+		}
+	})
+
+	// Reveal state survives streaming prefix growth and resets when replaced by a different spoiler.
+	t.Run("reveal_resets_on_content_change", func(t *testing.T) {
+		text, bar := core.RGB(0x101010), core.RGB(0x808080)
+		var secret *core.Signal[string]
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			secret = core.NewSignal(cx, "sec")
+			return textview.TextView{
+				DocumentFunc: func() textview.Document {
+					return textview.Document{Blocks: []textview.Block{textview.Paragraph{Content: []textview.Inline{
+						textview.Spoiler{Content: []textview.Inline{textview.Text{Text: secret.Get()}}},
+					}}}}
+				},
+				Styles: textview.Styles{
+					textview.PartRoot:    {Color: text},
+					textview.PartSpoiler: {Background: bar},
+				},
+			}
+		})
+		app.Press("text:sec")
+		app.Settle()
+		if got := app.Span("text:sec").Background.Color; got != 0 {
+			t.Fatalf("revealed spoiler bg = %08x, want 0", got)
+		}
+		// Streaming growth keeps it revealed.
+		secret.Set("secret")
+		app.Settle()
+		if got := app.Span("text:secret").Background.Color; got != 0 {
+			t.Errorf("grown spoiler bg = %08x, want 0 (should stay revealed)", got)
+		}
+		// Replacing with a new spoiler hides it again.
+		secret.Set("different")
+		app.Settle()
+		if got := app.Span("text:different").Background.Color; got != bar {
+			t.Errorf("replaced spoiler bg = %08x, want %08x (should reset to hidden)", got, bar)
+		}
+	})
+
+	// An inline attachment inside a hidden spoiler blocks its own press and reveals the spoiler on press.
+	t.Run("attachment_blocks_own_press_and_reveals", func(t *testing.T) {
+		bar := core.RGB(0x808080)
+		var imagePresses int
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			return textview.TextView{
+				Document: textview.Document{Blocks: []textview.Block{textview.Paragraph{Content: []textview.Inline{
+					textview.Spoiler{Content: []textview.Inline{textview.Image{Src: "cat.png", Alt: "cat", Width: core.Pt(40), Height: core.Pt(40)}}},
+				}}}},
+				OnImagePress: func(textview.Image) { imagePresses++ },
+				Styles:       textview.Styles{textview.PartSpoiler: {Background: bar}},
+			}
+		})
+		// While hidden, the image is transparent inside a bar view that takes the reveal press.
+		img := app.Find("cat")
+		barView := img.Parent.Parent
+		if barView.Style.Background != bar {
+			t.Fatalf("hidden attachment bar background = %08x, want %08x", barView.Style.Background, bar)
+		}
+		if img.Parent.Style.Opacity != 0 {
+			t.Errorf("hidden attachment inner opacity = %v, want 0", img.Parent.Style.Opacity)
+		}
+		// Pressing at the image's location hits the bar (revealing the spoiler), not OnImagePress.
+		app.Press("cat")
+		app.Settle()
+		if imagePresses != 0 {
+			t.Fatalf("pressing hidden attachment fired OnImagePress %d times", imagePresses)
+		}
+		// After reveal, pressing the image fires OnImagePress.
+		app.Press("cat")
+		app.Settle()
+		if imagePresses != 1 {
+			t.Errorf("pressing revealed attachment fired OnImagePress %d times, want 1", imagePresses)
+		}
+	})
 }

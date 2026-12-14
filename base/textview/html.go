@@ -1049,22 +1049,22 @@ func markColor(n *html.Node) core.Color {
 func spanOf(n *html.Node) (Span, bool) {
 	var s Span
 	for _, a := range n.Attr {
-		if strings.HasPrefix(a.Key, "data-") {
+		if a.Namespace == "" && strings.HasPrefix(a.Key, "data-") {
 			if s.Attributes == nil {
 				s.Attributes = map[string]string{}
 			}
 			s.Attributes[a.Key] = a.Val
 		}
 	}
-	color, ok := "", false
 	if n.Data == "font" {
-		color, ok = attr(n, "color")
+		if v, ok := attr(n, "color"); ok {
+			s.Color, _ = parseCSSColor(v)
+		}
 	}
-	if !ok {
-		color, ok = styleProperty(n, "color")
-	}
-	if ok {
-		s.Color, _ = parseCSSColor(color)
+	if s.Color == 0 {
+		if v, ok := styleProperty(n, "color"); ok {
+			s.Color, _ = parseCSSColor(v)
+		}
 	}
 	if v, ok := styleProperty(n, "background-color"); ok {
 		s.Background, _ = parseCSSColor(v)

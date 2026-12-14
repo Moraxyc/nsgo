@@ -1458,26 +1458,103 @@ func (c inlineContext) in(r *renderer, p Part) inlineContext {
 	return c
 }
 
-// spoilers are which of a text's spoilers are revealed, by their order in
-// it; next counts them through a run of its spans.
+// spoilers are which of a text's spoilers are revealed, by their order and
+// identity in it; next counts them through a run of its spans.
 type spoilers struct {
-	revealed *core.Signal[map[int]bool]
+	revealed *core.Signal[map[int]revealedSpoiler]
 	next     int
 }
 
-func newSpoilers(cx *core.Scope) *spoilers {
-	return &spoilers{revealed: core.NewSignalFunc(cx, map[int]bool(nil), func(a, b map[int]bool) bool { return false })}
+type revealedSpoiler struct {
+	reason string
+	body   string
 }
 
-func (s *spoilers) reveal(i int) {
-	s.revealed.Update(func(m map[int]bool) map[int]bool {
+type hiddenAttachmentKey struct {
+	spoiler int
+	slot    int
+	key     revealedSpoiler
+}
+
+func (hiddenAttachmentKey) inline() {}
+
+func newSpoilers(cx *core.Scope) *spoilers {
+	return &spoilers{revealed: core.NewSignalFunc(cx, map[int]revealedSpoiler(nil), maps.Equal[map[int]revealedSpoiler])}
+}
+
+func (s *spoilers) isRevealed(i int, key revealedSpoiler) bool {
+	prev, ok := s.revealed.Get()[i]
+	return ok && prev.reason == key.reason && (key.body == prev.body || (prev.body != "" && strings.HasPrefix(key.body, prev.body)))
+}
+
+func (s *spoilers) reveal(i int, key revealedSpoiler) {
+	s.revealed.Update(func(m map[int]revealedSpoiler) map[int]revealedSpoiler {
 		m = maps.Clone(m)
 		if m == nil {
-			m = map[int]bool{}
+			m = map[int]revealedSpoiler{}
 		}
-		m[i] = true
+		m[i] = key
 		return m
 	})
+}
+
+func spoilerKey(s Spoiler) revealedSpoiler {
+	var b strings.Builder
+	writeSpoilerIdentity(&b, s.Content)
+	return revealedSpoiler{reason: s.Reason, body: b.String()}
+}
+
+func writeSpoilerIdentity(b *strings.Builder, content []Inline) {
+	for _, in := range content {
+		switch in := in.(type) {
+		case Text:
+			b.WriteString(in.Text)
+		case Code:
+			b.WriteString(in.Code)
+		case Keyboard:
+			b.WriteString(in.Text)
+		case Math:
+			b.WriteString(in.TeX)
+		case Image:
+			b.WriteByte(1)
+			b.WriteString(in.Src)
+			b.WriteByte(2)
+			b.WriteString(in.Alt)
+		case Break:
+			b.WriteByte('\n')
+		case FootnoteReference:
+			b.WriteByte('[')
+			b.WriteString(strconv.Itoa(in.Index))
+			b.WriteByte(']')
+		case Strong:
+			writeSpoilerIdentity(b, in.Content)
+		case Emphasis:
+			writeSpoilerIdentity(b, in.Content)
+		case Strikethrough:
+			writeSpoilerIdentity(b, in.Content)
+		case Underline:
+			writeSpoilerIdentity(b, in.Content)
+		case Mark:
+			writeSpoilerIdentity(b, in.Content)
+		case Span:
+			writeSpoilerIdentity(b, in.Content)
+		case Spoiler:
+			writeSpoilerIdentity(b, in.Content)
+		case Superscript:
+			writeSpoilerIdentity(b, in.Content)
+		case Subscript:
+			writeSpoilerIdentity(b, in.Content)
+		case Small:
+			writeSpoilerIdentity(b, in.Content)
+		case Link:
+			writeSpoilerIdentity(b, in.Content)
+		case Custom:
+			b.WriteByte(3)
+			b.WriteString(in.Name)
+			b.WriteByte(4)
+			in.write(b)
+		}
+	}
 }
 
 // hasSpoiler reports whether content holds a spoiler.
@@ -1661,27 +1738,32 @@ func (r *renderer) spans(out []core.Span, content []Inline, c inlineContext, kee
 }
 
 // spoiler appends s's spans to out. Revealed, they are its content's. Hidden,
-// they are in PartSpoiler with their text and decorations in its
-// background's color, their attachments unseen and untouchable, the
-// reason's tooltip over them, and any press reveals s.
+// they are in PartSpoiler with their text and decorations hidden over its
+// background, their attachments unseen behind the bar and taking no presses of
+// their own, the reason's tooltip over them, and any press reveals s.
 func (r *renderer) spoiler(out []core.Span, s Spoiler, c inlineContext, keep *keeper) []core.Span {
 	var reveal func(core.PressEvent)
+	idx := -1
+	key := spoilerKey(s)
 	if sp := c.spoilers; sp != nil {
-		i := sp.next
+		idx = sp.next
 		sp.next++
-		if sp.revealed.Get()[i] {
+		if sp.isRevealed(idx, key) {
 			return r.spans(out, s.Content, c, keep)
 		}
-		reveal = func(core.PressEvent) { sp.reveal(i) }
+		i := idx
+		reveal = func(core.PressEvent) { sp.reveal(i, key) }
 	}
 	hidden := c.in(r, PartSpoiler)
 	hidden.link = reveal
+	partClass := r.class(PartSpoiler)
 	bar := func() core.Color {
-		st := hidden.style()
-		if st.Background == 0 {
-			return st.Color
+		if ps := r.style(PartSpoiler); ps.Background != 0 {
+			return ps.Background
+		} else if ps.Color != 0 {
+			return ps.Color
 		}
-		return st.Background
+		return c.style().Color
 	}
 	var tip core.Node
 	if s.Reason != "" && r.tv.SpoilerTooltip != nil {
@@ -1689,22 +1771,53 @@ func (r *renderer) spoiler(out []core.Span, s Spoiler, c inlineContext, keep *ke
 	}
 	from := len(out)
 	out = r.spans(out, s.Content, hidden, keep)
-	// The bar goes over what the content's own parts ask for, as a color
-	// or a mark inside the spoiler would otherwise show through.
+	// The bar goes over what the content's own parts ask for, as a color,
+	// decoration or mark inside the spoiler would otherwise show through.
 	for i := from; i < len(out); i++ {
 		sp := &out[i]
 		sp.OnPress, sp.OnLongPress, sp.Tooltip = reveal, nil, tip
-		style, styleFunc, attached := sp.Style, sp.StyleFunc, sp.Attachment != nil
+		if sp.Attachment != nil {
+			att := sp.Attachment
+			slot := i - from
+			sp.Attachment = keep.node(hidden.trail+"/att", hiddenAttachmentKey{spoiler: idx, slot: slot, key: key}, func() core.Node {
+				return core.View{
+					Class:   partClass,
+					OnPress: reveal,
+					Tooltip: tip,
+					StyleFunc: func() core.Style {
+						var st core.Style
+						st.CornerRadius = hidden.style().CornerRadius
+						if b := bar(); b != 0 {
+							st.Background = b
+						} else if partClass == "" {
+							st.DeferredColors = &core.DeferredColors{Background: core.CurrentColor}
+						}
+						return st
+					},
+					Children: []core.Node{
+						core.View{
+							Style:    core.Style{Opacity: core.Alpha(0), PointerEvents: core.PointerEventsNone},
+							Children: []core.Node{att},
+						},
+					},
+				}
+			})
+			continue
+		}
+		style, styleFunc := sp.Style, sp.StyleFunc
 		sp.Style, sp.StyleFunc = core.Style{}, func() core.Style {
 			st := style
 			if styleFunc != nil {
 				st = st.Merge(styleFunc())
 			}
-			if attached {
-				st.Opacity, st.PointerEvents = core.Alpha(0), core.PointerEventsNone
+			st.TextDecoration, st.TextDecorationColor = core.TextDecorationNone, 0
+			if b := bar(); b != 0 {
+				st.Color, st.Background, st.DeferredColors = core.SetColor(b.Faded(0)), b, nil
+			} else if partClass != "" {
+				st.Color, st.Background, st.DeferredColors = core.Transparent, 0, nil
 			} else {
-				b := bar()
-				st.Color, st.Background, st.TextDecorationColor = b, b, b
+				st.Color, st.Background = 0, 0
+				st.DeferredColors = &core.DeferredColors{Background: core.CurrentColor}
 			}
 			return st
 		}

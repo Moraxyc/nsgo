@@ -92,3 +92,22 @@ func TestTextViewTableHeadBorder(t *testing.T) {
 		t.Errorf("a body row's top border = %v, want 1", got)
 	}
 }
+
+func TestTextViewSpoilerBarOpaqueInLightAndDark(t *testing.T) {
+	each(t, func(t *testing.T, e core.Environment) {
+		app, _ := start(t, e, func(cx *core.Scope) core.Node {
+			return TextView{
+				Document: textview.Document{Blocks: []textview.Block{textview.Paragraph{Content: []textview.Inline{
+					textview.Spoiler{Content: []textview.Inline{textview.Text{Text: "hidden"}}},
+				}}}},
+			}
+		})
+		sp := app.Span("text:hidden")
+		if sp.Background.Color == 0 || sp.Background.Color&0xff != 0xff {
+			t.Errorf("spoiler bar background = %08x, want opaque non-zero", sp.Background.Color)
+		}
+		if sp.Style.Color&0xff != 0 {
+			t.Errorf("spoiler text color = %08x, want transparent", sp.Style.Color)
+		}
+	})
+}
