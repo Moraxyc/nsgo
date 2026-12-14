@@ -604,7 +604,7 @@ type App struct {
 	// canvasImages models the 64-source and byte-bounded unkept canvas image cache by key.
 	canvasImages   map[string]imageCacheEntry
 	canvasImageUse uint64
-	// tree is the surface steps act on and the model shows: the app's only one, or with a desktop environment its main window (main) once it opened. appTree is the app's own surface with a desktop environment, which opens the windows, nil without one; surfaces are the windows that have opened, and clear the windows and panels that are transparent, opened so or made so by SetWindowTransparent, which report it as a compositing desktop does (surfaceEnv).
+	// tree is the surface steps act on and the model shows: the app's only one, or with a desktop environment its main window (main) once it opened. appTree is the app's own surface with a desktop environment, which opens the windows, nil without one; surfaces are the windows that have opened, clear the windows and panels that are transparent, opened so or made so by SetWindowTransparent, and maximized the windows opened maximized, which report it as desktops do (surfaceEnv).
 	// Secondary surface models share this app's graph and clock. owner is
 	// the app that settles the graph and possesses app-wide services.
 	owner         *App
@@ -615,6 +615,7 @@ type App struct {
 	main          *core.Tree
 	surfaces      map[uint32]bool
 	clear         map[uint32]bool
+	maximized     map[uint32]bool
 	panels        map[uint32]*panelModel
 	// own are the changes SetWindowEnvironment made to one window's environment, by surface, which surfaceEnv applies over the app's until SetEnvironment sets every window's again.
 	own     map[uint32][]func(*driver.Environment)
@@ -1811,6 +1812,9 @@ func (a *App) surfaceEnv(surface *core.Tree, env driver.Environment) driver.Envi
 	env.ClipboardItems = true
 	env.ClipboardFiles = true
 	env.WindowTransparent = a.clear[surface.ID()]
+	if a.maximized[surface.ID()] {
+		env.Maximized = true
+	}
 	env.NativeWindow = driver.NativeHandle{}
 	env.PortalParent = ""
 	if p := a.panels[surface.ID()]; p != nil && p.hasFrame {

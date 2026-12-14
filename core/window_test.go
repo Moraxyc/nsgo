@@ -2048,36 +2048,85 @@ func TestTrayViewDarkFollowsBarNotAppAppearance(t *testing.T) {
 	}
 }
 
-// The main window SetMainView opens takes the maximized state the app function read from its storage, over Run's either way, and Run's without one.
+// The main window SetMainView opens takes the maximized state the app function read from its storage, over Run's either way, and Run's without one; constraints, saved frames, secondary windows and reopens all hold.
 func TestMainWindowOpensMaximizedAsTheAppFunctionSets(t *testing.T) {
+	saved := WindowFrame{X: 120, Y: 80, Move: true, Width: 900, Height: 700}
 	for _, tc := range []struct {
-		name     string
-		run, set *bool
-		want     bool
+		name        string
+		run, set    *bool
+		frame       WindowFrame
+		constraints WindowConstraints
+		want        bool
 	}{
-		{"set", nil, new(true), true},
-		{"unset over Run's", new(true), new(false), false},
-		{"Run's", new(true), nil, true},
-		{"none", nil, nil, false},
+		{"set", nil, new(true), WindowFrame{}, WindowConstraints{}, true},
+		{"set with saved frame", nil, new(true), saved, WindowConstraints{}, true},
+		{"unset over Run's", new(true), new(false), WindowFrame{}, WindowConstraints{}, false},
+		{"Run's", new(true), nil, WindowFrame{}, WindowConstraints{}, true},
+		{"none", nil, nil, WindowFrame{}, WindowConstraints{}, false},
+		{"NoMaximize wins", nil, new(true), WindowFrame{}, WindowConstraints{NoMaximize: true}, false},
+		{"NoResize wins", nil, new(true), WindowFrame{}, WindowConstraints{NoResize: true}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			main := WindowOptions{Width: 400, Height: 300}
+			main := WindowOptions{Width: 400, Height: 300, Constraints: tc.constraints}
 			if tc.run != nil {
 				main.Maximized = *tc.run
 			}
+			var other *Window
+			var firstFrame []bool
 			w := newWindowsWith(t, main, func(app *Scope) {
+				if tc.frame != (WindowFrame{}) {
+					app.SetMainWindowFrame(tc.frame)
+				}
 				if tc.set != nil {
 					app.SetMainWindowMaximized(*tc.set)
 				}
-				app.SetMainView(func(cx *Scope) Node { return View{} })
+				app.SetMainView(func(cx *Scope) Node {
+					cx.Effect(func() { firstFrame = append(firstFrame, cx.Env().Maximized()) })
+					return View{}
+				})
+				other = app.OpenWindow(WindowOptions{}, nil)
 			})
 			opened := w.take(0, driver.ItemOpenSurface)
-			if len(opened) != 1 {
-				t.Fatalf("opened %d surfaces, want the main window", len(opened))
+			if len(opened) != 2 {
+				t.Fatalf("opened %d surfaces, want the main window and another", len(opened))
 			}
-			if s := opened[0].Surface(); !s.Main || s.Maximized != tc.want {
+			s := opened[0].Surface()
+			if !s.Main || s.Maximized != tc.want {
 				t.Fatalf("the main window opened with Maximized %v, want %v", s.Maximized, tc.want)
+			}
+			if tc.frame != (WindowFrame{}) && (s.Frame != tc.frame || s.Width != tc.frame.Width || s.Height != tc.frame.Height) {
+				t.Fatalf("the main window opened with frame %+v size %vx%v, want %+v", s.Frame, s.Width, s.Height, tc.frame)
+			}
+			if o := opened[1].Surface(); o.ID != other.t.id || o.Maximized {
+				t.Fatalf("another window opened with Maximized %v, want false", o.Maximized)
+			}
+			w.commit()
+			if !slices.Equal(firstFrame, []bool{tc.want}) {
+				t.Fatalf("first frame saw Maximized %v, want [%v]", firstFrame, tc.want)
 			}
 		})
 	}
+
+	t.Run("reopen uses updated state", func(t *testing.T) {
+		var appScope *Scope
+		view := func(cx *Scope) Node { return View{} }
+		w := newWindowsWith(t, WindowOptions{Width: 400, Height: 300}, func(app *Scope) {
+			appScope = app
+			app.SetShutdownMode(ShutdownOnExplicit)
+			app.SetMainWindowMaximized(true)
+			app.SetMainView(view)
+		})
+		first := w.take(0, driver.ItemOpenSurface)
+		if len(first) != 1 || !first[0].Surface().Maximized {
+			t.Fatalf("first open = %+v, want maximized main window", first)
+		}
+		w.dispatch(first[0].Surface().ID, driver.Event{Kind: driver.EventWindowClose})
+		appScope.SetMainWindowMaximized(false)
+		appScope.SetMainView(view)
+		w.commit()
+		reopened := w.take(0, driver.ItemOpenSurface)
+		if len(reopened) != 1 || !reopened[0].Surface().Main || reopened[0].Surface().Maximized {
+			t.Fatalf("reopened = %+v, want unmaximized main window", reopened)
+		}
+	})
 }

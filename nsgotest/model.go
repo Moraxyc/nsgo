@@ -1461,6 +1461,12 @@ func (a *App) apply(b *driver.MountBatch) {
 				}
 				a.clear[it.Surface().ID] = true
 			}
+			if it.Surface().Maximized && it.Surface().Kind == driver.SurfaceWindow {
+				if a.maximized == nil {
+					a.maximized = map[uint32]bool{}
+				}
+				a.maximized[it.Surface().ID] = true
+			}
 		case driver.ItemOverlayPermission:
 			if it.On && a.OverlayPermission != core.OverlayGranted && a.OverlayPermission != core.OverlayUnavailable {
 				a.OverlaySettings++

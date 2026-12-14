@@ -432,3 +432,43 @@ func TestRequestRestartWithHonorsQuitRequestsAndAvailability(t *testing.T) {
 		t.Fatalf("approved RequestRestartWith: restarts=%d quits=%d", app.Restarts, app.Quits)
 	}
 }
+
+func TestSetMainWindowMaximized(t *testing.T) {
+	saved := desktop.WindowFrame{X: 80, Y: 60, Move: true, Width: 900, Height: 700}
+	var seen []bool
+	app := nsgotest.StartApp(t, func(cx *core.Scope) {
+		desktop.SetMainWindowFrame(cx, saved)
+		desktop.SetMainWindowMaximized(cx, true)
+		cx.SetMainView(func(win *core.Scope) core.Node {
+			win.Effect(func() { seen = append(seen, desktop.Maximized(win)) })
+			return core.Text{ContentFunc: func() string { return fmt.Sprintf("max=%v", desktop.Maximized(win)) }}
+		})
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+
+	app.Find("text:max=true")
+	if !slices.Equal(seen, []bool{true}) {
+		t.Fatalf("desktop.Maximized first frame = %v, want [true]", seen)
+	}
+	if len(app.Opened) != 1 || !app.Opened[0].Main || !app.Opened[0].Maximized || app.Opened[0].Frame != saved {
+		t.Fatalf("opened surfaces = %+v, want one maximized main window at %+v", app.Opened, saved)
+	}
+
+	// Non-desktop targets (web and mobile) ignore SetMainWindowMaximized and report Maximized false.
+	for _, env := range []core.Environment{
+		{OS: core.OSWeb, Idiom: core.IdiomDesktop},
+		{OS: core.OSIOS, Idiom: core.IdiomPhone},
+	} {
+		t.Run(fmt.Sprint(env.OS), func(t *testing.T) {
+			nonDesktop := nsgotest.StartApp(t, func(cx *core.Scope) {
+				desktop.SetMainWindowMaximized(cx, true)
+				cx.SetMainView(func(win *core.Scope) core.Node {
+					return core.Text{ContentFunc: func() string { return fmt.Sprintf("max=%v", desktop.Maximized(win)) }}
+				})
+			}, nsgotest.Environment(env))
+			nonDesktop.Find("text:max=false")
+			if len(nonDesktop.Opened) != 0 {
+				t.Fatalf("non-desktop opened %d surfaces, want 0", len(nonDesktop.Opened))
+			}
+		})
+	}
+}
