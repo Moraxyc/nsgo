@@ -129,3 +129,18 @@ cx.Speak("Guten Morgen", core.Voice{Lang: "de-DE", Rate: 0.8}, func(stopped bool
 - `Rate` and `Pitch` run from 0.5 to 2.
 - `cx.Voices("ja", ...)` lists installed voices.
 - `cx.Env().CanSpeak()` says whether the platform speaks. Mini programs only speak on WeChat, with a [plugin](building/mini-programs.md#good-to-know).
+
+## Video frames
+
+`core.ExtractVideoFrame` decodes a still frame of a local video file with the platform's own decoder. It needs no view and may run on any goroutine; macOS, iOS, tvOS, Windows, Linux and Android decode, and other targets return `core.ErrVideoFrameUnsupported`:
+
+```go
+frame, err := core.ExtractVideoFrame(ctx, path, core.VideoFrameOptions{At: time.Second, MaxEdge: 512})
+if err == nil {
+	thumbnail.Set(frame.Image)
+}
+```
+
+- `At` is the frame's position, zero or less the first frame and a position past the end the last; `MaxEdge` bounds the image's longer side in pixels, zero keeping the video's size.
+- `VideoFrame` carries the upright `Image`, the video's display `Width` and `Height` before `MaxEdge` scaled them, and its `Duration` (0 when unknown).
+- A file with no decodable video answers `core.ErrNoVideoFrame`.

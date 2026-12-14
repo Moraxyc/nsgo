@@ -123,3 +123,18 @@ cx.Speak("おはようございます", core.Voice{Lang: "ja-JP", Rate: 0.8}, fu
 - `Rate` 和 `Pitch` 的范围是 0.5 到 2。
 - `cx.Voices("ja", ...)` 列出已安装的语音。
 - `cx.Env().CanSpeak()` 说明平台能否朗读。小程序只有微信能朗读，需要[插件](building/mini-programs.md#须知)。
+
+## 视频帧
+
+`core.ExtractVideoFrame` 用平台自带的解码器解码本地视频文件的一帧静帧，不需要视图，可以在任意 goroutine 上调用；macOS、iOS、tvOS、Windows、Linux 和 Android 支持解码，其它平台返回 `core.ErrVideoFrameUnsupported`：
+
+```go
+frame, err := core.ExtractVideoFrame(ctx, path, core.VideoFrameOptions{At: time.Second, MaxEdge: 512})
+if err == nil {
+	thumbnail.Set(frame.Image)
+}
+```
+
+- `At` 是帧的位置，小于等于零取第一帧，超过结尾取最后一帧；`MaxEdge` 限制图片长边的像素数，为零保持视频原本尺寸。
+- `VideoFrame` 包含摆正后的 `Image`、被 `MaxEdge` 缩放前的显示 `Width` 和 `Height`，以及视频的 `Duration`（未知时为 0）。
+- 没有可解码视频的文件返回 `core.ErrNoVideoFrame`。
