@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 // Style is the length of a date or a time as CLDR's patterns write it.
@@ -119,7 +120,7 @@ func formatterOf(locale string, o DateOptions) *formatter {
 		i := find(locale)
 		d := dataAt(i)
 		lang, _, _ := strings.Cut(tables().names[i], "-")
-		f, _ = formatters.LoadOrStore(key, &formatter{data: d, lang: lang, items: parsePattern(cycled(d, pattern(withHour(d, locale), o), locale))})
+		f, _ = formatters.LoadOrStore(key, &formatter{data: d, lang: lang, items: parsePattern(patternFor(d, locale, o))})
 	}
 	return f.(*formatter)
 }
@@ -127,8 +128,28 @@ func formatterOf(locale string, o DateOptions) *formatter {
 // Pattern returns the CLDR pattern FormatDate writes for locale and o, as
 // "MMM d, y".
 func Pattern(locale string, o DateOptions) string {
-	d := dataAt(find(locale))
-	return cycled(d, pattern(withHour(d, locale), o), locale)
+	return patternFor(dataAt(find(locale)), locale, o)
+}
+
+// patternFor is the pattern of o in d, in any -u-hc- hour cycle of locale.
+func patternFor(d localeData, locale string, o DateOptions) string {
+	switch {
+	case o.Date != NoStyle && o.Time != NoStyle:
+		glue := d["AT."+styleNames[o.Date]]
+		if glue == "" {
+			glue = d["DT."+styleNames[o.Date]]
+		}
+		return strings.NewReplacer("{1}", d["D."+styleNames[o.Date]], "{0}", cycled(d, d["T."+styleNames[o.Time]], locale)).Replace(glue)
+	case o.Date != NoStyle:
+		return d["D."+styleNames[o.Date]]
+	case o.Time != NoStyle:
+		return cycled(d, d["T."+styleNames[o.Time]], locale)
+	}
+	skel := o.Skeleton
+	if skel == "" {
+		skel = "yMd"
+	}
+	return cycled(d, bestPattern(withHour(d, locale), skel), locale)
 }
 
 // withHour is d with the hour a -u-hc- of locale names as its own, which
@@ -157,23 +178,45 @@ func cycled(d localeData, pattern, locale string) string {
 	items := parsePattern(pattern)
 	twelve := h == 'h' || h == 'K'
 	period := func(it item) bool { return it.letter == 'a' || it.letter == 'b' || it.letter == 'B' }
-	hasPeriod, lastTime := false, -1
-	firstTime, seconds := -1, false
+	hasHour, hasMinute, hasSecond, hasPeriod, hasDate := false, false, false, false, false
+	firstTime, lastTime := -1, -1
 	for i, it := range items {
 		switch it.letter {
 		case 'a', 'b', 'B':
 			hasPeriod = true
-		case 'h', 'H', 'K', 'k', 'm', 's', 'S':
+		case 'h', 'H', 'K', 'k':
+			hasHour = true
 			if firstTime < 0 {
 				firstTime = i
 			}
 			lastTime = i
-			seconds = seconds || it.letter == 's'
+		case 'm':
+			hasMinute = true
+			if firstTime < 0 {
+				firstTime = i
+			}
+			lastTime = i
+		case 's':
+			hasSecond = true
+			if firstTime < 0 {
+				firstTime = i
+			}
+			lastTime = i
+		case 'S':
+			lastTime = i
+		case 'G', 'y', 'Y', 'u', 'M', 'L', 'd', 'D', 'E', 'c', 'e':
+			hasDate = true
 		}
 	}
-	if twelve && !hasPeriod && firstTime >= 0 {
-		skeleton := string(h) + "m"
-		if seconds {
+	if !hasHour {
+		return pattern
+	}
+	if twelve && !hasPeriod {
+		skeleton := string(h)
+		if hasMinute {
+			skeleton += "m"
+		}
+		if hasSecond {
 			skeleton += "s"
 		}
 		var b strings.Builder
@@ -181,7 +224,16 @@ func cycled(d localeData, pattern, locale string) string {
 			writeItem(&b, it)
 		}
 		b.WriteString(bestPattern(d, skeleton))
-		for _, it := range items[lastTime+1:] {
+		tail := items[lastTime+1:]
+		if len(tail) > 0 && tail[0].letter == 0 && strings.ContainsFunc(tail[0].text, unicode.IsLetter) {
+			if len(tail) == 1 && !hasDate {
+				tail = nil
+			} else if len(tail) > 1 && fieldOf[tail[1].letter] == ZoneField {
+				b.WriteByte(' ')
+				tail = tail[1:]
+			}
+		}
+		for _, it := range tail {
 			writeItem(&b, it)
 		}
 		return b.String()
@@ -201,9 +253,9 @@ func cycled(d localeData, pattern, locale string) string {
 			}
 			b.WriteString(strings.Repeat(string(h), n))
 		case period(it) && !twelve:
-		case it.letter == 0 && !twelve && i+1 < len(items) && period(items[i+1]):
+		case it.letter == 0 && !twelve && i+1 < len(items) && period(items[i+1]) && i+1 > firstTime:
 			b.WriteString(quote(strings.TrimRightFunc(it.text, isSpace)))
-		case it.letter == 0 && !twelve && i > 0 && period(items[i-1]):
+		case it.letter == 0 && !twelve && i > 0 && period(items[i-1]) && i-1 < firstTime:
 			b.WriteString(quote(strings.TrimLeftFunc(it.text, isSpace)))
 		case it.letter == 0:
 			b.WriteString(quote(it.text))
@@ -224,27 +276,6 @@ func writeItem(b *strings.Builder, it item) {
 }
 
 func isSpace(r rune) bool { return r == ' ' || r == '\u00a0' || r == '\u202f' }
-
-// pattern is the pattern of o in d.
-func pattern(d localeData, o DateOptions) string {
-	switch {
-	case o.Date != NoStyle && o.Time != NoStyle:
-		glue := d["AT."+styleNames[o.Date]]
-		if glue == "" {
-			glue = d["DT."+styleNames[o.Date]]
-		}
-		return strings.NewReplacer("{1}", d["D."+styleNames[o.Date]], "{0}", d["T."+styleNames[o.Time]]).Replace(glue)
-	case o.Date != NoStyle:
-		return d["D."+styleNames[o.Date]]
-	case o.Time != NoStyle:
-		return d["T."+styleNames[o.Time]]
-	}
-	skel := o.Skeleton
-	if skel == "" {
-		skel = "yMd"
-	}
-	return bestPattern(d, skel)
-}
 
 // item is a pattern's literal text, or a field: a letter repeated n times.
 type item struct {

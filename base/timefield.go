@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/nsgo-dev/nsgo/base/internal/parts"
@@ -132,23 +133,32 @@ type dayPeriods struct {
 	sep   string
 }
 
-// dayPeriodsOf reads lang's day periods from its 12-hour time pattern.
+// dayPeriodsOf reads lang's day periods: AM and PM names from CLDR, and
+// their position and separator from its 12-hour time pattern.
 func dayPeriodsOf(lang string) dayPeriods {
 	var p dayPeriods
-	for i, hour := range []int{9, 21} {
-		parts := i18n.FormatDateToParts(lang, time.Date(2026, 1, 5, hour, 0, 0, 0, time.UTC), i18n.DateOptions{Skeleton: "hm"})
-		at := slices.IndexFunc(parts, func(d i18n.DatePart) bool { return d.Field == i18n.DayPeriodField })
-		h := slices.IndexFunc(parts, func(d i18n.DatePart) bool { return d.Field == i18n.HourField })
-		if at < 0 || h < 0 {
-			return dayPeriods{}
+	for _, dp := range i18n.DayPeriods(lang, i18n.AbbreviatedName) {
+		switch dp.Type {
+		case "am":
+			p.names[0] = dp.Name
+		case "pm":
+			p.names[1] = dp.Name
 		}
-		p.names[i] = parts[at].Value
-		p.first = at < h
-		if p.first && at+1 < len(parts) && parts[at+1].Field == i18n.LiteralField {
-			p.sep = parts[at+1].Value
-		} else if !p.first && parts[at-1].Field == i18n.LiteralField {
-			p.sep = parts[at-1].Value
-		}
+	}
+	base, _, _ := strings.Cut(lang, "-u-")
+	base, _, _ = strings.Cut(base, "_u_")
+	parts := i18n.FormatDateToParts(base, time.Date(2026, 1, 5, 9, 0, 0, 0, time.UTC), i18n.DateOptions{Skeleton: "hm"})
+	at := slices.IndexFunc(parts, func(d i18n.DatePart) bool { return d.Field == i18n.DayPeriodField })
+	h := slices.IndexFunc(parts, func(d i18n.DatePart) bool { return d.Field == i18n.HourField })
+	if at < 0 || h < 0 {
+		p.sep = " "
+		return p
+	}
+	p.first = at < h
+	if p.first && at+1 < len(parts) && parts[at+1].Field == i18n.LiteralField {
+		p.sep = parts[at+1].Value
+	} else if !p.first && parts[at-1].Field == i18n.LiteralField {
+		p.sep = parts[at-1].Value
 	}
 	return p
 }
@@ -174,7 +184,8 @@ func (p dayPeriods) separator() string {
 }
 
 // period reports whether r types a day period, and which: a or p, or the
-// first letter of the language's own names.
+// first letter of the language's own names (case-insensitively, when the
+// two names start with different letters).
 func (p dayPeriods) period(r rune) (pm, ok bool) {
 	switch r {
 	case 'a', 'A':
@@ -182,9 +193,19 @@ func (p dayPeriods) period(r rune) (pm, ok bool) {
 	case 'p', 'P':
 		return true, true
 	}
+	lr := unicode.ToLower(r)
+	var first [2]rune
 	for i, name := range p.names {
-		if first, _ := utf8.DecodeRuneInString(name); name != "" && first == r && !strings.HasPrefix(p.names[1-i], string(r)) {
-			return i == 1, true
+		if name != "" {
+			f, _ := utf8.DecodeRuneInString(name)
+			first[i] = unicode.ToLower(f)
+		}
+	}
+	if first[0] != first[1] {
+		for i, f := range first {
+			if f != 0 && f == lr {
+				return i == 1, true
+			}
 		}
 	}
 	return false, false

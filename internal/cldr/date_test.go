@@ -74,23 +74,36 @@ func known(locale string, o DateOptions) bool {
 // locale's own with what ICU writes through Intl (Node 22).
 func TestFormatDateHourCycle(t *testing.T) {
 	at := time.UnixMilli(1767618429000).UTC()
+	midnight := time.Date(2026, 1, 5, 0, 7, 9, 0, time.UTC)
 	short := DateOptions{Time: ShortStyle}
 	for _, c := range []struct {
 		locale string
+		tm     time.Time
 		o      DateOptions
 		want   string
 	}{
-		{"zh-CN-u-hc-h12", short, "下午1:07"},
-		{"zh-CN-u-hc-h11", short, "下午1:07"},
-		{"zh-CN-u-hc-h12", DateOptions{Time: MediumStyle}, "下午1:07:09"},
-		{"zh-CN-u-hc-h12", DateOptions{Date: FullStyle, Time: ShortStyle}, "2026年1月5日星期一 下午1:07"},
-		{"ja-u-hc-h12", short, "午後1:07"},
-		{"de-u-hc-h12", short, "1:07 PM"},
-		{"fr-u-hc-h12", short, "1:07 PM"},
-		{"ko-u-hc-h23", short, "13:07"},
-		{"en-u-hc-h23", short, "13:07"},
+		{"zh-CN-u-hc-h12", at, short, "下午1:07"},
+		{"zh-CN-u-hc-h11", at, short, "下午1:07"},
+		{"zh-CN-u-hc-h11", midnight, short, "上午0:07"},
+		{"zh-CN-u-hc-h12", midnight, short, "上午12:07"},
+		{"zh-CN-u-hc-h12", at, DateOptions{Time: MediumStyle}, "下午1:07:09"},
+		{"zh-CN-u-hc-h12", at, DateOptions{Date: FullStyle, Time: ShortStyle}, "2026年1月5日星期一 下午1:07"},
+		{"zh-CN-u-hc-h12", at, DateOptions{Skeleton: "ms"}, "07:09"},
+		{"zh-CN-u-hc-h12", at, DateOptions{Skeleton: "H"}, "下午1时"},
+		{"ja-u-hc-h12", at, short, "午後1:07"},
+		{"ja-u-hc-h12", at, DateOptions{Time: FullStyle}, "午後1:07:09 GMT"},
+		{"fr-CA-u-hc-h12", at, DateOptions{Time: MediumStyle}, "1 h 07 min 09 s p.m."},
+		{"fr-CA-u-hc-h12", at, DateOptions{Time: LongStyle}, "1 h 07 min 09 s p.m. UTC"},
+		{"th-u-hc-h12", at, DateOptions{Time: FullStyle}, "1:07:09 PM GMT"},
+		{"de-u-hc-h12", at, short, "1:07 PM"},
+		{"fr-u-hc-h12", at, short, "1:07 PM"},
+		{"hu-u-hc-h12", at, short, "du. 1:07"},
+		{"ko-u-hc-h23", at, short, "13:07"},
+		{"ko-u-hc-h23", at, DateOptions{Date: FullStyle, Time: MediumStyle}, "2026년 1월 5일 월요일 13:07:09"},
+		{"en-u-hc-h23", at, short, "13:07"},
+		{"en-u-hc-h24", midnight, short, "24:07"},
 	} {
-		if got := FormatDate(c.locale, at, c.o); got != c.want {
+		if got := FormatDate(c.locale, c.tm, c.o); got != c.want {
 			t.Errorf("FormatDate(%q, %+v) = %q, want %q", c.locale, c.o, got, c.want)
 		}
 	}

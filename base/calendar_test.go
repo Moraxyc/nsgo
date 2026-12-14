@@ -82,8 +82,13 @@ func TestSegmentsWriteTheLanguagesDayPeriods(t *testing.T) {
 	}{
 		{"en", "04:25 PM", []TimeSegment{SegmentHour, SegmentMinute, SegmentPeriod}},
 		{"zh-Hans", "下午04:25", []TimeSegment{SegmentPeriod, SegmentHour, SegmentMinute}},
+		{"zh-Hant", "下午04:25", []TimeSegment{SegmentPeriod, SegmentHour, SegmentMinute}},
+		{"zh-Hans-u-hc-h23", "下午04:25", []TimeSegment{SegmentPeriod, SegmentHour, SegmentMinute}},
 		{"ja", "午後04:25", []TimeSegment{SegmentPeriod, SegmentHour, SegmentMinute}},
 		{"ko", "오후 04:25", []TimeSegment{SegmentPeriod, SegmentHour, SegmentMinute}},
+		{"ar", "04:25 م", []TimeSegment{SegmentHour, SegmentMinute, SegmentPeriod}},
+		{"hu", "du. 04:25", []TimeSegment{SegmentPeriod, SegmentHour, SegmentMinute}},
+		{"fr-CM", "04:25 soir", []TimeSegment{SegmentHour, SegmentMinute, SegmentPeriod}},
 	} {
 		e := newSegmentEditor(TimeOfDay{Hour: 16, Minute: 25}, TimeMinute, HourCycle12)
 		e.periods = dayPeriodsOf(c.lang)
@@ -100,6 +105,20 @@ func TestSegmentsWriteTheLanguagesDayPeriods(t *testing.T) {
 	}
 	if pm, ok := zh.period('下'); !ok || !pm {
 		t.Errorf("下 = %v %v, want PM", pm, ok)
+	}
+	// Case-insensitive matching for Latin/Greek periods and rejection of shared prefixes.
+	vi := dayPeriodsOf("vi")
+	if pm, ok := vi.period('s'); !ok || pm {
+		t.Errorf("vi 's' = %v %v, want AM", pm, ok)
+	}
+	if pm, ok := vi.period('c'); !ok || !pm {
+		t.Errorf("vi 'c' = %v %v, want PM", pm, ok)
+	}
+	if _, ok := dayPeriodsOf("ja").period('午'); ok {
+		t.Errorf("ja '午' matched despite shared prefix")
+	}
+	if _, ok := dayPeriodsOf("ko").period('오'); ok {
+		t.Errorf("ko '오' matched despite shared prefix")
 	}
 }
 
