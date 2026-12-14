@@ -96,18 +96,23 @@ func toolVersion() string {
 	if !ok {
 		return ""
 	}
+	return nsgoBuildVersion(info)
+}
+
+// nsgoBuildVersion is the nsgo module's version in info, its replacement's
+// when replaced. go build and go tool of cmd/nsgo from an app's module make
+// nsgo the main module, keeping the app's replacement in Main.Replace.
+func nsgoBuildVersion(info *debug.BuildInfo) string {
 	const module = "github.com/nsgo-dev/nsgo"
-	if info.Main.Path == module {
-		return builtVersion(info.Main.Version)
-	}
-	for _, dep := range info.Deps {
-		if dep.Path != module {
+	mods := append([]*debug.Module{&info.Main}, info.Deps...)
+	for _, mod := range mods {
+		if mod.Path != module {
 			continue
 		}
-		if dep.Replace != nil {
-			return builtVersion(dep.Replace.Version)
+		if mod.Replace != nil {
+			mod = mod.Replace
 		}
-		return builtVersion(dep.Version)
+		return builtVersion(mod.Version)
 	}
 	return ""
 }
