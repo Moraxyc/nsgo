@@ -6,9 +6,11 @@ import (
 	"container/list"
 	"hash/maphash"
 	"math"
+	"os"
 	"runtime"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
+	"github.com/nsgo-dev/nsgo/internal/platform/imageload"
 )
 
 // pictureData is what the views showing one decode share: its pixels
@@ -82,23 +84,27 @@ func (p *picture) nat() *nativePixels {
 // another slice, as one reading it again from its own cache does, finds
 // the decode, and the cache keeps no slice alive.
 type pictureKey struct {
-	sum          uint64 // the bytes' maphash
-	n            int
-	uri          string
-	version      uint64
-	natural      driver.Size
-	mode         driver.ResizeMode
-	still        bool
-	limit        int
-	viewW, viewH int // the view's pixels
-	ratioTenths  int
+	sum           uint64 // the bytes' maphash
+	n             int
+	uri           string
+	version       uint64
+	natural       driver.Size
+	mode          driver.ResizeMode
+	still         bool
+	limit         int
+	viewW, viewH  int // the view's pixels
+	ratioTenths   int
+	densityTenths int
 }
 
 type pictureEntry struct {
-	key   pictureKey
-	pic   *picture
-	bytes int64
-	elem  *list.Element
+	key      pictureKey
+	pic      *picture
+	bytes    int64
+	elem     *list.Element
+	filePath string
+	fileSize int64
+	modTime  int64
 }
 
 // pictureCache keeps recent decodes, so a view that mounts again, as a
@@ -137,29 +143,47 @@ func (c *pictureCache) setLimit(maxBytes int64) {
 }
 
 // pictureCacheKey returns the key of src's decode for r, and false for a
-// source that is not cached: one the app draws, or compressed texture data.
+// source that is not cached: one the app draws, compressed texture data, or
+// one with a per-source access validator (ImageSourceCheck).
 func pictureCacheKey(src driver.ImageSource, r decodeRequest) (pictureKey, bool) {
-	if src.Pixels != nil || src.Offscreen != nil || src.Compressed != nil || (len(src.Data) == 0 && src.URI == "") {
+	if src.Pixels != nil || src.Offscreen != nil || src.Compressed != nil ||
+		(len(src.Data) == 0 && src.URI == "") || driver.ImageSourceCheck(src) != nil {
 		return pictureKey{}, false
 	}
-	k := pictureKey{uri: src.URI, version: src.Version, natural: src.Size, mode: r.mode, still: r.still, limit: r.limit,
-		ratioTenths: int(math.Round(r.ratio * 10))}
+	k := pictureKey{
+		uri:           src.URI,
+		version:       src.Version,
+		natural:       src.Size,
+		mode:          r.mode,
+		still:         r.still,
+		limit:         r.limit,
+		ratioTenths:   int(math.Round(r.ratio * 10)),
+		densityTenths: int(math.Round(r.density * 10)),
+	}
 	if len(src.Data) > 0 {
 		k.uri, k.sum, k.n = "", maphash.Bytes(pictureSeed, src.Data), len(src.Data)
 	}
-	if r.view.Width > 0 && r.view.Height > 0 {
-		k.viewW = int(math.Round(float64(r.view.Width) * r.ratio))
-		k.viewH = int(math.Round(float64(r.view.Height) * r.ratio))
+	if r.view.Width > 0 && r.view.Height > 0 && r.ratio > 0 {
+		k.viewW = max(int(math.Round(float64(r.view.Width)*r.ratio)), 1)
+		k.viewH = max(int(math.Round(float64(r.view.Height)*r.ratio)), 1)
 	}
 	return k, true
 }
 
 // get returns a picture over the decode under key, for a view to show,
-// or nil.
+// or nil. Entries backed by a local file are re-checked against their
+// stat metadata and invalidated if the file changed or disappeared.
 func (c *pictureCache) get(key pictureKey) *picture {
 	e := c.entries[key]
 	if e == nil {
 		return nil
+	}
+	if e.filePath != "" {
+		info, err := os.Stat(e.filePath)
+		if err != nil || !info.Mode().IsRegular() || info.Size() != e.fileSize || info.ModTime().UnixNano() != e.modTime {
+			c.remove(e)
+			return nil
+		}
 	}
 	c.order.MoveToFront(e.elem)
 	p := *e.pic
@@ -173,6 +197,16 @@ func (c *pictureCache) get(key pictureKey) *picture {
 // holds it would free the pixels handed back. Its view's release counts
 // it against the budget.
 func (c *pictureCache) put(key pictureKey, pic *picture) *picture {
+	return c.putWithFile(key, pic, "", 0, 0)
+}
+
+// putFile keeps pic decoded from local file lf under key so subsequent
+// lookups invalidate if lf changes on disk.
+func (c *pictureCache) putFile(key pictureKey, pic *picture, lf imageload.LocalFile) *picture {
+	return c.putWithFile(key, pic, lf.Path, lf.Size, lf.ModTime)
+}
+
+func (c *pictureCache) putWithFile(key pictureKey, pic *picture, filePath string, fileSize, modTime int64) *picture {
 	if have := c.get(key); have != nil {
 		pic.free()
 		return have
@@ -180,7 +214,14 @@ func (c *pictureCache) put(key pictureKey, pic *picture) *picture {
 	if pic.data == nil {
 		pic.data = newPictureData(nil)
 	}
-	e := &pictureEntry{key: key, pic: pic, bytes: pictureBytes(pic)}
+	e := &pictureEntry{
+		key:      key,
+		pic:      pic,
+		bytes:    pictureBytes(pic),
+		filePath: filePath,
+		fileSize: fileSize,
+		modTime:  modTime,
+	}
 	pic.data.entry = e
 	e.elem = c.order.PushFront(e)
 	c.entries[key] = e
@@ -189,6 +230,17 @@ func (c *pictureCache) put(key pictureKey, pic *picture) *picture {
 	}
 	p := *pic
 	return &p
+}
+
+// remove detaches e from c and frees its data if no view holds it.
+func (c *pictureCache) remove(e *pictureEntry) {
+	c.order.Remove(e.elem)
+	delete(c.entries, e.key)
+	e.pic.data.entry = nil
+	if e.pic.data.refs == 0 {
+		c.unheld -= e.bytes
+		e.pic.data.freeUnheld()
+	}
 }
 
 // unshown makes e, which no view shows now, the most recent decode, and
@@ -202,17 +254,13 @@ func (c *pictureCache) unshown(e *pictureEntry) {
 // evict drops the least recent decodes no view shows until those left
 // take at most limit bytes; one a view shows stays.
 func (c *pictureCache) evict(limit int64) {
-	for el := c.order.Back(); el != nil && c.unheld > limit; {
+	for el := c.order.Back(); el != nil && (c.unheld > limit || limit == 0); {
 		e := el.Value.(*pictureEntry)
 		el = el.Prev()
 		if e.pic.data.refs > 0 {
 			continue
 		}
-		c.order.Remove(e.elem)
-		delete(c.entries, e.key)
-		c.unheld -= e.bytes
-		e.pic.data.entry = nil
-		e.pic.data.freeUnheld()
+		c.remove(e)
 	}
 }
 

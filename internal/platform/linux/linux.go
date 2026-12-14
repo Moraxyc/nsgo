@@ -868,6 +868,17 @@ func (w *window) closeEditors() {
 	}
 }
 
+// closeImages cancels in-flight image loads and releases the picture references
+// held by a stopped app window's views so they do not stay pinned in pictures.
+func (w *window) closeImages() {
+	for _, v := range w.views {
+		if v != nil {
+			v.source.reset(driver.ImageSource{})
+			v.placeholder.reset(driver.ImageSource{})
+		}
+	}
+}
+
 // toplevel is the window the surface is in: its own, or the host's.
 func (w *window) toplevel() uintptr {
 	if w.win != 0 {
@@ -995,9 +1006,11 @@ func (w *window) stop() {
 	}
 	w.closeVideos()
 	w.closeEditors()
+	w.closeImages()
 	w.clearBackdrops()
 	w.destroyOwnedWindows()
 	w.closeTasks()
+	pictures.evict(0)
 	engine.SyncStorage()
 	if fn, ok := linuxCustomCursorClose.Get(); ok {
 		fn(w)
@@ -1840,12 +1853,15 @@ func (w *window) apply(b *driver.MountBatch) {
 			}
 			continue
 		case driver.ItemImageCacheLimit:
+			imageload.SetCacheLimit(it.Bytes)
+			pictures.setLimit(it.Bytes)
 			if fn, ok := linuxCanvasLimit.Get(); ok {
 				fn(w, it.Bytes)
 			}
 			continue
 		case driver.ItemTrimMemory:
 			imageload.Trim()
+			pictures.evict(0)
 			w.releaseRasterCache()
 			if fn, ok := linuxCanvasTrim.Get(); ok {
 				fn(w)

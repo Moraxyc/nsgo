@@ -129,18 +129,21 @@ func (s *imageSlot) dropDrawn() {
 }
 
 // setPicture makes pic what s shows and holds its data, letting go of
-// what it showed, which is freed once nothing else holds it.
+// what it showed, which is freed once nothing else holds it. Hold the new
+// data before releasing the old so releasing cannot evict pic (still unheld)
+// or free shared data when both pictures point at it.
 func (s *imageSlot) setPicture(pic *picture) {
 	s.dropDrawn()
-	if s.holds && s.pic != nil && s.pic.data != nil {
-		s.pic.data.release()
-	}
+	old, oldHolds := s.pic, s.holds
 	s.pic, s.holds = pic, pic != nil
 	if pic != nil {
 		if pic.data == nil {
 			pic.data = newPictureData(nil)
 		}
 		pic.data.hold()
+	}
+	if oldHolds && old != nil && old.data != nil {
+		old.data.release()
 	}
 }
 
@@ -254,10 +257,11 @@ func (w *window) load(v *view, s *imageSlot, report bool) {
 	go func() {
 		var pic *picture
 		var err error
+		var lf imageload.LocalFile
+		var isLocal bool
 		if src.Compressed != nil {
 			pic, err = decodeCompressedPicture(src.Compressed)
-		} else if lf, isLocal, rerr := imageload.ResolveLocalFile(ctx, src); rerr != nil {
-			err = rerr
+		} else if lf, isLocal, err = imageload.ResolveLocalFile(ctx, src); err != nil {
 		} else if isLocal {
 			pic, err = decodeImageFile(ctx, lf, r, progress)
 		} else {
@@ -271,7 +275,7 @@ func (w *window) load(v *view, s *imageSlot, report bool) {
 			pic.free()
 			return
 		}
-		w.post(func() {
+		if !w.post(func() {
 			if s.load != ld {
 				pic.free()
 				return
@@ -286,10 +290,17 @@ func (w *window) load(v *view, s *imageSlot, report bool) {
 				return
 			}
 			if cacheable {
-				pic = pictures.put(key, pic)
+				if isLocal {
+					pic = pictures.putFile(key, pic, lf)
+				} else {
+					pic = pictures.put(key, pic)
+				}
 			}
 			w.showLoaded(v, s, pic, report, true)
-		})
+		}) {
+			cancel()
+			pic.free()
+		}
 	}()
 }
 
@@ -367,8 +378,9 @@ func (w *window) refitPicture(v *view, s *imageSlot) {
 	go func() {
 		var pic *picture
 		var err error
-		if lf, isLocal, rerr := imageload.ResolveLocalFile(ctx, src); rerr != nil {
-			err = rerr
+		var lf imageload.LocalFile
+		var isLocal bool
+		if lf, isLocal, err = imageload.ResolveLocalFile(ctx, src); err != nil {
 		} else if isLocal {
 			pic, err = decodeImageFile(ctx, lf, r, nil)
 		} else {
@@ -382,7 +394,7 @@ func (w *window) refitPicture(v *view, s *imageSlot) {
 			pic.free()
 			return
 		}
-		w.post(func() {
+		if !w.post(func() {
 			if s.redecode != ld {
 				pic.free()
 				return
@@ -394,11 +406,18 @@ func (w *window) refitPicture(v *view, s *imageSlot) {
 				return
 			}
 			if cacheable {
-				pic = pictures.put(key, pic)
+				if isLocal {
+					pic = pictures.putFile(key, pic, lf)
+				} else {
+					pic = pictures.put(key, pic)
+				}
 			}
 			s.refit(pic)
 			w.changed(v)
-		})
+		}) {
+			cancel()
+			pic.free()
+		}
 	}()
 }
 
@@ -848,6 +867,11 @@ func (s *imageSlot) textureOf() uintptr {
 	}
 	d := p.data
 	if len(d.textures) != n {
+		for _, t := range d.textures {
+			if t != 0 {
+				gObjectUnref(t)
+			}
+		}
 		d.textures = make([]uintptr, n)
 	}
 	if t := d.textures[i]; t != 0 {
