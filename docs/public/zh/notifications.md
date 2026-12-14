@@ -28,11 +28,11 @@ err := cx.ShowNotification(core.Notification{ID: "sync", Title: "已同步", Bod
 cx.CloseNotification("sync")
 ```
 
-- `Image` 在 `cx.Env().CanNotificationImage()` 为真时附带图片（例如发送者头像或缩略图），支持任意 `core.ImageSource`（打包的 `asset:`、本地文件、URL、编码字节或 `Pixels`）：
+- `Icon` 表示来自谁（例如发送者头像），在 `cx.Env().CanNotificationIcon()` 为真时显示在应用图标的位置；`Image` 是通知分享的图片（例如照片），在 `cx.Env().CanNotificationImage()` 为真时以大图显示。Linux 没有显示 `Image` 的位置；macOS、iOS 和 watchOS 附带 `Image`，没有时附带 `Icon`。两者都支持任意 `core.ImageSource`（打包的 `asset:`、本地文件、URL、编码字节或 `Pixels`）：
 
 ```go
 cx.ShowNotification(core.Notification{ID: "chat:42", Title: "Ada", Body: "一起吃午饭？",
-	Image: core.Src("asset:/avatars/ada.png")}, nil)
+	Icon: core.Src("asset:/avatars/ada.png"), Image: core.Src(photoPath)}, nil)
 ```
 
 - `Silent` 不播放声音。

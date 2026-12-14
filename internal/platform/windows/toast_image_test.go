@@ -16,18 +16,21 @@ func TestToastXMLImage(t *testing.T) {
 			Src       string `xml:"src,attr"`
 		} `xml:"visual>binding>image"`
 	}
-	imgURI := "file:///C:/Users/Ada/avatar%201.png"
+	iconURI := "file:///C:/Users/Ada/avatar%201.png"
+	imgURI := "file:///C:/Users/Ada/photo.jpg"
 	n := driver.Notification{
 		ID:    "msg:1",
 		Title: "Ada",
 		Body:  "Hello",
+		Icon:  driver.ImageSource{URI: iconURI},
 		Image: driver.ImageSource{URI: imgURI},
 	}
 	if err := xml.Unmarshal([]byte(toastXML(n, toastLaunch("msg:1"), false)), &parsed); err != nil {
 		t.Fatal(err)
 	}
-	if len(parsed.Images) != 1 || parsed.Images[0].Placement != "appLogoOverride" || parsed.Images[0].Src != imgURI {
-		t.Fatalf("images = %+v, want appLogoOverride %q", parsed.Images, imgURI)
+	if len(parsed.Images) != 2 || parsed.Images[0].Placement != "appLogoOverride" || parsed.Images[0].Src != iconURI ||
+		parsed.Images[1].Placement != "" || parsed.Images[1].Src != imgURI {
+		t.Fatalf("images = %+v, want appLogoOverride %q then inline %q", parsed.Images, iconURI, imgURI)
 	}
 
 	parsed.Images = nil

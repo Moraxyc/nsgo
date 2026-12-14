@@ -262,6 +262,7 @@ func (s *surface) environment(scale float64, safe driver.Edges, flags uint32) dr
 	env.NotificationActions = apple.NotificationsAvailable()
 	env.NotificationReply = apple.NotificationsAvailable()
 	env.NotificationSound = apple.NotificationsAvailable()
+	env.NotificationIcon = apple.NotificationsAvailable()
 	env.NotificationImage = apple.NotificationsAvailable()
 	env.Speak = apple.SpeakAvailable()
 	env.CanRenderDrawings = true

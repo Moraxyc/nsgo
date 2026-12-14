@@ -28,6 +28,7 @@ type persistedToast struct {
 	ID       string                      `json:"id"`
 	Title    string                      `json:"title"`
 	Body     string                      `json:"body,omitempty"`
+	IconURI  string                      `json:"icon_uri,omitempty"`
 	ImageURI string                      `json:"image_uri,omitempty"`
 	Silent   bool                        `json:"silent,omitempty"`
 	Sound    driver.NotificationSound    `json:"sound,omitzero"`
@@ -43,15 +44,12 @@ type persistedToast struct {
 }
 
 func (p persistedToast) notification() driver.Notification {
-	var img driver.ImageSource
-	if p.ImageURI != "" {
-		img.URI = p.ImageURI
-	}
 	return driver.Notification{
 		ID:      p.ID,
 		Title:   p.Title,
 		Body:    p.Body,
-		Image:   img,
+		Icon:    driver.ImageSource{URI: p.IconURI},
+		Image:   driver.ImageSource{URI: p.ImageURI},
 		Silent:  p.Silent,
 		Sound:   p.Sound,
 		At:      p.At,
@@ -134,6 +132,7 @@ func (m *toastRepeatManager) Schedule(n driver.Notification) bool {
 		ID:       n.ID,
 		Title:    n.Title,
 		Body:     n.Body,
+		IconURI:  toastXMLImageURI(n.Icon),
 		ImageURI: toastXMLImageURI(n.Image),
 		Silent:   n.Silent,
 		Sound:    n.Sound,

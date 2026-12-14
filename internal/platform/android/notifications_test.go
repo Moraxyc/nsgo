@@ -58,8 +58,10 @@ func TestNotificationImageCapabilityAndProtocolSync(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(notifSrc), "b.setLargeIcon(largeIcon)") {
-		t.Error("Notifications.java missing b.setLargeIcon(largeIcon)")
+	for _, want := range []string{"b.setLargeIcon(largeIcon)", "new Notification.BigPictureStyle()"} {
+		if !strings.Contains(string(notifSrc), want) {
+			t.Errorf("Notifications.java missing %q", want)
+		}
 	}
 }
 
@@ -85,7 +87,8 @@ func TestWriteNotificationExtendedAndEncodeImage(t *testing.T) {
 		},
 	}
 	var w writer
-	writeNotificationExtended(&w, 42, 9, n, imgBytes)
+	picture := []byte{0xff, 0xd8, 0xff, 1, 2, 3}
+	writeNotificationExtended(&w, 42, 9, n, imgBytes, picture)
 
 	r := reader{buf: w.buf}
 	if got := r.u32(); got != 42 {
@@ -118,11 +121,14 @@ func TestWriteNotificationExtendedAndEncodeImage(t *testing.T) {
 	if got := r.str(); got != "sounds/ping.ogg" {
 		t.Errorf("sound = %q, want sounds/ping.ogg", got)
 	}
-	imgLen := int(r.u32())
-	if imgLen != len(imgBytes) || !bytes.Equal(r.buf[:imgLen], imgBytes) {
-		t.Fatalf("image payload len=%d match=%v, want %d", imgLen, imgLen == len(imgBytes) && bytes.Equal(r.buf[:imgLen], imgBytes), len(imgBytes))
+	for _, want := range [][]byte{imgBytes, picture} {
+		n := int(r.u32())
+		if n != len(want) || n > len(r.buf) || !bytes.Equal(r.buf[:n], want) {
+			t.Fatalf("payload len=%d, want %d bytes %x", n, len(want), want[:min(len(want), 4)])
+		}
+		r.buf = r.buf[n:]
 	}
-	if len(r.buf) != imgLen {
-		t.Errorf("trailing bytes = %d, want 0", len(r.buf)-imgLen)
+	if len(r.buf) != 0 {
+		t.Errorf("trailing bytes = %d, want 0", len(r.buf))
 	}
 }

@@ -545,7 +545,7 @@ func NoBiometric(it *MountItem) Event {
 // Notification is a system notification (ItemShowNotification), as core.Notification. At is when it shows, zero for now; core sends a later one only where Environment.ScheduledNotifications says so, and with Repeat, At is the first time it shows, after now, and its clock reading in At's location the time of day it shows again, in the device's time zone.
 type Notification struct {
 	ID, Title, Body string
-	Image           ImageSource
+	Icon, Image     ImageSource
 	Silent          bool
 	Sound           NotificationSound
 	At              time.Time

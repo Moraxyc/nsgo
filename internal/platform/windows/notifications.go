@@ -406,20 +406,16 @@ func (w *window) notify(it *driver.MountItem) {
 		e.Dispatch(driver.Event{Kind: driver.EventNotification, Count: id, Index: w.notificationSetting()})
 	case driver.ItemShowNotification:
 		n := *it.Notification()
-		if n.Image.Empty() {
+		if n.Icon.Empty() && n.Image.Empty() {
 			e.Dispatch(driver.Event{Kind: driver.EventNotification, Count: id, Finished: w.showToast(n)})
 			return
 		}
 		dir := w.toastImageDir()
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			staged := stageToastImage(ctx, dir, n.Image)
+			n.Icon = stagedToastImage(ctx, dir, n.Icon)
+			n.Image = stagedToastImage(ctx, dir, n.Image)
 			cancel()
-			if staged != "" {
-				n.Image = driver.ImageSource{URI: toastImageFileURI(staged)}
-			} else {
-				n.Image = driver.ImageSource{}
-			}
 			w.postToastTask(func() {
 				comApartment()
 				e.Dispatch(driver.Event{Kind: driver.EventNotification, Count: id, Finished: w.showToast(n)})
@@ -564,8 +560,11 @@ func toastXML(n driver.Notification, launch string, packaged bool) string {
 	if n.Body != "" {
 		s.WriteString(`<text>` + esc(n.Body) + `</text>`)
 	}
-	if imgURI := toastXMLImageURI(n.Image); imgURI != "" {
-		s.WriteString(`<image placement="appLogoOverride" src="` + esc(imgURI) + `"/>`)
+	if uri := toastXMLImageURI(n.Icon); uri != "" {
+		s.WriteString(`<image placement="appLogoOverride" src="` + esc(uri) + `"/>`)
+	}
+	if uri := toastXMLImageURI(n.Image); uri != "" {
+		s.WriteString(`<image src="` + esc(uri) + `"/>`)
 	}
 	s.WriteString(`</binding></visual>`)
 	if len(actions) > 0 {

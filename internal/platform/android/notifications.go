@@ -77,7 +77,7 @@ func encodeNotificationImage(ctx context.Context, src driver.ImageSource) []byte
 
 // writeNotificationExtended encodes an extNotification payload (after the
 // extended kind byte) for NsgoView.java.
-func writeNotificationExtended(w *writer, surfaceID, count uint32, n driver.Notification, imageData []byte) {
+func writeNotificationExtended(w *writer, surfaceID, count uint32, n driver.Notification, icon, image []byte) {
 	w.u32(surfaceID)
 	w.u32(count)
 	w.str(n.ID)
@@ -92,9 +92,16 @@ func writeNotificationExtended(w *writer, surfaceID, count uint32, n driver.Noti
 	w.byte(byte(n.Repeat))
 	w.str(notificationActionsJSON(n.Actions))
 	w.str(n.Sound.File)
-	if len(imageData) > maxNotificationImageBytes {
-		imageData = nil
+	for _, data := range [][]byte{icon, image} {
+		if len(data) > maxNotificationImageBytes {
+			data = nil
+		}
+		w.u32(uint32(len(data)))
+		w.buf = append(w.buf, data...)
 	}
-	w.u32(uint32(len(imageData)))
-	w.buf = append(w.buf, imageData...)
+}
+
+// hasNotificationImages reports whether n carries an icon or an image, which go to the runtime as extNotification.
+func hasNotificationImages(n *driver.Notification) bool {
+	return !n.Icon.Empty() || !n.Image.Empty()
 }

@@ -1916,6 +1916,15 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
     }
 
     /** Takes a message of an extended kind (Protocol.EXT_*), on the pipe's reader like onMessage: message is past its kind byte, and payload still holds it. Protocol.readMessage refuses a kind isExtended lacks. */
+    /** Reads one of EXT_NOTIFICATION's length-prefixed encoded pictures, null when empty. */
+    private static byte[] readNotificationImage(DataInputStream message) throws IOException {
+        int length = message.readInt();
+        if (length <= 0) return null;
+        byte[] image = new byte[length];
+        message.readFully(image);
+        return image;
+    }
+
     private void extended(int kind, DataInputStream message, byte[] payload) throws IOException {
         switch (kind) {
             case Protocol.EXT_PLAY_UPDATE: {
@@ -2061,20 +2070,14 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
                 int repeat = message.readUnsignedByte();
                 String actions = Protocol.readString(message);
                 String sound = Protocol.readString(message);
-                int imgLen = message.readInt();
-                byte[] image = null;
-                if (imgLen > 0) {
-                    image = new byte[imgLen];
-                    message.readFully(image);
-                }
-                byte[] finalImage = image;
+                byte[] icon = readNotificationImage(message), image = readNotificationImage(message);
                 ui.post(() -> {
                     if (hostStopped) return;
                     NsgoView target = to == surface ? this : (overlays != null ? overlays.view(to) : null);
                     NsgoView owner = target != null ? target : this;
                     boolean shown = at == 0
-                            ? Notifications.showNow(owner.getContext(), owner.activity(), nid, title, body, silent, actions, sound, finalImage)
-                            : Notifications.schedule(owner.getContext(), nid, title, body, silent, actions, sound, at, repeat, finalImage);
+                            ? Notifications.showNow(owner.getContext(), owner.activity(), nid, title, body, silent, actions, sound, icon, image)
+                            : Notifications.schedule(owner.getContext(), nid, title, body, silent, actions, sound, at, repeat, icon, image);
                     owner.event(Protocol.EVENT_NOTIFICATION, 0, count, 0, 0, "", 0, 0, 0, 0, 0, 0, 0, null, 0, 0, false, "", shown);
                 });
                 break;

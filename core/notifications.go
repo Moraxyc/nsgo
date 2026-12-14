@@ -46,7 +46,9 @@ type Notification struct {
 	ID string
 	// Title and Body are its text.
 	Title, Body string
-	// Image is an optional image shown with the notification (such as a sender's avatar or thumbnail), where Env.CanNotificationImage says the platform shows one; elsewhere it is ignored. Bytes and pixels are copied before returning.
+	// Icon is an optional picture of who or what it is from, such as a sender's avatar, shown in the place of the app's icon where Env.CanNotificationIcon says the platform has one: Linux's image-data, Windows' app logo, Android's large icon and the web's icon. macOS, iOS and watchOS, which have no such place, attach it when Image is empty. Elsewhere it is ignored.
+	Icon ImageSource
+	// Image is an optional picture it shares, such as a photo, shown large where Env.CanNotificationImage says the platform does: inline on Windows, as Android's big picture, as the web's image, and attached on macOS, iOS and watchOS. Elsewhere, Linux included, it is ignored. ShowNotification copies the bytes and pixels of both before it returns.
 	Image ImageSource
 	// Silent shows it without the system's sound or vibration, whatever Sound says.
 	Silent bool
@@ -142,16 +144,8 @@ func (cx *Scope) notificationPermission(ask bool, done func(NotificationPermissi
 
 // ShowNotification shows n, also while the app is in front, or schedules it for its At or Repeat, and answers done, when not nil, with whether the system took it: false without the permission, and for a scheduled one where Env.CanScheduleNotifications is false. It returns ErrNotification, calling no done, for n without an ID or a title, with a Repeat but no At, with an action without an ID or a title or with another's ID, or with a Sound.File that is not a path in the app's resources.
 func (cx *Scope) ShowNotification(n Notification, done func(shown bool)) error {
-	if n.Image.Pixels != nil && n.Image.Pixels.Rect.Empty() {
-		n.Image.Pixels = nil
-	}
-	if !n.Image.Empty() {
-		if prepared, err := PrepareImageSource(cx, n.Image); err == nil {
-			n.Image = prepared
-		} else {
-			n.Image = ImageSource{}
-		}
-	}
+	n.Icon = prepareNotificationImage(cx, n.Icon)
+	n.Image = prepareNotificationImage(cx, n.Image)
 	dn, err := n.driverNotification(cx.WallTime())
 	if err != nil {
 		return err
@@ -176,6 +170,32 @@ func (cx *Scope) ShowNotification(n Notification, done func(shown bool)) error {
 	return nil
 }
 
+// prepareNotificationImage resolves src's density variants and drops it where the app's access rules block it, which shows the notification without it.
+func prepareNotificationImage(cx *Scope, src ImageSource) ImageSource {
+	if src.Pixels != nil && src.Pixels.Rect.Empty() {
+		src.Pixels = nil
+	}
+	if src.Empty() {
+		return ImageSource{}
+	}
+	prepared, err := PrepareImageSource(cx, src)
+	if err != nil {
+		return ImageSource{}
+	}
+	return prepared
+}
+
+// notificationImage is a copy of src for a platform, empty for pixels of no size.
+func notificationImage(src ImageSource) ImageSource {
+	if src.Pixels != nil && src.Pixels.Rect.Empty() {
+		src.Pixels = nil
+	}
+	if src.Empty() {
+		return ImageSource{}
+	}
+	return driver.CloneImageSource(src)
+}
+
 // driverNotification is n as the platforms show it at now, or ErrNotification for n without an ID or a title, with a Repeat but no At, with an action without an ID or a title or with another's ID, or with a Sound.File that is not a path in the app's resources.
 func (n Notification) driverNotification(now time.Time) (driver.Notification, error) {
 	if n.ID == "" || n.Title == "" || n.Repeat > NotificationWeekly || n.Repeat != NotificationOnce && n.At.IsZero() {
@@ -193,13 +213,7 @@ func (n Notification) driverNotification(now time.Time) (driver.Notification, er
 			return driver.Notification{}, ErrNotification
 		}
 	}
-	dn := driver.Notification{ID: n.ID, Title: n.Title, Body: n.Body, Silent: n.Silent, Repeat: driver.NotificationRepeat(n.Repeat)}
-	if n.Image.Pixels != nil && n.Image.Pixels.Rect.Empty() {
-		n.Image.Pixels = nil
-	}
-	if !n.Image.Empty() {
-		dn.Image = driver.CloneImageSource(n.Image)
-	}
+	dn := driver.Notification{ID: n.ID, Title: n.Title, Body: n.Body, Icon: notificationImage(n.Icon), Image: notificationImage(n.Image), Silent: n.Silent, Repeat: driver.NotificationRepeat(n.Repeat)}
 	if !n.Silent {
 		dn.Sound = driver.NotificationSound(n.Sound)
 	}

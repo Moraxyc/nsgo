@@ -218,7 +218,7 @@ const (
 	extAppShortcuts = 25
 	// extCamera sends binary device-list, stream-start, stream-stop and frame-credit commands for package camera (camera.go, CameraStream.java), answered by msgCameraReport.
 	extCamera = 26
-	// extNotification shows or schedules a notification carrying an optional encoded image (notifications.go, NsgoView.java, Notifications.java), gated on capNotificationImage.
+	// extNotification shows or schedules a notification carrying an optional encoded icon and image (notifications.go, NsgoView.java, Notifications.java), gated on capNotificationImage.
 	extNotification = 27
 	// extVoice carries full-duplex voice I/O control commands and playback PCM frames for package audio/voice (VoiceSession.java), answered by msgVoiceReport.
 	extVoice = 28
@@ -813,8 +813,9 @@ func (s *surface) serve(app engine.App, opts Options, test *testOpen) {
 			s.folderHandles.Store(fourth&capFolderHandles != 0)
 			s.folderPersist.Store(fourth&capFolderPersist != 0)
 			s.folderWrite.Store(seventh&capFolderWrite != 0)
-			env.NotificationImage = notificationImageSupported(third, seventh)
-			s.notificationImageCap.Store(env.NotificationImage)
+			env.NotificationIcon = notificationImageSupported(third, seventh)
+			env.NotificationImage = env.NotificationIcon
+			s.notificationImageCap.Store(env.NotificationIcon)
 			s.fetchNoRedirect.Store(fourth&capFetchNoRedirect != 0)
 			s.dataSync.Store(fourth&capDataSync != 0)
 			env.NowPlaying = nowPlayingSupported(third, fifth)
@@ -2084,7 +2085,7 @@ func (s *surface) mount(v *treeView, b *driver.MountBatch) error {
 			it.Kind == driver.ItemClearTextSelection ||
 			it.Kind == driver.ItemImageInfo || it.Kind == driver.ItemImageCacheLimit ||
 			it.Kind == driver.ItemClearClipboard || it.Kind == driver.ItemSetClipboard && clipboardExt ||
-			it.Kind == driver.ItemShowNotification && notifyImgExt && !it.Notification().Image.Empty() ||
+			it.Kind == driver.ItemShowNotification && notifyImgExt && hasNotificationImages(it.Notification()) ||
 			it.Kind == driver.ItemPermission && it.Permission().Name == driver.PermissionLocalNetwork
 	}
 	if slices.ContainsFunc(b.Items, outsideBatch) {
@@ -2115,7 +2116,7 @@ func (s *surface) mount(v *treeView, b *driver.MountBatch) error {
 					fn(s, it.Count, it.NowPlaying())
 				}
 			case driver.ItemShowNotification:
-				if notifyImgExt && !it.Notification().Image.Empty() {
+				if notifyImgExt && hasNotificationImages(it.Notification()) {
 					n := *it.Notification()
 					go notifyImgFn(s, v.id, it.Count, n)
 				}
@@ -3481,13 +3482,13 @@ func (s *surface) connectAppShortcuts() {
 	driver.ConnectAppShortcuts(s.shortcuts.host())
 }
 
-// showNotificationWithImage prepares n's image off the engine goroutine and sends extNotification to the runtime, reporting shown=false if the pipe rejects it.
+// showNotificationWithImage prepares n's icon and image off the engine goroutine and sends extNotification to the runtime, reporting shown=false if the pipe rejects it.
 func (s *surface) showNotificationWithImage(surfaceID, count uint32, n driver.Notification) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	imgData := encodeNotificationImage(ctx, n.Image)
+	icon, image := encodeNotificationImage(ctx, n.Icon), encodeNotificationImage(ctx, n.Image)
 	cancel()
 	err := s.sendExtended(extNotification, func(w *writer) {
-		writeNotificationExtended(w, surfaceID, count, n, imgData)
+		writeNotificationExtended(w, surfaceID, count, n, icon, image)
 	})
 	if err != nil {
 		s.dispatchTo(surfaceID, driver.Event{Kind: driver.EventNotification, Count: count, Finished: false})

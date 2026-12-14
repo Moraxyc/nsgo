@@ -57,8 +57,8 @@ func TestStageToastImageAndRepeatPersistence(t *testing.T) {
 		t.Fatalf("staged JPEG path = %q, want *.jpg", jp)
 	}
 
-	// Repeating schedule persists and restores the staged image URI.
-	imgURI := toastImageFileURI(p1)
+	// Repeating schedule persists and restores the staged icon and image URIs.
+	iconURI, imgURI := toastImageFileURI(p1), toastImageFileURI(jp)
 	schedPath := filepath.Join(t.TempDir(), toastScheduleName)
 	var scheduled []driver.Notification
 	mgr := newToastRepeatManager(schedPath, func(n driver.Notification) (time.Time, bool) {
@@ -70,6 +70,7 @@ func TestStageToastImageAndRepeatPersistence(t *testing.T) {
 	ok := mgr.Schedule(driver.Notification{
 		ID:     "daily-avatar",
 		Title:  "Morning",
+		Icon:   driver.ImageSource{URI: iconURI},
 		Image:  driver.ImageSource{URI: imgURI},
 		At:     base.Add(time.Hour),
 		Repeat: driver.NotificationDaily,
@@ -79,7 +80,7 @@ func TestStageToastImageAndRepeatPersistence(t *testing.T) {
 	}
 	mgr.Stop()
 
-	// Rearm in a new manager restores the image URI.
+	// Rearm in a new manager restores both URIs.
 	var rearmed []driver.Notification
 	mgr2 := newToastRepeatManager(schedPath, func(n driver.Notification) (time.Time, bool) {
 		rearmed = append(rearmed, n)
@@ -88,8 +89,8 @@ func TestStageToastImageAndRepeatPersistence(t *testing.T) {
 	mgr2.sched.Now = func() time.Time { return base.Add(30 * time.Minute) }
 	mgr2.Rearm()
 	mgr2.Stop()
-	if len(rearmed) != 1 || rearmed[0].Image.URI != imgURI {
-		t.Fatalf("rearmed = %+v, want Image.URI=%q", rearmed, imgURI)
+	if len(rearmed) != 1 || rearmed[0].Icon.URI != iconURI || rearmed[0].Image.URI != imgURI {
+		t.Fatalf("rearmed = %+v, want Icon.URI=%q Image.URI=%q", rearmed, iconURI, imgURI)
 	}
 
 	// Pruning bounds the directory size.

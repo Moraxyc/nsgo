@@ -342,9 +342,9 @@ func showNotice(bus uintptr, appID string, n driver.Notification) bool {
 	case n.Sound.Name != "":
 		hints = append(hints, gVariantNewDictEntry(str("sound-name"), gVariantNewVariant(str(n.Sound.Name))))
 	}
-	if !n.Image.Empty() {
+	if !n.Icon.Empty() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		w, h, pix := imagedecode.NotificationRGBA(n.Image, func(src driver.ImageSource) ([]byte, error) {
+		w, h, pix := imagedecode.NotificationRGBA(n.Icon, func(src driver.ImageSource) ([]byte, error) {
 			return imageload.Load(ctx, src, nil)
 		}, 512)
 		cancel()

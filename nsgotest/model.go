@@ -1990,7 +1990,7 @@ func (a *App) CloseGuide() {
 
 // takeNotification shows d, or keeps it pending for its At, replacing the one of its ID, shown or pending.
 func (a *App) takeNotification(d driver.Notification) {
-	n := core.Notification{ID: d.ID, Title: d.Title, Body: d.Body, Image: driver.CloneImageSource(d.Image), Silent: d.Silent, Sound: core.NotificationSound(d.Sound), At: d.At, Repeat: core.NotificationRepeat(d.Repeat)}
+	n := core.Notification{ID: d.ID, Title: d.Title, Body: d.Body, Icon: driver.CloneImageSource(d.Icon), Image: driver.CloneImageSource(d.Image), Silent: d.Silent, Sound: core.NotificationSound(d.Sound), At: d.At, Repeat: core.NotificationRepeat(d.Repeat)}
 	for _, action := range d.Actions {
 		n.Actions = append(n.Actions, core.NotificationAction(action))
 	}

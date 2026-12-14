@@ -318,23 +318,25 @@ public final class BackgroundRefreshService extends JobService {
         return "";
     }
 
+    /** The bytes of a base64 command field, null when empty or not base64. */
+    private static byte[] decodeBase64(String s) {
+        if (s.isEmpty()) return null;
+        try {
+            return java.util.Base64.getDecoder().decode(s);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
     /** Shows or schedules a notification without a view, and answers whether the system took it. */
     private static void notify(Context context, NsgoEngine owner, JSONObject cmd) {
         String id = cmd.optString("id"), title = cmd.optString("title"), body = cmd.optString("body");
         String actions = cmd.optString("actions"), sound = cmd.optString("sound");
         boolean silent = cmd.optBoolean("silent");
         long at = cmd.optLong("at");
-        byte[] image = null;
-        String imgB64 = cmd.optString("image");
-        if (!imgB64.isEmpty()) {
-            try {
-                image = java.util.Base64.getDecoder().decode(imgB64);
-            } catch (IllegalArgumentException e) {
-                image = null;
-            }
-        }
-        boolean shown = at == 0 ? Notifications.showNow(context, null, id, title, body, silent, actions, sound, image)
-                : Notifications.schedule(context, id, title, body, silent, actions, sound, at, cmd.optInt("repeat"), image);
+        byte[] icon = decodeBase64(cmd.optString("icon")), image = decodeBase64(cmd.optString("image"));
+        boolean shown = at == 0 ? Notifications.showNow(context, null, id, title, body, silent, actions, sound, icon, image)
+                : Notifications.schedule(context, id, title, body, silent, actions, sound, at, cmd.optInt("repeat"), icon, image);
         owner.write(Protocol.BACKGROUND_REFRESH, report(new JSONObjectBuilder()
                 .put("op", "notified").put("seq", cmd.optLong("seq")).put("shown", shown)));
     }

@@ -28,11 +28,11 @@ err := cx.ShowNotification(core.Notification{ID: "sync", Title: "Synced", Body: 
 cx.CloseNotification("sync")
 ```
 
-- `Image` attaches an image (such as a sender's avatar or thumbnail) from any `core.ImageSource` — bundled `asset:`, local file, URL, encoded bytes or `Pixels` — where `cx.Env().CanNotificationImage()` is true:
+- `Icon` shows who it is from, such as a sender's avatar, in the place of the app's icon where `cx.Env().CanNotificationIcon()` is true, and `Image` a picture it shares, such as a photo, shown large where `cx.Env().CanNotificationImage()` is true; Linux has no place for `Image`, and macOS, iOS and watchOS attach `Image`, else `Icon`. Both take any `core.ImageSource`: bundled `asset:`, local file, URL, encoded bytes or `Pixels`:
 
 ```go
 cx.ShowNotification(core.Notification{ID: "chat:42", Title: "Ada", Body: "Lunch?",
-	Image: core.Src("asset:/avatars/ada.png")}, nil)
+	Icon: core.Src("asset:/avatars/ada.png"), Image: core.Src(photoPath)}, nil)
 ```
 
 - `Silent` skips the sound.

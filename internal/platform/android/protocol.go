@@ -825,7 +825,7 @@ func readSixthCapabilities(r *reader) byte {
 // capFolderWrite is the seventh capability byte's bit for a runtime that writes into picked document trees: folderCreate, folderOpenWrite, folderWrite, folderRename and folderDelete on msgFolder, pickDirWrite on ItemPickDirectories, and a picked or reopened folder's writable flag (Protocol.CAP_FOLDER_WRITE). One built before it would read those ops as stateless reads, so Go writes only when this bit is set.
 const capFolderWrite = 1
 
-// capNotificationImage is the seventh capability byte's bit for a runtime that reads extNotification with an optional encoded image and displays it via Notification.Builder.setLargeIcon (Protocol.CAP_NOTIFICATION_IMAGE). Older prebuilt runtimes leave it clear, report Env.CanNotificationImage false, and keep receiving ITEM_SHOW_NOTIFICATION without an image.
+// capNotificationImage is the seventh capability byte's bit for a runtime that reads extNotification with an optional encoded icon, shown with Notification.Builder.setLargeIcon, and image, shown with Notification.BigPictureStyle (Protocol.CAP_NOTIFICATION_IMAGE). Older prebuilt runtimes leave it clear, report Env.CanNotificationIcon and CanNotificationImage false, and keep receiving ITEM_SHOW_NOTIFICATION without either.
 const capNotificationImage = 2
 
 // readSeventhCapabilities reads the seventh capability byte, which follows the sixth, whose bits are all taken, and comes before the dynamic colors (readDynamicColors); older runtimes leave it absent and read as 0. Its bits: capFolderWrite, capNotificationImage.
@@ -836,7 +836,7 @@ func readSeventhCapabilities(r *reader) byte {
 	return 0
 }
 
-// notificationImageSupported reports whether a runtime with these third and seventh capability bytes accepts extNotification with image bytes.
+// notificationImageSupported reports whether a runtime with these third and seventh capability bytes accepts extNotification with icon and image bytes.
 func notificationImageSupported(third, seventh byte) bool {
 	return seventh&capNotificationImage != 0 && third&capExtendedMessages != 0
 }

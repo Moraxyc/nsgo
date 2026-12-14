@@ -1111,6 +1111,7 @@ func (iosEnvProbe) ProbeEnv(_ uint32, group driver.EnvLazy, env *driver.Environm
 			env.NotificationActions = ok
 			env.NotificationReply = ok
 			env.NotificationSound = ok
+			env.NotificationIcon = ok
 			env.NotificationImage = ok
 			iosProbed.Or(uint32(driver.EnvLazyNotifications))
 		}

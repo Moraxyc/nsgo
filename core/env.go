@@ -73,7 +73,7 @@ type Env struct {
 	notificationActions                            *Signal[bool]
 	notificationReply                              *Signal[bool]
 	notificationSound                              *Signal[bool]
-	notificationImage                              *Signal[bool]
+	notificationIcon, notificationImage            *Signal[bool]
 	transparent, taskbar                           *Signal[bool]
 	excludeCapture                                 *Signal[bool]
 	fontScale, ratio                               *Signal[float32]
@@ -221,6 +221,7 @@ func newEnv(cx *Scope, app *Env) *Env {
 		notificationActions:       f(),
 		notificationReply:         f(),
 		notificationSound:         f(),
+		notificationIcon:          f(),
 		notificationImage:         f(),
 		transparent:               f(),
 		taskbar:                   f(),
@@ -534,6 +535,7 @@ func (e *Env) applyGroup(group driver.EnvLazy, v Environment, seed bool) {
 		setBool(e.notificationActions, v.NotificationActions)
 		setBool(e.notificationReply, v.NotificationReply)
 		setBool(e.notificationSound, v.NotificationSound)
+		setBool(e.notificationIcon, v.NotificationIcon)
 		setBool(e.notificationImage, v.NotificationImage)
 	}
 	if group&driver.EnvLazyBattery != 0 {
@@ -938,7 +940,13 @@ func (e *Env) CanNotificationSound() bool {
 	return e.notificationSound.Get()
 }
 
-// CanNotificationImage reports whether a Notification's Image shows alongside its text: on macOS, iOS and watchOS in an app bundle, Android (where the runtime supports it), Windows, Linux and the web where Notification is available. Elsewhere (tvOS, HarmonyOS, mini programs and the terminal) a notification shows without an image.
+// CanNotificationIcon reports whether a Notification's Icon shows: on macOS, iOS and watchOS in an app bundle, as its attachment when Image is empty, Android where the runtime supports it, Windows, Linux and the web where Notification is available. Elsewhere (tvOS, HarmonyOS, mini programs and the terminal) a notification shows without it.
+func (e *Env) CanNotificationIcon() bool {
+	e.resolve(driver.EnvLazyNotifications)
+	return e.notificationIcon.Get()
+}
+
+// CanNotificationImage reports whether a Notification's Image shows: on macOS, iOS and watchOS in an app bundle, Android where the runtime supports it, Windows, and the web where the browser's Notification takes an image. Elsewhere (Linux, whose notifications have no place for one, tvOS, HarmonyOS, mini programs and the terminal) a notification shows without it.
 func (e *Env) CanNotificationImage() bool {
 	e.resolve(driver.EnvLazyNotifications)
 	return e.notificationImage.Get()

@@ -46,6 +46,18 @@ func toastXMLImageURI(src driver.ImageSource) string {
 	return ""
 }
 
+// stagedToastImage is src staged in dir for a toast, as its file:// URI, or empty when src is or cannot be staged.
+func stagedToastImage(ctx context.Context, dir string, src driver.ImageSource) driver.ImageSource {
+	if src.Empty() {
+		return driver.ImageSource{}
+	}
+	staged := stageToastImage(ctx, dir, src)
+	if staged == "" {
+		return driver.ImageSource{}
+	}
+	return driver.ImageSource{URI: toastImageFileURI(staged)}
+}
+
 // stageToastImage loads src into a PNG, JPEG or GIF file inside dir, content-addressed so repeated notifications reuse the same file and bounded to toastImageMaxFiles entries.
 func stageToastImage(ctx context.Context, dir string, src driver.ImageSource) string {
 	data, ext := imagedecode.NotificationEncoded(src, func(s driver.ImageSource) ([]byte, error) {

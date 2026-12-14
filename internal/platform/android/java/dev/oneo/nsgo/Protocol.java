@@ -468,7 +468,7 @@ final class Protocol {
     static final int CAP_PURCHASES = 128;
     /** The environment's seventh capability byte's bit for a runtime that writes into picked document trees: FOLDER_CREATE, FOLDER_OPEN_WRITE, FOLDER_WRITE, FOLDER_RENAME and FOLDER_DELETE, PICK_DIR_WRITE and the writable flag of a picked or reopened tree (capFolderWrite in protocol.go). */
     static final int CAP_FOLDER_WRITE = 1;
-    /** The environment's seventh capability byte's bit for a runtime that reads EXT_NOTIFICATION carrying optional encoded image bytes and displays them via Notification.Builder.setLargeIcon (capNotificationImage in protocol.go). */
+    /** The environment's seventh capability byte's bit for a runtime that reads EXT_NOTIFICATION carrying an optional encoded icon, shown with Notification.Builder.setLargeIcon, and image, shown with Notification.BigPictureStyle (capNotificationImage in protocol.go). */
     static final int CAP_NOTIFICATION_IMAGE = 2;
     /** What follows the seventh capability byte, ending the environment: no dynamic colors, Material 3's roles in light and dark (Android 14 and later), or the five tonal palettes they come from (Android 12 and 13), as DynamicColors writes them (dynamicColors* in protocol.go). */
     static final int DYNAMIC_COLORS_NONE = 0;

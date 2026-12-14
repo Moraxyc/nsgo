@@ -126,22 +126,22 @@ final class Notifications {
 
     /** Shows a notification now, replacing one of its ID, shown or scheduled; whether the system took it. */
     static boolean showNow(Context context, Activity activity, String id, String title, String body, boolean silent, String actions, String sound) {
-        return showNow(context, activity, id, title, body, silent, actions, sound, null);
+        return showNow(context, activity, id, title, body, silent, actions, sound, null, null);
     }
 
-    /** Shows a notification now with an optional encoded image, replacing one of its ID, shown or scheduled; whether the system took it. */
-    static boolean showNow(Context context, Activity activity, String id, String title, String body, boolean silent, String actions, String sound, byte[] image) {
+    /** Shows a notification now with an optional encoded icon and image, replacing one of its ID, shown or scheduled; whether the system took it. */
+    static boolean showNow(Context context, Activity activity, String id, String title, String body, boolean silent, String actions, String sound, byte[] icon, byte[] image) {
         unschedule(context, id);
-        return show(context, activity, id, title, body, silent, actions, sound, decodeLargeIcon(image));
+        return show(context, activity, id, title, body, silent, actions, sound, decodeBitmap(icon, LARGE_ICON_MAX_SIDE), decodeBitmap(image, PICTURE_MAX_SIDE));
     }
 
     /** Shows a notification, replacing one of its ID; whether the system took it. */
     static boolean show(Context context, Activity activity, String id, String title, String body, boolean silent, String actions, String sound) {
-        return show(context, activity, id, title, body, silent, actions, sound, null);
+        return show(context, activity, id, title, body, silent, actions, sound, null, null);
     }
 
-    /** Shows a notification with an optional large icon bitmap, replacing one of its ID; whether the system took it. */
-    static boolean show(Context context, Activity activity, String id, String title, String body, boolean silent, String actions, String sound, Bitmap largeIcon) {
+    /** Shows a notification with an optional large icon and big picture, replacing one of its ID; whether the system took it. */
+    static boolean show(Context context, Activity activity, String id, String title, String body, boolean silent, String actions, String sound, Bitmap largeIcon, Bitmap picture) {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager == null || permission(context) != Protocol.NOTIFICATIONS_GRANTED) return false;
         String channel = silent ? SILENT : soundChannel(context, manager, sound);
@@ -159,6 +159,8 @@ final class Notifications {
                 .setContentIntent(pressIntent(context, activity, id));
         if (!body.isEmpty()) b.setContentText(body);
         if (largeIcon != null) b.setLargeIcon(largeIcon);
+        // Expanded, the picture takes the large icon's place.
+        if (picture != null) b.setStyle(new Notification.BigPictureStyle().bigPicture(picture).bigLargeIcon((Bitmap) null));
         if (badge > 0) b.setNumber(badge);
         addActions(context, b, id, actions, icon != 0 ? icon : android.R.drawable.ic_dialog_info);
         try {
@@ -196,19 +198,21 @@ final class Notifications {
      * Schedules a notification to show at at, in Unix milliseconds, and again each day or week after as repeat says, replacing a scheduled one of its ID; whether the system took it, which needs the permission now.
      */
     static boolean schedule(Context context, String id, String title, String body, boolean silent, String actions, String sound, long at, int repeat) {
-        return schedule(context, id, title, body, silent, actions, sound, at, repeat, null);
+        return schedule(context, id, title, body, silent, actions, sound, at, repeat, null, null);
     }
 
-    /** Schedules a notification with an optional encoded image. */
-    static boolean schedule(Context context, String id, String title, String body, boolean silent, String actions, String sound, long at, int repeat, byte[] image) {
+    /** Schedules a notification with an optional encoded icon and image. */
+    static boolean schedule(Context context, String id, String title, String body, boolean silent, String actions, String sound, long at, int repeat, byte[] icon, byte[] image) {
         if (permission(context) != Protocol.NOTIFICATIONS_GRANTED) return false;
-        String imageFile = saveScheduledImage(context, id, image);
+        String iconFile = saveScheduledImage(context, id, ICON_FILE, icon);
+        String imageFile = saveScheduledImage(context, id, IMAGE_FILE, image);
         JSONObject n = new JSONObject();
         try {
             n.put("title", title).put("body", body).put("silent", silent).put("actions", actions).put("sound", sound).put("at", at).put("repeat", repeat);
+            if (iconFile != null) n.put("iconFile", iconFile);
             if (imageFile != null) n.put("imageFile", imageFile);
         } catch (JSONException e) {
-            deleteScheduledImage(context, id);
+            deleteScheduledImages(context, id);
             return false;
         }
         pending(context).edit().putString(id, n.toString()).commit();
@@ -217,7 +221,7 @@ final class Notifications {
 
     /** Takes the notification called id off the schedule, if it is on it. */
     private static void unschedule(Context context, String id) {
-        deleteScheduledImage(context, id);
+        deleteScheduledImages(context, id);
         SharedPreferences prefs = pending(context);
         if (!prefs.contains(id)) return;
         prefs.edit().remove(id).commit();
@@ -234,8 +238,9 @@ final class Notifications {
     static void fire(Context context, String id) {
         JSONObject n = scheduled(context, id);
         if (n == null) return;
-        Bitmap largeIcon = decodeLargeIconFile(n.optString("imageFile"));
-        show(context, null, id, n.optString("title"), n.optString("body"), n.optBoolean("silent"), n.optString("actions"), n.optString("sound"), largeIcon);
+        Bitmap largeIcon = decodeBitmapFile(n.optString("iconFile"), LARGE_ICON_MAX_SIDE);
+        Bitmap picture = decodeBitmapFile(n.optString("imageFile"), PICTURE_MAX_SIDE);
+        show(context, null, id, n.optString("title"), n.optString("body"), n.optBoolean("silent"), n.optString("actions"), n.optString("sound"), largeIcon, picture);
         next(context, id, n, System.currentTimeMillis());
     }
 
@@ -263,7 +268,7 @@ final class Notifications {
         int repeat = n.optInt("repeat");
         if (repeat == ONCE) {
             pending(context).edit().remove(id).commit();
-            deleteScheduledImage(context, id);
+            deleteScheduledImages(context, id);
             return;
         }
         // The calendar keeps the time of day across daylight saving's changes.
@@ -472,16 +477,18 @@ final class Notifications {
     }
 
     private static final int LARGE_ICON_MAX_SIDE = 512;
+    /** Bounds a big picture, which Android shows at most the notification's width and about half as high. */
+    private static final int PICTURE_MAX_SIDE = 1024;
 
-    private static int largeIconSampleSize(int width, int height) {
+    private static int sampleSize(int width, int height, int maxSide) {
         int sample = 1;
-        while (width / (sample * 2) >= LARGE_ICON_MAX_SIDE || height / (sample * 2) >= LARGE_ICON_MAX_SIDE) {
+        while (width / (sample * 2) >= maxSide || height / (sample * 2) >= maxSide) {
             sample *= 2;
         }
         return sample;
     }
 
-    private static Bitmap decodeLargeIcon(byte[] data) {
+    private static Bitmap decodeBitmap(byte[] data, int maxSide) {
         if (data == null || data.length == 0) return null;
         try {
             BitmapFactory.Options bounds = new BitmapFactory.Options();
@@ -489,14 +496,14 @@ final class Notifications {
             BitmapFactory.decodeByteArray(data, 0, data.length, bounds);
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
             BitmapFactory.Options opts = new BitmapFactory.Options();
-            opts.inSampleSize = largeIconSampleSize(bounds.outWidth, bounds.outHeight);
+            opts.inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight, maxSide);
             return BitmapFactory.decodeByteArray(data, 0, data.length, opts);
         } catch (RuntimeException e) {
             return null;
         }
     }
 
-    private static Bitmap decodeLargeIconFile(String path) {
+    private static Bitmap decodeBitmapFile(String path, int maxSide) {
         if (path == null || path.isEmpty()) return null;
         File f = new File(path);
         if (!f.isFile()) return null;
@@ -506,27 +513,30 @@ final class Notifications {
             BitmapFactory.decodeFile(path, bounds);
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
             BitmapFactory.Options opts = new BitmapFactory.Options();
-            opts.inSampleSize = largeIconSampleSize(bounds.outWidth, bounds.outHeight);
+            opts.inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight, maxSide);
             return BitmapFactory.decodeFile(path, opts);
         } catch (RuntimeException e) {
             return null;
         }
     }
 
-    private static File scheduledImageFile(Context context, String id) {
+    /** The extensions of a scheduled notification's staged icon and image. */
+    private static final String ICON_FILE = ".icon", IMAGE_FILE = ".img";
+
+    private static File scheduledImageFile(Context context, String id, String kind) {
         try {
             byte[] hash = MessageDigest.getInstance("SHA-256").digest(id.getBytes(StandardCharsets.UTF_8));
             StringBuilder name = new StringBuilder();
             for (int i = 0; i < 16; i++) name.append(String.format("%02x", hash[i]));
-            name.append(".img");
+            name.append(kind);
             return new File(new File(context.getFilesDir(), "nsgo-notification-images"), name.toString());
         } catch (NoSuchAlgorithmException e) {
             return null;
         }
     }
 
-    private static String saveScheduledImage(Context context, String id, byte[] image) {
-        File dst = scheduledImageFile(context, id);
+    private static String saveScheduledImage(Context context, String id, String kind, byte[] image) {
+        File dst = scheduledImageFile(context, id, kind);
         if (dst == null) return null;
         if (image == null || image.length == 0) {
             dst.delete();
@@ -548,8 +558,10 @@ final class Notifications {
         return dst.getPath();
     }
 
-    private static void deleteScheduledImage(Context context, String id) {
-        File dst = scheduledImageFile(context, id);
-        if (dst != null) dst.delete();
+    private static void deleteScheduledImages(Context context, String id) {
+        for (String kind : new String[] {ICON_FILE, IMAGE_FILE}) {
+            File dst = scheduledImageFile(context, id, kind);
+            if (dst != null) dst.delete();
+        }
     }
 }

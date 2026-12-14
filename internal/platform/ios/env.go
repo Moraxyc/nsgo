@@ -59,6 +59,7 @@ func applyCapabilities(env *driver.Environment, idiom driver.Idiom, c capabiliti
 	env.NotificationActions = !tv && c.notifications
 	env.NotificationReply = !tv && c.notifications
 	env.NotificationSound = !tv && c.notifications
+	env.NotificationIcon = !tv && c.notifications
 	env.NotificationImage = !tv && c.notifications
 	env.CustomCursor = false
 	env.HardwareKeyboard = idiom == driver.IdiomMac || c.hardwareKeyboard

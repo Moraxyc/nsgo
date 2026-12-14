@@ -206,7 +206,7 @@ func NotificationPermission(ask bool, answer func(int)) {
 	asked.Release()
 }
 
-// NotificationsAvailable reports whether the process has a notification center, which also shows the notifications it schedules after the process ends, their actions and image attachments, and plays their sounds from the bundle: Environment.ScheduledNotifications, NotificationActions, NotificationReply, NotificationSound and NotificationImage. It leaves the center untouched, as the environment is read before the app uses notifications.
+// NotificationsAvailable reports whether the process has a notification center, which also shows the notifications it schedules after the process ends, their actions and image attachments, and plays their sounds from the bundle: Environment.ScheduledNotifications, NotificationActions, NotificationReply, NotificationSound, NotificationIcon and NotificationImage. It leaves the center untouched, as the environment is read before the app uses notifications.
 func NotificationsAvailable() bool { return hasNotificationCenter() }
 
 // notificationImageTimeout bounds how long ShowNotification waits to load or encode an attachment image before posting without one.
@@ -219,7 +219,8 @@ func ShowNotification(n driver.Notification, answer func(bool)) {
 		answer(false)
 		return
 	}
-	if n.Image.Empty() {
+	attached := notificationAttached(n)
+	if attached.Empty() {
 		postNotification(center, n, "", answer)
 		return
 	}
@@ -227,10 +228,18 @@ func ShowNotification(n driver.Notification, answer func(bool)) {
 		ctx, cancel := context.WithTimeout(context.Background(), notificationImageTimeout)
 		defer cancel()
 		WithPool(func() {
-			path := stageNotificationImage(ctx, n.Image)
+			path := stageNotificationImage(ctx, attached)
 			postNotification(center, n, path, answer)
 		})
 	}()
+}
+
+// notificationAttached is the picture n attaches: its Image, else its Icon, as the center has no place for an icon of the notification's own.
+func notificationAttached(n driver.Notification) driver.ImageSource {
+	if n.Image.Empty() {
+		return n.Icon
+	}
+	return n.Image
 }
 
 func postNotification(center objc.ID, n driver.Notification, imagePath string, answer func(bool)) {

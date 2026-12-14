@@ -41,6 +41,7 @@ type backgroundCommand struct {
 	Repeat  int    `json:"repeat,omitempty"`
 	Actions string `json:"actions,omitempty"`
 	Sound   string `json:"sound,omitempty"`
+	Icon    string `json:"icon,omitempty"`
 	Image   string `json:"image,omitempty"`
 }
 
@@ -164,13 +165,11 @@ func (b *backgroundRefresh) notify(ctx context.Context, n driver.Notification) (
 	if !n.At.IsZero() {
 		c.At = n.At.UnixMilli()
 	}
-	if !n.Image.Empty() {
+	if hasNotificationImages(&n) {
 		imgCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		imgData := encodeNotificationImage(imgCtx, n.Image)
+		c.Icon = base64.StdEncoding.EncodeToString(encodeNotificationImage(imgCtx, n.Icon))
+		c.Image = base64.StdEncoding.EncodeToString(encodeNotificationImage(imgCtx, n.Image))
 		cancel()
-		if len(imgData) > 0 {
-			c.Image = base64.StdEncoding.EncodeToString(imgData)
-		}
 	}
 	r, err := b.ask(ctx, c)
 	return r.Shown, err
