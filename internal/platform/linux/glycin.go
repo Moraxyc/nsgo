@@ -69,7 +69,7 @@ var (
 	nativeBytesOnce    sync.Once
 	glycinOnce         sync.Once
 	glycinMimes        map[string]bool
-	glycinOff         string // why glycin is not used, for NativeRuntime
+	glycinOff          string // why glycin is not used, for NativeRuntime
 	glycinNoMoreFrame  uint32 // the quark of GlyLoaderError
 )
 
@@ -102,6 +102,7 @@ func glycinAvailable() bool {
 		}
 		gio, err := loadSharedLib("GIO", "libgio-2.0.so.0", "libgio-2.0.so")
 		if err != nil {
+			glycinOff = "libgio-2.0 not found"
 			return
 		}
 		defer func() {

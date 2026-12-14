@@ -48,13 +48,17 @@ func imageDecoders() []driver.ImageDecoder {
 func fontRuntime() driver.FontRuntime {
 	bindFontLibs()
 	f := driver.FontRuntime{
-		UI:        uiFontFamily(),
-		SansSerif: fontconfigMatch("sans-serif"),
-		Serif:     fontconfigMatch("serif"),
-		Monospace: fontconfigMatch("monospace"),
+		UI: uiFontFamily(),
 	}
+	headlessPangoMu.Lock()
+	f.SansSerif = fontconfigMatch("sans-serif")
+	f.Serif = fontconfigMatch("serif")
+	f.Monospace = fontconfigMatch("monospace")
+	headlessPangoMu.Unlock()
 	if fontLibs.fcGetVersion != nil {
-		f.Fontconfig = fontconfigVersion(fontLibs.fcGetVersion())
+		if v := fontLibs.fcGetVersion(); v > 0 {
+			f.Fontconfig = fontconfigVersion(v)
+		}
 	}
 	if fontLibs.hbVersionText != nil {
 		f.HarfBuzz = goString(fontLibs.hbVersionText())
