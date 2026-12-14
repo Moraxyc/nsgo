@@ -211,9 +211,13 @@ func solveLinear(a [][]float64, size int) ([][3]float64, bool) {
 }
 
 // Mapped returns a copy of t whose palettes' colors, roles and Colors
-// alike, s has mapped. A Tailwind theme's colors stay as they are.
+// alike, s has mapped. A nil s returns an unmapped copy, and a Tailwind
+// theme's colors stay as they are.
 func (t *Theme) Mapped(s ColorMap) *Theme {
 	c := t.Clone()
+	if s == nil {
+		return c
+	}
 	for _, p := range []*Palette{&c.Light, &c.Dark} {
 		for _, name := range p.ColorNames() {
 			if v, _ := p.Color(name); v != 0 {

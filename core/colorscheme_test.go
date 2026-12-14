@@ -166,6 +166,14 @@ func TestAnchorSchemeErrors(t *testing.T) {
 func TestThemeMapped(t *testing.T) {
 	theme := DefaultTheme()
 	theme.Dark.Danger = 0
+	tw, err := ParseTailwind([]byte(`colors: { brand: "#123456" }`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	theme.Tailwind = tw
+	if same := theme.Mapped(nil); same == theme || same.Light.Accent != theme.Light.Accent || same.Dark.Text != theme.Dark.Text {
+		t.Error("Mapped(nil) did not return an unmapped copy")
+	}
 	s := OKLCHScheme{Hue: 180}
 	got := theme.Mapped(s)
 	if got.Light.Accent != s.Map(theme.Light.Accent) || got.Dark.Text != s.Map(theme.Dark.Text) {
@@ -177,8 +185,69 @@ func TestThemeMapped(t *testing.T) {
 	if got.Dark.Danger != 0 {
 		t.Errorf("unset role mapped to %08x", uint32(got.Dark.Danger))
 	}
+	if got.Tailwind != tw || got.Tailwind.t.colors["brand"] != RGB(0x123456) {
+		t.Error("Mapped changed Theme.Tailwind")
+	}
 	if theme.Light.Colors["info"] != DefaultTheme().Light.Colors["info"] || theme.Light.Accent != DefaultTheme().Light.Accent {
 		t.Error("Mapped changed the theme it copied")
+	}
+}
+
+func TestThemeMappedRestylesMountedViews(t *testing.T) {
+	base := DefaultTheme()
+	base.Light.Text, base.Dark.Text = RGB(0x1e66f5), RGB(0x89b4fa)
+	mapped := base.Mapped(OKLCHScheme{Hue: 180})
+	var app *Scope
+	h := newHost(t, Size{Width: 200, Height: 200}, func(cx *Scope) Node {
+		app = cx
+		cx.SetTheme(base)
+		return View{
+			TestID: "box",
+			StyleFunc: func() Style {
+				return Style{
+					Background: cx.Palette().Accent,
+					DeferredColors: &DeferredColors{
+						BorderColor: CurrentColor,
+					},
+					BorderWidth: 1,
+				}
+			},
+			Children: []Node{
+				Text{TestID: "label", Content: "scheme"},
+			},
+		}
+	})
+	h.commit()
+	boxID, labelID := h.find("box").id, h.find("label").id
+	check := func(wantBg, wantText Color) {
+		t.Helper()
+		box, label := h.find("box"), h.find("label")
+		if box.sent.viewStyle.Background != wantBg {
+			t.Errorf("background = %#x, want %#x", box.sent.viewStyle.Background, wantBg)
+		}
+		if box.sent.viewStyle.BorderColor != wantText {
+			t.Errorf("deferred borderColor = %#x, want %#x", box.sent.viewStyle.BorderColor, wantText)
+		}
+		if label.text.text.Style.Color != wantText {
+			t.Errorf("text color = %#x, want %#x", label.text.text.Style.Color, wantText)
+		}
+	}
+	check(base.Light.Accent, base.Light.Text)
+
+	app.SetTheme(mapped)
+	h.commit()
+	check(mapped.Light.Accent, mapped.Light.Text)
+
+	app.SetAppearance(AppearanceDark)
+	h.commit()
+	check(mapped.Dark.Accent, mapped.Dark.Text)
+
+	app.SetAppearance(AppearanceSystem)
+	h.commit()
+	check(mapped.Light.Accent, mapped.Light.Text)
+
+	if h.find("box").id != boxID || h.find("label").id != labelID {
+		t.Fatal("mapped theme or appearance change rebuilt the views")
 	}
 }
 

@@ -37,7 +37,7 @@ const gamutEpsilon = 1e-6
 // InGamut reports whether every channel lies within sRGB's range.
 func (c RGB) InGamut() bool {
 	for _, v := range c {
-		if v < -gamutEpsilon || v > 1+gamutEpsilon {
+		if !(v >= -gamutEpsilon && v <= 1+gamutEpsilon) {
 			return false
 		}
 	}

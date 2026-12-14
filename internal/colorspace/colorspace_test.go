@@ -70,6 +70,19 @@ func TestOKLChGamutMapping(t *testing.T) {
 	if got := (LCh{1.2, 0.1, 30}).RGB(); toByte(got[0])&toByte(got[1])&toByte(got[2]) != 255 {
 		t.Errorf("lightness past 1 = %v, want white", got)
 	}
+	for _, huge := range []LCh{{0.7, 1e9, 150}, {0.7, math.Inf(1), 150}} {
+		rgb := huge.RGB()
+		if !rgb.InGamut() {
+			t.Fatalf("%+v maps to %v, past the gamut", huge, rgb)
+		}
+		got := rgb.OKLab().LCh()
+		if !near(got.L, huge.L, 0.005) || !near(got.H, huge.H, 1) || got.C < 0.05 {
+			t.Errorf("%+v maps to %+v, want gamut edge", huge, got)
+		}
+		if (LCh{huge.L, got.C + 0.005, huge.H}).Lab().RGB().InGamut() {
+			t.Errorf("%+v maps to chroma %v, below the gamut's edge", huge, got.C)
+		}
+	}
 }
 
 func TestLuminance(t *testing.T) {

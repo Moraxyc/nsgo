@@ -65,7 +65,10 @@ func (c LCh) RGB() RGB {
 	if rgb := c.Lab().RGB(); rgb.InGamut() {
 		return rgb.Clamped()
 	}
-	low, high := 0.0, c.C
+	// Every in-gamut sRGB color has OKLCH chroma well below 0.5 (pure
+	// magenta is ~0.323), so capping high keeps 24 bisection steps exact
+	// even for very large or infinite chroma inputs.
+	low, high := 0.0, min(c.C, 0.5)
 	for range 24 {
 		mid := (low + high) / 2
 		if (LCh{c.L, mid, c.H}).Lab().RGB().InGamut() {
