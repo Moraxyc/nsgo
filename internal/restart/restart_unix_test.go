@@ -27,6 +27,14 @@ func TestRestartProgram(t *testing.T) {
 	if got := restartProgram(exe, nil); !slices.Equal(got, wantNoArgs) {
 		t.Errorf("a bundle without args restarts with %q, want %q", got, wantNoArgs)
 	}
+	special := []string{"", "--msg=hello world", `a"b\c`, "-n", "--args"}
+	wantSpecial := append([]string{exe}, special...)
+	if runtime.GOOS == "darwin" {
+		wantSpecial = append([]string{"/usr/bin/open", "-n", "--env", guardEnv + "=1", "/Applications/App.app", "--args"}, special...)
+	}
+	if got := restartProgram(exe, special); !slices.Equal(got, wantSpecial) {
+		t.Errorf("a bundle with special args restarts with %q, want %q", got, wantSpecial)
+	}
 	if got := restartProgram("/usr/local/bin/app", nil); !slices.Equal(got, []string{"/usr/local/bin/app"}) {
 		t.Errorf("an executable restarts with %q", got)
 	}

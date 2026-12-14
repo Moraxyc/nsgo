@@ -390,3 +390,45 @@ func TestWindowCapabilitiesFromAppAndTrayScopes(t *testing.T) {
 		t.Fatal("simulated build reported CanDockPanels true")
 	}
 }
+
+func TestRequestRestartWithHonorsQuitRequestsAndAvailability(t *testing.T) {
+	var cx *core.Scope
+	cancel := true
+	app := nsgotest.Start(t, func(c *core.Scope) core.Node {
+		cx = c
+		desktop.OnQuitRequest(c, func(q *desktop.QuitRequest) {
+			if cancel {
+				q.Cancel()
+			}
+		})
+		return core.View{}
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+
+	cx.Post(func() {
+		desktop.RequestRestartWith(cx, func(args []string) []string { return append(args, "--nsgo-fps") })
+	})
+	app.Settle()
+	if app.Restarts != 0 || app.Quits != 0 {
+		t.Fatalf("canceled RequestRestartWith: restarts=%d quits=%d", app.Restarts, app.Quits)
+	}
+
+	cancel = false
+	// Simulated web builds report desktop unavailable, so RequestRestartWith does nothing.
+	app.SetEnvironment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Simulated: true})
+	cx.Post(func() {
+		desktop.RequestRestartWith(cx, func(args []string) []string { return append(args, "--nsgo-fps") })
+	})
+	app.Settle()
+	if app.Restarts != 0 || app.Quits != 0 {
+		t.Fatalf("unavailable RequestRestartWith: restarts=%d quits=%d", app.Restarts, app.Quits)
+	}
+
+	app.SetEnvironment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop})
+	cx.Post(func() {
+		desktop.RequestRestartWith(cx, func(args []string) []string { return append(args, "--nsgo-fps") })
+	})
+	app.Settle()
+	if app.Restarts != 1 || app.Quits != 1 {
+		t.Fatalf("approved RequestRestartWith: restarts=%d quits=%d", app.Restarts, app.Quits)
+	}
+}

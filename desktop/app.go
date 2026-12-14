@@ -209,7 +209,7 @@ func RequestRestart(cx *core.Scope) {
 	}
 }
 
-// RestartWith is Restart, starting the app again with the arguments args returns. It gets those the app started with, after its name, as Restart passes them: NSGo's launch flags, such as --nsgo-fps, are among them, and the links the app was launched to open and the login marker are not. An app turns on a mode for the next launch alone by adding a flag, such as --nsgo-fps for the performance monitor and one of its own, and off by leaving them out:
+// RestartWith is Restart, starting the app again with the arguments args returns (or those it started with when args is nil). It gets those the app started with, after its name, as Restart passes them: NSGo's launch flags, such as --nsgo-fps, are among them, and the links the app was launched to open and the login marker are not. args runs after the app has quit, off the engine goroutine, so capture any signal values before calling RestartWith. An app turns on a mode for the next launch alone by adding a flag, such as --nsgo-fps for the performance monitor and one of its own, and off by leaving them out:
 //
 //	desktop.RestartWith(cx, func(args []string) []string {
 //		return append(args, "--nsgo-fps", "--diagnostic")

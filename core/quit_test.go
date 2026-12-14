@@ -108,6 +108,57 @@ func TestRequestRestartMarksTheProcessOnlyAfterApproval(t *testing.T) {
 	}
 }
 
+func TestRequestRestartWithMarksTheProcessOnlyAfterApproval(t *testing.T) {
+	restarting.Store(nil)
+	restartArgs.Store(nil)
+	t.Cleanup(func() {
+		restarting.Store(nil)
+		restartArgs.Store(nil)
+	})
+	var cx *Scope
+	var answer func(bool)
+	cancel := true
+	h := newHost(t, Size{Width: 100, Height: 100}, func(c *Scope) Node {
+		cx = c
+		cx.OnQuitRequest(func(q *QuitRequest) {
+			if cancel {
+				q.Cancel()
+			} else {
+				answer = q.Defer()
+			}
+		})
+		return View{}
+	})
+	h.commit()
+
+	cx.RequestRestartWith(func(args []string) []string { return append(args, "--canceled") })
+	if it := command(h.commit(), driver.ItemQuit); it != nil || Restarting() || restartArgs.Load() != nil {
+		t.Fatalf("canceled restart: command=%+v, restarting=%v, argsSet=%v", it, Restarting(), restartArgs.Load() != nil)
+	}
+
+	cancel = false
+	cx.RequestRestartWith(func(args []string) []string { return append(args, "--nsgo-fps") })
+	if it := command(h.commit(), driver.ItemQuit); it != nil || Restarting() || restartArgs.Load() != nil {
+		t.Fatalf("deferred restart: command=%+v, restarting=%v, argsSet=%v", it, Restarting(), restartArgs.Load() != nil)
+	}
+
+	answer(true)
+	answer(false)
+	h.drain()
+	if it := command(h.commit(), driver.ItemQuit); it == nil || !it.On || !Restarting() {
+		t.Fatalf("approved restart: command=%+v, restarting=%v", it, Restarting())
+	}
+	var started []string
+	start := func(args []string) error { started = args; return nil }
+	restarting.Store(&start)
+	if err := StartAgain([]string{"--mode=normal"}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(started, []string{"--mode=normal", "--nsgo-fps"}) {
+		t.Fatalf("approved RequestRestartWith started with %q, want [--mode=normal --nsgo-fps]", started)
+	}
+}
+
 func TestQuitRequestCanceledReportsState(t *testing.T) {
 	q := &QuitRequest{}
 	if q.Canceled() {

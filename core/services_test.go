@@ -1328,4 +1328,36 @@ func TestRestartWith(t *testing.T) {
 	if !slices.Equal(started, launched) {
 		t.Fatalf("Restart after RestartWith started again with %q, want %q", started, launched)
 	}
+
+	// RestartWith(nil) keeps the launch arguments unchanged.
+	cx.RestartWith(nil)
+	restarting.Store(&start)
+	if err := StartAgain(launched); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(started, launched) {
+		t.Fatalf("RestartWith(nil) started again with %q, want %q", started, launched)
+	}
+
+	// Nil launch arguments, empty return, and special-character arguments pass through verbatim.
+	special := []string{"", "--msg=hello world", `a"b\c`, "--", "--nsgo-fps"}
+	cx.RestartWith(func(args []string) []string {
+		return append(args, special...)
+	})
+	restarting.Store(&start)
+	if err := StartAgain(nil); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(started, special) {
+		t.Fatalf("RestartWith on nil launched started again with %q, want %q", started, special)
+	}
+
+	cx.RestartWith(func([]string) []string { return nil })
+	restarting.Store(&start)
+	if err := StartAgain(launched); err != nil {
+		t.Fatal(err)
+	}
+	if len(started) != 0 {
+		t.Fatalf("RestartWith dropping all args started again with %q, want empty", started)
+	}
 }
