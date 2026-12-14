@@ -59,7 +59,7 @@ func (p *SavePreflights) Answer(it MountItem) {
 	}
 }
 
-// SaveResult writes what r saves to path and returns the answer to the app's request. It is a function, not a method, so core's SaveRequest alias does not reach driver.Event.
+// SaveResult writes what r saves to path unless r.ChooseOnly is set, and returns the answer to the app's request. It is a function, not a method, so core's SaveRequest alias does not reach driver.Event.
 func SaveResult(r SaveRequest, id uint32, path string) Event {
 	ev := Event{Kind: EventFiles, Count: id}
 	if r.ChooseOnly {

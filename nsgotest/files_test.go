@@ -248,24 +248,51 @@ func TestChooseSaveDestination(t *testing.T) {
 		})
 	})
 	app.Settle()
+
+	refused := errors.New("destination is reserved")
+	app.SaveFile = func(nsgotest.FileSave) string { return path }
+	var refusedPath string
+	var refusedErr error
+	app.Post(func() {
+		scope.ChooseSaveDestination(core.SaveOptions{
+			Name:   "report.txt",
+			Accept: func(string) error { return refused },
+		}, func(p string, err error) {
+			refusedPath, refusedErr = p, err
+		})
+	})
+	app.Settle()
+	if refusedPath != "" || !errors.Is(refusedErr, refused) {
+		t.Fatalf("refused choice answered %q, %v; want \"\", %v", refusedPath, refusedErr, refused)
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != "old file" {
+		t.Errorf("destination holds %q, %v after refusal; want it untouched", b, err)
+	}
 }
 
 func TestChooseSaveDestinationWithoutPaths(t *testing.T) {
-	var scope *core.Scope
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		scope = cx
-		return core.View{}
-	}, nsgotest.Environment(core.Environment{OS: core.OSAndroid}))
-	app.SaveFile = func(nsgotest.FileSave) string {
-		t.Error("asked for a destination on a platform without paths")
-		return ""
-	}
-	var got error
-	app.Post(func() {
-		scope.ChooseSaveDestination(core.SaveOptions{Name: "report.txt"}, func(_ string, err error) { got = err })
-	})
-	app.Settle()
-	if !errors.Is(got, errors.ErrUnsupported) {
-		t.Fatalf("ChooseSaveDestination on Android = %v, want Unavailable", got)
+	for _, env := range []core.Environment{
+		{OS: core.OSAndroid},
+		{OS: core.OSIOS},
+		{OS: core.OSWeb},
+		{OS: core.OSLinux, Simulated: true},
+	} {
+		var scope *core.Scope
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			scope = cx
+			return core.View{}
+		}, nsgotest.Environment(env))
+		app.SaveFile = func(nsgotest.FileSave) string {
+			t.Errorf("asked for a destination on %+v", env)
+			return ""
+		}
+		var got error
+		app.Post(func() {
+			scope.ChooseSaveDestination(core.SaveOptions{Name: "report.txt"}, func(_ string, err error) { got = err })
+		})
+		app.Settle()
+		if !errors.Is(got, errors.ErrUnsupported) {
+			t.Fatalf("ChooseSaveDestination on %+v = %v, want Unavailable", env, got)
+		}
 	}
 }

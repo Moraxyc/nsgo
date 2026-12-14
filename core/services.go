@@ -1092,23 +1092,14 @@ func (cx *Scope) SaveFile(o SaveOptions, done func(saved bool, path string, err 
 // It ignores o.Path and o.Data. Only macOS, Windows and Linux answer a
 // path; elsewhere done gets an Unavailable error.
 func (cx *Scope) ChooseSaveDestination(o SaveOptions, done func(path string, err error)) {
-	answer := func(path string, err error) {
-		if done != nil {
-			done(path, err)
-		}
-	}
-	switch cx.Env().hostUntracked() {
-	case OSMacOS, OSWindows, OSLinux:
-	default:
-		answer("", Unavailable(driver.NoSaveDestination))
-		return
-	}
-	o.Path, o.Data = "", nil
 	cx.saveFile(o, func(chosen bool, path string, err error) {
+		if done == nil {
+			return
+		}
 		if !chosen {
 			path = ""
 		}
-		answer(path, err)
+		done(path, err)
 	}, false, true)
 }
 
@@ -1136,6 +1127,15 @@ func (cx *Scope) saveFile(o SaveOptions, done func(saved bool, path string, err 
 	t := cx.tree()
 	if t == nil || cx.denied(servicePicker, "") {
 		return
+	}
+	if chooseOnly {
+		switch cx.Env().hostUntracked() {
+		case OSMacOS, OSWindows, OSLinux:
+		default:
+			answer(false, "", Unavailable(driver.NoSaveDestination))
+			return
+		}
+		o.Path, o.Data = "", nil
 	}
 	if photo {
 		host := cx.Env().hostUntracked()
@@ -1661,7 +1661,7 @@ func StartAgain(args []string) error {
 	return errors.New("core: the app did not ask to restart")
 }
 
-// ErrNoFileChooser is what PickFiles, PickDirectories and SaveFile fail with on a Linux session where GTK's GSettings schemas are not installed, so GTK cannot show its file chooser, and no desktop portal shows one either. Wrapping the app so it finds the schemas, as NixOS's wrapGAppsHook does, or running a portal fixes it.
+// ErrNoFileChooser is what PickFiles, PickDirectories, SaveFile and ChooseSaveDestination fail with on a Linux session where GTK's GSettings schemas are not installed, so GTK cannot show its file chooser, and no desktop portal shows one either. Wrapping the app so it finds the schemas, as NixOS's wrapGAppsHook does, or running a portal fixes it.
 var ErrNoFileChooser = &Error{Code: CodeUnavailable, Message: driver.NoFileChooser, Err: errors.ErrUnsupported}
 
 // filesError is the error a file picker or save dialog answered with.

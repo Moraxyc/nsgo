@@ -749,6 +749,115 @@ func TestSaveFile(t *testing.T) {
 	}
 }
 
+func TestChooseSaveDestination(t *testing.T) {
+	for _, host := range []OS{OSMacOS, OSWindows, OSLinux} {
+		t.Run(string(host), func(t *testing.T) {
+			var cx *Scope
+			h := newHost(t, Size{Width: 100, Height: 100}, func(c *Scope) Node { cx = c; return View{} })
+			h.commit()
+			h.tree.SetEnvironment(Environment{OS: host})
+			start := t.TempDir()
+			var gotPath string
+			var gotErr error
+			answered := 0
+			done := func(path string, err error) { gotPath, gotErr = path, err; answered++ }
+
+			// Path (even missing) and Data are ignored; Name and Start are normalized.
+			cx.ChooseSaveDestination(SaveOptions{
+				Name:  "../exports/report.csv",
+				Path:  filepath.Join(start, "missing"),
+				Data:  []byte("ignored"),
+				Start: start,
+			}, done)
+			it := command(h.commit(), driver.ItemSaveFile)
+			if it == nil {
+				t.Fatal("missing ItemSaveFile")
+			}
+			req := it.Save()
+			if !req.ChooseOnly || req.Photo || req.Path != "" || req.Data != nil || req.Name != "report.csv" || req.MIME != "text/csv" || req.Start != start {
+				t.Fatalf("save request = %+v", req)
+			}
+			h.tree.Dispatch(driver.Event{Kind: driver.EventFiles, Count: it.Count, Finished: true, Data: "/chosen/report.csv"})
+			if answered != 1 || gotPath != "/chosen/report.csv" || gotErr != nil {
+				t.Fatalf("chosen = %q, %v (answered=%d)", gotPath, gotErr, answered)
+			}
+
+			// Cancel returns "", nil.
+			cx.ChooseSaveDestination(SaveOptions{Name: "report.csv"}, done)
+			it = command(h.commit(), driver.ItemSaveFile)
+			h.tree.Dispatch(driver.Event{Kind: driver.EventFiles, Count: it.Count})
+			if answered != 2 || gotPath != "" || gotErr != nil {
+				t.Fatalf("cancel = %q, %v (answered=%d)", gotPath, gotErr, answered)
+			}
+
+			// Platform refusal via Accept clears path when not chosen.
+			refused := errors.New("reserved destination")
+			cx.ChooseSaveDestination(SaveOptions{
+				Name: "report.csv",
+				Accept: func(path string) error {
+					if path == "/protected.csv" {
+						return refused
+					}
+					return nil
+				},
+			}, done)
+			it = command(h.commit(), driver.ItemSaveFile)
+			if !it.Save().Preflight || !it.Save().ChooseOnly {
+				t.Fatalf("preflight request = %+v", it.Save())
+			}
+			h.tree.Dispatch(driver.Event{Kind: driver.EventSavePreflight, Count: it.Count, Text: "/protected.csv", Data: uint32(1)})
+			ans := command(h.commit(), driver.ItemSavePreflightAnswer)
+			if ans == nil || ans.On {
+				t.Fatalf("preflight answer = %+v, want refused", ans)
+			}
+			h.tree.Dispatch(driver.Event{Kind: driver.EventFiles, Count: it.Count, Data: "/protected.csv", Text: refused.Error()})
+			if answered != 3 || gotPath != "" || gotErr != refused {
+				t.Fatalf("refused = %q, %v (want \"\", %v)", gotPath, gotErr, refused)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name string
+		env  Environment
+	}{
+		{"ios", Environment{OS: OSIOS}},
+		{"android", Environment{OS: OSAndroid}},
+		{"web", Environment{OS: OSWeb}},
+		{"simulated macos", Environment{OS: OSMacOS, Simulated: true}},
+		{"simulated linux", Environment{OS: OSLinux, Simulated: true}},
+	} {
+		t.Run("unavailable/"+tc.name, func(t *testing.T) {
+			var cx *Scope
+			h := newHost(t, Size{Width: 100, Height: 100}, func(c *Scope) Node { cx = c; return View{} })
+			h.commit()
+			h.tree.SetEnvironment(tc.env)
+			called := false
+			cx.ChooseSaveDestination(SaveOptions{Name: "report.txt"}, func(path string, err error) {
+				called = true
+				if path != "" || !errors.Is(err, errors.ErrUnsupported) {
+					t.Errorf("got %q, %v; want \"\", Unavailable", path, err)
+				}
+			})
+			if !called {
+				t.Fatal("callback was not called")
+			}
+			if it := command(h.commit(), driver.ItemSaveFile); it != nil {
+				t.Fatalf("unexpected ItemSaveFile: %+v", it)
+			}
+		})
+	}
+
+	t.Run("detached scope", func(t *testing.T) {
+		cx := NewRoot(RootOptions{})
+		called := false
+		cx.ChooseSaveDestination(SaveOptions{Name: "report.txt"}, func(string, error) { called = true })
+		if called {
+			t.Fatal("detached scope called done")
+		}
+	})
+}
+
 func TestSaveFileRepeatedPreflight(t *testing.T) {
 	refused := errors.New("the app owns this name")
 	for _, cancel := range []bool{false, true} {
