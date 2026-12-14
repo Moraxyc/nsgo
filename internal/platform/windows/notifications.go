@@ -692,7 +692,9 @@ func (w *window) attachToastHandlers(toast *comObject, appID, launch string, pos
 	}
 	var e *engine.Engine
 	if w != nil {
-		e = w.engine
+		if root := w.rootWindow(); root != nil {
+			e = root.engine
+		}
 	}
 	st := &shownToast{toast: toast}
 	entry := newShownToastEntry(st.release)
@@ -704,10 +706,10 @@ func (w *window) attachToastHandlers(toast *comObject, appID, launch string, pos
 			press = launch
 		}
 		_, action, press := parseToastActivationArgs(press)
-		if toastPresses.first(press, time.Now()) && e != nil {
-			e.Dispatch(toastActivationEvent(appID, action, func(key string) string { return toastUserInput(args, key) }))
-			if action == "" {
-				e.Dispatch(driver.Event{Kind: driver.EventReopen})
+		if e != nil && toastPresses.first(press, time.Now()) {
+			ev := toastActivationEvent(appID, action, func(key string) string { return toastUserInput(args, key) })
+			for _, ev := range toastActivationEvents(ev) {
+				e.Dispatch(ev)
 			}
 		}
 		post(func() {

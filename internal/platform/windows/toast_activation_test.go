@@ -5,9 +5,14 @@ package windows
 import (
 	"crypto/sha1"
 	"runtime"
+	"sync"
 	"testing"
 	"time"
 	"unsafe"
+
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/internal/driver"
+	"github.com/nsgo-dev/nsgo/internal/engine"
 )
 
 func TestToastActivatorCLSIDStable(t *testing.T) {
@@ -102,5 +107,66 @@ func TestToastPressDedup(t *testing.T) {
 	}
 	if len(d.at) != 2 {
 		t.Errorf("held %d presses, want 2 once the others passed the window", len(d.at))
+	}
+}
+
+// A press of the toast dispatches EventNotificationPress followed by EventReopen (both when queued before attachToastActivation and when delivered live), while a button action dispatches only EventNotificationPress.
+func TestDispatchToastActivationReopensOnPressOnly(t *testing.T) {
+	toastActivation.Lock()
+	origWindow, origEngine := toastActivation.window, toastActivation.engine
+	origPending := toastActivation.pending
+	toastActivation.window, toastActivation.engine, toastActivation.pending = nil, nil, nil
+	toastActivation.Unlock()
+	defer func() {
+		toastActivation.Lock()
+		toastActivation.window, toastActivation.engine, toastActivation.pending = origWindow, origEngine, origPending
+		toastActivation.Unlock()
+	}()
+
+	var (
+		mu  sync.Mutex
+		got []driver.Event
+	)
+	eng := engine.Start(noopPlatform{}, func(*core.Scope) core.Node { return core.View{} }, engine.Options{
+		Event: func(_ uint32, ev driver.Event) {
+			if ev.Kind == driver.EventNotificationPress || ev.Kind == driver.EventReopen {
+				mu.Lock()
+				got = append(got, ev)
+				mu.Unlock()
+			}
+		},
+	})
+	defer eng.Close()
+
+	// Queued before attachToastActivation (cold launch).
+	dispatchToastActivation(driver.Event{Kind: driver.EventNotificationPress, Text: "cold-press"})
+	dispatchToastActivation(driver.Event{Kind: driver.EventNotificationPress, Text: "cold-action", Data: &driver.NotificationResponse{ActionID: "reply", Text: "ok"}})
+
+	w := &window{primary: true, engine: eng}
+	attachToastActivation(w, eng)
+
+	// Delivered after attachToastActivation (running app).
+	dispatchToastActivation(driver.Event{Kind: driver.EventNotificationPress, Text: "live-press"})
+	dispatchToastActivation(driver.Event{Kind: driver.EventNotificationPress, Text: "live-action", Data: &driver.NotificationResponse{ActionID: "dismiss"}})
+	endToastActivation(w)
+
+	mu.Lock()
+	events := append([]driver.Event(nil), got...)
+	mu.Unlock()
+
+	if len(events) != 6 {
+		t.Fatalf("dispatched %d events %+v, want 6", len(events), events)
+	}
+	if events[0].Kind != driver.EventNotificationPress || events[0].Text != "cold-press" || events[1].Kind != driver.EventReopen {
+		t.Errorf("cold press events = %+v", events[:2])
+	}
+	if r, ok := events[2].Data.(*driver.NotificationResponse); events[2].Kind != driver.EventNotificationPress || events[2].Text != "cold-action" || !ok || r.ActionID != "reply" {
+		t.Errorf("cold action event = %+v", events[2])
+	}
+	if events[3].Kind != driver.EventNotificationPress || events[3].Text != "live-press" || events[4].Kind != driver.EventReopen {
+		t.Errorf("live press events = %+v", events[3:5])
+	}
+	if r, ok := events[5].Data.(*driver.NotificationResponse); events[5].Kind != driver.EventNotificationPress || events[5].Text != "live-action" || !ok || r.ActionID != "dismiss" {
+		t.Errorf("live action event = %+v", events[5])
 	}
 }

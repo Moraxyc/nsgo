@@ -8,6 +8,10 @@ import (
 	"syscall"
 	"testing"
 	"unsafe"
+
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/internal/driver"
+	"github.com/nsgo-dev/nsgo/internal/engine"
 )
 
 type fakeToast struct {
@@ -321,5 +325,87 @@ func TestToastOldDismissalDoesNotEvictReusedID(t *testing.T) {
 	}
 	if got := liveHandlerCount(); got != baselineHandlers {
 		t.Fatalf("live handlers = %d after cleanup, want baseline %d", got, baselineHandlers)
+	}
+}
+
+// A toast shown from a child window dispatches its press and EventReopen to the root engine (surface 0) so closing the child window before pressing the toast does not drop the activation, and an action button does not dispatch EventReopen.
+func TestAttachToastHandlersDispatchesToRootEngine(t *testing.T) {
+	prevShown := toasts.shown
+	toasts.shown = shownToastMap{}
+	defer func() {
+		toasts.shown.remove("")
+		toasts.shown = prevShown
+	}()
+
+	type recorded struct {
+		surface uint32
+		ev      driver.Event
+	}
+	var (
+		mu  sync.Mutex
+		got []recorded
+	)
+	rootEng := engine.Start(noopPlatform{}, func(*core.Scope) core.Node { return core.View{} }, engine.Options{
+		Event: func(surface uint32, ev driver.Event) {
+			if ev.Kind == driver.EventNotificationPress || ev.Kind == driver.EventReopen {
+				mu.Lock()
+				got = append(got, recorded{surface: surface, ev: ev})
+				mu.Unlock()
+			}
+		},
+	})
+	defer rootEng.Close()
+	childEng := rootEng.Attach(1, noopPlatform{})
+
+	root := &window{primary: true, engine: rootEng}
+	child := &window{hostWindow: root, engine: childEng}
+
+	var queue []func()
+	post := func(fn func()) { queue = append(queue, fn) }
+	drain := func() {
+		for len(queue) > 0 {
+			batch := queue
+			queue = nil
+			for _, fn := range batch {
+				fn()
+			}
+		}
+	}
+
+	pressToast := newFakeToast()
+	pressEntry := child.attachToastHandlers(pressToast.com(), "chat-1", toastLaunch("chat-1"), post)
+	toasts.shown.put("chat-1", pressEntry)
+	h := pressToast.activated
+	h.addRef()
+	h.call(3, pressToast.com().ptr(), 0)
+	h.release()
+	drain()
+
+	actionToast := newFakeToast()
+	actionEntry := child.attachToastHandlers(actionToast.com(), "chat-2", toastActionLaunch(toastLaunch("chat-2"), "reply"), post)
+	toasts.shown.put("chat-2", actionEntry)
+	h = actionToast.activated
+	h.addRef()
+	h.call(3, actionToast.com().ptr(), 0)
+	h.release()
+	drain()
+
+	mu.Lock()
+	events := append([]recorded(nil), got...)
+	mu.Unlock()
+
+	if len(events) != 3 {
+		t.Fatalf("dispatched %d events %+v, want 3", len(events), events)
+	}
+	for i, rec := range events {
+		if rec.surface != 0 {
+			t.Errorf("event %d dispatched to surface %d, want root surface 0", i, rec.surface)
+		}
+	}
+	if events[0].ev.Kind != driver.EventNotificationPress || events[0].ev.Text != "chat-1" || events[1].ev.Kind != driver.EventReopen {
+		t.Errorf("press events = %+v", events[:2])
+	}
+	if r, ok := events[2].ev.Data.(*driver.NotificationResponse); events[2].ev.Kind != driver.EventNotificationPress || events[2].ev.Text != "chat-2" || !ok || r.ActionID != "reply" {
+		t.Errorf("action event = %+v", events[2])
 	}
 }

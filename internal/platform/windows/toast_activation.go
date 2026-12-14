@@ -424,12 +424,17 @@ func endToastActivation(w *window) {
 	toastActivation.Unlock()
 }
 
+// toastActivationEvents returns the events a toast activation dispatches: the press or action event, followed by EventReopen for a press of the toast itself so the core shows the main window or runs OnReopen rather than restoring a hidden root window.
+func toastActivationEvents(ev driver.Event) []driver.Event {
+	if ev.Data == nil {
+		return []driver.Event{ev, {Kind: driver.EventReopen}}
+	}
+	return []driver.Event{ev}
+}
+
 // dispatchToastActivation hands ev, a press of a toast or of one of its buttons, to the engine, or keeps it until one runs. A press of the toast reopens the app, as a second launch does, so the core shows the main window rather than the hidden root an app of its own windows runs on.
 func dispatchToastActivation(ev driver.Event) {
-	evs := []driver.Event{ev}
-	if ev.Data == nil {
-		evs = append(evs, driver.Event{Kind: driver.EventReopen})
-	}
+	evs := toastActivationEvents(ev)
 	toastActivation.Lock()
 	e := toastActivation.engine
 	if e == nil {
