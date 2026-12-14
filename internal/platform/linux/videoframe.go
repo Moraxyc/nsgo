@@ -71,12 +71,20 @@ func (videoFrameHost) ExtractVideoFrame(ctx context.Context, path string, at tim
 	if at > 0 {
 		target := at.Nanoseconds()
 		if length > 0 {
-			target = min(target, length-int64(time.Millisecond))
+			target = min(target, max(length-int64(time.Millisecond), 0))
 		}
-		if gstElementSeekSimple(pipeline, gstFormatTime, gstSeekFlush|gstSeekAccurate, target) == 0 {
+		accurate := gstElementSeekSimple(pipeline, gstFormatTime, gstSeekFlush|gstSeekAccurate, target) != 0
+		if !accurate {
 			gstElementSeekSimple(pipeline, gstFormatTime, gstSeekFlush|gstSeekKeyUnit, target)
 		}
-		if err := prerollVideoFrame(ctx, pipeline, bus, deadline); err != nil {
+		err := prerollVideoFrame(ctx, pipeline, bus, deadline)
+		if errors.Is(err, driver.ErrNoVideoFrame) && accurate {
+			// If an accurate seek landed past the last video sample, fall back to the last keyframe.
+			if gstElementSeekSimple(pipeline, gstFormatTime, gstSeekFlush|gstSeekKeyUnit, target) != 0 {
+				err = prerollVideoFrame(ctx, pipeline, bus, deadline)
+			}
+		}
+		if err != nil {
 			return frame, err
 		}
 	}

@@ -62,11 +62,12 @@ func ExtractVideoFrame(ctx context.Context, path string, opts VideoFrameOptions)
 	if d.Image == nil || d.Image.Rect.Empty() {
 		return VideoFrame{}, ErrNoVideoFrame
 	}
-	img := fitRGBA(turnRGBA(d.Image, d.Turns), maxEdge)
+	upright := turnRGBA(d.Image, d.Turns)
 	w, h := d.Width, d.Height
 	if w <= 0 || h <= 0 {
-		w, h = img.Rect.Dx(), img.Rect.Dy()
+		w, h = upright.Rect.Dx(), upright.Rect.Dy()
 	}
+	img := fitRGBA(upright, maxEdge)
 	return VideoFrame{Image: img, Width: w, Height: h, Duration: max(d.Duration, 0)}, nil
 }
 
@@ -114,17 +115,17 @@ func fitRGBA(src *image.RGBA, maxEdge int) *image.RGBA {
 		y0, y1 := dy*sh/dh, max((dy+1)*sh/dh, dy*sh/dh+1)
 		for dx := range dw {
 			x0, x1 := dx*sw/dw, max((dx+1)*sw/dw, dx*sw/dw+1)
-			var sum [4]int
+			var sum [4]int64
 			for y := y0; y < y1; y++ {
 				row := src.Pix[src.PixOffset(src.Rect.Min.X+x0, src.Rect.Min.Y+y):]
 				for i := 0; i < (x1-x0)*4; i += 4 {
-					sum[0] += int(row[i])
-					sum[1] += int(row[i+1])
-					sum[2] += int(row[i+2])
-					sum[3] += int(row[i+3])
+					sum[0] += int64(row[i])
+					sum[1] += int64(row[i+1])
+					sum[2] += int64(row[i+2])
+					sum[3] += int64(row[i+3])
 				}
 			}
-			n := (y1 - y0) * (x1 - x0)
+			n := int64(y1-y0) * int64(x1-x0)
 			o := dy*dst.Stride + dx*4
 			for c := range 4 {
 				dst.Pix[o+c] = uint8((sum[c] + n/2) / n)

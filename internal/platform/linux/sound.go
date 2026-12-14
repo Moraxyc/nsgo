@@ -88,6 +88,7 @@ var (
 	gstDeviceMonitorStart     func(uintptr) int32
 	gstDeviceMonitorStop      func(uintptr)
 	gstBusAddWatch            func(uintptr, uintptr, uintptr) uint32
+	gstErrorFree              func(uintptr)
 )
 
 // loadSound initializes GStreamer once, without starting any output.
@@ -111,15 +112,17 @@ func loadSound() bool {
 			// A video frame decodes without a window, before the backend has opened GLib and GObject.
 			glib, err := purego.Dlopen("libglib-2.0.so.0", purego.RTLD_NOW|purego.RTLD_GLOBAL)
 			if err != nil {
+				purego.Dlclose(app)
+				purego.Dlclose(gst)
 				return false
 			}
 			gobject, err := purego.Dlopen("libgobject-2.0.so.0", purego.RTLD_NOW|purego.RTLD_GLOBAL)
 			if err != nil {
+				purego.Dlclose(app)
+				purego.Dlclose(gst)
 				return false
 			}
-			if gErrorFree == nil {
-				purego.RegisterLibFunc(&gErrorFree, glib, "g_error_free")
-			}
+			purego.RegisterLibFunc(&gstErrorFree, glib, "g_error_free")
 			bind := func(fn any, name string) { purego.RegisterLibFunc(fn, gst, name) }
 			bind(&gstInitCheck, "gst_init_check")
 			bind(&gstParseLaunch, "gst_parse_launch")
@@ -188,7 +191,7 @@ func loadSound() bool {
 			var gerr uintptr
 			ok := gstInitCheck(0, 0, &gerr) != 0
 			if gerr != 0 {
-				gErrorFree(gerr)
+				gstErrorFree(gerr)
 			}
 			return ok
 		}()
@@ -200,7 +203,7 @@ func soundError(gerr uintptr) string {
 	if gerr == 0 {
 		return ""
 	}
-	defer gErrorFree(gerr)
+	defer gstErrorFree(gerr)
 	return mediaError(goString((*gError)(cPointer(gerr)).message))
 }
 

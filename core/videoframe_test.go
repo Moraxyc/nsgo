@@ -143,6 +143,18 @@ func TestExtractVideoFrameTurnsAndFits(t *testing.T) {
 	if l, r := f.Image.RGBAAt(0, 0), f.Image.RGBAAt(1, 0); l != (color.RGBA{0, 0, 0, 255}) || r != (color.RGBA{200, 200, 200, 255}) {
 		t.Errorf("averaged pixels %v %v", l, r)
 	}
+
+	withVideoFrameHost(t, &fakeVideoFrames{frame: driver.DecodedVideoFrame{Image: big, Turns: 1}})
+	f, err = ExtractVideoFrame(context.Background(), videoFile(t), VideoFrameOptions{MaxEdge: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := f.Image.Rect; b.Dx() != 1 || b.Dy() != 2 {
+		t.Fatalf("turned MaxEdge 2 gave %v, want 1x2", b)
+	}
+	if f.Width != 2 || f.Height != 4 {
+		t.Errorf("display size %dx%d, want pre-scaled upright 2x4", f.Width, f.Height)
+	}
 }
 
 func TestExtractVideoFrameEmptyImage(t *testing.T) {

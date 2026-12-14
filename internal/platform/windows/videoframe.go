@@ -148,26 +148,42 @@ func decodeVideoFrame(ctx context.Context, path string, at time.Duration) (drive
 	}
 	if at > 0 {
 		if frame.Duration > 0 {
-			at = min(at, frame.Duration-time.Millisecond)
+			at = min(at, max(frame.Duration-time.Millisecond, 0))
 		}
 		position := propVariantInt64{vt: vtI8, value: int64(at / 100)}
 		reader.call(mfReaderSetPosition, uintptr(unsafe.Pointer(&guid{})), uintptr(unsafe.Pointer(&position)))
 	}
 
+	// SetCurrentPosition seeks to the preceding keyframe; advance through decoded samples until reaching at (keeping the last sample if EOS arrives first).
+	target := int64(at / 100)
 	var sample *comObject
-	for sample == nil {
+	for {
 		if err := ctx.Err(); err != nil {
+			sample.release()
 			return frame, err
 		}
 		var flags uint32
-		hr := reader.call(mfReaderReadSample, mfFirstVideoStream, 0, 0, uintptr(unsafe.Pointer(&flags)), 0, uintptr(unsafe.Pointer(&sample)))
+		var ts int64
+		var next *comObject
+		hr := reader.call(mfReaderReadSample, mfFirstVideoStream, 0, 0, uintptr(unsafe.Pointer(&flags)), uintptr(unsafe.Pointer(&ts)), uintptr(unsafe.Pointer(&next)))
 		if failed(hr) || flags&mfReaderError != 0 {
+			next.release()
 			sample.release()
 			return frame, hresultError("video frame: the video cannot be decoded", hr)
 		}
-		if sample == nil && flags&mfReaderEnd != 0 {
-			return frame, driver.ErrNoVideoFrame
+		if next != nil {
+			sample.release()
+			sample = next
+			if at == 0 || ts >= target {
+				break
+			}
 		}
+		if flags&mfReaderEnd != 0 {
+			break
+		}
+	}
+	if sample == nil {
+		return frame, driver.ErrNoVideoFrame
 	}
 	defer sample.release()
 
@@ -227,7 +243,10 @@ func lockVideoFrame(buffer, mediaType *comObject, coded image.Rectangle) (unsafe
 		var scan0 unsafe.Pointer
 		var pitch int32
 		if !failed(buffer2D.call(mf2DBufferLock, uintptr(unsafe.Pointer(&scan0)), uintptr(unsafe.Pointer(&pitch)))) && scan0 != nil {
-			return scan0, int(pitch), func() { buffer2D.call(mf2DBufferUnlock); buffer2D.release() }, nil
+			if rowBytes := int(max(pitch, -pitch)); rowBytes >= coded.Dx()*4 {
+				return scan0, int(pitch), func() { buffer2D.call(mf2DBufferUnlock); buffer2D.release() }, nil
+			}
+			buffer2D.call(mf2DBufferUnlock)
 		}
 		buffer2D.release()
 	}

@@ -2082,7 +2082,7 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
                 break;
             }
             case Protocol.EXT_VIDEO_FRAME:
-                // The request's JSON follows the kind byte.
+                // The request follows the kind byte.
                 VideoFrame.handle(Arrays.copyOfRange(payload, 1, payload.length), reply -> write(Protocol.VIDEO_FRAME_REPLY, reply));
                 break;
             case Protocol.EXT_TRIM_MEMORY:

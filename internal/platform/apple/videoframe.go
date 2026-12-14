@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"image"
+	"math"
 	"sync"
 	"time"
 	"unsafe"
@@ -67,7 +68,9 @@ func generateVideoFrame(path string, at time.Duration, maxEdge int) (driver.Deco
 	if tracks == 0 || objc.Send[uint](tracks, sel("count")) == 0 {
 		return frame, driver.ErrNoVideoFrame
 	}
-	natural := objc.Send[CGSize](tracks.Send(sel("objectAtIndex:"), uint(0)), sel("naturalSize"))
+	track := tracks.Send(sel("objectAtIndex:"), uint(0))
+	natural := objc.Send[CGSize](track, sel("naturalSize"))
+	transform := objc.Send[affine](track, sel("preferredTransform"))
 	frame.Duration = objc.Send[cmTime](asset, sel("duration")).duration()
 
 	generator := objc.ID(Class("AVAssetImageGenerator")).Send(sel("assetImageGeneratorWithAsset:"), asset)
@@ -83,11 +86,18 @@ func generateVideoFrame(path string, at time.Duration, maxEdge int) (driver.Deco
 		generator.Send(sel("setRequestedTimeToleranceBefore:"), zero)
 		generator.Send(sel("setRequestedTimeToleranceAfter:"), zero)
 		if frame.Duration > 0 {
-			at = min(at, frame.Duration-time.Millisecond)
+			at = min(at, max(frame.Duration-time.Millisecond, 0))
 		}
 	}
 	var failure objc.ID
 	picture := objc.Send[uintptr](generator, sel("copyCGImageAtTime:actualTime:error:"), cmTimeOf(at), uintptr(0), unsafe.Pointer(&failure))
+	if picture == 0 && at > 0 {
+		// If the exact timestamp falls past the last video sample (e.g. audio extends past video), allow matching an earlier frame.
+		before := cmTimeOf(max(frame.Duration, at))
+		generator.Send(sel("setRequestedTimeToleranceBefore:"), before)
+		failure = 0
+		picture = objc.Send[uintptr](generator, sel("copyCGImageAtTime:actualTime:error:"), cmTimeOf(at), uintptr(0), unsafe.Pointer(&failure))
+	}
 	if picture == 0 {
 		if failure != 0 {
 			return frame, errors.New("video frame: " + GoString(failure.Send(sel("localizedDescription"))))
@@ -108,13 +118,19 @@ func generateVideoFrame(path string, at time.Duration, maxEdge int) (driver.Deco
 	defer Release(ctx)
 	cgContextDrawImage(ctx, Rect(0, 0, float64(w), float64(h)), picture)
 	data := cgBitmapContextGetData(ctx)
+	if data == 0 {
+		return frame, errors.New("video frame: cannot read the sRGB bitmap")
+	}
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
 	copy(img.Pix, unsafe.Slice((*byte)(*(*unsafe.Pointer)(unsafe.Pointer(&data))), w*h*4))
 	frame.Image = img
-	// The generator turned the picture upright; the track's natural size is the coded one, turned too when the picture's shape differs.
-	frame.Width, frame.Height = int(natural.Width+0.5), int(natural.Height+0.5)
-	if (w > h) != (frame.Width > frame.Height) && frame.Width != frame.Height {
-		frame.Width, frame.Height = frame.Height, frame.Width
+	// Apply the track's preferredTransform to naturalSize so the display size stays upright regardless of MaxEdge.
+	dw := math.Abs(natural.Width*transform.A + natural.Height*transform.C)
+	dh := math.Abs(natural.Width*transform.B + natural.Height*transform.D)
+	if dw > 0 && dh > 0 {
+		frame.Width, frame.Height = int(math.Round(dw)), int(math.Round(dh))
+	} else {
+		frame.Width, frame.Height = int(math.Round(natural.Width)), int(math.Round(natural.Height))
 	}
 	return frame, nil
 }
