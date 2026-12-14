@@ -770,15 +770,20 @@ func TestProgrammaticValuePreservesCaret(t *testing.T) {
 
 	checkSel := func(stage string, wantStart, wantEnd int) {
 		t.Helper()
+		var focused bool
+		var s, e int
 		w.onLoop(t, func() {
-			v := w.focusedEntry()
-			if v == nil {
-				t.Fatalf("%s: no focused entry", stage)
-			}
-			if s, e := w.selection(v); s != wantStart || e != wantEnd {
-				t.Fatalf("%s: selection = %d-%d, want %d-%d", stage, s, e, wantStart, wantEnd)
+			if v := w.focusedEntry(); v != nil {
+				focused = true
+				s, e = w.selection(v)
 			}
 		})
+		if !focused {
+			t.Fatalf("%s: no focused entry", stage)
+		}
+		if s != wantStart || e != wantEnd {
+			t.Fatalf("%s: selection = %d-%d, want %d-%d", stage, s, e, wantStart, wantEnd)
+		}
 	}
 
 	// Empty -> non-empty on focused single-line entry moves caret to the end.
@@ -819,6 +824,38 @@ func TestProgrammaticValuePreservesCaret(t *testing.T) {
 	root.Post(func() { lineVal.Set("? room:#another ") })
 	waitForTitle(t, w, title+"|line|? room:#another |hello world")
 	checkSel("middle-preserved", 4, 4)
+
+	// Middle caret clamps when replaced with shorter text.
+	root.Post(func() { lineVal.Set("hi") })
+	waitForTitle(t, w, title+"|line|hi|hello world")
+	checkSel("middle-clamped", 2, 2)
+
+	// Non-BMP Unicode tracks rune offsets in GTK and UTF-16 units in field state.
+	root.Post(func() { lineVal.Set("a😀b") })
+	waitForTitle(t, w, title+"|line|a😀b|hello world")
+	checkSel("unicode-end", 3, 3)
+	var fsSel driver.TextRange
+	w.onLoop(t, func() {
+		if v := w.focusedEntry(); v != nil {
+			fsSel = v.fs.Selection()
+		}
+	})
+	if fsSel != (driver.TextRange{Start: 4, End: 4}) {
+		t.Fatalf("unicode-end: field state selection = %+v, want {Start:4 End:4}", fsSel)
+	}
+	root.Post(func() { lineRef.SetSelection(3, 3) })
+	waitSel("unicode-set-middle", 2, 2)
+	root.Post(func() { lineVal.Set("x😀yz") })
+	waitForTitle(t, w, title+"|line|x😀yz|hello world")
+	checkSel("unicode-middle", 2, 2)
+	w.onLoop(t, func() {
+		if v := w.focusedEntry(); v != nil {
+			fsSel = v.fs.Selection()
+		}
+	})
+	if fsSel != (driver.TextRange{Start: 3, End: 3}) {
+		t.Fatalf("unicode-middle: field state selection = %+v, want {Start:3 End:3}", fsSel)
+	}
 
 	// Explicit same-batch selection overrides setText's caret placement.
 	root.Post(func() {

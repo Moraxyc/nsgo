@@ -465,15 +465,20 @@ func TestFieldFocusReturnsAfterModal(t *testing.T) {
 	if id := w.focusedID(t); id != "field" {
 		t.Fatalf("after the dialog the focus is on %q", id)
 	}
+	var focused bool
+	var s, e int
 	w.onLoop(t, func() {
-		v := w.focusedEntry()
-		if v == nil {
-			t.Fatal("after the dialog focusedEntry is nil")
-		}
-		if s, e := w.selection(v); s != 5 || e != 5 {
-			t.Fatalf("after the dialog selection = %d-%d, want 5-5", s, e)
+		if v := w.focusedEntry(); v != nil {
+			focused = true
+			s, e = w.selection(v)
 		}
 	})
+	if !focused {
+		t.Fatal("after the dialog focusedEntry is nil")
+	}
+	if s != 5 || e != 5 {
+		t.Fatalf("after the dialog selection = %d-%d, want 5-5", s, e)
+	}
 }
 
 func TestCoveredFocusIsForgottenWhenItGoes(t *testing.T) {
