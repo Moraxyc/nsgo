@@ -77,8 +77,10 @@ type FileSave struct {
 	Data  []byte
 	// Preflight asks the platform to confirm the destination before writing.
 	Preflight bool
+	// ChooseOnly asks for the destination without writing to it.
+	ChooseOnly bool
 }
 
 func fileSave(r driver.SaveRequest) FileSave {
-	return FileSave{Photo: r.Photo, Name: r.Name, MIME: r.MIME, Start: r.Start, Path: r.Path, Data: slices.Clone(r.Data), Preflight: r.Preflight}
+	return FileSave{Photo: r.Photo, Name: r.Name, MIME: r.MIME, Start: r.Start, Path: r.Path, Data: slices.Clone(r.Data), Preflight: r.Preflight, ChooseOnly: r.ChooseOnly}
 }

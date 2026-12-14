@@ -1082,7 +1082,34 @@ type SaveOptions struct {
 // picker where the browser has one, else a download, which counts as
 // saved. An iOS or HarmonyOS save requiring preflight reports an error.
 func (cx *Scope) SaveFile(o SaveOptions, done func(saved bool, path string, err error)) {
-	cx.saveFile(o, done, false)
+	cx.saveFile(o, done, false, false)
+}
+
+// ChooseSaveDestination shows the system's save dialog as SaveFile does
+// but writes nothing, for an app that writes the file itself, such as a
+// download that shows its own progress. done gets the path the user chose,
+// having confirmed replacing any file there, or "" when they cancelled.
+// It ignores o.Path and o.Data. Only macOS, Windows and Linux answer a
+// path; elsewhere done gets an Unavailable error.
+func (cx *Scope) ChooseSaveDestination(o SaveOptions, done func(path string, err error)) {
+	answer := func(path string, err error) {
+		if done != nil {
+			done(path, err)
+		}
+	}
+	switch cx.Env().hostUntracked() {
+	case OSMacOS, OSWindows, OSLinux:
+	default:
+		answer("", Unavailable(driver.NoSaveDestination))
+		return
+	}
+	o.Path, o.Data = "", nil
+	cx.saveFile(o, func(chosen bool, path string, err error) {
+		if !chosen {
+			path = ""
+		}
+		answer(path, err)
+	}, false, true)
 }
 
 // PhotoSaveOptions implements mobile.PhotoSaveOptions.
@@ -1097,10 +1124,10 @@ type PhotoSaveOptions struct {
 // WRITE_EXTERNAL_STORAGE manifest permission; later Android needs none.
 // The callback runs on the engine goroutine after the library finishes.
 func (cx *Scope) SavePhoto(o PhotoSaveOptions, done func(saved bool, path string, err error)) {
-	cx.saveFile(SaveOptions{Name: o.Name, MIME: o.MIME, Path: o.Path, Data: o.Data}, done, true)
+	cx.saveFile(SaveOptions{Name: o.Name, MIME: o.MIME, Path: o.Path, Data: o.Data}, done, true, false)
 }
 
-func (cx *Scope) saveFile(o SaveOptions, done func(saved bool, path string, err error), photo bool) {
+func (cx *Scope) saveFile(o SaveOptions, done func(saved bool, path string, err error), photo, chooseOnly bool) {
 	answer := func(saved bool, path string, err error) {
 		if done != nil {
 			done(saved, path, err)
@@ -1122,7 +1149,7 @@ func (cx *Scope) saveFile(o SaveOptions, done func(saved bool, path string, err 
 			return
 		}
 	}
-	r := driver.SaveRequest{Photo: photo, Name: o.Name, MIME: o.MIME, Path: o.Path, Data: o.Data, Preflight: o.Preflight || o.Accept != nil}
+	r := driver.SaveRequest{Photo: photo, ChooseOnly: chooseOnly, Name: o.Name, MIME: o.MIME, Path: o.Path, Data: o.Data, Preflight: o.Preflight || o.Accept != nil}
 	if filepath.IsAbs(o.Start) {
 		r.Start = o.Start
 	}

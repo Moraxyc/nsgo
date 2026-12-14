@@ -318,6 +318,9 @@ type SaveRequest struct {
 	Data  []byte
 	// Preflight asks the platform to report the destination before writing.
 	Preflight bool
+	// ChooseOnly answers the chosen destination without writing to it, on
+	// platforms whose save dialog returns a file path.
+	ChooseOnly bool
 }
 
 const (
@@ -423,7 +426,10 @@ const (
 	NoFileRevealer = "this platform has no file manager"
 	NoTrash        = "the volume has no trash"
 	NoSaveDialog   = "this platform has no save dialog"
-	NoInstaller    = "core: update installer is unavailable"
+	// NoSaveDestination is ChooseSaveDestination's answer where the save
+	// dialog returns no file path.
+	NoSaveDestination = "this platform's save dialog returns no file path"
+	NoInstaller       = "core: update installer is unavailable"
 	// NoFileChooser is a Linux session where GTK cannot show its file chooser, as its GSettings schemas are not installed, and no desktop portal shows one.
 	NoFileChooser = "no file chooser: GTK's GSettings schemas are not installed and no desktop portal shows one"
 )
