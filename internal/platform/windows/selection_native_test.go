@@ -3,6 +3,7 @@
 package windows
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -83,6 +84,71 @@ func TestSelectionAreaSelectsAcrossTexts(t *testing.T) {
 			t.Error("Escape left the selection")
 		}
 	})
+}
+
+// TestLinkTextSelects holds a text with a link in a selection area to
+// pressing the link on a click, and to selecting, without pressing it,
+// on a drag that starts on the link.
+func TestLinkTextSelects(t *testing.T) {
+	if testing.Short() {
+		t.Skip("opens a window")
+	}
+	title := "nsgo-select-link"
+	app := func(cx *core.Scope) core.Node {
+		presses := core.NewSignal(cx, 0)
+		cx.Effect(func() { cx.SetTitle(fmt.Sprintf("%s|%d", title, presses.Get())) })
+		return core.View{Selectable: true, Style: core.Style{Width: driver.Pt(320), Height: driver.Pt(200), Padding: driver.All(10),
+			Background: driver.RGB(0xffffff)}, Children: []core.Node{
+			core.Text{Spans: []core.Span{
+				{Content: "link", OnPress: func(core.PressEvent) { presses.Update(func(n int) int { return n + 1 }) }},
+				{Content: " and more text"},
+			}, Style: core.Style{FontSize: 16}},
+		}}
+	}
+	hwnd := startApp(t, title, app, 320, 200)
+	waitForTitle(t, hwnd, title+"|0", 5*time.Second)
+	var at driver.Point
+	var width driver.Points
+	pointer := func(w *window, message uint32, buttons uintptr, p driver.Point) {
+		packed := uintptr(uint16(w.px(p.X))) | uintptr(uint16(w.px(p.Y)))<<16
+		sendMessage.Call(hwnd, uintptr(message), buttons, packed)
+	}
+	onMain(t, hwnd, func(w *window) {
+		for _, v := range w.views {
+			if v != nil && v.kind == driver.KindText && v.plain == "link and more text" {
+				b, _ := w.surfaceBounds(v)
+				at = driver.Point{X: b.Origin.X + 2, Y: b.Origin.Y + b.Size.Height/2}
+				width = b.Size.Width
+			}
+		}
+		if width == 0 {
+			t.Error("no text")
+			return
+		}
+		pointer(w, wmLButtonDown, mkLButton, at)
+		pointer(w, wmLButtonUp, 0, at)
+	})
+	waitForTitle(t, hwnd, title+"|1", 5*time.Second)
+	onMain(t, hwnd, func(w *window) {
+		end := driver.Point{X: at.X + width, Y: at.Y}
+		w.clicks.count = 0
+		pointer(w, wmLButtonDown, mkLButton, at)
+		pointer(w, wmMouseMove, mkLButton, end)
+		pointer(w, wmLButtonUp, 0, end)
+		if w.textSelection == nil {
+			t.Error("no selection after drag")
+			return
+		}
+		if got := w.textSelection.Model.Text(w.textSelection); got != "link and more text" {
+			t.Errorf("the drag selected %q", got)
+		}
+		w.clicks.count = 0
+		pointer(w, wmLButtonDown, mkLButton, at)
+		pointer(w, wmLButtonUp, 0, at)
+	})
+	// The click after the drag presses the link once more: a press the
+	// drag made would show as 3.
+	waitForTitle(t, hwnd, title+"|2", 5*time.Second)
 }
 
 // TestAlertIsDrawnInTheSurface shows an alert, which the window draws

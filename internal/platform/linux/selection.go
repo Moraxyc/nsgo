@@ -45,7 +45,7 @@ func (w *window) areaAt(p driver.Point) (area *view, onLink bool) {
 		}
 		return textselect.Passes
 	})
-	return area, area != nil && len(under) > 0 && under[0].linkText()
+	return area, area != nil && len(under) > 0 && under[0].linkAt(p)
 }
 
 // linkText reports whether v is a text whose presses are its links', with
@@ -53,6 +53,19 @@ func (w *window) areaAt(p driver.Point) (area *view, onLink bool) {
 func (v *view) linkText() bool {
 	return v.kind == driver.KindText && textselect.LinkText(v.spans) &&
 		!v.events.Has(driver.EventPan) && !v.dragsFiles() && !v.dragsValue()
+}
+
+// linkAt reports whether p, in surface points, lands on a link span of v.
+func (v *view) linkAt(p driver.Point) bool {
+	if !v.linkText() {
+		return false
+	}
+	l, ok := v.text.(*textLayout)
+	if !ok || l == nil {
+		return false
+	}
+	local := v.surfacePoint(p)
+	return driver.PressesAt(v.spans, l.glyphAt(local.X-v.content.Origin.X, local.Y-v.content.Origin.Y))
 }
 
 // selects reports whether a press on text v selects, as areaAt finds:
@@ -158,7 +171,7 @@ func (w *window) selectPress(p driver.Point, mods driver.Modifiers, clicks int) 
 	w.listSelection()
 	w.selecting.Press(p, clicks, mods.Shift, onLink)
 	w.showSelection()
-	return !onLink, onLink
+	return !w.selecting.OnLink, w.selecting.OnLink
 }
 
 // selectDrag follows the drag of the press that started a selection. A
@@ -173,6 +186,11 @@ func (w *window) selectDrag(p driver.Point) bool {
 	selects, endsPress := sl.Drag(p)
 	if endsPress {
 		w.pressConsumed = true
+		w.cancelLongPress()
+		if w.pressedDown {
+			w.pressedDown = false
+			w.pressEdge(driver.EventPressUp, p)
+		}
 	}
 	if selects {
 		w.showSelection()

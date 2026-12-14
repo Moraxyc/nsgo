@@ -154,6 +154,15 @@ func TestCursorAtShowsIBeamOnlyOverSelectableGlyphs(t *testing.T) {
 	if c, _, ok := w.cursorAt(driver.Point{X: 10 + 2 + 4, Y: y}); ok {
 		t.Errorf("over inline attachment: %v; want none", c)
 	}
+	if gotArea, onLink := w.areaAt(driver.Point{X: 10 + 2 + 14, Y: y}); gotArea != area || onLink {
+		t.Errorf("areaAt over plain glyphs = (%v, %v), want (area, false)", gotArea, onLink)
+	}
+	if gotArea, onLink := w.areaAt(driver.Point{X: 10 + 2 + size.Width - 2, Y: y}); gotArea != area || !onLink {
+		t.Errorf("areaAt over link glyphs = (%v, %v), want (area, true)", gotArea, onLink)
+	}
+	if gotArea, onLink := w.areaAt(driver.Point{X: 10 + 2 + size.Width + 60, Y: y}); gotArea != area || onLink {
+		t.Errorf("areaAt over trailing blank space = (%v, %v), want (area, false)", gotArea, onLink)
+	}
 	area.events = 1 << driver.EventPress
 	if c, _, ok := w.cursorAt(driver.Point{X: 10 + 2 + 14, Y: y}); ok {
 		t.Errorf("inside pressable view: %v; want none", c)

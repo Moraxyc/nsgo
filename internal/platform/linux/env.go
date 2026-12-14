@@ -713,6 +713,7 @@ func activityCallback(object, pspec, data uintptr) {
 				w.releaseKeys()
 				w.releaseMouseButtons()
 				w.cancelPan()
+				w.selectUp()
 			}
 			if w.kind == driver.SurfacePanel && w.hideOnBlur && w.visible && w.focused && !active {
 				w.visible = false

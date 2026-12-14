@@ -45,7 +45,7 @@ func (w *window) areaAt(p driver.Point) (area *view, onLink bool) {
 		}
 		return textselect.Passes
 	})
-	return area, area != nil && len(under) > 0 && under[0].linkText()
+	return area, area != nil && len(under) > 0 && under[0].linkAt(p)
 }
 
 // linkText reports whether v is a text whose presses are its links', with
@@ -53,6 +53,19 @@ func (w *window) areaAt(p driver.Point) (area *view, onLink bool) {
 func (v *view) linkText() bool {
 	return v.kind == driver.KindText && textselect.LinkText(v.spans) &&
 		!v.events.Has(driver.EventPan) && !v.dragsFiles()
+}
+
+// linkAt reports whether p, in surface points, lands on a link span of v.
+func (v *view) linkAt(p driver.Point) bool {
+	if !v.linkText() {
+		return false
+	}
+	l, ok := textOf(v)
+	if !ok {
+		return false
+	}
+	local := v.surfacePoint(p)
+	return driver.PressesAt(v.spans, l.indexAt(float32(local.X-v.content.Origin.X), float32(local.Y-v.content.Origin.Y)))
 }
 
 // selects reports whether a press on text v selects, as areaAt finds:
@@ -143,13 +156,14 @@ func (w *window) tellSelection(sl *textselect.Selection, cleared bool) {
 }
 
 // selectPress starts or extends a selection on a left press at p, or
-// clears the selection a press elsewhere leaves. It reports whether it
-// took the press: one on a link goes on to the link as well.
-func (w *window) selectPress(p driver.Point, clicks int, shift bool) bool {
+// clears the selection a press elsewhere leaves. took reports whether it
+// took the press; onLink that it started a selection on a link, which the
+// press goes on to as well.
+func (w *window) selectPress(p driver.Point, clicks int, shift bool) (took, onLink bool) {
 	area, onLink := w.areaAt(p)
 	if area == nil {
 		w.clearSelection()
-		return false
+		return false, false
 	}
 	if w.textSelection == nil || w.textSelection.Area != area.id {
 		w.clearSelection()
@@ -160,7 +174,7 @@ func (w *window) selectPress(p driver.Point, clicks int, shift bool) bool {
 	w.selectionAutoScroll = &selectionAutoScroll{source: pick(w.view(w.root), p), point: p}
 	w.showSelection()
 	setCapture.Call(w.hwnd)
-	return !onLink
+	return !w.textSelection.OnLink, w.textSelection.OnLink
 }
 
 // selectDrag follows the drag of the press that started a selection. A
@@ -175,6 +189,8 @@ func (w *window) selectDrag(p driver.Point) bool {
 	selects, endsPress := sl.Drag(p)
 	if endsPress {
 		w.pressCancel()
+	} else if !selects {
+		w.pressMoved(p)
 	}
 	if selects {
 		w.showSelection()

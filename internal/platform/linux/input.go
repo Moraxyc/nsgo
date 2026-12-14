@@ -259,19 +259,21 @@ func (w *window) pointerDownAt(at driver.Point, button uint32, device uintptr, s
 		w.pressConsumed = true
 		return
 	}
-	if button == 1 {
-		w.pressedDown = true
-		w.pressEdge(driver.EventPressDown, at)
-	}
 	if button == 1 && !touch {
 		if took, onLink := w.selectPress(at, w.down.Modifiers, clicks); took || onLink {
 			w.pressConsumed = took
 			w.panning = nil
 			if onLink {
+				w.pressedDown = true
+				w.pressEdge(driver.EventPressDown, at)
 				w.startLongPress(at)
 			}
 			return
 		}
+	}
+	if button == 1 {
+		w.pressedDown = true
+		w.pressEdge(driver.EventPressDown, at)
 	}
 	if w.beginWindowDrag(button, device, at) {
 		w.pressConsumed = true
@@ -471,6 +473,7 @@ func dragEndCallback(gesture uintptr, offsetX, offsetY float64, data uintptr) {
 	}
 	// GTK's click gesture may not report a release that moved, which ends a press that never moved the window too.
 	w.windowMove = nil
+	w.selectUp()
 	if w != nil && w.touchUp() {
 		return
 	}

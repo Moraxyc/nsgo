@@ -48,10 +48,13 @@ type Selection struct {
 // still press it rather than select.
 const LinkPressSlop = 10
 
-// Press starts the selection's drag at p, on a link if onLink.
+// Press starts the selection's drag at p, on a link if onLink. When the
+// press itself selects text (a double or triple click, or a Shift-click
+// extending a selection), the selection takes the press rather than the
+// link.
 func (s *Selection) Press(p driver.Point, clicks int, extend, onLink bool) {
 	s.Model.Press(s, p, clicks, extend)
-	s.Dragging, s.OnLink, s.pressedAt = true, onLink, p
+	s.Dragging, s.OnLink, s.pressedAt = true, onLink && s.Model.IsEmpty(), p
 }
 
 // Drag reports whether a drag to p selects. A drag from a link selects

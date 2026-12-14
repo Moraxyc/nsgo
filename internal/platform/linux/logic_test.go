@@ -1274,6 +1274,20 @@ func TestSelectableTextCursorFollowsGlyphs(t *testing.T) {
 	if cursors[nonSel.widget] != "" || w.cursorText != nil {
 		t.Fatalf("SelectableOff text: nonSel=%q cursorText=%v, want empty", cursors[nonSel.widget], w.cursorText)
 	}
+
+	// 8. areaAt marks onLink only over link glyphs, not plain text, trailing space, or attachments.
+	if gotArea, onLink := w.areaAt(driver.Point{X: 45, Y: 25}); gotArea != area || onLink {
+		t.Fatalf("areaAt over plain glyphs = (%v, %v), want (area, false)", gotArea, onLink)
+	}
+	if gotArea, onLink := w.areaAt(driver.Point{X: 80, Y: 25}); gotArea != area || !onLink {
+		t.Fatalf("areaAt over link glyphs = (%v, %v), want (area, true)", gotArea, onLink)
+	}
+	if gotArea, onLink := w.areaAt(driver.Point{X: 150, Y: 25}); gotArea != area || onLink {
+		t.Fatalf("areaAt over trailing blank space = (%v, %v), want (area, false)", gotArea, onLink)
+	}
+	if gotArea, onLink := w.areaAt(driver.Point{X: 25, Y: 20}); gotArea != area || onLink {
+		t.Fatalf("areaAt over inline attachment = (%v, %v), want (area, false)", gotArea, onLink)
+	}
 }
 
 func TestTextDecorationAndContentBounds(t *testing.T) {
