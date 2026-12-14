@@ -3,11 +3,14 @@ package main
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 )
 
 // licensesOptions is what nsgo licenses writes: the notices text to out (-o,
@@ -26,6 +29,9 @@ func collectProjectLicenses(ctx context.Context, p *project, target string) erro
 	p.Release = true
 	p.buildReleaseTags = p.buildReleaseTags || p.channel() == channelStore || p.channel() == channelSteam
 	p.packageLicenses = true
+	if target == "macos_universal" {
+		p.noticeArchitectures = []string{"arm64", "amd64"}
+	}
 	env, err := vetEnv(ctx, target)
 	if err != nil {
 		return err
@@ -72,19 +78,19 @@ func writeLicensesOverlay(p *project, dir string) error {
 	if err != nil {
 		return err
 	}
-	appDir, err := filepath.EvalSymlinks(p.Dir)
+	appAbs, err := filepath.Abs(p.Dir)
 	if err != nil {
 		return err
 	}
-	resolved := abs
-	if real, err := filepath.EvalSymlinks(abs); err == nil {
-		resolved = real
-	}
-	rel, err := filepath.Rel(appDir, resolved)
+	appDir, err := filepath.EvalSymlinks(appAbs)
 	if err != nil {
 		return err
 	}
-	if rel == "." || filepath.IsLocal(rel) {
+	resolved, err := evalExistingSymlinks(abs)
+	if err != nil {
+		return err
+	}
+	if rel, err := filepath.Rel(appDir, resolved); err == nil && (rel == "." || filepath.IsLocal(rel)) {
 		return fmt.Errorf("licenses: -overlay %q is inside the app package; name a directory outside %s", dir, appDir)
 	}
 	if err := os.MkdirAll(resolved, 0o755); err != nil {
@@ -92,6 +98,33 @@ func writeLicensesOverlay(p *project, dir string) error {
 	}
 	_, err = p.writeLicenseOverlayFiles(nil, resolved)
 	return err
+}
+
+// evalExistingSymlinks resolves symlinks on the deepest existing ancestor of
+// abs and rejoins any non-existent trailing path elements.
+func evalExistingSymlinks(abs string) (string, error) {
+	var tail []string
+	cur := abs
+	for {
+		real, err := filepath.EvalSymlinks(cur)
+		if err == nil {
+			parts := make([]string, 0, len(tail)+1)
+			parts = append(parts, real)
+			for _, t := range slices.Backward(tail) {
+				parts = append(parts, t)
+			}
+			return filepath.Join(parts...), nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return abs, nil
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
 }
 
 // licensesCommand collects dir's third-party notices and writes them as

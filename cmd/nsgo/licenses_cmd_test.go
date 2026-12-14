@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -21,7 +22,7 @@ func writeLicensesFixture(t *testing.T, root, depDir string, depLicense string, 
 	app := filepath.Join(root, "app")
 	dep := depDir
 	files := map[string]string{
-		filepath.Join(app, "go.mod"):    "module go.example/app\n\ngo 1.27.4\n\nrequire go.example/dep v0.0.0\n\nreplace go.example/dep => " + dep + "\n",
+		filepath.Join(app, "go.mod"):    "module go.example/app\n\ngo 1.27.4\n\nrequire go.example/dep v0.0.0\n\nreplace go.example/dep => " + strconv.Quote(dep) + "\n",
 		filepath.Join(app, "main.go"):   "package main\n\nimport _ \"go.example/dep\"\n\nfunc main() {}\n",
 		filepath.Join(app, "nsgo.yaml"): "name: Fixture\nid: dev.example.fixture\nlicenses: { unknown: warn, copyleft: warn }\n",
 		filepath.Join(dep, "go.mod"):    "module go.example/dep\n\ngo 1.27.4\n",
@@ -138,8 +139,13 @@ func TestLicensesCommandOverlay(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantKey := filepath.Join(app, noticesSourceName)
-	wantDest := filepath.Join(overlayDir, noticesSourceName)
-	if got := ov.Replace[wantKey]; got == "" {
+	realOverlayDir, err := filepath.EvalSymlinks(overlayDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantDest := filepath.Join(realOverlayDir, noticesSourceName)
+	got := ov.Replace[wantKey]
+	if got == "" {
 		// p.Dir may be the symlinked spelling of the app directory.
 		realApp, err := filepath.EvalSymlinks(app)
 		if err != nil {
@@ -150,17 +156,19 @@ func TestLicensesCommandOverlay(t *testing.T) {
 			t.Fatalf("overlay.json does not map %q:\n%s", wantKey, raw)
 		}
 	}
-	if got := ov.Replace[wantKey]; got != "" && got != wantDest {
+	if got != wantDest {
 		t.Fatalf("overlay.json maps %q to %q, want %q:\n%s", wantKey, got, wantDest, raw)
 	}
 
-	// An overlay directory inside the app package is refused.
-	inside := filepath.Join(app, "overlay")
-	if err := licensesCommand(t.Context(), app, licensesOptions{overlayDir: inside}, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "inside the app package") {
-		t.Fatalf("inside overlay = %v", err)
-	}
-	if _, err := os.Stat(inside); !os.IsNotExist(err) {
-		t.Fatalf("refused overlay left %s behind", inside)
+	// An overlay directory inside the app package (including nested non-existent
+	// directories under symlinked roots such as macOS /var -> /private/var) is refused.
+	for _, inside := range []string{filepath.Join(app, "overlay"), filepath.Join(app, "a", "b")} {
+		if err := licensesCommand(t.Context(), app, licensesOptions{overlayDir: inside}, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "inside the app package") {
+			t.Fatalf("inside overlay %s = %v", inside, err)
+		}
+		if _, err := os.Stat(inside); !os.IsNotExist(err) {
+			t.Fatalf("refused overlay left %s behind", inside)
+		}
 	}
 
 	// A plain go build with the overlay links the notices into core.
@@ -181,6 +189,9 @@ func TestLicensesCommandOverlay(t *testing.T) {
 		t.Fatal(err)
 	}
 	built := filepath.Join(dir, "fixtureapp")
+	if runtime.GOOS == "windows" {
+		built += ".exe"
+	}
 	cmd := exec.CommandContext(t.Context(), "go", "build", "-overlay", filepath.Join(overlay2, "overlay.json"), "-o", built, ".")
 	cmd.Dir = coreDir
 	cmd.Env = append(os.Environ(), "GOFLAGS=", "GOWORK=off", "GOENV=off")
@@ -245,5 +256,93 @@ func TestLicensesCommandUnknownPolicy(t *testing.T) {
 	}
 	if _, statErr := os.Stat(outFile); !os.IsNotExist(statErr) {
 		t.Fatalf("failed run left %s behind", outFile)
+	}
+}
+
+func TestResolveLicensesTarget(t *testing.T) {
+	t.Run("from GOOS and GOARCH", func(t *testing.T) {
+		for _, tc := range []struct {
+			goos, goarch, want string
+		}{
+			{"linux", "amd64", "linux_x64"},
+			{"linux", "arm64", "linux_arm64"},
+			{"darwin", "arm64", "macos_arm64"},
+			{"darwin", "amd64", "macos_x64"},
+			{"windows", "amd64", "windows_x64"},
+			{"windows", "arm64", "windows_arm64"},
+		} {
+			t.Setenv("GOOS", tc.goos)
+			t.Setenv("GOARCH", tc.goarch)
+			got, err := resolveLicensesTarget("")
+			if err != nil || got != tc.want {
+				t.Errorf("GOOS=%s GOARCH=%s: got (%q, %v), want %q", tc.goos, tc.goarch, got, err, tc.want)
+			}
+		}
+	})
+	t.Run("unsupported GOOS or GOARCH", func(t *testing.T) {
+		for _, tc := range []struct{ goos, goarch string }{
+			{"linux", "riscv64"},
+			{"windows", "386"},
+			{"js", "wasm"},
+			{"freebsd", "amd64"},
+		} {
+			t.Setenv("GOOS", tc.goos)
+			t.Setenv("GOARCH", tc.goarch)
+			if got, err := resolveLicensesTarget(""); err == nil {
+				t.Errorf("GOOS=%s GOARCH=%s: got %q, want error", tc.goos, tc.goarch, got)
+			}
+		}
+	})
+	t.Run("explicit targets", func(t *testing.T) {
+		for _, tc := range []struct{ given, want string }{
+			{"linux_x64", "linux_x64"},
+			{"macos_universal", "macos_universal"},
+			{"web", "web"},
+		} {
+			got, err := resolveLicensesTarget(tc.given)
+			if err != nil || got != tc.want {
+				t.Errorf("resolveLicensesTarget(%q) = (%q, %v), want %q", tc.given, got, err, tc.want)
+			}
+		}
+		for _, bad := range []string{"linux", "all", "unknown_target"} {
+			if got, err := resolveLicensesTarget(bad); err == nil {
+				t.Errorf("resolveLicensesTarget(%q) = %q, want error", bad, got)
+			}
+		}
+	})
+}
+
+func TestLicensesCommandMacOSUniversal(t *testing.T) {
+	mit, err := assets.ReadLicenseFile("License/MIT/pristine.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOWORK", "off")
+	t.Setenv("GOFLAGS", "")
+	dir := t.TempDir()
+	app := filepath.Join(dir, "app")
+	armDep := filepath.Join(dir, "armdep")
+	x64Dep := filepath.Join(dir, "x64dep")
+	writeFiles(t, dir, map[string]string{
+		filepath.Join("app", "go.mod"):       "module go.example/app\n\ngo 1.27.4\n\nrequire (\n\tgo.example/armdep v0.0.0\n\tgo.example/x64dep v0.0.0\n)\n\nreplace (\n\tgo.example/armdep => " + strconv.Quote(armDep) + "\n\tgo.example/x64dep => " + strconv.Quote(x64Dep) + "\n)\n",
+		filepath.Join("app", "main.go"):      "package main\n\nfunc main() {}\n",
+		filepath.Join("app", "dep_arm64.go"): "//go:build darwin && arm64\n\npackage main\n\nimport _ \"go.example/armdep\"\n",
+		filepath.Join("app", "dep_amd64.go"): "//go:build darwin && amd64\n\npackage main\n\nimport _ \"go.example/x64dep\"\n",
+		filepath.Join("app", "nsgo.yaml"):    "name: Fixture\nid: dev.example.fixture\nlicenses: { unknown: warn, copyleft: warn }\n",
+		filepath.Join("armdep", "go.mod"):    "module go.example/armdep\n\ngo 1.27.4\n",
+		filepath.Join("armdep", "dep.go"):    "package armdep\n",
+		filepath.Join("armdep", "LICENSE"):   string(mit),
+		filepath.Join("x64dep", "go.mod"):    "module go.example/x64dep\n\ngo 1.27.4\n",
+		filepath.Join("x64dep", "dep.go"):    "package x64dep\n",
+		filepath.Join("x64dep", "LICENSE"):   string(mit),
+	})
+
+	var out bytes.Buffer
+	if err := licensesCommand(t.Context(), app, licensesOptions{target: "macos_universal"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	notices := out.String()
+	if !strings.Contains(notices, "go.example/armdep") || !strings.Contains(notices, "go.example/x64dep") {
+		t.Fatalf("macos_universal notices must include both arm64 and amd64 dependencies:\n%s", notices)
 	}
 }

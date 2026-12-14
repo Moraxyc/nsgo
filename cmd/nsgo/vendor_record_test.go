@@ -45,12 +45,18 @@ func TestLicensesCommandVendoredCode(t *testing.T) {
 		t.Fatalf("the vendored license appears %d times, want once", n)
 	}
 
-	// The license policy applies to vendored code.
+	// The license policy applies to vendored code, and licenses.allow admits its import path.
 	if err := os.WriteFile(filepath.Join(app, "nsgo.yaml"), []byte("name: Fixture\nid: dev.example.fixture\nlicenses: { unknown: warn, copyleft: error }\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := licensesCommand(t.Context(), app, licensesOptions{}, &out); err == nil || !strings.Contains(err.Error(), "go.example/app/lib has copyleft license text") {
 		t.Fatalf("copyleft vendored code with copyleft: error: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(app, "nsgo.yaml"), []byte("name: Fixture\nid: dev.example.fixture\nlicenses: { unknown: warn, copyleft: error, allow: [go.example/app/lib] }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := licensesCommand(t.Context(), app, licensesOptions{}, &out); err != nil {
+		t.Fatalf("allowed copyleft vendored code failed: %v", err)
 	}
 
 	// A record that does not parse fails collection.
@@ -66,14 +72,22 @@ func TestParseVendorRecord(t *testing.T) {
 	if _, err := parseVendorRecord([]byte(fixtureVendorRecord)); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := parseVendorRecord([]byte("version: 1\nmodule: go.example/upstream\nmodule_version: v1.2.3\npaths:\n  .: .\n")); err != nil {
+		t.Fatalf("root path mapping failed: %v", err)
+	}
 	for name, data := range map[string]string{
-		"no version":      "module: go.example/upstream\nmodule_version: v1.2.3\n",
-		"no module":       "version: 1\nmodule_version: v1.2.3\n",
-		"bad version":     "version: 1\nmodule: go.example/upstream\nmodule_version: latest\n",
-		"unknown field":   "version: 1\nmodule: go.example/upstream\nmodule_version: v1.2.3\ncomponent: x\n",
-		"bad base":        "version: 1\nmodule: go.example/upstream\nmodule_version: v1.2.3\nbase: main\n",
-		"escaping path":   "version: 1\nmodule: go.example/upstream\nmodule_version: v1.2.3\npaths:\n  lib: ../x\n",
-		"unclean exclude": "version: 1\nmodule: go.example/upstream\nmodule_version: v1.2.3\nexcluded: [lib//x]\n",
+		"no version":        "module: go.example/upstream\nmodule_version: v1.2.3\n",
+		"no module":         "version: 1\nmodule_version: v1.2.3\n",
+		"bad version":       "version: 1\nmodule: go.example/upstream\nmodule_version: latest\n",
+		"unknown field":     "version: 1\nmodule: go.example/upstream\nmodule_version: v1.2.3\ncomponent: x\n",
+		"bad base":          "version: 1\nmodule: go.example/upstream\nmodule_version: v1.2.3\nbase: main\n",
+		"escaping path":     "version: 1\nmodule: go.example/upstream\nmodule_version: v1.2.3\npaths:\n  lib: ../x\n",
+		"backslash path":    "version: 1\nmodule: go.example/upstream\nmodule_version: v1.2.3\npaths:\n  lib\\sub: lib\n",
+		"backslash exclude": "version: 1\nmodule: go.example/upstream\nmodule_version: v1.2.3\nexcluded: [lib\\x]\n",
+		"unclean exclude":   "version: 1\nmodule: go.example/upstream\nmodule_version: v1.2.3\nexcluded: [lib//x]\n",
+		"duplicate key":     "version: 1\nmodule: go.example/upstream\nmodule: go.example/other\nmodule_version: v1.2.3\n",
+		"yaml anchor":       "version: 1\nmodule: &m go.example/upstream\nmodule_version: v1.2.3\nsource: *m\n",
+		"utf8 bom":          "\xEF\xBB\xBFversion: 1\nmodule: go.example/upstream\nmodule_version: v1.2.3\n",
 	} {
 		if _, err := parseVendorRecord([]byte(data)); err == nil {
 			t.Errorf("%s: parsed", name)

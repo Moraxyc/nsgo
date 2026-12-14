@@ -590,6 +590,9 @@ func hostTargetName() string { return desktopTargetName(runtime.GOOS, runtime.GO
 // desktopTargetName returns NSGo's desktop target name for goos and goarch, or
 // empty when they name no desktop target.
 func desktopTargetName(goos, goarch string) string {
+	if goarch != "amd64" && goarch != "arm64" {
+		return ""
+	}
 	switch goos {
 	case "darwin":
 		return "macos_" + goArchName(goarch)

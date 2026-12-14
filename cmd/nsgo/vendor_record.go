@@ -1,11 +1,17 @@
 package main
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"path"
 	"path/filepath"
 	"regexp"
+	"strings"
+	"unicode/utf8"
 
+	"go.yaml.in/yaml/v3"
 	"golang.org/x/mod/module"
 )
 
@@ -32,6 +38,37 @@ type vendorRecord struct {
 var commitPattern = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
 
 func parseVendorRecord(data []byte) (*vendorRecord, error) {
+	if len(data) > maxCopyRecordBytes {
+		return nil, fmt.Errorf("%s exceeds 64 KiB", vendorRecordName)
+	}
+	if bytes.HasPrefix(data, []byte{0xEF, 0xBB, 0xBF}) {
+		return nil, fmt.Errorf("UTF-8 byte order mark (BOM) is not allowed")
+	}
+	if !utf8.Valid(data) {
+		return nil, fmt.Errorf("not valid UTF-8")
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil, fmt.Errorf("empty YAML file")
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	var doc yaml.Node
+	if err := dec.Decode(&doc); err != nil {
+		return nil, err
+	}
+	var extra yaml.Node
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return nil, fmt.Errorf("multiple YAML documents are not allowed")
+		}
+		return nil, err
+	}
+	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
+		return nil, fmt.Errorf("must be a YAML mapping")
+	}
+	if err := rejectCopyYAMLFeatures(&doc); err != nil {
+		return nil, err
+	}
+
 	var r vendorRecord
 	if err := decodeStrictYAML(data, &r); err != nil {
 		return nil, err
@@ -54,7 +91,7 @@ func parseVendorRecord(data []byte) (*vendorRecord, error) {
 		return nil, fmt.Errorf("invalid base %q: want a hexadecimal commit hash", r.Base)
 	}
 	for from, to := range r.Paths {
-		if !localSlashPath(from) {
+		if from != "." && !localSlashPath(from) {
 			return nil, fmt.Errorf("paths: invalid module path %q", from)
 		}
 		if to != "." && !localSlashPath(to) {
@@ -71,7 +108,7 @@ func parseVendorRecord(data []byte) (*vendorRecord, error) {
 
 // localSlashPath reports whether p is a clean, local, slash-separated path.
 func localSlashPath(p string) bool {
-	return p != "" && p != "." && path.Clean(p) == p && filepath.IsLocal(filepath.FromSlash(p)) && filepath.ToSlash(filepath.FromSlash(p)) == p
+	return p != "" && p != "." && !strings.Contains(p, "\\") && path.Clean(p) == p && filepath.IsLocal(filepath.FromSlash(p)) && filepath.ToSlash(filepath.FromSlash(p)) == p
 }
 
 // label is the notices heading of the code at importPath that r describes.
@@ -87,11 +124,22 @@ func (r *vendorRecord) label(importPath string) string {
 // including, modRoot that holds nsgo-vendor.yaml, and its record. It returns
 // "" when there is none, and an error for a record that does not parse.
 func findEnclosingVendor(modRoot, pkgDir string) (string, *vendorRecord, error) {
-	rel, err := filepath.Rel(modRoot, pkgDir)
+	if modRoot == "" || pkgDir == "" {
+		return "", nil, nil
+	}
+	absMod, err := filepath.Abs(modRoot)
+	if err != nil {
+		return "", nil, nil
+	}
+	absPkg, err := filepath.Abs(pkgDir)
+	if err != nil {
+		return "", nil, nil
+	}
+	rel, err := filepath.Rel(absMod, absPkg)
 	if err != nil || rel == "." || !filepath.IsLocal(rel) {
 		return "", nil, nil
 	}
-	for cur := pkgDir; cur != modRoot && cur != filepath.Dir(cur); cur = filepath.Dir(cur) {
+	for cur := absPkg; cur != absMod && cur != filepath.Dir(cur); cur = filepath.Dir(cur) {
 		data, err := readRecordFile(cur, vendorRecordName)
 		if err != nil {
 			return "", nil, err
@@ -111,7 +159,14 @@ func findEnclosingVendor(modRoot, pkgDir string) (string, *vendorRecord, error) 
 // addVendoredLicensePackage adds pkg, which lies in the vendored directory
 // dir of the main module, to the source of that directory.
 func addVendoredLicensePackage(sources map[string]*licenseSource, pkg licensePackage, dir string, r *vendorRecord) {
-	rel, _ := filepath.Rel(pkg.Module.Dir, dir)
+	absMod, err := filepath.Abs(pkg.Module.Dir)
+	if err != nil {
+		return
+	}
+	rel, err := filepath.Rel(absMod, dir)
+	if err != nil || rel == "." || !filepath.IsLocal(rel) {
+		return
+	}
 	importPath := pkg.Module.Path + "/" + filepath.ToSlash(rel)
 	source := sources[importPath]
 	if source == nil {
