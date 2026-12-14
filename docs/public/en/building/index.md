@@ -69,6 +69,23 @@ licenses:
 
 A `path`-only entry appends that project-relative file verbatim; a structured entry takes `name` and `license` with optional `author`, `source`, `text` and `path`. Extra notices are deduplicated, appended after Go module notices on every target, and fail the build if a referenced file is missing or outside the project.
 
+`nsgo licenses` writes the same notices without building, for builds that compile the app with plain `go build` (such as a Nix package). It collects them for `-target` as a release build would (by default the desktop target that `GOOS` and `GOARCH` name, as a plain `go build` there would build), applies the same license policy, and writes the text with `-o FILE` (standard output without `-o`) and/or an overlay with `-overlay DIR`: `DIR/zz_nsgo_notices.go` and `DIR/overlay.json`, so `go build -overlay DIR/overlay.json` links the notices into `core.ThirdPartyNotices()`. The directory must be outside the app package.
+
+Go code copied into the app's module by hand, such as a forked library, is first party unless its directory holds `nsgo-vendor.yaml`. Then the directory and its subpackages get a section of their own, labeled `<import path>, copied from <module> <version>` (with ` via <source>` when `source` is set), and the license policy applies to them as to a dependency; `licenses.allow` takes the directory's import path. `base`, `paths` (module directory to directory relative to the record) and `excluded` record how to sync the copy; nsgo only validates them.
+
+```yaml
+version: 1
+module: go.mau.fi/gomuks
+module_version: v0.0.0-20261213210920-89c56ff8f79c
+source: github.com/crychic-dev/gomuks
+base: c6e34f5f84242f649fedf32938e448fd2475f94f
+paths:
+  pkg/hicli: .
+  pkg/slidingsync: slidingsync
+excluded:
+  - pkg/hicli/hitest
+```
+
 ## Embed in another app
 
 `-embed` packages the app for your own iOS or Android app, as an XCFramework or AAR. See [Embedding](../embedding.md).
