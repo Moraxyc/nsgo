@@ -351,7 +351,11 @@ func addGoLicensePackage(sources map[string]*licenseSource, pkg licensePackage) 
 	if vendored {
 		// go list reports a vendored standard package's Root as empty under
 		// -mod=vendor, and otherwise as the app's own copy of its module.
-		root = strings.TrimSuffix(pkg.Dir, filepath.FromSlash("/src/"+pkg.ImportPath))
+		if r, ok := strings.CutSuffix(pkg.Dir, filepath.FromSlash("/src/"+pkg.ImportPath)); ok {
+			root = r
+		} else {
+			root = ""
+		}
 	}
 	if root == "" {
 		return

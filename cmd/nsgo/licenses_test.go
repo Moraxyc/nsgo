@@ -276,6 +276,44 @@ func TestLicenseNoticesGoLayouts(t *testing.T) {
 	if got := render(libexec); strings.Contains(got, "\nLICENSE\n\n") || strings.Contains(got, patentsText) || !strings.Contains(got, vendorPath+"/LICENSE") {
 		t.Fatalf("unrelated parent license affected Go's notices:\n%s", got)
 	}
+
+	// A vendored standard package seen before any other standard package must
+	// derive GOROOT from Dir even when Root is empty (-mod=vendor) or points
+	// at the app's own module copy.
+	for _, tc := range []struct {
+		name string
+		root string
+	}{
+		{"empty root", ""},
+		{"app module root", filepath.Join(dir, "app-module-copy")},
+	} {
+		sources := map[string]*licenseSource{}
+		if _, err := p.applyLicensePackages("linux_x64", []licensePackage{
+			{Standard: true, Root: tc.root, ImportPath: "vendor/golang.org/x/fixture/sub", Dir: filepath.Join(plain, filepath.FromSlash(vendorPath), "sub")},
+		}, sources); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		got, err := p.renderLicenseNotices(t.Context(), sources, []string{"GOOS=js"})
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if got != want {
+			t.Fatalf("%s: notices differ from standard order:\ngot:\n%s\nwant:\n%s", tc.name, got, want)
+		}
+	}
+
+	// Standard pseudo-packages with no Root (such as C) and vendored entries
+	// whose Dir does not match /src/<ImportPath> must not create a bogus Go source.
+	bogusSources := map[string]*licenseSource{}
+	if _, err := p.applyLicensePackages("linux_x64", []licensePackage{
+		{Standard: true, ImportPath: "C"},
+		{Standard: true, ImportPath: "vendor/golang.org/x/fixture/sub", Dir: filepath.Join(dir, "unrelated")},
+	}, bogusSources); err != nil {
+		t.Fatal(err)
+	}
+	if bogusSources["Go"] != nil {
+		t.Fatalf("unexpected Go source created from non-matching standard packages: %+v", bogusSources["Go"])
+	}
 }
 
 func TestLicenseNoticesWasmOverlay(t *testing.T) {
