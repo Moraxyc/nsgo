@@ -112,8 +112,9 @@ type TextView struct {
 	// CodeBlockMaxLines, when above 0, caps each code block at that many
 	// lines, scrolling the rest vertically. The cap is the line height
 	// StyleOf and Styles give the code (LineHeight, or LineHeightEm or
-	// LineHeightMultiple with a FontSize), from PartRoot down to
-	// PartCodeBlockCode, plus PartCodeBlockScroll's vertical padding;
+	// LineHeightMultiple with a FontSize), scaled by Env.FontScale, from
+	// PartRoot down to PartCodeBlockCode, plus the vertical padding,
+	// borders and margins of PartCodeBlockScroll and PartCodeBlockCode;
 	// without a line height there, blocks are not capped.
 	CodeBlockMaxLines int
 	// RenderTableActions shows content above each table, in
@@ -938,7 +939,7 @@ func (r *renderer) code(cx *core.Scope, c CodeBlock, live func() CodeBlock, care
 		Class: r.class(PartCodeBlockScroll), StyleFunc: func() core.Style { return r.style(PartCodeBlockScroll) }, Children: []core.Node{code}}
 	if r.tv.CodeBlockMaxLines > 0 {
 		inner := scroll
-		scroll = core.Scroll{HideIndicator: r.tv.NoCodeBlockScrollbar, StyleFunc: func() core.Style {
+		scroll = core.Scroll{NoShrink: true, HideIndicator: r.tv.NoCodeBlockScrollbar, StyleFunc: func() core.Style {
 			if h := r.codeBlockMaxHeight(); h > 0 {
 				return core.Style{MaxHeight: core.Pt(h)}
 			}
@@ -962,12 +963,18 @@ func (r *renderer) code(cx *core.Scope, c CodeBlock, live func() CodeBlock, care
 			Children:       actions,
 		})
 	}
-	return core.View{Class: r.class(PartCodeBlock), StyleFunc: func() core.Style { return r.style(PartCodeBlock) }, Children: children}
+	return core.View{Class: r.class(PartCodeBlock), StyleFunc: func() core.Style {
+		s := r.style(PartCodeBlock)
+		if r.tv.CodeBlockMaxLines > 0 {
+			s = core.Style{FlexShrink: core.NoShrink}.Merge(s)
+		}
+		return s
+	}, Children: children}
 }
 
 // codeBlockMaxHeight is the height of CodeBlockMaxLines lines of code
-// with PartCodeBlockScroll's vertical padding, or 0 when the parts give
-// the code no line height.
+// with PartCodeBlockScroll's and PartCodeBlockCode's vertical chrome, or 0
+// when the parts give the code no line height.
 func (r *renderer) codeBlockMaxHeight() core.Points {
 	var size, lineHeight, multiple core.Points
 	for _, p := range []Part{PartRoot, PartCodeBlock, PartCodeBlockScroll, PartCodeBlockCode} {
@@ -975,13 +982,18 @@ func (r *renderer) codeBlockMaxHeight() core.Points {
 		if s.FontSize != 0 {
 			size = s.FontSize
 		}
-		switch {
-		case s.LineHeight != 0:
-			lineHeight, multiple = s.LineHeight, 0
-		case s.LineHeightEm != 0 && size != 0:
-			lineHeight, multiple = core.Points(s.LineHeightEm)*size, 0
-		case s.LineHeightMultiple != 0:
-			lineHeight, multiple = 0, core.Points(s.LineHeightMultiple)
+		if s.LineHeight != 0 || s.LineHeightEm != 0 || s.LineHeightMultiple != 0 {
+			lineHeight, multiple = 0, 0
+			switch {
+			case s.LineHeightMultiple > 0:
+				multiple = core.Points(s.LineHeightMultiple)
+			case s.LineHeightEm != 0:
+				if size != 0 {
+					lineHeight = core.Points(s.LineHeightEm) * size
+				}
+			case s.LineHeight != 0:
+				lineHeight = s.LineHeight
+			}
 		}
 	}
 	if multiple != 0 {
@@ -990,8 +1002,26 @@ func (r *renderer) codeBlockMaxHeight() core.Points {
 	if lineHeight <= 0 {
 		return 0
 	}
-	pad := r.style(PartCodeBlockScroll).Padding
-	return core.Points(r.tv.CodeBlockMaxLines)*lineHeight + pad.Top + pad.Bottom
+	if scale := core.Points(r.cx.Env().FontScale()); scale > 0 && scale != 1 {
+		lineHeight *= scale
+	}
+	scrollStyle := r.style(PartCodeBlockScroll)
+	codeStyle := r.style(PartCodeBlockCode)
+	extra := scrollStyle.Padding.Top + scrollStyle.Padding.Bottom + verticalBorders(scrollStyle) +
+		scrollStyle.Margin.Top + scrollStyle.Margin.Bottom +
+		codeStyle.Padding.Top + codeStyle.Padding.Bottom + verticalBorders(codeStyle) +
+		codeStyle.Margin.Top + codeStyle.Margin.Bottom
+	return core.Points(r.tv.CodeBlockMaxLines)*lineHeight + extra
+}
+
+func verticalBorders(s core.Style) core.Points {
+	if s.BorderStyle == core.BorderNone || s.BorderStyle == core.BorderHidden {
+		return 0
+	}
+	if s.Borders != (core.Edges{}) {
+		return s.Borders.Top + s.Borders.Bottom
+	}
+	return 2 * s.BorderWidth
 }
 
 // codeAction is a code block's action button.

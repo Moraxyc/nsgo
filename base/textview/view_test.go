@@ -720,11 +720,13 @@ func TestTextViewSpoilerEdgeCases(t *testing.T) {
 // its own height.
 func TestTextViewCodeBlockMaxLines(t *testing.T) {
 	for _, tc := range []struct {
-		lines int
-		want  core.Points
+		lines      int
+		want       core.Points
+		wantScroll bool
 	}{
-		{30, 16*10 + 2*4},
-		{3, 3*10 + 2*4},
+		{30, 16*10 + 2*4, true},
+		{16, 16*10 + 2*4, false},
+		{3, 3*10 + 2*4, false},
 	} {
 		code := strings.TrimSuffix(strings.Repeat("line\n", tc.lines), "\n")
 		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
@@ -742,5 +744,167 @@ func TestTextViewCodeBlockMaxLines(t *testing.T) {
 		if got := app.Find("id:doc").Frame.Size.Height; got != tc.want {
 			t.Errorf("%d lines: height %v, want %v", tc.lines, got, tc.want)
 		}
+		hscroll := app.Find("text:/line/").Parent
+		vscroll := hscroll.Parent
+		if hscroll.Kind != nsgotest.KindScroll || !hscroll.Scroll.Horizontal {
+			t.Fatalf("%d lines: inner parent is %v (horizontal=%v), want horizontal scroll", tc.lines, hscroll.Kind, hscroll.Scroll.Horizontal)
+		}
+		if vscroll.Kind != nsgotest.KindScroll || vscroll.Scroll.Horizontal {
+			t.Fatalf("%d lines: outer parent is %v (horizontal=%v), want vertical scroll", tc.lines, vscroll.Kind, vscroll.Scroll.Horizontal)
+		}
+		overflows := vscroll.Content.Height > vscroll.Frame.Size.Height
+		if overflows != tc.wantScroll {
+			t.Errorf("%d lines: vertical overflow = %v (content %v, frame %v), want %v",
+				tc.lines, overflows, vscroll.Content.Height, vscroll.Frame.Size.Height, tc.wantScroll)
+		}
 	}
+}
+
+func TestTextViewCodeBlockMaxLinesEdgeCases(t *testing.T) {
+	lines30 := strings.TrimSuffix(strings.Repeat("line\n", 30), "\n")
+
+	t.Run("zero and negative do not cap or add vertical scroll", func(t *testing.T) {
+		for _, capLines := range []int{0, -4} {
+			app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+				return textview.TextView{Markdown: "```\n" + lines30 + "\n```", TestID: "doc", CodeBlockMaxLines: capLines,
+					Styles: textview.Styles{
+						textview.PartCodeBlockScroll: {Padding: core.Edges{Top: 4, Bottom: 4}},
+						textview.PartCodeBlockCode:   {FontSize: 8, LineHeight: 10},
+					}}
+			})
+			if got, want := app.Find("id:doc").Frame.Size.Height, core.Points(30*10+8); got != want {
+				t.Errorf("cap=%d: height %v, want %v", capLines, got, want)
+			}
+			hscroll := app.Find("text:/line/").Parent
+			if hscroll.Parent.Kind == nsgotest.KindScroll {
+				t.Errorf("cap=%d: unexpected outer scroll view around code block", capLines)
+			}
+		}
+	})
+
+	t.Run("line height forms, borders and font scale", func(t *testing.T) {
+		// LineHeightEm + FontSize + BorderWidth on PartCodeBlockScroll.
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			return textview.TextView{Markdown: "```\n" + lines30 + "\n```", TestID: "doc", CodeBlockMaxLines: 10,
+				Styles: textview.Styles{
+					textview.PartRoot:            {FontSize: 10},
+					textview.PartCodeBlockScroll: {Padding: core.Edges{Top: 4, Bottom: 4}, BorderWidth: 1},
+					textview.PartCodeBlockCode:   {LineHeightEm: 1.5},
+				}}
+		})
+		// 10 lines * (1.5 * 10) + 8 padding + 2 border = 160.
+		if got, want := app.Find("id:doc").Frame.Size.Height, core.Points(10*15+8+2); got != want {
+			t.Errorf("LineHeightEm+border height = %v, want %v", got, want)
+		}
+		// Dynamic Type FontScale scales lines, not padding or borders.
+		app.SetEnvironment(core.Environment{FontScale: 2})
+		if got, want := app.Find("id:doc").Frame.Size.Height, core.Points(10*30+8+2); got != want {
+			t.Errorf("FontScale=2 height = %v, want %v", got, want)
+		}
+
+		// LineHeightMultiple inherits from PartRoot and multiplies PartCodeBlockCode's FontSize.
+		app2 := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			return textview.TextView{Markdown: "```\n" + lines30 + "\n```", TestID: "doc", CodeBlockMaxLines: 10,
+				Styles: textview.Styles{
+					textview.PartRoot:          {LineHeightMultiple: 1.5},
+					textview.PartCodeBlockCode: {FontSize: 12},
+				}}
+		})
+		if got, want := app2.Find("id:doc").Frame.Size.Height, core.Points(10*18); got != want {
+			t.Errorf("LineHeightMultiple height = %v, want %v", got, want)
+		}
+
+		// LineHeightEm without FontSize overrides PartRoot's LineHeight instead of leaking it.
+		app3 := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			return textview.TextView{Markdown: "```\n" + lines30 + "\n```", TestID: "doc", CodeBlockMaxLines: 10,
+				Styles: textview.Styles{
+					textview.PartRoot:          {LineHeight: 20},
+					textview.PartCodeBlockCode: {LineHeightEm: 1.5},
+				}}
+		})
+		hscroll := app3.Find("text:/line/").Parent
+		vscroll := hscroll.Parent
+		if vscroll.Content.Height > vscroll.Frame.Size.Height {
+			t.Errorf("LineHeightEm without FontSize should not cap using PartRoot.LineHeight (content %v, frame %v)",
+				vscroll.Content.Height, vscroll.Frame.Size.Height)
+		}
+	})
+
+	t.Run("horizontal and vertical scroll plus NoCodeBlockScrollbar", func(t *testing.T) {
+		longCode := strings.TrimSuffix(strings.Repeat(strings.Repeat("x", 80)+"\n", 20), "\n")
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			return textview.TextView{
+				Markdown:             "```\n" + longCode + "\n```",
+				TestID:               "doc",
+				CodeBlockMaxLines:    8,
+				NoCodeBlockScrollbar: true,
+				Styles: textview.Styles{
+					textview.PartCodeBlockScroll: {Padding: core.Edges{Top: 4, Bottom: 4, Left: 6, Right: 6}},
+					textview.PartCodeBlockCode:   {FontSize: 10, LineHeight: 12},
+				},
+			}
+		}, nsgotest.Size(160, 400))
+		hscroll := app.Find("text:/xxxx/").Parent
+		vscroll := hscroll.Parent
+		if hscroll.Content.Width <= hscroll.Frame.Size.Width {
+			t.Errorf("horizontal scroll did not overflow: content %v <= frame %v", hscroll.Content.Width, hscroll.Frame.Size.Width)
+		}
+		if vscroll.Content.Height <= vscroll.Frame.Size.Height {
+			t.Errorf("vertical scroll did not overflow: content %v <= frame %v", vscroll.Content.Height, vscroll.Frame.Size.Height)
+		}
+		if !hscroll.Scroll.HideIndicator || !vscroll.Scroll.HideIndicator {
+			t.Errorf("NoCodeBlockScrollbar did not hide both indicators: horizontal=%v vertical=%v",
+				hscroll.Scroll.HideIndicator, vscroll.Scroll.HideIndicator)
+		}
+	})
+
+	t.Run("does not shrink below natural or capped height in fixed column", func(t *testing.T) {
+		shortCode := "a\nb\nc"
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			return core.View{
+				Style: core.Style{Height: core.Pt(80)},
+				Children: []core.Node{
+					core.View{Style: core.Style{Height: core.Pt(70)}},
+					textview.TextView{
+						Markdown:          "```\n" + shortCode + "\n```",
+						TestID:            "doc",
+						CodeBlockMaxLines: 16,
+						Styles: textview.Styles{
+							textview.PartCodeBlockScroll: {Padding: core.Edges{Top: 4, Bottom: 4}},
+							textview.PartCodeBlockCode:   {FontSize: 8, LineHeight: 10},
+						},
+					},
+				},
+			}
+		})
+		vscroll := app.Find("text:/a/").Parent.Parent
+		if got, want := vscroll.Frame.Size.Height, core.Points(3*10+8); got != want {
+			t.Errorf("short code block shrank to %v, want %v", got, want)
+		}
+	})
+
+	t.Run("selection and copy across capped code block", func(t *testing.T) {
+		var sel core.TextSelection
+		md := "Before\n\n```go\n" + lines30 + "\n```\n\nAfter"
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			return textview.TextView{
+				TestID:            "doc",
+				Markdown:          md,
+				Selectable:        true,
+				CodeBlockMaxLines: 8,
+				OnTextSelection:   func(s core.TextSelection) { sel = s },
+				Styles: textview.Styles{
+					textview.PartCodeBlockScroll: {Padding: core.Edges{Top: 4, Bottom: 4}},
+					textview.PartCodeBlockCode:   {FontSize: 8, LineHeight: 10},
+				},
+			}
+		})
+		app.SelectTextRange("id:doc", "text:Before", 0, "text:After", 5)
+		if sel.Markdown != md {
+			t.Errorf("Markdown mismatch across capped code block:\ngot:\n%s\nwant:\n%s", sel.Markdown, md)
+		}
+		if !strings.Contains(sel.Text, "Before") || !strings.Contains(sel.Text, lines30) || !strings.Contains(sel.Text, "After") {
+			t.Errorf("plain Text missing content across capped code block: %q", sel.Text)
+		}
+	})
 }
