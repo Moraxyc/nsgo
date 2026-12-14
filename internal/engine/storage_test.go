@@ -667,11 +667,12 @@ func TestFileStorageUnixPermissions(t *testing.T) {
 		root := t.TempDir()
 		opts := Options{Size: driver.Size{Width: 100, Height: 100}}
 		opts.SetDirs(filepath.Join(root, "data"), filepath.Join(root, "cache"), filepath.Join(root, "logs"))
+		opts.ConfigDir = filepath.Join(root, "config")
 		r := &recorder{mounted: make(chan struct{}, 8)}
 		e := Start(r, func(cx *core.Scope) core.Node { return core.View{} }, opts)
 		<-r.mounted
 		e.Close()
-		for _, d := range []string{opts.DataDir, opts.CacheDir, opts.LogsDir} {
+		for _, d := range []string{opts.DataDir, opts.CacheDir, opts.LogsDir, opts.ConfigDir} {
 			if fi, err := os.Stat(d); err != nil || fi.Mode().Perm() != 0o700 {
 				t.Fatalf("%s mode = %v, %v; want 0700", d, fiMode(fi), err)
 			}
@@ -696,18 +697,24 @@ func TestAppConfigDir(t *testing.T) {
 		{"linux", map[string]string{"HOME": "/h"}, "/h/.config/dev.app"},
 		{"linux", map[string]string{"HOME": "/h", "XDG_CONFIG_HOME": "/c"}, "/c/dev.app"},
 		{"linux", map[string]string{"HOME": "/h", "XDG_CONFIG_HOME": "c"}, "/h/.config/dev.app"},
+		{"linux", map[string]string{"HOME": "h", "XDG_CONFIG_HOME": "/c"}, "/c/dev.app"},
+		{"linux", nil, ""},
 		{"freebsd", map[string]string{"HOME": "/h"}, "/h/.config/dev.app"},
 		{"linux", map[string]string{"HOME": "h"}, ""},
 		{"darwin", map[string]string{"HOME": "/h", "XDG_CONFIG_HOME": "/c"}, "/data"},
 		{"windows", map[string]string{"XDG_CONFIG_HOME": "/c"}, "/data"},
 		{"android", nil, "/data"},
 		{"ios", nil, "/data"},
+		{"js", nil, "/data"},
+		{"wasip1", nil, "/data"},
 	} {
 		if got := appConfigDir(c.goos, "dev.app", "/data", func(k string) string { return c.env[k] }); got != filepath.FromSlash(c.want) && got != c.want {
 			t.Errorf("%s %v: %q, want %q", c.goos, c.env, got, c.want)
 		}
 	}
-	if got := appConfigDir("linux", "../x", "/data", func(k string) string { return map[string]string{"HOME": "/h"}[k] }); got != filepath.FromSlash("/h/.config/default") {
-		t.Errorf("an ID naming no directory: %q", got)
+	for _, bad := range []string{"", ".", "..", "../x", "a/b", `a\b`} {
+		if got := appConfigDir("linux", bad, "/data", func(k string) string { return map[string]string{"HOME": "/h"}[k] }); got != filepath.FromSlash("/h/.config/default") {
+			t.Errorf("an ID naming no directory (%q): %q", bad, got)
+		}
 	}
 }

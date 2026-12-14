@@ -384,7 +384,7 @@ type HostOptions struct {
 	// OnError hears each failure the app does not catch, after the log,
 	// on the engine goroutine; it must not block.
 	OnError func(error)
-	// DataDir is the app's data directory, its storage's, instead of the system's for the app's ID; its logs directory goes in DataDir/logs.
+	// DataDir is the app's data directory, its storage's, instead of the system's for the app's ID; its logs directory goes in DataDir/logs and its configuration directory in DataDir.
 	DataDir string
 }
 
@@ -929,13 +929,13 @@ func (e *Engine) run(p Platform, app App, opts Options, tokens Tokens) {
 		DataDir:           opts.DataDir,
 		CacheDir:          opts.CacheDir,
 		LogsDir:           opts.LogsDir,
+		ConfigDir:         opts.ConfigDir,
 		UserDir:           opts.UserDir,
 		Host:              opts.Host.Channel,
 		Windows:           opts.Windows,
 		PlatformMain:      opts.PlatformMain,
 		HotKeys:           opts.HotKeys,
 		Tray:              opts.Tray,
-		ConfigDir:         opts.ConfigDir,
 		Updater: core.UpdaterState{Managed: core.UpdaterManaged(opts.Updater.Managed), Store: opts.Updater.Store,
 			NativePreferences: opts.Updater.NativePreferences, AutomaticChecks: opts.Updater.AutomaticChecks,
 			AutomaticDownloads: opts.Updater.AutomaticDownloads, Channel: opts.Updater.Channel, Available: opts.Updater.Available, Notes: opts.Updater.Notes,

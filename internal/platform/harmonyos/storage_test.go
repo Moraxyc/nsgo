@@ -113,8 +113,8 @@ func TestConfigureStorageWithSandboxPaths(t *testing.T) {
 	opts := engine.Options{Size: driver.Size{Width: 100, Height: 100}}
 	configureStorage(&opts, "dev.example.harmony", global)
 
-	if opts.DataDir != dataDir || opts.CacheDir != cacheDir || opts.LogsDir != filepath.Join(dataDir, "logs") {
-		t.Fatalf("dirs = (%q, %q, %q), want (%q, %q, %q)", opts.DataDir, opts.CacheDir, opts.LogsDir, dataDir, cacheDir, filepath.Join(dataDir, "logs"))
+	if opts.DataDir != dataDir || opts.CacheDir != cacheDir || opts.LogsDir != filepath.Join(dataDir, "logs") || opts.ConfigDir != dataDir {
+		t.Fatalf("dirs = (%q, %q, %q, %q), want (%q, %q, %q, %q)", opts.DataDir, opts.CacheDir, opts.LogsDir, opts.ConfigDir, dataDir, cacheDir, filepath.Join(dataDir, "logs"), dataDir)
 	}
 	if opts.Storage == nil {
 		t.Fatal("configureStorage left engineOpts.Storage nil when nsgoSandboxPaths.data is set")
@@ -206,8 +206,8 @@ func TestConfigureStorageFallsBackToLocalStorage(t *testing.T) {
 
 	opts1 := engine.Options{Size: driver.Size{Width: 100, Height: 100}}
 	configureStorage(&opts1, "dev.example.legacy", global)
-	if opts1.DataDir != "" || opts1.LogsDir != "" {
-		t.Fatalf("dirs without sandbox = (%q, %q), want empty", opts1.DataDir, opts1.LogsDir)
+	if opts1.DataDir != "" || opts1.LogsDir != "" || opts1.ConfigDir != "" {
+		t.Fatalf("dirs without sandbox = (%q, %q, %q), want empty", opts1.DataDir, opts1.LogsDir, opts1.ConfigDir)
 	}
 	if opts1.Storage == nil {
 		t.Fatal("fallback storage is nil without nsgoSandboxPaths")
@@ -251,8 +251,8 @@ func TestConfigureStorageFallsBackToLocalStorage(t *testing.T) {
 	global.Set("nsgoSandboxPaths", partialPaths)
 	opts3 := engine.Options{Size: driver.Size{Width: 100, Height: 100}}
 	configureStorage(&opts3, "", global)
-	if opts3.DataDir != "" || opts3.LogsDir != "" || opts3.CacheDir != "/tmp/cache" {
-		t.Fatalf("partial sandbox dirs = (%q, %q, %q)", opts3.DataDir, opts3.CacheDir, opts3.LogsDir)
+	if opts3.DataDir != "" || opts3.LogsDir != "" || opts3.ConfigDir != "" || opts3.CacheDir != "/tmp/cache" {
+		t.Fatalf("partial sandbox dirs = (%q, %q, %q, %q)", opts3.DataDir, opts3.CacheDir, opts3.LogsDir, opts3.ConfigDir)
 	}
 	if opts3.Storage == nil {
 		t.Fatal("partial sandbox left Storage nil")

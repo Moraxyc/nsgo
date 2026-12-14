@@ -66,6 +66,7 @@ func (host) Open(app func(cx *core.Scope) core.Node, o testhost.Options) (testho
 		engineOpts.DataDir = filepath.Join(dir, "data")
 		engineOpts.CacheDir = filepath.Join(dir, "cache")
 		engineOpts.LogsDir = filepath.Join(dir, "logs")
+		engineOpts.ConfigDir = filepath.Join(dir, "config")
 		if o.Cleanup != nil {
 			o.Cleanup(func() { _ = os.RemoveAll(dir) })
 		}
