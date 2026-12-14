@@ -190,3 +190,25 @@ func TestUnescapeXMLAttrCharacterReferences(t *testing.T) {
 		}
 	}
 }
+
+func TestWebSVGReparseMatchesVector(t *testing.T) {
+	src := []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 10" preserveAspectRatio="xMinYMax slice"><rect width="20" height="10" fill="currentColor"/></svg>`)
+	doc, err := parseWebSVG(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := parseSVGVector([]byte(doc.openTag + doc.rest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.box = doc.box
+	v.aspectAX, v.aspectAY, v.aspectUniform, v.aspectSlice = doc.aspectAX, doc.aspectAY, doc.aspectUniform, doc.aspectSlice
+	var d Drawing
+	v.drawAt(&d, 0, 0, 40, 40, RGB(0x112233))
+	if len(d.Ops) == 0 {
+		t.Fatal("reparsed web SVG produced no draw ops")
+	}
+	if !v.aspectSlice || v.aspectAX != 0 || v.aspectAY != 1 {
+		t.Fatalf("aspect = (%v,%v,slice=%v), want (0,1,slice=true)", v.aspectAX, v.aspectAY, v.aspectSlice)
+	}
+}

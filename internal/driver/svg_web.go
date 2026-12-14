@@ -19,8 +19,9 @@ type SVG struct {
 	fixedBytes []byte
 	fixedKey   string
 
-	mu    sync.Mutex
-	cache []svgColorCacheEntry
+	mu     sync.Mutex
+	cache  []svgColorCacheEntry
+	vector *svgVector
 }
 
 type svgColorCacheEntry struct {
@@ -68,6 +69,38 @@ func (s *SVG) Monochrome() bool {
 // preserveAspectRatio and painted with color as currentColor.
 func (s *SVG) Draw(d *Drawing, box Size, color Color) {
 	s.drawAt(d, 0, 0, float32(box.Width), float32(box.Height), color)
+}
+
+// DrawVector records the document's vector operations into d for pure-Go
+// rasterization (core.RasterizeSVG), parsing the SVG XML on demand so web
+// builds that render SVGs through the browser never link encoding/xml or the
+// Go SVG parser.
+func (s *SVG) DrawVector(d *Drawing, box Size, color Color) error {
+	if s == nil || d == nil || s.doc.selfClosing || s.doc.box.w <= 0 || s.doc.box.h <= 0 {
+		return nil
+	}
+	s.mu.Lock()
+	v := s.vector
+	s.mu.Unlock()
+	if v == nil {
+		parsed, err := parseSVGVector([]byte(s.doc.openTag + s.doc.rest))
+		if err != nil {
+			return err
+		}
+		parsed.box = s.doc.box
+		parsed.aspectAX = s.doc.aspectAX
+		parsed.aspectAY = s.doc.aspectAY
+		parsed.aspectUniform = s.doc.aspectUniform
+		parsed.aspectSlice = s.doc.aspectSlice
+		s.mu.Lock()
+		if s.vector == nil {
+			s.vector = parsed
+		}
+		v = s.vector
+		s.mu.Unlock()
+	}
+	v.drawAt(d, 0, 0, float32(box.Width), float32(box.Height), color)
+	return nil
 }
 
 func (s *SVG) imageSource(color Color) ImageSource {

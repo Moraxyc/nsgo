@@ -584,10 +584,11 @@ func (s *source) at(x, y int) ([4]float32, bool) {
 	default:
 		t = min(max(t, 0), 1)
 	}
-	if math.IsNaN(t) {
+	if math.IsNaN(t) || math.IsInf(t, 0) {
 		return [4]float32{}, false
 	}
-	return s.lut[int(t*(lutSize-1)+0.5)], true
+	idx := min(max(int(t*(lutSize-1)+0.5), 0), lutSize-1)
+	return s.lut[idx], true
 }
 
 // radialOffset solves for the largest t whose circle, interpolated from

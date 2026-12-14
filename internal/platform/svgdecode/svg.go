@@ -169,7 +169,9 @@ func Decode(data []byte, cover int, scale float32) (pix []byte, width, height in
 	}
 	d := &driver.Drawing{}
 	d.Scale(float32(float64(width)/w), float32(float64(height)/h))
-	s.Draw(d, driver.Size{Width: pw, Height: ph}, driver.RGB(0x000000))
+	if err := s.DrawVector(d, driver.Size{Width: pw, Height: ph}, driver.RGB(0x000000)); err != nil {
+		return nil, 0, 0, driver.Size{}, err
+	}
 	pix, err = rasterize(d, width, height)
 	if err != nil {
 		return nil, 0, 0, driver.Size{}, err
@@ -178,14 +180,28 @@ func Decode(data []byte, cover int, scale float32) (pix []byte, width, height in
 }
 
 // Rasterize draws a parsed *driver.SVG into a width×height premultiplied RGBA
-// bitmap, painting currentColor with color (black when zero), fitted and
-// centered while preserving aspect ratio.
-func Rasterize(s *driver.SVG, width, height int, color driver.Color) ([]byte, error) {
-	if s == nil || width <= 0 || height <= 0 || width > MaxSide || height > MaxSide || width*height > MaxPixels {
+// bitmap, painting currentColor with color (black when zero), fitted according
+// to its preserveAspectRatio (centered uniformly by default).
+func Rasterize(s *driver.SVG, width, height int, color driver.Color) (pix []byte, err error) {
+	if s == nil {
+		return nil, errors.New("imagedecode: nil SVG")
+	}
+	if width <= 0 || height <= 0 {
 		return nil, errors.New("imagedecode: invalid SVG raster size")
 	}
+	if width > MaxSide || height > MaxSide || width*height > MaxPixels {
+		return nil, fmt.Errorf("%w: %d×%d pixels", ErrTooLarge, width, height)
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			pix = nil
+			err = fmt.Errorf("imagedecode: rasterizer panicked: %v", r)
+		}
+	}()
 	d := &driver.Drawing{}
-	s.Draw(d, driver.Size{Width: driver.Points(width), Height: driver.Points(height)}, color)
+	if err := s.DrawVector(d, driver.Size{Width: driver.Points(width), Height: driver.Points(height)}, color); err != nil {
+		return nil, err
+	}
 	return rasterize(d, width, height)
 }
 

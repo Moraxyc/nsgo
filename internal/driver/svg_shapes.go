@@ -1,5 +1,3 @@
-//go:build !(js && wasm) || nsgominiprogram || nsgoharmony
-
 package driver
 
 import "fmt"

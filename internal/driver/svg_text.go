@@ -1,5 +1,3 @@
-//go:build !(js && wasm) || nsgominiprogram || nsgoharmony
-
 package driver
 
 import (
@@ -361,7 +359,7 @@ func normalizeTextRuns(raw []svgTextRun) []svgTextRun {
 
 // drawTextOp lays out and emits one <text> element into d, measuring its spans
 // with d's platform TextEngine.
-func (s *SVG) drawTextOp(d *Drawing, t *svgTextOp, color Color) {
+func (s *svgVector) drawTextOp(d *Drawing, t *svgTextOp, color Color) {
 	if len(t.runs) == 0 {
 		return
 	}
