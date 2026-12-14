@@ -54,8 +54,8 @@ func TestApplyCapabilitiesTVOSAndIOS(t *testing.T) {
 	if tv.AgeRange {
 		t.Error("tvOS: AgeRange = true, want false (tvOS has no DeclaredAgeRange)")
 	}
-	if tv.ScheduledNotifications || tv.NotificationImage {
-		t.Errorf("tvOS: ScheduledNotifications=%v NotificationImage=%v, want false, false", tv.ScheduledNotifications, tv.NotificationImage)
+	if tv.ScheduledNotifications || tv.NotificationIcon || tv.NotificationImage {
+		t.Errorf("tvOS: ScheduledNotifications=%v NotificationIcon=%v NotificationImage=%v, want false, false, false", tv.ScheduledNotifications, tv.NotificationIcon, tv.NotificationImage)
 	}
 	if !tv.NowPlaying {
 		t.Error("tvOS: NowPlaying = false, want true")
@@ -74,7 +74,7 @@ func TestApplyCapabilitiesTVOSAndIOS(t *testing.T) {
 	applyCapabilities(&phone, driver.IdiomPhone, allProbed)
 
 	if !phone.Speech || !phone.Speak || !phone.Audio || !phone.Camera || !phone.ScanCode ||
-		!phone.HasWebView || !phone.HasIsolatedWebDataStore || !phone.SignInWithApple || !phone.Purchases || !phone.AgeRange || !phone.ScheduledNotifications || !phone.NotificationImage ||
+		!phone.HasWebView || !phone.HasIsolatedWebDataStore || !phone.SignInWithApple || !phone.Purchases || !phone.AgeRange || !phone.ScheduledNotifications || !phone.NotificationIcon || !phone.NotificationImage ||
 		!phone.GPU || !phone.AudioPlaybackControls || !phone.NowPlaying || !phone.CanSendInput {
 		t.Errorf("iOS phone capabilities = %+v, want all probed iOS capabilities true", phone)
 	}

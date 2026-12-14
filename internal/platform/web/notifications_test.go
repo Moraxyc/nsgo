@@ -36,8 +36,9 @@ func TestNotificationsLetGoWhenTheyEnd(t *testing.T) {
 		}
 	}()
 	fake := global.Get("Function").New(`
-		const N = function (title, options) { this.tag = options.tag; this.icon = options.icon || ""; this.closed = false; N.made.push(this) };
+		const N = function (title, options) { this.tag = options.tag; this.icon = options.icon || ""; this.image = options.image || ""; this.closed = false; N.made.push(this) };
 		N.prototype.close = function () { this.closed = true };
+		N.prototype.image = "";
 		N.permission = "granted";
 		N.made = [];
 		return N;`).Invoke()
@@ -77,32 +78,69 @@ func TestNotificationsLetGoWhenTheyEnd(t *testing.T) {
 	made(5).Call("onclick", event("click"))
 	ended("clicked", made(5))
 
-	// Image sources populate Notification.icon and revoke object URLs on close.
+	// Icon and Image sources populate Notification.icon and Notification.image and revoke object URLs on close.
+	if !notificationImageAvailable(global) {
+		t.Fatal("notificationImageAvailable() = false with Notification.prototype.image present, want true")
+	}
 	s.notify(&driver.MountItem{Kind: driver.ItemShowNotification, Payload: &driver.Notification{
-		ID: "img-uri", Title: "Ada", Image: driver.ImageSource{URI: "https://example.com/ada.png"},
+		ID: "img-uri", Title: "Ada",
+		Icon:  driver.ImageSource{URI: "https://example.com/ada.png"},
+		Image: driver.ImageSource{URI: "https://example.com/photo.jpg"},
 	}})
 	if got := made(6).Get("icon").String(); got != "https://example.com/ada.png" {
 		t.Errorf("URI icon = %q, want https://example.com/ada.png", got)
+	}
+	if got := made(6).Get("image").String(); got != "https://example.com/photo.jpg" {
+		t.Errorf("URI image = %q, want https://example.com/photo.jpg", got)
 	}
 	s.notify(&driver.MountItem{Kind: driver.ItemCloseNotification, Value: "img-uri"})
 
 	pix := goimage.NewRGBA(goimage.Rect(0, 0, 2, 2))
 	pix.SetRGBA(0, 0, color.RGBA{R: 255, G: 0, B: 0, A: 255})
 	s.notify(&driver.MountItem{Kind: driver.ItemShowNotification, Payload: &driver.Notification{
-		ID: "img-pix", Title: "Pix", Image: driver.ImageSource{Pixels: pix},
+		ID: "img-pix", Title: "Pix",
+		Icon:  driver.ImageSource{Pixels: pix},
+		Image: driver.ImageSource{Pixels: pix},
 	}})
 	if got := made(7).Get("icon").String(); !strings.HasPrefix(got, "data:image/png;base64,") {
 		t.Errorf("Pixels icon = %q, want data:image/png;base64,...", got)
 	}
+	if got := made(7).Get("image").String(); !strings.HasPrefix(got, "data:image/png;base64,") {
+		t.Errorf("Pixels image = %q, want data:image/png;base64,...", got)
+	}
 	s.notify(&driver.MountItem{Kind: driver.ItemCloseNotification, Value: "img-pix"})
 
+	pngHeader := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
 	s.notify(&driver.MountItem{Kind: driver.ItemShowNotification, Payload: &driver.Notification{
-		ID: "img-data", Title: "Data", Image: driver.ImageSource{Data: []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}},
+		ID: "img-data", Title: "Data",
+		Icon:  driver.ImageSource{Data: pngHeader},
+		Image: driver.ImageSource{Data: pngHeader},
 	}})
 	if got := made(8).Get("icon").String(); !strings.HasPrefix(got, "blob:") {
 		t.Errorf("Data icon = %q, want blob:...", got)
 	}
+	if got := made(8).Get("image").String(); !strings.HasPrefix(got, "blob:") {
+		t.Errorf("Data image = %q, want blob:...", got)
+	}
 	s.notify(&driver.MountItem{Kind: driver.ItemCloseNotification, Value: "img-data"})
+
+	// When the browser's Notification has no image property, only Icon is passed.
+	fake.Get("prototype").Delete("image")
+	if notificationImageAvailable(global) {
+		t.Fatal("notificationImageAvailable() = true without Notification.prototype.image, want false")
+	}
+	s.notify(&driver.MountItem{Kind: driver.ItemShowNotification, Payload: &driver.Notification{
+		ID: "no-img", Title: "NoImg",
+		Icon:  driver.ImageSource{URI: "https://example.com/ada.png"},
+		Image: driver.ImageSource{URI: "https://example.com/photo.jpg"},
+	}})
+	if got := made(9).Get("icon").String(); got != "https://example.com/ada.png" {
+		t.Errorf("icon without image support = %q, want https://example.com/ada.png", got)
+	}
+	if got := made(9).Get("image").String(); got != "" {
+		t.Errorf("image without image support = %q, want empty", got)
+	}
+	s.notify(&driver.MountItem{Kind: driver.ItemCloseNotification, Value: "no-img"})
 
 	if n := len(shownNotifications); n != 0 {
 		t.Errorf("%d shown at the end, want 0", n)

@@ -128,3 +128,17 @@ func TestStageNotificationImage(t *testing.T) {
 		}
 	}
 }
+
+func TestNotificationAttached(t *testing.T) {
+	icon := driver.ImageSource{URI: "asset:/icon.png"}
+	img := driver.ImageSource{URI: "asset:/photo.jpg"}
+	if got := notificationAttached(driver.Notification{Icon: icon, Image: img}); got.URI != img.URI {
+		t.Errorf("both set: got %q, want %q", got.URI, img.URI)
+	}
+	if got := notificationAttached(driver.Notification{Icon: icon}); got.URI != icon.URI {
+		t.Errorf("icon only: got %q, want %q", got.URI, icon.URI)
+	}
+	if got := notificationAttached(driver.Notification{}); !got.Empty() {
+		t.Errorf("neither set: got %+v, want empty", got)
+	}
+}

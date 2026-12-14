@@ -61,7 +61,11 @@ func (s *surface) notificationScheduler() *webNotificationScheduler {
 // notificationImageAvailable reports whether the browser's notifications take a large image, as Chromium's do and Firefox's and Safari's do not.
 func notificationImageAvailable(g js.Value) bool {
 	api := g.Get("Notification")
-	return api.Truthy() && g.Get("Reflect").Call("has", api.Get("prototype"), "image").Bool()
+	if !api.Truthy() {
+		return false
+	}
+	proto := api.Get("prototype")
+	return proto.Type() == js.TypeObject && g.Get("Reflect").Call("has", proto, "image").Bool()
 }
 
 func notificationImageURL(s *surface, src driver.ImageSource) (url string, object bool) {
@@ -96,15 +100,19 @@ func (s *surface) showWebNotification(n driver.Notification) bool {
 	endNotification(n.ID)
 	opts := map[string]any{"body": n.Body, "tag": n.ID, "silent": n.Silent}
 	var objectURLs []string
-	for key, src := range map[string]driver.ImageSource{"icon": n.Icon, "image": n.Image} {
+	addPicture := func(key string, src driver.ImageSource) {
 		url, object := notificationImageURL(s, src)
 		if url == "" {
-			continue
+			return
 		}
 		opts[key] = url
 		if object {
 			objectURLs = append(objectURLs, url)
 		}
+	}
+	addPicture("icon", n.Icon)
+	if notificationImageAvailable(js.Global()) {
+		addPicture("image", n.Image)
 	}
 	shown := func() (note js.Value, ok bool) {
 		// The constructor throws where only a service worker shows them.

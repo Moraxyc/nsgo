@@ -1915,7 +1915,6 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
         }
     }
 
-    /** Takes a message of an extended kind (Protocol.EXT_*), on the pipe's reader like onMessage: message is past its kind byte, and payload still holds it. Protocol.readMessage refuses a kind isExtended lacks. */
     /** Reads one of EXT_NOTIFICATION's length-prefixed encoded pictures, null when empty. */
     private static byte[] readNotificationImage(DataInputStream message) throws IOException {
         int length = message.readInt();
@@ -1925,6 +1924,7 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
         return image;
     }
 
+    /** Takes a message of an extended kind (Protocol.EXT_*), on the pipe's reader like onMessage: message is past its kind byte, and payload still holds it. Protocol.readMessage refuses a kind isExtended lacks. */
     private void extended(int kind, DataInputStream message, byte[] payload) throws IOException {
         switch (kind) {
             case Protocol.EXT_PLAY_UPDATE: {
