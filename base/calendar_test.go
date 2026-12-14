@@ -1,6 +1,7 @@
 package base
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -71,6 +72,34 @@ func TestStrftime(t *testing.T) {
 		if got := strftime(at, format); got != want {
 			t.Errorf("%q = %q, want %q", format, got, want)
 		}
+	}
+}
+
+func TestSegmentsWriteTheLanguagesDayPeriods(t *testing.T) {
+	for _, c := range []struct {
+		lang, want string
+		segments   []TimeSegment
+	}{
+		{"en", "04:25 PM", []TimeSegment{SegmentHour, SegmentMinute, SegmentPeriod}},
+		{"zh-Hans", "下午04:25", []TimeSegment{SegmentPeriod, SegmentHour, SegmentMinute}},
+		{"ja", "午後04:25", []TimeSegment{SegmentPeriod, SegmentHour, SegmentMinute}},
+		{"ko", "오후 04:25", []TimeSegment{SegmentPeriod, SegmentHour, SegmentMinute}},
+	} {
+		e := newSegmentEditor(TimeOfDay{Hour: 16, Minute: 25}, TimeMinute, HourCycle12)
+		e.periods = dayPeriodsOf(c.lang)
+		if got := e.text(); got != c.want {
+			t.Errorf("%s: text = %q, want %q", c.lang, got, c.want)
+		}
+		if got := e.segments(); !slices.Equal(got, c.segments) {
+			t.Errorf("%s: segments = %v, want %v", c.lang, got, c.segments)
+		}
+	}
+	zh := dayPeriodsOf("zh-Hans")
+	if pm, ok := zh.period('上'); !ok || pm {
+		t.Errorf("上 = %v %v, want AM", pm, ok)
+	}
+	if pm, ok := zh.period('下'); !ok || !pm {
+		t.Errorf("下 = %v %v, want PM", pm, ok)
 	}
 }
 

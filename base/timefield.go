@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nsgo-dev/nsgo/base/internal/parts"
 	"github.com/nsgo-dev/nsgo/core"
@@ -122,11 +123,79 @@ type TimeFieldSegmentEntry struct {
 	Label   string
 }
 
+// dayPeriods is how a language writes a 12-hour clock's AM and PM: their
+// names, whether they go before the hour (下午 04:25), and the text between
+// them and the time. The zero value is English's.
+type dayPeriods struct {
+	names [2]string
+	first bool
+	sep   string
+}
+
+// dayPeriodsOf reads lang's day periods from its 12-hour time pattern.
+func dayPeriodsOf(lang string) dayPeriods {
+	var p dayPeriods
+	for i, hour := range []int{9, 21} {
+		parts := i18n.FormatDateToParts(lang, time.Date(2026, 1, 5, hour, 0, 0, 0, time.UTC), i18n.DateOptions{Skeleton: "hm"})
+		at := slices.IndexFunc(parts, func(d i18n.DatePart) bool { return d.Field == i18n.DayPeriodField })
+		h := slices.IndexFunc(parts, func(d i18n.DatePart) bool { return d.Field == i18n.HourField })
+		if at < 0 || h < 0 {
+			return dayPeriods{}
+		}
+		p.names[i] = parts[at].Value
+		p.first = at < h
+		if p.first && at+1 < len(parts) && parts[at+1].Field == i18n.LiteralField {
+			p.sep = parts[at+1].Value
+		} else if !p.first && parts[at-1].Field == i18n.LiteralField {
+			p.sep = parts[at-1].Value
+		}
+	}
+	return p
+}
+
+func (p dayPeriods) name(pm bool) string {
+	switch {
+	case p.names[0] == "":
+		if pm {
+			return "PM"
+		}
+		return "AM"
+	case pm:
+		return p.names[1]
+	}
+	return p.names[0]
+}
+
+func (p dayPeriods) separator() string {
+	if p.names[0] == "" {
+		return " "
+	}
+	return p.sep
+}
+
+// period reports whether r types a day period, and which: a or p, or the
+// first letter of the language's own names.
+func (p dayPeriods) period(r rune) (pm, ok bool) {
+	switch r {
+	case 'a', 'A':
+		return false, true
+	case 'p', 'P':
+		return true, true
+	}
+	for i, name := range p.names {
+		if first, _ := utf8.DecodeRuneInString(name); name != "" && first == r && !strings.HasPrefix(p.names[1-i], string(r)) {
+			return i == 1, true
+		}
+	}
+	return false, false
+}
+
 // segmentEditor edits a time a segment at a time, as gpui-base's.
 type segmentEditor struct {
 	time      TimeOfDay
 	precision TimePrecision
 	cycle     HourCycle
+	periods   dayPeriods
 	segment   TimeSegment
 	// pending is the first digit of two, -1 none.
 	pending int
@@ -142,6 +211,9 @@ func (e segmentEditor) segments() []TimeSegment {
 		s = append(s, SegmentSecond)
 	}
 	if e.cycle == HourCycle12 {
+		if e.periods.first {
+			return append([]TimeSegment{SegmentPeriod}, s...)
+		}
 		s = append(s, SegmentPeriod)
 	}
 	return s
@@ -176,10 +248,7 @@ func (e segmentEditor) value(s TimeSegment) int {
 
 func (e segmentEditor) label(s TimeSegment) string {
 	if s == SegmentPeriod {
-		if e.value(s) == 0 {
-			return "AM"
-		}
-		return "PM"
+		return e.periods.name(e.value(s) == 1)
 	}
 	return fmt.Sprintf("%02d", e.value(s))
 }
@@ -187,11 +256,13 @@ func (e segmentEditor) label(s TimeSegment) string {
 // text is the time as it shows.
 func (e segmentEditor) text() string {
 	var out strings.Builder
-	for i, s := range e.segments() {
+	segments := e.segments()
+	for i, s := range segments {
 		switch {
-		case s == SegmentPeriod:
-			out.WriteString(" ")
-		case i > 0:
+		case i == 0:
+		case s == SegmentPeriod || segments[i-1] == SegmentPeriod:
+			out.WriteString(e.periods.separator())
+		default:
 			out.WriteString(":")
 		}
 		out.WriteString(e.label(s))
@@ -302,6 +373,7 @@ func (e *segmentEditor) replace(v int) bool {
 type timeConfig struct {
 	precision     TimePrecision
 	cycle         HourCycle
+	periods       dayPeriods
 	disabled      func() bool
 	invalid       func() bool
 	label         string
@@ -317,7 +389,9 @@ func timeField(cx *core.Scope, c timeConfig, value func() TimeOfDay, changed fun
 	if c.precision == TimeNone {
 		c.precision = TimeMinute
 	}
-	editor := core.NewSignal(cx, newSegmentEditor(core.Untracked(cx, value), c.precision, c.cycle))
+	initial := newSegmentEditor(core.Untracked(cx, value), c.precision, c.cycle)
+	initial.periods = c.periods
+	editor := core.NewSignal(cx, initial)
 	text := core.NewSignal(cx, editor.GetUntracked().text())
 	var echoes []string
 	focused := core.NewSignal(cx, false)
@@ -366,8 +440,7 @@ func timeField(cx *core.Scope, c timeConfig, value func() TimeOfDay, changed fun
 		for _, r := range inserted {
 			if d, ok := otpDigit(r); ok {
 				edit(func(e *segmentEditor) bool { return e.inputDigit(int(d - '0')) })
-			} else if r == 'a' || r == 'A' || r == 'p' || r == 'P' {
-				pm := r == 'p' || r == 'P'
+			} else if pm, ok := c.periods.period(r); ok {
 				edit(func(e *segmentEditor) bool { return e.inputPeriod(pm) })
 			}
 		}
@@ -415,7 +488,7 @@ func timeField(cx *core.Scope, c timeConfig, value func() TimeOfDay, changed fun
 	segments := editor.GetUntracked().segments()
 	disabledPart := func() core.PartStates { return core.PartStates{Disabled: is(c.disabled), Invalid: is(c.invalid)} }
 	for i, s := range segments {
-		if i > 0 && s != SegmentPeriod {
+		if i > 0 && s != SegmentPeriod && segments[i-1] != SegmentPeriod {
 			nodes = append(nodes, core.View{AccessibilityElementsHidden: func() bool { return true }, NoFocus: true,
 				PartStates: disabledPart, Class: c.separator.Class, Style: c.separator.Style,
 				Children: []core.Node{core.Text{Content: ":"}}})
@@ -508,7 +581,7 @@ func (t TimeField) Render(cx *core.Scope) core.Node {
 			t.OnChange(v)
 		}
 	}
-	c := timeConfig{precision: t.Precision, cycle: t.HourCycle.of(cx), disabled: t.Disabled, invalid: t.Invalid, label: t.Label,
+	c := timeConfig{precision: t.Precision, cycle: t.HourCycle.of(cx), periods: dayPeriodsOf(i18n.Language(cx)), disabled: t.Disabled, invalid: t.Invalid, label: t.Label,
 		segment:   parts.Of(t.SegmentClass, t.SegmentStyle, t.SegmentStyleFunc),
 		separator: part{Class: t.SeparatorClass, Style: t.SeparatorStyle}, renderSegment: t.RenderSegment}
 	return core.View{Class: t.Class, Style: calendarRow.Merge(t.Style), StyleFunc: t.StyleFunc, Disabled: t.Disabled, Invalid: t.Invalid, TestID: t.TestID,

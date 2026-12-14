@@ -70,6 +70,32 @@ func known(locale string, o DateOptions) bool {
 	return false
 }
 
+// TestFormatDateHourCycle compares times in a -u-hc- other than the
+// locale's own with what ICU writes through Intl (Node 22).
+func TestFormatDateHourCycle(t *testing.T) {
+	at := time.UnixMilli(1767618429000).UTC()
+	short := DateOptions{Time: ShortStyle}
+	for _, c := range []struct {
+		locale string
+		o      DateOptions
+		want   string
+	}{
+		{"zh-CN-u-hc-h12", short, "下午1:07"},
+		{"zh-CN-u-hc-h11", short, "下午1:07"},
+		{"zh-CN-u-hc-h12", DateOptions{Time: MediumStyle}, "下午1:07:09"},
+		{"zh-CN-u-hc-h12", DateOptions{Date: FullStyle, Time: ShortStyle}, "2026年1月5日星期一 下午1:07"},
+		{"ja-u-hc-h12", short, "午後1:07"},
+		{"de-u-hc-h12", short, "1:07 PM"},
+		{"fr-u-hc-h12", short, "1:07 PM"},
+		{"ko-u-hc-h23", short, "13:07"},
+		{"en-u-hc-h23", short, "13:07"},
+	} {
+		if got := FormatDate(c.locale, at, c.o); got != c.want {
+			t.Errorf("FormatDate(%q, %+v) = %q, want %q", c.locale, c.o, got, c.want)
+		}
+	}
+}
+
 func TestParsePatternEscapedQuotes(t *testing.T) {
 	for _, c := range []struct {
 		pattern string
@@ -108,7 +134,7 @@ func TestParsePatternEscapedQuotes(t *testing.T) {
 	}
 
 	// cycled preserves escaped apostrophes inside quoted literals.
-	gotCycled := cycled("d 'd''avril' h:mm a", "fr-FR-u-hc-h23")
+	gotCycled := cycled(dataAt(find("fr-FR")), "d 'd''avril' h:mm a", "fr-FR-u-hc-h23")
 	wantItems := []item{
 		{letter: 'd', n: 1},
 		{text: " d'avril "},

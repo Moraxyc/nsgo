@@ -3,6 +3,7 @@ package base
 import (
 	"github.com/nsgo-dev/nsgo/base/internal/parts"
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/i18n"
 )
 
 // DatePreset is a labelled value a DatePicker offers beside its calendar.
@@ -307,7 +308,7 @@ func (d DatePicker) content(cx *core.Scope, onSheet bool, s contentState) core.N
 				s.report(s.withTimes(v))
 			}
 		}
-		c := timeConfig{precision: d.TimePrecision, cycle: d.HourCycle.of(cx), disabled: d.Disabled, invalid: d.Invalid, label: d.TimeFieldLabel,
+		c := timeConfig{precision: d.TimePrecision, cycle: d.HourCycle.of(cx), periods: dayPeriodsOf(i18n.Language(cx)), disabled: d.Disabled, invalid: d.Invalid, label: d.TimeFieldLabel,
 			segment:   parts.Of(d.SegmentClass, d.SegmentStyle, d.SegmentStyleFunc),
 			separator: part{Class: d.SeparatorClass, Style: d.SeparatorStyle}, renderSegment: d.RenderSegment}
 		var row []core.Node

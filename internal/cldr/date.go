@@ -119,7 +119,7 @@ func formatterOf(locale string, o DateOptions) *formatter {
 		i := find(locale)
 		d := dataAt(i)
 		lang, _, _ := strings.Cut(tables().names[i], "-")
-		f, _ = formatters.LoadOrStore(key, &formatter{data: d, lang: lang, items: parsePattern(cycled(pattern(withHour(d, locale), o), locale))})
+		f, _ = formatters.LoadOrStore(key, &formatter{data: d, lang: lang, items: parsePattern(cycled(d, pattern(withHour(d, locale), o), locale))})
 	}
 	return f.(*formatter)
 }
@@ -127,7 +127,8 @@ func formatterOf(locale string, o DateOptions) *formatter {
 // Pattern returns the CLDR pattern FormatDate writes for locale and o, as
 // "MMM d, y".
 func Pattern(locale string, o DateOptions) string {
-	return cycled(pattern(withHour(dataAt(find(locale)), locale), o), locale)
+	d := dataAt(find(locale))
+	return cycled(d, pattern(withHour(d, locale), o), locale)
 }
 
 // withHour is d with the hour a -u-hc- of locale names as its own, which
@@ -140,14 +141,15 @@ func withHour(d localeData, locale string) localeData {
 	out := make(localeData, len(d))
 	maps.Copy(out, d)
 	// hourLetter reads the short time's.
-	out["T.short"] = cycled(d["T.short"], locale)
+	out["T.short"] = cycled(d, d["T.short"], locale)
 	return out
 }
 
-// cycled is pattern with its hours in the cycle a -u-hc- of locale
+// cycled is pattern, of d, with its hours in the cycle a -u-hc- of locale
 // names: a 24-hour clock drops the day period and the space before it,
-// a 12-hour one gains a period after its time.
-func cycled(pattern, locale string) string {
+// and a 12-hour one takes its time from d's 12-hour availableFormats, as
+// ICU does, since languages differ in where the period goes (下午1:07).
+func cycled(d localeData, pattern, locale string) string {
 	h := hourOf(locale)
 	if h == 0 {
 		return pattern
@@ -156,13 +158,33 @@ func cycled(pattern, locale string) string {
 	twelve := h == 'h' || h == 'K'
 	period := func(it item) bool { return it.letter == 'a' || it.letter == 'b' || it.letter == 'B' }
 	hasPeriod, lastTime := false, -1
+	firstTime, seconds := -1, false
 	for i, it := range items {
 		switch it.letter {
 		case 'a', 'b', 'B':
 			hasPeriod = true
 		case 'h', 'H', 'K', 'k', 'm', 's', 'S':
+			if firstTime < 0 {
+				firstTime = i
+			}
 			lastTime = i
+			seconds = seconds || it.letter == 's'
 		}
+	}
+	if twelve && !hasPeriod && firstTime >= 0 {
+		skeleton := string(h) + "m"
+		if seconds {
+			skeleton += "s"
+		}
+		var b strings.Builder
+		for _, it := range items[:firstTime] {
+			writeItem(&b, it)
+		}
+		b.WriteString(bestPattern(d, skeleton))
+		for _, it := range items[lastTime+1:] {
+			writeItem(&b, it)
+		}
+		return b.String()
 	}
 	var b strings.Builder
 	for i, it := range items {
@@ -186,13 +208,19 @@ func cycled(pattern, locale string) string {
 		case it.letter == 0:
 			b.WriteString(quote(it.text))
 		default:
-			b.WriteString(strings.Repeat(string(it.letter), it.n))
-		}
-		if twelve && !hasPeriod && i == lastTime {
-			b.WriteString(" a")
+			writeItem(&b, it)
 		}
 	}
 	return b.String()
+}
+
+// writeItem writes it back as pattern text.
+func writeItem(b *strings.Builder, it item) {
+	if it.letter == 0 {
+		b.WriteString(quote(it.text))
+		return
+	}
+	b.WriteString(strings.Repeat(string(it.letter), it.n))
 }
 
 func isSpace(r rune) bool { return r == ' ' || r == '\u00a0' || r == '\u202f' }
