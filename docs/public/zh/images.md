@@ -97,3 +97,18 @@ ui.Image{
 ```
 
 设置 `Source.Pixels` 后，`ui.Image` 会立即显示像素缓冲区，跳过占位图且不触发加载事件。未指定 `AspectRatio` 或 `Source.Size` 时，图片沿用缓冲区的宽高比。
+
+## 不依赖视图解码
+
+`core.DecodeImage` 和 `core.DecodeImageFile` 在任意 goroutine 上用平台自带的解码器解码位图（Apple 平台用 ImageIO，Linux 用 glycin，Windows 用 WIC），按 EXIF 方向摆正并输出预乘 sRGB；Linux 和 Windows 会回退到 Go 解码器。`core.ProbeImage` 和 `core.ProbeImageFile` 不请求帧，只读出摆正后的尺寸：
+
+```go
+decoded, err := core.DecodeImageFile(ctx, path, core.DecodeImageOptions{MaxEdge: 1024})
+if err == nil {
+	thumb.Set(decoded.Image)
+}
+```
+
+- `DecodeImageOptions.MaxEdge` 限制长边的像素数，`MaxPixels` 限制缩放前的源像素数（为零时用 `1 << 26`）。
+- `DecodedImage` 包含摆正后的 `Image` 以及原始的 `Width` 和 `Height`。
+- Linux 和 Windows 还能读取 BMP。

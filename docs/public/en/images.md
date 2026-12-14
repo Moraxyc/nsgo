@@ -122,3 +122,18 @@ With `Source.Pixels`, `ui.Image` shows the pixel buffer immediately, without a p
 In a GPU view, `gpu.Device.CreateTextureFromSource(cx, src, desc, done)` decodes an `asset:`, URL, file or `Data` image with the platform's decoder off the frame loop (using `createImageBitmap` on the web so pixels never enter the wasm heap, `CGImageSource` on Apple, `BitmapFactory` on Android, and `imagedecode` on Windows and Linux), uploads it to a 2D texture, and invokes `done` on the engine goroutine. On a [standalone renderer](testing.md#drawings-without-a-window), call the renderer's `WaitIdle` to receive the result.
 
 Set `Format` to `gpu.FormatRGBA8UnormSRGB` for sRGB sampling, `AlphaMode` to `gpu.AlphaPremultiplied` (default) or `gpu.AlphaStraight`, and `GenerateMipmaps: true` for mipmaps. Fetch and decode failures wrap `core.ImageNetwork` and `core.ImageDecode`.
+
+## Decode without a view
+
+`core.DecodeImage` and `core.DecodeImageFile` decode a raster image off the main thread with the platform's native decoder (ImageIO on Apple platforms, glycin on Linux and WIC on Windows), upright by its EXIF orientation and in premultiplied sRGB; Linux and Windows fall back to the Go codecs. `core.ProbeImage` and `core.ProbeImageFile` read the upright dimensions without decoding a frame:
+
+```go
+decoded, err := core.DecodeImageFile(ctx, path, core.DecodeImageOptions{MaxEdge: 1024})
+if err == nil {
+	thumb.Set(decoded.Image)
+}
+```
+
+- `DecodeImageOptions.MaxEdge` bounds the longer side in pixels, and `MaxPixels` limits the source pixels before scaling (`1 << 26` when zero).
+- `DecodedImage` carries the upright `Image` and its original `Width` and `Height`.
+- Linux and Windows also read BMP.
