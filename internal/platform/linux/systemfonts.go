@@ -54,6 +54,11 @@ func bindSystemFontLibs() {
 	})
 }
 
+var (
+	fcKeyFamily  = cstr("family")
+	fcKeySpacing = cstr("spacing")
+)
+
 // SystemFonts enumerates installed font families via fontconfig.
 func SystemFonts() []driver.SystemFontFamily {
 	bindSystemFontLibs()
@@ -76,10 +81,10 @@ func SystemFonts() []driver.SystemFontFamily {
 	}
 	defer l.fcObjectSetDestroy(oset)
 
-	keyFamily := cstr("family")
-	keySpacing := cstr("spacing")
-	l.fcObjectSetAdd(oset, keyFamily)
-	l.fcObjectSetAdd(oset, keySpacing)
+	if l.fcObjectSetAdd(oset, fcKeyFamily) == 0 {
+		return nil
+	}
+	l.fcObjectSetAdd(oset, fcKeySpacing)
 
 	fs := l.fcFontList(0, pat, oset)
 	if fs == nil {
@@ -100,13 +105,13 @@ func SystemFonts() []driver.SystemFontFamily {
 			continue
 		}
 		var fam uintptr
-		if l.fcPatternGetString(p, keyFamily, 0, &fam) != 0 || fam == 0 {
+		if l.fcPatternGetString(p, fcKeyFamily, 0, &fam) != 0 || fam == 0 {
 			continue
 		}
 		var mono bool
 		if l.fcPatternGetInt != nil {
 			var spacing int32
-			if l.fcPatternGetInt(p, keySpacing, 0, &spacing) == 0 && spacing >= fcSpacingDual {
+			if l.fcPatternGetInt(p, fcKeySpacing, 0, &spacing) == 0 && spacing >= fcSpacingDual {
 				mono = true
 			}
 		}

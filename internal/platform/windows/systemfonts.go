@@ -28,15 +28,14 @@ const (
 	font1IsMonospacedFont = 17
 )
 
-var iidDWriteFont1 = parseGUID("acd16696-8c14-4f5d-877e-fe3fc1d32737")
+var iidDWriteFont1 = parseGUID("acd16696-8c14-4f5d-877e-fe3fc1d32738")
 
 // SystemFonts enumerates installed font families via DirectWrite.
 func SystemFonts() []driver.SystemFontFamily {
-	c := theSystemFonts()
+	c := systemFonts()
 	if c == nil {
 		return nil
 	}
-	c.addRef()
 	defer c.release()
 
 	count := uint32(c.call(collectionGetFontFamilyCount))
@@ -64,7 +63,7 @@ func SystemFonts() []driver.SystemFontFamily {
 		var font *comObject
 		if !failed(family.call(familyGetFirstMatchingFont, fontWeight(driver.FontWeightNormal), dwStretchNormal, dwStyleNormal, uintptr(unsafe.Pointer(&font)))) && font != nil {
 			if f1 := font.query(&iidDWriteFont1); f1 != nil {
-				mono = f1.call(font1IsMonospacedFont) != 0
+				mono = int32(f1.call(font1IsMonospacedFont)) != 0
 				f1.release()
 			}
 			font.release()

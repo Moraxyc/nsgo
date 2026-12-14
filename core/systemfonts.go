@@ -10,8 +10,9 @@ type SystemFontFamily = driver.SystemFontFamily
 // font enumeration. Calling it may query system font services, so call it off
 // the hot path.
 func SystemFonts() []SystemFontFamily {
-	if driver.SystemFontLister == nil {
+	lister := driver.SystemFontLister
+	if lister == nil {
 		return nil
 	}
-	return driver.NormalizeSystemFonts(driver.SystemFontLister())
+	return driver.NormalizeSystemFonts(lister())
 }
