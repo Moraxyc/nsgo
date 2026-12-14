@@ -639,18 +639,37 @@ func (w *window) editorText(v *view) string {
 	return ""
 }
 
-// setText sets the editor's text, reporting nothing.
+// setText sets the editor's text, reporting nothing, keeping the caret
+// where it was, or at the end if it was there.
 func (w *window) setText(v *view, text string) {
-	if w.editorText(v) == text {
+	old := w.editorText(v)
+	if old == text {
 		return
 	}
+	oldLen := utf8.RuneCountInString(old)
+	_, oldEnd := w.selection(v)
 	v.setting = true
 	if v.buffer != 0 {
 		gtkTextBufferSetText(v.buffer, cstr(text), -1)
 	} else {
 		gtkEditableSetText(v.entry, cstr(text))
 	}
+	newLen := utf8.RuneCountInString(text)
+	at := min(oldEnd, newLen)
+	if oldEnd >= oldLen {
+		at = newLen
+	}
+	if v.buffer != 0 {
+		var it textIter
+		gtkTextBufferGetIterAtOffset(v.buffer, &it, int32(at))
+		gtkTextBufferSelectRange(v.buffer, &it, &it)
+		runtime.KeepAlive(&it)
+	} else {
+		gtkEditableSelectRegion(v.entry, int32(at), int32(at))
+	}
 	v.setting = false
+	u := unitsOf(text, at)
+	v.fs.SetSelection(driver.TextRange{Start: u, End: u})
 	w.updateHint(v)
 }
 
@@ -757,8 +776,8 @@ func (w *window) edited(v *view) {
 // focusedEntry returns the input with keyboard focus, or nil.
 func (w *window) focusedEntry() *view { return w.focus }
 
-// focusEntry moves keyboard focus to v's editor, or away from the
-// focused one when v is nil.
+// focusEntry moves keyboard focus to v's editor without selecting a
+// single-line field's text, or away from the focused one when v is nil.
 func (w *window) focusEntry(v *view) {
 	w.setControlFocus(nil)
 	if v != nil && v.entry != 0 {
@@ -766,7 +785,7 @@ func (w *window) focusEntry(v *view) {
 		if v.textView != 0 {
 			gtkWidgetGrabFocus(v.textView)
 		} else {
-			gtkWidgetGrabFocus(v.entry)
+			gtkEntryGrabFocusWithoutSelecting(v.entry)
 		}
 		return
 	}

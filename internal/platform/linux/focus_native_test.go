@@ -274,7 +274,7 @@ func (m *modalFocus) app(title string) func(*core.Scope) core.Node {
 						}}
 				}},
 			}},
-			core.Input{TestID: "field", Ref: &field, Style: core.Style{Height: core.Pt(30)}, OnFocus: fieldFocus, OnBlur: fieldBlur},
+			core.Input{TestID: "field", Ref: &field, DefaultValue: "hello", Style: core.Style{Height: core.Pt(30)}, OnFocus: fieldFocus, OnBlur: fieldBlur},
 			core.Show{When: m.open.Get, Then: func(*core.Scope) core.Node {
 				return core.Modal{Children: []core.Node{core.View{Style: core.Style{Width: core.Pt(200), Height: core.Pt(140)}, Children: []core.Node{
 					stop("close", func() { m.open.Set(false) }),
@@ -465,6 +465,15 @@ func TestFieldFocusReturnsAfterModal(t *testing.T) {
 	if id := w.focusedID(t); id != "field" {
 		t.Fatalf("after the dialog the focus is on %q", id)
 	}
+	w.onLoop(t, func() {
+		v := w.focusedEntry()
+		if v == nil {
+			t.Fatal("after the dialog focusedEntry is nil")
+		}
+		if s, e := w.selection(v); s != 5 || e != 5 {
+			t.Fatalf("after the dialog selection = %d-%d, want 5-5", s, e)
+		}
+	})
 }
 
 func TestCoveredFocusIsForgottenWhenItGoes(t *testing.T) {

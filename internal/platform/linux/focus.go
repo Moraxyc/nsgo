@@ -335,7 +335,14 @@ func (w *window) tab(back bool) bool {
 			next = (i + 1) % len(stops)
 		}
 	}
-	w.focusView(stops[next])
+	stop := stops[next]
+	if stop.entry != 0 && stop.textView == 0 {
+		w.setControlFocus(nil)
+		w.setEditorFocusable(stop, true)
+		gtkWidgetGrabFocus(stop.entry)
+		return true
+	}
+	w.focusView(stop)
 	return true
 }
 

@@ -739,3 +739,109 @@ func TestAGrowingTextViewTakesItsPageAsTheCaretScrolls(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 }
+
+func TestProgrammaticValuePreservesCaret(t *testing.T) {
+	if testing.Short() {
+		t.Skip("opens a window")
+	}
+	const title = "nsgo-programmatic-caret"
+	var root *core.Scope
+	var lineVal, noteVal *core.Signal[string]
+	var lineRef, noteRef core.Ref
+	w := startTestWindow(t, func(cx *core.Scope) core.Node {
+		root = cx
+		lineVal = core.NewSignal(cx, "")
+		noteVal = core.NewSignal(cx, "hello world")
+		focused := core.NewSignal(cx, "none")
+		cx.Effect(func() {
+			cx.SetTitle(fmt.Sprintf("%s|%s|%s|%s", title, focused.Get(), lineVal.Get(), noteVal.Get()))
+		})
+		return core.View{
+			Style: core.Style{Width: driver.Pt(320), Height: driver.Pt(200), Padding: driver.All(10), Gap: 10},
+			Children: []core.Node{
+				core.Input{TestID: "line", Ref: &lineRef, AutoFocus: true, Value: lineVal.Get, OnChange: lineVal.Set,
+					OnFocus: func() { focused.Set("line") }, Style: core.Style{Width: driver.Pt(280), Height: driver.Pt(30)}},
+				core.Input{TestID: "note", Ref: &noteRef, Multiline: true, Value: noteVal.Get, OnChange: noteVal.Set,
+					OnFocus: func() { focused.Set("note") }, Style: core.Style{Width: driver.Pt(280), Height: driver.Pt(60)}},
+			},
+		}
+	}, Options{Title: title, Width: 320, Height: 200})
+	waitForTitle(t, w, title+"|line||hello world")
+
+	checkSel := func(stage string, wantStart, wantEnd int) {
+		t.Helper()
+		w.onLoop(t, func() {
+			v := w.focusedEntry()
+			if v == nil {
+				t.Fatalf("%s: no focused entry", stage)
+			}
+			if s, e := w.selection(v); s != wantStart || e != wantEnd {
+				t.Fatalf("%s: selection = %d-%d, want %d-%d", stage, s, e, wantStart, wantEnd)
+			}
+		})
+	}
+
+	// Empty -> non-empty on focused single-line entry moves caret to the end.
+	root.Post(func() { lineVal.Set("? room:#general ") })
+	waitForTitle(t, w, title+"|line|? room:#general |hello world")
+	checkSel("empty-to-prefix", 16, 16)
+
+	// Caret at end tracks the new end when text is replaced.
+	root.Post(func() { lineVal.Set("? room:#other ") })
+	waitForTitle(t, w, title+"|line|? room:#other |hello world")
+	checkSel("end-to-new-end", 14, 14)
+
+	waitSel := func(stage string, wantStart, wantEnd int) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			var s, e int
+			var focused bool
+			w.onLoop(t, func() {
+				if v := w.focusedEntry(); v != nil {
+					focused = true
+					s, e = w.selection(v)
+				}
+			})
+			if focused && s == wantStart && e == wantEnd {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: focused=%v selection=%d-%d, want %d-%d", stage, focused, s, e, wantStart, wantEnd)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+
+	// Caret in the middle stays in place (clamped) when text is replaced.
+	root.Post(func() { lineRef.SetSelection(4, 4) })
+	waitSel("set-middle", 4, 4)
+	root.Post(func() { lineVal.Set("? room:#another ") })
+	waitForTitle(t, w, title+"|line|? room:#another |hello world")
+	checkSel("middle-preserved", 4, 4)
+
+	// Explicit same-batch selection overrides setText's caret placement.
+	root.Post(func() {
+		lineVal.Set("abcdef")
+		lineRef.SetSelection(1, 3)
+	})
+	waitForTitle(t, w, title+"|line|abcdef|hello world")
+	checkSel("explicit-selection", 1, 3)
+
+	// Multiline GtkTextView preserves a middle caret and tracks the end.
+	root.Post(func() {
+		noteRef.Focus()
+		noteRef.SetSelection(3, 3)
+	})
+	waitForTitle(t, w, title+"|note|abcdef|hello world")
+	waitSel("multiline-set-middle", 3, 3)
+	root.Post(func() { noteVal.Set("hello there!") })
+	waitForTitle(t, w, title+"|note|abcdef|hello there!")
+	checkSel("multiline-middle", 3, 3)
+
+	root.Post(func() { noteRef.SetSelection(12, 12) })
+	waitSel("multiline-set-end", 12, 12)
+	root.Post(func() { noteVal.Set("hello there again") })
+	waitForTitle(t, w, title+"|note|abcdef|hello there again")
+	checkSel("multiline-end", 17, 17)
+}
