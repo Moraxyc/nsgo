@@ -1192,3 +1192,64 @@ func TestFocusedInputConfigureKeepsFocus(t *testing.T) {
 		})
 	})
 }
+
+func TestFocusPrefilledFieldWithoutPriorLayoutKeepsCaretAtEnd(t *testing.T) {
+	onMain(func() {
+		loadAppKit()
+		window := objc.ID(apple.Class("NSWindow")).Send(selAlloc).Send(sel("initWithContentRect:styleMask:backing:defer:"),
+			apple.Rect(0, 0, 400, 200), uint(0), uint(2), false)
+		window.Send(sel("setReleasedWhenClosed:"), false)
+		defer window.Send(selRelease)
+		root := window.Send(sel("contentView"))
+
+		s := &surface{window: window, native: root, views: make([]*view, 2), animator: driver.NewAnimator(func(driver.Event) {})}
+		v := s.create(driver.KindInput, 1)
+		s.views[v.id] = v
+		var selEvents []driver.TextRange
+		v.input.fs.Events = 1 << driver.EventSelectionChange
+		v.input.fs.Dispatch = func(ev driver.Event) {
+			if ev.Kind == driver.EventSelectionChange {
+				selEvents = append(selEvents, driver.TextRange{Start: ev.Index, End: int(ev.Count)})
+			}
+		}
+		root.Send(selAddSubview, v.native)
+		v.native.Send(selSetFrame, apple.Rect(0, 0, 240, 36))
+		cfg := driver.InputConfig{
+			Style:   driver.TextStyle{Font: driver.Font{Size: 14, Weight: 400}, Color: driver.RGB(0)},
+			Content: driver.Bounds{Size: driver.Size{Width: 240, Height: 36}},
+		}
+		const prefix = "? room:#general "
+		v.configure(&cfg)
+		v.input.value(prefix, 0)
+		// Focus directly without an explicit prior layoutSubtreeIfNeeded, matching s.apply().
+		v.input.focus()
+		v.native.Send(sel("layoutSubtreeIfNeeded"))
+
+		if !v.input.stillEditing() || !v.input.focused {
+			t.Fatalf("input did not stay focused: stillEditing=%v focused=%v", v.input.stillEditing(), v.input.focused)
+		}
+		wantEnd := driver.TextRange{Start: len(prefix), End: len(prefix)}
+		if got, ok := v.input.selection(); !ok || got != wantEnd {
+			t.Fatalf("selection after initial focus+layout = %+v (ok=%v), want %+v", got, ok, wantEnd)
+		}
+		for _, r := range selEvents {
+			if r.Start == 0 && r.End == len(prefix) {
+				t.Errorf("initial focus reported select-all %+v", r)
+			}
+		}
+
+		// Resizing the field while focused keeps a mid-text caret intact.
+		mid := driver.TextRange{Start: 4, End: 4}
+		v.input.setSelection(mid)
+		v.native.Send(selSetFrame, apple.Rect(0, 0, 320, 36))
+		cfg.Content = driver.Bounds{Size: driver.Size{Width: 320, Height: 36}}
+		v.configure(&cfg)
+		v.native.Send(sel("layoutSubtreeIfNeeded"))
+		if got, ok := v.input.selection(); !ok || got != mid {
+			t.Fatalf("selection after resize = %+v (ok=%v), want %+v", got, ok, mid)
+		}
+
+		window.Send(selMakeFirstResponer, objc.ID(0))
+		s.delete(v, false)
+	})
+}
