@@ -45,7 +45,7 @@ type gfx struct {
 	releaseCanvasShade func()
 	// animatedImages tracks image slots holding per-frame bitmap caches
 	// (image_animation.go), released with the device.
-	animatedImages  map[*imageSlot]struct{}
+	animatedImages map[*imageSlot]struct{}
 	animationBytes int
 }
 

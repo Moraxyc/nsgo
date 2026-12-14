@@ -37,24 +37,28 @@ func wicHasDecoder(factory *comObject, mime string) (bool, error) {
 	}
 	var decoders *comObject
 	if hr := factory.call(wicCreateComponentEnumerator, wicDecoderComponent, wicEnumerateDefault,
-		uintptr(unsafe.Pointer(&decoders))); failed(hr) {
+		uintptr(unsafe.Pointer(&decoders))); failed(hr) || decoders == nil {
 		return false, hresultError("windows: enumerate image decoders", hr)
 	}
 	defer decoders.release()
 	var probeError error
 	for {
 		var decoder *comObject
-		switch hr := decoders.call(enumUnknownNext, 1, uintptr(unsafe.Pointer(&decoder)), 0); hr {
+		hr := decoders.call(enumUnknownNext, 1, uintptr(unsafe.Pointer(&decoder)), 0)
+		switch uint32(hr) {
 		case wicEnumerationEnd:
 			return false, probeError
 		case sOK:
 		default:
 			return false, hresultError("windows: read image decoder registration", hr)
 		}
+		if decoder == nil {
+			continue
+		}
 		var info *comObject
-		hr := decoder.call(comQueryInterface, uintptr(unsafe.Pointer(&wicBitmapCodecInfo)), uintptr(unsafe.Pointer(&info)))
+		hr = decoder.call(comQueryInterface, uintptr(unsafe.Pointer(&wicBitmapCodecInfo)), uintptr(unsafe.Pointer(&info)))
 		decoder.release()
-		if failed(hr) {
+		if failed(hr) || info == nil {
 			probeError = hresultError("windows: read image codec info", hr)
 			continue
 		}

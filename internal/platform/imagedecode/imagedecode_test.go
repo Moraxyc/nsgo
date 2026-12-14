@@ -977,3 +977,39 @@ func TestDecodeStillGIFAndWebP(t *testing.T) {
 		}
 	})
 }
+
+func TestParseWebPAnimationAndFrame(t *testing.T) {
+	stillRaw := readFixture(t, "red-2x2.webp")
+	if anim, err := ParseWebPAnimation(stillRaw, false); err != nil || anim != nil {
+		t.Fatalf("ParseWebPAnimation(static) = %v, %v; want nil, nil", anim, err)
+	}
+	if _, err := ParseWebPAnimation([]byte("not-webp"), false); !errors.Is(err, ErrFormat) {
+		t.Fatalf("ParseWebPAnimation(invalid) err = %v, want ErrFormat", err)
+	}
+
+	raw := readFixture(t, "animated-8x8.webp")
+	anim, err := ParseWebPAnimation(raw, false)
+	if err != nil {
+		t.Fatalf("ParseWebPAnimation: %v", err)
+	}
+	if anim == nil || anim.Width != 8 || anim.Height != 8 || len(anim.Frames) != 3 {
+		t.Fatalf("ParseWebPAnimation = %+v, want 8x8 with 3 frames", anim)
+	}
+	for i, chunk := range anim.Frames {
+		frame, err := ParseWebPFrame(chunk)
+		if err != nil {
+			t.Fatalf("ParseWebPFrame(%d): %v", i, err)
+		}
+		if Sniff(frame.Data) != WebP || frame.Rect.Empty() {
+			t.Fatalf("frame %d = sniff=%v rect=%v, want WebP with non-empty rect", i, Sniff(frame.Data), frame.Rect)
+		}
+	}
+
+	stillAnim, err := ParseWebPAnimation(raw, true)
+	if err != nil {
+		t.Fatalf("ParseWebPAnimation(still): %v", err)
+	}
+	if stillAnim == nil || len(stillAnim.Frames) != 1 || stillAnim.Plays != 0 {
+		t.Fatalf("ParseWebPAnimation(still) = %+v, want 1 frame and plays=0", stillAnim)
+	}
+}
