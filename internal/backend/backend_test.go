@@ -85,5 +85,8 @@ func TestDesktopBackendsSkipSingleInstanceInDev(t *testing.T) {
 		if !strings.Contains(string(data), "SkipSingleInstance: dev.Build") {
 			t.Errorf("%s does not pass SkipSingleInstance: dev.Build", file)
 		}
+		if !strings.Contains(string(data), "StrictSingleInstance: strictInstance()") {
+			t.Errorf("%s does not pass StrictSingleInstance: strictInstance()", file)
+		}
 	}
 }

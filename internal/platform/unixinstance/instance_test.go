@@ -313,6 +313,70 @@ func TestCloseBeforeServeDoesNotStealReusedFD(t *testing.T) {
 	}
 }
 
+func TestClaimStrict(t *testing.T) {
+	t.Setenv("XDG_RUNTIME_DIR", privateTempDir(t))
+	const id = "dev.nsgo.strict-unixinstance-test"
+
+	owner, already := ClaimStrict(id, "", engine.Launch{}, false)
+	if already || owner == nil {
+		t.Fatalf("first strict claim = (%v, %v), want owner", owner, already)
+	}
+	got := make(chan engine.Launch, 1)
+	owner.SetDelivery(func(l engine.Launch) { got <- l })
+
+	second, already := ClaimStrict(id, "", engine.Launch{Files: []string{"/tmp/dev.txt"}}, false)
+	if !already || second != nil {
+		second.Close()
+		t.Fatalf("second non-handoff strict claim = (%v, %v), want already running", second, already)
+	}
+	select {
+	case l := <-got:
+		t.Fatalf("non-handoff strict claim delivered %+v", l)
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	release, already := ClaimStrict(id, "", engine.Launch{Files: []string{"/tmp/release.txt"}}, true)
+	if !already || release != nil {
+		release.Close()
+		t.Fatalf("handoff strict claim = (%v, %v), want handoff", release, already)
+	}
+	select {
+	case l := <-got:
+		if !slices.Equal(l.Files, []string{"/tmp/release.txt"}) {
+			t.Fatalf("owner received %+v, want [/tmp/release.txt]", l)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for strict handoff")
+	}
+
+	owner.Close()
+	again, already := ClaimStrict(id, "", engine.Launch{}, false)
+	if already || again == nil {
+		t.Fatalf("strict claim after close = (%v, %v), want owner", again, already)
+	}
+	again.Close()
+
+	if os.Geteuid() == 0 {
+		return
+	}
+	const badID = "dev.nsgo.strict-unixinstance-nolock"
+	path, err := Path(badID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path+".lock", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if inst, already := Claim(badID, "", engine.Launch{}); already || inst != nil {
+		inst.Close()
+		t.Fatalf("default claim without lock = (%v, %v), want (nil, false)", inst, already)
+	}
+	if inst, already := ClaimStrict(badID, "", engine.Launch{}, true); !already || inst != nil {
+		inst.Close()
+		t.Fatalf("strict claim without lock = (%v, %v), want (nil, true)", inst, already)
+	}
+}
+
 type lockedBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer

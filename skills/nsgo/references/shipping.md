@@ -32,6 +32,7 @@ build:
   # tags: [timetzdata]         # Go build tags every build, test and check of the app takes
   # ldflags: [-X main.releaseDate=2026-11-17]  # the app's own linker flags; -ldflags on build and test adds more
 # i18n: { dir: locales, source: en }
+# single_instance: strict      # dev builds also claim the desktop single-instance lock (quitting without handoff beside a running copy), startup refuses without the lock, and nsgo dev stops the old process before reloading
 # apple: { info: { NSCameraUsageDescription: Scans receipts. } }
 # linux: { share: packaging/share, packages: [deb, arch, appimage] }  # files installed under /usr/share and Linux package formats to build (default: all three)
 # commands: [{ name: hello-cli, package: ./cmd/hello-cli }]  # command-line programs the desktop packages ship beside the app; windows: { path: true } puts them on Path

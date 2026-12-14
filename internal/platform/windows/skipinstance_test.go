@@ -5,8 +5,6 @@ package windows
 import (
 	"testing"
 	"time"
-
-	"github.com/nsgo-dev/nsgo/internal/engine"
 )
 
 // TestSkipSingleInstanceForDevBuilds verifies that dev builds (SkipSingleInstance: true)
@@ -72,7 +70,7 @@ func TestStrictSingleInstanceForDevBuilds(t *testing.T) {
 	got := make(chan launch, 1)
 	owner.setDelivery(func(l launch) { got <- l })
 
-	second, already, err := claimRunInstance(dev, launch{Launch: engine.Launch{Files: []string{`C:\dev.txt`}}})
+	second, already, err := claimRunInstance(dev, launch{Files: []string{`C:\dev.txt`}})
 	if err == nil || !already || second != nil {
 		second.close()
 		t.Fatalf("second dev build claim = (%v, %v, %v), want already running with a reason", second, already, err)
@@ -83,7 +81,7 @@ func TestStrictSingleInstanceForDevBuilds(t *testing.T) {
 	case <-time.After(200 * time.Millisecond):
 	}
 
-	release, already, err := claimRunInstance(Options{ID: id, StrictSingleInstance: true}, launch{Launch: engine.Launch{Files: []string{`C:\release.txt`}}})
+	release, already, err := claimRunInstance(Options{ID: id, StrictSingleInstance: true}, launch{Files: []string{`C:\release.txt`}})
 	if err != nil || !already || release != nil {
 		release.close()
 		t.Fatalf("release claim beside a dev build = (%v, %v, %v), want handoff", release, already, err)
@@ -93,7 +91,7 @@ func TestStrictSingleInstanceForDevBuilds(t *testing.T) {
 		if len(l.Files) != 1 || l.Files[0] != `C:\release.txt` {
 			t.Fatalf("dev build received %+v, want only C:\\release.txt", l)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(deliveryWait):
 		t.Fatal("timed out waiting for the release build's handoff")
 	}
 	owner.close()
