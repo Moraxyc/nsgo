@@ -125,7 +125,7 @@ Set `Format` to `gpu.FormatRGBA8UnormSRGB` for sRGB sampling, `AlphaMode` to `gp
 
 ## Decode without a view
 
-`core.DecodeImage` and `core.DecodeImageFile` decode a raster image off the main thread with the platform's native decoder (ImageIO on Apple platforms, glycin on Linux and WIC on Windows), upright by its EXIF orientation and in premultiplied sRGB; Linux and Windows fall back to the Go codecs, and other targets return `core.ErrImageDecodeUnsupported`. `core.ProbeImage` and `core.ProbeImageFile` read the upright dimensions without decoding a frame:
+`core.DecodeImage` and `core.DecodeImageFile` decode a raster image off the main thread with the platform's native decoder (ImageIO on Apple platforms, glycin on Linux and WIC on Windows), in premultiplied sRGB; Linux and Windows fall back to the Go codecs, and other targets return `core.ErrImageDecodeUnsupported`. Apple platforms and glycin turn every format upright by its orientation, while WIC and the Go codecs turn only JPEG upright by its EXIF orientation. `core.ProbeImage` and `core.ProbeImageFile` read the dimensions as decoding gives them, without decoding a frame:
 
 ```go
 decoded, err := core.DecodeImageFile(ctx, path, core.DecodeImageOptions{MaxEdge: 1024})
@@ -134,6 +134,7 @@ if err == nil {
 }
 ```
 
-- `DecodeImageOptions.MaxEdge` bounds the longer side in pixels, and `MaxPixels` limits the source pixels before scaling (`1 << 26` when zero).
-- `DecodedImage` carries the upright `Image` and its original `Width` and `Height`.
+- `DecodeImageOptions.MaxEdge` bounds the longer side in pixels, and `MaxPixels` limits the source pixels before scaling, to at most `1 << 26` on every platform (`1 << 26` when zero or more).
+- `DecodedImage` carries the `Image` and its original `Width` and `Height`.
+- A failure wraps `core.ImageDecode`, or `core.ImageNetwork` for a file that could not be read, as image loading's do; `errors.Is` still matches `core.ErrImageDecodeUnsupported` and `core.ErrImageTooLarge`.
 - Linux and Windows also read BMP.

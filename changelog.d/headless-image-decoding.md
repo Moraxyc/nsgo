@@ -1,4 +1,4 @@
 ### Added
 
-- `core.DecodeImage`, `core.DecodeImageFile`, `core.ProbeImage` and `core.ProbeImageFile`, which decode and probe images with the platform's own decoder, upright by their EXIF orientation and in premultiplied sRGB, with the Go codecs behind it on Linux and Windows
-- Read BMP on Linux and Windows
+- Decode and probe images without a view, on any goroutine, with `core.DecodeImage`, `core.DecodeImageFile`, `core.ProbeImage` and `core.ProbeImageFile`, through the platform's own decoder (#4658 by @Moraxyc).
+- Read BMP on Linux and Windows (#4658 by @Moraxyc).

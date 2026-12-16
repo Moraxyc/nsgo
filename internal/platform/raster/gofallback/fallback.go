@@ -30,15 +30,18 @@ func Read(ctx context.Context, r raster.Request, nativeErr error) (driver.Decode
 	if format == imagedecode.Unknown {
 		return d, nativeErr
 	}
-	// Decode from the same bytes we check, even if the file changes.
 	var src io.ReadSeeker = bytes.NewReader(r.Data)
 	if r.Path != "" {
+		// A file's size is checked from its header before it is read whole, so a file too large is refused without reading it into memory.
+		file, err := os.Open(r.Path)
+		if err != nil {
+			return d, err
+		}
+		defer file.Close()
+		if _, err := checkSize(r, file); err != nil {
+			return d, err
+		}
 		if r.Probe {
-			file, err := os.Open(r.Path)
-			if err != nil {
-				return d, err
-			}
-			defer file.Close()
 			src = file
 		} else {
 			data, err := (imageload.LocalFile{Path: r.Path}).Read(ctx, nil)
@@ -49,11 +52,12 @@ func Read(ctx context.Context, r raster.Request, nativeErr error) (driver.Decode
 			src = bytes.NewReader(data)
 		}
 	}
-	cfg, _, err := image.DecodeConfig(src)
-	if err != nil {
+	// Decode from the same bytes we check, even if the file changed since its header was read.
+	if _, err := src.Seek(0, io.SeekStart); err != nil {
 		return d, err
 	}
-	if err := r.CheckSize(cfg.Width, cfg.Height); err != nil {
+	cfg, err := checkSize(r, src)
+	if err != nil {
 		return d, err
 	}
 	d.Width, d.Height = cfg.Width, cfg.Height
@@ -79,4 +83,13 @@ func Read(ctx context.Context, r raster.Request, nativeErr error) (driver.Decode
 		d.Image = picked.Orient(d.Image, turn)
 	}
 	return d, nil
+}
+
+// checkSize reads src's header and refuses an image r's size limits refuse.
+func checkSize(r raster.Request, src io.Reader) (image.Config, error) {
+	cfg, _, err := image.DecodeConfig(src)
+	if err != nil {
+		return cfg, err
+	}
+	return cfg, r.CheckSize(cfg.Width, cfg.Height)
 }

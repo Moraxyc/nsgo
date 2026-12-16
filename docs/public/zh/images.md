@@ -100,7 +100,7 @@ ui.Image{
 
 ## 不依赖视图解码
 
-`core.DecodeImage` 和 `core.DecodeImageFile` 在任意 goroutine 上用平台自带的解码器解码位图（Apple 平台用 ImageIO，Linux 用 glycin，Windows 用 WIC），按 EXIF 方向摆正并输出预乘 sRGB；Linux 和 Windows 会回退到 Go 解码器，其余目标返回 `core.ErrImageDecodeUnsupported`。`core.ProbeImage` 和 `core.ProbeImageFile` 不请求帧，只读出摆正后的尺寸：
+`core.DecodeImage` 和 `core.DecodeImageFile` 在任意 goroutine 上用平台自带的解码器解码位图（Apple 平台用 ImageIO，Linux 用 glycin，Windows 用 WIC），输出预乘 sRGB；Linux 和 Windows 会回退到 Go 解码器，其余目标返回 `core.ErrImageDecodeUnsupported`。Apple 平台和 glycin 对所有格式都按方向摆正，WIC 和 Go 解码器只按 EXIF 方向摆正 JPEG。`core.ProbeImage` 和 `core.ProbeImageFile` 不请求帧，只读出解码后会得到的尺寸：
 
 ```go
 decoded, err := core.DecodeImageFile(ctx, path, core.DecodeImageOptions{MaxEdge: 1024})
@@ -109,6 +109,7 @@ if err == nil {
 }
 ```
 
-- `DecodeImageOptions.MaxEdge` 限制长边的像素数，`MaxPixels` 限制缩放前的源像素数（为零时用 `1 << 26`）。
-- `DecodedImage` 包含摆正后的 `Image` 以及原始的 `Width` 和 `Height`。
+- `DecodeImageOptions.MaxEdge` 限制长边的像素数，`MaxPixels` 限制缩放前的源像素数，在所有平台上最多为 `1 << 26`（为零或更大时用 `1 << 26`）。
+- `DecodedImage` 包含 `Image` 以及原始的 `Width` 和 `Height`。
+- 失败时的错误包装 `core.ImageDecode`，文件读取失败时包装 `core.ImageNetwork`，和图片加载的错误一致；`errors.Is` 仍能匹配 `core.ErrImageDecodeUnsupported` 和 `core.ErrImageTooLarge`。
 - Linux 和 Windows 还能读取 BMP。

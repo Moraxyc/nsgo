@@ -131,3 +131,48 @@ func TestDecodeImageScalesAndValidatesFiles(t *testing.T) {
 		t.Fatalf("ProbeImageFile = (%d, %d, %v), path=%q", pw, ph, err, gotPath)
 	}
 }
+
+// A headless decode's failures match ImageDecode, or ImageNetwork for a file it could not read, as image loading's do, and still match the error they wrap.
+func TestDecodeImageClassifiesErrors(t *testing.T) {
+	var fail error
+	withImageDecodeHost(t, &fakeImageDecoder{
+		decode: func(context.Context, []byte, int, int64) (driver.DecodedImage, error) {
+			return driver.DecodedImage{}, fail
+		},
+		probe: func(context.Context, []byte) (int, int, error) { return 0, 0, fail },
+	})
+	for _, want := range []error{image.ErrFormat, ErrImageTooLarge} {
+		fail = want
+		if _, err := DecodeImage(context.Background(), []byte("x"), DecodeImageOptions{}); !errors.Is(err, ImageDecode) || !errors.Is(err, want) {
+			t.Errorf("DecodeImage failing with %v = %v, want it wrapped in ImageDecode", want, err)
+		}
+		if _, _, err := ProbeImage(context.Background(), []byte("x")); !errors.Is(err, ImageDecode) || !errors.Is(err, want) {
+			t.Errorf("ProbeImage failing with %v = %v, want it wrapped in ImageDecode", want, err)
+		}
+	}
+	if _, err := DecodeImageFile(context.Background(), filepath.Join(t.TempDir(), "missing.png"), DecodeImageOptions{}); !errors.Is(err, ImageNetwork) || !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("DecodeImageFile of a missing file = %v, want ImageNetwork wrapping os.ErrNotExist", err)
+	}
+	withImageDecodeHost(t, nil)
+	if _, err := DecodeImage(context.Background(), []byte("x"), DecodeImageOptions{}); !errors.Is(err, ImageDecode) || !errors.Is(err, ErrImageDecodeUnsupported) {
+		t.Errorf("DecodeImage without a decoder = %v, want ImageDecode wrapping ErrImageDecodeUnsupported", err)
+	}
+}
+
+// MaxPixels only tightens the limit: above 1 << 26 every platform still takes at most 1 << 26.
+func TestDecodeImageCapsMaxPixels(t *testing.T) {
+	var got int64
+	withImageDecodeHost(t, &fakeImageDecoder{decode: func(_ context.Context, _ []byte, _ int, maxPixels int64) (driver.DecodedImage, error) {
+		got = maxPixels
+		return driver.DecodedImage{Image: image.NewRGBA(image.Rect(0, 0, 1, 1))}, nil
+	}})
+	for _, ask := range []int64{0, -1, 1 << 30, 100} {
+		want := min(ask, 1<<26)
+		if ask <= 0 {
+			want = 1 << 26
+		}
+		if _, err := DecodeImage(context.Background(), []byte("x"), DecodeImageOptions{MaxPixels: ask}); err != nil || got != want {
+			t.Errorf("MaxPixels %d gave the decoder %d (%v), want %d", ask, got, err, want)
+		}
+	}
+}

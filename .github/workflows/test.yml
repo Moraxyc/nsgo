@@ -492,7 +492,7 @@ jobs:
         # NSGO_TEST_GLYCIN fails the glycin tests rather than skip them, so a missing glycin cannot pass, and TestGlycinDecodingLeavesTheGoHeapAlone keeps decoded pixels off Go's heap.
         env:
           NSGO_TEST_GLYCIN: '1'
-        run: go tool nsgo test ./internal/platform/linux -run 'Glycin|^TestDecodeFallsBackWithoutGlycin$' -- -count=1
+        run: go tool nsgo test ./internal/platform/linux -run 'Glycin|^TestDecodeFallsBackWithoutGlycin$|^TestLinuxImageDecodeHostEndToEnd$' -- -count=1
 
   # The Android emulator runs in the merge queue, by hand and for a release, never on a pull request, whose job count the organization's shared runners cannot afford; it skips a docs-only change.
   # The runtime is built once here and the three emulator jobs package it, so the APK under test still comes from this commit's Java.
