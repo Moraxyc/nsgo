@@ -51,19 +51,23 @@ func collectProjectLicenses(ctx context.Context, p *project, target string) erro
 // desktop target GOOS and GOARCH name, as a plain go build in this environment
 // would build, defaulting each to the host's.
 func resolveLicensesTarget(given string) (string, error) {
+	return resolveDesktopTarget("licenses", given)
+}
+
+func resolveDesktopTarget(command, given string) (string, error) {
 	if given == "" {
 		goos, goarch := cmp.Or(os.Getenv("GOOS"), runtime.GOOS), cmp.Or(os.Getenv("GOARCH"), runtime.GOARCH)
 		if target := desktopTargetName(goos, goarch); target != "" {
 			return target, nil
 		}
-		return "", fmt.Errorf("licenses: GOOS=%s GOARCH=%s names no desktop target; give -target", goos, goarch)
+		return "", fmt.Errorf("%s: GOOS=%s GOARCH=%s names no desktop target; give -target", command, goos, goarch)
 	}
 	expanded, err := expandTargets([]string{given})
 	if err != nil {
 		return "", err
 	}
 	if len(expanded) != 1 {
-		return "", fmt.Errorf("licenses: -target %q names %d targets; name one", given, len(expanded))
+		return "", fmt.Errorf("%s: -target %q names %d targets; name one", command, given, len(expanded))
 	}
 	return expanded[0], nil
 }

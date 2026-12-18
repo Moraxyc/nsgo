@@ -6,12 +6,15 @@ import (
 	"embed"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/cmd/nsgo/windowsinstaller"
 )
@@ -19,8 +22,66 @@ import (
 //go:embed windowsinstaller/*.go
 var windowsInstallerSources embed.FS
 
+// sourceDateEpoch returns the UTC timestamp SOURCE_DATE_EPOCH names, or the
+// zero time when unset, so packaging into ZIP payloads can be reproducible.
+func sourceDateEpoch() (time.Time, error) {
+	raw := strings.TrimSpace(os.Getenv("SOURCE_DATE_EPOCH"))
+	if raw == "" {
+		return time.Time{}, nil
+	}
+	epoch, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("invalid SOURCE_DATE_EPOCH %q: %w", raw, err)
+	}
+	return time.Unix(epoch, 0).UTC(), nil
+}
+
+// copyInstallerAtomically copies src to dst via a sibling temporary file so
+// callers can package from a read-only directory or across filesystems without
+// leaving a partial output on failure.
+func copyInstallerAtomically(src, dst string) error {
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	tmp, err := os.CreateTemp(filepath.Dir(dst), "."+filepath.Base(dst)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	ok := false
+	defer func() {
+		if !ok {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	_, copyErr := io.Copy(tmp, in)
+	chmodErr := tmp.Chmod(0o755)
+	closeErr := tmp.Close()
+	if err := errors.Join(copyErr, chmodErr, closeErr); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, dst); err != nil {
+		return err
+	}
+	ok = true
+	return nil
+}
+
 // buildGoWindowsInstaller builds both programs with the same Go toolchain as the app. The signed uninstaller is an ordinary payload member, so no host-side Windows compiler or post-link uninstaller hook is needed.
 func buildGoWindowsInstaller(ctx context.Context, p *project, dir, arch string, d *windowsInstallerData) (string, error) {
+	return buildGoWindowsInstallerTo(ctx, p, dir, arch, d, filepath.Join(dir, d.Output))
+}
+
+func buildGoWindowsInstallerTo(ctx context.Context, p *project, dir, arch string, d *windowsInstallerData, output string) (string, error) {
+	fixedModTime, err := sourceDateEpoch()
+	if err != nil {
+		return "", err
+	}
 	m := windowsinstaller.Manifest{ID: p.ID, Name: d.Name, Version: p.Version, Exe: d.Exe, Publisher: d.Publisher, ARM64: d.ARM64, Command: d.Command, URLSchemes: d.URLSchemes, BeforeUninstall: p.Windows.BeforeUninstall, RemoveOnUninstall: p.Windows.RemoveOnUninstall}
 	for _, name := range d.Files {
 		m.Files = append(m.Files, strings.ReplaceAll(name, `\`, "/"))
@@ -95,7 +156,9 @@ func main(){var manifest Manifest;if err:=json.Unmarshal(manifestBytes,&manifest
 		}
 		command := exec.CommandContext(ctx, "go", "build", "-trimpath", "-buildvcs=false", "-ldflags=-s -w -H=windowsgui", "-o", output, ".")
 		command.Dir = temp
-		command.Env = append(os.Environ(), "GOOS=windows", "GOARCH="+goarch, "CGO_ENABLED=0", "GOWORK=off")
+		// Clear GOFLAGS so an outer -mod=vendor or app build tags do not break
+		// this standalone stdlib-only installer module.
+		command.Env = append(os.Environ(), "GOOS=windows", "GOARCH="+goarch, "CGO_ENABLED=0", "GOWORK=off", "GOFLAGS=")
 		if out, err := command.CombinedOutput(); err != nil {
 			return fmt.Errorf("building Windows installer: %w\n%s", err, out)
 		}
@@ -140,6 +203,10 @@ func main(){var manifest Manifest;if err:=json.Unmarshal(manifestBytes,&manifest
 		}
 		header.Name = name
 		header.Method = zip.Deflate
+		if !fixedModTime.IsZero() {
+			header.Modified = fixedModTime
+			header.SetMode(0o644)
+		}
 		writer, err := archive.CreateHeader(header)
 		if err != nil {
 			return err
@@ -167,8 +234,8 @@ func main(){var manifest Manifest;if err:=json.Unmarshal(manifestBytes,&manifest
 		return "", err
 	}
 	stage(ctx, "building the installer")
-	output := filepath.Join(dir, d.Output)
-	if err := compile(output, p.Windows.InstallerIcon, " Setup", false); err != nil {
+	staged := filepath.Join(temp, filepath.Base(output))
+	if err := compile(staged, p.Windows.InstallerIcon, " Setup", false); err != nil {
 		return "", err
 	}
 	input, err := os.Open(payloadPath)
@@ -176,7 +243,10 @@ func main(){var manifest Manifest;if err:=json.Unmarshal(manifestBytes,&manifest
 		return "", err
 	}
 	defer input.Close()
-	if err := windowsinstaller.AppendPayload(output, input); err != nil {
+	if err := windowsinstaller.AppendPayload(staged, input); err != nil {
+		return "", err
+	}
+	if err := copyInstallerAtomically(staged, output); err != nil {
 		return "", err
 	}
 	return output, nil

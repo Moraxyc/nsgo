@@ -66,6 +66,7 @@ nsgo build -channel steam -target macos_universal,windows_x64,linux_x64
 nsgo build -release-notes notes.md -release-notes zh-Hans=notes.zh-Hans.md  # the release's Markdown notes, default then by language tag, which the update prompts show
 nsgo licenses -o notices.txt       # the third-party notices build embeds, without building
 nsgo licenses -overlay DIR         # DIR/zz_nsgo_notices.go + overlay.json, for plain go build -overlay
+nsgo package -target windows_x64 -from DIR -o setup.exe  # package a prebuilt Windows directory into the setup installer
                                    # nsgo-vendor.yaml in hand-copied code attributes it in the notices
 ```
 

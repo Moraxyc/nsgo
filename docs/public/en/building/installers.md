@@ -17,7 +17,7 @@ For desktop targets, `build` writes installers into `dist/releases`:
 
 - `build.installers: false` (or `-installers=false`) skips installers; `build.skip_installers: [macos]` skips one system, such as on a headless Mac where mounting a disk image fails.
 - `linux.packages: [deb, appimage]` writes only those Linux installers; without it the Debian package, the Arch package and the AppImage are all written. `install.sh` installs the `.deb` and Arch package, so a build that writes neither warns and points Linux users at the AppImage.
-- The Windows setup builds with Go alone, speaks the app's languages, and takes `/S` for silent installs and `/D=<folder>` for the folder.
+- The Windows setup builds with Go alone, speaks the app's languages, and takes `/S` for silent installs and `/D=<folder>` for the folder. External build systems (such as Nix or plain `go build`) can package an already-built directory into the same installer with `nsgo package -target windows_x64 -from DIR -o setup.exe [dir]`, honoring `SOURCE_DATE_EPOCH` for reproducible ZIP payloads.
 - The AppImage needs FUSE and embeds an update locator for AppImageUpdate; upload its `.zsync` beside it. `linux.appimage_update` points it elsewhere.
 
 ## Pictures and metadata
