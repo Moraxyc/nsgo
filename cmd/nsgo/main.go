@@ -17,8 +17,8 @@
 //	nsgo licenses [-target T] [-o FILE] [-overlay DIR] [dir]
 //	                                                     write the app's third-party license notices, with -o FILE (or standard output)
 //	                                                     and/or -overlay DIR for go build -overlay, for builds without nsgo build
-//	nsgo package [-target T] -from DIR [-o FILE] [-exe NAME] [-icon FILE] [-uninstaller-icon FILE] [-publisher P] [dir]
-//	                                                     package an already-built application directory into an installer without building
+//	nsgo package [-target T] -from DIR [-o FILE] [-exe NAME] [dir]
+//	                                                     package a directory built without nsgo build into the Windows setup
 //	nsgo shader [-kind auto|kage|wgsl|gpu-wgsl|gpu-kage] [-o file] <file...>
 //	                                                      precompile Kage or WGSL shaders to binary IR (.nsgoir)
 //	nsgo add    [-dry-run] [-y] [-diff] [-dir D] [-tests=false] name|@registry/name|module[@version][#component] ...
@@ -560,7 +560,7 @@ func usage() {
   nsgo check [-target all|macos_arm64,windows_x64,linux_x64,ios,web,...] [dir]
   nsgo i18n  [-source L] [dir]
   nsgo licenses [-target T] [-o FILE] [-overlay DIR] [dir]
-  nsgo package [-target T] -from DIR [-o FILE] [-exe NAME] [-icon FILE] [-uninstaller-icon FILE] [-publisher P] [dir]
+  nsgo package [-target T] -from DIR [-o FILE] [-exe NAME] [dir]
   nsgo shader [-kind auto|kage|wgsl|gpu-wgsl|gpu-kage] [-o file] <file...>
   nsgo add    [-dry-run] [-y] [-diff] [-dir D] [-tests=false] name|@registry/name|module[@version][#component] ...
   nsgo add    -list [@registry] [words...]

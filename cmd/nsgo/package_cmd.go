@@ -13,14 +13,11 @@ import (
 // packageOptions configures nsgo package, which packages an already-built
 // application directory into a platform installer without rebuilding the app.
 type packageOptions struct {
-	app             *appFlags
-	target          string
-	from            string
-	out             string
-	exe             string
-	publisher       string
-	icon            string
-	uninstallerIcon string
+	app    *appFlags
+	target string
+	from   string
+	out    string
+	exe    string
 }
 
 func bindPackageFlags(fs *flag.FlagSet) *packageOptions {
@@ -29,9 +26,6 @@ func bindPackageFlags(fs *flag.FlagSet) *packageOptions {
 	fs.StringVar(&o.from, "from", "", "packaged application `directory` containing the built executable and files")
 	fs.StringVar(&o.out, "o", "", "write the installer to this `file` (default: <slug>-<version>-windows-<arch>-setup.exe in the current directory)")
 	fs.StringVar(&o.exe, "exe", "", "executable `file` inside -from (default: <name>.exe)")
-	fs.StringVar(&o.publisher, "publisher", "", "Windows `publisher` name (default: nsgo.yaml's windows.publisher)")
-	fs.StringVar(&o.icon, "icon", "", "installer `icon`, an .ico or PNG (default: nsgo.yaml's windows.installer_icon or icon)")
-	fs.StringVar(&o.uninstallerIcon, "uninstaller-icon", "", "uninstaller `icon`, an .ico or PNG (default: nsgo.yaml's windows.uninstaller_icon, else -icon)")
 	return o
 }
 
@@ -69,26 +63,6 @@ func packageCommand(ctx context.Context, dir string, o *packageOptions) (string,
 		if err := o.app.apply(p); err != nil {
 			return "", err
 		}
-	}
-	if o.publisher != "" {
-		p.Windows.Publisher = o.publisher
-	}
-	if o.icon != "" {
-		iconPath, err := filepath.Abs(o.icon)
-		if err != nil {
-			return "", err
-		}
-		p.Windows.InstallerIcon = iconPath
-		if o.uninstallerIcon == "" && p.Windows.UninstallerIcon == "" {
-			p.Windows.UninstallerIcon = iconPath
-		}
-	}
-	if o.uninstallerIcon != "" {
-		iconPath, err := filepath.Abs(o.uninstallerIcon)
-		if err != nil {
-			return "", err
-		}
-		p.Windows.UninstallerIcon = iconPath
 	}
 	d, err := windowsInstallerPlan(ctx, p, fromDir, arch)
 	if err != nil {

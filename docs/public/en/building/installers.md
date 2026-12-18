@@ -17,7 +17,8 @@ For desktop targets, `build` writes installers into `dist/releases`:
 
 - `build.installers: false` (or `-installers=false`) skips installers; `build.skip_installers: [macos]` skips one system, such as on a headless Mac where mounting a disk image fails.
 - `linux.packages: [deb, appimage]` writes only those Linux installers; without it the Debian package, the Arch package and the AppImage are all written. `install.sh` installs the `.deb` and Arch package, so a build that writes neither warns and points Linux users at the AppImage.
-- The Windows setup builds with Go alone, speaks the app's languages, and takes `/S` for silent installs and `/D=<folder>` for the folder. External build systems (such as Nix or plain `go build`) can package an already-built directory into the same installer with `nsgo package -target windows_x64 -from DIR -o setup.exe [dir]`, honoring `SOURCE_DATE_EPOCH` for reproducible ZIP payloads.
+- The Windows setup builds with Go alone, speaks the app's languages, and takes `/S` for silent installs and `/D=<folder>` for the folder. With `SOURCE_DATE_EPOCH` set, the same inputs build the same setup.
+- `nsgo package -from DIR [dir]` builds that setup from a directory the app was built into another way, such as by Nix or plain `go build`, without building it: `-target` is `windows_x64` or `windows_arm64` (by default the one `GOOS` and `GOARCH` name), `-exe` names the executable when it is not `<name>.exe`, `-o` writes the setup elsewhere than the current directory, and the app's name, ID, version, publisher and icons come from `nsgo.yaml` and `-name`, `-id`, `-version` and `-build-number`. `nsgo licenses` writes the notices such a build embeds.
 - The AppImage needs FUSE and embeds an update locator for AppImageUpdate; upload its `.zsync` beside it. `linux.appimage_update` points it elsewhere.
 
 ## Pictures and metadata

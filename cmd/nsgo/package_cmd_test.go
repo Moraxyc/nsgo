@@ -37,32 +37,31 @@ func writeTestICO(t *testing.T, path string) {
 	}
 }
 
-func writePackageFixture(t *testing.T) (appDir, fromDir, iconPath string) {
+func writePackageFixture(t *testing.T) (appDir, fromDir string) {
 	t.Helper()
 	root := t.TempDir()
 	appDir = filepath.Join(root, "app")
 	fromDir = filepath.Join(root, "payload")
 	localesDir := filepath.Join(root, "locales")
-	iconPath = filepath.Join(root, "app.ico")
-	writeTestICO(t, iconPath)
 	writeFiles(t, localesDir, map[string]string{
 		"en.yaml":      "appName: Crychic\n",
 		"zh-Hans.yaml": "appName: Crychic\n",
 		"zh-Hant.yaml": "appName: Crychic\n",
 	})
 	writeFiles(t, appDir, map[string]string{
-		"nsgo.yaml": "name: Crychic\nid: crychic.moe\ni18n:\n  dir: ../locales\n  source: en\n",
+		"nsgo.yaml": "name: Crychic\nid: crychic.moe\ni18n:\n  dir: ../locales\n  source: en\nwindows:\n  publisher: Crychic Contributors\n  installer_icon: app.ico\n",
 	})
+	writeTestICO(t, filepath.Join(appDir, "app.ico"))
 	writeFiles(t, fromDir, map[string]string{
 		"crychic.exe":             "synthetic windows executable",
 		"LICENSE":                 "AGPL-3.0-or-later",
 		"THIRD_PARTY_NOTICES.txt": "notices",
 	})
-	return appDir, fromDir, iconPath
+	return appDir, fromDir
 }
 
 func TestPackageCommandWindowsInstaller(t *testing.T) {
-	appDir, fromDir, iconPath := writePackageFixture(t)
+	appDir, fromDir := writePackageFixture(t)
 	// Packaging must work when outer Go tooling sets GOFLAGS=-mod=vendor and
 	// when -from is read-only.
 	t.Setenv("GOFLAGS", "-mod=vendor")
@@ -79,8 +78,6 @@ func TestPackageCommandWindowsInstaller(t *testing.T) {
 		"-from", fromDir,
 		"-exe", "crychic.exe",
 		"-version", "canary-20261218.000000-abc1234",
-		"-publisher", "Crychic Contributors",
-		"-icon", iconPath,
 		"-o", outPath,
 	}); err != nil {
 		t.Fatal(err)
@@ -142,7 +139,7 @@ func TestPackageCommandWindowsInstaller(t *testing.T) {
 }
 
 func TestPackageCommandWindowsArm64AndReproducible(t *testing.T) {
-	appDir, fromDir, iconPath := writePackageFixture(t)
+	appDir, fromDir := writePackageFixture(t)
 	t.Setenv("SOURCE_DATE_EPOCH", "1700000000")
 	out1 := filepath.Join(t.TempDir(), "setup.exe")
 	out2 := filepath.Join(t.TempDir(), "setup.exe")
@@ -155,7 +152,6 @@ func TestPackageCommandWindowsArm64AndReproducible(t *testing.T) {
 			"-from", fromDir,
 			"-exe", "crychic.exe",
 			"-version", "1.0.0",
-			"-icon", iconPath,
 			"-o", out,
 		}); err != nil {
 			t.Fatal(err)
@@ -191,7 +187,7 @@ func TestPackageCommandWindowsArm64AndReproducible(t *testing.T) {
 }
 
 func TestPackageCommandValidation(t *testing.T) {
-	appDir, fromDir, _ := writePackageFixture(t)
+	appDir, fromDir := writePackageFixture(t)
 	regularFile := filepath.Join(t.TempDir(), "not-a-dir")
 	if err := os.WriteFile(regularFile, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
