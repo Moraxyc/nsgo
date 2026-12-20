@@ -43,6 +43,7 @@ const (
 	SecretBackendAppleKeychain            SecretBackendKind = "apple_keychain"
 	SecretBackendWindowsCredentialManager SecretBackendKind = "windows_credential_manager"
 	SecretBackendFreedesktopSecretService SecretBackendKind = "freedesktop_secret_service"
+	SecretBackendFreedesktopSecretPortal  SecretBackendKind = "freedesktop_secret_portal"
 	SecretBackendAndroidKeystore          SecretBackendKind = "android_keystore"
 	SecretBackendMiniprogramStorage       SecretBackendKind = "miniprogram_storage"
 	SecretBackendMemory                   SecretBackendKind = "memory"

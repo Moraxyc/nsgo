@@ -40,6 +40,7 @@ var (
 	bindSecrets           = sync.OnceFunc(func() {
 		trayBind()
 		bindGlobalHotKeys()
+		bindInputSources()
 		purego.RegisterLibFunc(&gVariantGetFixedArray, glibLib, "g_variant_get_fixed_array")
 		purego.RegisterLibFunc(&gVariantGetBool, glibLib, "g_variant_get_boolean")
 	})

@@ -26,6 +26,7 @@ const (
 	SecretBackendAppleKeychain            = driver.SecretBackendAppleKeychain
 	SecretBackendWindowsCredentialManager = driver.SecretBackendWindowsCredentialManager
 	SecretBackendFreedesktopSecretService = driver.SecretBackendFreedesktopSecretService
+	SecretBackendFreedesktopSecretPortal  = driver.SecretBackendFreedesktopSecretPortal
 	SecretBackendAndroidKeystore          = driver.SecretBackendAndroidKeystore
 	SecretBackendMiniprogramStorage       = driver.SecretBackendMiniprogramStorage
 	SecretBackendMemory                   = driver.SecretBackendMemory
