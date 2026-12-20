@@ -679,7 +679,7 @@ func (w *window) startEngine(app engine.App, opts Options, size driver.Size) {
 		// The app's own window takes its global shortcuts; a host's widget leaves them to the host.
 		HotKeys:      !w.embedded,
 		Tray:         !w.embedded,
-		Secrets:      secretService{},
+		Secrets:      secretStore{appID: w.appID},
 		PlatformMain: opts.PlatformMain,
 	}
 	if opts.Hidden || opts.PlatformMain {
