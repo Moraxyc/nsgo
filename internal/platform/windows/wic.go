@@ -3,7 +3,6 @@
 package windows
 
 import (
-	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -206,13 +205,6 @@ func wicStill(data []byte) bool {
 	return false
 }
 
-// wicAdditionalBitmap recognizes BMP, classic TIFF and ICO by signature.
-func wicAdditionalBitmap(data []byte) bool {
-	return len(data) >= 14 && bytes.HasPrefix(data, []byte("BM")) ||
-		len(data) >= 8 && (bytes.HasPrefix(data, []byte("II\x2a\x00")) || bytes.HasPrefix(data, []byte("MM\x00\x2a"))) ||
-		len(data) >= 6 && bytes.HasPrefix(data, []byte("\x00\x00\x01\x00")) && binary.LittleEndian.Uint16(data[4:]) != 0
-}
-
 // decodeWIC completes the pipeline on one COM thread. Only owned pixels
 // cross back to callers, so decoder interfaces never cross apartments.
 func decodeWIC(ctx context.Context, data []byte, request imageDecodeRequest) (*picture, error) {
@@ -321,8 +313,10 @@ func wicFrameSize(frame *comObject) (uint32, uint32, error) {
 	return width, height, nil
 }
 
+// wicImageSize reads the size of BMP and of the formats imagedecode does not
+// know with WIC, whose installed codecs decide what it reads.
 func wicImageSize(data []byte) (driver.Size, error) {
-	if wicDisabled() || !wicAdditionalBitmap(data) {
+	if format := imagedecode.Sniff(data); wicDisabled() || format != imagedecode.Unknown && format != imagedecode.BMP {
 		return imagedecode.Size(data)
 	}
 	factory, closeFactory, err := openWICFactory()

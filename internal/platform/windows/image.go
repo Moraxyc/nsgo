@@ -361,14 +361,15 @@ func decodeImageGo(data []byte, still bool) (*picture, error) {
 }
 
 // decodeRequestedImage routes a decode: WIC off the Go heap for the formats
-// it handles (still JPEG/PNG, GIF, WebP frames, BMP/TIFF/ICO), imagedecode
+// it handles (still JPEG/PNG, GIF, WebP frames, BMP) and for those only an
+// installed codec may read, such as TIFF, AVIF and HEIF, imagedecode
 // otherwise.
 func decodeRequestedImage(ctx context.Context, data []byte, request imageDecodeRequest) (*picture, error) {
 	if wicDisabled() {
 		return decodeWithImagedecode(data, request)
 	}
 	format := imagedecode.Sniff(data)
-	if format == imagedecode.Unknown && wicAdditionalBitmap(data) {
+	if format == imagedecode.Unknown {
 		return decodeWIC(ctx, data, request)
 	}
 	if wicStill(data) || format == imagedecode.GIF || (format == imagedecode.WebP && wicMayDecodeWebP()) {

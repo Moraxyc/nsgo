@@ -162,9 +162,6 @@ func TestWICBuiltInBitmapFormats(t *testing.T) {
 func TestWICRejectsTruncatedBuiltInBitmaps(t *testing.T) {
 	for _, header := range []string{"BM000000000000", "II\x2a\x00\x08\x00\x00\x00", "MM\x00\x2a\x00\x00\x00\x08", "\x00\x00\x01\x00\x01\x00"} {
 		data := []byte(header)
-		if !wicAdditionalBitmap(data) {
-			t.Fatalf("header %x skipped WIC", data)
-		}
 		if _, err := wicImageSize(data); err == nil {
 			t.Fatalf("ImageSize accepted incomplete image %x", data)
 		}
@@ -172,6 +169,43 @@ func TestWICRejectsTruncatedBuiltInBitmaps(t *testing.T) {
 			pic.free()
 			t.Fatalf("decode accepted incomplete image %x", data)
 		}
+	}
+}
+
+// A format imagedecode does not know reaches WIC's installed codecs from memory
+// as it does from a file. DDS stands in for AVIF and HEIF, whose codecs are
+// optional.
+func TestWICReadsFormatsImagedecodeDoesNotKnow(t *testing.T) {
+	dds := make([]byte, 128+8)
+	copy(dds, "DDS ")
+	for offset, value := range map[int]uint32{
+		4: 124, 8: 0x81007, // header size; caps, height, width, pixel format and linear size
+		12: 4, 16: 4, 20: 8, // height, width, bytes of the one block
+		76: 32, 80: 4, // pixel format size, FourCC
+		108: 0x1000, // texture
+	} {
+		binary.LittleEndian.PutUint32(dds[offset:], value)
+	}
+	copy(dds[84:], "DXT1")
+	binary.LittleEndian.PutUint16(dds[128:], 0xf800) // both colors red
+	binary.LittleEndian.PutUint16(dds[130:], 0xf800)
+	path := filepath.Join(t.TempDir(), "red.dds")
+	if err := os.WriteFile(path, dds, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if size, err := wicSizeFile(path); err != nil || size != (driver.Size{Width: 4, Height: 4}) {
+		t.Skipf("WIC does not read the DDS file: %+v, %v", size, err)
+	}
+	if size, err := wicImageSize(dds); err != nil || size != (driver.Size{Width: 4, Height: 4}) {
+		t.Fatalf("size from memory = %+v, %v; want 4x4", size, err)
+	}
+	pic, err := decodeImage(t.Context(), dds, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pic.free()
+	if got := pic.frames[0].Pix[:4]; pic.width != 4 || pic.height != 4 || !bytes.Equal(got, []byte{0, 0, 255, 255}) {
+		t.Fatalf("picture = %dx%d, first pixel BGRA %v; want 4x4 red", pic.width, pic.height, got)
 	}
 }
 
