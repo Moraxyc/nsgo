@@ -27,10 +27,19 @@ func TestKeepsFocusOnPressNoFocus(t *testing.T) {
 		frame:  driver.Bounds{Origin: driver.Point{X: 10, Y: 50}, Size: driver.Size{Width: 120, Height: 30}},
 		events: 1 << driver.EventPress,
 	}
-	root.children = []*view{noFocusRow, normalBtn}
+	menuItem := &view{
+		id:     4,
+		kind:   driver.KindView,
+		parent: root,
+		style:  driver.ViewStyle{Opacity: 1},
+		frame:  driver.Bounds{Origin: driver.Point{X: 10, Y: 90}, Size: driver.Size{Width: 120, Height: 30}},
+		props:  driver.ViewProps{Role: driver.RoleMenuItem},
+		events: 1 << driver.EventPress,
+	}
+	root.children = []*view{noFocusRow, normalBtn, menuItem}
 	w := &window{
 		root:  root.id,
-		views: []*view{nil, root, noFocusRow, normalBtn},
+		views: []*view{nil, root, noFocusRow, normalBtn, menuItem},
 	}
 
 	if !w.keepsFocusOnPress(driver.Point{X: 30, Y: 20}) {
@@ -38,6 +47,9 @@ func TestKeepsFocusOnPressNoFocus(t *testing.T) {
 	}
 	if w.keepsFocusOnPress(driver.Point{X: 30, Y: 60}) {
 		t.Error("press on normal button should not keep field focus")
+	}
+	if !w.keepsFocusOnPress(driver.Point{X: 30, Y: 100}) {
+		t.Error("press on menu item should keep field focus")
 	}
 	if w.keepsFocusOnPress(driver.Point{X: 250, Y: 150}) {
 		t.Error("press on plain background should not keep field focus")
