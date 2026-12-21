@@ -12,7 +12,7 @@ func TestCanPlayMediaFromGStreamer(t *testing.T) {
 	if !gstLoaded() {
 		t.Skip("GStreamer is not installed")
 	}
-	if !gstFeature("oggdemux") || !gstFeature("vorbisdec") {
+	if !gstFeature("playbin") || !gstFeature("oggdemux") || !gstFeature("vorbisdec") {
 		t.Skip("GStreamer's base plug-ins are not installed")
 	}
 	host := mediaSupportHost{}

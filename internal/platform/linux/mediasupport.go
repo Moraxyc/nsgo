@@ -66,9 +66,9 @@ var gstCodecCaps = map[string]string{
 	"mp4a":   "audio/mpeg, mpegversion=(int)4",
 }
 
-// CanPlayMedia needs a demuxer or parser for the container and a decoder for each codec. A type GStreamer has no caps for here is MediaMaybe, as its typefinders may still read it.
+// CanPlayMedia needs the player element, a demuxer or parser for the container and a decoder for each codec. A type GStreamer has no caps for here is MediaMaybe, as its typefinders may still read it.
 func (mediaSupportHost) CanPlayMedia(t driver.MediaType) driver.MediaSupport {
-	if !gstLoaded() {
+	if !gstFeature(gstPlayer(t.Type)) {
 		return driver.MediaUnsupported
 	}
 	container, ok := gstContainerCaps[t.Type]
@@ -89,6 +89,14 @@ func (mediaSupportHost) CanPlayMedia(t driver.MediaType) driver.MediaSupport {
 		}
 	}
 	return driver.MediaProbably
+}
+
+// gstPlayer names the element that plays media of type t: playbin3 for video, which GTK's GstPlay and the video player build, and the classic playbin the audio player builds.
+func gstPlayer(t string) string {
+	if strings.HasPrefix(t, "video/") {
+		return "playbin3"
+	}
+	return "playbin"
 }
 
 // gstHasElement reports whether GStreamer has an element of kinds, at marginal rank or above, whose sink takes caps.
