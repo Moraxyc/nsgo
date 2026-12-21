@@ -508,7 +508,7 @@ func richEditEditable(cfg driver.InputConfig) bool {
 // richEditPropertyBits computes the ITextHost::TxGetPropertyBits value for cfg.
 func richEditPropertyBits(cfg driver.InputConfig) uint32 {
 	// Plain-text mode (TXTBIT_RICHTEXT omitted) keeps editing plain text while enabling Direct2D/DirectWrite rendering, selection hiding when inactive, and saving the selection across focus transitions.
-	bits := txtBitD2DDWrite | txtBitHideSelection | txtBitSaveSelection | txtBitAllowBeep
+	bits := txtBitD2DDWrite | txtBitHideSelection | txtBitSaveSelection
 	if cfg.Multiline {
 		bits |= txtBitMultiline | txtBitWordWrap
 	}
