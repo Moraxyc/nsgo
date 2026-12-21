@@ -151,6 +151,10 @@ type ContextMenuEvent struct {
 	Position     Point
 	PagePosition Point
 	Modifiers    Modifiers
+	// Anchor, when non-empty, is the surface-coordinate box (such as an input's
+	// selected text or field vertical band) that a context menu should open
+	// beside rather than over.
+	Anchor Bounds
 }
 
 func pressOf(e driver.Event) PressEvent {

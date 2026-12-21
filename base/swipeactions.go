@@ -1018,7 +1018,7 @@ func (s SwipeActions) Render(cx *core.Scope) core.Node {
 			addSide(SwipeTrailing, s.trailingActions())
 			return core.Group(nodes)
 		})
-		menuNode = menuSurface(cx, menuState, nil, menuPoint, menuParts{
+		menuNode = menuSurface(cx, menuState, nil, func() core.Bounds { return core.Bounds{Origin: menuPoint.Get()} }, menuParts{
 			placement:    core.PlaceBottom,
 			align:        core.AlignStart,
 			presentation: s.MenuPresentation,

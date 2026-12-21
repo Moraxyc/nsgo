@@ -39,6 +39,30 @@ func InputContextMenu(cx *Scope) func(ContextMenuEvent) {
 	return inputContextMenuKey.Use(cx)
 }
 
+// inputContextMenuAnchor returns the vertical band at page.X that an input's
+// context menu should open beside so it does not occlude the selected text (or
+// the input itself when no selection bounds were reported).
+func inputContextMenuAnchor(field Bounds, page Point, sel Bounds) Bounds {
+	top, bottom := field.Origin.Y, field.Origin.Y+field.Size.Height
+	if sel.Size.Height > 0 {
+		sTop, sBottom := sel.Origin.Y, sel.Origin.Y+sel.Size.Height
+		if field.Size.Height > 0 {
+			sTop = min(max(sTop, top), bottom)
+			sBottom = min(max(sBottom, top), bottom)
+		}
+		if sBottom > sTop {
+			top, bottom = sTop, sBottom
+		}
+	}
+	if bottom <= top {
+		return Bounds{}
+	}
+	return Bounds{
+		Origin: Point{X: page.X, Y: top},
+		Size:   Size{Height: bottom - top},
+	}
+}
+
 // Composition is an input method's composition in a text field.
 type Composition struct {
 	// Composing is false once the composition ended.

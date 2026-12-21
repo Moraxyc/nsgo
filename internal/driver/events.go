@@ -512,6 +512,10 @@ type Event struct {
 	// Button is the mouse button a mouse event holds down.
 	Button MouseButton
 	Size   Size
+	// Bounds carries a surface-coordinate rectangle when an event reports one
+	// alongside Point/Page (for example an input's selection bounds on
+	// EventContextMenu).
+	Bounds Bounds
 	// Loaded and Total are an image's bytes loaded and expected.
 	Loaded, Total int64
 	Index         int

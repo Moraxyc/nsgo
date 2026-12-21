@@ -90,9 +90,9 @@ type menuParts struct {
 }
 
 // menuSurface is a menu while it is open: its popup at anchor, or at
-// point when anchor is nil, or its sheet, with the context its items
+// anchorBounds when anchor is nil, or its sheet, with the context its items
 // read.
-func menuSurface(cx *core.Scope, st *popup, anchor *core.Ref, point *core.Signal[core.Point], p menuParts,
+func menuSurface(cx *core.Scope, st *popup, anchor *core.Ref, anchorBounds func() core.Bounds, p menuParts,
 	level *menuLevel, items []core.Node) core.Node {
 	onSheet := p.presentation == PresentSheet
 	path := core.NewSignalFunc(cx, []int(nil), slices.Equal)
@@ -142,7 +142,7 @@ func menuSurface(cx *core.Scope, st *popup, anchor *core.Ref, point *core.Signal
 		}, p.popup, level)
 		o = m.overlay(o, popup)
 		if anchor == nil {
-			o.AnchorBounds = func() core.Bounds { return core.Bounds{Origin: point.Get()} }
+			o.AnchorBounds = anchorBounds
 		}
 		level.opened(cx)
 		return core.Group{o, level.keys(st.open)}

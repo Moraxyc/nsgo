@@ -51,12 +51,12 @@ type ContextMenu struct {
 func (m ContextMenu) Render(cx *core.Scope) core.Node {
 	st := newPopup(cx, m.Open, false, m.OnOpenChange, m.OnOpen, m.OnClose)
 	st.onCancel = m.OnCancel
-	point := core.NewSignal(cx, core.Point{})
-	open := func(at core.Point, r Reason) {
+	anchorBounds := core.NewSignal(cx, core.Bounds{})
+	open := func(at core.Bounds, r Reason) {
 		if m.Disabled {
 			return
 		}
-		point.Set(at)
+		anchorBounds.Set(at)
 		st.set(true, r)
 	}
 	var stopHold func() bool
@@ -69,7 +69,7 @@ func (m ContextMenu) Render(cx *core.Scope) core.Node {
 	}
 	return core.Group{
 		core.View{Class: m.Class, Style: m.Style, StyleFunc: m.StyleFunc, TestID: m.TestID, OnLayout: m.OnLayout, Tooltip: m.Tooltip,
-			OnContextMenu: func(e core.ContextMenuEvent) { open(e.PagePosition, ReasonContextMenu) },
+			OnContextMenu: func(e core.ContextMenuEvent) { open(core.Bounds{Origin: e.PagePosition}, ReasonContextMenu) },
 			// Observed, never claimed: the trigger's presses go on.
 			OnTouch: func(e core.TouchEvent) {
 				if cx.Env().Desktop() || len(e.Touches) == 0 {
@@ -85,7 +85,7 @@ func (m ContextMenu) Render(cx *core.Scope) core.Node {
 					holdAt = at
 					stopHold = cx.AfterFunc(menuHold, func() {
 						stopHold = nil
-						open(holdAt, ReasonLongPress)
+						open(core.Bounds{Origin: holdAt}, ReasonLongPress)
 					})
 				case core.TouchMove:
 					if dx, dy := at.X-holdAt.X, at.Y-holdAt.Y; dx*dx+dy*dy > menuSlopSquared {
@@ -98,11 +98,17 @@ func (m ContextMenu) Render(cx *core.Scope) core.Node {
 			Children: []core.Node{core.Func(func(cx *core.Scope) core.Node {
 				// The inputs in the trigger open this menu in place of the platform's.
 				if !m.Disabled {
-					core.ProvideInputContextMenu(cx, func(e core.ContextMenuEvent) { open(e.PagePosition, ReasonContextMenu) })
+					core.ProvideInputContextMenu(cx, func(e core.ContextMenuEvent) {
+						at := e.Anchor
+						if at.Size.Width == 0 && at.Size.Height == 0 {
+							at = core.Bounds{Origin: e.PagePosition}
+						}
+						open(at, ReasonContextMenu)
+					})
 				}
 				return m.Trigger
 			})}},
-		menuSurface(cx, st, nil, point, menuParts{placement: core.PlaceBottom, align: core.AlignStart, onPosition: m.OnPosition,
+		menuSurface(cx, st, nil, anchorBounds.Get, menuParts{placement: core.PlaceBottom, align: core.AlignStart, onPosition: m.OnPosition,
 			presentation: m.Presentation,
 			offset:       m.Offset, margin: m.Margin, popup: parts.Of(m.PopupClass, m.PopupStyle, m.PopupStyleFunc),
 			backdrop: parts.Of(m.BackdropClass, m.BackdropStyle, m.BackdropStyleFunc),

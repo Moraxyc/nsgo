@@ -151,7 +151,7 @@ func TestPointerEventsCarryPositionsAndModifiers(t *testing.T) {
 		t.Fatalf("moves = %+v", moves)
 	}
 	h.tree.Dispatch(driver.Event{Kind: driver.EventContextMenu, ID: n.id, Point: Point{X: 7, Y: 8}, Page: Point{X: 7, Y: 48}, Modifiers: Modifiers{Control: true}})
-	if len(menus) != 1 || menus[0] != (ContextMenuEvent{Point{X: 7, Y: 8}, Point{X: 7, Y: 48}, Modifiers{Control: true}}) {
+	if len(menus) != 1 || menus[0] != (ContextMenuEvent{Position: Point{X: 7, Y: 8}, PagePosition: Point{X: 7, Y: 48}, Modifiers: Modifiers{Control: true}}) {
 		t.Fatalf("menus = %+v", menus)
 	}
 	if !(driver.Event{Kind: driver.EventMouseMove}).Mergeable() {

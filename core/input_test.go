@@ -502,16 +502,25 @@ func TestInputContextMenuReplacesThePlatformsOnlyWhenSet(t *testing.T) {
 		t.Fatalf("EditActions before a menu = %b, want 0", got)
 	}
 	own := h.find("own")
+	ownBounds := h.tree.surfaceBounds(own)
 	h.tree.Dispatch(driver.Event{Kind: driver.EventContextMenu, ID: own.id, Point: Point{X: 3, Y: 4}, Page: Point{X: 3, Y: 34},
 		Count: uint32(EditCopy | EditPaste | EditUndo)})
-	if len(menus) != 1 || menus[0] != (ContextMenuEvent{Position: Point{X: 3, Y: 4}, PagePosition: Point{X: 3, Y: 34}}) {
+	wantAnchor := Bounds{Origin: Point{X: 3, Y: ownBounds.Origin.Y}, Size: Size{Height: ownBounds.Size.Height}}
+	if len(menus) != 1 || menus[0] != (ContextMenuEvent{Position: Point{X: 3, Y: 4}, PagePosition: Point{X: 3, Y: 34}, Anchor: wantAnchor}) {
 		t.Fatalf("menus = %+v", menus)
 	}
 	if got := ref.EditActions(); got != EditCopy|EditPaste|EditUndo {
 		t.Fatalf("EditActions = %b, want Copy, Paste and Undo", got)
 	}
+	// Platform-reported selection bounds narrow the anchor vertically within the field.
+	h.tree.Dispatch(driver.Event{Kind: driver.EventContextMenu, ID: own.id, Point: Point{X: 5, Y: 6}, Page: Point{X: 5, Y: 25},
+		Bounds: Bounds{Origin: Point{X: 4, Y: ownBounds.Origin.Y + 2}, Size: Size{Width: 40, Height: 10}}})
+	wantSelAnchor := Bounds{Origin: Point{X: 5, Y: ownBounds.Origin.Y + 2}, Size: Size{Height: 10}}
+	if len(menus) != 2 || menus[1].Anchor != wantSelAnchor {
+		t.Fatalf("selection anchor = %+v, want %+v", menus[len(menus)-1].Anchor, wantSelAnchor)
+	}
 	h.tree.Dispatch(driver.Event{Kind: driver.EventContextMenu, ID: h.find("provided").id})
-	if len(menus) != 2 {
+	if len(menus) != 3 {
 		t.Fatalf("the provided menu did not open: %+v", menus)
 	}
 }
