@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
@@ -36,6 +37,26 @@ func TestWICDecoderRegistration(t *testing.T) {
 		if got, err := wicHasDecoder(factory, test.mime); got != test.want || err != nil {
 			t.Errorf("WIC decoder registration for %s = %v, %v; want %v, nil", test.mime, got, err, test.want)
 		}
+	}
+}
+
+func TestWICDecoderMIMETypes(t *testing.T) {
+	factory, closeFactory, err := openWICFactory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeFactory()
+	mimes, err := wicDecoderMIMETypes(factory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"image/png", "image/jpeg", "image/gif", "image/bmp", "image/tiff"} {
+		if !slices.Contains(mimes, want) {
+			t.Errorf("WIC decoder MIME types %v lack %s", mimes, want)
+		}
+	}
+	if !slices.IsSorted(mimes) {
+		t.Errorf("WIC decoder MIME types %v are not sorted", mimes)
 	}
 }
 

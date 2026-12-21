@@ -12,10 +12,8 @@ import (
 	"github.com/ebitengine/purego"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
+	"github.com/nsgo-dev/nsgo/internal/platform/imagedecode"
 )
-
-// builtinMIMETypes are the formats imagedecode reads, which decodes what glycin does not.
-var builtinMIMETypes = []string{"image/bmp", "image/gif", "image/jpeg", "image/png", "image/svg+xml", "image/webp"}
 
 // fontLibs holds the fontconfig and HarfBuzz functions RuntimeInfo calls, bound once; a nil function is one the library lacks.
 var fontLibs struct {
@@ -42,7 +40,7 @@ func imageDecoders() []driver.ImageDecoder {
 	} else {
 		glycin.Off = glycinOff
 	}
-	return []driver.ImageDecoder{glycin, {Name: "imagedecode", MIMETypes: slices.Clone(builtinMIMETypes)}}
+	return []driver.ImageDecoder{glycin, {Name: "imagedecode", MIMETypes: imagedecode.MIMETypes()}}
 }
 
 func fontRuntime() driver.FontRuntime {

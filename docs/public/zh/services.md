@@ -126,7 +126,7 @@ cx.OnQuit(func(ctx context.Context) { saveDraft(ctx) })
 - `desktop.FrontmostApp` 说明哪个应用在最前面，用于桌面宠物和时间记录工具。
 - `cx.Env().DeviceName()` 和 `DeviceModel()` 识别设备。
 - `cx.Env().DisplayServer()` 在 Linux 上按 GDK 的显示返回 `"x11"` 或 `"wayland"`，其他平台为空。
-- `core.NativeRuntime()` 报告界面字体、通用字体匹配、fontconfig 和 HarfBuzz 版本，以及 glycin 等图像解码器的支持格式或关闭原因，供应用做诊断；其它平台暂时没有报告。
+- `core.NativeRuntime()` 报告界面字体、通用字体匹配、fontconfig 和 HarfBuzz 版本，以及 glycin 等图像解码器的支持格式或关闭原因，供应用做诊断。Windows 报告已安装的 WIC 解码器，macOS 和 iOS 报告 ImageIO 能读的格式，两者都不报告字体；其它平台暂时没有报告。
 - `cx.Env().ThermalState()` 和 `LowPowerMode()` 帮助应用减轻负载。
 
 ## 电池

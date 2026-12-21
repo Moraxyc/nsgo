@@ -18,7 +18,7 @@ type FontRuntime struct {
 
 // ImageDecoder is one decoder the backend reads images with, in the order it tries them.
 type ImageDecoder struct {
-	// Name names the decoder, such as "glycin" or "imagedecode".
+	// Name names the decoder, such as "glycin", "wic", "imageio" or "imagedecode".
 	Name string
 	// MIMETypes are the formats it reads, empty when it is off.
 	MIMETypes []string

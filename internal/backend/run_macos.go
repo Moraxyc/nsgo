@@ -7,13 +7,16 @@ import (
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/internal/dev"
+	"github.com/nsgo-dev/nsgo/internal/driver"
 	"github.com/nsgo-dev/nsgo/internal/engine"
+	"github.com/nsgo-dev/nsgo/internal/platform/apple"
 	"github.com/nsgo-dev/nsgo/internal/platform/macos"
 	"github.com/nsgo-dev/nsgo/internal/restart"
 )
 
 // run runs the app on its own surface, which opens its windows.
 func run(root engine.App, app func(*core.Scope), o Options) {
+	driver.RuntimeReporter = apple.RuntimeInfo
 	config := macos.ResolveUpdates(updateConfig(), core.UpdaterActionFor)
 	root, app = withUpdateChecks(root, app, config, config.Channel == "store")
 	var scope atomic.Pointer[core.Scope]

@@ -11,7 +11,7 @@ type FontRuntime = driver.FontRuntime
 // ImageDecoder is one image decoder, in the order the platform tries them.
 type ImageDecoder = driver.ImageDecoder
 
-// NativeRuntime reports the native libraries the platform draws text and decodes images with, for an app's diagnostics. It is empty on platforms that report none, so far all but Linux. It may load libraries, so call it off the hot path.
+// NativeRuntime reports the native libraries the platform draws text and decodes images with, for an app's diagnostics. Linux reports both; Windows, macOS and iOS report only image decoders; other platforms report nothing. It may load libraries, so call it off the hot path.
 func NativeRuntime() NativeRuntimeInfo {
 	if driver.RuntimeReporter == nil {
 		return NativeRuntimeInfo{}

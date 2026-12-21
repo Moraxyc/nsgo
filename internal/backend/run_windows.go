@@ -5,11 +5,13 @@ package backend
 import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/internal/dev"
+	"github.com/nsgo-dev/nsgo/internal/driver"
 	"github.com/nsgo-dev/nsgo/internal/engine"
 	"github.com/nsgo-dev/nsgo/internal/platform/windows"
 )
 
 func run(root engine.App, app func(*core.Scope), o Options) {
+	driver.RuntimeReporter = windows.RuntimeInfo
 	updates := windows.ResolveUpdates(updateConfig(), core.UpdaterActionFor)
 	root, app = withUpdateChecks(root, app, updates, false)
 	root, app = hiddenMain(root, app, o)

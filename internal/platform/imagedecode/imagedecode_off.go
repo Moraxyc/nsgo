@@ -76,6 +76,8 @@ func LimitGIF([]byte, bool) ([]byte, error)                   { return nil, ErrF
 func FrameDelay(d time.Duration) time.Duration                { return d }
 func AnimationOutputSize(w, h, keep int) (int, int)           { return w, h }
 
+func MIMETypes() []string { return nil }
+
 func Sniff([]byte) Format                                            { return Unknown }
 func Plays([]byte) int                                               { return 0 }
 func PlaysFile(string) int                                           { return 0 }

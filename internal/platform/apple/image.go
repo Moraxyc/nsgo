@@ -38,6 +38,7 @@ var (
 	cgImageSourceCreateImage                   func(src uintptr, i int, options uintptr) uintptr
 	cgImageSourceCreateThumbnail               func(src uintptr, i int, options uintptr) uintptr
 	cgImageSourceGetCount                      func(src uintptr) int
+	cgImageSourceCopyTypeIdentifiers           func() uintptr
 	cgColorSpaceCreateWithName                 func(name uintptr) uintptr
 	cgDataProviderCreateWithData               func(data uintptr) uintptr
 	cgImageCreate                              func(w, h, bits, pixelBits, row int, space uintptr, info uint32, provider, decode uintptr, interpolate bool, intent int32) uintptr
@@ -99,6 +100,7 @@ func ensureImageIO() {
 		reg(&cgImageSourceCreateImage, io, "CGImageSourceCreateImageAtIndex")
 		reg(&cgImageSourceCreateThumbnail, io, "CGImageSourceCreateThumbnailAtIndex")
 		reg(&cgImageSourceGetCount, io, "CGImageSourceGetCount")
+		reg(&cgImageSourceCopyTypeIdentifiers, io, "CGImageSourceCopyTypeIdentifiers")
 		for _, k := range [][4]string{
 			{"kCGImagePropertyGIFDictionary", "kCGImagePropertyGIFUnclampedDelayTime", "kCGImagePropertyGIFDelayTime", "kCGImagePropertyGIFLoopCount"},
 			{"kCGImagePropertyWebPDictionary", "kCGImagePropertyWebPUnclampedDelayTime", "kCGImagePropertyWebPDelayTime", "kCGImagePropertyWebPLoopCount"},

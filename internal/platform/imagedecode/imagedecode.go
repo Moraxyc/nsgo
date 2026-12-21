@@ -135,6 +135,11 @@ type Frame struct {
 	Delay time.Duration
 }
 
+// MIMETypes returns the media types of the formats Decode reads.
+func MIMETypes() []string {
+	return []string{"image/bmp", "image/gif", "image/jpeg", "image/png", "image/svg+xml", "image/webp"}
+}
+
 // Sniff tells an image's format from its first bytes; file names and MIME
 // types are never trusted. An SVG is a document whose root element is
 // <svg, after an optional byte order mark, XML declaration, comments and
