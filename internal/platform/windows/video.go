@@ -54,6 +54,7 @@ var (
 const (
 	// IMFMediaEngine
 	meSetSource              = 6
+	meCanPlayType            = 13
 	meGetCurrentTime         = 16
 	meSetCurrentTime         = 17
 	meGetDuration            = 19

@@ -22,19 +22,15 @@ type videoFrameHost struct{}
 
 func init() { driver.VideoFrameHost = videoFrameHost{} }
 
-// videoFrameAV loads AVFoundation for frames off the main thread; loadAVFoundation also registers a view class, which only the main thread does.
-var videoFrameAV struct {
-	once sync.Once
-	ok   bool
-}
+// avFoundationOffMain loads AVFoundation once for work off the main thread, reporting whether it loaded; loadAVFoundation also registers a view class, which only the main thread does.
+var avFoundationOffMain = sync.OnceValue(func() bool {
+	_, err := purego.Dlopen("/System/Library/Frameworks/AVFoundation.framework/AVFoundation", purego.RTLD_NOW|purego.RTLD_GLOBAL)
+	return err == nil
+})
 
 // ExtractVideoFrame decodes on a goroutine of its own, in an autorelease pool, and waits for it or ctx.
 func (videoFrameHost) ExtractVideoFrame(ctx context.Context, path string, at time.Duration, maxEdge int) (driver.DecodedVideoFrame, error) {
-	videoFrameAV.once.Do(func() {
-		_, err := purego.Dlopen("/System/Library/Frameworks/AVFoundation.framework/AVFoundation", purego.RTLD_NOW|purego.RTLD_GLOBAL)
-		videoFrameAV.ok = err == nil
-	})
-	if !videoFrameAV.ok {
+	if !avFoundationOffMain() {
 		return driver.DecodedVideoFrame{}, driver.ErrVideoFrameUnsupported
 	}
 	type result struct {

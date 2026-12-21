@@ -52,6 +52,7 @@ core.Video{Source: "https://video.example/clip.mp4", Controls: true}
 - `Headers` sends HTTP headers, such as `Referer`, on Android and Apple platforms and Linux.
 - `AudioSource` plays sound from a separate file on Apple platforms.
 - `PreserveState` opts into checkpointing and restoring playback position, rate and play state across Android surface detach and reattach (ignored if `Source` changes while detached).
+- `core.CanPlayMedia("video/webm; codecs=\"vp9,opus\"")` says whether the platform's players play a type, as a browser's `canPlayType` does: `core.MediaProbably` when the container and every codec named play, `core.MediaMaybe` when only trying tells, as for a container without its codecs, and `core.MediaUnsupported`. GStreamer answers on Linux, Media Foundation on Windows, AVFoundation on Apple platforms and the browser on the web; Android answers `core.MediaMaybe`.
 - Transparent video works with HEVC alpha on Apple platforms, VP9 alpha WebM on Linux and supporting browsers. Where alpha cannot be kept, `OnError` gets a `*core.MediaError` with `core.MediaErrorAlphaUnsupported`.
 
 On Linux, video needs GStreamer's plug-ins, including `playbin3`, `scaletempo` for rate changes and `souphttpsrc` for HTTP. Without `playbin3`, `OnError` gets a `*core.MediaError` with `core.MediaErrorNoPlayer` rather than the app aborting. If a Linux video stalls before loading with no preroll progress for 30 seconds, `OnError` receives a `*core.MediaError` rather than waiting indefinitely.
