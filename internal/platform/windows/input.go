@@ -1772,6 +1772,57 @@ func (in *textInput) insert(text string) {
 	}
 }
 
+// insertText is ItemInsertText: replaces the current selection (or inserts at
+// a collapsed caret) with text as one edit obeying single-line, MaxLength,
+// Readonly and Disabled rules, preserving undo and never firing paste.
+func (in *textInput) insertText(text string) {
+	if !in.editable() {
+		return
+	}
+	if re := in.ensureRichEdit(); re != nil {
+		if in.isComposing() || re.isComposing() {
+			in.w.notifyComposition(cpsComplete)
+			re.terminateTSFComposition()
+			in.applyTSFComposition(true)
+		}
+		in.syncFromRichEdit()
+		selRange := in.selectionUnits()
+		if in.fs.Config.Multiline {
+			text = strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(text)
+		}
+		edit, ok := driver.ApplyInsert(in.model.text, selRange, text, in.fs.Config)
+		if !ok {
+			return
+		}
+		re.suppressNotify++
+		re.setSel(edit.Start, edit.End)
+		re.replaceSel(edit.Text, true)
+		re.setSel(edit.Caret, edit.Caret)
+		re.suppressNotify--
+		changed, _ := in.syncFromRichEdit()
+		in.afterEdit(changed)
+		return
+	}
+	if in.isComposing() {
+		in.w.notifyComposition(cpsComplete)
+		in.model.composition = nil
+		in.fs.Compose(false, "", nil, in.model.text)
+	}
+	selRange := in.selectionUnits()
+	if in.fs.Config.Multiline {
+		text = strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(text)
+	}
+	edit, ok := driver.ApplyInsert(in.model.text, selRange, text, in.fs.Config)
+	if !ok {
+		return
+	}
+	in.model.selectRange(driver.UTF16Offset(in.model.text, edit.Start), driver.UTF16Offset(in.model.text, edit.End))
+	changed := in.model.insert(edit.Text)
+	caretByte := driver.UTF16Offset(in.model.text, edit.Caret)
+	in.model.selectRange(caretByte, caretByte)
+	in.afterEdit(changed)
+}
+
 // selectRange is ItemSelection: start to end in UTF-16 units, clamped.
 func (in *textInput) selectRange(r driver.TextRange) {
 	if re := in.ensureRichEdit(); re != nil {

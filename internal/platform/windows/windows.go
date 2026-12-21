@@ -2167,7 +2167,9 @@ func (w *window) apply(b *driver.MountBatch) {
 				v.field.selectRange(it.Selection)
 			}
 		case driver.ItemInsertText:
-			// ItemInsertText is not implemented on Windows yet (#4599).
+			if v.field != nil {
+				v.field.insertText(it.Value)
+			}
 		case driver.ItemEditCommand:
 			if v.field != nil {
 				w.editCommand(v.field, driver.EditAction(it.Count))

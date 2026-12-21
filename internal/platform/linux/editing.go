@@ -55,7 +55,10 @@ var (
 	gtkTextBufferSelectRange        func(uintptr, *textIter, *textIter)
 	gtkTextBufferInsert             func(uintptr, uintptr, *byte, int32)
 	gtkTextBufferInsertAtCursor     func(uintptr, *byte, int32)
+	gtkTextBufferDelete             func(uintptr, *textIter, *textIter)
 	gtkTextBufferDeleteSelection    func(uintptr, int32, int32) int32
+	gtkTextBufferBeginUserAction    func(uintptr)
+	gtkTextBufferEndUserAction      func(uintptr)
 	gtkTextBufferGetTagTable        func(uintptr) uintptr
 	gtkTextBufferApplyTag           func(uintptr, uintptr, *textIter, *textIter)
 	gtkTextBufferRemoveTag          func(uintptr, uintptr, *textIter, *textIter)
@@ -73,6 +76,7 @@ var (
 	gtkAdjustmentGetPageSize        func(uintptr) float64
 	gtkEditableGetSelectionBounds   func(uintptr, *int32, *int32) int32
 	gtkEditableInsertText           func(uintptr, *byte, int32, uintptr)
+	gtkEditableDeleteText           func(uintptr, int32, int32)
 	gtkEditableSetPosition          func(uintptr, int32)
 	gtkEditableGetDelegate          func(uintptr) uintptr
 	gtkEntrySetInputPurpose         func(uintptr, int32)
@@ -121,7 +125,10 @@ func bindEditing() {
 		{&gtkTextBufferSelectRange, "gtk_text_buffer_select_range"},
 		{&gtkTextBufferInsert, "gtk_text_buffer_insert"},
 		{&gtkTextBufferInsertAtCursor, "gtk_text_buffer_insert_at_cursor"},
+		{&gtkTextBufferDelete, "gtk_text_buffer_delete"},
 		{&gtkTextBufferDeleteSelection, "gtk_text_buffer_delete_selection"},
+		{&gtkTextBufferBeginUserAction, "gtk_text_buffer_begin_user_action"},
+		{&gtkTextBufferEndUserAction, "gtk_text_buffer_end_user_action"},
 		{&gtkTextBufferGetTagTable, "gtk_text_buffer_get_tag_table"},
 		{&gtkTextBufferApplyTag, "gtk_text_buffer_apply_tag"},
 		{&gtkTextBufferRemoveTag, "gtk_text_buffer_remove_tag"},
@@ -139,6 +146,7 @@ func bindEditing() {
 		{&gtkAdjustmentGetPageSize, "gtk_adjustment_get_page_size"},
 		{&gtkEditableGetSelectionBounds, "gtk_editable_get_selection_bounds"},
 		{&gtkEditableInsertText, "gtk_editable_insert_text"},
+		{&gtkEditableDeleteText, "gtk_editable_delete_text"},
 		{&gtkEditableSetPosition, "gtk_editable_set_position"},
 		{&gtkEditableGetDelegate, "gtk_editable_get_delegate"},
 		{&gtkEntrySetInputPurpose, "gtk_entry_set_input_purpose"},
@@ -760,6 +768,69 @@ func (w *window) selectRange(v *view, r driver.TextRange) {
 	}
 	v.setting = false
 	v.fs.SetSelection(driver.TextRange{Start: unitsOf(text, start), End: unitsOf(text, end)})
+}
+
+// insertText is ItemInsertText: replaces the current selection (or inserts at
+// a collapsed caret) with text as one edit obeying single-line, MaxLength,
+// Readonly and Disabled rules, placing the caret after the inserted text,
+// reporting one EventChangeText when the text changes, and never firing paste.
+func (w *window) insertText(v *view, text string) {
+	if v == nil || v.entry == 0 || v.input.Readonly || v.input.Disabled {
+		return
+	}
+	if v.preedit.Active() {
+		w.finishPreedit(v)
+	}
+	current := w.editorText(v)
+	s, e := w.selection(v)
+	selRange := driver.TextRange{Start: unitsOf(current, s), End: unitsOf(current, e)}
+	edit, ok := driver.ApplyInsert(current, selRange, text, v.input)
+	if !ok {
+		return
+	}
+	startChar := charsOf(current, edit.Start)
+	endChar := charsOf(current, edit.End)
+	caretChar := charsOf(edit.Value, edit.Caret)
+	v.setting = true
+	if v.buffer != 0 {
+		gtkTextBufferBeginUserAction(v.buffer)
+		var si, ei textIter
+		gtkTextBufferGetIterAtOffset(v.buffer, &si, int32(startChar))
+		gtkTextBufferGetIterAtOffset(v.buffer, &ei, int32(endChar))
+		if startChar != endChar {
+			gtkTextBufferDelete(v.buffer, &si, &ei)
+		}
+		if edit.Text != "" {
+			gtkTextBufferInsert(v.buffer, uintptr(unsafe.Pointer(&si)), cstr(edit.Text), int32(len(edit.Text)))
+		}
+		var ci textIter
+		gtkTextBufferGetIterAtOffset(v.buffer, &ci, int32(caretChar))
+		gtkTextBufferSelectRange(v.buffer, &ci, &ci)
+		gtkTextBufferEndUserAction(v.buffer)
+		runtime.KeepAlive(&si)
+		runtime.KeepAlive(&ei)
+		runtime.KeepAlive(&ci)
+	} else {
+		if startChar != endChar {
+			gtkEditableDeleteText(v.entry, int32(startChar), int32(endChar))
+		}
+		at := int32(startChar)
+		if edit.Text != "" {
+			gtkEditableInsertText(v.entry, cstr(edit.Text), int32(len(edit.Text)), uintptr(unsafe.Pointer(&at)))
+		}
+		gtkEditableSelectRegion(v.entry, int32(caretChar), int32(caretChar))
+	}
+	v.setting = false
+	finalText := w.editorText(v)
+	if v.buffer != 0 {
+		w.applyBufferStyle(v, finalText)
+		v.showHint(finalText)
+	}
+	if v.fs.Edited(finalText) {
+		v.preedit.Edited()
+	}
+	w.blinkCaret(v)
+	w.reportSelection(v)
 }
 
 // reportSelection reports the user's selection in UTF-16 units.
