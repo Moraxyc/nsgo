@@ -21,6 +21,8 @@ var gst struct {
 	factoryList     func(kinds uint64, minRank uint32) uintptr
 	factoryFilter   func(list, caps uintptr, direction int32, subsetOnly int32) uintptr
 	featureListFree func(list uintptr)
+	objectGetName   func(object uintptr) uintptr
+	free            func(p uintptr)
 }
 
 // gstLoaded loads and initializes GStreamer once, reporting whether it can be used.
@@ -39,6 +41,8 @@ func gstLoaded() bool {
 			purego.RegisterLibFunc(&gst.factoryList, h, "gst_element_factory_list_get_elements")
 			purego.RegisterLibFunc(&gst.factoryFilter, h, "gst_element_factory_list_filter")
 			purego.RegisterLibFunc(&gst.featureListFree, h, "gst_plugin_feature_list_free")
+			purego.RegisterLibFunc(&gst.objectGetName, h, "gst_object_get_name")
+			purego.RegisterLibFunc(&gst.free, h, "g_free") // from GLib, which GStreamer links
 			gst.ok = gst.initCheck(0, 0, 0) != 0
 			return
 		}

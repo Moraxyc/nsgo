@@ -42,6 +42,7 @@ core.Video{Source: "https://video.example/clip.mp4", Controls: true}
 - `Headers` 在 Android、Apple 平台和 Linux 上发送 HTTP 请求头，比如 `Referer`。
 - `AudioSource` 在 Apple 平台上从单独的文件播放声音。
 - `core.CanPlayMedia("video/webm; codecs=\"vp9,opus\"")` 像浏览器的 `canPlayType` 一样回答平台的播放器能否播放某种类型：容器和列出的每种编码都能播放时为 `core.MediaProbably`，只有试了才知道时为 `core.MediaMaybe`（比如只给了容器没给编码），否则为 `core.MediaUnsupported`。Linux 由 GStreamer 回答，Windows 由 Media Foundation 回答，Apple 平台由 AVFoundation 回答，网页由浏览器回答；Android 总是回答 `core.MediaMaybe`。
+- `core.MediaDecoders` 接受同样的类型，返回负责解码的组件名称，供诊断使用：Linux 按尝试顺序列出每种编码的 GStreamer 解码器，如 `avdec_h264`；其它平台不透露选用了哪个解码器，因此返回播放器名称 `mediafoundation`、`avfoundation` 或 `browser`。类型不受支持时以及在 Android 上为空。
 - 透明视频：Apple 平台用带 alpha 的 HEVC，Linux 和支持的浏览器用带 alpha 的 VP9 WebM。保不住 alpha 时，`OnError` 收到 `Reason` 为 `core.MediaErrorAlphaUnsupported` 的 `*core.MediaError`。
 
 在 Linux 上，视频需要 GStreamer 插件，倍速需要 `scaletempo`，HTTP 需要 `souphttpsrc`。

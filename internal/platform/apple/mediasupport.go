@@ -30,3 +30,8 @@ func (mediaSupportHost) CanPlayMedia(t driver.MediaType) driver.MediaSupport {
 	}
 	return driver.MediaProbably
 }
+
+// MediaDecoders names AVFoundation, which does not say which decoder it picks.
+func (mediaSupportHost) MediaDecoders(driver.MediaType) []string {
+	return []string{"avfoundation"}
+}

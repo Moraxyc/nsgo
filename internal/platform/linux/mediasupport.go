@@ -3,6 +3,7 @@
 package linux
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
@@ -48,22 +49,22 @@ var gstContainerCaps = map[string]string{
 	"video/x-msvideo":  "video/x-msvideo",
 }
 
-// gstCodecCaps are the caps of the streams each codec of a codecs parameter names, by the codec's leading tag.
+// gstCodecCaps are the caps of the streams each codec of a codecs parameter names, by the codec's leading tag, narrow enough to leave out decoders playbin would not try: those of VP8 and VP9 with alpha, of other MPEG audio layers and of AAC in LATM.
 var gstCodecCaps = map[string]string{
 	"avc1":   "video/x-h264",
 	"avc3":   "video/x-h264",
 	"hvc1":   "video/x-h265",
 	"hev1":   "video/x-h265",
-	"vp8":    "video/x-vp8",
-	"vp9":    "video/x-vp9",
-	"vp09":   "video/x-vp9",
+	"vp8":    "video/x-vp8, codec-alpha=(boolean)false",
+	"vp9":    "video/x-vp9, codec-alpha=(boolean)false",
+	"vp09":   "video/x-vp9, codec-alpha=(boolean)false",
 	"av01":   "video/x-av1",
 	"theora": "video/x-theora",
 	"opus":   "audio/x-opus",
 	"vorbis": "audio/x-vorbis",
 	"flac":   "audio/x-flac",
-	"mp3":    "audio/mpeg, mpegversion=(int)1",
-	"mp4a":   "audio/mpeg, mpegversion=(int)4",
+	"mp3":    "audio/mpeg, mpegversion=(int)1, layer=(int)3",
+	"mp4a":   "audio/mpeg, mpegversion=(int)4, stream-format=(string)raw",
 }
 
 // CanPlayMedia needs the player element, a demuxer or parser for the container and a decoder for each codec. A type GStreamer has no caps for here is MediaMaybe, as its typefinders may still read it.
@@ -75,20 +76,41 @@ func (mediaSupportHost) CanPlayMedia(t driver.MediaType) driver.MediaSupport {
 	if !ok {
 		return driver.MediaMaybe
 	}
-	if !gstHasElement(gstDemuxer|gstParser, container) {
+	if len(gstElements(gstDemuxer|gstParser, container)) == 0 {
 		return driver.MediaUnsupported
 	}
 	if len(t.Codecs) == 0 {
 		return driver.MediaMaybe
 	}
 	for _, codec := range t.Codecs {
-		tag, _, _ := strings.Cut(strings.ToLower(codec), ".")
-		caps, ok := gstCodecCaps[tag]
-		if !ok || !gstHasElement(gstDecoder, caps) {
+		if len(gstDecoders(codec)) == 0 {
 			return driver.MediaUnsupported
 		}
 	}
 	return driver.MediaProbably
+}
+
+// MediaDecoders names the decoder elements of each of t's codecs, highest rank first, as playbin tries them.
+func (mediaSupportHost) MediaDecoders(t driver.MediaType) []string {
+	var names []string
+	for _, codec := range t.Codecs {
+		for _, name := range gstDecoders(codec) {
+			if !slices.Contains(names, name) {
+				names = append(names, name)
+			}
+		}
+	}
+	return names
+}
+
+// gstDecoders names the elements that decode codec, of a codecs parameter, none for a codec without caps here.
+func gstDecoders(codec string) []string {
+	tag, _, _ := strings.Cut(strings.ToLower(codec), ".")
+	caps, ok := gstCodecCaps[tag]
+	if !ok {
+		return nil
+	}
+	return gstElements(gstDecoder, caps)
 }
 
 // gstPlayer names the element that plays media of type t: playbin3 for video, which GTK's GstPlay and the video player build, and the classic playbin the audio player builds.
@@ -99,16 +121,24 @@ func gstPlayer(t string) string {
 	return "playbin"
 }
 
-// gstHasElement reports whether GStreamer has an element of kinds, at marginal rank or above, whose sink takes caps.
-func gstHasElement(kinds uint64, caps string) bool {
+// gstElements names GStreamer's elements of kinds, at marginal rank or above, whose sink takes caps, highest rank first.
+func gstElements(kinds uint64, caps string) []string {
 	c := gst.capsFromString(cstr(caps))
 	if c == 0 {
-		return false
+		return nil
 	}
 	defer gst.miniObjectUnref(c)
 	all := gst.factoryList(kinds, gstRankMarginal)
 	defer gst.featureListFree(all)
 	found := gst.factoryFilter(all, c, gstPadSink, 0)
 	defer gst.featureListFree(found)
-	return found != 0
+	var names []string
+	for node := found; node != 0; {
+		n := (*gListNode)(cPointer(node))
+		name := gst.objectGetName(n.data)
+		names = append(names, goString(name))
+		gst.free(name)
+		node = n.next
+	}
+	return names
 }

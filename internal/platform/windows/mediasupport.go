@@ -53,3 +53,8 @@ func (mediaSupportHost) CanPlayMedia(t driver.MediaType) driver.MediaSupport {
 	}
 	return driver.MediaSupport(answer)
 }
+
+// MediaDecoders names Media Foundation, whose media engine does not say which decoder it picks.
+func (mediaSupportHost) MediaDecoders(driver.MediaType) []string {
+	return []string{"mediafoundation"}
+}

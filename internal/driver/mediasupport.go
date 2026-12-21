@@ -25,10 +25,12 @@ func (t MediaType) String() string {
 	return t.Type + "; codecs=\"" + strings.Join(t.Codecs, ",") + "\""
 }
 
-// MediaSupportHost is set by a backend whose players say which media they play, to a value implementing MediaSupporter. core.CanPlayMedia type-asserts it, so, as with VideoFrameHost, a program that never asks links none of the probing.
+// MediaSupportHost is set by a backend whose players say which media they play, to a value implementing MediaSupporter. core.CanPlayMedia and core.MediaDecoders type-assert it, so, as with VideoFrameHost, a program that never asks links none of the probing.
 var MediaSupportHost any
 
-// MediaSupporter answers core.CanPlayMedia from any goroutine.
+// MediaSupporter answers core.CanPlayMedia and core.MediaDecoders from any goroutine.
 type MediaSupporter interface {
 	CanPlayMedia(MediaType) MediaSupport
+	// MediaDecoders names the decoders of a type CanPlayMedia does not answer MediaUnsupported, in the order they are tried, or the player where it does not say which it picks.
+	MediaDecoders(MediaType) []string
 }

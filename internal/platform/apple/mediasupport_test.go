@@ -3,6 +3,7 @@
 package apple
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
@@ -21,5 +22,8 @@ func TestCanPlayMediaFromAVFoundation(t *testing.T) {
 		if got := host.CanPlayMedia(test.t); got != test.want {
 			t.Errorf("CanPlayMedia(%s) = %d, want %d", test.t, got, test.want)
 		}
+	}
+	if got := host.MediaDecoders(driver.MediaType{Type: "video/mp4"}); !slices.Equal(got, []string{"avfoundation"}) {
+		t.Errorf("MediaDecoders(video/mp4) = %q, want avfoundation", got)
 	}
 }
