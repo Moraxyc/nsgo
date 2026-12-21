@@ -156,6 +156,9 @@ func (w *window) showSelection() {
 	ranges := map[driver.NodeID]driver.SelectionRange{}
 	if w.textSelection != nil {
 		ranges = w.textSelection.Ranges()
+		if w.focus != nil && w.textSelection.Dragging && len(ranges) != 0 {
+			w.setFocus(nil)
+		}
 		w.tellSelection(w.textSelection, false)
 	}
 	for _, v := range w.selected {

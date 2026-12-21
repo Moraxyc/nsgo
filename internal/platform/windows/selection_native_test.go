@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/internal/driver"
@@ -83,6 +84,74 @@ func TestSelectionAreaSelectsAcrossTexts(t *testing.T) {
 		if w.textSelection != nil {
 			t.Error("Escape left the selection")
 		}
+	})
+}
+
+// TestSelectionCopyAfterFieldFocus copies from a field, then from a word
+// and a drag selection without explicitly blurring the field.
+func TestSelectionCopyAfterFieldFocus(t *testing.T) {
+	if testing.Short() {
+		t.Skip("opens a window")
+	}
+	const title = "nsgo-selection-copy"
+	hwnd := startApp(t, title, func(cx *core.Scope) core.Node {
+		line := core.Style{FontSize: 16, Height: driver.Pt(32)}
+		return core.View{Children: []core.Node{
+			core.Text{Content: "Hello world", Selectable: core.SelectableOn, Style: line},
+			core.Text{Content: "More text", Selectable: core.SelectableOn, Style: line, OnPress: func(core.PressEvent) {}},
+			core.Input{Multiline: true, AutoFocus: true, DefaultValue: "draft", Style: core.Style{Height: driver.Pt(60)},
+				OnFocus: func() { cx.SetTitle(title + "|focused") }},
+		}}
+	}, 320, 200)
+	waitForTitle(t, hwnd, title+"|focused", 5*time.Second)
+	onMain(t, hwnd, func(w *window) {
+		at := driver.Point{X: 10, Y: 8}
+		w.selectPress(at, 1, false)
+		w.selectUp()
+		in := w.focusedField()
+		if in == nil {
+			t.Error("single click on text blurred the field")
+			return
+		}
+
+		keyboardState := func(proc string, state *[256]byte) bool {
+			t.Helper()
+			if ok, _, err := user32.NewProc(proc).Call(uintptr(unsafe.Pointer(state))); ok == 0 {
+				t.Error(err)
+				return false
+			}
+			return true
+		}
+		checkCopy := func(want string) {
+			t.Helper()
+			var saved [256]byte
+			if !keyboardState("GetKeyboardState", &saved) || !keyboardState("SetKeyboardState", &[256]byte{vkControl: 0x80}) {
+				return
+			}
+			defer keyboardState("SetKeyboardState", &saved)
+			sendMessage.Call(hwnd, wmKeyDown, 'C', 1)
+			if got := w.clipboard(); got != want {
+				t.Errorf("Ctrl+C copied %q, want %q", got, want)
+			}
+		}
+
+		in.selectAll()
+		checkCopy("draft")
+		in.selectRange(driver.TextRange{})
+		w.selectPress(at, 2, false)
+		w.selectUp()
+		checkCopy("Hello")
+
+		w.setFocus(in)
+		start := driver.Point{X: 1, Y: 40}
+		w.selectPress(start, 1, false)
+		if w.selectUp() || w.focusedField() != in {
+			t.Error("single click on a press target took the press or blurred the field")
+		}
+		w.selectPress(start, 1, false)
+		w.selectDrag(driver.Point{X: start.X, Y: 80})
+		w.selectUp()
+		checkCopy("More text")
 	})
 }
 
