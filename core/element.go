@@ -168,7 +168,8 @@ type View struct {
 	// zooms itself, such as a canvas; content that scrolls takes a
 	// Scroll. A scroll view inside the view takes its own first. Turns
 	// with Control held stay pinches where the platform makes them one.
-	OnWheel func(WheelEvent)
+	OnWheel         func(WheelEvent)
+	WheelActivation WheelActivation
 	// PanValues are animated values a drag on the view moves on the
 	// platform's main thread, by its translation from where they were as
 	// it began, with no engine work per move. They need no OnPan.

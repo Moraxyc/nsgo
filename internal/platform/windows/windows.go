@@ -2590,6 +2590,9 @@ func (w *window) wheelTaken(p driver.Point, delta int16, tilt bool, wParam uintp
 		return false
 	}
 	evDelta, precise, mods := wheelEventValues(delta, tilt, wParam, modifiers())
+	if !v.props.WheelActivation.Matches(precise, float64(evDelta.X), float64(evDelta.Y)) {
+		return false
+	}
 	ev := driver.Event{Kind: driver.EventWheel, ID: v.id, Phase: driver.GestureChanged, Point: v.surfacePoint(p),
 		Page: p, Delta: evDelta, Modifiers: mods, Precise: precise}
 	w.engine.Dispatch(ev)
@@ -2703,10 +2706,11 @@ func wheelTurn(under []*view, notches driver.Points, tilt bool) (*view, driver.P
 
 // preciseScroll tracks the latched target of one precise point-distance scroll gesture (GestureBegan -> GestureChanged* -> GestureEnded).
 type preciseScroll struct {
-	wheel    *view // latched OnWheel view
-	scroll   *view // latched native scroll view
-	fallback bool  // lone horizontal scroll view took a vertical delta
-	web      bool  // scrollable WebView2 under the pointer took the gesture
+	wheel        *view // latched OnWheel view
+	pendingWheel *view // OnWheel view with WheelActivation awaiting first delta
+	scroll       *view // latched native scroll view
+	fallback     bool  // lone horizontal scroll view took a vertical delta
+	web          bool  // scrollable WebView2 under the pointer took the gesture
 }
 
 // beginPreciseScroll starts a precise touchpad-style scroll gesture at at. An OnWheel view under at (not covered by a scroll view or scrollable WebView) claims the gesture and receives GestureBegan with Precise set.
@@ -2722,8 +2726,12 @@ func (w *window) beginPreciseScroll(at driver.Point) preciseScroll {
 		return preciseScroll{}
 	}
 	if v := wheelTarget(root, at); v != nil {
-		w.engine.Dispatch(preciseWheelEvent(v.id, driver.GestureBegan, v.surfacePoint(at), at, driver.Point{}, modifiers()))
-		return preciseScroll{wheel: v}
+		if v.props.WheelActivation.IsZero() {
+			w.engine.Dispatch(preciseWheelEvent(v.id, driver.GestureBegan, v.surfacePoint(at), at, driver.Point{}, modifiers()))
+			return preciseScroll{wheel: v}
+		}
+		w.stopWheelScrolls(scrollsAt(root, at, nil), nil)
+		return preciseScroll{pendingWheel: v}
 	}
 	w.stopWheelScrolls(scrollsAt(root, at, nil), nil)
 	return preciseScroll{}
@@ -2740,6 +2748,16 @@ func (w *window) stepPreciseScroll(g *preciseScroll, at, delta driver.Point) {
 			w.hostedWheel(px, py, wheelPointsToUnits(delta.X), true)
 		}
 		return
+	}
+	if g.pendingWheel != nil && (delta.X != 0 || delta.Y != 0) {
+		v := g.pendingWheel
+		g.pendingWheel = nil
+		if !v.deleted && w.view(v.id) == v && v.props.WheelActivation.Matches(true, float64(delta.X), float64(delta.Y)) {
+			g.wheel = v
+			w.engine.Dispatch(preciseWheelEvent(v.id, driver.GestureBegan, v.surfacePoint(at), at, driver.Point{}, modifiers()))
+			w.engine.Dispatch(preciseWheelEvent(v.id, driver.GestureChanged, v.surfacePoint(at), at, delta, modifiers()))
+			return
+		}
 	}
 	if g.wheel != nil {
 		if !g.wheel.deleted && w.view(g.wheel.id) == g.wheel {
@@ -2791,6 +2809,7 @@ func (w *window) endPreciseScroll(g *preciseScroll, at driver.Point) {
 			w.engine.Dispatch(preciseWheelEvent(v.id, driver.GestureEnded, v.surfacePoint(at), at, driver.Point{}, modifiers()))
 		}
 	}
+	g.pendingWheel = nil
 	g.scroll = nil
 	g.fallback = false
 	g.web = false

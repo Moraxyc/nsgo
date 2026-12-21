@@ -1906,6 +1906,63 @@ func TestShieldedTouchpadScrollOnWheelAndCleanup(t *testing.T) {
 	}
 }
 
+func TestWheelActivationFilter(t *testing.T) {
+	var events []driver.Event
+	eng := engine.Start(noopPlatform{}, func(*core.Scope) core.Node { return core.View{} }, engine.Options{
+		Event: func(_ uint32, ev driver.Event) { events = append(events, ev) },
+	})
+	t.Cleanup(eng.Close)
+
+	visible := driver.ViewStyle{Opacity: 1}
+	root := &view{id: 1, kind: driver.KindView, style: visible, frame: driver.Bounds{Size: driver.Size{Width: 300, Height: 400}}}
+	taker := &view{
+		id:     2,
+		style:  visible,
+		kind:   driver.KindView,
+		parent: root,
+		frame:  driver.Bounds{Size: driver.Size{Width: 300, Height: 400}},
+		events: 1 << driver.EventWheel,
+		props: driver.ViewProps{
+			WheelActivation: driver.WheelActivation{
+				TouchpadOnly:       true,
+				MinHorizontalRatio: 2.5,
+			},
+		},
+	}
+	root.children = []*view{taker}
+	w := &window{
+		engine:   eng,
+		root:     root.id,
+		views:    []*view{nil, root, taker},
+		animator: driver.NewAnimator(func(driver.Event) {}),
+		ticking:  true,
+	}
+
+	at := driver.Point{X: 50, Y: 60}
+	// Discrete mouse wheel passes through when TouchpadOnly is set.
+	if w.wheelTaken(0, at, 30, 0, false) {
+		t.Fatal("discrete mouse wheel should not be taken when TouchpadOnly is true")
+	}
+	// Vertical or steep diagonal touchpad scroll passes through.
+	if w.wheelTaken(0, at, 4, 10, true) {
+		t.Fatal("steep touchpad scroll should pass through to enclosing scroll view")
+	}
+	// Shallow horizontal touchpad swipe is claimed and latched.
+	if !w.wheelTaken(0, at, 15, 2, true) {
+		t.Fatal("horizontal touchpad swipe should be taken")
+	}
+	if len(events) != 1 || events[0].Phase != driver.GestureBegan || !events[0].Precise {
+		t.Fatalf("expected GestureBegan precise event, got %+v", events)
+	}
+	// Once latched, subsequent deltas stay with the taker even if slightly vertical.
+	if !w.wheelTaken(0, at, 3, 5, true) {
+		t.Fatal("latched touchpad gesture should keep going to taker")
+	}
+	if len(events) != 2 || events[1].Phase != driver.GestureChanged {
+		t.Fatalf("expected GestureChanged event, got %+v", events)
+	}
+}
+
 func TestBackdropPath(t *testing.T) {
 	root := &view{id: 1, frame: driver.Bounds{Size: driver.Size{Width: 400, Height: 300}},
 		style: driver.ViewStyle{Opacity: 1}}

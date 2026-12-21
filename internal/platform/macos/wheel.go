@@ -64,7 +64,9 @@ type wheels struct {
 	// chain is the scroll views an event is over, innermost first.
 	chain []*view
 	// taker is the view with OnWheel a gesture and its momentum go to.
-	taker *view
+	taker         *view
+	pendingTaker  *view
+	takerDeclined bool
 }
 
 // alive reports whether v is a scroll view still mounted.
@@ -499,16 +501,57 @@ type thumbDrag struct {
 func (s *surface) wheelTaken(event objc.ID) bool {
 	phase, momentum := objc.Send[uint](event, sel("phase")), objc.Send[uint](event, sel("momentumPhase"))
 	w := &s.wheels
+	dx, dy := wheelPoints(driver.Points(objc.Send[float64](event, sel("scrollingDeltaX"))),
+		driver.Points(objc.Send[float64](event, sel("scrollingDeltaY"))), objc.Send[bool](event, sel("hasPreciseScrollingDeltas")))
+	precise := phase != 0 || momentum != 0
 	if momentum == 0 && (phase == 0 || phase&(phaseBegan|phaseMayBegin) != 0) {
 		w.taker = nil
+		w.pendingTaker = nil
+		w.takerDeclined = false
 		for _, v := range s.viewsAt(event) {
 			if v.sc != nil {
 				break
 			}
 			if v.events.Has(driver.EventWheel) {
-				w.taker = v
+				if v.props.WheelActivation.IsZero() {
+					w.taker = v
+				} else if phase&phaseMayBegin != 0 || (precise && dx == 0 && dy == 0) {
+					w.pendingTaker = v
+				} else if v.props.WheelActivation.Matches(precise, float64(dx), float64(dy)) {
+					w.taker = v
+				} else {
+					w.takerDeclined = true
+				}
 				break
 			}
+		}
+	}
+	if w.takerDeclined {
+		if momentum&(phaseEnded|phaseCancelled) != 0 || (momentum == 0 && phase&(phaseEnded|phaseCancelled) != 0) {
+			w.takerDeclined = false
+		}
+		return false
+	}
+	beganFromPending := false
+	if w.taker == nil && w.pendingTaker != nil {
+		if phase&phaseMayBegin != 0 {
+			return false
+		}
+		if phase&(phaseEnded|phaseCancelled) != 0 || momentum != 0 {
+			w.pendingTaker = nil
+			return false
+		}
+		if dx == 0 && dy == 0 {
+			return false
+		}
+		v := w.pendingTaker
+		w.pendingTaker = nil
+		if int(v.id) < len(s.views) && s.views[v.id] == v && v.props.WheelActivation.Matches(precise, float64(dx), float64(dy)) {
+			w.taker = v
+			beganFromPending = true
+		} else {
+			w.takerDeclined = true
+			return false
 		}
 	}
 	v := w.taker
@@ -518,13 +561,12 @@ func (s *surface) wheelTaken(event objc.ID) bool {
 	}
 	ev := v.pointer(driver.EventWheel, event)
 	// AppKit's deltas move the content, as the event's do. Only touch surfaces report phases.
-	ev.Delta.X, ev.Delta.Y = wheelPoints(driver.Points(objc.Send[float64](event, sel("scrollingDeltaX"))),
-		driver.Points(objc.Send[float64](event, sel("scrollingDeltaY"))), objc.Send[bool](event, sel("hasPreciseScrollingDeltas")))
-	ev.Precise = phase != 0 || momentum != 0
+	ev.Delta.X, ev.Delta.Y = dx, dy
+	ev.Precise = precise
 	switch {
 	case phase&phaseMayBegin != 0:
 		return true
-	case phase&phaseBegan != 0:
+	case beganFromPending || phase&phaseBegan != 0:
 		ev.Phase = driver.GestureBegan
 	case momentum&(phaseEnded|phaseCancelled) != 0:
 		ev.Phase = driver.GestureEnded

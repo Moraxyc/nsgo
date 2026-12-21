@@ -753,6 +753,9 @@ func (w *window) wheelTaken(state uint32, p driver.Point, dx, dy float64, touchp
 			return false
 		}
 		v = under[len(under)-1]
+		if !v.props.WheelActivation.Matches(touchpad, dx, dy) {
+			return false
+		}
 		if touchpad {
 			w.wheelTaker = v
 			began = true

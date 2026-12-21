@@ -1,6 +1,7 @@
 package driver
 
 import (
+	"math"
 	"time"
 )
 
@@ -760,6 +761,40 @@ func abs(v Points) Points {
 		return -v
 	}
 	return v
+}
+
+// WheelActivation restricts which wheel or touchpad scroll gestures a view's
+// OnWheel claims before enclosing scroll views. Zero value claims every wheel
+// and touchpad scroll.
+type WheelActivation struct {
+	// TouchpadOnly ignores discrete mouse-wheel notches so enclosing scroll
+	// views handle them, considering only continuous touchpad gestures.
+	TouchpadOnly bool
+	// MinHorizontalRatio, when > 0, claims a gesture only when horizontal
+	// movement is at least MinHorizontalRatio times vertical movement
+	// (|dx| >= MinHorizontalRatio * |dy|). Steeper gestures pass through to
+	// enclosing scroll views.
+	MinHorizontalRatio float32
+}
+
+// IsZero reports whether no wheel filter is configured.
+func (a WheelActivation) IsZero() bool {
+	return !a.TouchpadOnly && a.MinHorizontalRatio <= 0
+}
+
+// Matches reports whether a wheel or touchpad scroll with delta (dx, dy)
+// satisfies a.
+func (a WheelActivation) Matches(touchpad bool, dx, dy float64) bool {
+	if a.TouchpadOnly && !touchpad {
+		return false
+	}
+	if a.MinHorizontalRatio > 0 {
+		adx, ady := math.Abs(dx), math.Abs(dy)
+		if adx == 0 || adx < float64(a.MinHorizontalRatio)*ady {
+			return false
+		}
+	}
+	return true
 }
 
 // Touch is one finger of a TouchEvent.

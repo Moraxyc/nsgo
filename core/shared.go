@@ -317,6 +317,9 @@ type (
 	// its pan, so it can share touches with the scroll views around it, as
 	// react-native-gesture-handler's offsets do.
 	PanActivation = driver.PanActivation
+	// WheelActivation restricts which wheel or touchpad scroll gestures a
+	// view's OnWheel claims before enclosing scroll views (View.WheelActivation).
+	WheelActivation = driver.WheelActivation
 	// PasteBehavior says whether an input inserts the text the user pastes.
 	PasteBehavior = driver.PasteBehavior
 	// WebDownload is a download of a web view, which OnDownload follows.

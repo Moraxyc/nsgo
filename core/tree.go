@@ -2665,7 +2665,7 @@ func (t *Tree) setViewParts(n *node, v View) {
 	n.setProps(driver.ViewProps{Role: v.Role, Label: v.Label, Hint: v.Hint, Description: v.AccessibilityDescription,
 		LiveRegion: liveRegion(v.Role, v.LiveRegion), TestID: v.TestID, MultiSelectable: v.MultiSelectable, WindowDrag: v.Desktop.WindowDrag, TouchResponder: v.Responder != nil && len(v.Responder.Claims) > 0, SelectionArea: v.Selectable, PointerEvents: v.PointerEvents, HitSlop: v.HitSlop,
 		DelayLongPress: v.DelayLongPress, NoFocus: v.NoFocus, FocusScope: v.FocusScope, Ripple: v.Android.Ripple,
-		PanActivation: v.PanActivation, PanScrollHandoff: v.PanScrollHandoff, DragFilesMove: v.Desktop.DragFilesMove,
+		PanActivation: v.PanActivation, WheelActivation: v.WheelActivation, PanScrollHandoff: v.PanScrollHandoff, DragFilesMove: v.Desktop.DragFilesMove,
 		DragValueMove: v.Desktop.DragValueMove, AcceptsValueDrop: v.Desktop.OnValueDrop != nil, DropValueTypes: dropValueTypes})
 	if v.IOS.BackdropMaterial != 0 || v.Android.Elevation != 0 || n.nodeExtra != &zeroExtra {
 		ex := n.ownExtra()
