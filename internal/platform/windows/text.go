@@ -1245,6 +1245,9 @@ type lineGroup struct {
 // textLayout is text laid out at its final size, drawn on the main
 // thread.
 type textLayout struct {
+	// Drawing changes the layout's span effects. Serialize native access
+	// with the engine's first hit test, which already holds the carets lock.
+	nativeMu    sync.Mutex
 	layout      *comObject
 	color       driver.Color
 	offsets     []int
@@ -1305,6 +1308,8 @@ func (l *textLayout) orig(u uint32) int {
 // cluster's box and bidi level at its first unit, line by line, without
 // the line's break, its y the line's box.
 func (l *textLayout) caretLines() driver.CaretLayout {
+	l.nativeMu.Lock()
+	defer l.nativeMu.Unlock()
 	out := make(driver.CaretLayout, 0, len(l.lines))
 	for _, b := range l.lines {
 		cl := driver.CaretLine{Start: l.orig(b.start), End: l.orig(b.end),
@@ -1339,7 +1344,10 @@ func (l *textLayout) Attachment(i int) (driver.Bounds, bool) {
 
 // Release implements core.TextLayout on the main thread.
 func (l *textLayout) Release() {
+	// Drop waits for a pending caretLines, so it must precede nativeMu.
 	l.carets.Drop()
+	l.nativeMu.Lock()
+	defer l.nativeMu.Unlock()
 	releaseAll(&l.layout, &l.shadowImage, &l.shadowEffect, &l.shadowList)
 	for i := range l.brushes {
 		releaseAll(&l.brushes[i])
@@ -1429,6 +1437,8 @@ func (l *textLayout) drawBackgrounds(p *painter, x, y float32, tint *driver.Colo
 
 // draw paints the glyphs and their decorations at x, y in the view.
 func (l *textLayout) draw(p *painter, x, y float32) {
+	l.nativeMu.Lock()
+	defer l.nativeMu.Unlock()
 	if l.layout == nil {
 		return
 	}
@@ -1536,6 +1546,8 @@ func (l *textLayout) fonts(i uint32) (faceMetrics, float32) {
 // TextLines implements core.LineLayout: each line's units, box and the
 // metrics of the font it starts in.
 func (l *textLayout) TextLines() []driver.TextLine {
+	l.nativeMu.Lock()
+	defer l.nativeMu.Unlock()
 	out := make([]driver.TextLine, 0, len(l.lines))
 	end := len(l.offsets) - 1
 	for _, b := range l.lines {
@@ -1558,6 +1570,8 @@ func (l *textLayout) TextLines() []driver.TextLine {
 // indexAt returns the UTF-8 offset of the character at x, y, in points
 // from the content's origin, or -1.
 func (l *textLayout) indexAt(x, y float32) int {
+	l.nativeMu.Lock()
+	defer l.nativeMu.Unlock()
 	if l.layout == nil {
 		return -1
 	}

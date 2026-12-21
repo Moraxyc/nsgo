@@ -3,11 +3,80 @@
 package windows
 
 import (
+	"sync"
+	"syscall"
 	"testing"
+	"time"
 	"unsafe"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
 )
+
+type heldTextDC struct {
+	comObject
+	drawing, resume chan struct{}
+}
+
+var heldTextDCVtbl = [128]uintptr{
+	rtDrawTextLayout: syscall.NewCallback(func(dc *heldTextDC, _, _, _, _ uintptr) uintptr {
+		close(dc.drawing)
+		<-dc.resume
+		return 0
+	}),
+}
+
+// TestTextLayoutFirstHitDuringDraw holds DrawTextLayout open while the
+// engine asks for carets, then releases the layout as soon as drawing ends.
+func TestTextLayoutFirstHitDuringDraw(t *testing.T) {
+	p := testWindow().Prepare(&driver.AttributedText{
+		Text: "link", Style: driver.TextStyle{Font: driver.Font{Size: 16}},
+	})
+	defer p.Release()
+	l := p.Layout(p.Measure(driver.Auto)).(*textLayout)
+	if l.layout == nil || len(l.groups) != 1 {
+		t.Fatal("expected a single line of text")
+	}
+	reading := make(chan struct{})
+	l.carets.Set(func() driver.CaretLayout {
+		close(reading)
+		return l.caretLines()
+	})
+	dc := &heldTextDC{comObject{vtbl: &heldTextDCVtbl}, make(chan struct{}), make(chan struct{})}
+	resume := sync.OnceFunc(func() { close(dc.resume) })
+	defer resume()
+	wait := func(done <-chan struct{}, failure string) {
+		t.Helper()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal(failure)
+		}
+	}
+	released := make(chan struct{})
+	go func() {
+		l.draw(&painter{dc: &dc.comObject, g: &gfx{brushSet: true, brushColor: l.color}}, 0, 0)
+		l.Release()
+		close(released)
+	}()
+	wait(dc.drawing, "draw did not reach DrawTextLayout")
+	hit := make(chan struct{})
+	go func() {
+		l.HitTest(driver.Point{})
+		close(hit)
+	}()
+	wait(reading, "first hit did not start reading carets")
+	select {
+	case <-hit:
+		t.Error("first hit completed while DrawTextLayout was active")
+	case <-time.After(50 * time.Millisecond):
+	}
+	resume()
+	wait(released, "release deadlocked with the first hit")
+	wait(hit, "first hit did not finish")
+	if len(l.carets.Lines()) != 1 {
+		t.Error("release lost the cached caret line")
+	}
+}
 
 func TestHiddenSpanTextRendererSkipsHiddenEffect(t *testing.T) {
 	if !shouldSkipGlyphRun(hiddenEffectObj.ptr()) {
