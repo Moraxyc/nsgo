@@ -16,7 +16,7 @@ const (
 	MaxBytes           = 4 << 20
 	MaxSide            = 4096
 	MaxPixels          = 16 << 20
-	MaxBitmapPixels    = 1 << 26
+	MaxBitmapPixels    = 12032 * 9024
 	Oversample         = 2
 	MaxOversampledSide = 1600
 	MaxFrames          = 600

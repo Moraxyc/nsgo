@@ -134,7 +134,7 @@ if err == nil {
 }
 ```
 
-- `DecodeImageOptions.MaxEdge` bounds the longer side in pixels, and `MaxPixels` limits the source pixels before scaling, to at most `1 << 26` on every platform (`1 << 26` when zero or more).
+- `DecodeImageOptions.MaxEdge` bounds the longer side in pixels, and `MaxPixels` limits the source pixels before scaling, to at most `12032 * 9024` on every platform, which a 108-megapixel photo fits (that limit when zero or more).
 - `DecodedImage` carries the `Image` and its original `Width` and `Height`.
 - A failure wraps `core.ImageDecode`, or `core.ImageNetwork` for a file that could not be read, as image loading's do; `errors.Is` still matches `core.ErrImageDecodeUnsupported` and `core.ErrImageTooLarge`.
 - Linux and Windows also read BMP.

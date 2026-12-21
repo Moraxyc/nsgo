@@ -222,8 +222,8 @@ const (
 	// decode their first frame only.
 	maxAnimationBytes = 48 << 20
 	// maxBitmapPixels bounds a decoded bitmap, matching
-	// imagedecode.MaxBitmapPixels (64 Mi pixels): larger ones are refused.
-	maxBitmapPixels = 1 << 26
+	// imagedecode.MaxBitmapPixels: larger ones are refused.
+	maxBitmapPixels = 12032 * 9024
 )
 
 // checkBitmapSize refuses a bitmap without pixels or over maxBitmapPixels,

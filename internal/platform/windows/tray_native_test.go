@@ -181,8 +181,8 @@ func TestDrawnTrayRefreshesAfterImageLoad(t *testing.T) {
 }
 
 // TestIconFromPNGRefusesOversizedPNGWithoutDecoding keeps a header-only PNG
-// claiming 9000x9000 (81M pixels, past imagedecode.MaxBitmapPixels) from
-// allocating its claimed 324MiB bitmap before the decode fails.
+// claiming 11000x11000 (121M pixels, past imagedecode.MaxBitmapPixels) from
+// allocating its claimed 462MiB bitmap before the decode fails.
 func TestIconFromPNGRefusesOversizedPNGWithoutDecoding(t *testing.T) {
 	var stream bytes.Buffer
 	zw := zlib.NewWriter(&stream)
@@ -204,8 +204,8 @@ func TestIconFromPNGRefusesOversizedPNGWithoutDecoding(t *testing.T) {
 		return out.Bytes()
 	}
 	ihdr := make([]byte, 13)
-	binary.BigEndian.PutUint32(ihdr[0:4], 9000)
-	binary.BigEndian.PutUint32(ihdr[4:8], 9000)
+	binary.BigEndian.PutUint32(ihdr[0:4], 11000)
+	binary.BigEndian.PutUint32(ihdr[4:8], 11000)
 	ihdr[8] = 8
 	ihdr[9] = 6
 	var data bytes.Buffer

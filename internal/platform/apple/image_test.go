@@ -713,15 +713,15 @@ func makeOversizedGIF(w, h uint16) []byte {
 }
 
 func TestCheckBitmapSizeAndAnimatedFramesFit(t *testing.T) {
-	if err := checkBitmapSize(8192, 8192); err != nil {
-		t.Fatalf("8192x8192 rejected: %v", err)
+	if err := checkBitmapSize(12032, 9024); err != nil {
+		t.Fatalf("12032x9024 rejected: %v", err)
 	}
 	for _, tc := range []struct {
 		name      string
 		w, h      float64
 		wantLarge bool
 	}{
-		{"one row over maxBitmapPixels", 8192, 8193, true},
+		{"one row over maxBitmapPixels", 12032, 9025, true},
 		{"65535x65535", 65535, 65535, true},
 		{"huge float overflow", 1e200, 1e200, true},
 		{"zero width", 0, 10, false},
@@ -755,7 +755,7 @@ func TestCheckBitmapSizeAndAnimatedFramesFit(t *testing.T) {
 
 func TestDecodeRejectsOversizedBitmapWhenMaxPixelsZero(t *testing.T) {
 	ctx := context.Background()
-	hugePNG := makeValidOversizedPNG(t, 9000, 9000)
+	hugePNG := makeValidOversizedPNG(t, 11000, 11000)
 
 	requests := []struct {
 		name string
@@ -764,10 +764,10 @@ func TestDecodeRejectsOversizedBitmapWhenMaxPixelsZero(t *testing.T) {
 		{"still request (LoadStillImage / DecodeStillRGBA)", request{scale: 1, ratio: 1, still: true}},
 		{"pre-layout request (0x0 view)", request{scale: 1, ratio: 1}},
 		{"nearest sampling (forces maxPixels == 0)", request{scale: 1, ratio: 1, view: CGSize{Width: 100, Height: 100}, sampling: driver.ImageSamplingNearest}},
-		{"oversized limit (> maxBitmapPixels)", request{scale: 1, ratio: 1, limit: 8500}},
+		{"oversized limit (> maxBitmapPixels)", request{scale: 1, ratio: 1, limit: 10500}},
 	}
 	for _, rCase := range requests {
-		t.Run("9000x9000 PNG/"+rCase.name, func(t *testing.T) {
+		t.Run("11000x11000 PNG/"+rCase.name, func(t *testing.T) {
 			d, err := decode(ctx, hugePNG, rCase.req)
 			if err == nil {
 				d.release()
@@ -798,7 +798,7 @@ func TestDecodeRejectsOversizedBitmapWhenMaxPixelsZero(t *testing.T) {
 	// Downscaling via request.limit keeps the decoded bitmap within maxBitmapPixels.
 	scaled, err := decode(ctx, hugePNG, request{scale: 1, ratio: 1, still: true, limit: 100})
 	if err != nil {
-		t.Fatalf("bounded decode of 9000x9000 PNG failed: %v", err)
+		t.Fatalf("bounded decode of 11000x11000 PNG failed: %v", err)
 	}
 	defer scaled.release()
 	if cgImageGetWidth(scaled.image) != 100 || cgImageGetHeight(scaled.image) != 100 {

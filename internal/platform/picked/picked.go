@@ -92,8 +92,8 @@ func Photo(r driver.PickRequest, pix []byte, width, height, stride int) (driver.
 }
 
 // maxBitmapPixels bounds a picked image decoded for scaling or re-encoding,
-// matching imagedecode.MaxBitmapPixels (64 Mi pixels).
-const maxBitmapPixels = 1 << 26
+// matching imagedecode.MaxBitmapPixels.
+const maxBitmapPixels = 12032 * 9024
 
 func withinPixelBudget(w, h int) bool {
 	if w <= 0 || h <= 0 {

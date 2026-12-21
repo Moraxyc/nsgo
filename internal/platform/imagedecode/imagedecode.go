@@ -50,8 +50,9 @@ const (
 	// larger is drawn smaller, keeping its aspect ratio.
 	MaxPixels = svgdecode.MaxPixels
 	// MaxBitmapPixels is the most pixels of a still bitmap: a
-	// 48-megapixel photo fits. Larger ones are refused.
-	MaxBitmapPixels = 1 << 26
+	// 108-megapixel photo, 12000 by 9000 with some padding, fits.
+	// Larger ones are refused.
+	MaxBitmapPixels = 12032 * 9024
 	// Oversample is how many pixels per point Decode draws an SVG at
 	// when Options asks for no size.
 	Oversample = svgdecode.Oversample

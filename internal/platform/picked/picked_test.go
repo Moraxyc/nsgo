@@ -210,11 +210,11 @@ func pngHeaderOnly(w, h uint32) []byte {
 }
 
 func TestPrepareSkipsDecodeOverPixelBudget(t *testing.T) {
-	if !withinPixelBudget(8192, 8192) {
-		t.Fatal("8192x8192 should fit within maxBitmapPixels")
+	if !withinPixelBudget(12032, 9024) {
+		t.Fatal("12032x9024 should fit within maxBitmapPixels")
 	}
 	for _, bad := range [][2]int{
-		{8193, 8192},
+		{12033, 9024},
 		{60000, 60000},
 		{0, 100},
 		{100, 0},

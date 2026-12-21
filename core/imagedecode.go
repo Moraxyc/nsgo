@@ -23,7 +23,7 @@ var (
 type DecodeImageOptions struct {
 	// MaxEdge bounds the longer side in pixels. Zero or less keeps the source size.
 	MaxEdge int
-	// MaxPixels limits source pixels before scaling, to at most 1 << 26 on every platform: zero, less or more uses 1 << 26.
+	// MaxPixels limits source pixels before scaling, to at most 12032 × 9024 on every platform: zero, less or more uses that limit.
 	MaxPixels int64
 }
 
@@ -132,7 +132,7 @@ func (opts DecodeImageOptions) normalized() DecodeImageOptions {
 }
 
 // maxDecodePixels is the most source pixels a headless decode takes on any platform, the bitmap limit of the Go decoders that back the native ones (imagedecode.MaxBitmapPixels).
-const maxDecodePixels = 1 << 26
+const maxDecodePixels = 12032 * 9024
 
 func (opts DecodeImageOptions) result(d driver.DecodedImage, err error) (DecodedImage, error) {
 	if err != nil {

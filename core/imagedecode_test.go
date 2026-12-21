@@ -87,8 +87,8 @@ func TestDecodeImageScalesAndValidatesFiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DecodeImage: %v", err)
 	}
-	if gotMaxEdge != 4 || gotMaxPixels != 1<<26 {
-		t.Fatalf("host args = (%d, %d), want (4, %d)", gotMaxEdge, gotMaxPixels, int64(1<<26))
+	if gotMaxEdge != 4 || gotMaxPixels != maxDecodePixels {
+		t.Fatalf("host args = (%d, %d), want (4, %d)", gotMaxEdge, gotMaxPixels, int64(maxDecodePixels))
 	}
 	if d.Width != 800 || d.Height != 400 {
 		t.Fatalf("original size = %dx%d, want 800x400", d.Width, d.Height)
@@ -159,17 +159,17 @@ func TestDecodeImageClassifiesErrors(t *testing.T) {
 	}
 }
 
-// MaxPixels only tightens the limit: above 1 << 26 every platform still takes at most 1 << 26.
+// MaxPixels only tightens the limit: above maxDecodePixels every platform still takes at most that many, which a 108-megapixel photo fits.
 func TestDecodeImageCapsMaxPixels(t *testing.T) {
 	var got int64
 	withImageDecodeHost(t, &fakeImageDecoder{decode: func(_ context.Context, _ []byte, _ int, maxPixels int64) (driver.DecodedImage, error) {
 		got = maxPixels
 		return driver.DecodedImage{Image: image.NewRGBA(image.Rect(0, 0, 1, 1))}, nil
 	}})
-	for _, ask := range []int64{0, -1, 1 << 30, 100} {
-		want := min(ask, 1<<26)
+	for _, ask := range []int64{0, -1, 1 << 30, 100, 12000 * 9000} {
+		want := min(ask, maxDecodePixels)
 		if ask <= 0 {
-			want = 1 << 26
+			want = maxDecodePixels
 		}
 		if _, err := DecodeImage(context.Background(), []byte("x"), DecodeImageOptions{MaxPixels: ask}); err != nil || got != want {
 			t.Errorf("MaxPixels %d gave the decoder %d (%v), want %d", ask, got, err, want)

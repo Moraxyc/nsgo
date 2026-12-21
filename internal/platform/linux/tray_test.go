@@ -143,10 +143,10 @@ func TestTrayIconIsStraightARGB(t *testing.T) {
 }
 
 // TestTrayIconRefusesOversizedPNGWithoutDecoding keeps a header-only PNG
-// claiming 9000x9000 (81M pixels, past imagedecode.MaxBitmapPixels) from
-// allocating its claimed 324MiB bitmap before the decode fails.
+// claiming 11000x11000 (121M pixels, past imagedecode.MaxBitmapPixels) from
+// allocating its claimed 462MiB bitmap before the decode fails.
 func TestTrayIconRefusesOversizedPNGWithoutDecoding(t *testing.T) {
-	data := oversizedTrayPNG(t, 9000, 9000)
+	data := oversizedTrayPNG(t, 11000, 11000)
 	var before, after runtime.MemStats
 	runtime.GC()
 	runtime.ReadMemStats(&before)

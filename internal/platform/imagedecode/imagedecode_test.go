@@ -207,9 +207,9 @@ func TestDecodeRefusesHugeBitmaps(t *testing.T) {
 	var buf bytes.Buffer
 	png.Encode(&buf, image.NewGray(image.Rect(0, 0, 1, 1)))
 	data := buf.Bytes()
-	// Claim 10000×10000 pixels in IHDR, with its checksum fixed.
-	binary.BigEndian.PutUint32(data[16:], 10000)
-	binary.BigEndian.PutUint32(data[20:], 10000)
+	// Claim 11000×11000 pixels in IHDR, with its checksum fixed.
+	binary.BigEndian.PutUint32(data[16:], 11000)
+	binary.BigEndian.PutUint32(data[20:], 11000)
 	binary.BigEndian.PutUint32(data[29:], crc32.ChecksumIEEE(data[12:29]))
 	if _, err := Decode(data, Options{}); !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("err = %v, want ErrTooLarge", err)

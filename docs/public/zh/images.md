@@ -109,7 +109,7 @@ if err == nil {
 }
 ```
 
-- `DecodeImageOptions.MaxEdge` 限制长边的像素数，`MaxPixels` 限制缩放前的源像素数，在所有平台上最多为 `1 << 26`（为零或更大时用 `1 << 26`）。
+- `DecodeImageOptions.MaxEdge` 限制长边的像素数，`MaxPixels` 限制缩放前的源像素数，在所有平台上最多为 `12032 * 9024`，容得下 1.08 亿像素的照片（为零或更大时用这个上限）。
 - `DecodedImage` 包含 `Image` 以及原始的 `Width` 和 `Height`。
 - 失败时的错误包装 `core.ImageDecode`，文件读取失败时包装 `core.ImageNetwork`，和图片加载的错误一致；`errors.Is` 仍能匹配 `core.ErrImageDecodeUnsupported` 和 `core.ErrImageTooLarge`。
 - Linux 和 Windows 还能读取 BMP。
