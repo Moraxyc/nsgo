@@ -205,6 +205,7 @@ var (
 	gtkWidgetSetCursorFromName             func(uintptr, *byte)
 	gdkCursorNewFromTexture                func(uintptr, int32, int32, uintptr) uintptr
 	gdkCursorNewFromName                   func(*byte, uintptr) uintptr
+	gdkSurfaceSetCursor                    func(uintptr, uintptr)
 	gtkWidgetActivate                      func(uintptr) int32
 	gtkNativeGetSurface                    func(uintptr) uintptr
 	gtkBoxNew                              func(int32, int32) uintptr
@@ -622,6 +623,7 @@ func bind() {
 	purego.RegisterLibFunc(&gtkWidgetSetCursorFromName, gtkLib, "gtk_widget_set_cursor_from_name")
 	purego.RegisterLibFunc(&gdkCursorNewFromTexture, gtkLib, "gdk_cursor_new_from_texture")
 	purego.RegisterLibFunc(&gdkCursorNewFromName, gtkLib, "gdk_cursor_new_from_name")
+	purego.RegisterLibFunc(&gdkSurfaceSetCursor, gtkLib, "gdk_surface_set_cursor")
 	purego.RegisterLibFunc(&gtkWidgetActivate, gtkLib, "gtk_widget_activate")
 	purego.RegisterLibFunc(&gtkNativeGetSurface, gtkLib, "gtk_native_get_surface")
 	purego.RegisterLibFunc(&gtkBoxNew, gtkLib, "gtk_box_new")

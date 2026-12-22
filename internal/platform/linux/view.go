@@ -477,15 +477,51 @@ func (w *window) updatePointerCursor() {
 		// Already showing this custom cursor.
 	case customCur != 0:
 		gtkWidgetSetCursor(w.surface, customCur)
+		if w.pointerState&gdkButtonsMask != 0 {
+			w.setGdkSurfaceCursor(customCur)
+		}
 		w.surfaceCursor, w.surfaceCursorKey, w.surfaceCursorSet = cursor, customKey, true
 	case w.surfaceCursorSet && w.surfaceCursorKey == "" && cursor == w.surfaceCursor:
 		// GTK makes a new cursor for every name it is given.
 	case cursor == driver.CursorAuto:
 		gtkWidgetSetCursorFromName(w.surface, nil)
+		if w.pointerState&gdkButtonsMask != 0 {
+			w.setGdkSurfaceCursor(0)
+		}
 		w.surfaceCursor, w.surfaceCursorKey, w.surfaceCursorSet = cursor, "", true
 	default:
-		gtkWidgetSetCursorFromName(w.surface, cstr(cursor.Name()))
+		name := cursor.Name()
+		gtkWidgetSetCursorFromName(w.surface, cstr(name))
+		if w.pointerState&gdkButtonsMask != 0 {
+			w.setGdkSurfaceCursorName(name)
+		}
 		w.surfaceCursor, w.surfaceCursorKey, w.surfaceCursorSet = cursor, "", true
+	}
+}
+
+// setGdkSurfaceCursor applies cur directly to the underlying GdkSurface.
+// GTK4 defers gtk_widget_set_cursor updates on w.surface while a pointer
+// button is held down (implicit grab) until button release, so dragging
+// transitions such as grab -> grabbing must update the GdkSurface directly.
+func (w *window) setGdkSurfaceCursor(cur uintptr) {
+	if w.surface == 0 || gtkWidgetGetNative == nil || gtkNativeGetSurface == nil || gdkSurfaceSetCursor == nil {
+		return
+	}
+	if native := gtkWidgetGetNative(w.surface); native != 0 {
+		if surf := gtkNativeGetSurface(native); surf != 0 {
+			gdkSurfaceSetCursor(surf, cur)
+		}
+	}
+}
+
+func (w *window) setGdkSurfaceCursorName(name string) {
+	if gdkCursorNewFromName == nil {
+		return
+	}
+	cur := gdkCursorNewFromName(cstr(name), 0)
+	w.setGdkSurfaceCursor(cur)
+	if cur != 0 && gObjectUnref != nil {
+		gObjectUnref(cur)
 	}
 }
 
@@ -496,6 +532,9 @@ func (w *window) setSurfaceCursorName(key, name string) {
 		return
 	}
 	gtkWidgetSetCursorFromName(w.surface, cstr(name))
+	if w.pointerState&gdkButtonsMask != 0 {
+		w.setGdkSurfaceCursorName(name)
+	}
 	w.surfaceCursor, w.surfaceCursorKey, w.surfaceCursorSet = driver.CursorAuto, key, true
 }
 

@@ -1116,6 +1116,116 @@ func TestResizeEdgeCursorPrecedence(t *testing.T) {
 	}
 }
 
+func TestUpdatePointerCursorUpdatesGdkSurfaceWhileButtonHeld(t *testing.T) {
+	prevMax := gtkWindowIsMaximized
+	prevFull := gtkWindowIsFullscreen
+	prevW := gtkWidgetGetWidth
+	prevH := gtkWidgetGetHeight
+	prevSetName := gtkWidgetSetCursorFromName
+	prevSetCur := gtkWidgetSetCursor
+	prevGetNative := gtkWidgetGetNative
+	prevGetSurf := gtkNativeGetSurface
+	prevCursorFromName := gdkCursorNewFromName
+	prevSurfSetCursor := gdkSurfaceSetCursor
+	prevUnref := gObjectUnref
+	t.Cleanup(func() {
+		gtkWindowIsMaximized = prevMax
+		gtkWindowIsFullscreen = prevFull
+		gtkWidgetGetWidth = prevW
+		gtkWidgetGetHeight = prevH
+		gtkWidgetSetCursorFromName = prevSetName
+		gtkWidgetSetCursor = prevSetCur
+		gtkWidgetGetNative = prevGetNative
+		gtkNativeGetSurface = prevGetSurf
+		gdkCursorNewFromName = prevCursorFromName
+		gdkSurfaceSetCursor = prevSurfSetCursor
+		gObjectUnref = prevUnref
+	})
+
+	cstrString := func(p *byte) string {
+		if p == nil {
+			return ""
+		}
+		var b []byte
+		for i := 0; ; i++ {
+			c := *(*byte)(unsafe.Add(unsafe.Pointer(p), i))
+			if c == 0 {
+				return string(b)
+			}
+			b = append(b, c)
+		}
+	}
+
+	gtkWindowIsMaximized = func(uintptr) int32 { return 0 }
+	gtkWindowIsFullscreen = func(uintptr) int32 { return 0 }
+	gtkWidgetGetWidth = func(uintptr) int32 { return 800 }
+	gtkWidgetGetHeight = func(uintptr) int32 { return 600 }
+	gtkWidgetGetNative = func(uintptr) uintptr { return 200 }
+	gtkNativeGetSurface = func(uintptr) uintptr { return 300 }
+
+	var widgetCursor string
+	gtkWidgetSetCursorFromName = func(_ uintptr, name *byte) { widgetCursor = cstrString(name) }
+	gtkWidgetSetCursor = func(uintptr, uintptr) {}
+
+	cursorByHandle := map[uintptr]string{}
+	nextCur := uintptr(500)
+	gdkCursorNewFromName = func(name *byte, _ uintptr) uintptr {
+		nextCur++
+		cursorByHandle[nextCur] = cstrString(name)
+		return nextCur
+	}
+	var unrefCount int
+	gObjectUnref = func(uintptr) { unrefCount++ }
+	var surfCalls []string
+	gdkSurfaceSetCursor = func(surf, cur uintptr) {
+		if surf != 300 {
+			t.Errorf("gdkSurfaceSetCursor surf = %d, want 300", surf)
+		}
+		surfCalls = append(surfCalls, cursorByHandle[cur])
+	}
+
+	root := &view{
+		id:     1,
+		widget: 101,
+		kind:   driver.KindView,
+		style:  driver.ViewStyle{Opacity: 1, Cursor: driver.CursorGrab},
+		frame:  driver.Bounds{Size: driver.Size{Width: 800, Height: 600}},
+	}
+	w := &window{
+		win:         1,
+		surface:     100,
+		kind:        driver.SurfaceWindow,
+		root:        root.id,
+		views:       []*view{nil, root},
+		pointerIn:   true,
+		lastPointer: driver.Point{X: 400, Y: 300},
+	}
+
+	// Normal hover (no button held): only gtkWidgetSetCursorFromName runs.
+	w.updatePointerCursor()
+	if widgetCursor != "grab" || len(surfCalls) != 0 {
+		t.Fatalf("hover: widget=%q surfCalls=%v, want widget=grab surfCalls=[]", widgetCursor, surfCalls)
+	}
+
+	// Left button held while dragging: changing to CursorGrabbing flushes to GdkSurface.
+	w.pointerState = gdkButton1
+	root.style.Cursor = driver.CursorGrabbing
+	w.updatePointerCursor()
+	if widgetCursor != "grabbing" || len(surfCalls) != 1 || surfCalls[0] != "grabbing" {
+		t.Fatalf("drag: widget=%q surfCalls=%v, want widget=grabbing surfCalls=[grabbing]", widgetCursor, surfCalls)
+	}
+	if unrefCount != 1 {
+		t.Fatalf("unrefCount = %d, want 1", unrefCount)
+	}
+
+	// Clearing back to CursorAuto while button is held clears GdkSurface too.
+	root.style.Cursor = driver.CursorAuto
+	w.updatePointerCursor()
+	if widgetCursor != "" || len(surfCalls) != 2 || surfCalls[1] != "" {
+		t.Fatalf("auto while held: widget=%q surfCalls=%v, want widget=\"\" surfCalls=[grabbing \"\"]", widgetCursor, surfCalls)
+	}
+}
+
 func TestSelectableTextCursorFollowsGlyphs(t *testing.T) {
 	prevSetName := gtkWidgetSetCursorFromName
 	prevSetCur := gtkWidgetSetCursor
