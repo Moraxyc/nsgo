@@ -158,3 +158,54 @@ func TestElementInputReadsConfigurationFunctionsOnEachSet(t *testing.T) {
 		t.Fatalf("static configuration after functions removed = %+v", config)
 	}
 }
+
+func TestInputConfigurationFunctionsKeepTheField(t *testing.T) {
+	var reveal *Signal[bool]
+	field := func(id string) Input {
+		return Input{TestID: id,
+			MaskedFunc: func() bool { return !reveal.Get() },
+			ReturnKeyTypeFunc: func() ReturnKeyType {
+				if reveal.Get() {
+					return ReturnKeyDone
+				}
+				return ReturnKeySend
+			},
+			SubmitBehaviorFunc: func() SubmitBehavior {
+				if reveal.Get() {
+					return SubmitBehaviorNewline
+				}
+				return SubmitBehaviorSubmit
+			}}
+	}
+	var element *Element
+	h := newHost(t, Size{Width: 200, Height: 200}, func(cx *Scope) Node {
+		reveal = NewSignal(cx, false)
+		element = NewElement(cx, field("element"))
+		return View{Children: []Node{element, field("mounted")}}
+	})
+	check := func(masked bool, key ReturnKeyType, submit SubmitBehavior) {
+		t.Helper()
+		for _, name := range []string{"element", "mounted"} {
+			if c := h.find(name).input.config; c.Masked != masked || c.ReturnKey != key || c.SubmitBehavior != submit {
+				t.Errorf("%s config = %+v, want masked %v, return key %v and submit %v", name, c, masked, key, submit)
+			}
+		}
+	}
+	h.commit()
+	check(true, ReturnKeySend, SubmitBehaviorSubmit)
+	id := h.find("mounted").id
+	reveal.Set(true)
+	element.Set(field("element"))
+	batch := h.commit()
+	check(false, ReturnKeyDone, SubmitBehaviorNewline)
+	if h.find("mounted").id != id {
+		t.Error("the field was made again")
+	}
+	sent := false
+	for _, item := range batch.Items {
+		sent = sent || item.Kind == driver.ItemInput && item.ID == id
+	}
+	if !sent {
+		t.Error("the change was not sent to the platform")
+	}
+}

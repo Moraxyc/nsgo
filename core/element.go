@@ -591,10 +591,14 @@ type Input struct {
 	Invalid                      func() bool
 	// Role is what it is for assistive technology, a text field when 0; RoleSearchField keeps it a text field that reads as a search field.
 	Role Role
-	// ReadonlyFunc and KeyboardTypeFunc are Readonly and KeyboardType
-	// following what they read.
-	ReadonlyFunc     func() bool
-	KeyboardTypeFunc func() KeyboardType
+	// These are Masked, Readonly, KeyboardType, ReturnKeyType and
+	// SubmitBehavior following what they read, so a field changes them
+	// where it is, with its text, selection and focus.
+	MaskedFunc         func() bool
+	ReadonlyFunc       func() bool
+	KeyboardTypeFunc   func() KeyboardType
+	ReturnKeyTypeFunc  func() ReturnKeyType
+	SubmitBehaviorFunc func() SubmitBehavior
 	// AccessibilityValue, AccessibilityActions and OnAccessibilityAction
 	// are as a View's, for a field that is a spin button.
 	AccessibilityValue       func() AccessibilityValue

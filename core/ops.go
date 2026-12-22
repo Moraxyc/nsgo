@@ -497,18 +497,27 @@ func (t *Tree) setInput(n *node, v Input) {
 	if v.PlaceholderFunc != nil {
 		placeholder = v.PlaceholderFunc()
 	}
-	readonly, keyboardType := v.Readonly, v.KeyboardType
+	masked, readonly, keyboardType, returnKey, submit := v.Masked, v.Readonly, v.KeyboardType, v.ReturnKeyType, v.SubmitBehavior
+	if v.MaskedFunc != nil {
+		masked = v.MaskedFunc()
+	}
 	if v.ReadonlyFunc != nil {
 		readonly = v.ReadonlyFunc()
 	}
 	if v.KeyboardTypeFunc != nil {
 		keyboardType = v.KeyboardTypeFunc()
 	}
+	if v.ReturnKeyTypeFunc != nil {
+		returnKey = v.ReturnKeyTypeFunc()
+	}
+	if v.SubmitBehaviorFunc != nil {
+		submit = v.SubmitBehaviorFunc()
+	}
 	in.ownBar, in.hideIndicator, in.onScroll = v.Bar, v.HideIndicator, v.OnScroll
 	hideIndicator := v.Multiline && (v.HideIndicator || in.config.HideIndicator && in.barHost != nil)
-	in.config = driver.InputConfig{Placeholder: placeholder, Masked: v.Masked, Readonly: readonly,
+	in.config = driver.InputConfig{Placeholder: placeholder, Masked: masked, Readonly: readonly,
 		KeyboardType: keyboardType, Multiline: v.Multiline, MaxLength: max(v.MaxLength, 0),
-		SubmitBehavior: v.SubmitBehavior, ReturnKey: v.ReturnKeyType, AutoCapitalize: v.AutoCapitalize,
+		SubmitBehavior: submit, ReturnKey: returnKey, AutoCapitalize: v.AutoCapitalize,
 		NoAutoCorrect: v.NoAutoCorrect, AutoComplete: v.AutoComplete, KeyboardAppearance: v.IOS.KeyboardAppearance,
 		HideCaret: v.HideCaret, HideIndicator: hideIndicator, PasteBehavior: v.PasteBehavior, Disabled: read(v.Disabled),
 		ReportTextCommands: v.OnTextCommand != nil, ReportCaretDrag: v.OnCaretDrag != nil}

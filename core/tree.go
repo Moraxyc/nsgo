@@ -2934,6 +2934,19 @@ func (t *Tree) inputSourced(v Input) (focus, blur func()) {
 		}
 }
 
+// bindInputConfig has dst, a part of input n's config that changes no layout, follow fn.
+func bindInputConfig[T comparable](t *Tree, cx *Scope, n *node, fn func() T, dst *T) {
+	if fn == nil {
+		return
+	}
+	cx.renderEffect(func() {
+		if v := fn(); v != *dst {
+			*dst = v
+			t.touch(n)
+		}
+	})
+}
+
 func (t *Tree) mountInput(cx *Scope, parent *node, v Input) {
 	n := t.newNode(driver.KindInput, parent, cx)
 	t.setLabels(n, nil, v.LabelledBy)
@@ -3007,22 +3020,11 @@ func (t *Tree) mountInput(cx *Scope, parent *node, v Input) {
 			}
 		})
 	}
-	if v.ReadonlyFunc != nil {
-		cx.renderEffect(func() {
-			if r := v.ReadonlyFunc(); r != in.config.Readonly {
-				in.config.Readonly = r
-				t.touch(n)
-			}
-		})
-	}
-	if v.KeyboardTypeFunc != nil {
-		cx.renderEffect(func() {
-			if k := v.KeyboardTypeFunc(); k != in.config.KeyboardType {
-				in.config.KeyboardType = k
-				t.touch(n)
-			}
-		})
-	}
+	bindInputConfig(t, cx, n, v.MaskedFunc, &in.config.Masked)
+	bindInputConfig(t, cx, n, v.ReadonlyFunc, &in.config.Readonly)
+	bindInputConfig(t, cx, n, v.KeyboardTypeFunc, &in.config.KeyboardType)
+	bindInputConfig(t, cx, n, v.ReturnKeyTypeFunc, &in.config.ReturnKey)
+	bindInputConfig(t, cx, n, v.SubmitBehaviorFunc, &in.config.SubmitBehavior)
 	if v.SelectedRange != nil {
 		// After the value, which the commit sends before its commands.
 		cx.renderEffect(func() {
