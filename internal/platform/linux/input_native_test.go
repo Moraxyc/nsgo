@@ -882,3 +882,90 @@ func TestProgrammaticValuePreservesCaret(t *testing.T) {
 	waitForTitle(t, w, title+"|note|abcdef|hello there again")
 	checkSel("multiline-end", 17, 17)
 }
+
+// TestInputSelectionAndPlaceholderColors checks that the CSS stripping an
+// editor's native box does not override its SelectionColor or PlaceholderColor
+// on either single-line GtkEntry or multiline GtkTextView.
+func TestInputSelectionAndPlaceholderColors(t *testing.T) {
+	if testing.Short() {
+		t.Skip("opens a window")
+	}
+	for _, multiline := range []bool{false, true} {
+		t.Run(fmt.Sprintf("multiline=%t", multiline), func(t *testing.T) {
+			title := fmt.Sprintf("nsgo-native-input-colors-%t", multiline)
+			inputRef := new(core.Ref)
+			var root *core.Scope
+			w := startTestWindow(t, func(cx *core.Scope) core.Node {
+				root = cx
+				cx.SetTitle(title)
+				return core.View{
+					Style: core.Style{Width: driver.Pt(320), Height: driver.Pt(160), Padding: driver.All(10), Background: driver.RGB(0xffffff)},
+					Children: []core.Node{
+						core.Input{
+							Ref:          inputRef,
+							DefaultValue: "selected text",
+							Multiline:    multiline,
+							AutoFocus:    true,
+							Style: core.Style{
+								Width:          driver.Pt(280),
+								Height:         driver.Pt(50),
+								FontSize:       18,
+								Color:          driver.RGB(0x000000),
+								SelectionColor: driver.RGBA(0x00ff00, 0.5),
+							},
+						},
+						core.Input{
+							Placeholder: "MMMMM",
+							Multiline:   multiline,
+							Style: core.Style{
+								Width:            driver.Pt(280),
+								Height:           driver.Pt(50),
+								FontSize:         18,
+								Color:            driver.RGB(0x000000),
+								PlaceholderColor: driver.RGB(0xff0000),
+							},
+						},
+					},
+				}
+			}, Options{Title: title, Width: 320, Height: 160})
+			waitForTitle(t, w, title)
+
+			// Select the first input's text so GTK paints its selection highlight.
+			root.Post(func() {
+				inputRef.Focus()
+				inputRef.SetSelection(0, len("selected text"))
+			})
+
+			hasGreen := func(p pixels) bool {
+				count := 0
+				for y := 0; y < p.height; y++ {
+					for x := 0; x < p.width; x++ {
+						px := p.data[y*p.stride+x*4 : y*p.stride+x*4+4]
+						b, g, r := int(px[0]), int(px[1]), int(px[2])
+						if g-r > 40 && g-b > 40 {
+							count++
+						}
+					}
+				}
+				return count >= 20
+			}
+			hasRed := func(p pixels) bool {
+				count := 0
+				for y := 0; y < p.height; y++ {
+					for x := 0; x < p.width; x++ {
+						px := p.data[y*p.stride+x*4 : y*p.stride+x*4+4]
+						b, g, r := int(px[0]), int(px[1]), int(px[2])
+						if r-g > 40 && r-b > 40 {
+							count++
+						}
+					}
+				}
+				return count >= 10
+			}
+
+			waitPixels(t, w, "green selection highlight and red placeholder text", func(p pixels) bool {
+				return hasGreen(p) && hasRed(p)
+			})
+		})
+	}
+}
