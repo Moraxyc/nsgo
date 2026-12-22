@@ -161,7 +161,7 @@ func TestTrayTitleAndClickBoundsNative(t *testing.T) {
 	})
 }
 
-// A status item reports whether the menu bar shows it, as its button window's occlusion says: hidden while the menu bar leaves it below the screen, as it may for a test binary, or once the item is hidden, and visible again as it shows. It skips when the menu bar never places the item, as the observer then has nothing to report.
+// A status item reports whether the menu bar shows it, as its button window's occlusion says: hidden while the menu bar leaves it below the screen, as it may for a test binary, or once the item is hidden, and visible again as it shows. From macOS 27 only the item's own visible property counts, wherever the menu bar puts it. Earlier versions skip when the menu bar never places the item, as the observer then has nothing to report.
 func TestTrayVisibleFollowsOcclusionNative(t *testing.T) {
 	// AppKit's launch and status-bar tracking own process state.
 	if os.Getenv("NSGO_TEST_TRAY_PROCESS") != t.Name() {

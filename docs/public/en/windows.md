@@ -135,7 +135,7 @@ A window, panel or tray belongs to the scope you pass, so passing the app's scop
 
 `desktop.NewTray` adds a menu bar or notification area icon with a `Menu`, an `OnClick` or a `Panel`. `TrayOptions.View` draws a live icon whose `cx.Dark()` and `dark:` classes follow the bar it sits in (menu bar, taskbar or top bar); `Title` shows text beside it on macOS.
 
-macOS hides icons it has no room for. `tray.Visible()` says whether the user can see it, so an app can show its own control instead:
+macOS 26 and earlier hide icons they have no room for; macOS 27 collapses them behind the menu bar's arrow, where they still count as visible. `tray.Visible()` says whether the user can reach the icon, so an app can show its own control instead:
 
 ```go
 tray := desktop.NewTray(app, desktop.TrayOptions{Title: "0:42"})

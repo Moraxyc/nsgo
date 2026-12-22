@@ -119,7 +119,7 @@ panel.Show()
 
 `desktop.NewTray` 在菜单栏或通知区域添加图标，带 `Menu`、`OnClick` 或 `Panel`。`TrayOptions.View` 绘制动态图标；`Title` 在 macOS 上在旁边显示文字。
 
-macOS 会隐藏放不下的图标。`tray.Visible()` 说明用户能否看到它，应用可以改为显示自己的控件：
+macOS 26 及更早版本会隐藏放不下的图标；macOS 27 把它们收进菜单栏的箭头里，仍算可见。`tray.Visible()` 说明用户能否找到图标，应用可以改为显示自己的控件：
 
 ```go
 tray := desktop.NewTray(app, desktop.TrayOptions{Title: "0:42"})

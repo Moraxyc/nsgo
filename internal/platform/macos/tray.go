@@ -26,7 +26,7 @@ type tray struct {
 	// blurred is when a panel shown from it hid as it lost the focus: the
 	// click on the icon that made it hide does not show it again.
 	blurred time.Time
-	// visible is whether the user can see the icon, as last reported: true until found otherwise, as the core starts.
+	// visible is whether the user can see or reveal the icon, as last reported: true until found otherwise, as the core starts.
 	visible       bool
 	stopOcclusion func()
 }
@@ -59,6 +59,7 @@ func (s *surface) applyTray(cfg driver.TrayConfig) {
 		if trayTarget == 0 {
 			classTray = register("NsgoTrayTarget", apple.Class("NSObject"), nil, []objc.MethodDef{
 				{Cmd: selTray, Fn: trayClicked},
+				{Cmd: sel("observeValueForKeyPath:ofObject:change:context:"), Fn: trayVisibleChanged},
 			})
 			trayTarget = objc.ID(classTray).Send(selNew)
 		}
@@ -69,8 +70,9 @@ func (s *surface) applyTray(cfg driver.TrayConfig) {
 		button.Send(sel("sendActionOn:"), uint64(leftUp|rightUp))
 		trays[cfg.ID] = tr
 		trayButtons[button] = tr
-		// The menu bar hides an item it has no room for, behind a notch or past the other items, by leaving its button's window occluded, and says so only through that window's occlusion.
+		// Before macOS 27 the menu bar hides an item it has no room for, behind a notch or past the other items, by leaving its button's window occluded, and says so only through that window's occlusion. An item that is already occluded leaves the menu bar without a change of occlusion, which only its visible property tells.
 		tr.visible = true
+		tr.item.Send(sel("addObserver:forKeyPath:options:context:"), trayTarget, apple.NSString("visible"), uint(0), uintptr(0))
 		center := objc.ID(apple.Class("NSNotificationCenter")).Send(sel("defaultCenter"))
 		tr.stopOcclusion = apple.Observe(center, apple.Global(appKitPath, "NSWindowDidChangeOcclusionStateNotification"), func(note objc.ID) {
 			if tr.item != 0 && note.Send(sel("object")) == tr.item.Send(sel("button")).Send(selWindow) {
@@ -138,7 +140,7 @@ func (tr *tray) show(view *surface) {
 	view.refresh()
 }
 
-// reportVisible tells the engine whether the user can see the icon, when that changed.
+// reportVisible tells the engine whether the user can see or reveal the icon, when that changed.
 func (tr *tray) reportVisible() {
 	if tr.owner.engine == nil || tr.owner.closed {
 		return
@@ -151,11 +153,29 @@ func (tr *tray) reportVisible() {
 	tr.owner.engine.Dispatch(driver.Event{Kind: driver.EventTrayVisible, Count: tr.cfg.ID, Finished: visible})
 }
 
-// shown reports whether the user can see the icon now: the item and its button's window show, and the window is not occluded, as it is behind a notch or below the screen where the menu bar puts an item it has no room for.
+// trayVisibleChanged hears that a status item joined or left the menu bar. KVO may run inside the item's setter, so the item is read on the next turn.
+func trayVisibleChanged(_ objc.ID, _ objc.SEL, _, item, _ objc.ID, _ uintptr) {
+	apple.OnMain(func() {
+		for _, tr := range trays {
+			if tr.item == item {
+				tr.reportVisible()
+				return
+			}
+		}
+	})
+}
+
+// shown reports whether the user can see or reveal the icon now. macOS 27 collapses the items it has no room for behind the menu bar's own arrow, which opens them, so an item in the menu bar is always within reach. Earlier versions leave such an item occluded, behind a notch or below the screen, with no way to it.
 func (tr *tray) shown() bool {
+	if !objc.Send[bool](tr.item, sel("isVisible")) {
+		return false
+	}
+	if osVersion().Major >= 27 {
+		return true
+	}
 	const occlusionVisible = 1 << 1
 	window := tr.item.Send(sel("button")).Send(selWindow)
-	return objc.Send[bool](tr.item, sel("isVisible")) && window != 0 && objc.Send[bool](window, sel("isVisible")) &&
+	return window != 0 && objc.Send[bool](window, sel("isVisible")) &&
 		objc.Send[uint](window, sel("occlusionState"))&occlusionVisible != 0
 }
 
@@ -164,6 +184,7 @@ func (tr *tray) remove() {
 	if tr.stopOcclusion != nil {
 		tr.stopOcclusion()
 	}
+	tr.item.Send(sel("removeObserver:forKeyPath:"), trayTarget, apple.NSString("visible"))
 	delete(trays, tr.cfg.ID)
 	delete(trayButtons, tr.item.Send(sel("button")))
 	statusBar().Send(sel("removeStatusItem:"), tr.item)
