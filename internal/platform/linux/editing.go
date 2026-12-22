@@ -198,7 +198,8 @@ func entryStyle(v *view) string {
 	in := &v.input
 	f := in.Style.Font
 	name := "#" + editorName(v)
-	all := name + ", " + name + " *, " + name + "-hint"
+	// The editor's own parts are at most two levels in, an entry's under its text. Its context menu hangs there too, and keeps the theme's look.
+	all := name + ", " + name + " > *:not(popover), " + name + " > text > *:not(popover), " + name + "-hint"
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s { padding: 0; margin: 0; min-width: 0; min-height: 0; border: none; border-radius: 0; box-shadow: none; background: none; background-color: transparent; outline: none; }\n", all)
 	caret := in.Style.Color
