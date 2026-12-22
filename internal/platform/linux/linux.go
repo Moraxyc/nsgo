@@ -383,6 +383,11 @@ type window struct {
 	surfaceCursor    driver.Cursor
 	surfaceCursorKey string
 	surfaceCursorSet bool
+	// grabCursorWidget is a non-native descendant of w.surface that took GTK4's
+	// implicit pointer grab on button press (because pickNatives or syncPickCovers
+	// made it targetable). GTK4's update_cursor stops walking parents at the
+	// grabbed widget, so w.surface's cursor is mirrored onto it while held.
+	grabCursorWidget uintptr
 	customCursors    *customCursorCache
 
 	lastPointer  driver.Point
@@ -2526,6 +2531,9 @@ func (w *window) delete(v *view) {
 	w.hovered.Forget(v.id)
 	if w.cursorText == v {
 		w.cursorText = nil
+	}
+	if w.grabCursorWidget != 0 && (w.grabCursorWidget == v.widget || w.grabCursorWidget == v.scrollContent) {
+		w.grabCursorWidget = 0
 	}
 	if w.wheeled == v {
 		if v.glide == w.wheelMotion {

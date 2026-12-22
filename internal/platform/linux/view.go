@@ -477,52 +477,54 @@ func (w *window) updatePointerCursor() {
 		// Already showing this custom cursor.
 	case customCur != 0:
 		gtkWidgetSetCursor(w.surface, customCur)
-		if w.pointerState&gdkButtonsMask != 0 {
-			w.setGdkSurfaceCursor(customCur)
+		if w.grabCursorWidget != 0 {
+			gtkWidgetSetCursor(w.grabCursorWidget, customCur)
 		}
 		w.surfaceCursor, w.surfaceCursorKey, w.surfaceCursorSet = cursor, customKey, true
 	case w.surfaceCursorSet && w.surfaceCursorKey == "" && cursor == w.surfaceCursor:
 		// GTK makes a new cursor for every name it is given.
 	case cursor == driver.CursorAuto:
 		gtkWidgetSetCursorFromName(w.surface, nil)
-		if w.pointerState&gdkButtonsMask != 0 {
-			w.setGdkSurfaceCursor(0)
+		if w.grabCursorWidget != 0 {
+			gtkWidgetSetCursorFromName(w.grabCursorWidget, nil)
 		}
 		w.surfaceCursor, w.surfaceCursorKey, w.surfaceCursorSet = cursor, "", true
 	default:
-		name := cursor.Name()
-		gtkWidgetSetCursorFromName(w.surface, cstr(name))
-		if w.pointerState&gdkButtonsMask != 0 {
-			w.setGdkSurfaceCursorName(name)
+		name := cstr(cursor.Name())
+		gtkWidgetSetCursorFromName(w.surface, name)
+		if w.grabCursorWidget != 0 {
+			gtkWidgetSetCursorFromName(w.grabCursorWidget, name)
 		}
 		w.surfaceCursor, w.surfaceCursorKey, w.surfaceCursorSet = cursor, "", true
 	}
 }
 
-// setGdkSurfaceCursor applies cur directly to the underlying GdkSurface.
-// GTK4 defers gtk_widget_set_cursor updates on w.surface while a pointer
-// button is held down (implicit grab) until button release, so dragging
-// transitions such as grab -> grabbing must update the GdkSurface directly.
-func (w *window) setGdkSurfaceCursor(cur uintptr) {
-	if w.surface == 0 || gtkWidgetGetNative == nil || gtkNativeGetSurface == nil || gdkSurfaceSetCursor == nil {
+// setGrabCursorWidget mirrors w.surface's current cursor onto widget, a
+// non-native descendant of w.surface that took GTK4's implicit pointer grab on
+// button press. GTK4's update_cursor stops walking parents at the grabbed
+// widget, so mirroring keeps both the initial cursor and drag-time cursor
+// transitions (such as grab -> grabbing) visible until the grab ends.
+func (w *window) setGrabCursorWidget(widget uintptr) {
+	if widget == 0 || widget == w.surface {
 		return
 	}
-	if native := gtkWidgetGetNative(w.surface); native != 0 {
-		if surf := gtkNativeGetSurface(native); surf != 0 {
-			gdkSurfaceSetCursor(surf, cur)
-		}
+	w.grabCursorWidget = widget
+	if w.surface != 0 && gtkWidgetGetCursor != nil && gtkWidgetSetCursor != nil {
+		gtkWidgetSetCursor(widget, gtkWidgetGetCursor(w.surface))
 	}
 }
 
-func (w *window) setGdkSurfaceCursorName(name string) {
-	if gdkCursorNewFromName == nil {
+// clearGrabCursorWidget removes the temporary cursor from the grabbed
+// descendant once the implicit pointer grab ends so it inherits from w.surface
+// again.
+func (w *window) clearGrabCursorWidget() {
+	if w.grabCursorWidget == 0 {
 		return
 	}
-	cur := gdkCursorNewFromName(cstr(name), 0)
-	w.setGdkSurfaceCursor(cur)
-	if cur != 0 && gObjectUnref != nil {
-		gObjectUnref(cur)
+	if gtkWidgetSetCursor != nil {
+		gtkWidgetSetCursor(w.grabCursorWidget, 0)
 	}
+	w.grabCursorWidget = 0
 }
 
 // setSurfaceCursorName shows the cursor name on the surface under key,
@@ -531,9 +533,10 @@ func (w *window) setSurfaceCursorName(key, name string) {
 	if w.surface == 0 || w.surfaceCursorSet && w.surfaceCursorKey == key {
 		return
 	}
-	gtkWidgetSetCursorFromName(w.surface, cstr(name))
-	if w.pointerState&gdkButtonsMask != 0 {
-		w.setGdkSurfaceCursorName(name)
+	c := cstr(name)
+	gtkWidgetSetCursorFromName(w.surface, c)
+	if w.grabCursorWidget != 0 {
+		gtkWidgetSetCursorFromName(w.grabCursorWidget, c)
 	}
 	w.surfaceCursor, w.surfaceCursorKey, w.surfaceCursorSet = driver.CursorAuto, key, true
 }
