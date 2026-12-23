@@ -62,6 +62,7 @@ func (w *window) prepareFileDrag(source uintptr, at driver.Point) uintptr {
 	gtkDragSourceSetActions(source, actions)
 	w.endPress(at)
 	w.touch(w.fingers.Up(at))
+	w.mouseTouchUp(at)
 	w.dragOut.dragging = v
 	w.dragOut.cancelled = false
 	return content
