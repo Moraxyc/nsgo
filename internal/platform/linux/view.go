@@ -389,9 +389,12 @@ func (w *window) movePointer(at driver.Point, state uint32) {
 	w.captionMotion(at)
 	w.hoverViews()
 	w.updatePointerCursor()
-	w.mouseMoved(state)
+	if hoversMouse() {
+		w.mouseMoved(state)
+	}
 	if state&gdkButton1 != 0 {
 		w.touch(w.fingers.Move(at))
+		w.mouseTouchMove(at)
 	}
 }
 
@@ -582,7 +585,7 @@ func (w *window) mouseMoved(state uint32) {
 // follow hovers, as NSH's views hear it from the system.
 func (w *window) hoverViews() {
 	var under []driver.NodeID
-	if root := w.view(w.root); root != nil && w.pointerIn {
+	if root := w.view(w.root); root != nil && w.pointerIn && hoversMouse() {
 		views, _ := viewsAt(root, w.lastPointer, func(v *view) bool { return hover.Follows(v.events) }, nil)
 		for _, v := range views {
 			under = append(under, v.id)
@@ -620,7 +623,7 @@ func (v *view) bar() scrollbar.Bar {
 // hoverBars shows the bars of the scroll views under at, the pointer.
 func (w *window) hoverBars(at driver.Point) {
 	var under []*view
-	if root := w.view(w.root); root != nil {
+	if root := w.view(w.root); root != nil && hoversMouse() {
 		under = scrollsAt(root, at, nil)
 	}
 	if !slices.Equal(under, w.bars) {

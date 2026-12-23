@@ -199,6 +199,9 @@ func (w *window) pointerDownAt(at driver.Point, button uint32, device uintptr, s
 	w.dragOut.from = nil
 	// On X11 the released GTK 4 gives a touch's events the core pointer as their device, whose source is the mouse, so a touch is also known by its event's type.
 	touch := button == 1 && (isTouch(device) || w.currentEvent != 0 && gdkEventGetEventType(w.currentEvent) == gdkTouchBegin)
+	// The mouse's primary button as a touch goes where a touchscreen's press goes, as a finger of its own (mouseastouch.go).
+	mouseTouch := !touch && mouseTouches(button, device)
+	touch = touch || mouseTouch
 	if !fromPopup && !touch && w.beginWindowResize(button, device, at) {
 		w.touching = nil
 		w.pressConsumed = true
@@ -239,7 +242,10 @@ func (w *window) pointerDownAt(at driver.Point, button uint32, device uintptr, s
 	} else {
 		w.touching = nil
 	}
-	if button == 1 && !touch {
+	switch {
+	case mouseTouch:
+		w.mouseTouchDown(at)
+	case button == 1 && !touch:
 		// A touchscreen's fingers are reported by their sequences (touch.go).
 		w.touch(w.fingers.Down(w.listensTouches(), at))
 	}
@@ -360,6 +366,7 @@ func (w *window) pointerUp(at driver.Point) {
 	w.windowMove, w.dragOut.from = nil, nil // a press released short of GTK's drag threshold drags nothing later
 	w.selectUp()
 	w.touch(w.fingers.Up(at))
+	w.mouseTouchUp(at)
 	w.cancelLongPress()
 	if w.pressedDown {
 		w.pressedDown = false
@@ -1956,7 +1963,8 @@ func (w *window) shieldEvent(event uintptr, fromPopup bool) bool {
 	}
 	// Report mouse button downs and ups for all five buttons directly from GDK button events so simultaneous multi-button holds are not dropped by GtkGestureSingle.
 	if (typ == gdkButtonPress || typ == gdkButtonRelease) && !isTouch(gdkEventGetDevice(event)) {
-		if btn := gtkMouseButton(gdkButtonEventGetButton(event)); btn != driver.MouseButtonNone {
+		// The primary button as a touch is no mouse button, as a touchscreen's press is none (mouseastouch.go).
+		if btn := gtkMouseButton(gdkButtonEventGetButton(event)); btn != driver.MouseButtonNone && !w.leftAsTouch(btn) {
 			mods := modifiers(gdkEventGetModifierState(event))
 			if typ == gdkButtonPress {
 				native := false

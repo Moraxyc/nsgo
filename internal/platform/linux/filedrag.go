@@ -153,6 +153,7 @@ func (w *window) takeDragPress(at driver.Point) {
 	}
 	w.pressConsumed = true
 	w.touch(w.fingers.Up(at))
+	w.mouseTouchUp(at)
 	w.releaseMouseButtons()
 }
 
