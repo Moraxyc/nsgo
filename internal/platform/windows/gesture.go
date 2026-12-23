@@ -236,7 +236,9 @@ func (w *window) panMove(p driver.Point) {
 				w.dragFilesOut(g.v)
 				// The button went up within the drag, which kept its release from the window.
 				w.mouseButtonUp(driver.MouseButtonLeft, p)
-				if !touchMouse() {
+				if w.mouseTouch {
+					w.endMouseTouch(false, p)
+				} else if !touchMouse() {
 					w.touch(w.fingers.Up(p))
 				}
 				return

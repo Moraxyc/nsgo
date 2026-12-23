@@ -116,7 +116,10 @@ func (w *window) touchHost() scrollbar.TouchHost[*view] {
 				w.pressCancel()
 				w.panLost()
 				w.cancelTouches()
-				releaseCapture.Call()
+				// The primary button as a touch keeps the mouse, whose moves still drag the view (mouseastouch.go).
+				if w.touching == nil || w.touching.pointer != mouseTouchPointer {
+					releaseCapture.Call()
+				}
 			}
 			w.scrollEvent(v, driver.EventScrollDragStart)
 		},
