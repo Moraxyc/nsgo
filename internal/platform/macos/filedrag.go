@@ -89,7 +89,7 @@ func fileDragEnded(self objc.ID, _ objc.SEL, _ objc.ID, point apple.CGPoint, op 
 	}
 	if up != 0 && objc.Send[int](up, sel("type")) == leftMouseUp {
 		loc = eventLocation(up)
-		s.touch(up, func(s *surface, p driver.Point) (driver.Event, bool) { return s.mouse.Up(p) })
+		s.touch(up, func(s *surface, p driver.Point) (driver.Event, bool) { return s.fingerUp(p) })
 	} else {
 		// The drag ended at point, in screen coordinates, as a cancelled drag does before the button's release.
 		w := s.window

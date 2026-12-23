@@ -20,6 +20,7 @@ import (
 type panTrack struct {
 	view      *view
 	pressed   *view // the view the press went to, if it is pressable
+	pointer   driver.PointerKind
 	start     apple.CGPoint
 	active    bool
 	at        driver.Point // the translation last seen
@@ -96,7 +97,7 @@ func (s *surface) startPan(native, event objc.ID) {
 	if v == nil || (s.blockNative != 0 && v.id != s.blockNative) {
 		return
 	}
-	t := &panTrack{view: v, start: eventLocation(event),
+	t := &panTrack{view: v, start: eventLocation(event), pointer: s.pointerKind(),
 		time: objc.Send[float64](event, selTimestamp)}
 	if p := views[native]; p != nil && p.pressable() {
 		t.pressed = p
@@ -117,7 +118,7 @@ func mouseDragged(self objc.ID, cmd objc.SEL, event objc.ID) {
 	v := views[self]
 	if v != nil {
 		v.surface.dragMoved(event)
-		v.surface.touch(event, func(s *surface, p driver.Point) (driver.Event, bool) { return s.mouse.Move(p) })
+		v.surface.touch(event, func(s *surface, p driver.Point) (driver.Event, bool) { return s.fingerMove(p) })
 	}
 	if v != nil && v.surface.pan != nil && v.surface.blockNative != 0 && v.surface.pan.view.id != v.surface.blockNative {
 		v.surface.cancelPan()
@@ -169,7 +170,7 @@ func mouseDragged(self objc.ID, cmd objc.SEL, event objc.ID) {
 		screen = p
 	}
 	t.screen, t.hasScreen = screen, true
-	t.view.report(driver.Event{Kind: driver.EventPan, Phase: phase, Point: d, Position: driver.Point{X: driver.Points(local.X), Y: driver.Points(local.Y)}, PagePosition: page, ScreenPosition: screen, Velocity: t.velocity, Pointer: driver.PointerMouse})
+	t.view.report(driver.Event{Kind: driver.EventPan, Phase: phase, Point: d, Position: driver.Point{X: driver.Points(local.X), Y: driver.Points(local.Y)}, PagePosition: page, ScreenPosition: screen, Velocity: t.velocity, Pointer: t.pointer})
 }
 
 // endPan ends the pan a mouse up lifts, reporting whether one was active.
@@ -199,7 +200,7 @@ func (s *surface) endPan(event objc.ID) bool {
 	} else if p, ok := s.screenPoint(at); ok {
 		screen = p
 	}
-	t.view.report(driver.Event{Kind: driver.EventPan, Phase: driver.GestureEnded, Point: t.at, Position: driver.Point{X: driver.Points(local.X), Y: driver.Points(local.Y)}, PagePosition: page, ScreenPosition: screen, Velocity: velocity, Pointer: driver.PointerMouse})
+	t.view.report(driver.Event{Kind: driver.EventPan, Phase: driver.GestureEnded, Point: t.at, Position: driver.Point{X: driver.Points(local.X), Y: driver.Points(local.Y)}, PagePosition: page, ScreenPosition: screen, Velocity: velocity, Pointer: t.pointer})
 	return true
 }
 
@@ -228,7 +229,7 @@ func (s *surface) cancelPan() {
 		Position:       driver.Point{X: driver.Points(local.X), Y: driver.Points(local.Y)},
 		PagePosition:   page,
 		ScreenPosition: screen,
-		Pointer:        driver.PointerMouse,
+		Pointer:        t.pointer,
 	})
 }
 
