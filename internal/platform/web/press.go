@@ -76,7 +76,9 @@ func (s *surface) listenPresses(ls *listeners) {
 	pageStyle(s.doc, "nsgo-pointer-held", heldCSS)
 	g := js.Global()
 	ls.add(s.doc, "pointerdown", true, func(e js.Value) {
-		pr.finger, pr.moving = !hovers(e), false
+		// The mouse's primary button is a finger too while it is a touch (mouseastouch.go).
+		pr.finger = !hovers(e) || isMouseTouch(e) && e.Get("button").Int() == 0
+		pr.moving = false
 		s.streak.Press(driver.Point{X: driver.Points(e.Get("clientX").Float()), Y: driver.Points(e.Get("clientY").Float())}, pointerKindOf(e.Get("pointerType").String()), time.Now(), 0)
 	})
 	ls.add(s.doc, "keydown", true, func(e js.Value) { pr.moving = e.Get("key").String() == "Tab" })

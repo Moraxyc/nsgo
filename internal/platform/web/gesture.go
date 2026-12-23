@@ -233,7 +233,7 @@ func (s *surface) gestureDown(e js.Value) {
 	target := e.Get("target")
 	x, y := e.Get("clientX").Float(), e.Get("clientY").Float()
 	now := e.Get("timeStamp").Float()
-	p := &pointer{id: id, kind: pointerKindOf(e.Get("pointerType").String()), x: x, y: y, startX: x, startY: y, started: now, now: now,
+	p := &pointer{id: id, kind: pointerKindOfEvent(e), x: x, y: y, startX: x, startY: y, started: now, now: now,
 		samples: []sample{{now, x, y}}}
 	p.readScreen(e)
 	// A drag in a text field selects; the first pointer alone pans.
