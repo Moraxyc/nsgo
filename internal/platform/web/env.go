@@ -467,6 +467,7 @@ func (s *surface) environment() driver.Environment {
 		// custom Go scheme handlers, or route per-view proxies.
 		WebViewCapabilities:  driver.WebViewCapabilities{},
 		CustomCursor:         true,
+		CanUseMouseAsTouch:   true,
 		AppleKeyboard:        apple,
 		HardwareKeyboard:     webHardwareKeyboard(navigatorKeyboardAvailable(g), w.hardwareKeyboard),
 		Idiom:                driver.IdiomPhone,
