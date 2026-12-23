@@ -149,7 +149,7 @@ var exempt = map[string][]string{
 	"the view the code shows and the user's input to it, which no capability holds": {"StartAnimation", "AnimateLayout",
 		"MeasureText", "WordRange", "NextWord", "NewOffscreenImage", "SetPreferredFrameRate", "RequestAnimationFrame", "RunFrame", "RunFrameAt", "Animate", "Tween", "PlayHaptic", "PlayHapticPattern", "DeferSystemGestures", "OnKey", "OnKeyWith", "OnKeySequence", "OnKeySequenceWith", "OnBackPress", "OnBackPressWith",
 		"SetTitle", "DismissKeyboard", "ClearTextSelection", "Announce", "SetScrollbars", "WatchScroll", "PopupMenu", "ShowAlert", "RegisterFont",
-		"SetTheme", "SetSubtreeAppearance", "SetAppearance", "SetLocale", "SelectInputSource", "RestoreInputSource",
+		"SetTheme", "SetSubtreeAppearance", "SetAppearance", "SetLocale", "SelectInputSource", "RestoreInputSource", "CanUseMouseAsTouch", "MouseAsTouch", "SetMouseAsTouch",
 		"ServeScheme", "ServeSchemeRequest", "SetImageCacheLimit"},
 	"the app's windows, menus, lifecycle and hand-offs to the system, which no capability holds": {"AppURL", "SetAppURL", "OnAppURLChange", "SetTitleBar",
 		"MinimizeWindow", "ToggleMaximize", "SetMaximized", "ToggleFullScreen", "SetFullScreen", "OnFullScreenError", "CloseWindow", "SetWindowFrame", "SetWindowLevel",

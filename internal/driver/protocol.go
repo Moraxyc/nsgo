@@ -242,6 +242,7 @@ var itemSpecs = [256]itemSpec{
 	ItemIdleTime:           {DomainInput, payloadNone},
 	ItemWatchPointer:       {DomainInput, payloadNone},
 	ItemEditCommand:        {DomainInput, payloadNone},
+	ItemMouseAsTouch:       {DomainInput, payloadNone},
 
 	// Surface domain: windows, surfaces, trays, menus, modals, screens, navigation, chrome, lifecycle.
 	ItemOpenSurface:             {DomainSurface, payloadSurfaceConfig},

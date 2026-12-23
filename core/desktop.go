@@ -379,6 +379,28 @@ func (rt *runtime) syncPointerWatch() {
 	t.changed = true
 }
 
+// CanUseMouseAsTouch is the core's part of desktop.CanUseMouseAsTouch, which apps use: whether SetMouseAsTouch makes the mouse's primary button a touchscreen's finger here, read tracked.
+func (cx *Scope) CanUseMouseAsTouch() bool { return cx.Env().canMouseAsTouch.Get() }
+
+// MouseAsTouch is the core's part of desktop.MouseAsTouch, which apps use: whether SetMouseAsTouch turned the mouse into a touch, read tracked.
+func (cx *Scope) MouseAsTouch() bool { return cx.Env().mouseAsTouch.Get() }
+
+// SetMouseAsTouch is the core's part of desktop.SetMouseAsTouch, which apps use: while on, the mouse's primary button is a touchscreen's finger in every window and Env.Pointer reports a coarse pointer, where CanUseMouseAsTouch says the platform can.
+func (cx *Scope) SetMouseAsTouch(on bool) {
+	e := cx.Env()
+	if e.mouseAsTouch.GetUntracked() == on {
+		return
+	}
+	e.mouseAsTouch.Set(on)
+	t := cx.rt.tree
+	if t == nil || !e.canMouseAsTouch.GetUntracked() {
+		return
+	}
+	t.commands = slices.DeleteFunc(t.commands, func(it driver.MountItem) bool { return it.Kind == driver.ItemMouseAsTouch })
+	t.commands = append(t.commands, driver.MountItem{Kind: driver.ItemMouseAsTouch, On: on})
+	t.changed = true
+}
+
 func (rt *runtime) pointerEvent(ev PointerEvent) {
 	if len(rt.pointerWatchers) == 0 || rt.tree == nil {
 		return

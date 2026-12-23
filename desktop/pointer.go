@@ -46,3 +46,22 @@ func CanWatchPointer(cx *core.Scope) bool { return cx.CanWatchPointer() }
 func WatchPointer(cx *core.Scope, fn func(PointerEvent)) (stop func()) {
 	return cx.WatchPointer(fn)
 }
+
+// CanUseMouseAsTouch reports whether SetMouseAsTouch makes the mouse's primary
+// button a touchscreen's finger here, tracked: true on macOS, Windows, Linux
+// and the web.
+func CanUseMouseAsTouch(cx *core.Scope) bool { return cx.CanUseMouseAsTouch() }
+
+// MouseAsTouch reports whether SetMouseAsTouch turned the mouse into a touch,
+// tracked.
+func MouseAsTouch(cx *core.Scope) bool { return cx.MouseAsTouch() }
+
+// SetMouseAsTouch makes the mouse's primary button a touchscreen's finger in
+// every window while on, for trying an app's touch input on a desktop: its
+// presses, drags and releases are a finger's going down, moving and lifting,
+// so a drag scrolls the scroll views under it and selects no text, and the
+// mouse hovers nothing. Env.Pointer reports a coarse pointer meanwhile, so
+// what follows touch input (ui.Touch) shows as on a touchscreen. The other
+// buttons, the wheel and touchpads stay as they are. It lasts until turned off
+// or the app quits; where CanUseMouseAsTouch is false nothing changes.
+func SetMouseAsTouch(cx *core.Scope, on bool) { cx.SetMouseAsTouch(on) }

@@ -150,6 +150,7 @@ var itemNames = map[ItemKind]string{
 	ItemRenderDrawing:   "render-drawing",
 	ItemTrimMemory:      "trim-memory",
 	ItemEditCommand:     "edit-command",
+	ItemMouseAsTouch:    "mouse-as-touch",
 }
 
 // TraceLine is the item as traces print it: its kind, its view and what

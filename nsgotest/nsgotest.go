@@ -586,7 +586,9 @@ type App struct {
 	// else the step fails.
 	OnAlert func(driver.AlertConfig) int
 	// Appearance is the appearance the app last forced; Quits how often it asked to quit, or quit as the user asked: by a Quit menu role on Windows and Linux, or with a quit request it let proceed; Restarts how many of those restart it; BackUnhandled how many backs nothing took, which leave an Android app.
-	Appearance    driver.Appearance
+	Appearance driver.Appearance
+	// MouseAsTouch is whether the app last made the mouse's primary button a touch (desktop.SetMouseAsTouch), where the test's environment says CanUseMouseAsTouch.
+	MouseAsTouch  bool
 	Quits         int
 	Restarts      int
 	BackUnhandled int
