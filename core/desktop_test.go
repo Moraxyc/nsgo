@@ -1024,3 +1024,68 @@ func TestWatchPointerAccessAndUnsupported(t *testing.T) {
 		}
 	}
 }
+
+func TestMouseAsTouchMakesThePointerCoarse(t *testing.T) {
+	var pointers []Pointer
+	h := newHost(t, Size{Width: 100, Height: 100}, func(cx *Scope) Node {
+		cx.Effect(func() { pointers = append(pointers, cx.Env().Pointer()) })
+		return View{}
+	})
+	items := func() []bool {
+		var out []bool
+		for _, it := range h.commit().Items {
+			if it.Kind == driver.ItemMouseAsTouch {
+				out = append(out, it.On)
+			}
+		}
+		return out
+	}
+
+	// Where the platform cannot, the mouse stays a mouse and nothing is sent.
+	h.tree.SetEnvironment(Environment{OS: OSLinux, Idiom: IdiomDesktop})
+	h.root.SetMouseAsTouch(true)
+	if got := items(); len(got) != 0 {
+		t.Fatalf("unsupported platform sent %v", got)
+	}
+	if p := Untracked(h.root, h.root.Env().Pointer); p != PointerFine {
+		t.Fatalf("Pointer = %v where the platform cannot, want fine", p)
+	}
+	if !Untracked(h.root, h.root.MouseAsTouch) {
+		t.Fatal("MouseAsTouch is false after SetMouseAsTouch(true)")
+	}
+	h.root.SetMouseAsTouch(false)
+
+	h.tree.SetEnvironment(Environment{OS: OSLinux, Idiom: IdiomDesktop, CanUseMouseAsTouch: true})
+	if !Untracked(h.root, h.root.CanUseMouseAsTouch) {
+		t.Fatal("CanUseMouseAsTouch is false where the platform can")
+	}
+	pointers = nil
+	h.root.SetMouseAsTouch(true)
+	h.root.SetMouseAsTouch(true) // unchanged: sends nothing more
+	if got := items(); !slices.Equal(got, []bool{true}) {
+		t.Fatalf("items = %v, want [true]", got)
+	}
+	if !slices.Equal(pointers, []Pointer{PointerCoarse}) {
+		t.Fatalf("pointers = %v, want [coarse]", pointers)
+	}
+
+	// A report of the environment keeps the touch.
+	h.tree.SetEnvironment(Environment{OS: OSLinux, Idiom: IdiomDesktop, CanUseMouseAsTouch: true, FontScale: 1.2})
+	if p := Untracked(h.root, h.root.Env().Pointer); p != PointerCoarse {
+		t.Fatalf("Pointer = %v after a new environment, want coarse", p)
+	}
+
+	h.root.SetMouseAsTouch(false)
+	if got := items(); !slices.Equal(got, []bool{false}) {
+		t.Fatalf("items = %v, want [false]", got)
+	}
+	if p := Untracked(h.root, h.root.Env().Pointer); p != PointerFine {
+		t.Fatalf("Pointer = %v after turning it off, want fine", p)
+	}
+
+	// A touch device's pointer is coarse either way.
+	h.tree.SetEnvironment(Environment{OS: OSAndroid, Idiom: IdiomPhone, CanUseMouseAsTouch: true})
+	if p := Untracked(h.root, h.root.Env().Pointer); p != PointerCoarse {
+		t.Fatalf("Pointer = %v on a phone, want coarse", p)
+	}
+}

@@ -168,6 +168,7 @@ var itemNames = map[ItemKind]string{
 	ItemCommitComposition: "commit-composition",
 	ItemTreeOrder:         "tree-order",
 	ItemPickMedia:         "pick-media",
+	ItemMouseAsTouch:      "mouse-as-touch",
 }
 
 // TraceLine is the item as traces print it: its kind, its view and what

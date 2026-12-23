@@ -253,6 +253,8 @@ var itemSpecs = [256]itemSpec{
 	ItemEditCommand:        {DomainInput, payloadNone},
 	ItemCommitComposition:  {DomainInput, payloadNone},
 
+	ItemMouseAsTouch: {DomainInput, payloadNone},
+
 	// Surface domain: windows, surfaces, trays, menus, modals, screens, navigation, chrome, lifecycle.
 	ItemOpenSurface:             {DomainSurface, payloadSurfaceConfig},
 	ItemWindow:                  {DomainSurface, payloadWindowCommand},

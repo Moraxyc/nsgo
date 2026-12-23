@@ -261,6 +261,8 @@ type Environment struct {
 	CanWatchPointer bool
 	// CanStartDrag says ItemStartDrag can start an explicit desktop value drag session on this surface: on macOS and Linux (Windows pending OLE implementation; false off desktops, in simulated environments, and on non-windowed surfaces).
 	CanStartDrag bool
+	// CanUseMouseAsTouch says ItemMouseAsTouch makes the mouse's primary button a touchscreen's finger: on macOS, Windows, Linux and the web.
+	CanUseMouseAsTouch bool
 	// CustomCursor says the platform shows image-based custom cursors (Style.CursorImage): true on macOS, Windows, Linux and the web; false on touch platforms.
 	CustomCursor bool
 	// AccessibilityDocuments says screen readers here read a custom editor's document (ItemViewProps' Document): on macOS, iOS, Windows, Linux, Android and the web.
@@ -661,6 +663,7 @@ func (e Environment) Equal(other Environment) bool {
 		e.CanReadIdleTime == other.CanReadIdleTime &&
 		e.CanWatchPointer == other.CanWatchPointer &&
 		e.CanStartDrag == other.CanStartDrag &&
+		e.CanUseMouseAsTouch == other.CanUseMouseAsTouch &&
 		e.CustomCursor == other.CustomCursor &&
 		e.AccessibilityDocuments == other.AccessibilityDocuments &&
 		e.CanRenderDrawings == other.CanRenderDrawings &&
