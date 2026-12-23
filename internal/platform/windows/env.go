@@ -301,6 +301,7 @@ func (w *window) buildEnvironment(lazy bool) driver.Environment {
 		CanReadFrontmostApp: true,
 		CanReadIdleTime:     true,
 		CanWatchPointer:     true,
+		CanUseMouseAsTouch:  true,
 		CustomCursor:        true,
 		HardwareKeyboard:    true,
 
