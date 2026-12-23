@@ -353,6 +353,9 @@ type surface struct {
 	overlayAreaSent bool
 	// mouse is finger 0 of the views' touches; touched is the last NSEvent reported, which AppKit passes up the views.
 	mouse finger.Fingers
+	// mouseTouch is the left button held as a touch's finger, and touchDrag the scroll view it may drag (mouseastouch.go).
+	mouseTouch bool
+	touchDrag  *touchDrag
 	// clicks is restartClicks': the view the window's last left mouse down hit, and how many of the window server's count of that click came before it.
 	clicks struct {
 		view    objc.ID
@@ -1741,6 +1744,7 @@ func (s *surface) buildEnvironment(lazy bool) driver.Environment {
 		CanReadFrontmostApp: true,
 		CanReadIdleTime:     true,
 		CanWatchPointer:     true,
+		CanUseMouseAsTouch:  true,
 		CustomCursor:        true,
 		HardwareKeyboard:    true,
 
@@ -1965,6 +1969,7 @@ func (s *surface) observe() {
 			s.releaseKeys()
 			s.releaseMouseButtons()
 			s.cancelPan()
+			s.endMouseTouch(0)
 		}
 	}))
 
@@ -2165,21 +2170,31 @@ func (s *surface) filterEvent(event objc.ID) objc.ID {
 		s.engine.InputModality(driver.ModalityPointer)
 		s.keyMatcher.Reset()
 		s.commitPending()
-		s.mouseButtonDown(driver.MouseButtonLeft, event)
+		s.mouseTouchDown(event)
+		if !s.mouseTouch {
+			s.mouseButtonDown(driver.MouseButtonLeft, event)
+		}
 		s.pressOutside(event)
 		if s.pressScrolls(event) {
 			return 0
 		}
 	case typeLeftDragged:
-		if s.dragScrolls(event) || s.selectDrag(event) {
+		if s.dragScrolls(event) || s.mouseTouchDragged(event) || !s.mouseTouch && s.selectDrag(event) {
 			return 0
 		}
 	case typeRightDragged, typeOtherDragged:
 		s.dragMoved(event)
 	case typeLeftUp:
-		s.mouseButtonUp(driver.MouseButtonLeft, event)
+		touched := s.mouseTouch
+		if !touched {
+			s.mouseButtonUp(driver.MouseButtonLeft, event)
+		}
 		s.pick(eventLocation(event), true, false)
-		if s.releaseScrolls() || s.selectUp() {
+		if s.mouseTouchUp() {
+			s.releaseScrolls()
+			return 0
+		}
+		if s.releaseScrolls() || !touched && s.selectUp() {
 			return 0
 		}
 	case typeRightDown:
@@ -3150,6 +3165,9 @@ func (s *surface) apply(b *driver.MountBatch) {
 		case driver.ItemWatchPointer:
 			s.setPointerWatch(it.On)
 			continue
+		case driver.ItemMouseAsTouch:
+			setMouseAsTouch(it.On)
+			continue
 		case driver.ItemLaunchAtLogin:
 			s.engine.Dispatch(driver.Event{Kind: driver.EventLaunchAtLogin, Count: it.Count, Finished: launchesAtLogin()})
 			continue
@@ -4007,13 +4025,14 @@ func mouseDown(self objc.ID, cmd objc.SEL, event objc.ID) {
 	}
 	if v != nil {
 		v.surface.touch(event, func(s *surface, p driver.Point) (driver.Event, bool) {
-			return s.mouse.Down(s.listensTouches(), p)
+			return s.fingerDown(p)
 		})
 	}
 	// AppKit has activated the window and handed the press to the view it
 	// hit: a drag handle moves the window, and a selection area starts or
-	// extends its selection, before the view sees it.
-	if v != nil && v.surface.takePress(event) {
+	// extends its selection, before the view sees it, unless the press is a
+	// touch, which selects nothing.
+	if v != nil && (v.surface.mouseTouch && v.surface.dragWindow(event) || !v.surface.mouseTouch && v.surface.takePress(event)) {
 		return
 	}
 	if v != nil {
@@ -4084,7 +4103,7 @@ func (s *surface) restartClicks(event objc.ID) objc.ID {
 func mouseUp(self objc.ID, cmd objc.SEL, event objc.ID) {
 	v := views[self]
 	if v != nil {
-		v.surface.touch(event, func(s *surface, p driver.Point) (driver.Event, bool) { return s.mouse.Up(p) })
+		v.surface.touch(event, func(s *surface, p driver.Point) (driver.Event, bool) { return s.fingerUp(p) })
 	}
 	panned := v != nil && v.surface.endPan(event)
 	if v == nil || !v.pressable() {
@@ -4611,7 +4630,7 @@ func invisibleCursor() objc.ID {
 // under the views it enters.
 func mouseEntered(self objc.ID, _ objc.SEL, event objc.ID) {
 	v := views[self]
-	if v == nil || !inputAllowed(event) {
+	if v == nil || !inputAllowed(event) || mouseAsTouch {
 		return
 	}
 	defer v.surface.measuring(false)()
@@ -4657,7 +4676,7 @@ func (s *surface) modifiersChanged(event objc.ID) {
 // up the responder chain, since the views around follow their own areas.
 func mouseMoved(self objc.ID, _ objc.SEL, event objc.ID) {
 	v := views[self]
-	if v == nil || v.native != self || !inputAllowed(event) {
+	if v == nil || v.native != self || !inputAllowed(event) || mouseAsTouch {
 		return
 	}
 	defer v.surface.measuring(false)()
@@ -4676,7 +4695,7 @@ func mouseMoved(self objc.ID, _ objc.SEL, event objc.ID) {
 // the view the press began in, to every view under the pointer that
 // follows mouse moves, innermost first.
 func (s *surface) dragMoved(event objc.ID) {
-	if len(s.movers) != 0 {
+	if len(s.movers) != 0 && !mouseAsTouch {
 		s.dragMovedWithButton(event, draggedButton(event))
 	}
 }
