@@ -18,8 +18,10 @@ const (
 	iidTextDocumentStr  = "8cc497c0-a1df-11ce-8098-00aa0047be5d"
 )
 
-// TOM vtable slots (tom.h) for suspending undo and retargeting LCID on ranges.
+// TOM vtable slots (tom.h) for freeze state, suspending undo, and retargeting LCID on ranges.
 const (
+	tdFreeze        = 18 // ITextDocument::Freeze
+	tdUnfreeze      = 19 // ITextDocument::Unfreeze
 	tdUndo          = 22 // ITextDocument::Undo
 	tdRange         = 24 // ITextDocument::Range
 	trGetFont       = 18 // ITextRange::GetFont

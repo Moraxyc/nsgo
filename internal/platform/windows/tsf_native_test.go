@@ -72,7 +72,10 @@ const (
 	contextGetActiveView      = 9 // ITfContext
 	contextViewGetTextExt     = 4 // ITfContextView
 	tfESSyncReadWrite         = 0x1 | 0x6
+	swapGetLastPresentCount   = 17 // IDXGISwapChain
 )
+
+var getUpdateRect = user32.NewProc("GetUpdateRect")
 
 // tsfTestSession is an ITfEditSession, whose DoEditSession calls do, or an
 // ITfCompositionSink, whose OnCompositionTerminated does nothing.
@@ -410,4 +413,110 @@ func TestTSFCompositionBox(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestTSFCommitPresentsNoEmptyField commits compositions in a field whose
+// spell checker is at work. RichEdit waits for it in the middle of the edit,
+// its display frozen, while COM dispatches WM_PAINT: a frame presented then
+// would show the field empty. It checks that none is, and that one held back
+// is drawn once RichEdit draws again.
+func TestTSFCommitPresentsNoEmptyField(t *testing.T) {
+	if testing.Short() {
+		t.Skip("opens a window")
+	}
+	if !richEditAvailable() {
+		t.Skip("no RichEdit")
+	}
+	title := "nsgo-tsf-commit"
+	app := func(cx *core.Scope) core.Node {
+		value, focused := core.NewSignal(cx, ""), core.NewSignal(cx, "")
+		cx.Effect(func() { cx.SetTitle(title + focused.Get() + "|" + value.Get()) })
+		return core.View{Style: core.Style{Width: driver.Pt(320), Height: driver.Pt(80), Padding: driver.All(10)}, Children: []core.Node{
+			core.Input{Value: value.Get, AutoFocus: true, Style: core.Style{Width: driver.Pt(300), Height: driver.Pt(30)},
+				OnChange: value.Set, OnFocus: func() { focused.Set("|focus") }},
+		}}
+	}
+	hwnd := startApp(t, title, app, 320, 80)
+	waitForTitle(t, hwnd, title+"|focus|", 5*time.Second)
+	presents := func(w *window) (n uint32) {
+		w.swap.swap.call(swapGetLastPresentCount, uintptr(unsafe.Pointer(&n)))
+		return n
+	}
+	var service *tsfTestService
+	defer onMain(t, hwnd, func(*window) {
+		if service != nil {
+			service.close()
+		}
+	})
+	onMain(t, hwnd, func(w *window) {
+		var err error
+		if service, err = newTSFTestService(); err != nil {
+			t.Fatal(err)
+		}
+		// Asking RichEdit whether it is frozen must not make it ask for a
+		// frame, or the window would never stop drawing.
+		w.redrawAll()
+		w.frame()
+		if !w.damage.idle() {
+			t.Error("a frame leaves another to draw")
+		}
+	})
+	// atEnd runs fn with the caret after the text.
+	atEnd := func(fn func(w *window) error) {
+		t.Helper()
+		onMain(t, hwnd, func(w *window) {
+			w.focusedField().re.setSel(1<<20, 1<<20)
+			if err := fn(w); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	commit := func(typed, text, want string) {
+		t.Helper()
+		atEnd(func(*window) error { return service.compose(typed) })
+		atEnd(func(w *window) error {
+			before := presents(w)
+			if err := service.compose(text); err != nil {
+				return err
+			}
+			if err := service.end(); err != nil {
+				return err
+			}
+			if n := presents(w) - before; n != 0 {
+				t.Errorf("committing %q presented %d frames in the middle of the edit", text, n)
+			}
+			return nil
+		})
+		waitForTitle(t, hwnd, title+"|focus|"+want, 5*time.Second)
+	}
+	commit("nihao", "你好", "你好")
+	// The checker starts with the first key that edits.
+	atEnd(func(w *window) error { w.fieldKey(vkBack); return nil })
+	commit("men", "们", "你们")
+	commit("hao", "好", "你们好")
+
+	// The same for certain, as Windows may have no checker for the text.
+	var held uint32
+	onMain(t, hwnd, func(w *window) {
+		in := w.focusedField()
+		doc := in.re.ts2.query(&iidTextDocument)
+		if doc == nil {
+			t.Fatal("no ITextDocument")
+		}
+		defer doc.release()
+		var count int32
+		doc.call(tdFreeze, uintptr(unsafe.Pointer(&count)))
+		held = presents(w)
+		w.redrawView(in.v)
+		w.paint()
+		if n := presents(w) - held; n != 0 {
+			t.Errorf("presented %d frames with RichEdit's display frozen", n)
+		}
+		doc.call(tdUnfreeze, uintptr(unsafe.Pointer(&count)))
+	})
+	onMain(t, hwnd, func(w *window) {
+		if dirty, _, _ := getUpdateRect.Call(hwnd, 0, 0); dirty == 0 && presents(w) == held {
+			t.Error("the frame held back is not drawn once RichEdit draws again")
+		}
+	})
 }

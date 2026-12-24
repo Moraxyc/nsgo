@@ -564,6 +564,14 @@ func (w *window) frame() {
 		w.damage.whole = true
 		return
 	}
+	if in := w.focus; in != nil && in.re.frozen() {
+		// RichEdit waits for its spell checker in the middle of an input
+		// method's edit, and COM dispatches WM_PAINT meanwhile. The frame
+		// would show the field empty, so the message loop has it drawn once
+		// the edit is done.
+		w.post(w.redrawPending)
+		return
+	}
 	w.swapRetry.disarm()
 	client := getClientRectFn(w.hwnd)
 	if client.empty() {

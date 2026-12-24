@@ -1050,6 +1050,25 @@ func (h *richEditHost) drawD2D(p *painter, world matrix) bool {
 	return !failed(hr)
 }
 
+// frozen reports whether RichEdit's display is frozen, as it is in the middle of an input method's edit: TxDrawD2D draws none of the text then.
+func (h *richEditHost) frozen() bool {
+	if h == nil || h.ts2 == nil {
+		return false
+	}
+	doc := h.ts2.query(&iidTextDocument)
+	if doc == nil {
+		return false
+	}
+	defer doc.release()
+	// The count is told only by changing it.
+	var count int32
+	if failed(doc.call(tdFreeze, uintptr(unsafe.Pointer(&count)))) {
+		return false
+	}
+	doc.call(tdUnfreeze, uintptr(unsafe.Pointer(&count)))
+	return count > 0
+}
+
 // --- Window timer bridge for RichEdit ---------------------------------------
 
 func (w *window) setRichEditTimer(in *textInput, richID uintptr, timeoutMs uint32) bool {

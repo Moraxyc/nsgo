@@ -26,6 +26,7 @@ func TestRichEditGUIDs(t *testing.T) {
 		{"IID_ITextServices2", &iidTextServices2, "{8D33F741-CF58-11CE-A89D-00AA006CADC5}"},
 		{"IID_ITextHost", &iidTextHost, "{13E670F4-1A5A-11CF-ABEB-00AA00B65EA1}"},
 		{"IID_ITextHost2", &iidTextHost2, "{13E670F5-1A5A-11CF-ABEB-00AA00B65EA1}"},
+		{"IID_ITextDocument", &iidTextDocument, "{8CC497C0-A1DF-11CE-8098-00AA0047BE5D}"},
 	} {
 		var want guid
 		if hr, _, _ := clsidFromString.Call(uintptr(unsafe.Pointer(wide(tc.documented))), uintptr(unsafe.Pointer(&want))); failed(hr) {

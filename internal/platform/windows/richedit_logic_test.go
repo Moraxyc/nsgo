@@ -30,6 +30,7 @@ func TestRichEditGUIDStrings(t *testing.T) {
 		{"IID_ITextServices2", iidTextServices2Str, "8d33f741-cf58-11ce-a89d-00aa006cadc5"},
 		{"IID_ITextHost", iidTextHostStr, "13e670f4-1a5a-11cf-abeb-00aa00b65ea1"},
 		{"IID_ITextHost2", iidTextHost2Str, "13e670f5-1a5a-11cf-abeb-00aa00b65ea1"},
+		{"IID_ITextDocument", iidTextDocumentStr, "8cc497c0-a1df-11ce-8098-00aa0047be5d"},
 	}
 	for _, tc := range cases {
 		if tc.got != tc.want {
