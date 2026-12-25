@@ -460,6 +460,20 @@ func (a *App) startDrag(f *finger, t driver.Point) {
 		return
 	}
 	vertical := math.Abs(float64(t.Y)) >= math.Abs(float64(t.X))
+	if vertical && t.Y < 0 {
+		for _, v := range f.chain {
+			if v.Events.Has(driver.EventPan) && v.Props.PanScrollHandoff && v.Props.PanScrollHandoffUp {
+				switch v.Props.PanActivation.Decide(t) {
+				case 1:
+					f.mode, f.view = dragPan, v
+					a.pan(f, driver.GestureBegan, t)
+					return
+				case 0:
+					return
+				}
+			}
+		}
+	}
 	for _, v := range f.chain {
 		if v.Events.Has(driver.EventPan) {
 			switch v.Props.PanActivation.Decide(t) {
