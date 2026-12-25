@@ -139,6 +139,25 @@ func stagePickedMediaFile(dir, srcPath, suggestedName string, index int, used ma
 	return dstPath, base, nil
 }
 
+// pickedMediaEvent answers pick id with the items that loaded, in the order
+// picked. When none did, the pick fails with the first error, as an empty
+// answer says the user cancelled.
+func pickedMediaEvent(id uint32, files []driver.File, errs []error) driver.Event {
+	ev := driver.Event{Kind: driver.EventFiles, Count: id}
+	if loaded := compactPickedMedia(files); len(loaded) > 0 {
+		ev.Data = loaded
+		return ev
+	}
+	ev.Text = "the picked media did not load"
+	for _, err := range errs {
+		if err != nil && err.Error() != "" {
+			ev.Text = err.Error()
+			break
+		}
+	}
+	return ev
+}
+
 // compactPickedMedia drops failed items (empty Path) while preserving the
 // user's selection order.
 func compactPickedMedia(files []driver.File) []driver.File {

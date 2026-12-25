@@ -382,6 +382,7 @@ func (s *surface) pickedMedia(req pickRequest, results objc.ID) {
 		return
 	}
 	files := make([]driver.File, len(providers))
+	errs := make([]error, len(providers))
 	usedNames := map[string]bool{}
 	var usedMu sync.Mutex
 	var wg sync.WaitGroup
@@ -398,22 +399,26 @@ func (s *surface) pickedMedia(req pickRequest, results objc.ID) {
 		}, registered)
 		idx := i
 		wg.Add(1)
-		done := objcblock.New(func(_ objc.Block, url, _ objc.ID) {
+		done := objcblock.New(func(_ objc.Block, url, failure objc.ID) {
 			defer wg.Done()
 			if url == 0 {
+				errs[idx] = errors.New(apple.GoString(failure.Send(sel("localizedDescription"))))
 				return
 			}
 			src := apple.GoString(url.Send(sel("path")))
-			if staged, name, copyErr := stagePickedMediaFile(batchDir, src, suggested, idx, usedNames, &usedMu); copyErr == nil {
-				files[idx] = driver.File{Name: name, Path: staged, Temporary: true}
+			staged, name, err := stagePickedMediaFile(batchDir, src, suggested, idx, usedNames, &usedMu)
+			if err != nil {
+				errs[idx] = err
+				return
 			}
+			files[idx] = driver.File{Name: name, Path: staged, Temporary: true}
 		})
 		p.Send(sel("loadFileRepresentationForTypeIdentifier:completionHandler:"), apple.NSString(uti), done)
 		done.Release()
 	}
 	go func() {
 		wg.Wait()
-		s.engine.Dispatch(driver.Event{Kind: driver.EventFiles, Count: req.id, Data: compactPickedMedia(files)})
+		s.engine.Dispatch(pickedMediaEvent(req.id, files, errs))
 	}()
 }
 

@@ -1,6 +1,7 @@
 package ios
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -197,5 +198,34 @@ func TestCompactPickedMediaPreservesOrder(t *testing.T) {
 	got := compactPickedMedia(in)
 	if len(got) != 2 || got[0].Name != "a.jpg" || got[1].Name != "b.mov" {
 		t.Fatalf("got %+v, want [a.jpg b.mov]", got)
+	}
+}
+
+func TestPickedMediaEvent(t *testing.T) {
+	photo := driver.File{Name: "IMG_0001.jpeg", Path: "/tmp/pick/IMG_0001.jpeg"}
+	offline := errors.New("The Internet connection appears to be offline.")
+	cases := []struct {
+		name  string
+		files []driver.File
+		errs  []error
+		want  []driver.File
+		text  string
+	}{
+		{name: "all loaded", files: []driver.File{photo}, errs: []error{nil}, want: []driver.File{photo}},
+		{name: "some loaded", files: []driver.File{{}, photo}, errs: []error{offline, nil}, want: []driver.File{photo}},
+		{name: "none loaded", files: []driver.File{{}, {}}, errs: []error{errors.New(""), offline}, text: offline.Error()},
+		{name: "none loaded without a reason", files: []driver.File{{}}, errs: []error{errors.New("")}, text: "the picked media did not load"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ev := pickedMediaEvent(7, tc.files, tc.errs)
+			if ev.Kind != driver.EventFiles || ev.Count != 7 {
+				t.Fatalf("answers %v for %d, want %v for 7", ev.Kind, ev.Count, driver.EventFiles)
+			}
+			got, _ := ev.Data.([]driver.File)
+			if !slices.EqualFunc(got, tc.want, func(a, b driver.File) bool { return a.Name == b.Name && a.Path == b.Path }) || ev.Text != tc.text {
+				t.Fatalf("answers %v and %q, want %v and %q", got, ev.Text, tc.want, tc.text)
+			}
+		})
 	}
 }
