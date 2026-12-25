@@ -6107,10 +6107,12 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
             }
             case Protocol.ITEM_PICK_FILES: {
                 long count = in.readInt() & 0xffffffffL;
-                int limit = in.readInt();
+                int flags = in.readInt(), limit = flags & ~Protocol.PICK_FILES_MEDIA;
+                boolean media = (flags & Protocol.PICK_FILES_MEDIA) != 0;
                 String[] types = new String[in.readInt()];
                 for (int i = 0; i < types.length; i++) types[i] = Protocol.readString(in);
-                startDocuments(new Services.Documents(count, limit, null, false), a -> Services.startFiles(a, limit, types));
+                startDocuments(new Services.Documents(count, limit, null, false),
+                        a -> media ? Services.startMedia(a, limit, types) : Services.startFiles(a, limit, types));
                 break;
             }
             case Protocol.ITEM_PICK_DIRECTORIES: {

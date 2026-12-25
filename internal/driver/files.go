@@ -68,7 +68,8 @@ type MediaRequest struct {
 }
 
 // FilesRequest returns the equivalent file-picker request for platforms
-// without a separate photo-library picker (desktops, web, Android).
+// without a separate photo-library picker (desktops, web), and for the types
+// Android asks its Photo Picker for, or its documents UI without one.
 func (r MediaRequest) FilesRequest() FilesRequest {
 	var types []string
 	switch r.Kind {

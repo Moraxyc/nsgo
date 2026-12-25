@@ -3301,7 +3301,7 @@ func encodeBatchWithCanvasTextLanguage(w *writer, b *driver.MountBatch, first, s
 			f := it.Media().FilesRequest()
 			types, _ := f.MIMETypesWithExtensions()
 			w.u32(it.Count)
-			w.u32(uint32(f.Limit))
+			w.u32(uint32(f.Limit) | pickFilesMedia)
 			w.u32(uint32(len(types)))
 			for _, t := range types {
 				w.str(t)

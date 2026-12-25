@@ -17,7 +17,7 @@ cx.PickImages(core.PickOptions{Limit: 1, MaxDimension: 2048}, func(files []core.
 })
 ```
 
-- `cx.PickMedia` opens a disk-backed picker for images, videos, or both (using `PHPickerViewController` on iOS and the filtered file picker on desktop, web, and Android), returning `[]core.File` handles that avoid loading large videos into RAM and can be passed directly to `core.Video`.
+- `cx.PickMedia` opens a disk-backed picker for images, videos, or both (using `PHPickerViewController` on iOS, the Photo Picker on Android, and the filtered file picker on desktop and web), returning `[]core.File` handles that avoid loading large videos into RAM and can be passed directly to `core.Video`.
 - `cx.TakePhoto` opens the camera; `cx.Env().CanTakePhoto` says whether there is one.
 - `cx.ScanCode` scans a QR code or barcode (`ScannedCode.Text`, plus `ScannedCode.Bytes` for a QR code's byte-mode data outside the web); treat what it reads as untrusted. It needs `NSCameraUsageDescription` and Android's `CAMERA` permission.
 - `cx.PickFiles` picks files, `cx.PickDirectories` picks folders, and `cx.SaveFile` shows a save dialog. `SaveOptions.Accept` can refuse a destination before writing, and `SaveOptions.Types` and `TypesName` set the save dialog's file-type filter menu on Windows and Linux (defaulting to `Name`'s extension when `Types` is empty); macOS adds concrete `UTType`s from `Types` to `NSSavePanel`'s allowed content types alongside `Name`'s extension (with other file types allowed, ignoring `TypesName`), while iOS, Android and the web ignore both. `SaveOptions.Filters` gives that menu several entries, for a file saved in one of several formats, and `Title` and `Button` set the dialog's title and the label of its save button on macOS, Windows and Linux.

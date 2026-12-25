@@ -1065,9 +1065,10 @@ func (o PickMediaOptions) request() driver.MediaRequest {
 // streaming Files on the web), or none when cancelled; err says what failed.
 // Unlike PickImages, which buffers and re-encodes images in memory, PickMedia
 // stages media on disk so large videos can be streamed via File.Open or
-// played directly by core.Video. On iOS (PHPickerViewController) and Android,
-// each File is a copy in the app's storage (File.Temporary) that is the app's
-// to delete; on desktops it opens the file dialog filtered to the requested
+// played directly by core.Video. On iOS (PHPickerViewController) and Android
+// (the Photo Picker, or the documents UI where the system has none), each
+// File is a copy in the app's storage (File.Temporary) that is the app's to
+// delete; on desktops it opens the file dialog filtered to the requested
 // media types. The pickers need no photo-library permission.
 func (cx *Scope) PickMedia(o PickMediaOptions, done func(files []File, err error)) {
 	t := cx.tree()

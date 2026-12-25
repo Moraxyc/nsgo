@@ -831,6 +831,8 @@ final class Protocol {
     static final int PICK_DIR_PERSIST = 1 << 31;
     /** Flag bit on ITEM_PICK_DIRECTORIES's limit word asking for a grant that writes, persisted for writing too with PICK_DIR_PERSIST. */
     static final int PICK_DIR_WRITE = 1 << 30;
+    /** Flag bit on ITEM_PICK_FILES's limit word asking for photos and videos from the photo picker. */
+    static final int PICK_FILES_MEDIA = 1 << 30;
 
     // What a FETCH message asks and the parts of a FETCHED, as fetch.go
     // has them.

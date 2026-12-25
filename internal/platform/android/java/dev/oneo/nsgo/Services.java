@@ -376,6 +376,12 @@ final class Services {
         }
     }
 
+    /** Whether the system has the Photo Picker: from API 33, and from 30 with its extension. */
+    private static boolean hasPhotoPicker() {
+        return Build.VERSION.SDK_INT >= 33
+                || Build.VERSION.SDK_INT >= 30 && SdkExtensions.getExtensionVersion(Build.VERSION_CODES.R) >= 2;
+    }
+
     /**
      * Starts the system's photo picker, which needs no permission: the
      * Photo Picker where the system has it, else the documents UI for
@@ -383,9 +389,7 @@ final class Services {
      */
     static boolean startPick(Activity activity, Pick p) {
         Intent intent;
-        boolean photoPicker = Build.VERSION.SDK_INT >= 33
-                || Build.VERSION.SDK_INT >= 30 && SdkExtensions.getExtensionVersion(Build.VERSION_CODES.R) >= 2;
-        if (photoPicker) {
+        if (hasPhotoPicker()) {
             intent = new Intent(MediaStore.ACTION_PICK_IMAGES);
             if (p.limit > 1) intent.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, Math.min(p.limit, MediaStore.getPickImagesMaxLimit()));
         } else {
@@ -534,6 +538,24 @@ final class Services {
         intent.setType(types.length == 1 ? types[0] : "*/*");
         if (types.length > 1) intent.putExtra(Intent.EXTRA_MIME_TYPES, types);
         intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, limit > 1);
+        return start(activity, intent, FILES_REQUEST);
+    }
+
+    /**
+     * Starts the Photo Picker for the photos and videos of the media types
+     * given, which it answers in the order picked, or the documents UI for
+     * them where the system has none; neither needs a permission. It
+     * reports false when no activity can pick.
+     */
+    static boolean startMedia(Activity activity, int limit, String[] types) {
+        if (!hasPhotoPicker()) return startFiles(activity, limit, types);
+        Intent intent = new Intent(MediaStore.ACTION_PICK_IMAGES);
+        // It takes one type, and offers photos and videos without any.
+        if (types.length == 1) intent.setType(types[0]);
+        if (limit > 1) {
+            intent.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, Math.min(limit, MediaStore.getPickImagesMaxLimit()));
+            intent.putExtra(MediaStore.EXTRA_PICK_IMAGES_IN_ORDER, true);
+        }
         return start(activity, intent, FILES_REQUEST);
     }
 

@@ -1143,6 +1143,9 @@ const pickDirPersist = 1 << 31
 // pickDirWrite is bit 30 of ItemPickDirectories's limit word asking for a grant that writes, persisted for writing too with pickDirPersist (Protocol.PICK_DIR_WRITE); older runtimes ignore it.
 const pickDirWrite = 1 << 30
 
+// pickFilesMedia is bit 30 of ItemPickFiles's limit word asking for photos and videos from the Photo Picker rather than files from the documents UI (Protocol.PICK_FILES_MEDIA); older runtimes read it as a limit no pick reaches and show the documents UI.
+const pickFilesMedia = 1 << 30
+
 // capFetchNoRedirect is the fourth capability byte's bit for a runtime that honors fetchNoRedirect in Downloads.java without following HTTP redirects (Protocol.CAP_FETCH_NO_REDIRECT): without it, Go refuses checked image fetches rather than letting HttpURLConnection follow redirects unchecked.
 const capFetchNoRedirect = 64
 
