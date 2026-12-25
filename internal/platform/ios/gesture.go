@@ -163,8 +163,12 @@ func pinTop(scroll objc.ID) bool {
 	}
 	at := objc.Send[apple.CGPoint](scroll, selContentOffset)
 	top := -objc.Send[edgeInsets](scroll, sel("adjustedContentInset")).Top
-	if at.Y != top {
-		scroll.Send(sel("setContentOffset:"), apple.CGPoint{X: at.X, Y: top})
+	target := top
+	if g.view != nil && g.view.handoffUp && g.at.Y < 0 {
+		target = top + float64(g.offset)
+	}
+	if at.Y != target {
+		scroll.Send(sel("setContentOffset:"), apple.CGPoint{X: at.X, Y: target})
 	}
 	return true
 }
@@ -391,7 +395,9 @@ func (g *panGate) report(phase driver.GesturePhase, velocity driver.Point) {
 	if phase == driver.GestureBegan || phase == driver.GestureChanged {
 		at = g.handedOff(at)
 	} else if g.scroll != 0 {
-		at.Y = max(at.Y-g.offset, 0)
+		if !(g.view != nil && g.view.handoffUp && at.Y < 0) {
+			at.Y = max(at.Y-g.offset, 0)
+		}
 	}
 	g.view.report(driver.Event{
 		Kind:           driver.EventPan,
@@ -483,6 +489,11 @@ func gateMoved(self objc.ID, _ objc.SEL, _, _ objc.ID) {
 // shares the drag with scrolls back first, never the other way.
 func (g *panGate) handedOff(d driver.Point) driver.Point {
 	if g.scroll == 0 {
+		return d
+	}
+	if g.view != nil && g.view.handoffUp && d.Y < 0 {
+		g.consuming = true
+		pinTop(g.scroll)
 		return d
 	}
 	g.consuming = d.Y > g.offset

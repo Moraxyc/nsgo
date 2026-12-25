@@ -150,6 +150,7 @@ type view struct {
 
 	activation           driver.PanActivation
 	handoff              bool         // its pan hands off from the scroll views inside it
+	handoffUp            bool         // its pan also hands off upward drags from the scroll views inside it
 	pan, pinch, rotation objc.ID      // the recognizers of the gestures it follows
 	pinchAt              driver.Point // last valid pinch center in view points
 	hover                objc.ID      // its UIHoverGestureRecognizer while it follows hovers
@@ -2676,7 +2677,7 @@ func (s *surface) apply(b *driver.MountBatch) {
 			} else if len(s.topmostCaptures) > 0 {
 				s.topmostCaptures = slices.DeleteFunc(s.topmostCaptures, func(o *view) bool { return o == v })
 			}
-			v.activation, v.handoff, v.area, v.selectable, v.continues = p.PanActivation, p.PanScrollHandoff, p.SelectionArea, p.Selectable, p.ContinuesText
+			v.activation, v.handoff, v.handoffUp, v.area, v.selectable, v.continues = p.PanActivation, p.PanScrollHandoff, p.PanScrollHandoffUp, p.SelectionArea, p.Selectable, p.ContinuesText
 			v.syncHitTestClass()
 			v.selActions = p.SelectionActionList()
 			if v.selColor != p.SelectionColor {

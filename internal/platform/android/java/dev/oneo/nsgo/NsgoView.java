@@ -10192,7 +10192,9 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
         for (int i = 0; i < n.labelledBy.length; i++) n.labelledBy[i] = in.readInt();
         n.level = in.readInt();
         n.scrollTarget = in.readInt();
-        n.panScrollHandoff = in.readUnsignedByte() != 0;
+        int handoffFlags = in.readUnsignedByte();
+        n.panScrollHandoff = Protocol.flag(handoffFlags, 0);
+        n.panScrollHandoffUp = Protocol.flag(handoffFlags, 1);
         int prevActiveDescendant = n.activeDescendant;
         n.activeDescendant = in.readInt();
         int controlCount = in.readInt();
@@ -11299,7 +11301,7 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
                 }
                 if (panState > 0) {
                     panX = (panRawX - downX) / density;
-                    panY = handoffConsuming ? Math.max((panRawY - handoffOriginY) / density, 0) : 0;
+                    panY = handoffConsuming ? (pan.panScrollHandoffUp ? (panRawY - handoffOriginY) / density : Math.max((panRawY - handoffOriginY) / density, 0)) : 0;
                     panEvent(lifted ? Protocol.GESTURE_ENDED : Protocol.GESTURE_CANCELLED);
                 }
                 panState = -1;
@@ -11321,7 +11323,8 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
 
             if (handoffConsuming) {
                 float pastOriginPx = curY - handoffOriginY;
-                if (pastOriginPx >= 0) {
+                boolean keepConsuming = pastOriginPx < 0 ? pan.panScrollHandoffUp : handoffPrevScrollY <= 0;
+                if (keepConsuming) {
                     panX = dxPt;
                     panY = pastOriginPx / density;
                     panEvent(Protocol.GESTURE_CHANGED);
@@ -11342,7 +11345,7 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
             }
 
             if (handoffForwarding) {
-                if (curY > handoffOriginY && handoffPrevScrollY <= 0) {
+                if ((curY > handoffOriginY && handoffPrevScrollY <= 0) || (pan.panScrollHandoffUp && curY < handoffOriginY)) {
                     cancelTouch(handoffScroll::onTouchEvent);
                     handoffForwarding = false;
                     handoffConsuming = true;
@@ -11368,6 +11371,20 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
                     return;
                 }
                 if (decision > 0) handoffActivated = true;
+            }
+            if (pan.panScrollHandoffUp && curY < handoffOriginY && handoffActivated && Math.abs(dxPt) < Math.abs(dyPt)) {
+                handoffConsuming = true;
+                panX = dxPt;
+                panY = (curY - handoffOriginY) / density;
+                if (panState == 0) {
+                    panState = 1;
+                    claim(pan);
+                    panEvent(Protocol.GESTURE_BEGAN);
+                } else {
+                    panEvent(Protocol.GESTURE_CHANGED);
+                }
+                handoffLastY = curY;
+                return;
             }
             if (handoffPrevScrollY <= 0 && curY > handoffOriginY) {
                 float handoffDy = (curY - handoffOriginY) / density;
@@ -11782,7 +11799,7 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
             if (pan == n && (panState == 0 || active && panState > 0)) {
                 if (panState > 0) {
                     if (handoffScroll != null) {
-                        panY = handoffConsuming ? Math.max((panRawY - handoffOriginY) / density, 0) : 0;
+                        panY = handoffConsuming ? (pan.panScrollHandoffUp ? (panRawY - handoffOriginY) / density : Math.max((panRawY - handoffOriginY) / density, 0)) : 0;
                     }
                     panEvent(Protocol.GESTURE_CANCELLED);
                 }
@@ -12643,7 +12660,7 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
         int labelFor;
         int activeDescendant;
         int scrollTarget;
-        boolean panScrollHandoff;
+        boolean panScrollHandoff, panScrollHandoffUp;
         int[] labelledBy = new int[0];
         int[] controls = new int[0];
         /** A custom editor's document its field reports, or null (core.Input.AccessibilityDocument). */
