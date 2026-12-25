@@ -32,6 +32,7 @@ func (e EnvEdges) has(v EnvInset) bool {
 type envValues struct {
 	insets   Edges
 	keyboard Points // -1 before the first read
+	floor    Points
 }
 
 // envUses reports which of the environment's values s and its state
@@ -87,11 +88,13 @@ func (t *Tree) readEnv(cx *Scope, n *node, styles ...*Style) {
 		} else {
 			k = Untracked(cx, cx.Env().KeyboardHeight)
 		}
-		if was := n.env.keyboard; was >= 0 && was != k && (keyboard || n.env.insets.Bottom != prevBottom) {
+		floor := Untracked(cx, cx.Env().KeyboardFloor)
+		if was := n.env.keyboard; was >= 0 && was != k && (keyboard || n.env.insets.Bottom != prevBottom) && max(k, floor) != max(was, n.env.floor) {
 			d := Untracked(cx, cx.Env().KeyboardDuration)
 			cx.AnimateLayout(LayoutAnimation{Update: &LayoutTransition{Curve: LayoutKeyboard, Duration: d}})
 		}
 		n.env.keyboard = k
+		n.env.floor = floor
 	}
 }
 

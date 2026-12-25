@@ -257,3 +257,74 @@ func TestEnvInsetsFollowTheirEdge(t *testing.T) {
 		t.Errorf("bar height without the term = %v, want its own", got)
 	}
 }
+
+func TestKeyboardFloorSuppressesLayoutAnimationDuringSwap(t *testing.T) {
+	var rootCx *core.Scope
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		rootCx = cx
+		panelOpen := core.NewSignal(cx, false)
+		return core.View{
+			TestID: "root",
+			Style:  core.Style{FlexGrow: 1, PaddingEnv: core.EnvAll(core.EnvSafeArea)},
+			Children: []core.Node{
+				core.View{
+					TestID:  "swap-in",
+					Style:   core.Style{Height: core.Pt(10)},
+					OnPress: func(core.PressEvent) { cx.SetKeyboardFloor(300); panelOpen.Set(true) },
+				},
+				core.View{
+					TestID:  "swap-out",
+					Style:   core.Style{Height: core.Pt(10)},
+					OnPress: func(core.PressEvent) { cx.SetKeyboardFloor(0); panelOpen.Set(false) },
+				},
+				core.View{
+					TestID: "composer",
+					StyleFunc: func() core.Style {
+						st := core.Style{Height: core.Pt(50)}
+						if !panelOpen.Get() {
+							st.PaddingEnv = core.EnvEdges{Bottom: core.EnvKeyboard}
+						}
+						return st
+					},
+				},
+			},
+		}
+	}, nsgotest.Size(390, 844))
+
+	// Keyboard opens normally -> LayoutKeyboard fires.
+	app.SetEnvironment(core.Environment{SafeArea: core.Edges{Top: 44, Bottom: 34}, KeyboardHeight: 0})
+	app.LayoutAnimation = nil
+	app.SetEnvironment(core.Environment{SafeArea: core.Edges{Top: 44, Bottom: 34}, KeyboardHeight: 300, KeyboardDuration: 250 * time.Millisecond})
+	if a := app.LayoutAnimation; a == nil || a.Update == nil || a.Update.Curve != core.LayoutKeyboard {
+		t.Fatalf("normal keyboard open animation = %+v, want LayoutKeyboard", a)
+	}
+
+	// Swap keyboard -> in-app panel of equal height: reserve keyboard floor, then dismiss keyboard.
+	app.Press("id:swap-in")
+	app.LayoutAnimation = nil
+	app.SetEnvironment(core.Environment{SafeArea: core.Edges{Top: 44, Bottom: 34}, KeyboardHeight: 0, KeyboardDuration: 250 * time.Millisecond})
+	if app.LayoutAnimation != nil {
+		t.Fatalf("keyboard->panel swap triggered layout animation %+v, want nil", app.LayoutAnimation)
+	}
+	if got := core.Untracked(rootCx, func() core.Edges { return core.Insets(rootCx) }).Bottom; got != 0 {
+		t.Fatalf("Insets.Bottom while floor=300 = %v, want 0", got)
+	}
+
+	// Swap panel -> keyboard: keyboard returns while floor clears.
+	app.LayoutAnimation = nil
+	app.SetEnvironment(core.Environment{SafeArea: core.Edges{Top: 44, Bottom: 34}, KeyboardHeight: 300, KeyboardDuration: 250 * time.Millisecond})
+	app.Press("id:swap-out")
+	if app.LayoutAnimation != nil {
+		t.Fatalf("panel->keyboard swap triggered layout animation %+v, want nil", app.LayoutAnimation)
+	}
+
+	// Closing keyboard normally with floor=0 still animates.
+	app.LayoutAnimation = nil
+	app.SetEnvironment(core.Environment{SafeArea: core.Edges{Top: 44, Bottom: 34}, KeyboardHeight: 0, KeyboardDuration: 250 * time.Millisecond})
+	if a := app.LayoutAnimation; a == nil || a.Update == nil || a.Update.Curve != core.LayoutKeyboard {
+		t.Fatalf("normal keyboard close animation = %+v, want LayoutKeyboard", a)
+	}
+	if got := core.Untracked(rootCx, func() core.Edges { return core.Insets(rootCx) }).Bottom; got != 34 {
+		t.Fatalf("Insets.Bottom after close = %v, want 34", got)
+	}
+}

@@ -30,6 +30,7 @@ type Env struct {
 	nativeWindow                                   *Signal[NativeHandle]
 	portalParent                                   *Signal[string]
 	keyboard                                       *Signal[Points]
+	keyboardFloor                                  *Signal[Points]
 	keyboardDuration                               *Signal[time.Duration]
 	dark, reduce, reader                           *Signal[bool]
 	contrast                                       *Signal[bool]
@@ -184,6 +185,7 @@ func newEnv(cx *Scope, app *Env) *Env {
 		nativeWindow:              NewSignal(cx, NativeHandle{}),
 		portalParent:              NewSignal(cx, ""),
 		keyboard:                  NewSignal(cx, Points(0)),
+		keyboardFloor:             NewSignal(cx, Points(0)),
 		keyboardDuration:          NewSignal(cx, 250*time.Millisecond),
 		dark:                      f(),
 		reduce:                    f(),
@@ -695,6 +697,20 @@ func (e *Env) SupportsGPU() bool {
 
 // KeyboardHeight returns how much of the bottom the keyboard covers.
 func (e *Env) KeyboardHeight() Points { return e.keyboard.Get() }
+
+// KeyboardFloor returns the minimum bottom inset reserved by an in-app panel
+// standing in for the software keyboard (SetKeyboardFloor).
+func (e *Env) KeyboardFloor() Points { return e.keyboardFloor.Get() }
+
+// SetKeyboardFloor reserves at least height points at the bottom of the
+// surface for an in-app panel that replaces the software keyboard (such as an
+// emoji or attachment sheet). EnvSafeArea subtracts max(KeyboardHeight, height)
+// from the bottom edge, and KeyboardHeight transitions whose effective bottom
+// max(KeyboardHeight, height) does not change do not trigger a LayoutKeyboard
+// animation. Pass 0 when the panel is closed or no longer replaces the keyboard.
+func (cx *Scope) SetKeyboardFloor(height Points) {
+	cx.Env().keyboardFloor.Set(max(height, 0))
+}
 
 // TitleBar returns what a hidden desktop title bar covers: the core's
 // part of desktop.TitleBar, which apps use.
@@ -1364,7 +1380,7 @@ func subtractKeyboard(in Edges, kb Points) Edges {
 }
 
 func (e *Env) contentInsets() Edges {
-	return subtractKeyboard(e.SafeArea(), e.KeyboardHeight())
+	return subtractKeyboard(e.SafeArea(), max(e.KeyboardHeight(), e.KeyboardFloor()))
 }
 
 // Insets returns what content under cx must keep clear of: the insets of the
