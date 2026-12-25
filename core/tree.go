@@ -3314,6 +3314,9 @@ func (t *Tree) mountView(cx *Scope, parent *node, v *View) {
 	if v.Invalid != nil {
 		t.bindBool(cx, n, v.Invalid, &n.ownProps().Invalid)
 	}
+	if v.PanScrollHandoffUpFunc != nil {
+		t.bindBool(cx, n, v.PanScrollHandoffUpFunc, &n.ownProps().PanScrollHandoffUp)
+	}
 	if hitSlop := v.HitSlopFunc; hitSlop != nil {
 		p := n.ownProps()
 		cx.renderEffect(func() {
