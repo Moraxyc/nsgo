@@ -103,7 +103,7 @@ Windows checks the registry first because the shell asks the user for an app for
 | Linux | `GtkFileDialog` | `internal/platform/picked` |
 | Web | `<input type=file>`, which needs the press's user activation | The browser's codecs, through `createImageBitmap` and a canvas (`web/picked.go`) |
 
-`PickMedia` shows the same pickers on iOS and Android for photos, videos or both, and the file dialog for those types elsewhere. It resolves into a `MediaRequest` that `EventFiles` answers with copies on disk, as [picking files](#files) does. Android gets it as a file pick whose limit carries `PICK_FILES_MEDIA`.
+`PickMedia` shows the same pickers on iOS and Android for photos, videos or both, and the file dialog for those types elsewhere. It resolves into a `MediaRequest` that `EventFiles` answers with copies on disk, as [picking files](#files) does. Android gets it as a file pick whose limit carries `PICK_FILES_MEDIA`. iOS asks for the current representation, so a video is copied rather than converted to H.264, and for the JPEG of a HEIC photo.
 
 `picked` decodes in Go, which reads no HEIC, so those pickers offer only the formats it reads unless `PickCurrent`. It turns JPEGs upright by their EXIF orientation and scales with Catmull-Rom. The web does the same with the browser's codecs, so pages link no Go image codec.
 

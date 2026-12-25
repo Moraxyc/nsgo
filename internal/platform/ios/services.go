@@ -345,6 +345,11 @@ func (s *surface) pickMedia(r driver.MediaRequest, id uint32) {
 		const ordered = 1
 		config.Send(sel("setSelection:"), ordered)
 	}
+	// PHPickerConfigurationAssetRepresentationModeCurrent hands over a video
+	// as it is. The default converts HEVC to H.264 first, which for a long
+	// video takes minutes, and shows nothing meanwhile.
+	const current = 1
+	config.Send(sel("setPreferredAssetRepresentationMode:"), current)
 	picker := objc.ID(apple.Class("PHPickerViewController")).Send(selAlloc).Send(sel("initWithConfiguration:"), config)
 	defer picker.Send(selRelease)
 	delegate := objc.ID(classPicker).Send(selNew)

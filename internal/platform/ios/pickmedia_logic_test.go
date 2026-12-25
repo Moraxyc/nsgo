@@ -43,6 +43,20 @@ func TestSelectMediaTypeIdentifier(t *testing.T) {
 			want:    "public.image",
 		},
 		{
+			name:       "HEIC photo loads as JPEG",
+			kind:       driver.MediaAll,
+			present:    []string{"public.image", "public.item"},
+			registered: []string{"public.heic", "public.jpeg"},
+			want:       "public.jpeg",
+		},
+		{
+			name:       "GIF stays a GIF",
+			kind:       driver.MediaImages,
+			present:    []string{"public.image", "public.item"},
+			registered: []string{"com.compuserve.gif"},
+			want:       "public.image",
+		},
+		{
 			name:       "falls back to first registered UTI",
 			kind:       driver.MediaAll,
 			registered: []string{"com.apple.quicktime-movie"},

@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -25,10 +26,15 @@ func mediaTypeCandidates(kind driver.MediaKind) []string {
 }
 
 // selectMediaTypeIdentifier chooses the best UTI to pass to
-// loadFileRepresentationForTypeIdentifier:completionHandler:.
+// loadFileRepresentationForTypeIdentifier:completionHandler:. A photo the
+// library also offers as JPEG, such as a HEIC one, loads as JPEG, which other
+// platforms and browsers show.
 func selectMediaTypeIdentifier(kind driver.MediaKind, hasType func(string) bool, registered []string) string {
 	for _, uti := range mediaTypeCandidates(kind) {
 		if hasType != nil && hasType(uti) {
+			if uti == "public.image" && slices.Contains(registered, "public.jpeg") {
+				return "public.jpeg"
+			}
 			return uti
 		}
 	}

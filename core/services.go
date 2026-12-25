@@ -1069,7 +1069,8 @@ func (o PickMediaOptions) request() driver.MediaRequest {
 // (the Photo Picker, or the documents UI where the system has none), each
 // File is a copy in the app's storage (File.Temporary) that is the app's to
 // delete; on desktops it opens the file dialog filtered to the requested
-// media types. The pickers need no photo-library permission.
+// media types. Files are as the library has them, except that iOS offers its
+// HEIC photos as JPEG. The pickers need no photo-library permission.
 func (cx *Scope) PickMedia(o PickMediaOptions, done func(files []File, err error)) {
 	t := cx.tree()
 	if t == nil || cx.denied(servicePicker, "") {
