@@ -176,7 +176,7 @@ var layers = []struct {
 	// System keyboard extension types, session proxy and options; nsgo.RunKeyboard runs them on macOS, iOS and Linux.
 	{"keyboard", []string{"core", "internal/driver"}},
 	// Headless browser tests reuse the browser asset reader. Windowless rendering and text measurement reuse the host's native canvas and text player without starting a platform host; core still imports no backend.
-	{"nsgotest", []string{"audio/voice", "camera", "core", "desktop/locales", "gamepad", "internal/automation", "internal/devtools", "internal/driver", "internal/platform/apple", "internal/platform/imageload", "internal/platform/linux", "internal/platform/perfhud", "internal/platform/windows", "internal/processstart", "internal/shaderir/", "internal/testhost", "keyboard", "miniprogram", "screencapture", "widget"}},
+	{"nsgotest", []string{"android", "audio/voice", "camera", "core", "desktop/locales", "gamepad", "internal/automation", "internal/devtools", "internal/driver", "internal/platform/apple", "internal/platform/imageload", "internal/platform/linux", "internal/platform/perfhud", "internal/platform/windows", "internal/processstart", "internal/shaderir/", "internal/testhost", "keyboard", "miniprogram", "screencapture", "widget"}},
 	{"", []string{"core", "internal/backend", "internal/dev", "internal/driver", "internal/engine", "keyboard"}},
 	// The backend runs the app on the platform build tags pick, with the launch flags, the dev client, restarts and, where the platform's updater keeps no schedule, update checks.
 	{"internal/backend", []string{"core", "internal/crashreport", "internal/dev", "internal/driver", "internal/engine", "internal/logging", "internal/platform/", "internal/restart", "updater"}},
@@ -205,6 +205,8 @@ var layers = []struct {
 	{"audio/voice", []string{"core", "internal/audiosession", "internal/driver", "internal/platform/objcblock", "internal/platform/privacy", "internal/syswait"}},
 	// Gamepads reach GameController on Apple (with objcblock), XInput on Windows, evdev on Linux, navigator.getGamepads on the web, and the driver's bridge on Android and nsgotest.
 	{"gamepad", []string{"core", "internal/driver", "internal/platform/objcblock"}},
+	// Android-specific platform controls reach the Android runtime and nsgotest's fake through internal/driver without expanding core or mobile.
+	{"android", []string{"internal/driver"}},
 	// Apps calling Apple frameworks NSGo does not wrap get the backends' own block bridge, main-thread queue and autorelease pools, forwarded rather than copied.
 	{"apple", []string{"internal/platform/apple", "internal/platform/objcblock"}},
 	// The headless GPU link imports the host's backend for its init alone, which sets driver.GPUHeadlessHost and starts nothing.

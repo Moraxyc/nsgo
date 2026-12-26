@@ -43,6 +43,9 @@ type backgroundCommand struct {
 	Sound   string `json:"sound,omitempty"`
 	Icon    string `json:"icon,omitempty"`
 	Image   string `json:"image,omitempty"`
+	// Target and PackageID name an Android background status or settings request.
+	Target    string `json:"target,omitempty"`
+	PackageID string `json:"package_id,omitempty"`
 }
 
 // backgroundReport is what BackgroundRefreshService sends Go as msgBackgroundRefresh's JSON: a run to start or stop, or the answer to a schedule or a notify.
@@ -52,6 +55,10 @@ type backgroundReport struct {
 	Run   int64  `json:"run"`
 	Seq   uint64 `json:"seq"`
 	Shown bool   `json:"shown"`
+	// Status answers a background_status.
+	Status *driver.AndroidBackgroundStatus `json:"status"`
+	// Opened answers an open_background_settings.
+	Opened bool `json:"opened"`
 	// Error is a schedule's failure: unavailable where the manifest declares no BackgroundRefreshService, else what the system said; empty once the job is scheduled.
 	Error string `json:"error"`
 }
@@ -98,6 +105,45 @@ func (b *backgroundRefresh) host() *driver.BackgroundRefreshHost {
 		Store:    b.store,
 		Secrets:  b.secrets,
 	}
+}
+
+const backgroundControlWait = 10 * time.Second
+
+// controlHost is b as package android reaches it for Android background restriction status and settings pages.
+func (b *backgroundRefresh) controlHost() *driver.AndroidBackgroundControlHost {
+	return &driver.AndroidBackgroundControlHost{
+		Status: func(packageID string) (driver.AndroidBackgroundStatus, error) {
+			ctx, cancel := context.WithTimeout(context.Background(), backgroundControlWait)
+			defer cancel()
+			r, err := b.ask(ctx, backgroundCommand{Op: "background_status", PackageID: packageID})
+			if err != nil {
+				return driver.AndroidBackgroundStatus{}, bgControlHostError(err)
+			}
+			if r.Status == nil {
+				return driver.AndroidBackgroundStatus{}, nil
+			}
+			return *r.Status, nil
+		},
+		OpenSettings: func(target, packageID string) error {
+			ctx, cancel := context.WithTimeout(context.Background(), backgroundControlWait)
+			defer cancel()
+			r, err := b.ask(ctx, backgroundCommand{Op: "open_background_settings", Target: target, PackageID: packageID})
+			if err != nil {
+				return bgControlHostError(err)
+			}
+			if !r.Opened {
+				return errors.New("background settings did not open")
+			}
+			return nil
+		},
+	}
+}
+
+func bgControlHostError(err error) error {
+	if errors.Is(err, driver.ErrBackgroundRefreshUnavailable) {
+		return driver.ErrAndroidBackgroundControlUnavailable
+	}
+	return err
 }
 
 // processingHost is b as core reaches it for constrained background processing tasks.
@@ -226,7 +272,7 @@ func (b *backgroundRefresh) report(payload []byte) {
 		if cancel != nil {
 			cancel()
 		}
-	case "scheduled", "notified":
+	case "scheduled", "notified", "background_status", "background_settings":
 		b.mu.Lock()
 		answer := b.answers[r.Seq]
 		delete(b.answers, r.Seq)

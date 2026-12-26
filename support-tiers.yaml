@@ -768,6 +768,25 @@ features:
       - docs/architecture/support-tiers.md
     notes: Plugin-style in-app debug panel hub inspired by Devframe, enabled by importing github.com/nsgo-dev/nsgo/devtools, dev.panel in nsgo.yaml, or nsgo dev/build -panel.
 
+  android_platform_apis:
+    tier: experimental
+    blocks_release: false
+    owner: platform-experimental
+    module_boundary: core-repo
+    packages:
+      - android
+    ci_workflows:
+      - .github/workflows/check.yml
+      - .github/workflows/test.yml
+    ci_gate: Cross-vetted across all targets and verified via unit tests, per-app nsgotest headless fakes, and Android wire/Java checks.
+    test_gate: Unit tests in android, per-app nsgotest headless fake suites, and Android protocol/Java verification; non-Android targets return ErrBackgroundControlUnavailable.
+    perf_gate: No release-blocking performance budget.
+    compat_gate: "android is experimental in api-stability.yaml (Experimental: doc marker) while Android-specific background restriction controls settle."
+    docs:
+      - ARCHITECTURE.md
+      - docs/architecture/support-tiers.md
+    notes: Android-specific platform controls (battery optimization exemption status, App Standby Bucket queries, and OEM auto-start / app settings navigation).
+
   miniprogram_host_apis:
     tier: experimental
     blocks_release: false

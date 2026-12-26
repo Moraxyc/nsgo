@@ -392,6 +392,8 @@ type App struct {
 	background *backgroundRefresh
 	// backgroundProcessing is the BackgroundProcessing option's model of BGProcessingTask / constrained JobScheduler runs.
 	backgroundProcessing *backgroundProcessing
+	// androidBgControl is the AndroidBackgroundControl option's model of Android battery/background controls.
+	androidBgControl *androidBackgroundControlModel
 	// searchIndex is the SearchIndex option's model of Spotlight search indexing.
 	searchIndex *searchIndexModel
 	// appShortcuts is the AppShortcuts option's model of static and dynamic app shortcuts.
@@ -974,6 +976,9 @@ func start(t testing.TB, view func(cx *core.Scope) core.Node, fn func(app *core.
 	}
 	if a.backgroundProcessing != nil {
 		a.backgroundProcessing.connect(a)
+	}
+	if a.androidBgControl != nil {
+		a.androidBgControl.connect(a)
 	}
 	if a.searchIndex != nil {
 		a.searchIndex.connect(a)

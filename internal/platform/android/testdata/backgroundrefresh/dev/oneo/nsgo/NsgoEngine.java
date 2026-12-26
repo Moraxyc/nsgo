@@ -23,6 +23,8 @@ final class NsgoEngine {
 
     NsgoEngine(Context context) {}
 
+    android.app.Activity currentActivityFor(int surfaceId) { return null; }
+
     void setProcessHandler(ProcessHandler handler) { processHandler = handler; }
 
     boolean hasProcessHandler() { return processHandler != null; }

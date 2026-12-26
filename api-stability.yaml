@@ -5,6 +5,7 @@
 version: 1
 packages:
   ".": stable
+  android: experimental
   apple: stable
   attest: stable
   attest/appattest: stable

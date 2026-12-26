@@ -1,3 +1,5 @@
 package android.app;
 
-public class Activity {}
+import android.content.Context;
+
+public class Activity extends Context {}
