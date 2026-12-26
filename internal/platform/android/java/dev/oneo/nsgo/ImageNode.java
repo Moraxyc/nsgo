@@ -54,6 +54,8 @@ class ImageNode extends FrameLayout {
     volatile int request;
     boolean nearest;
     boolean still;
+    String cacheKey;
+    ImageCache.Entry cachedHit;
     /** Whether the request's source is shown, which the placeholder then stays under. */
     private boolean loaded;
     private Bitmap pixels;
@@ -104,11 +106,12 @@ class ImageNode extends FrameLayout {
     }
 
     /**
-     * Applies an ItemImage: the resize mode, the blur's standard deviation in pixels and
-     * the fade in milliseconds, 0 for the default. A new request clears the
-     * node until its bitmaps arrive.
+     * Applies an ItemImage: the resize mode, the blur's standard deviation in pixels,
+     * the fade in milliseconds (0 for the default), and an optional decoded-bitmap cache key.
+     * A new request binds synchronously from {@link ImageCache} when available, else
+     * clears the node until its bitmaps arrive.
      */
-    void configure(int request, int mode, float blur, int fadeMillis, boolean nearest, boolean still) {
+    void configure(int request, int mode, float blur, int fadeMillis, boolean nearest, boolean still, String cacheKey) {
         boolean refit = mode != this.mode || blur != this.blur;
         boolean samplingChanged = this.nearest != nearest;
         this.nearest = nearest;
@@ -139,11 +142,34 @@ class ImageNode extends FrameLayout {
         }
         restoreSample = null;
         this.request = request;
+        this.cacheKey = cacheKey;
+        this.cachedHit = null;
         loaded = false;
         pixels = null;
         source.animate().cancel();
+        String key = ImageCache.key(cacheKey, still, nearest);
+        if (key != null) {
+            android.view.ViewGroup.LayoutParams lp = getLayoutParams();
+            int reqW = nearest ? Integer.MAX_VALUE : (lp != null && lp.width > 0 ? lp.width : 0);
+            int reqH = nearest ? Integer.MAX_VALUE : (lp != null && lp.height > 0 ? lp.height : 0);
+            ImageCache.Entry hit = ImageCache.get(key, reqW, reqH, mode == Protocol.RESIZE_COVER);
+            if (hit != null) {
+                showCached(hit);
+                return;
+            }
+        }
         show(placeholder, null);
         show(source, null);
+    }
+
+    /** Shows a cached static bitmap immediately with no fade or blank frame. */
+    void showCached(ImageCache.Entry hit) {
+        cachedHit = hit;
+        loaded = true;
+        source.animate().cancel();
+        source.setAlpha(1f);
+        show(placeholder, null);
+        show(source, new BitmapDrawable(getResources(), hit.bitmap));
     }
 
     /** Sets the position: each axis a fraction of the free space plus pixels. */
@@ -365,6 +391,7 @@ class ImageNode extends FrameLayout {
     static final class Decoded {
         Drawable drawable;
         int width, height;
+        int sample = 1;
         boolean reduced;
     }
 
@@ -456,6 +483,9 @@ class ImageNode extends FrameLayout {
             }
             Bitmap bitmap = decode(data, scale, width, height, cover, d);
             if (bitmap == null) return null;
+            if (bitmap.getWidth() > 0 && bitmap.getHeight() > 0) {
+                d.sample = Math.max(1, Math.min(d.width / bitmap.getWidth(), d.height / bitmap.getHeight()));
+            }
             d.drawable = new BitmapDrawable(context.getResources(), bitmap);
             return d;
         } catch (IOException e) {

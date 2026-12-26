@@ -196,6 +196,7 @@ final class Protocol {
             case EXT_IMAGE_DECODE:
                 return true;
             case EXT_DECODERS:
+            case EXT_IMAGE_CACHE_LIMIT:
                 return true;
             case EXT_SYSTEM_PROXY:
                 return true;
@@ -340,6 +341,8 @@ final class Protocol {
     static final int EXT_DECODERS = 32;
     /** Asks ProxySelector (SystemProxy) for the proxies of a URL for package systemproxy: request ID and URL, answered by SYSTEM_PROXY_REPLY. */
     static final int EXT_SYSTEM_PROXY = 33;
+    /** Sets ImageCache's decoded static-bitmap byte budget (long bytes, featImageCache in handshake.go). */
+    static final int EXT_IMAGE_CACHE_LIMIT = 34;
 
     // Engine protocol version handshake constants (kept in sync with handshake.go).
     static final int PROTOCOL_VERSION = 2;
@@ -403,6 +406,8 @@ final class Protocol {
     static final long FEAT_SYSTEM_PROXY = 1L << 30;
     /** Reads AudioOpen's and AudioSeek's positions and loop points in microseconds, not milliseconds (Audio.command; featAudioMicros in handshake.go). */
     static final long FEAT_AUDIO_MICROS = 1L << 31;
+    /** Reads a trailing cache key on ITEM_IMAGE, caches decoded static bitmaps in ImageCache, and reads EXT_IMAGE_CACHE_LIMIT (featImageCache in handshake.go). */
+    static final long FEAT_IMAGE_CACHE = 1L << 32;
     static final long SUPPORTED_FEATURES = FEAT_EXTENDED_MESSAGES | FEAT_BULK_TRANSFER | FEAT_MULTI_SURFACE
             | FEAT_GENERATION_FENCING | FEAT_PROCESS_CHANNEL | FEAT_NATIVE_CHECKPOINT | FEAT_TEXT_BATCH | FEAT_CLIPBOARD
             | FEAT_APP_SHORTCUTS | FEAT_VIDEO_FRAMES | FEAT_INSERT_TEXT | FEAT_EDIT_COMMAND | FEAT_ASSET_PACKS
@@ -410,7 +415,7 @@ final class Protocol {
             | FEAT_WORD_BREAK | FEAT_IMAGE_DECODE | FEAT_DECODERS | FEAT_CLEAR_TEXT_SELECTION | FEAT_WHEEL_ACTIVATION
             | FEAT_MASK_IMAGE | FEAT_MODAL_BACK_PREVIEW | FEAT_STYLE_SHADOW | FEAT_KEYFRAME_FILL | FEAT_SOUND_REGION
             | FEAT_GPU_FRAME_DONE | FEAT_CLIP_PATH | FEAT_GPU_BIND_GROUP_SUBRESOURCE | FEAT_SYSTEM_PROXY
-            | FEAT_AUDIO_MICROS;
+            | FEAT_AUDIO_MICROS | FEAT_IMAGE_CACHE;
 
     /** Decoded Go reply to ENGINE_HANDSHAKE (EXT_ENGINE_HANDSHAKE payload after the sub-kind byte). */
     static final class HandshakeReply {

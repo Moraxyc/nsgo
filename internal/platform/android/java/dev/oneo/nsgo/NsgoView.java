@@ -30,6 +30,7 @@ import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.RippleDrawable;
@@ -149,6 +150,7 @@ import org.json.JSONObject;
 public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
     static {
         NsgoEngine.memoryTrimHook = () -> {
+            ImageCache.clear();
             if (Looper.myLooper() == Looper.getMainLooper()) CanvasShadows.clearCaches();
         };
     }
@@ -1705,6 +1707,9 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
                                     SystemProxy.handle(id, Protocol.readString(message), reply -> engine.write(Protocol.SYSTEM_PROXY_REPLY, reply));
                                     return true;
                                 }
+                                case Protocol.EXT_IMAGE_CACHE_LIMIT:
+                                    ImageCache.setLimit(message.readLong());
+                                    return true;
                                 case Protocol.EXT_AGE_SIGNALS:
                                     AgeSignals.handle(appContext, Arrays.copyOfRange(payload, 1, payload.length),
                                             report -> engine.write(Protocol.AGE_SIGNALS_REPLY, report));
@@ -3470,6 +3475,16 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
         ui.post(() -> {
             Node n = nodes.get(id);
             if (n == null || n.image == null || n.image.request != request || decoder.isShutdown()) return;
+            boolean given = reportWidth > 0 && reportHeight > 0;
+            if (part == Protocol.IMAGE_SOURCE && n.image.cachedHit != null) {
+                ImageCache.Entry hit = n.image.cachedHit;
+                if (n.has(Protocol.EVENT_LOAD)) {
+                    event(Protocol.EVENT_LOAD, id, 0, 0, 0, "", given ? reportWidth : hit.width,
+                            given ? reportHeight : hit.height, 0);
+                }
+                report(n, Protocol.EVENT_LOAD_END);
+                return;
+            }
             ViewGroup.LayoutParams lp = n.view.getLayoutParams();
             DisplayMetrics screen = getResources().getDisplayMetrics();
             // Nearest-neighbor scaling needs the original raster pixels.
@@ -3478,9 +3493,27 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
             boolean cover = part == Protocol.IMAGE_SOURCE && n.image.reduceCover(encoded);
             int width = nearest ? Integer.MAX_VALUE : (lp != null && lp.width > 0 ? lp.width : screen.widthPixels);
             int height = nearest ? Integer.MAX_VALUE : (lp != null && lp.height > 0 ? lp.height : screen.heightPixels);
+            String cacheKey = part == Protocol.IMAGE_SOURCE && !given ? ImageCache.key(n.image.cacheKey, still, nearest) : null;
+            if (cacheKey != null) {
+                ImageCache.Entry hit = ImageCache.get(cacheKey, width, height, cover);
+                if (hit != null) {
+                    n.image.showCached(hit);
+                    if (n.has(Protocol.EVENT_LOAD)) {
+                        event(Protocol.EVENT_LOAD, id, 0, 0, 0, "", hit.width, hit.height, 0);
+                    }
+                    report(n, Protocol.EVENT_LOAD_END);
+                    return;
+                }
+            }
             decoder.execute(() -> {
                 if (n.image.request != request) return;
                 ImageNode.Decoded image = ImageNode.decodeDrawable(getContext(), encoded, scale, width, height, still, cover);
+                if (image != null && cacheKey != null && image.drawable instanceof BitmapDrawable) {
+                    Bitmap bmp = ((BitmapDrawable) image.drawable).getBitmap();
+                    if (bmp != null) {
+                        ImageCache.put(cacheKey, new ImageCache.Entry(bmp, image.width, image.height, image.sample, image.reduced));
+                    }
+                }
                 ui.post(() -> {
                     if (nodes.get(id) != n || n.image.request != request) return;
                     if (part == Protocol.IMAGE_PLACEHOLDER) {
@@ -3492,7 +3525,6 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
                     } else {
                         n.image.showSource(image, encoded, scale, decoder);
                         if (n.has(Protocol.EVENT_LOAD)) {
-                            boolean given = reportWidth > 0 && reportHeight > 0;
                             event(Protocol.EVENT_LOAD, id, 0, 0, 0, "", given ? reportWidth : image.width,
                                     given ? reportHeight : image.height, 0);
                         }
@@ -5790,7 +5822,9 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
                 // Each axis of the position: a fraction of the free space plus points.
                 float xFraction = in.readFloat(), x = in.readFloat() * density;
                 float yFraction = in.readFloat(), y = in.readFloat() * density;
-                n.image.configure(request, mode, blur, fade, nearest, still);
+                String cacheKey = engine != null && engine.hasFeature(Protocol.FEAT_IMAGE_CACHE)
+                        ? Protocol.readString(in) : "";
+                n.image.configure(request, mode, blur, fade, nearest, still, cacheKey);
                 n.image.position(xFraction, x, yFraction, y);
                 PixelFrame frame = frames.get("");
                 if (frame != null) n.image.showPixels(frame);
