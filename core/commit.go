@@ -753,6 +753,9 @@ func (t *Tree) commitRound(last bool) {
 	t.syncRowOrders()
 	for _, id := range t.released {
 		if n := t.nodes[id]; n != nil {
+			if n.scroll != nil {
+				t.stickyDirty = true
+			}
 			t.queueParentOverflow(n)
 		}
 	}
@@ -817,7 +820,7 @@ func (t *Tree) commitRound(last bool) {
 		!t.view.dirty && !t.view.dirtyKids &&
 		!t.view.unresolved && !t.view.resolveKids &&
 		!t.view.layoutDirty && len(t.boundaries) == 0 &&
-		!t.hoistedDirty && !t.followMoved &&
+		!t.hoistedDirty && !t.followMoved && !t.stickyDirty &&
 		!t.focusMoved && !t.pointersMoved &&
 		!t.keysChanged && !t.historyAgain && !t.topBgDirty &&
 		!t.tooltipsDirty && len(t.dirtyTooltips) == 0 &&
@@ -1903,6 +1906,9 @@ func (t *Tree) emitParts(n *node) bool {
 		n.created, n.pace = true, 0
 		t.views.made++
 		t.cullMadeOutside(n)
+		if n.scroll != nil {
+			t.stickyDirty = true
+		}
 		t.queueParentOverflow(n)
 	}
 	// What goes into an item is a copy made only when it is sent: the

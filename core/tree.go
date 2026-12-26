@@ -250,8 +250,9 @@ type Tree struct {
 	forced        bool
 	// sticky are the views whose position is Sticky; stuckIn the scroll
 	// views that pinned some at the last commit.
-	sticky  map[*node]bool
-	stuckIn []*node
+	sticky      map[*node]bool
+	stuckIn     []*node
+	stickyDirty bool
 	// full has the next commit resolve and compare every node; fullRound
 	// the round running; checking is set during checkCommit's verification pass.
 	full, fullRound, checking bool
@@ -2188,6 +2189,7 @@ func (t *Tree) setFrame(n *node, f Bounds) bool {
 	n.frame = f
 	t.invalidatePageOrigins()
 	t.framesMoved = true
+	t.stickyDirty = true
 	if resized || !n.created {
 		t.mark(n)
 	} else {
@@ -2336,6 +2338,9 @@ func (t *Tree) discard(n *node) {
 	if n.place != nil {
 		// What it shows is the holder's, which keeps it.
 		n.place.unplace(n)
+	}
+	if t.sticky[n] || n.scroll != nil || n.list != nil {
+		t.stickyDirty = true
 	}
 	delete(t.sticky, n)
 	delete(t.navTops, n)
@@ -2776,6 +2781,7 @@ func (t *Tree) finishRestyle(n *node, z int, sticky bool, lines int, overflow El
 	n.lstyle = nil
 	// Its edges may change where its frame does not, as a padding does.
 	t.framesMoved = true
+	t.stickyDirty = true
 	// A style transition moves the frame its own change gives n, as CSS
 	// transitions a changed width; a parent's resize alone does not.
 	if n.created && !n.transit && n.style.Transition.Properties&TransitionLayout != 0 && n.style.Transition.Duration > 0 {

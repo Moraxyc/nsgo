@@ -1040,6 +1040,7 @@ func (n *node) centeredZoomContent(l *layout.Layout) Size {
 	}
 }
 
+
 // contentBox is the box inside a layout's padding and border.
 func contentBox(l *layout.Layout) Bounds {
 	return Bounds{

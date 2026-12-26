@@ -747,6 +747,7 @@ func (t *Tree) resetReleased(n *node) {
 	}
 	if sc := n.scroll; sc != nil {
 		sc.sticky = nil
+		t.stickyDirty = true
 		sc.Reset()
 		sc.deferredScroll = true
 		sc.deferredScrollAnim = false

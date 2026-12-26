@@ -1049,6 +1049,7 @@ func (t *Tree) syncPosition(n *node) {
 	}
 	host := n.parent != nil && n.parent.scroll != nil && n.parent.scroll.barHost == n
 	if sticky := n.style.Position == Sticky || host; sticky != t.sticky[n] {
+		t.stickyDirty = true
 		if sticky {
 			if t.sticky == nil {
 				t.sticky = map[*node]bool{}
@@ -1057,6 +1058,8 @@ func (t *Tree) syncPosition(n *node) {
 		} else {
 			delete(t.sticky, n)
 		}
+	} else if sticky {
+		t.stickyDirty = true
 	}
 	fixed := n.style.Position == Fixed
 	switch {
