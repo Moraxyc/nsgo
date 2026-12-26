@@ -5722,8 +5722,8 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
                 String[] customNames = customCount > 0 ? new String[customCount] : null;
                 String[] customLabels = customCount > 0 ? new String[customCount] : null;
                 for (int ci = 0; ci < customCount; ci++) {
-                    customNames[ci] = in.readString();
-                    customLabels[ci] = in.readString();
+                    customNames[ci] = Protocol.readString(in);
+                    customLabels[ci] = Protocol.readString(in);
                 }
                 if (n != null && n.field != null) {
                     if (actions == 0 && customCount == 0) {
