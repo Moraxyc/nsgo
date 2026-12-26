@@ -71,6 +71,9 @@ final class InputField extends EditText {
         /** The user chose Cut, Copy or Select all from the touch edit menu. */
         void editAction(int action);
 
+        /** The user chose a custom action from the touch edit menu. */
+        void editCustomAction(String name);
+
         /**
          * The field's context menu, in place of the system's, at (x, y) in
          * points in the field's parent, with the edit actions (Protocol.EDIT_*)
@@ -1140,18 +1143,27 @@ final class InputField extends EditText {
         return out == null ? s : out.toString();
     }
 
+    private static final int CUSTOM_EDIT_MENU_GROUP = 1;
+    private static final int CUSTOM_EDIT_MENU_ID_BASE = 0x10000;
+    private String[] menuCustomNames;
+    private String[] menuCustomLabels;
+
     /**
      * ItemEditMenu: opens the system's floating text toolbar clear of
      * {@code (x, y, width, height)} in surface points on {@code host}, offering
-     * {@code actions} (Protocol.EDIT_*). Cut, Copy and Select all report
-     * EVENT_EDIT_ACTION; Paste runs the field's own paste.
+     * {@code actions} (Protocol.EDIT_*) and optional custom actions. Cut, Copy
+     * and Select all report EVENT_EDIT_ACTION; custom actions report
+     * EVENT_EDIT_ACTION with count 0 and name in text; Paste runs the field's
+     * own paste.
      */
-    void openEditMenu(View host, float x, float y, float width, float height, int actions, float d) {
+    void openEditMenu(View host, float x, float y, float width, float height, int actions, String[] customNames, String[] customLabels, float d) {
         menuX = x;
         menuY = y;
         menuWidth = width;
         menuHeight = height;
         menuActions = actions;
+        menuCustomNames = customNames;
+        menuCustomLabels = customLabels;
         menuDensity = d;
         if (editMenu != null) {
             editMenu.invalidate();
@@ -1182,12 +1194,30 @@ final class InputField extends EditText {
                 if (copy != null) copy.setVisible((menuActions & Protocol.EDIT_COPY) != 0);
                 if (paste != null) paste.setVisible((menuActions & Protocol.EDIT_PASTE) != 0 && pastes);
                 if (selectAll != null) selectAll.setVisible((menuActions & Protocol.EDIT_SELECT_ALL) != 0);
+                menu.removeGroup(CUSTOM_EDIT_MENU_GROUP);
+                if (menuCustomNames != null && menuCustomLabels != null) {
+                    int n = Math.min(menuCustomNames.length, menuCustomLabels.length);
+                    for (int i = 0; i < n; i++) {
+                        if (menuCustomNames[i] != null && !menuCustomNames[i].isEmpty()
+                                && menuCustomLabels[i] != null && !menuCustomLabels[i].isEmpty()) {
+                            menu.add(CUSTOM_EDIT_MENU_GROUP, CUSTOM_EDIT_MENU_ID_BASE + i, 10 + i, menuCustomLabels[i]);
+                        }
+                    }
+                }
                 return true;
             }
 
             @Override
             public boolean onActionItemClicked(ActionMode mode, MenuItem item) {
                 int itemId = item.getItemId();
+                if (item.getGroupId() == CUSTOM_EDIT_MENU_GROUP) {
+                    int idx = itemId - CUSTOM_EDIT_MENU_ID_BASE;
+                    if (menuCustomNames != null && idx >= 0 && idx < menuCustomNames.length && listener != null) {
+                        listener.editCustomAction(menuCustomNames[idx]);
+                    }
+                    mode.finish();
+                    return true;
+                }
                 if (itemId == android.R.id.cut) {
                     if (listener != null) listener.editAction(Protocol.EDIT_CUT);
                 } else if (itemId == android.R.id.copy) {

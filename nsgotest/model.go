@@ -1007,12 +1007,13 @@ func (a *App) apply(b *driver.MountBatch) {
 		case driver.ItemCommitComposition:
 			a.commitComposition(v)
 		case driver.ItemEditMenu:
-			if it.Count == 0 {
+			custom := it.EditMenuActions()
+			if it.Count == 0 && len(custom) == 0 {
 				if a.EditMenu != nil && a.EditMenu.Input == v {
 					a.EditMenu = nil
 				}
 			} else {
-				a.EditMenu = &EditMenu{Input: v, Bounds: it.Frame, Actions: core.EditAction(it.Count)}
+				a.EditMenu = &EditMenu{Input: v, Bounds: it.Frame, Actions: core.EditAction(it.Count), Custom: slices.Clone(custom)}
 			}
 		case driver.ItemTextLoupe:
 			if !it.On {

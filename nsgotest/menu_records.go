@@ -48,6 +48,7 @@ type EditMenu struct {
 	Input   *View
 	Bounds  core.Bounds
 	Actions core.EditAction
+	Custom  []core.SelectionAction
 }
 
 // TextLoupe records the native text selection magnifier a view opened with Ref.ShowTextLoupe, at Point with Caret in surface points.

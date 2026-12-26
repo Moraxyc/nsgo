@@ -175,6 +175,12 @@ type View struct {
 	// InputAccessoryViewID names the InputAccessoryView shown above the
 	// software keyboard while the editor has the focus, as core.Input's.
 	InputAccessoryViewID string
+	// EditMenuActions and EditMenuActionsFunc add custom actions to the
+	// platform's touch edit menu on mobile; OnEditMenuAction receives the
+	// chosen action's Name after the edit menu closes.
+	EditMenuActions     []core.SelectionAction
+	EditMenuActionsFunc func() []core.SelectionAction
+	OnEditMenuAction    func(name string)
 	Label                string
 	Classes              Classes
 	Styles               Styles

@@ -673,6 +673,8 @@ type Input struct {
 	OnPaste func(PasteEvent)
 	// OnEditAction receives Cut, Copy or Select All chosen from the edit menu Ref.OpenEditMenu opened on the input; Paste runs OnPaste.
 	OnEditAction func(EditAction)
+	// OnEditMenuAction receives the Name of a custom action chosen from the touch edit menu Ref.OpenEditMenuWith opened on the input.
+	OnEditMenuAction func(name string)
 	// OnContextMenu, set, replaces the platform's context menu on the field: a secondary click, Control-click, the menu key or Shift+F10, and the touch edit menu a long press or a tap on the selection opens on iOS and Android, report here instead, while selecting a word and its handles stay the platform's. Ref.EditActions then says which of Ref's edit actions the field can take, for the app's menu to offer. Unset, the field keeps the platform's menu, unless ProvideInputContextMenu gives it one.
 	OnContextMenu func(ContextMenuEvent)
 	// OnTextCommand, set, takes the editing commands the platform's key bindings give the input, so the field no longer runs them on its own text: an editor that draws its own text, behind a hidden sink, runs them on its document instead. macOS and iOS report them, named by Cocoa's NSResponder selectors ("moveToBeginningOfParagraph:", "deleteToEndOfParagraph:", "yank:"): macOS from Control and Emacs keys and ~/Library/KeyBindings alike, iOS from a hardware keyboard's standard Control and Emacs keys; neither while an input method composes.

@@ -642,7 +642,13 @@ func (v *rv) openEditMenu() {
 		return
 	}
 	actions := menuActions(hasSelection, v.s.Editable(), allSelected(st))
-	if actions == 0 {
+	var custom []core.SelectionAction
+	if v.p.EditMenuActionsFunc != nil {
+		custom = v.p.EditMenuActionsFunc()
+	} else if len(v.p.EditMenuActions) > 0 {
+		custom = v.p.EditMenuActions
+	}
+	if actions == 0 && len(custom) == 0 {
 		v.closeEditMenu()
 		return
 	}
@@ -652,7 +658,7 @@ func (v *rv) openEditMenu() {
 	}
 	menu.editable = v.s.Editable()
 	v.touch.menu = menu
-	v.sinkRef.OpenEditMenu(page, actions)
+	v.sinkRef.OpenEditMenuWith(page, actions, custom)
 }
 
 func (v *rv) closeEditMenu() {
@@ -661,6 +667,13 @@ func (v *rv) closeEditMenu() {
 	}
 	v.touch.menu = editMenuState{kind: menuClosed}
 	v.sinkRef.CloseEditMenu()
+}
+
+func (v *rv) editMenuAction(name string) {
+	v.touch.menu = editMenuState{kind: menuClosed}
+	if v.p.OnEditMenuAction != nil {
+		v.p.OnEditMenuAction(name)
+	}
 }
 
 // editAction runs an action chosen from the system's touch edit menu.

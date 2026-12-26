@@ -45,8 +45,9 @@ func TestEditMenuEncodesBoundsAndActions(t *testing.T) {
 		Size:   driver.Size{Width: r.points(), Height: r.points()},
 	}
 	gotActions := r.u32()
-	if gotBounds != bounds || gotActions != actions {
-		t.Fatalf("item 1 payload = (%+v, %d), want (%+v, %d)", gotBounds, gotActions, bounds, actions)
+	gotCustomCount := r.u32()
+	if gotBounds != bounds || gotActions != actions || gotCustomCount != 0 {
+		t.Fatalf("item 1 payload = (%+v, %d, %d), want (%+v, %d, 0)", gotBounds, gotActions, gotCustomCount, bounds, actions)
 	}
 	if kind, id := driver.ItemKind(r.byte()), driver.NodeID(r.u32()); kind != driver.ItemEditMenu || id != 7 {
 		t.Fatalf("item 2 head = (%v, %d), want (ItemEditMenu, 7)", kind, id)
@@ -57,6 +58,9 @@ func TestEditMenuEncodesBoundsAndActions(t *testing.T) {
 	_ = r.points()
 	if gotClose := r.u32(); gotClose != 0 {
 		t.Fatalf("item 2 actions = %d, want 0", gotClose)
+	}
+	if gotCloseCustom := r.u32(); gotCloseCustom != 0 {
+		t.Fatalf("item 2 custom count = %d, want 0", gotCloseCustom)
 	}
 	if len(r.buf) != 0 {
 		t.Fatalf("%d trailing bytes in encoded batch", len(r.buf))

@@ -721,7 +721,36 @@ func (a *App) EditMenuItems() []string {
 	if m.Actions&core.EditSelectAll != 0 {
 		out = append(out, selectAll)
 	}
+	for _, c := range m.Custom {
+		if c.Label != "" {
+			out = append(out, c.Label)
+		}
+	}
 	return out
+}
+
+// ChooseEditMenuAction chooses a custom action by Name from the open touch edit menu.
+func (a *App) ChooseEditMenuAction(name string) {
+	a.t.Helper()
+	a.step("chooseEditMenuAction(%q)", name)
+	m := a.EditMenu
+	if m == nil {
+		a.t.Fatalf("nsgotest: no edit menu shows")
+	}
+	found := false
+	for _, c := range m.Custom {
+		if c.Name == name && c.Label != "" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		a.t.Fatalf("nsgotest: edit menu does not offer custom action %q", name)
+	}
+	v := m.Input
+	a.EditMenu = nil
+	a.dispatch(driver.Event{Kind: driver.EventEditAction, ID: v.ID, Count: 0, Text: name})
+	a.Settle()
 }
 
 // ChooseEditAction chooses action from the touch edit menu an input opened with Ref.OpenEditMenu and closes the menu: EditPaste pastes the model's clipboard into the input (EventPaste), while EditCut, EditCopy and EditSelectAll report EventEditAction to it.

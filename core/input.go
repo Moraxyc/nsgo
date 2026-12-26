@@ -163,18 +163,36 @@ func (r *Ref) EditActions() EditAction {
 
 // OpenEditMenu opens the platform's touch edit menu on the element, a focused text input, anchored clear of bounds in the surface's points and offering actions (a bitmask of EditCut, EditCopy, EditPaste and EditSelectAll). On iOS and Android, choosing Cut, Copy or Select All runs Input.OnEditAction, and choosing Paste runs Input.OnPaste. Passing 0 closes any edit menu open on the input.
 func (r *Ref) OpenEditMenu(bounds Bounds, actions EditAction) {
+	r.OpenEditMenuWith(bounds, actions, nil)
+}
+
+// OpenEditMenuWith opens the platform's touch edit menu as OpenEditMenu does,
+// additionally offering custom actions after the built-in items. Choosing a
+// custom action runs Input.OnEditMenuAction with its Name. Passing actions == 0
+// and no custom actions closes any edit menu open on the input.
+func (r *Ref) OpenEditMenuWith(bounds Bounds, actions EditAction, custom []SelectionAction) {
 	if !r.placed() || r.n.input == nil {
 		return
+	}
+	var valid []SelectionAction
+	for _, a := range custom {
+		if a.Name != "" && a.Label != "" {
+			valid = append(valid, a)
+		}
 	}
 	r.t.commands = slices.DeleteFunc(r.t.commands, func(it driver.MountItem) bool {
 		return it.Kind == driver.ItemEditMenu && it.ID == r.n.id
 	})
-	r.t.commands = append(r.t.commands, driver.MountItem{
+	item := driver.MountItem{
 		Kind:  driver.ItemEditMenu,
 		ID:    r.n.id,
 		Frame: bounds,
 		Count: uint32(actions),
-	})
+	}
+	if len(valid) > 0 {
+		item.Payload = valid
+	}
+	r.t.commands = append(r.t.commands, item)
 	r.t.changed = true
 }
 
