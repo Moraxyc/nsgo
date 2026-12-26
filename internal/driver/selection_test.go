@@ -687,3 +687,58 @@ func TestSelectionDragPastWrappedPartTakesTrailingSpace(t *testing.T) {
 		t.Fatalf("uncontinued text ended at (%+v, %v), want (0, 9)", end, ok)
 	}
 }
+
+func TestSelectionSkipsUnselectableSpans(t *testing.T) {
+	att := string(AttachmentRune)
+	content := att + att
+	texts := spannedTexts{
+		fakeTexts: newFake(content, frame{0, 0, 100, 20}),
+		spans: [][]TextSpan{{
+			{Start: 0, End: len(att), Copy: ":cat:"},
+			{Start: len(att), End: len(content), Unselectable: true},
+		}},
+	}
+	var m SelectionModel
+
+	// Dragging past a trailing unselectable attachment stops at the selectable content.
+	m.Press(texts, at(0, 10), 1, false)
+	m.Drag(texts, at(90, 10))
+	if got := m.Ranges(texts); len(got) != 1 || got[0] != (SelectionRange{0, 0, 1}) {
+		t.Fatalf("drag Ranges = %+v, want [{0 0 1}]", got)
+	}
+	if focus := m.Focus(texts); focus.Caret.Offset != 1 {
+		t.Fatalf("drag Focus offset = %d, want 1", focus.Caret.Offset)
+	}
+	wantText(t, &m, texts, ":cat:")
+
+	// Double-click, triple-click, and SelectAll all exclude the trailing unselectable span.
+	m.Press(texts, at(2, 10), 2, false)
+	if got := m.Ranges(texts); len(got) != 1 || got[0] != (SelectionRange{0, 0, 1}) {
+		t.Fatalf("double-click Ranges = %+v, want [{0 0 1}]", got)
+	}
+	m.Press(texts, at(2, 10), 3, false)
+	if got := m.Ranges(texts); len(got) != 1 || got[0] != (SelectionRange{0, 0, 1}) {
+		t.Fatalf("triple-click Ranges = %+v, want [{0 0 1}]", got)
+	}
+	m.SelectAll(texts)
+	if got := m.Ranges(texts); len(got) != 1 || got[0] != (SelectionRange{0, 0, 1}) {
+		t.Fatalf("SelectAll Ranges = %+v, want [{0 0 1}]", got)
+	}
+	if focus := m.Focus(texts); focus.Caret.Offset != 1 {
+		t.Fatalf("SelectAll Focus offset = %d, want 1", focus.Caret.Offset)
+	}
+
+	// CopiedText omits an unselectable span even in the middle of a selection.
+	mid := "a" + "SKIP" + "b"
+	midSpans := []TextSpan{
+		{Start: 0, End: 1},
+		{Start: 1, End: 5, Unselectable: true},
+		{Start: 5, End: 6},
+	}
+	if got := CopiedText(mid, midSpans, 0, len(mid)); got != "ab" {
+		t.Fatalf("CopiedText with middle unselectable = %q, want %q", got, "ab")
+	}
+	if (TextSpan{Start: 0, End: 1}).Equal(TextSpan{Start: 0, End: 1, Unselectable: true}) {
+		t.Fatal("TextSpan.Equal ignored Unselectable")
+	}
+}

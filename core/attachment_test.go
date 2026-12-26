@@ -920,3 +920,31 @@ func TestAttachmentVerticalAlignAndShownBoxSnapToDevicePixels(t *testing.T) {
 		})
 	}
 }
+
+func TestSpanSelectableOffPropagatesToDriver(t *testing.T) {
+	spacer := &View{Style: Style{Width: Pt(30), Height: Pt(10)}}
+	h := newHost(t, Size{Width: 200, Height: 200}, func(*Scope) Node {
+		return View{Style: Style{FontSize: 10}, Children: []Node{
+			Text{TestID: "static", Spans: []Span{
+				{Content: "hi"},
+				{Content: "skip", Selectable: SelectableOff},
+				{Attachment: spacer, Selectable: SelectableOff},
+			}},
+			Text{TestID: "dynamic", SpansFunc: func() []Span {
+				return []Span{
+					{Content: "yo"},
+					{Attachment: spacer, Selectable: SelectableOff},
+				}
+			}},
+		}}
+	})
+	h.commit()
+	staticSpans := h.find("static").text.text.Spans
+	if len(staticSpans) != 3 || staticSpans[0].Unselectable || !staticSpans[1].Unselectable || !staticSpans[2].Unselectable {
+		t.Fatalf("static spans Unselectable = %+v, want [false true true]", staticSpans)
+	}
+	dynSpans := h.find("dynamic").text.text.Spans
+	if len(dynSpans) != 2 || dynSpans[0].Unselectable || !dynSpans[1].Unselectable {
+		t.Fatalf("dynamic spans Unselectable = %+v, want [false true]", dynSpans)
+	}
+}

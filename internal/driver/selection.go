@@ -172,7 +172,8 @@ func (m *SelectionModel) Focus(texts SelectionTexts) SelectedCaret {
 	if m.focus.less(m.anchor) {
 		affinity = Downstream
 	}
-	return SelectedCaret{ID: NodeID(texts.Key(m.focus.Text)), Caret: Caret{Offset: m.focus.Offset, Affinity: affinity}}
+	offset := clampSelectableOffset(texts, m.focus.Text, m.focus.Offset)
+	return SelectedCaret{ID: NodeID(texts.Key(m.focus.Text)), Caret: Caret{Offset: offset, Affinity: affinity}}
 }
 
 // Press is a pointer press at p: one click puts the anchor there, with
@@ -380,15 +381,20 @@ func (m *SelectionModel) Ranges(texts SelectionTexts) []SelectionRange {
 	if !b.ok || texts.Len() == 0 || b.start == b.end {
 		return nil
 	}
+	spans, _ := texts.(SelectionSpans)
 	var out []SelectionRange
 	for i := b.start.Text; i <= min(b.end.Text, texts.Len()-1); i++ {
-		n := utf16Len(texts.Content(i))
+		content := texts.Content(i)
+		n := utf16Len(content)
 		from, to := 0, n
 		if i == b.start.Text {
 			from = min(b.start.Offset, n)
 		}
 		if i == b.end.Text {
 			to = min(b.end.Offset, n)
+		}
+		if spans != nil && from < to {
+			from, to = trimUnselectableRange(content, spans.Spans(i), from, to)
 		}
 		if from < to {
 			out = append(out, SelectionRange{i, from, to})
@@ -574,6 +580,7 @@ func hitText(texts SelectionTexts, p Point) (TextPosition, bool) {
 			Y: min(max(p.Y, f.Origin.Y), max(f.Origin.Y+f.Size.Height, f.Origin.Y)),
 		}
 		pos := clampPosition(texts, TextPosition{i, texts.OffsetAt(i, c)})
+		pos.Offset = clampSelectableOffset(texts, i, pos.Offset)
 		// A text the next one continues (a soft-wrapped line's part) ends in
 		// the whitespace it wrapped at, which platforms may leave out of its
 		// measured box: past the box's right edge that trailing whitespace is
@@ -654,6 +661,9 @@ func unitAt(texts SelectionTexts, pos TextPosition, g Granularity) (TextPosition
 		} else {
 			start, end = WordRange(content, pos.Offset)
 		}
+		if spans, ok := texts.(SelectionSpans); ok {
+			start, end = trimUnselectableRange(content, spans.Spans(pos.Text), start, end)
+		}
 	case ByParagraph:
 		first, last := pos.Text, pos.Text
 		for continues(texts, first) {
@@ -662,9 +672,88 @@ func unitAt(texts SelectionTexts, pos TextPosition, g Granularity) (TextPosition
 		for continues(texts, last+1) {
 			last++
 		}
-		return TextPosition{first, 0}, TextPosition{last, utf16Len(texts.Content(last))}
+		startOff := 0
+		endOff := utf16Len(texts.Content(last))
+		if spans, ok := texts.(SelectionSpans); ok {
+			startOff, _ = trimUnselectableRange(texts.Content(first), spans.Spans(first), startOff, utf16Len(texts.Content(first)))
+			_, endOff = trimUnselectableRange(texts.Content(last), spans.Spans(last), 0, endOff)
+		}
+		return TextPosition{first, startOff}, TextPosition{last, endOff}
 	}
 	return TextPosition{pos.Text, start}, TextPosition{pos.Text, end}
+}
+
+// trimUnselectableRange trims leading and trailing Unselectable spans off the
+// UTF-16 range [from, to) of content.
+func trimUnselectableRange(content string, spans []TextSpan, from, to int) (int, int) {
+	if from >= to || len(spans) == 0 {
+		return from, to
+	}
+	hasUnselectable := false
+	for _, sp := range spans {
+		if sp.Unselectable {
+			hasUnselectable = true
+			break
+		}
+	}
+	if !hasUnselectable {
+		return from, to
+	}
+	bFrom, bTo := byteOffset(content, from), byteOffset(content, to)
+	for {
+		advanced := false
+		for _, sp := range spans {
+			if !sp.Unselectable || sp.End <= sp.Start {
+				continue
+			}
+			if sp.Start <= bFrom && sp.End > bFrom {
+				bFrom = min(sp.End, bTo)
+				advanced = true
+			}
+		}
+		if !advanced || bFrom >= bTo {
+			break
+		}
+	}
+	for {
+		shrunk := false
+		for _, sp := range spans {
+			if !sp.Unselectable || sp.End <= sp.Start {
+				continue
+			}
+			if sp.End >= bTo && sp.Start < bTo {
+				bTo = max(sp.Start, bFrom)
+				shrunk = true
+			}
+		}
+		if !shrunk || bFrom >= bTo {
+			break
+		}
+	}
+	if bFrom >= bTo {
+		u := utf16Len(content[:bFrom])
+		return u, u
+	}
+	return utf16Len(content[:bFrom]), utf16Len(content[:bTo])
+}
+
+// clampSelectableOffset clamps a UTF-16 offset in text i into the bounds of
+// its selectable spans, leaving offset unchanged when no spans are marked
+// Unselectable.
+func clampSelectableOffset(texts SelectionTexts, i, offset int) int {
+	spans, ok := texts.(SelectionSpans)
+	if !ok || i < 0 || i >= texts.Len() {
+		return offset
+	}
+	content := texts.Content(i)
+	s, e := trimUnselectableRange(content, spans.Spans(i), 0, utf16Len(content))
+	if offset < s {
+		return s
+	}
+	if offset > e {
+		return e
+	}
+	return offset
 }
 
 // utf16Len returns text's length in UTF-16 code units.

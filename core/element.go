@@ -560,6 +560,8 @@ type Span struct {
 	CopyItem *ClipboardItem
 	// IOS holds the props only iOS has.
 	IOS IOSSpanProps
+	// Selectable controls whether the span takes part in text selection; SelectableOff keeps a decorative or layout-spacer span out of selection ranges, highlights, and copies while still laying it out.
+	Selectable Selectable
 	// TestID names the span's characters for tests, as a View's names the view: nsgotest's App.Span finds them by it before it looks for text.
 	TestID string
 }

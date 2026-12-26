@@ -47,6 +47,8 @@ type TextSpan struct {
 	ContextMenu bool
 	// Hidden hides the span in place, as CSS's visibility: hidden on an inline element: its characters lay out as visible ones, but each engine skips its glyphs, decoration lines and shadow as it draws, they take no press, and copies and screen readers leave them out. It changes no line.
 	Hidden bool
+	// Unselectable keeps the span out of text selection ranges, highlights, and copies while still laying it out, as a trailing layout spacer does.
+	Unselectable bool
 	// Padded marks a span whose leading or trailing attachment is a spacer joined to its text.
 	Padded bool
 	// Background is drawn behind the span's characters: a box per line between the font's ascent and descent, behind the selection and glyphs.
@@ -151,10 +153,10 @@ func (t *AttributedText) HasHidden() bool {
 	return false
 }
 
-// CopiedText is what a copy of text's bytes from to to takes: its hidden spans left out, and each attachment the copy takes whole replaced by its span's Copy, or left out without one.
+// CopiedText is what a copy of text's bytes from to to takes: its hidden and unselectable spans left out, and each attachment the copy takes whole replaced by its span's Copy, or left out without one.
 func CopiedText(text string, spans []TextSpan, from, to int) string {
 	var b strings.Builder
-	eachShown(text, spans, from, to, func(s string, start int) {
+	eachShown(text, spans, from, to, true, func(s string, start int) {
 		for {
 			i := strings.IndexRune(s, AttachmentRune)
 			if i < 0 {
@@ -196,7 +198,7 @@ func copiedSingleAttachment(text string, spans []TextSpan, from, to int) (TextSp
 	hasAttachment := false
 	hasOther := false
 	attachLen := len(string(AttachmentRune))
-	eachShown(text, spans, from, to, func(s string, start int) {
+	eachShown(text, spans, from, to, true, func(s string, start int) {
 		if hasOther || s == "" {
 			return
 		}
@@ -219,7 +221,7 @@ func copiedSingleAttachment(text string, spans []TextSpan, from, to int) (TextSp
 // places kept.
 func VisibleText(text string, spans []TextSpan) string {
 	var b strings.Builder
-	eachShown(text, spans, 0, len(text), func(s string, _ int) { b.WriteString(s) })
+	eachShown(text, spans, 0, len(text), false, func(s string, _ int) { b.WriteString(s) })
 	return b.String()
 }
 
@@ -242,8 +244,8 @@ func (sp TextSpan) ContentRange(text string) (start, end int) {
 	return
 }
 
-// eachShown calls f with each piece of text's bytes from to to outside its hidden spans, in order, with its offset in text.
-func eachShown(text string, spans []TextSpan, from, to int, f func(s string, start int)) {
+// eachShown calls f with each piece of text's bytes from to to outside its hidden (and, when skipUnselectable is true, unselectable) spans, in order, with its offset in text.
+func eachShown(text string, spans []TextSpan, from, to int, skipUnselectable bool, f func(s string, start int)) {
 	at := from
 	skip := func(a, b int) {
 		if a >= to || b <= at || b <= a {
@@ -255,7 +257,7 @@ func eachShown(text string, spans []TextSpan, from, to int, f func(s string, sta
 		at = b
 	}
 	for _, sp := range spans {
-		if sp.Hidden {
+		if sp.Hidden || (skipUnselectable && sp.Unselectable) {
 			skip(sp.Start, sp.End)
 		} else if sp.Padded {
 			start, end := sp.ContentRange(text)
@@ -288,7 +290,7 @@ func ShownText(text string, spans []TextSpan, labels []string) string {
 		}
 		b.WriteString(label)
 	}
-	eachShown(text, spans, 0, len(text), func(s string, start int) {
+	eachShown(text, spans, 0, len(text), false, func(s string, start int) {
 		n := len(string(AttachmentRune))
 		for {
 			i := strings.IndexRune(s, AttachmentRune)
@@ -409,7 +411,7 @@ func (a *AttributedText) Equal(b *AttributedText) bool {
 // Equal reports whether a and b describe the same styled text span.
 func (a TextSpan) Equal(b TextSpan) bool {
 	return a.Start == b.Start && a.End == b.End && a.Style.Equal(b.Style) &&
-		a.Cursor == b.Cursor && a.Link == b.Link && a.ContextMenu == b.ContextMenu && a.Hidden == b.Hidden && a.Padded == b.Padded &&
+		a.Cursor == b.Cursor && a.Link == b.Link && a.ContextMenu == b.ContextMenu && a.Hidden == b.Hidden && a.Unselectable == b.Unselectable && a.Padded == b.Padded &&
 		a.Background == b.Background && a.Copy == b.Copy &&
 		ClipboardItemEqual(a.CopyItem, b.CopyItem)
 }
@@ -440,7 +442,7 @@ func (a *AttributedText) SameButColors(b *AttributedText) bool {
 // SameButColors reports whether a and b describe the same span ignoring colors.
 func (a TextSpan) SameButColors(b TextSpan) bool {
 	return a.Start == b.Start && a.End == b.End && a.Style.SameButColors(b.Style) &&
-		a.Cursor == b.Cursor && a.Link == b.Link && a.ContextMenu == b.ContextMenu && a.Hidden == b.Hidden && a.Padded == b.Padded &&
+		a.Cursor == b.Cursor && a.Link == b.Link && a.ContextMenu == b.ContextMenu && a.Hidden == b.Hidden && a.Unselectable == b.Unselectable && a.Padded == b.Padded &&
 		a.Background.Radius == b.Background.Radius && a.Background.Top == b.Background.Top && a.Background.Bottom == b.Background.Bottom &&
 		a.Copy == b.Copy && ClipboardItemEqual(a.CopyItem, b.CopyItem)
 }
