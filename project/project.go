@@ -777,9 +777,11 @@ type AndroidConfig struct {
 	// DataSync declares the runtime's generic dataSync foreground service (mobile.StartDataSync) and its permissions.
 	DataSync bool `yaml:"data_sync"`
 	// MediaPlayback declares the runtime's mediaPlayback foreground service (MediaPlaybackService) for Now Playing and background media playback.
-	MediaPlayback        bool `yaml:"media_playback"`
-	LoopbackCleartext    bool `yaml:"loopback_cleartext"`
-	UsesCleartextTraffic bool `yaml:"uses_cleartext_traffic"`
+	MediaPlayback bool `yaml:"media_playback"`
+	// NFCHCEAIDs declares ISO 7816-4 Application Identifiers (5-16 bytes of uppercase hex) served by NfcHceService for Android Host-based Card Emulation.
+	NFCHCEAIDs           []string `yaml:"nfc_hce_aids"`
+	LoopbackCleartext    bool     `yaml:"loopback_cleartext"`
+	UsesCleartextTraffic bool     `yaml:"uses_cleartext_traffic"`
 	// AllowBackup set to false keeps the app's data out of Android's backups and device transfers (true when omitted, as Android has it).
 	AllowBackup *bool `yaml:"allow_backup"`
 	// PlayIntegrityProject is the Google Cloud project number used by

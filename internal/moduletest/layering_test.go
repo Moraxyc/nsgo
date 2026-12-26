@@ -34,6 +34,7 @@ var layers = []struct {
 	// Screen capture reaches ScreenCaptureKit and AVFoundation on macOS through purego and objcblock, checks Screen Recording access through privacy, and binds nsgotest's per-app fake through internal/driver.
 	{"screencapture", []string{"core", "internal/driver", "internal/platform/objcblock", "internal/platform/privacy"}},
 	{"ble", []string{"core", "internal/driver"}},
+	{"nfc", []string{"core", "internal/driver"}},
 	// Camera frame streaming reaches AVFoundation on macOS/iOS through purego, objcblock and privacy, Media Foundation on Windows through syscall/COM, XDG Camera Portal and GStreamer on Linux through purego, Android's Camera2 runtime through internal/driver, navigator.mediaDevices on the web, and nsgotest's per-app fake through internal/driver.
 	{"camera", []string{"core", "internal/driver", "internal/platform/objcblock", "internal/platform/privacy"}},
 	{"internal/audiosession", nil},
@@ -229,7 +230,7 @@ var layers = []struct {
 	{"ui/", []string{"core", "base/", "ui/", "mobile", "mobile/locales", "desktop", "icons/"}},
 	// Apps use the public packages only, and the hosts that embed an
 	// example app its package.
-	{"examples/", []string{"", "attest", "attest/appattest", "audio", "audio/voice", "camera", "cloud", "automation", "core", "base/", "ui/", "devtools", "gpu", "mobile", "desktop", "desktop/locales", "web", "gamepad", "gameservices", "i18n", "icons/", "image/svg", "keyboard", "nativeext", "nsgotest", "screencapture", "updater", "widget", "examples/"}},
+	{"examples/", []string{"", "attest", "attest/appattest", "audio", "audio/voice", "camera", "cloud", "automation", "core", "base/", "ui/", "devtools", "gpu", "mobile", "desktop", "desktop/locales", "web", "gamepad", "gameservices", "i18n", "icons/", "image/svg", "keyboard", "nativeext", "nfc", "nsgotest", "screencapture", "updater", "widget", "examples/"}},
 	{"project", []string{"targets", "updater/updatekey"}},
 	{"targets", nil},
 	// The nsgo tool links no component or runtime, so changing them does not build it again; its plugins, such as nsgo-tsx's, do what needs them.

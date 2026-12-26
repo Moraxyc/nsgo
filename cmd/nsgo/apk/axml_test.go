@@ -563,6 +563,8 @@ func TestFrameworkAttributeIDs(t *testing.T) {
 		"targetPackage":               0x01010021,
 		"targetClass":                 0x0101002f,
 		"data":                        0x0101002e,
+		"category":                    0x010103e8,
+		"requireDeviceUnlock":         0x010103ec,
 	}
 	for name, spec := range androidAttrs {
 		id, ok := want[name]

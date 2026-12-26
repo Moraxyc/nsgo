@@ -184,6 +184,8 @@ const (
 	msgClipboardReply = 59
 	// msgSystemProxyReply answers extSystemProxy: its request ID, an error ("" for none), then the proxies' URLs in the order to try them (systemproxy.go).
 	msgSystemProxyReply = 60
+	// msgNFCReport carries binary NFC adapter state, ISO-DEP tags/replies and HCE commands for package nfc (nfc.go, NfcBridge.java).
+	msgNFCReport = 61
 )
 
 // Extended Go-to-Java message kinds, the sub-kind byte of a msgExtended message, kept in sync with Protocol.java's EXT_* constants (TestJavaExtendedKindsMatchGo). Each is extName = n, with n from 1 up: 0 is never a kind, so a msgExtended message whose sub-kind was left out is refused rather than read as one.
@@ -246,6 +248,8 @@ const (
 	extDecoders = 32
 	// extSystemProxy asks the runtime's ProxySelector (SystemProxy.java) for the proxies of a URL for package systemproxy: request ID and URL, answered by msgSystemProxyReply (systemproxy.go).
 	extSystemProxy = 33
+	// extNFC carries binary NFC reader and HCE commands for package nfc (nfc.go, NfcBridge.java), answered by msgNFCReport.
+	extNFC = 34
 	// extDownload carries a process-wide background download command as JSON, which NsgoEngine hands to BackgroundDownloadService.
 	extDownload = 5
 	// extGPUFrame submits an off-commit 3D GPU frame to GpuView.java, gpu.go's encoding.
@@ -577,6 +581,14 @@ func connect(opts Options) *surface {
 		if err != nil {
 			if reply := cameraUnavailableReply(msg); len(reply) > 0 {
 				driver.ReportCamera(reply)
+			}
+		}
+	})
+	driver.ConnectNFC(func(msg []byte) {
+		err := s.sendExtended(extNFC, func(w *writer) { w.buf = append(w.buf, msg...) })
+		if err != nil {
+			if reply := nfcUnavailableReply(msg); len(reply) > 0 {
+				driver.ReportNFC(reply)
 			}
 		}
 	})
@@ -1055,6 +1067,8 @@ func (s *surface) serve(app engine.App, opts Options, test *testOpen) {
 			}
 		case msgCameraReport:
 			driver.ReportCamera(slices.Clone(payload))
+		case msgNFCReport:
+			driver.ReportNFC(slices.Clone(payload))
 		case msgNowPlayingCommand:
 			if fn, ok := andNowPlayingCmd.Get(); ok {
 				fn(s, &r)

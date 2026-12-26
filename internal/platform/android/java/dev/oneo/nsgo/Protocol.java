@@ -196,6 +196,7 @@ final class Protocol {
             case EXT_IMAGE_DECODE:
                 return true;
             case EXT_DECODERS:
+            case EXT_NFC:
                 return true;
             case EXT_SYSTEM_PROXY:
                 return true;
@@ -340,6 +341,8 @@ final class Protocol {
     static final int EXT_DECODERS = 32;
     /** Asks ProxySelector (SystemProxy) for the proxies of a URL for package systemproxy: request ID and URL, answered by SYSTEM_PROXY_REPLY. */
     static final int EXT_SYSTEM_PROXY = 33;
+    /** Carries binary NFC reader and HCE commands for package nfc (nfc.go, NfcBridge), answered by NFC_REPORT. */
+    static final int EXT_NFC = 34;
 
     // Engine protocol version handshake constants (kept in sync with handshake.go).
     static final int PROTOCOL_VERSION = 2;
@@ -708,6 +711,8 @@ final class Protocol {
     static final int CLIPBOARD_REPLY = 59;
     /** Answers EXT_SYSTEM_PROXY: request ID, error ("" for none), then the proxies' URLs in the order to try them (SystemProxy, systemproxy.go). */
     static final int SYSTEM_PROXY_REPLY = 60;
+    /** Reports NFC adapter state, ISO-DEP tags/replies and HCE commands for package nfc (NfcBridge, nfc.go). */
+    static final int NFC_REPORT = 61;
 
     // MemoryPressure levels, matching driver.MemoryPressure.
     static final int MEMORY_PRESSURE_WARNING = 1;

@@ -278,6 +278,18 @@ public class NsgoActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        if (view != null) view.onActivityResume();
+    }
+
+    @Override
+    protected void onPause() {
+        if (view != null) view.onActivityPause();
+        super.onPause();
+    }
+
+    @Override
     protected void onUserLeaveHint() {
         super.onUserLeaveHint();
         if (view != null) view.onUserLeaveHint();

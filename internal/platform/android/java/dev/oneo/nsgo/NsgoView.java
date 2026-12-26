@@ -656,6 +656,7 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
     private final Downloads downloads;
     private final AudioOutput audioOutputs;
     private final CameraStream cameraStreams;
+    private final NfcBridge nfcBridge;
     private java.util.Locale hostLocale;
     private float hostFontScale;
     private int hostAppearance;
@@ -725,6 +726,7 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
             downloads = new Downloads(this::write);
             audioOutputs = new AudioOutput(context.getApplicationContext(), this::write);
             cameraStreams = new CameraStream(context.getApplicationContext(), this::activity, this::write);
+            nfcBridge = new NfcBridge(context.getApplicationContext(), this::activity, this::write);
             overlays = new Overlays(this);
             discovery = new Discovery(context.getApplicationContext(), ui, this::write);
         } else {
@@ -732,6 +734,7 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
             downloads = first.downloads;
             audioOutputs = first.audioOutputs;
             cameraStreams = first.cameraStreams;
+            nfcBridge = first.nfcBridge;
             overlays = null;
             discovery = first.discovery;
             engine = first.engine;
@@ -1144,6 +1147,14 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
 
     /** Forward the hosting Activity's onUserLeaveHint for automatic PiP on Android 11 and earlier. */
     public void onUserLeaveHint() { videoPictureInPicture.userLeaving(); }
+
+    void onActivityResume() {
+        if (primary == null && nfcBridge != null) nfcBridge.onActivityResume();
+    }
+
+    void onActivityPause() {
+        if (primary == null && nfcBridge != null) nfcBridge.onActivityPause();
+    }
 
     /** Forward Android 15's early PiP transition callback to hide inline UI during the animation. */
     public void onPictureInPictureTransition(boolean entering) {
@@ -1988,6 +1999,7 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
         if (audioOutputs != null) audioOutputs.closeAll();
         unwatchMicDevices();
         if (cameraStreams != null) cameraStreams.closeAll();
+        if (nfcBridge != null) nfcBridge.closeAll();
         if (network != null) {
             getContext().getSystemService(ConnectivityManager.class).unregisterNetworkCallback(network);
             network = null;
@@ -2378,6 +2390,9 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
                 break;
             case Protocol.EXT_CAMERA:
                 cameraStreams.message(message);
+                break;
+            case Protocol.EXT_NFC:
+                nfcBridge.message(message);
                 break;
             case Protocol.EXT_NOW_PLAYING: {
                 byte[] copy = Arrays.copyOfRange(payload, 1, payload.length);

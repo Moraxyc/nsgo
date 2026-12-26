@@ -221,7 +221,7 @@ type stringResource struct {
 
 func (m Manifest) stringResources() []stringResource {
 	names := m.Names
-	if len(names) == 0 && (len(m.Widgets) > 0 || len(m.Shortcuts) > 0) {
+	if len(names) == 0 && (len(m.Widgets) > 0 || len(m.Shortcuts) > 0 || m.hasNFCHCE()) {
 		names = map[string]string{"": m.Label}
 	}
 	if len(names) == 0 {
