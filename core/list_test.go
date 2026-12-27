@@ -855,3 +855,79 @@ func TestKeyedListReorderDoesNotDriftOrChasePromotedAnchor(t *testing.T) {
 		}
 	})
 }
+
+func TestStickySpansPinAcrossRowsAndRecycle(t *testing.T) {
+	var created int
+	var spans *core.Signal[[]core.ListSpan]
+	var count *core.Signal[int]
+	a := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		count = core.NewSignal(cx, 60)
+		spans = core.NewSignalFunc(cx, []core.ListSpan{
+			{Start: 0, End: 19},
+			{Start: 20, End: 39},
+			{Start: 40, End: 59},
+		}, nil)
+		return core.List{
+			TestID:        "list",
+			Style:         core.Style{Height: core.Pt(400)},
+			EstimatedSize: 50,
+			Count:         func() int { return count.Get() },
+			Key:           func(i int) any { return i },
+			Row:           rows(fixed(50)),
+			StickySpans:   func() []core.ListSpan { return spans.Get() },
+			StickyAccessory: func(cx *core.Scope, r core.ListRow) core.Node {
+				created++
+				return core.View{
+					TestID: "avatar",
+					Style: core.Style{
+						Position: core.Sticky,
+						Top:      core.Pt(8),
+						Width:    core.Pt(36),
+						Height:   core.Pt(36),
+					},
+					Children: []core.Node{
+						core.Text{TestID: "avatar-label", ContentFunc: func() string { return fmt.Sprintf("span:%d", r.Index()) }},
+					},
+				}
+			},
+		}
+	}, nsgotest.Size(300, 400))
+
+	list := a.Find("id:list")
+	av := a.Find("id:avatar")
+	if i := slices.IndexFunc(list.Sticky, func(c nsgotest.StickyCell) bool { return c.Cell == av.ID }); i < 0 {
+		t.Fatalf("avatar %d not in sticky cells: %+v", av.ID, list.Sticky)
+	} else if got := list.Sticky[i]; got.Start != -8 || got.End != 956 {
+		t.Fatalf("sticky range = %+v, want Start=-8 End=956 (20*50 - 36 - 8)", got)
+	}
+	// Scroll to row 15 (y=750): row 0 is scrolled out of the viewport, yet
+	// span 0..19's accessory stays mounted and pinned across the full span.
+	a.ScrollTo("id:list", core.Point{Y: 750})
+	a.Settle()
+	labels := a.Query("id:avatar-label")
+	foundZero := false
+	for _, n := range labels {
+		if n.Text == "span:0" {
+			foundZero = true
+		}
+	}
+	if !foundZero {
+		t.Fatalf("span 0 accessory missing at y=750; mounted labels=%d", len(labels))
+	}
+	// Scroll far into span 40..59 (y=2400): span 0..19 recycles cleanly.
+	a.ScrollTo("id:list", core.Point{Y: 2400})
+	a.Settle()
+	labels = a.Query("id:avatar-label")
+	foundForty := false
+	for _, n := range labels {
+		if n.Text == "span:40" {
+			foundForty = true
+		}
+	}
+	if !foundForty {
+		t.Fatalf("span 40 accessory missing at y=2400")
+	}
+	if created > 3 {
+		t.Fatalf("created %d accessory cells across 3 spans, want <= 3 (recycled)", created)
+	}
+}

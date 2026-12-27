@@ -107,6 +107,13 @@ type List struct {
 	// headers' offset follows in place of StickyHeaderOffset, as a header
 	// above the list hides and shows.
 	StickyHeaderOffsetValue AnimatedNode
+	// StickySpans returns sorted, non-overlapping inclusive row ranges
+	// [Start..End] that each get a StickyAccessory cell placed over
+	// Start..End above the regular rows (single-column, non-inverted).
+	// Position: Sticky descendants inside StickyAccessory travel across
+	// the full span [Start..End] natively on every platform.
+	StickySpans     func() []ListSpan
+	StickyAccessory func(cx *Scope, row ListRow) Node
 	// InitialScrollIndex is the row the list starts scrolled to.
 	InitialScrollIndex int
 	// OnViewableItemsChange receives the viewable rows when they change,
@@ -212,6 +219,11 @@ type ListPosition struct {
 	Offset Points
 }
 
+// ListSpan is an inclusive row range [Start..End] for List.StickySpans.
+type ListSpan struct {
+	Start, End int
+}
+
 // ListPosition reads where the element, a List, has its viewport start
 // among its rows after the last commit, from the list's own row
 // positions: ScrollToIndexAt(p.Index, 0, -p.Offset, false) brings a list
@@ -315,7 +327,13 @@ type listNode struct {
 	reordered bool
 	order     []NodeID
 	rowBuf    []*listCell // inTreeOrder's
-	cmds      []listCommand
+	// spans and spanCells back List.StickySpans / List.StickyAccessory.
+	spans         []ListSpan
+	spanCells     map[int]*listCell
+	nextSpanCells map[int]*listCell
+	freeSpans     []*listCell
+	activeSpans   [2]int
+	cmds          []listCommand
 	// keyScrolls holds the indices in cmds of queued keyboard document keys
 	// so a relative scroll key before updateList cancels them.
 	keyScrolls []int
@@ -438,7 +456,8 @@ type listCommand struct {
 func (t *Tree) mountList(cx *Scope, parent *node, l List) {
 	t.updateListsFn = t.updateLists
 	t.flushListsFn = t.flushLists
-	ln := &listNode{spec: listSpec(l), owner: cx, byIndex: map[int]*listCell{}, loadAt: -1, loadAtStart: -1, st: newListState(),
+	ln := &listNode{spec: listSpec(l), owner: cx, byIndex: map[int]*listCell{}, spanCells: map[int]*listCell{},
+		activeSpans: [2]int{-1, -1}, loadAt: -1, loadAtStart: -1, st: newListState(),
 		viewable: [2]int{-1, -1}, latest: [2]int{-1, -1}}
 	if ln.spec.EstimatedSize <= 0 {
 		ln.spec.EstimatedSize = 50
@@ -542,6 +561,12 @@ func (t *Tree) mountList(cx *Scope, parent *node, l List) {
 			t.relayout(v)
 		})
 	}
+	if f := l.StickySpans; f != nil && l.StickyAccessory != nil {
+		cx.renderEffect(func() {
+			ln.setSpans(f())
+			t.relayout(v)
+		})
+	}
 	ln.guard = newComputation(cx.current(), renderEffect, nil)
 	ln.guard.effect = func() {
 		n := max(l.Count(), 0)
@@ -605,6 +630,40 @@ func (t *Tree) spliceList(ln *listNode, at, removed, inserted int, kept keptInde
 	clear(cells)
 	ln.nextByIndex = cells
 	ln.reordered = true
+	if len(ln.spanCells) > 0 {
+		scells := ln.spanCells
+		snext := ln.nextSpanCells
+		if snext == nil {
+			snext = make(map[int]*listCell, len(scells))
+		} else {
+			clear(snext)
+		}
+		ln.spanCells = snext
+		for i, c := range scells {
+			var to int
+			var stays bool
+			switch {
+			case i < at:
+				to, stays = i, true
+			case i >= at+removed:
+				to, stays = i-removed+inserted, true
+			default:
+				to, stays = kept.get(i)
+			}
+			if !stays {
+				ln.spareSpan(c)
+				continue
+			}
+			if to != i {
+				c.index = to
+				c.pos.index.Set(to)
+			}
+			ln.spanCells[to] = c
+		}
+		clear(scells)
+		ln.nextSpanCells = scells
+		ln.activeSpans = [2]int{-1, -1}
+	}
 	ln.loadAt = -1
 }
 
@@ -723,6 +782,68 @@ func (ln *listNode) freeFrom(count int) {
 	if s := &ln.owner.tree().focusStart; s.list == ln {
 		s.row = min(s.row, count)
 	}
+	for i, c := range ln.spanCells {
+		if i >= count {
+			delete(ln.spanCells, i)
+			ln.spareSpan(c)
+		}
+	}
+	if len(ln.spans) > 0 {
+		ln.activeSpans = [2]int{-1, -1}
+	}
+}
+
+func (ln *listNode) setSpans(in []ListSpan) {
+	ln.spans = ln.spans[:0]
+	for _, sp := range in {
+		if sp.Start >= 0 && sp.End >= sp.Start {
+			ln.spans = append(ln.spans, sp)
+		}
+	}
+	ln.activeSpans = [2]int{-1, -1}
+}
+
+func (ln *listNode) spanWindow(first, last int, ok bool) (lo, hi int) {
+	if !ok || ln.spec.StickyAccessory == nil || ln.st.columns != 1 || ln.st.inverted || len(ln.spans) == 0 || ln.st.count == 0 {
+		return 0, 0
+	}
+	// Binary search for the first span with End >= first.
+	l, r := 0, len(ln.spans)
+	for l < r {
+		m := int(uint(l+r) >> 1)
+		if ln.spans[m].End < first {
+			l = m + 1
+		} else {
+			r = m
+		}
+	}
+	lo = l
+	hi = lo
+	for hi < len(ln.spans) && ln.spans[hi].Start <= last && ln.spans[hi].Start < ln.st.count {
+		hi++
+	}
+	return lo, hi
+}
+
+func (ln *listNode) spareSpan(c *listCell) {
+	c.node.ownExtra().cellRecycle++
+	c.scope.Batch(func() {
+		c.scope.rt.park(c.scope.park)
+		c.scope.park.spare.Set(true)
+	})
+	c.scope.tree().anim.suspend(c.scope)
+	ln.freeSpans = append(ln.freeSpans, c)
+}
+
+func (ln *listNode) takeFreeSpan() *listCell {
+	k := len(ln.freeSpans)
+	if k == 0 {
+		return nil
+	}
+	c := ln.freeSpans[k-1]
+	ln.freeSpans[k-1] = nil
+	ln.freeSpans = ln.freeSpans[:k-1]
+	return c
 }
 
 // main is the main-axis length of a size.
@@ -1051,9 +1172,12 @@ func (t *Tree) updateList(v *node) bool {
 	// A scroll often leaves the same rows in the window, here and in
 	// sibling lists. After recycling, an exact fit needs no binding or
 	// placement. RowType can change independently of Count and Key.
+	spanLo, spanHi := ln.spanWindow(first, last, ok)
+	sameSpans := len(ln.spans) == 0 && len(ln.spanCells) == 0 ||
+		(ln.activeSpans == [2]int{spanLo, spanHi} && len(ln.spanCells) == spanHi-spanLo)
 	sameLayout := !v.dirty && !v.dirtyKids && len(ln.measured) == 0 && hasExtra == [3]bool{} && !ln.spec.FitCross
 	sameRows := ok && len(ln.byIndex)-retained == last-first+1 && len(ln.free) == spares &&
-		len(held) == 0 && len(st.sticky) == 0 && len(ln.waiting) == 0
+		len(held) == 0 && len(st.sticky) == 0 && len(ln.waiting) == 0 && sameSpans
 	contentSize := Size{Width: cross, Height: st.contentLen()}
 	if ln.spec.Horizontal {
 		contentSize = Size{Width: st.contentLen(), Height: cross}
@@ -1183,6 +1307,74 @@ func (t *Tree) updateList(v *node) bool {
 	}
 	ln.sticky = ranges
 
+	// StickySpans accessory cells: span-sized overlays in ln.stuck above ln.cells.
+	if len(ln.spans) > 0 || len(ln.spanCells) > 0 || len(ln.freeSpans) > 0 {
+		active := ln.spans[spanLo:spanHi]
+		for i, c := range ln.spanCells {
+			keep := false
+			for _, sp := range active {
+				if sp.Start == i {
+					keep = true
+					break
+				}
+			}
+			if !keep {
+				delete(ln.spanCells, i)
+				ln.spareSpan(c)
+				changed = true
+			}
+		}
+		for _, sp := range active {
+			if _, has := ln.spanCells[sp.Start]; has {
+				continue
+			}
+			changed = true
+			var c *listCell
+			if reused := ln.takeFreeSpan(); reused != nil {
+				c = reused
+				ln.reuse(c, sp.Start)
+			} else {
+				c = t.newSpanCell(ln, sp.Start)
+			}
+			c.index = sp.Start
+			ln.reordered = true
+			ln.spanCells[sp.Start] = c
+		}
+		if most := ln.spec.MaxCells; most > 0 && len(ln.freeSpans) > most {
+			gone := len(ln.freeSpans) - most
+			for _, c := range ln.freeSpans[:gone] {
+				c.scope.Dispose()
+				t.discard(c.node)
+			}
+			ln.freeSpans = slices.Delete(ln.freeSpans, 0, gone)
+			t.setChildren(ln.stuck, slices.DeleteFunc(ln.stuck.children, func(n *node) bool { return n.deleted }))
+		}
+		for _, c := range ln.freeSpans {
+			if c.node.base.Display != DisplayNone {
+				c.node.ownBase().Display = DisplayNone
+				if t.restyle(c.node) {
+					t.markLayout(c.node)
+				}
+			}
+		}
+		sx, sw := st.fullWidth(cross)
+		for _, sp := range active {
+			c := ln.spanCells[sp.Start]
+			c.pos.count.Set(count)
+			endIdx := min(sp.End, count-1)
+			at := st.itemAt(sp.Start)
+			endSize := st.rowExtent(endIdx)
+			if endCell, ok := ln.byIndex[endIdx]; ok {
+				endSize = max(endSize, ln.main(endCell.node.frame.Size))
+			}
+			spanLen := max(st.itemAt(endIdx)+endSize-at, 0)
+			if t.placeSpanCell(ln, c.node, at, spanLen, sx, sw) {
+				changed = true
+			}
+		}
+		ln.activeSpans = [2]int{spanLo, spanHi}
+	}
+
 	total := st.contentLen() - st.padStart - st.padEnd
 	wantCross := ln.crossExtent
 	if ln.spacerLen() != total || ln.spacerCross() != wantCross {
@@ -1302,6 +1494,53 @@ func (t *Tree) placeCell(ln *listNode, c *node, at, size, x, w Points) bool {
 	return true
 }
 
+// placeSpanCell positions a StickyAccessory container across its full span
+// [at..at+size] with PointerEventsBoxNone so touches pass through to rows
+// underneath while interactive sticky children receive hits normally.
+func (t *Tree) placeSpanCell(ln *listNode, c *node, at, size, x, w Points) bool {
+	s := c.ownBase()
+	type placed struct {
+		display          Display
+		position         Position
+		pointerEvents    PointerEvents
+		l, t, w, h, b, r Length
+	}
+	at0 := placed{s.Display, s.Position, s.PointerEvents, s.Left, s.Top, s.Width, s.Height, s.Bottom, s.Right}
+	s.Display = 0
+	s.Position = Absolute
+	s.PointerEvents = PointerEventsBoxNone
+	if ln.spec.Horizontal {
+		s.Left, s.Top, s.Width, s.Height, s.Bottom, s.Right = Pt(at), Pt(x), Pt(size), Pt(w), Length{}, Length{}
+	} else {
+		s.Top, s.Left, s.Width, s.Height, s.Bottom, s.Right = Pt(at), Pt(x), Pt(w), Pt(size), Length{}, Length{}
+	}
+	if (placed{s.Display, s.Position, s.PointerEvents, s.Left, s.Top, s.Width, s.Height, s.Bottom, s.Right}) == at0 {
+		return false
+	}
+	if t.restyle(c) {
+		t.markLayout(c)
+	}
+	return true
+}
+
+func (t *Tree) newSpanCell(ln *listNode, i int) *listCell {
+	c := &listCell{scope: &Scope{}, index: i}
+	ln.owner.adopt(c.scope)
+	p := &parking{guard: ln.guard, spare: NewSignal(c.scope, false)}
+	c.scope.park = p
+	c.scope.addCleanup(func() { c.scope.rt.unpark(p) })
+	c.pos = ListRow{index: NewSignal(c.scope, i), count: NewSignal(c.scope, ln.count.GetUntracked())}
+	t.within(c.scope, func() {
+		c.node = t.newNode(driver.KindView, ln.stuck, c.scope)
+		c.node.ownExtra().cellRecycle = 1
+		b := c.node.ownBase()
+		*b = Style{Position: Absolute, PointerEvents: PointerEventsBoxNone}
+		t.restyle(c.node)
+		t.mount(c.scope, c.node, ln.spec.StickyAccessory(c.scope, c.pos))
+	})
+	return c
+}
+
 // restick moves cell c among the sticky cells, which draw above the
 // others, or back.
 func (t *Tree) restick(ln *listNode, c *listCell, sticky bool) {
@@ -1334,7 +1573,7 @@ func (ln *listNode) inTreeOrder(kids []*node) []*node {
 			end = i + 1
 		}
 	}
-	if end == 0 || cells != len(ln.byIndex)+len(ln.free) {
+	if end == 0 || cells != len(ln.byIndex)+len(ln.free)+len(ln.spanCells)+len(ln.freeSpans) {
 		// A row being built has its cell in neither, and the end of the commit orders them all.
 		return kids
 	}
@@ -1344,6 +1583,14 @@ func (ln *listNode) inTreeOrder(kids []*node) []*node {
 	}
 	slices.SortFunc(rows, func(a, b *listCell) int { return a.index - b.index })
 	rows = append(rows, ln.free...)
+	if len(ln.spanCells) > 0 || len(ln.freeSpans) > 0 {
+		spanStart := len(rows)
+		for _, c := range ln.spanCells {
+			rows = append(rows, c)
+		}
+		slices.SortFunc(rows[spanStart:], func(a, b *listCell) int { return a.index - b.index })
+		rows = append(rows, ln.freeSpans...)
+	}
 	out := make([]*node, 0, len(kids))
 	for _, k := range kids[:end] {
 		if k != empty && k != footer && k.parent != ln.cells && k.parent != ln.stuck {
