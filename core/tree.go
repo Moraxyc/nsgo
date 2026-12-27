@@ -207,6 +207,7 @@ type Tree struct {
 	// backPlaces keeps where the back handlers show, as of keyPlaces round backPlacesRound, until something they depend on changes (invalidateBackPlacesFor).
 	backPlaces      *keyPlaces
 	backPlacesRound uint64
+	placedCount     int
 	// regions are the live regions, which the views do not number: an owner may have no view but a region, as a Holder's content may (keyPlaces).
 	regions map[*node]struct{}
 	// placeholderSizers size placeholders from the rows built beside them:
@@ -2757,8 +2758,10 @@ func (t *Tree) finishRestyle(n *node, z int, sticky bool, lines int, overflow El
 		}
 	}
 	if n.style.Display != display {
-		t.backPlaces = nil
-		if len(t.keys) > 0 || len(t.typings) > 0 {
+		if t.displayAffectsBacks(n) {
+			t.backPlaces = nil
+		}
+		if (len(t.keys) > 0 || len(t.typings) > 0) && t.displayAffectsKeys(n) {
 			// The bindings and typing fields of what it hides leave the keymap, and come back as it shows (keyActive, typingField).
 			t.keysChanged = true
 		}

@@ -386,7 +386,7 @@ func (t *Tree) syncCulled() {
 		pin(t.focus)
 	}
 	walk := func(s *node) {
-		if !s.deleted && s.created && !s.hidden && !t.detached(s) && s.scroll != nil && !s.scroll.config.Zooms() {
+		if !s.deleted && s.created && !s.hidden && !t.detached(s) && s.scroll != nil && !s.scroll.config.Zooms() && s.list == nil {
 			t.cullWalk(s, s, pinned, Point{})
 		}
 	}

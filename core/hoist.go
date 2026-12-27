@@ -613,6 +613,10 @@ func (t *Tree) placeHoisted(host *node) {
 		if n.deleted {
 			continue
 		}
+		hidden := hiddenIn(n) || n.hoist.dismissed
+		if hidden && n.hidden && len(n.hosted) == 0 && n.frame == (Bounds{}) {
+			continue
+		}
 		size := host.frame.Size
 		if n.hoist.modal != nil {
 			env := t.root.Env()

@@ -899,6 +899,54 @@ func (t *Tree) markKeyPlaces() (round uint64, mark func(*Scope)) {
 	return round, func(s *Scope) { s.keyMark = round }
 }
 
+func scopeHasAncestor(descendant, ancestor *Scope) bool {
+	if ancestor == nil {
+		return true
+	}
+	for s := descendant; s != nil; s = s.parent {
+		if s == ancestor {
+			return true
+		}
+	}
+	return false
+}
+
+// displayAffectsKeys reports whether toggling n's Display can change which
+// key bindings are active.
+func (t *Tree) displayAffectsKeys(n *node) bool {
+	if t.placedCount > 0 || n.owner == nil || n.kind == driver.KindModal {
+		return true
+	}
+	for _, k := range t.keys {
+		if scopeHasAncestor(k.owner, n.owner) {
+			return true
+		}
+	}
+	for _, f := range t.typings {
+		if scopeHasAncestor(f.owner, n.owner) || (f.field != nil && f.field.n != nil && n.holds(f.field.n)) {
+			return true
+		}
+	}
+	return false
+}
+
+// displayAffectsBacks reports whether toggling n's Display can change which
+// back handlers are visible.
+func (t *Tree) displayAffectsBacks(n *node) bool {
+	if t.backPlaces == nil {
+		return false
+	}
+	if t.placedCount > 0 || n.owner == nil || n.kind == driver.KindModal {
+		return true
+	}
+	for _, b := range t.backs {
+		if scopeHasAncestor(b.owner, n.owner) {
+			return true
+		}
+	}
+	return false
+}
+
 // keyPlacesOf is keyPlaces read for the owners marked for round (see
 // markKeyPlaces), or for every owner when round is 0: the same walk,
 // recording no other owner, so a question about a few owners, such as
