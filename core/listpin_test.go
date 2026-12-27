@@ -278,3 +278,99 @@ func TestListRevealIndexScrollsTheLeast(t *testing.T) {
 		}
 	}
 }
+
+// An animated upward ScrollToIndexAt to an already-visible row must keep its
+// anchoring ItemScrollBy when unmeasured rows enter the top overscan and grow
+// taller than EstimatedSize, so the viewport never jumps upward and then eases
+// back downward.
+func TestListAnimatedPinAnchorsWhenOverscanRowsGrow(t *testing.T) {
+	const count, viewport = 100, Points(600)
+	// Recent messages are ~120pt; older messages just above the initial
+	// overscan are taller (260pt, e.g. images/long replies) than EstimatedSize.
+	height := func(i int) Points {
+		if i < count-27 {
+			return 260
+		}
+		return 48
+	}
+	easeOut := func(t float64) float64 { return 1 - (1-t)*(1-t)*(1-t) }
+	ref := &Ref{}
+	h := newHost(t, Size{Width: 400, Height: viewport}, func(cx *Scope) Node {
+		return List{
+			Ref:                            ref,
+			TestID:                         "list",
+			Alignment:                      ListAlignEnd,
+			MaintainVisibleContentPosition: &VisibleContentPosition{},
+			OnLoadMoreAtStart:              func() {},
+			Style:                          Style{FlexGrow: 1},
+			Count:                          func() int { return count },
+			EstimatedSize:                  56,
+			Row: func(cx *Scope, r ListRow) Node {
+				return View{Style: Style{Height: Pt(height(r.Index()))}}
+			},
+		}
+	})
+	h.commit()
+	list := h.find("list")
+	ln := list.list
+	p := animatedScroller{frames: 18, curve: easeOut}
+
+	// Start at the bottom so bottom rows and top overscan are measured while
+	// earlier rows remain unmeasured at EstimatedSize (56pt < 260pt).
+	ref.ScrollToEnd(false)
+	for range 20 {
+		b := h.commit()
+		p.apply(b, list.id, max(list.scroll.content.Height-viewport, 0))
+		if len(b.Items) > 0 {
+			h.tree.Dispatch(driver.Event{Kind: driver.EventScroll, ID: list.id, Point: Point{Y: p.offset}, Count: p.applied})
+		}
+		if !p.gliding && ln.st.pin == nil && len(ln.waiting) == 0 && len(b.Items) == 0 {
+			break
+		}
+	}
+
+	// Pick the top-most visible row and animate it to 0.4 so the upward scroll
+	// pulls unmeasured rows into the top overscan window.
+	target := count - 12
+	prevScreenY := ln.st.itemAt(target) - p.offset
+	wantScreenY := Points(0.4) * (viewport - height(target))
+	if prevScreenY >= wantScreenY-10 {
+		t.Fatalf("setup: target screenY = %v, expected near top (< %v)", prevScreenY, wantScreenY)
+	}
+
+	ref.ScrollToIndexAt(target, 0.4, 0, true)
+	sawAnchorBy := false
+	for range 200 {
+		h.advanceFrame()
+		b := h.commit()
+		for _, it := range b.Items {
+			if it.ID == list.id && it.Kind == driver.ItemScrollBy && it.Point.Y > 0 {
+				sawAnchorBy = true
+			}
+		}
+		p.apply(b, list.id, max(list.scroll.content.Height-viewport, 0))
+		if len(b.Items) > 0 {
+			h.tree.Dispatch(driver.Event{Kind: driver.EventScroll, ID: list.id, Point: Point{Y: p.offset}, Count: p.applied})
+		}
+		if p.gliding {
+			p.step(h, list.id)
+		}
+		screenY := ln.st.itemAt(target) - p.offset
+		if screenY < prevScreenY-1 {
+			t.Fatalf("viewport shook/reversed during upward pin ease: target screenY went from %v down to %v (want monotonic rise toward %v)", prevScreenY, screenY, wantScreenY)
+		}
+		if screenY > wantScreenY+2 {
+			t.Fatalf("viewport overshot target during upward pin ease: target screenY = %v > want %v", screenY, wantScreenY)
+		}
+		prevScreenY = screenY
+		if !p.gliding && ln.st.pin == nil && len(b.Items) == 0 {
+			break
+		}
+	}
+	if !sawAnchorBy {
+		t.Fatal("expected unmeasured overscan rows growing above viewport to emit ItemScrollBy")
+	}
+	if diff := abs32(prevScreenY - wantScreenY); diff > 2 {
+		t.Fatalf("final target screenY = %v, want %v", prevScreenY, wantScreenY)
+	}
+}

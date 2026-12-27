@@ -950,8 +950,11 @@ func (t *Tree) updateList(v *node) bool {
 	by, to, re := st.followPin(anchor)
 	anchor += by
 	if re {
-		// The new target is in the sizes just measured, so the anchoring scroll is already in it: sent too, it would move the target by as much, since a scroll by joins a scroll to sent in the same batch (emitScrollBy).
-		retarget, anchor = &to, 0
+		// Keep anchor so the platform shifts its current scroll offset with
+		// the newly measured rows above the viewport (preventing a visual jump
+		// before the retargeted ease), and emit retarget via v.scroll.to so
+		// emitScrollBy does not double-add anchor onto it.
+		retarget = &to
 		endHasTo, endAnim = false, false
 	}
 	clearFollowTo := func() {
@@ -1010,7 +1013,8 @@ func (t *Tree) updateList(v *node) bool {
 			outerTo = &driver.MountItem{Kind: driver.ItemScrollTo, ID: outer.view.id, Point: ln.along(outer.start + *retarget), Animated: true}
 		} else {
 			clearFollowTo()
-			t.scrollTo(v, ln.along(*retarget), true)
+			v.scroll.to = &driver.MountItem{Kind: driver.ItemScrollTo, ID: v.id, Point: ln.along(*retarget), Animated: true}
+			t.mark(v)
 		}
 	}
 	if !st.parent && ln.followTo != nil && v.scroll.to != ln.followTo {
