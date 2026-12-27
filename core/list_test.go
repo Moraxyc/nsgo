@@ -855,3 +855,89 @@ func TestKeyedListReorderDoesNotDriftOrChasePromotedAnchor(t *testing.T) {
 		}
 	})
 }
+
+func TestListAlignEndPrependsAtTopWithoutJumpingIntoOlderRows(t *testing.T) {
+	var items *core.Signal[[]int]
+	var ref core.Ref
+	a := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		initial := make([]int, 30)
+		for i := range initial {
+			initial[i] = 100 + i
+		}
+		items = core.NewSignalFunc(cx, initial, nil)
+		return core.List{
+			TestID:        "list",
+			Ref:           &ref,
+			Alignment:     core.ListAlignEnd,
+			Style:         core.Style{Height: core.Pt(400)},
+			EstimatedSize: 50,
+			Count:         func() int { return len(items.Get()) },
+			Key:           func(i int) any { return items.Get()[i] },
+			Row: func(cx *core.Scope, r core.ListRow) core.Node {
+				return core.View{
+					Style:    core.Style{Height: core.Pt(50)},
+					Children: []core.Node{core.Text{ContentFunc: func() string { return fmt.Sprintf("msg-%d", items.Get()[r.Index()]) }}},
+				}
+			},
+		}
+	}, nsgotest.Size(300, 400))
+	a.Settle()
+
+	// Scroll all the way to the top (offset 0, showing msg-100).
+	a.ScrollTo("id:list", core.Point{Y: 0})
+	a.Settle()
+	if pos, ok := ref.ListPosition(); !ok || pos.Index != 0 {
+		t.Fatalf("at top before prepend: pos=(%+v, %v), want index 0", pos, ok)
+	}
+
+	// Prepend 20 older messages (80..99). Viewport must stay anchored on msg-100 (now index 20).
+	next := make([]int, 50)
+	for i := range 20 {
+		next[i] = 80 + i
+	}
+	for i := range 30 {
+		next[20+i] = 100 + i
+	}
+	items.Set(next)
+	a.Settle()
+
+	if pos, ok := ref.ListPosition(); !ok || pos.Index != 20 {
+		t.Fatalf("after prepend at top: pos=(%+v, %v), want index 20 (msg-100 anchored)", pos, ok)
+	}
+}
+
+func TestListFollowEndPausedDoesNotAutoScrollOnAppend(t *testing.T) {
+	var items *core.Signal[[]int]
+	var follow *core.Signal[bool]
+	a := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		initial := make([]int, 20)
+		for i := range initial {
+			initial[i] = i
+		}
+		items = core.NewSignalFunc(cx, initial, nil)
+		follow = core.NewSignal(cx, false)
+		return core.List{
+			TestID:        "list",
+			Alignment:     core.ListAlignEnd,
+			FollowEnd:     follow.Get,
+			Style:         core.Style{Height: core.Pt(400)},
+			EstimatedSize: 50,
+			Count:         func() int { return len(items.Get()) },
+			Key:           func(i int) any { return items.Get()[i] },
+			Row:           rows(fixed(50)),
+		}
+	}, nsgotest.Size(300, 400))
+	a.Settle()
+
+	before := a.Find("id:list").Offset.Y
+	// Append 10 newer items while FollowEnd is false: must stay at before, not jump to bottom.
+	next := make([]int, 30)
+	for i := range next {
+		next[i] = i
+	}
+	items.Set(next)
+	a.Settle()
+	if got := a.Find("id:list").Offset.Y; got != before {
+		t.Fatalf("with FollowEnd=false, offset moved %v -> %v on append, want stayed at %v", before, got, before)
+	}
+}

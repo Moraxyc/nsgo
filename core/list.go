@@ -85,6 +85,10 @@ type List struct {
 	// dragging away cancels the motion, and Env.ReduceMotion keeps
 	// following immediate.
 	AnimateFollowEnd bool
+	// FollowEnd, when set, dynamically enables or pauses end-following for
+	// ListAlignEnd / MaintainVisibleContentPosition (e.g. pausing auto-follow
+	// while viewing an older focused slice that paginates forward at its end).
+	FollowEnd func() bool
 	// Gap separates rows, ColumnGap columns; the style's padding is the
 	// content's.
 	Gap       Points
@@ -540,6 +544,17 @@ func (t *Tree) mountList(cx *Scope, parent *node, l List) {
 		cx.renderEffect(func() {
 			st.setSticky(f())
 			t.relayout(v)
+		})
+	}
+	if f := l.FollowEnd; f != nil {
+		cx.renderEffect(func() {
+			paused := !f()
+			if st.followPaused != paused {
+				st.followPaused = paused
+				if paused {
+					st.cancelFollowAnim()
+				}
+			}
 		})
 	}
 	ln.guard = newComputation(cx.current(), renderEffect, nil)
