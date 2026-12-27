@@ -234,8 +234,7 @@ func (t *Tree) boundary(n *node) bool {
 // what it gave before leaves its parent's layout standing and only its
 // subtree's frames change, another marks its parent, as a change of its
 // own would. It reports whether it laid any out.
-func (t *Tree) relayoutBoundaries() bool {
-	relaid := false
+func (t *Tree) relayoutBoundaries() (relaid, cullDirty bool) {
 	// The deepest first, popped from the end: an outer boundary laid out
 	// from its caches leaves an inner one's subtree as it was, and its
 	// frames would clear the inner one's mark unlaid.
@@ -279,8 +278,20 @@ func (t *Tree) relayoutBoundaries() bool {
 		layout.RoundFrom(b, origin, t.ratio)
 		t.syncFrames(b)
 		relaid = true
+		inList := false
+		for q := b; q != nil; q = q.nativeParent() {
+			if q.list != nil {
+				inList = true
+				break
+			}
+		}
+		if inList {
+			t.cullScrolled(b)
+		} else {
+			cullDirty = true
+		}
 	}
-	return relaid
+	return relaid, cullDirty
 }
 
 // layoutOrigin is where the box n's layout is relative to is in n's
@@ -748,10 +759,12 @@ func (j Justify) layout() layout.AlignContent {
 // layout lays the root view out at the surface size, then the overlays
 // and modals it hosts, then those its frames host.
 func (t *Tree) layout() {
-	if relaid := t.relayoutBoundaries(); relaid {
+	if relaid, cullDirty := t.relayoutBoundaries(); relaid {
 		t.layoutRuns++
-		t.cull.dirty = true
-		clear(t.cull.cols)
+		if cullDirty {
+			t.cull.dirty = true
+			clear(t.cull.cols)
+		}
 		if !t.view.layoutDirty {
 			if t.hoistedDirty || anchored(t.view) {
 				t.hoistedDirty = false

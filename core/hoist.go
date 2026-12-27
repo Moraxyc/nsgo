@@ -641,7 +641,9 @@ func (t *Tree) placeHoisted(host *node) {
 		// hides it only through the core; so does a sheet swiped away.
 		if hidden := hiddenIn(n) || n.hoist.dismissed; hidden != n.hidden {
 			n.hidden = hidden
-			t.backPlaces = nil
+			if hoistAffectsBack(n) {
+				t.backPlaces = nil
+			}
 			if n.kind == driver.KindModal {
 				t.keysChanged = true
 				if !hidden {
