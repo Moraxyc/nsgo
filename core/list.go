@@ -1362,12 +1362,13 @@ func (t *Tree) updateList(v *node) bool {
 			c := ln.spanCells[sp.Start]
 			c.pos.count.Set(count)
 			endIdx := min(sp.End, count-1)
-			at := st.itemAt(sp.Start)
+			startAt := st.itemAt(sp.Start)
 			endSize := st.rowExtent(endIdx)
 			if endCell, ok := ln.byIndex[endIdx]; ok {
 				endSize = max(endSize, ln.main(endCell.node.frame.Size))
 			}
-			spanLen := max(st.itemAt(endIdx)+endSize-at, 0)
+			spanLen := max(st.itemAt(endIdx)+endSize-startAt, 0)
+			at := st.toContent(startAt, spanLen)
 			if t.placeSpanCell(ln, c.node, at, spanLen, sx, sw) {
 				changed = true
 			}

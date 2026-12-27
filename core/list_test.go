@@ -931,3 +931,29 @@ func TestStickySpansPinAcrossRowsAndRecycle(t *testing.T) {
 		t.Fatalf("created %d accessory cells across 3 spans, want <= 3 (recycled)", created)
 	}
 }
+
+func TestStickySpansAlignWithListAlignEndShortContent(t *testing.T) {
+	a := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return core.List{
+			TestID:        "list",
+			Alignment:     core.ListAlignEnd,
+			Style:         core.Style{Height: core.Pt(400)},
+			EstimatedSize: 50,
+			Count:         func() int { return 2 },
+			Row:           rows(fixed(50)),
+			StickySpans:   func() []core.ListSpan { return []core.ListSpan{{Start: 0, End: 1}} },
+			StickyAccessory: func(cx *core.Scope, r core.ListRow) core.Node {
+				return core.View{
+					TestID: "avatar",
+					Style:  core.Style{Width: core.Pt(36), Height: core.Pt(36)},
+				}
+			},
+		}
+	}, nsgotest.Size(300, 400))
+
+	r0, _ := cell(a, 0)
+	av := a.Find("id:avatar")
+	if av.WindowFrame().Origin.Y != r0.WindowFrame().Origin.Y {
+		t.Fatalf("avatar y=%v, want row 0 y=%v (bottom-aligned)", av.WindowFrame().Origin.Y, r0.WindowFrame().Origin.Y)
+	}
+}
