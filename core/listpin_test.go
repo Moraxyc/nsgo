@@ -374,3 +374,37 @@ func TestListAnimatedPinAnchorsWhenOverscanRowsGrow(t *testing.T) {
 		t.Fatalf("final target screenY = %v, want %v", prevScreenY, wantScreenY)
 	}
 }
+
+func TestListItemRangeReportsMountedAndRecycledRows(t *testing.T) {
+	ref := &Ref{}
+	h := newHost(t, Size{Width: 300, Height: 200}, func(cx *Scope) Node {
+		return List{
+			Ref:           ref,
+			TestID:        "list",
+			Style:         Style{FlexGrow: 1},
+			Count:         func() int { return 50 },
+			EstimatedSize: 50,
+			Row: func(cx *Scope, r ListRow) Node {
+				return View{Style: Style{Height: Pt(60)}}
+			},
+		}
+	})
+	h.commit()
+
+	// Row 0 is mounted and measured at 60pt.
+	start, size, ok := ref.ListItemRange(0)
+	if !ok || start != 0 || size != 60 {
+		t.Fatalf("ListItemRange(0) = (%v, %v, %v), want (0, 60, true)", start, size, ok)
+	}
+	// Row 49 is recycled/unmounted far below the viewport, still reported cleanly.
+	start49, size49, ok49 := ref.ListItemRange(49)
+	if !ok49 || start49 <= 0 || size49 != 50 {
+		t.Fatalf("ListItemRange(49) = (%v, %v, %v), want (>0, 50, true)", start49, size49, ok49)
+	}
+	if _, _, ok := ref.ListItemRange(-1); ok {
+		t.Fatal("ListItemRange(-1) = true, want false")
+	}
+	if _, _, ok := ref.ListItemRange(50); ok {
+		t.Fatal("ListItemRange(50) = true, want false")
+	}
+}

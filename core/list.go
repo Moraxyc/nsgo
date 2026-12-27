@@ -229,6 +229,24 @@ func (r *Ref) ListPosition() (ListPosition, bool) {
 	return ListPosition{Index: i, Offset: off}, ok
 }
 
+// ListItemRange reports row index's start offset and extent in content
+// coordinates along the list's scroll axis, from the list's own row layout
+// (using measured sizes where known, else EstimatedSize). It works even when
+// row index is currently recycled outside the rendered window; false for an
+// out-of-range index or a Ref that is not a List.
+func (r *Ref) ListItemRange(index int) (start, size Points, ok bool) {
+	if r == nil || r.n == nil || r.n.deleted || r.n.list == nil {
+		return 0, 0, false
+	}
+	st := &r.n.list.st
+	if index < 0 || index >= st.count {
+		return 0, 0, false
+	}
+	size = st.rowExtent(index)
+	start = st.toContent(st.itemAt(index), size)
+	return start, size, true
+}
+
 // ViewabilityConfig is when a row counts as viewable. Without a
 // threshold any visible point counts.
 type ViewabilityConfig struct {
