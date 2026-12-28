@@ -303,6 +303,27 @@ func TestNotificationActionsReachTheirHandlers(t *testing.T) {
 	}
 }
 
+func TestNotificationConversationCopiesMessages(t *testing.T) {
+	var scope *core.Scope
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		scope = cx
+		return core.View{}
+	})
+	scope.RequestNotificationPermission(nil)
+	app.Settle()
+	chat := &core.NotificationConversation{GroupID: "inbox", Messages: []core.NotificationMessage{{ID: "1", Text: "one"}}}
+	if err := scope.ShowNotification(core.Notification{ID: "room", Title: "Chat", Body: "one", Conversation: chat}, nil); err != nil {
+		t.Fatal(err)
+	}
+	chat.GroupID = "other"
+	chat.Messages[0].Text = "two"
+	app.Settle()
+	got := app.Notifications[0].Conversation
+	if got == nil || got.GroupID != "inbox" || len(got.Messages) != 1 || got.Messages[0].Text != "one" {
+		t.Fatalf("conversation = %+v", got)
+	}
+}
+
 func TestNotificationSoundIsRecordedAndSilentWins(t *testing.T) {
 	var scope *core.Scope
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {

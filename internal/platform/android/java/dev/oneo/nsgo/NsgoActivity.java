@@ -121,7 +121,9 @@ public class NsgoActivity extends Activity {
     }
 
     private void openNotification(Intent intent) {
-        view.notificationPressed(intent.getStringExtra(Notifications.EXTRA));
+        String id = intent.getStringExtra(Notifications.EXTRA);
+        if (id != null) ConversationNotifications.cleanSummaries(this, "");
+        view.notificationPressed(id);
         view.liveActionPressed(intent);
     }
 

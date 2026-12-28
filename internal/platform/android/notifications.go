@@ -90,7 +90,7 @@ func writeNotificationExtended(w *writer, surfaceID, count uint32, n driver.Noti
 	}
 	w.u64(uint64(at))
 	w.byte(byte(n.Repeat))
-	w.str(notificationActionsJSON(n.Actions))
+	w.str(notificationOptionsJSON(&n))
 	w.str(n.Sound.File)
 	for _, data := range [][]byte{icon, image} {
 		if len(data) > maxNotificationImageBytes {

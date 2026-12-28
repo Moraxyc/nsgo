@@ -3,9 +3,11 @@ package android
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"image"
 	"image/color"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +15,28 @@ import (
 	"github.com/nsgo-dev/nsgo/internal/driver"
 	"github.com/nsgo-dev/nsgo/internal/testhost"
 )
+
+func TestNotificationConversationWire(t *testing.T) {
+	n := driver.Notification{Actions: []driver.NotificationAction{{ID: "read", Title: "Read"}}}
+	if got := notificationOptionsJSON(&n); got != notificationActionsJSON(n.Actions) {
+		t.Fatalf("plain options = %s", got)
+	}
+	n.Conversation = &driver.NotificationConversation{User: "Me", GroupID: "inbox", GroupTitle: "Account", Title: "Chat"}
+	for i := range 26 {
+		n.Conversation.Messages = append(n.Conversation.Messages, driver.NotificationMessage{ID: strconv.Itoa(i), Sender: "Alice", Text: "Hello 世界", UnixMilli: int64(i)})
+	}
+	var got struct {
+		Conversation driver.NotificationConversation
+		Actions      []struct{ ID string }
+	}
+	if err := json.Unmarshal([]byte(notificationOptionsJSON(&n)), &got); err != nil {
+		t.Fatal(err)
+	}
+	m := got.Conversation.Messages
+	if got.Conversation.GroupID != "inbox" || len(m) != 25 || m[0].ID != "1" || m[24] != n.Conversation.Messages[25] || len(got.Actions) != 1 || got.Actions[0].ID != "read" {
+		t.Fatalf("options = %+v", got)
+	}
+}
 
 func TestNotificationImageCapabilityAndProtocolSync(t *testing.T) {
 	if notificationImageSupported(0, capNotificationImage) {

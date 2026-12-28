@@ -1402,6 +1402,25 @@ func readEvent(r *reader, ids *eventIDs) (uint32, driver.Event, string, uint64) 
 	return from, ev, data, gen
 }
 
+// Keep the original array for plain and scheduled notifications. The options
+// field has the same framing in foreground, image and background delivery.
+func notificationOptionsJSON(n *driver.Notification) string {
+	actions := notificationActionsJSON(n.Actions)
+	if n.Conversation == nil {
+		return actions
+	}
+	c := *n.Conversation
+	// Android's MessagingStyle retains the last 25 messages.
+	if len(c.Messages) > 25 {
+		c.Messages = c.Messages[len(c.Messages)-25:]
+	}
+	data, _ := json.Marshal(c)
+	if actions == "" {
+		actions = "[]"
+	}
+	return `{"actions":` + actions + `,"conversation":` + string(data) + "}"
+}
+
 // notificationActionsJSON is a notification's actions as Notifications.show reads and a scheduled one keeps them, "" for none.
 func notificationActionsJSON(actions []driver.NotificationAction) string {
 	if len(actions) == 0 {

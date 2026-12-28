@@ -152,8 +152,9 @@ final class Notifications {
             manager.createNotificationChannel(c);
         }
         int icon = context.getApplicationInfo().icon;
+        if (icon == 0) icon = android.R.drawable.ic_dialog_info;
         Notification.Builder b = new Notification.Builder(context, channel)
-                .setSmallIcon(icon != 0 ? icon : android.R.drawable.ic_dialog_info)
+                .setSmallIcon(icon)
                 .setContentTitle(title)
                 .setAutoCancel(true)
                 .setContentIntent(pressIntent(context, activity, id));
@@ -162,10 +163,13 @@ final class Notifications {
         // Expanded, the picture takes the large icon's place.
         if (picture != null) b.setStyle(new Notification.BigPictureStyle().bigPicture(picture).bigLargeIcon((Bitmap) null));
         if (badge > 0) b.setNumber(badge);
-        addActions(context, b, id, actions, icon != 0 ? icon : android.R.drawable.ic_dialog_info);
         try {
-            manager.notify(id, 0, b.build());
-        } catch (RuntimeException e) {
+            JSONObject options = actions != null && actions.startsWith("{") ? new JSONObject(actions) : null;
+            if (options != null) addActions(context, b, id, options.getJSONArray("actions"), icon);
+            else if (actions != null && !actions.isEmpty()) addActions(context, b, id, new JSONArray(actions), icon);
+            if (options == null) manager.notify(id, 0, b.build());
+            else ConversationNotifications.show(context, manager, b, id, options.getJSONObject("conversation"), icon, channel);
+        } catch (JSONException | RuntimeException e) {
             return false;
         }
         return true;
@@ -184,6 +188,7 @@ final class Notifications {
         if (manager == null) return;
         if (!id.isEmpty()) {
             manager.cancel(id, 0);
+            ConversationNotifications.cleanSummaries(context, id);
             return;
         }
         for (StatusBarNotification shown : manager.getActiveNotifications()) {
@@ -333,14 +338,7 @@ final class Notifications {
     /**
      * Adds a notification's actions, the JSON array the engine sends, as its buttons: each a broadcast to NotificationReceiver with the notification's ID and its own, whose data keeps every pair's intent apart, and a reply's with a RemoteInput, whose intent the system must be able to fill in.
      */
-    private static void addActions(Context context, Notification.Builder b, String id, String actions, int icon) {
-        if (actions == null || actions.isEmpty()) return;
-        JSONArray list;
-        try {
-            list = new JSONArray(actions);
-        } catch (JSONException e) {
-            return;
-        }
+    private static void addActions(Context context, Notification.Builder b, String id, JSONArray list, int icon) {
         for (int i = 0; i < list.length(); i++) {
             JSONObject a = list.optJSONObject(i);
             if (a == null) continue;
@@ -376,7 +374,10 @@ final class Notifications {
         CharSequence typed = input == null ? null : input.getCharSequence(REPLY);
         if (typed != null) text = typed.toString();
         NotificationManager manager = context.getSystemService(NotificationManager.class);
-        if (manager != null) manager.cancel(id, 0);
+        if (manager != null) {
+            manager.cancel(id, 0);
+            ConversationNotifications.cleanSummaries(context, id);
+        }
         NsgoView view = listener == null ? null : listener.get();
         if (view != null && view.notificationAction(id, action, text)) return;
         SharedPreferences prefs = context.getSharedPreferences(RESPONSES, Context.MODE_PRIVATE);

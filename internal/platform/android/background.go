@@ -161,7 +161,7 @@ func (b *backgroundRefresh) scheduleProcessing(opts driver.BackgroundProcessingO
 
 func (b *backgroundRefresh) notify(ctx context.Context, n driver.Notification) (bool, error) {
 	c := backgroundCommand{Op: "notify", ID: n.ID, Title: n.Title, Body: n.Body, Silent: n.Silent,
-		Repeat: int(n.Repeat), Actions: notificationActionsJSON(n.Actions), Sound: n.Sound.File}
+		Repeat: int(n.Repeat), Actions: notificationOptionsJSON(&n), Sound: n.Sound.File}
 	if !n.At.IsZero() {
 		c.At = n.At.UnixMilli()
 	}

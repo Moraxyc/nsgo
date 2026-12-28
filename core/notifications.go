@@ -60,7 +60,16 @@ type Notification struct {
 	Repeat NotificationRepeat
 	// Actions are the buttons it shows, in order, where Env.CanNotificationActions says the platform does; elsewhere it shows without them. Choosing one calls OnNotificationAction's handlers and closes the notification, without bringing the app to the front.
 	Actions []NotificationAction
+	// Conversation adds Android messaging and grouping to immediate notifications.
+	// Other platforms use Title and Body. Icon represents the conversation.
+	Conversation *NotificationConversation
 }
+
+// NotificationConversation describes a chat and the group its notification belongs to.
+type NotificationConversation = driver.NotificationConversation
+
+// NotificationMessage is a message in NotificationConversation.Messages.
+type NotificationMessage = driver.NotificationMessage
 
 // NotificationAction is a button of a notification (Notification.Actions).
 type NotificationAction struct {
@@ -214,6 +223,11 @@ func (n Notification) driverNotification(now time.Time) (driver.Notification, er
 		}
 	}
 	dn := driver.Notification{ID: n.ID, Title: n.Title, Body: n.Body, Icon: notificationImage(n.Icon), Image: notificationImage(n.Image), Silent: n.Silent, Repeat: driver.NotificationRepeat(n.Repeat)}
+	if n.Conversation != nil && n.Repeat == NotificationOnce && !n.At.After(now) {
+		conversation := *n.Conversation
+		conversation.Messages = slices.Clone(conversation.Messages)
+		dn.Conversation = &conversation
+	}
 	if !n.Silent {
 		dn.Sound = driver.NotificationSound(n.Sound)
 	}

@@ -13,6 +13,8 @@ public final class NotificationReceiver extends BroadcastReceiver {
         String action = intent.getAction();
         if (Notifications.ACTION.equals(action)) {
             Notifications.acted(context, intent);
+        } else if (ConversationNotifications.DISMISSED.equals(action) && intent.getData() != null) {
+            ConversationNotifications.cleanSummaries(context, intent.getData().getSchemeSpecificPart());
         } else if (Notifications.ALARM.equals(action)) {
             if (intent.getData() != null) Notifications.fire(context, intent.getData().getSchemeSpecificPart());
         } else if (Intent.ACTION_BOOT_COMPLETED.equals(action) || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {

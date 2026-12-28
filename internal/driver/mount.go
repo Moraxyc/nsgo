@@ -620,6 +620,23 @@ type Notification struct {
 	At              time.Time
 	Repeat          NotificationRepeat
 	Actions         []NotificationAction
+	Conversation    *NotificationConversation
+}
+
+// NotificationConversation supplies an immediate notification's Android messaging style.
+type NotificationConversation struct {
+	// User is the local user's display name. Title names a group chat; leave it empty for a direct message.
+	User, Title string
+	// GroupID groups separate notifications and identifies their summary on press. GroupTitle labels it.
+	GroupID, GroupTitle string
+	// Messages are new messages in timeline order. An empty slice replaces history with the plain notification.
+	Messages []NotificationMessage
+}
+
+// NotificationMessage is one message from Sender, identified by SenderID. ID identifies the message across updates.
+type NotificationMessage struct {
+	ID, SenderID, Sender, Text string
+	UnixMilli                  int64
 }
 
 // NotificationAction is a notification's button, as core's.
