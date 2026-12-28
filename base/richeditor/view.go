@@ -181,14 +181,14 @@ type View struct {
 	EditMenuActions     []core.SelectionAction
 	EditMenuActionsFunc func() []core.SelectionAction
 	OnEditMenuAction    func(name string)
-	Label                string
-	Classes              Classes
-	Styles               Styles
-	StylesFunc           func() Styles
-	Class                string
-	Style                core.Style
-	StyleFunc            func() core.Style
-	TestID               string
+	Label               string
+	Classes             Classes
+	Styles              Styles
+	StylesFunc          func() Styles
+	Class               string
+	Style               core.Style
+	StyleFunc           func() core.Style
+	TestID              string
 	// OnLayout and Tooltip are its view's, as a core.View's.
 	OnLayout func(core.Bounds)
 	Tooltip  core.Node

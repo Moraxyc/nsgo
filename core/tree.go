@@ -1472,12 +1472,12 @@ type inputNode struct {
 	noScale  bool
 	maxScale float32
 
-	selection   func(TextRange)
-	keyPress    func(string)
-	composition func(Composition)
-	contentSize func(Size)
-	caret       func(CaretEvent)
-	paste       func(PasteEvent)
+	selection      func(TextRange)
+	keyPress       func(string)
+	composition    func(Composition)
+	contentSize    func(Size)
+	caret          func(CaretEvent)
+	paste          func(PasteEvent)
 	editAction     func(EditAction)
 	editMenuAction func(string)
 	// edits are the edit actions the field could take as it last asked for its context menu (Ref.EditActions).
