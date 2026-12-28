@@ -768,6 +768,25 @@ features:
       - docs/architecture/support-tiers.md
     notes: Plugin-style in-app debug panel hub inspired by Devframe, enabled by importing github.com/nsgo-dev/nsgo/devtools, dev.panel in nsgo.yaml, or nsgo dev/build -panel.
 
+  nfc_isodep_hce:
+    tier: experimental
+    blocks_release: false
+    owner: platform-experimental
+    module_boundary: core-repo
+    packages:
+      - nfc
+    ci_workflows:
+      - .github/workflows/check.yml
+      - .github/workflows/test.yml
+    ci_gate: Cross-vetted across all targets and verified via unit tests, APK manifest/HCE XML generation tests, and Android wire/Java checks.
+    test_gate: Unit tests in nfc, cmd/nsgo/apk HCE manifest generation tests, and Android protocol/Java verification; non-Android targets return nfc.ErrUnsupported.
+    perf_gate: No release-blocking performance budget.
+    compat_gate: "nfc is experimental in api-stability.yaml (Experimental: doc marker) while cross-platform NFC reader and HCE APIs settle."
+    docs:
+      - ARCHITECTURE.md
+      - docs/architecture/support-tiers.md
+    notes: ISO-DEP NFC reader mode and Android Host-based Card Emulation (HCE) support.
+
   miniprogram_host_apis:
     tier: experimental
     blocks_release: false

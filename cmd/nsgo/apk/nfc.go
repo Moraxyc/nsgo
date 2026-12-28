@@ -10,12 +10,12 @@ const (
 	// NFCHCEService is the runtime's Android HostApduService class name.
 	NFCHCEService = "dev.oneo.nsgo.NfcHceService"
 
-	nfcPermission  = "android.permission.NFC"
-	nfcXMLName     = "nsgo_apduservice"
-	nfcXMLFile     = "res/xml/" + nfcXMLName + ".xml"
-	nfcMetaName    = "android.nfc.cardemulation.host_apdu_service"
-	nfcActionHCE   = "android.nfc.cardemulation.action.HOST_APDU_SERVICE"
-	nfcBindPerm    = "android.permission.BIND_NFC_SERVICE"
+	nfcPermission = "android.permission.NFC"
+	nfcXMLName    = "nsgo_apduservice"
+	nfcXMLFile    = "res/xml/" + nfcXMLName + ".xml"
+	nfcMetaName   = "android.nfc.cardemulation.host_apdu_service"
+	nfcActionHCE  = "android.nfc.cardemulation.action.HOST_APDU_SERVICE"
+	nfcBindPerm   = "android.permission.BIND_NFC_SERVICE"
 )
 
 func (m Manifest) hasNFCHCE() bool {
