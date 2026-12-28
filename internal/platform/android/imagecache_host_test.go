@@ -20,8 +20,8 @@ func TestImageCacheWireEncodingAndLimit(t *testing.T) {
 	}
 
 	var legacy, modern writer
-	encodeBatchWithImageCache(&legacy, batch, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, nil, "", []uint32{1}, nil, nil, nil)
-	encodeBatchWithImageCache(&modern, batch, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, true, nil, "", []uint32{1}, nil, nil, nil)
+	encodeBatchWithImageCache(&legacy, batch, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, nil, "", []uint32{1}, nil, nil, nil)
+	encodeBatchWithImageCache(&modern, batch, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, true, nil, "", []uint32{1}, nil, nil, nil)
 
 	wantKey := imageCacheKey(cfg.Source)
 	if wantKey == "" {
