@@ -15,9 +15,11 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.drawable.Icon;
 import android.media.AudioAttributes;
+import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.service.notification.StatusBarNotification;
 import android.webkit.MimeTypeMap;
 import java.io.File;
@@ -57,8 +59,8 @@ final class Notifications {
     static final int PERMISSION_REQUEST = 0x6e79;
     /** The extra of the intent a press starts the activity with: the notification's ID. */
     static final String EXTRA = "dev.oneo.nsgo.notification";
-    private static final String CHANNEL = "nsgo", SILENT = "nsgo.silent", SOUND = "nsgo.sound.";
-    private static final String PREFS = "nsgo.notifications", ASKED = "asked";
+    private static final String CHANNEL = "nsgo", SILENT = "nsgo.silent", SOUND = "nsgo.sound.", CUSTOM = "nsgo.ch.";
+    private static final String PREFS = "nsgo.notifications", ASKED = "asked", CUSTOM_CHANNELS = "custom_channels";
     /** The preferences the scheduled notifications are kept in, by ID, and the action of their alarms' broadcasts. */
     private static final String PENDING = "nsgo.notifications.pending";
     static final String ALARM = "dev.oneo.nsgo.NOTIFICATION_ALARM";
@@ -144,35 +146,110 @@ final class Notifications {
     static boolean show(Context context, Activity activity, String id, String title, String body, boolean silent, String actions, String sound, Bitmap largeIcon, Bitmap picture) {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager == null || permission(context) != Protocol.NOTIFICATIONS_GRANTED) return false;
-        String channel = silent ? SILENT : soundChannel(context, manager, sound);
-        if (channel == null) channel = CHANNEL;
+        try {
+            JSONObject options = actions != null && actions.startsWith("{") ? new JSONObject(actions) : null;
+            JSONObject channelSpec = options == null ? null : options.optJSONObject("channel");
+            String channel = resolveChannel(context, manager, silent, sound, channelSpec);
+            int icon = context.getApplicationInfo().icon;
+            if (icon == 0) icon = android.R.drawable.ic_dialog_info;
+            Notification.Builder b = new Notification.Builder(context, channel)
+                    .setSmallIcon(icon)
+                    .setContentTitle(title)
+                    .setAutoCancel(true)
+                    .setContentIntent(pressIntent(context, activity, id));
+            if (!body.isEmpty()) b.setContentText(body);
+            if (largeIcon != null) b.setLargeIcon(largeIcon);
+            // Expanded, the picture takes the large icon's place.
+            if (picture != null) b.setStyle(new Notification.BigPictureStyle().bigPicture(picture).bigLargeIcon((Bitmap) null));
+            if (badge > 0) b.setNumber(badge);
+            if (options != null) addActions(context, b, id, options.getJSONArray("actions"), icon);
+            else if (actions != null && !actions.isEmpty()) addActions(context, b, id, new JSONArray(actions), icon);
+            JSONObject conversation = options == null ? null : options.optJSONObject("conversation");
+            if (conversation == null) manager.notify(id, 0, b.build());
+            else ConversationNotifications.show(context, manager, b, id, conversation, icon, channel);
+        } catch (JSONException | RuntimeException e) {
+            return false;
+        }
+        return true;
+    }
+
+    private static String resolveChannel(Context context, NotificationManager manager, boolean silent, String sound, JSONObject spec) {
+        String channel;
+        if (silent) {
+            channel = SILENT;
+        } else {
+            channel = soundChannel(context, manager, sound);
+            if (channel == null) channel = customChannel(context, manager, spec);
+            if (channel == null) channel = CHANNEL;
+        }
         if (manager.getNotificationChannel(channel) == null) {
             NotificationChannel c = new NotificationChannel(channel, silent ? "Silent notifications" : "Notifications",
                     silent ? NotificationManager.IMPORTANCE_LOW : NotificationManager.IMPORTANCE_DEFAULT);
             manager.createNotificationChannel(c);
         }
-        int icon = context.getApplicationInfo().icon;
-        if (icon == 0) icon = android.R.drawable.ic_dialog_info;
-        Notification.Builder b = new Notification.Builder(context, channel)
-                .setSmallIcon(icon)
-                .setContentTitle(title)
-                .setAutoCancel(true)
-                .setContentIntent(pressIntent(context, activity, id));
-        if (!body.isEmpty()) b.setContentText(body);
-        if (largeIcon != null) b.setLargeIcon(largeIcon);
-        // Expanded, the picture takes the large icon's place.
-        if (picture != null) b.setStyle(new Notification.BigPictureStyle().bigPicture(picture).bigLargeIcon((Bitmap) null));
-        if (badge > 0) b.setNumber(badge);
-        try {
-            JSONObject options = actions != null && actions.startsWith("{") ? new JSONObject(actions) : null;
-            if (options != null) addActions(context, b, id, options.getJSONArray("actions"), icon);
-            else if (actions != null && !actions.isEmpty()) addActions(context, b, id, new JSONArray(actions), icon);
-            if (options == null) manager.notify(id, 0, b.build());
-            else ConversationNotifications.show(context, manager, b, id, options.getJSONObject("conversation"), icon, channel);
-        } catch (JSONException | RuntimeException e) {
+        return channel;
+    }
+
+    /**
+     * Resolves or creates an app-defined channel under nsgo.ch.<ID>.
+     * For upgraded installs whose legacy default channel was disabled, lowered,
+     * silenced, or assigned a custom sound before custom channels were enabled,
+     * returns null so those system settings stay in effect.
+     */
+    private static String customChannel(Context context, NotificationManager manager, JSONObject spec) {
+        if (spec == null) return null;
+        String id = spec.optString("ID");
+        if (id.isEmpty()) return null;
+        String name = spec.optString("Name");
+        if (name.isEmpty()) name = id;
+        String channelId = CUSTOM + id;
+        NotificationChannel existing = manager.getNotificationChannel(channelId);
+        if (existing != null) {
+            CharSequence current = existing.getName();
+            if (current == null || !name.contentEquals(current)) {
+                manager.createNotificationChannel(new NotificationChannel(channelId, name, existing.getImportance()));
+            }
+            return channelId;
+        }
+        if (!allowCustomChannels(context, manager)) return null;
+        boolean high = spec.optBoolean("High");
+        NotificationChannel c = new NotificationChannel(channelId, name,
+                high ? NotificationManager.IMPORTANCE_HIGH : NotificationManager.IMPORTANCE_DEFAULT);
+        if (high) c.enableVibration(true);
+        manager.createNotificationChannel(c);
+        return channelId;
+    }
+
+    private static boolean allowCustomChannels(Context context, NotificationManager manager) {
+        SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        if (prefs.getBoolean(CUSTOM_CHANNELS, false)) return true;
+        java.util.List<NotificationChannel> all = manager.getNotificationChannels();
+        if (all != null) {
+            for (NotificationChannel c : all) {
+                if (c.getId() != null && c.getId().startsWith(CUSTOM)) {
+                    prefs.edit().putBoolean(CUSTOM_CHANNELS, true).apply();
+                    return true;
+                }
+            }
+        }
+        NotificationChannel legacy = manager.getNotificationChannel(CHANNEL);
+        if (legacy != null && (legacy.getImportance() < NotificationManager.IMPORTANCE_DEFAULT
+                || !isDefaultSound(context, legacy.getSound()))) {
             return false;
         }
+        prefs.edit().putBoolean(CUSTOM_CHANNELS, true).apply();
         return true;
+    }
+
+    private static boolean isDefaultSound(Context context, Uri sound) {
+        if (sound == null || Uri.EMPTY.equals(sound)) return false;
+        if (Settings.System.DEFAULT_NOTIFICATION_URI.equals(sound)) return true;
+        try {
+            Uri actual = RingtoneManager.getActualDefaultRingtoneUri(context, RingtoneManager.TYPE_NOTIFICATION);
+            return actual != null && actual.equals(sound);
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     /**
@@ -193,7 +270,8 @@ final class Notifications {
         }
         for (StatusBarNotification shown : manager.getActiveNotifications()) {
             String channel = shown.getNotification().getChannelId();
-            if (CHANNEL.equals(channel) || SILENT.equals(channel) || channel != null && channel.startsWith(SOUND)) {
+            if (CHANNEL.equals(channel) || SILENT.equals(channel)
+                    || (channel != null && (channel.startsWith(SOUND) || channel.startsWith(CUSTOM)))) {
                 manager.cancel(shown.getTag(), shown.getId());
             }
         }

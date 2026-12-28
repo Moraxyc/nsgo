@@ -36,6 +36,32 @@ func TestNotificationConversationWire(t *testing.T) {
 	if got.Conversation.GroupID != "inbox" || len(m) != 25 || m[0].ID != "1" || m[24] != n.Conversation.Messages[25] || len(got.Actions) != 1 || got.Actions[0].ID != "read" {
 		t.Fatalf("options = %+v", got)
 	}
+
+	n.Channel = driver.NotificationChannel{ID: "mention", Name: "Mentions", High: true}
+	var withChan struct {
+		Conversation *driver.NotificationConversation
+		Channel      driver.NotificationChannel
+		Actions      []struct{ ID string }
+	}
+	if err := json.Unmarshal([]byte(notificationOptionsJSON(&n)), &withChan); err != nil {
+		t.Fatal(err)
+	}
+	if withChan.Conversation == nil || withChan.Channel != n.Channel || len(withChan.Actions) != 1 {
+		t.Fatalf("conversation+channel options = %+v", withChan)
+	}
+
+	chanOnly := driver.Notification{Channel: driver.NotificationChannel{ID: "dm", Name: "Direct Messages", High: true}}
+	var only struct {
+		Conversation *driver.NotificationConversation
+		Channel      driver.NotificationChannel
+		Actions      []struct{ ID string }
+	}
+	if err := json.Unmarshal([]byte(notificationOptionsJSON(&chanOnly)), &only); err != nil {
+		t.Fatal(err)
+	}
+	if only.Conversation != nil || only.Channel != chanOnly.Channel || len(only.Actions) != 0 {
+		t.Fatalf("channel-only options = %+v", only)
+	}
 }
 
 func TestNotificationImageCapabilityAndProtocolSync(t *testing.T) {

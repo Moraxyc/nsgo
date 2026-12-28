@@ -1406,19 +1406,32 @@ func readEvent(r *reader, ids *eventIDs) (uint32, driver.Event, string, uint64) 
 // field has the same framing in foreground, image and background delivery.
 func notificationOptionsJSON(n *driver.Notification) string {
 	actions := notificationActionsJSON(n.Actions)
-	if n.Conversation == nil {
+	if n.Conversation == nil && n.Channel.ID == "" {
 		return actions
 	}
-	c := *n.Conversation
-	// Android's MessagingStyle retains the last 25 messages.
-	if len(c.Messages) > 25 {
-		c.Messages = c.Messages[len(c.Messages)-25:]
-	}
-	data, _ := json.Marshal(c)
 	if actions == "" {
 		actions = "[]"
 	}
-	return `{"actions":` + actions + `,"conversation":` + string(data) + "}"
+	var b []byte
+	b = append(b, `{"actions":`...)
+	b = append(b, actions...)
+	if n.Conversation != nil {
+		c := *n.Conversation
+		// Android's MessagingStyle retains the last 25 messages.
+		if len(c.Messages) > 25 {
+			c.Messages = c.Messages[len(c.Messages)-25:]
+		}
+		data, _ := json.Marshal(c)
+		b = append(b, `,"conversation":`...)
+		b = append(b, data...)
+	}
+	if n.Channel.ID != "" {
+		data, _ := json.Marshal(n.Channel)
+		b = append(b, `,"channel":`...)
+		b = append(b, data...)
+	}
+	b = append(b, '}')
+	return string(b)
 }
 
 // notificationActionsJSON is a notification's actions as Notifications.show reads and a scheduled one keeps them, "" for none.

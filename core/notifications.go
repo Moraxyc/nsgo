@@ -63,6 +63,9 @@ type Notification struct {
 	// Conversation adds Android messaging and grouping to immediate notifications.
 	// Other platforms use Title and Body. Icon represents the conversation.
 	Conversation *NotificationConversation
+	// Channel selects an Android notification channel for non-silent notifications
+	// without a custom Sound.File. Other platforms ignore it.
+	Channel NotificationChannel
 }
 
 // NotificationConversation describes a chat and the group its notification belongs to.
@@ -70,6 +73,9 @@ type NotificationConversation = driver.NotificationConversation
 
 // NotificationMessage is a message in NotificationConversation.Messages.
 type NotificationMessage = driver.NotificationMessage
+
+// NotificationChannel selects an Android notification channel (Notification.Channel).
+type NotificationChannel = driver.NotificationChannel
 
 // NotificationAction is a button of a notification (Notification.Actions).
 type NotificationAction struct {
@@ -222,6 +228,9 @@ func (n Notification) driverNotification(now time.Time) (driver.Notification, er
 			return driver.Notification{}, ErrNotification
 		}
 	}
+	if n.Channel.ID != "" && (!validNotificationChannelID(n.Channel.ID) || n.Channel.Name == "") {
+		return driver.Notification{}, ErrNotification
+	}
 	dn := driver.Notification{ID: n.ID, Title: n.Title, Body: n.Body, Icon: notificationImage(n.Icon), Image: notificationImage(n.Image), Silent: n.Silent, Repeat: driver.NotificationRepeat(n.Repeat)}
 	if n.Conversation != nil && n.Repeat == NotificationOnce && !n.At.After(now) {
 		conversation := *n.Conversation
@@ -230,6 +239,7 @@ func (n Notification) driverNotification(now time.Time) (driver.Notification, er
 	}
 	if !n.Silent {
 		dn.Sound = driver.NotificationSound(n.Sound)
+		dn.Channel = n.Channel
 	}
 	if len(actions) > 0 {
 		dn.Actions = actions
@@ -240,6 +250,16 @@ func (n Notification) driverNotification(now time.Time) (driver.Notification, er
 		dn.At = n.At
 	}
 	return dn, nil
+}
+
+func validNotificationChannelID(id string) bool {
+	for i := range len(id) {
+		c := id[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
 }
 
 // nextRepeat is the first time after now that a notification repeated as r shows: at's clock reading in its location, on at's weekday for a weekly one.

@@ -324,6 +324,37 @@ func TestNotificationConversationCopiesMessages(t *testing.T) {
 	}
 }
 
+func TestNotificationChannelIsRecordedValidatedAndSilentWins(t *testing.T) {
+	var scope *core.Scope
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		scope = cx
+		return core.View{}
+	})
+	scope.RequestNotificationPermission(nil)
+	app.Settle()
+
+	dm := core.NotificationChannel{ID: "dm", Name: "Direct Messages", High: true}
+	if err := scope.ShowNotification(core.Notification{ID: "a", Title: "Alice", Channel: dm}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := scope.ShowNotification(core.Notification{ID: "b", Title: "Bob", Silent: true, Channel: dm}, nil); err != nil {
+		t.Fatal(err)
+	}
+	app.Settle()
+	if len(app.Notifications) != 2 || app.Notifications[0].Channel != dm || app.Notifications[1].Channel != (core.NotificationChannel{}) {
+		t.Fatalf("channels = %+v, %+v", app.Notifications[0].Channel, app.Notifications[1].Channel)
+	}
+	for _, bad := range []core.NotificationChannel{
+		{ID: "dm"},
+		{ID: "bad/id", Name: "Bad"},
+		{ID: "bad id", Name: "Bad"},
+	} {
+		if err := scope.ShowNotification(core.Notification{ID: "x", Title: "X", Channel: bad}, nil); !errors.Is(err, core.ErrNotification) {
+			t.Errorf("ShowNotification(Channel=%+v) = %v, want ErrNotification", bad, err)
+		}
+	}
+}
+
 func TestNotificationSoundIsRecordedAndSilentWins(t *testing.T) {
 	var scope *core.Scope
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {

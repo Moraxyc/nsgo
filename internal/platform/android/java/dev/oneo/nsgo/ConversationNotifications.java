@@ -3,6 +3,7 @@ package dev.oneo.nsgo;
 import android.app.Notification;
 import android.app.Notification.MessagingStyle;
 import android.app.Notification.MessagingStyle.Message;
+import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Person;
@@ -30,12 +31,22 @@ final class ConversationNotifications {
         String group = PREFIX + groupID;
         Notification previous = null;
         boolean sibling = false, summary = false;
+        String summaryChannel = channel;
+        int summaryImportance = channelImportance(manager, channel);
         for (StatusBarNotification item : manager.getActiveNotifications()) {
             Notification n = item.getNotification();
             if (item.getId() == 0 && id.equals(item.getTag())) previous = n;
             else if (group.equals(n.getGroup())) {
                 if (item.getId() == SUMMARY) summary = true;
-                else sibling = true;
+                else {
+                    sibling = true;
+                    String otherChannel = n.getChannelId();
+                    int otherImportance = channelImportance(manager, otherChannel);
+                    if (otherImportance > summaryImportance) {
+                        summaryImportance = otherImportance;
+                        summaryChannel = otherChannel;
+                    }
+                }
             }
         }
         child.setCategory(Notification.CATEGORY_MESSAGE);
@@ -52,13 +63,19 @@ final class ConversationNotifications {
         manager.notify(id, 0, child.build());
         // Cancelling a summary cancels its children too. Keep it until the last child leaves.
         if (!groupID.isEmpty() && (sibling || summary)) {
-            Notification header = new Notification.Builder(context, channel)
+            Notification header = new Notification.Builder(context, summaryChannel)
                     .setSmallIcon(icon).setContentTitle(chat.optString("GroupTitle"))
                     .setContentIntent(Notifications.pressIntent(context, null, groupID))
                     .setGroup(group).setGroupSummary(true).setOnlyAlertOnce(true)
                     .setGroupAlertBehavior(Notification.GROUP_ALERT_CHILDREN).build();
             manager.notify(group, SUMMARY, header);
         }
+    }
+
+    private static int channelImportance(NotificationManager manager, String channel) {
+        if (channel == null) return -1;
+        NotificationChannel c = manager.getNotificationChannel(channel);
+        return c == null ? -1 : c.getImportance();
     }
 
     private static void messagingStyle(Context context, Notification.Builder child, JSONObject chat,

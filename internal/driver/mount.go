@@ -621,6 +621,19 @@ type Notification struct {
 	Repeat          NotificationRepeat
 	Actions         []NotificationAction
 	Conversation    *NotificationConversation
+	Channel         NotificationChannel
+}
+
+// NotificationChannel selects an Android notification channel for non-silent
+// notifications without a custom Sound.File. Other platforms ignore it.
+type NotificationChannel struct {
+	// ID names the channel under nsgo's namespace ("nsgo.ch.<ID>").
+	// Empty uses the default notification channel.
+	ID string
+	// Name is the user-visible channel label in Android settings.
+	Name string
+	// High requests IMPORTANCE_HIGH with vibration when creating the channel.
+	High bool
 }
 
 // NotificationConversation supplies an immediate notification's Android messaging style.
