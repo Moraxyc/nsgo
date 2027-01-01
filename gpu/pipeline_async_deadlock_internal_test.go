@@ -364,7 +364,10 @@ func TestPipelineCacheAttachesBlobCacheToDriverDesc(t *testing.T) {
 	}
 
 	devWithCache, _ := newTestAsyncDevice(t, nil)
-	cache := NewMemoryPipelineCache()
+	cache, err := NewPipelineCache(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	devWithCache.cache = cache
 	ddWithCache, _, err := devWithCache.preparePipelineDesc(desc)
 	if err != nil {
@@ -372,6 +375,16 @@ func TestPipelineCacheAttachesBlobCacheToDriverDesc(t *testing.T) {
 	}
 	if ddWithCache.BlobCache != cache {
 		t.Fatalf("expected dd.BlobCache to reference device's PipelineCache")
+	}
+
+	// Blobs for a cache that ends with the process are made for nothing, and each Metal archive leaves a folder of macOS behind.
+	devWithCache.cache = NewMemoryPipelineCache()
+	ddInMemory, _, err := devWithCache.preparePipelineDesc(desc)
+	if err != nil {
+		t.Fatalf("preparePipelineDesc with a cache in memory: %v", err)
+	}
+	if ddInMemory.BlobCache != nil {
+		t.Fatalf("expected untyped nil BlobCache for a cache in memory, got %T", ddInMemory.BlobCache)
 	}
 }
 

@@ -468,15 +468,15 @@ func TestAnimatedValuesDrawWithoutTheEngine(t *testing.T) {
 func TestLayoutAnimationMovesFadesAndRemoves(t *testing.T) {
 	title := "nsgo-layout"
 	app := func(cx *core.Scope) core.Node {
-		on := core.NewSignal(cx, false)
+		on, all := core.NewSignal(cx, false), &core.Ref{}
 		cx.Effect(func() { cx.SetTitle(fmt.Sprint(title, "|", on.Get())) })
 		box := func(c driver.Color) core.Node {
 			return core.View{Style: core.Style{Width: driver.Pt(50), Height: driver.Pt(40), Background: c}}
 		}
-		return core.View{Style: core.Style{Width: driver.Pt(300), Height: driver.Pt(200), Background: driver.RGB(0xffffff), Gap: 10},
+		return core.View{Ref: all, Style: core.Style{Width: driver.Pt(300), Height: driver.Pt(200), Background: driver.RGB(0xffffff), Gap: 10},
 			Children: []core.Node{
 				core.View{Style: core.Style{Height: driver.Pt(30), Background: driver.RGB(0x123456)}, OnPress: func(core.PressEvent) {
-					cx.AnimateLayout(driver.LayoutAnimation{
+					all.AnimateLayout(driver.LayoutAnimation{
 						Create: &driver.LayoutTransition{Duration: 2 * time.Second},
 						Update: &driver.LayoutTransition{Duration: 2 * time.Second},
 						Delete: &driver.LayoutTransition{Duration: 2 * time.Second},

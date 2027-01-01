@@ -215,6 +215,64 @@ func TestThemeSubtrees(t *testing.T) {
 	}
 }
 
+func TestThemeReadsStayInCXSubtree(t *testing.T) {
+	theme := func(light, dark Color) *Theme {
+		t := DefaultTheme()
+		t.Light.Background, t.Light.Text = light, light
+		t.Dark.Background, t.Dark.Text = dark, dark
+		return t
+	}
+	appTheme := theme(RGB(0x101010), RGB(0x202020))
+	windowTheme := theme(RGB(0x303030), RGB(0x404040))
+	subTheme := theme(RGB(0x505050), RGB(0x606060))
+	siblingTheme := theme(RGB(0x707070), RGB(0x808080))
+
+	h := newHost(t, Size{Width: 100, Height: 100}, nil)
+	app := h.root
+	app.SetTheme(appTheme)
+	app.SetSubtreeAppearance(AppearanceDark)
+	window := app.Child()
+	window.SetTheme(windowTheme)
+	window.SetSubtreeAppearance(AppearanceLight)
+	sub := window.Child()
+	sub.SetTheme(subTheme)
+	sub.SetSubtreeAppearance(AppearanceDark)
+	sibling := app.Child()
+	sibling.SetTheme(siblingTheme)
+	sibling.SetSubtreeAppearance(AppearanceDark)
+
+	check := func(scope, cx *Scope, want *Theme, wantDark bool, wantPalette Palette) {
+		t.Helper()
+		scope.Run(func() {
+			if got := cx.Theme(); got != want {
+				t.Errorf("Theme() = %p, want %p", got, want)
+			}
+			if got := cx.Dark(); got != wantDark {
+				t.Errorf("Dark() = %v, want %v", got, wantDark)
+			}
+			if got := cx.Palette(); got.Background != wantPalette.Background || got.Text != wantPalette.Text {
+				t.Errorf("Palette() = %#x/%#x, want %#x/%#x", got.Background, got.Text, wantPalette.Background, wantPalette.Text)
+			}
+			if got := cx.ResolveColor(ColorText); got != wantPalette.Text {
+				t.Errorf("ResolveColor(ColorText) = %#x, want %#x", got, wantPalette.Text)
+			}
+		})
+	}
+
+	// The app scope owns code outside the window: the window still reads itself.
+	check(app, window, windowTheme, false, windowTheme.Light)
+	check(app, sub, subTheme, true, subTheme.Dark)
+	// A sibling scope is outside the window too.
+	check(sibling, window, windowTheme, false, windowTheme.Light)
+	// Running under the window itself keeps its own theme.
+	check(window, window, windowTheme, false, windowTheme.Light)
+	// A running owner inside cx still wins, as when content built under a
+	// descendant captures cx.
+	check(sub, window, subTheme, true, subTheme.Dark)
+	// An ancestor running owner is outside cx, so cx reads its own subtree.
+	check(window, sub, subTheme, true, subTheme.Dark)
+}
+
 func TestParseTheme(t *testing.T) {
 	th, err := ParseTheme([]byte("radius: 12\nlight:\n  accent: \"#112233\"\n  inset: \"#445566\"\ndark:\n  text: white\n"))
 	if err != nil {

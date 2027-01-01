@@ -143,7 +143,8 @@ function renderDetails() {
     n.selector ? el("div", { class: "toolbar" },
       el("button", { onclick: () => addStep({ action: "AssertExists", selector: n.selector }), title: "Add a check that this view shows to the recorded test" }, "Assert shown"),
       // A clipped text is checked by what it starts with: the page has only its first 200 bytes and an ellipsis.
-      n.text ? el("button", { onclick: () => addStep({ action: "AssertText", selector: n.selector, text: n.clipped ? n.text.slice(0, -1) : n.text, prefix: !!n.clipped }), title: "Add a check of this view's text to the recorded test" }, "Assert text") : null) : null,
+      // A masked input shows bullets here, never its text, so there is none to check.
+      n.text && !n.masked ? el("button", { onclick: () => addStep({ action: "AssertText", selector: n.selector, text: n.clipped ? n.text.slice(0, -1) : n.text, prefix: !!n.clipped }), title: "Add a check of this view's text to the recorded test" }, "Assert text") : null) : null,
     boxModel(n),
     el("h4", {}, "Style"),
     style.length ? el("table", {}, style) : el("p", { class: "hint" }, "No style of its own."),
@@ -325,6 +326,9 @@ function renderDisposals() {
 // stepActions are the steps the recorder writes: a step of any other action, which only something else posting to the server sends, is left out, so nothing but the escaped selector, text and numbers reaches the code.
 const stepActions = new Set(["Press", "Clear", "Type", "ScrollTo", "AssertText", "AssertExists"]);
 
+// maskedPlaceholder stands for the text typed into a masked input, as in nsgotest's automation_record.go.
+const maskedPlaceholder = "<masked text>";
+
 // goNumber is v as a Go number, 0 for what is not a finite number.
 const goNumber = (v) => (Number.isFinite(Number(v)) ? String(Number(v)) : "0");
 
@@ -333,7 +337,7 @@ function testCode() {
   const steps = [];
   for (const s of state.steps.filter((s) => stepActions.has(s.action))) {
     const last = steps[steps.length - 1];
-    if (s.action === "Type" && last && last.action === "Type" && last.selector === s.selector) last.text += s.text;
+    if (s.action === "Type" && last && last.action === "Type" && last.selector === s.selector && !last.masked === !s.masked) last.text += s.text;
     else steps.push({ ...s });
   }
   let core = false, strs = false;
@@ -342,7 +346,9 @@ function testCode() {
     const sel = JSON.stringify(String(s.selector));
     const text = JSON.stringify(String(s.text ?? ""));
     switch (s.action) {
-      case "Type": return [`\tapp.Type(${sel}, ${text})`];
+      // What went into a masked input is not recorded: whoever keeps the test writes it.
+      case "Type": if (s.masked) return [`\t// a masked input: write what the test types into it in place of ${maskedPlaceholder}`, `\tapp.Type(${sel}, ${JSON.stringify(maskedPlaceholder)})`];
+        return [`\tapp.Type(${sel}, ${text})`];
       case "ScrollTo": core = true; return [`\tapp.ScrollTo(${sel}, core.Point{X: ${goNumber(s.offset?.[0])}, Y: ${goNumber(s.offset?.[1])}})`];
       case "AssertText":
         if (s.prefix) {

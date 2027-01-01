@@ -13,10 +13,11 @@ on:
     types: [checks_requested]
 
 concurrency:
-  # Every run reads the live pull request and does all of the work, so the newest push or edit replaces an older run whatever it was: a push and the body edit that declares its local CI arrive together, and the last run must be the one that labels it.
+  # Every run reads the live pull request and does all of the work, so the newest push or edit has the last run whatever it was: a push and the body edit that declares its local CI arrive together, and the last run must be the one that labels it.
+  # A run in progress finishes, about 20 seconds, instead of being cancelled: the title check is required, a cancelled one stays on the commit beside the next run's and shows the pull request as failing, and a bot edits every new pull request's body seconds after it opens. A run still waiting is replaced by a newer one and leaves nothing, as its job never started.
   # A merge group has no pull request number; its own gh-readonly-queue ref keeps it from cancelling another group's run.
   group: pr-triage-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -27,7 +28,7 @@ jobs:
   # The labeler writes the whole label set, so the steps that add a label run after it, and the Conventional Commit title check runs last so every label still updates even when the title fails.
   title:
     name: Conventional title
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     # Each labeling step has its own 2-minute limit, so a hung API call fails only that step, which continue-on-error lets pass, and the job's limit still leaves the title check its turn.
     timeout-minutes: 15
     steps:

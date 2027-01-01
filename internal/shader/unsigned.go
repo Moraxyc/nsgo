@@ -1,10 +1,8 @@
 package shader
 
 import (
-	"fmt"
 	gconstant "go/constant"
 	"go/token"
-	"math"
 	"slices"
 
 	"github.com/nsgo-dev/nsgo/internal/shaderir"
@@ -36,14 +34,15 @@ func (e blockEnv) PrivateType(index int) shaderir.Type { return e.cs.ir.Privates
 
 func (e blockEnv) FuncReturn(index int) shaderir.Type { return e.cs.funcs[index].ir.Return }
 
-// typeConsts marks the expressions of stmts, statements of block b in a
-// function returning returnType, that are of type uint or uvecN
+// finish returns the IR of drafts, statements of block b in a function
+// returning returnType. It marks the expressions of type uint or uvecN
 // (Expr.Unsigned), integer constants among them, which take the type of
 // the operands they go with, or of the variable, the parameter or the
 // result they go to. Then it checks that every integer constant fits its
 // type, reporting an error at pos for those that do not. Nested blocks are
 // not marked, as parseBlock marks each block it parses.
-func (cs *compileState) typeConsts(pos token.Pos, b *block, stmts []shaderir.Stmt, returnType shaderir.Type) bool {
+func (cs *compileState) finish(pos token.Pos, b *block, drafts []draftStmt, returnType shaderir.Type) ([]shaderir.Stmt, bool) {
+	stmts := irStmts(drafts)
 	env := blockEnv{cs, b}
 	m := &unsignedMarker{env: env}
 	for i := range stmts {
@@ -69,50 +68,39 @@ func (cs *compileState) typeConsts(pos token.Pos, b *block, stmts []shaderir.Stm
 	}
 
 	ok := true
-	var check func(e *shaderir.Expr)
-	check = func(e *shaderir.Expr) {
-		if e.Type == shaderir.NumberExpr && e.Const.Kind() == gconstant.Int {
+	// check checks the exact constants of d, whose IR e says which are uints.
+	var check func(d *draftExpr, e *shaderir.Expr)
+	check = func(d *draftExpr, e *shaderir.Expr) {
+		if e.Type == shaderir.NumberExpr {
 			if e.Unsigned {
-				if x, exact := gconstant.Uint64Val(e.Const); !exact || x > math.MaxUint32 {
-					cs.addError(pos, fmt.Sprintf("constant %s overflows uint", e.Const.String()))
-					ok = false
-				}
-			} else if !cs.checkIntConstRange(pos, e.Const) {
-				ok = false
+				ok = cs.checkUintConstRange(pos, d.Const) && ok
+			} else {
+				ok = cs.checkIntConstRange(pos, d.Const) && ok
 			}
 		}
 		for i := range e.Exprs {
-			check(&e.Exprs[i])
+			check(&d.Exprs[i], &e.Exprs[i])
 		}
 	}
-	for i := range stmts {
-		s := &stmts[i]
+	for i := range drafts {
+		s := &drafts[i]
 		for j := range s.Exprs {
-			check(&s.Exprs[j])
+			check(&s.Exprs[j], &stmts[i].Exprs[j])
 		}
 		if s.Type == shaderir.For {
-			// A uint counter starts and ends at uints, and steps up or down
-			// by a uint.
+			// parseFor checks the step, whose sign here is its operator's too.
+			checkRange := cs.checkIntConstRange
 			if s.ForVarType.Main == shaderir.Uint {
-				delta := s.ForDelta
-				if delta != nil && gconstant.Sign(delta) < 0 {
-					delta = gconstant.UnaryOp(token.SUB, delta, 0)
-				}
-				for _, v := range []gconstant.Value{s.ForInit, s.ForEnd, delta} {
-					if !cs.checkUintConstRange(pos, v) {
-						ok = false
-					}
-				}
-				continue
+				checkRange = cs.checkUintConstRange
 			}
-			for _, v := range []gconstant.Value{s.ForInit, s.ForEnd, s.ForDelta} {
-				if !cs.checkIntConstRange(pos, v) {
+			for _, v := range []gconstant.Value{s.ForInit, s.ForEnd} {
+				if !checkRange(pos, v) {
 					ok = false
 				}
 			}
 		}
 	}
-	return ok
+	return stmts, ok
 }
 
 // unsignedMarker marks the expressions of type uint or uvecN.
@@ -125,7 +113,7 @@ type unsignedMarker struct {
 func (m *unsignedMarker) mark(e *shaderir.Expr, want shaderir.BasicType) {
 	switch e.Type {
 	case shaderir.NumberExpr:
-		e.Unsigned = e.Unsigned || want == shaderir.Uint && e.Const.Kind() == gconstant.Int
+		e.Unsigned = e.Unsigned || want == shaderir.Uint && e.Const.Kind() == shaderir.ConstInt
 		return
 	case shaderir.Unary:
 		if e.Op == shaderir.NotOp {

@@ -21,5 +21,5 @@ func run(root engine.App, app func(*core.Scope), o Options) {
 	linux.Run(rootOf(root, app), linux.Options{Title: name, Name: core.App().Name, Width: o.Width, Height: o.Height, Hidden: app != nil, PlatformMain: app == nil, MainHidden: o.Hidden, ID: id,
 		Components: o.Components, OnError: o.OnError, Material: o.Material, Constraints: o.Constraints, Fonts: o.Fonts, Appearance: o.Appearance, Perf: o.Monitor,
 		Transparent: o.Transparent, NoShadow: o.NoShadow, SkipTaskbar: o.SkipTaskbar, ExcludeFromCapture: o.ExcludeFromCapture, Maximized: o.Maximized, TitleBar: o.TitleBar, TitleBarHeight: o.TitleBarHeight,
-		Updates: updates, ShortcutLinks: slices.Clone(launch.shortcuts), LaunchedAtLogin: launch.launchedAtLogin, InstanceKey: o.InstanceKey, LaunchFiles: o.LaunchFiles, LaunchData: o.LaunchData, SkipSingleInstance: dev.Build, StrictSingleInstance: strictInstance()})
+		Updates: updates, ShortcutLinks: slices.Clone(launch.shortcuts), LaunchedAtLogin: launch.launchedAtLogin, InstanceKey: o.InstanceKey, DesktopEntry: o.DesktopEntry, LaunchFiles: o.LaunchFiles, LaunchData: o.LaunchData, SkipSingleInstance: dev.Build, StrictSingleInstance: strictInstance()})
 }

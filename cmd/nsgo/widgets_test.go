@@ -278,7 +278,7 @@ func TestAndroidOverlayDeclarations(t *testing.T) {
 	if p.androidOverlay() || slices.ContainsFunc(p.androidPermissions(), func(s string) bool { return strings.Contains(s, "FOREGROUND_SERVICE") }) {
 		t.Errorf("an app without overlays asks for %v", p.androidPermissions())
 	}
-	if m := aarManifest(false, nil, false, false, false, false, false, ""); strings.Contains(m, "FOREGROUND_SERVICE") || strings.Contains(m, "OverlayService") || strings.Contains(m, "SYSTEM_ALERT_WINDOW") {
+	if m := aarManifest(false, nil, false, false, false, false, false, false, apk.FCM{}, ""); strings.Contains(m, "FOREGROUND_SERVICE") || strings.Contains(m, "OverlayService") || strings.Contains(m, "SYSTEM_ALERT_WINDOW") {
 		t.Errorf("a library without overlays declares them:\n%s", m)
 	}
 	p.Android.Permissions = append(p.Android.Permissions, "android.permission.SYSTEM_ALERT_WINDOW")
@@ -286,7 +286,7 @@ func TestAndroidOverlayDeclarations(t *testing.T) {
 	if got := p.androidPermissions(); !p.androidOverlay() || !slices.Equal(got, want) {
 		t.Errorf("an app with overlays asks for %v, want %v", got, want)
 	}
-	m := aarManifest(true, nil, false, false, false, false, false, "")
+	m := aarManifest(true, nil, false, false, false, false, false, false, apk.FCM{}, "")
 	if err := xml.Unmarshal([]byte(m), new(struct{})); err != nil {
 		t.Fatalf("the library's manifest is no XML: %v\n%s", err, m)
 	}
@@ -355,7 +355,7 @@ func TestAndroidLibraryWidgets(t *testing.T) {
 	if len(widgets.Classes) != 1 || len(widgets.Resources) == 0 {
 		t.Fatalf("widgets %+v", widgets)
 	}
-	m := aarManifest(false, nil, false, false, false, false, false, widgets.Receivers)
+	m := aarManifest(false, nil, false, false, false, false, false, false, apk.FCM{}, widgets.Receivers)
 	if err := xml.Unmarshal([]byte(m), new(struct{})); err != nil {
 		t.Fatalf("the library's manifest is no XML: %v\n%s", err, m)
 	}
@@ -380,7 +380,7 @@ func TestAndroidLibraryWidgets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m := aarManifest(false, nil, false, false, false, false, false, cfgWidgets.Receivers); !strings.Contains(m, `android:name="dev.oneo.nsgo.WidgetConfigure"`) || !strings.Contains(m, `dev.oneo.nsgo.widget.parameters`) {
+	if m := aarManifest(false, nil, false, false, false, false, false, false, apk.FCM{}, cfgWidgets.Receivers); !strings.Contains(m, `android:name="dev.oneo.nsgo.WidgetConfigure"`) || !strings.Contains(m, `dev.oneo.nsgo.widget.parameters`) {
 		t.Fatalf("configurable library manifest:\n%s", m)
 	}
 }

@@ -352,18 +352,26 @@ const NoDirectoryPicker = "this platform has no folder picker"
 const NoDirectoryPersistence = "this platform does not persist directory access"
 
 // SaveRequest is a save as the platform carries it out: the file the
-// dialog suggests and what goes in it, the file at Path or else Data.
+// dialog suggests and what goes in it, from SourceURI, Path, Opener, or Data.
 type SaveRequest struct {
 	// Photo adds the image to the device's photo library instead of
 	// asking where to save it (mobile.SavePhoto).
 	Photo bool
+	// Video adds the video to the device's photo or video library instead of
+	// asking where to save it (mobile.SaveVideo).
+	Video bool
 	// Name is a file name without directories, never empty.
 	Name string
 	MIME string
 	// Start is the absolute starting directory, or empty for the system's.
 	Start string
-	Path  string
-	Data  []byte
+	// SourceURI is an Android content:// URI streamed directly to the
+	// destination without staging a local copy.
+	SourceURI string
+	Path      string
+	// Opener opens a streaming source on demand off the engine goroutine.
+	Opener func() (io.ReadCloser, error)
+	Data   []byte
 	// Preflight asks the platform to report the destination before writing.
 	Preflight bool
 	// ChooseOnly answers the chosen destination without writing to it, on
@@ -437,8 +445,21 @@ func (r SaveRequest) SaveFilterTypes() []string {
 
 // Open opens what r saves.
 func (r SaveRequest) Open() (io.ReadCloser, error) {
+	if r.SourceURI != "" {
+		return nil, errors.New("core: save source URI cannot be opened as a local file")
+	}
 	if r.Path != "" {
 		return os.Open(r.Path)
+	}
+	if r.Opener != nil {
+		rc, err := r.Opener()
+		if err != nil {
+			return nil, err
+		}
+		if rc == nil {
+			return nil, errors.New("core: save opener returned nil reader")
+		}
+		return rc, nil
 	}
 	return io.NopCloser(bytes.NewReader(r.Data)), nil
 }

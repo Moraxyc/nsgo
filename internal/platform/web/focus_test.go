@@ -54,6 +54,20 @@ func TestRefFocusUsesNativeKeyboardStops(t *testing.T) {
 		el := find("button")
 		return el.Equal(doc.Get("activeElement")) && js.Global().Call("getComputedStyle", el).Get("backgroundColor").String() == "rgb(18, 52, 86)"
 	})
+	// Pressing the button holds the soft keyboard as it is for the click alone, or Chrome for Android would open it for the focused field.
+	scope.Post(field.Focus)
+	wait("the field's focus", func() bool { return find("field").Call("contains", doc.Get("activeElement")).Bool() })
+	input := doc.Get("activeElement")
+	held := func() bool { return input.Call("getAttribute", "virtualkeyboardpolicy").Equal(js.ValueOf("manual")) }
+	for range 2 {
+		find("button").Call("dispatchEvent", js.Global().Get("MouseEvent").New("mousedown", map[string]any{"bubbles": true, "cancelable": true}))
+		if !held() || !input.Equal(doc.Get("activeElement")) {
+			t.Fatal("a press beside the focused field may show the soft keyboard")
+		}
+	}
+	wait("the keyboard to follow the field again", func() bool { return !input.Call("hasAttribute", "virtualkeyboardpolicy").Bool() })
+	scope.Post(button.Focus)
+	wait("the button's focus", func() bool { return find("button").Equal(doc.Get("activeElement")) })
 	for _, key := range []string{" ", "Enter"} {
 		for _, repeat := range []bool{false, true} {
 			event := js.Global().Get("KeyboardEvent").New("keydown", map[string]any{

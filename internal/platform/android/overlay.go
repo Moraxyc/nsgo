@@ -202,6 +202,7 @@ func (s *surface) forget(o *overlay) {
 	}
 	s.omu.Unlock()
 	s.fence.end(o.view.id)
+	s.shown.forgetSurface(o.view.id)
 	s.dropTextSurface(o.view.id)
 	for id, v := range o.view.images {
 		v.stop()
@@ -411,6 +412,7 @@ func (s *surface) surfaceReport(r *reader) {
 		}
 		s.omu.Unlock()
 		s.fence.end(id)
+		s.shown.forgetSurface(id)
 		s.dropTextSurface(id)
 		if target != nil {
 			// The tree closes as a window does, and its platform hears the destroy it then sends.

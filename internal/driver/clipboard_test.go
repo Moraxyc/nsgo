@@ -33,6 +33,7 @@ func TestTraceHidesSecretClipboardText(t *testing.T) {
 		{Kind: ItemSetClipboard, Value: "hunter2", On: true},
 		{Kind: ItemSetClipboard, Value: "hunter2", Time: time.Second},
 		{Kind: ItemClearClipboard, Value: "hunter2"},
+		NewAlertItem(&AlertConfig{Title: "Unlock", Input: &AlertInput{Value: "hunter2", Secure: true}}),
 	} {
 		if line := it.TraceLine(); strings.Contains(line, "hunter2") {
 			t.Errorf("trace shows the secret: %s", line)
@@ -41,6 +42,23 @@ func TestTraceHidesSecretClipboardText(t *testing.T) {
 	plain := MountItem{Kind: ItemSetClipboard, Value: "hello"}
 	if line := plain.TraceLine(); !strings.Contains(line, "hello") {
 		t.Errorf("trace of a plain write %q lacks its text", line)
+	}
+}
+
+func TestTraceHidesMaskedInputText(t *testing.T) {
+	for _, kind := range []ItemKind{ItemInputValue, ItemInsertText} {
+		short, long := MountItem{Kind: kind, Value: "hunter2", On: true}, MountItem{Kind: kind, Value: "a much longer secret", On: true}
+		if line := short.TraceLine(); strings.Contains(line, "hunter2") || !strings.Contains(line, "•") || line != long.TraceLine() {
+			t.Errorf("trace shows the text or its length: %s", line)
+		}
+		empty := MountItem{Kind: kind, On: true}
+		if line := empty.TraceLine(); !strings.HasSuffix(line, ` ""`) {
+			t.Errorf("trace of an empty value: %s", line)
+		}
+		plain := MountItem{Kind: kind, Value: "hello"}
+		if line := plain.TraceLine(); !strings.Contains(line, `"hello"`) {
+			t.Errorf("trace of a plain value %q lacks its text", line)
+		}
 	}
 }
 

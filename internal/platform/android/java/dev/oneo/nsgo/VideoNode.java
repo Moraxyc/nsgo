@@ -3,43 +3,36 @@ package dev.oneo.nsgo;
 import android.annotation.SuppressLint;
 import android.content.BroadcastReceiver;
 import android.content.Context;
-import android.content.res.AssetFileDescriptor;
 import android.graphics.Matrix;
 import android.graphics.SurfaceTexture;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.os.Build;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
-import android.media.MediaPlayer;
-import android.net.Uri;
 import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.TextureView;
 import android.widget.MediaController;
 import java.io.DataInputStream;
-import java.io.File;
-import java.io.FileNotFoundException;
-import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 
 /**
- * A video node's player, as NSH's VideoBox: a MediaPlayer drawing into a
- * TextureView, which unlike a SurfaceView transforms, clips and animates
- * like any view, filling the node's view. Controls attaches the
+ * A video node's player, as NSH's VideoBox: a MediaPlayer (VideoPlayer)
+ * drawing into a TextureView, which unlike a SurfaceView transforms, clips
+ * and animates like any view, filling the node's view. Controls attaches the
  * platform's MediaController.
  */
 @SuppressLint("ViewConstructor")
 final class VideoNode extends TextureView implements TextureView.SurfaceTextureListener,
-        MediaController.MediaPlayerControl {
+        MediaController.MediaPlayerControl, VideoPlayer.Listener {
     /** Receives a video's events, times in milliseconds and sizes in pixels. UI thread. */
     interface Reporter {
         boolean wants(int kind);
@@ -51,20 +44,27 @@ final class VideoNode extends TextureView implements TextureView.SurfaceTextureL
         default void pictureInPictureState(String json) {}
     }
 
+    /** The longest a position is left unread while the video plays: the controls and a checkpoint show it between progress reports. */
+    private static final long SAMPLE_MILLIS = 250;
+
     private final Context context;
     private final Handler ui;
     private final Reporter reporter;
-    private MediaPlayer player;
+    private VideoPlayer player;
+    /** Runs the players one after another, so each lets go of the surface before the next takes it; from the first source until destroy. */
+    private HandlerThread playerThread;
+    private Handler playerHandler;
     private Surface surface;
     private String source;
     private Map<String, String> headers = Collections.emptyMap();
     private boolean prepared, failed;
     private boolean firstFrameReady, firstFrame;
-    private boolean surfacePlaying;
     /** A non-repeating end stays stopped until an explicit replay, seek or source change. */
     private boolean completed;
     /** A seek that moved a completed player back has not landed yet: it plays, if paused is false, once it does. */
     private boolean replaying;
+    /** A seek or a buffer stall is pending; playback settings wait until both end. */
+    private boolean seeking, buffering;
     private boolean paused, muted, repeat;
     private boolean preserveState;
     private NativeStateStore.VideoCheckpoint pendingCheckpoint;
@@ -75,6 +75,8 @@ final class VideoNode extends TextureView implements TextureView.SurfaceTextureL
     private float volume = 1, rate = 1;
     private int resizeMode = Protocol.RESIZE_CONTAIN;
     private long progressInterval = 250;
+    /** Milliseconds until the next progress report. */
+    private long progressIn;
     /** Protocol's audio session: 0 default, 1 playback, 2 mix with others. */
     private int audioSession;
     /** Audio focus while a playback video plays (updateFocus). */
@@ -126,7 +128,6 @@ final class VideoNode extends TextureView implements TextureView.SurfaceTextureL
         paused = Protocol.flag(flags, 0);
         if (paused != wasPaused) {
             // The app decides again.
-            surfacePlaying = false;
             held = false;
             resumable = false;
             if (!paused) completed = false;
@@ -189,112 +190,99 @@ final class VideoNode extends TextureView implements TextureView.SurfaceTextureL
     /** Captures an in-memory playback checkpoint when opted in, or null if declined/unprepared. */
     NativeStateStore.VideoCheckpoint checkpoint(boolean storeEnabled) {
         if (!storeEnabled || !preserveState || disposed || source == null || source.isEmpty()) return null;
-        MediaPlayer p = player;
+        VideoPlayer p = player;
         if (p == null || !prepared) return null;
-        try {
-            long pos = Math.max(0L, p.getCurrentPosition());
-            boolean playing = p.isPlaying();
-            return new NativeStateStore.VideoCheckpoint(source, pos, playing, rate, completed);
-        } catch (RuntimeException e) {
-            return null;
-        }
+        return new NativeStateStore.VideoCheckpoint(source, p.getCurrentPosition(), p.isPlaying(), rate, completed);
     }
 
     private void open() {
         pictureInPictureGeneration++;
         release();
         if (source == null) return;
-        MediaPlayer p = new MediaPlayer();
-        player = p;
-        p.setOnPreparedListener(mp -> {
-            if (mp != player) return;
-            prepared = true;
-            long initialPos = 0;
-            NativeStateStore.VideoCheckpoint cp = pendingCheckpoint;
-            pendingCheckpoint = null;
-            if (cp != null && cp.matchesSource(this.source)) {
-                int duration = mp.getDuration();
-                if (duration > 0 && cp.positionMs > 0) {
-                    long target = Math.min(cp.positionMs, (long) duration);
-                    try {
-                        mp.seekTo(target, MediaPlayer.SEEK_CLOSEST);
-                        initialPos = target;
-                    } catch (RuntimeException ignored) {
-                        // Fall back cleanly to start when the decoder rejects seeking.
-                        initialPos = 0;
-                    }
-                }
-                if (cp.rate > 0) {
-                    this.rate = cp.rate;
-                }
-            }
-            // A paused player draws nothing until it seeks: show the first frame (or restored position).
-            if (paused && initialPos == 0) mp.seekTo(0);
-            report(Protocol.EVENT_LOAD, "", initialPos, mp.getDuration(), mp.getVideoWidth(), mp.getVideoHeight(), false);
-            emitFirstFrame();
-            apply();
-        });
-        p.setOnVideoSizeChangedListener((mp, w, h) -> {
-            if (mp != player) return;
-            videoWidth = w;
-            videoHeight = h;
-            fit();
-            emitFirstFrame();
-            reporter.pictureInPictureChanged(this);
-        });
-        p.setOnCompletionListener(mp -> {
-            if (mp != player) return;
-            // One that repeats plays on from its start, and whoever held its play state keeps it, so a play from the controls while paused goes on; one that does not stops, the play state is paused's again, and it stays at its end through unrelated configuration until paused changes, a seek or the controls play it.
-            if (!repeat) {
-                completed = true;
-                held = false;
-                resumable = false;
-            }
-            report(Protocol.EVENT_END, "", 0, 0, 0, 0, false);
-            if (repeat) {
-                mp.seekTo(0);
-                mp.start();
-            }
-            scheduleProgress(repeat, progressInterval);
-            followPlaying();
-        });
-        p.setOnSeekCompleteListener(mp -> {
-            if (mp != player || !replaying) return;
+        if (playerThread == null) {
+            playerThread = new HandlerThread("nsgo-video-player");
+            playerThread.start();
+            playerHandler = new Handler(playerThread.getLooper());
+        }
+        NativeStateStore.VideoCheckpoint cp = pendingCheckpoint;
+        report(Protocol.EVENT_LOAD_START, "", 0, 0, 0, 0, false);
+        player = new VideoPlayer(getContext(), ui, playerHandler, this, source, headers, surface, audioAttributes(),
+                cp != null && cp.matchesSource(source) ? cp.positionMs : 0);
+    }
+
+    // VideoPlayer.Listener
+
+    @Override
+    public void prepared(int position) {
+        prepared = true;
+        NativeStateStore.VideoCheckpoint cp = pendingCheckpoint;
+        pendingCheckpoint = null;
+        if (cp != null && cp.matchesSource(source) && cp.rate > 0) rate = cp.rate;
+        // A restored position is still being sought.
+        seeking = position > 0;
+        // A paused player draws nothing until it seeks: show the first frame (or restored position).
+        if (paused && position == 0) player.showFirstFrame();
+        report(Protocol.EVENT_LOAD, "", position, player.getDuration(), player.getVideoWidth(),
+                player.getVideoHeight(), false);
+        emitFirstFrame();
+        apply();
+    }
+
+    @Override
+    public void sizeChanged(int width, int height) {
+        videoWidth = width;
+        videoHeight = height;
+        fit();
+        emitFirstFrame();
+        reporter.pictureInPictureChanged(this);
+    }
+
+    @Override
+    public void completed(boolean playing) {
+        // One that repeats plays on from its start, and whoever held its play state keeps it, so a play from the controls while paused goes on; one that does not stops, the play state is paused's again, and it stays at its end through unrelated configuration until paused changes, a seek or the controls play it.
+        if (!repeat) {
+            completed = true;
+            held = false;
+            resumable = false;
+        }
+        report(Protocol.EVENT_END, "", 0, 0, 0, 0, false);
+        if (repeat && playing) player.replay();
+        scheduleProgress(player.isPlaying(), progressInterval);
+        followPlaying();
+    }
+
+    @Override
+    public void seekCompleted() {
+        seeking = false;
+        if (replaying) {
             replaying = false;
             apply();
-        });
-        p.setOnInfoListener((mp, what, extra) -> {
-            if (mp != player) return false;
-            if (what == MediaPlayer.MEDIA_INFO_BUFFERING_START || what == MediaPlayer.MEDIA_INFO_BUFFERING_END) {
-                report(Protocol.EVENT_BUFFER, "", 0, 0, 0, 0, what == MediaPlayer.MEDIA_INFO_BUFFERING_START);
-            } else if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
-                markFirstFrameReady();
-            }
-            return false;
-        });
-        p.setOnErrorListener((mp, what, extra) -> {
-            if (mp == player) {
-                failed = true;
-                report(Protocol.EVENT_ERROR, "media error " + what + " (" + extra + ")", 0, 0, 0, 0, false);
-            }
-            return true;
-        });
-        if (surface != null) p.setSurface(surface);
-        AudioAttributes attributes = audioAttributes();
-        if (attributes != null) p.setAudioAttributes(attributes);
-        report(Protocol.EVENT_LOAD_START, "", 0, 0, 0, 0, false);
-        try {
-            setMediaSource(p, source);
-            p.prepareAsync();
-        } catch (Exception e) {
-            failed = true;
-            report(Protocol.EVENT_ERROR, String.valueOf(e.getMessage()), 0, 0, 0, 0, false);
+        } else {
+            applyRate();
         }
+    }
+
+    @Override
+    public void buffering(boolean buffering) {
+        this.buffering = buffering;
+        report(Protocol.EVENT_BUFFER, "", 0, 0, 0, 0, buffering);
+        applyRate();
+    }
+
+    @Override
+    public void renderingStarted() {
+        markFirstFrameReady();
+    }
+
+    @Override
+    public void failed(String message) {
+        failed = true;
+        report(Protocol.EVENT_ERROR, message, 0, 0, 0, 0, false);
     }
 
     private boolean hasVideoTrack() {
         if (videoWidth > 0 && videoHeight > 0) return true;
-        MediaPlayer p = player;
+        VideoPlayer p = player;
         return p != null && prepared && p.getVideoWidth() > 0 && p.getVideoHeight() > 0;
     }
 
@@ -302,6 +290,7 @@ final class VideoNode extends TextureView implements TextureView.SurfaceTextureL
         if (disposed || failed || firstFrame) return;
         firstFrameReady = true;
         emitFirstFrame();
+        applyRate();
     }
 
     private void emitFirstFrame() {
@@ -322,60 +311,31 @@ final class VideoNode extends TextureView implements TextureView.SurfaceTextureL
         }
     }
 
-    /**
-     * Points a player at a URL, a file or an "asset:" path in the APK's
-     * assets, where packaging puts the app's resources.
-     */
-    private void setMediaSource(MediaPlayer player, String uri) throws IOException {
-        Context context = getContext();
-        if (!uri.startsWith("asset:")) {
-            Uri location = Uri.parse(uri);
-            String scheme = location.getScheme();
-            if (!headers.isEmpty() && ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))) {
-                player.setDataSource(context, location, headers);
-            } else {
-                player.setDataSource(context, location);
-            }
-            return;
-        }
-        String path = uri.substring("asset:".length()).replaceFirst("^/+", "");
-        try (AssetFileDescriptor fd = context.getAssets().openFd(path)) {
-            player.setDataSource(fd);
-        } catch (FileNotFoundException compressed) {
-            // Compressed in the APK: players need a seekable file.
-            File copy = new File(context.getCacheDir(), "nsgo-media/" + path);
-            if (!copy.exists()) {
-                copy.getParentFile().mkdirs();
-                File tmp = new File(copy.getPath() + ".tmp");
-                try (InputStream in = context.getAssets().open(path); OutputStream out = new FileOutputStream(tmp)) {
-                    byte[] buf = new byte[64 * 1024];
-                    for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
-                }
-                tmp.renameTo(copy);
-            }
-            player.setDataSource(copy.getPath());
-        }
-    }
-
     /** Applies the playback properties to a prepared player. */
     private void apply() {
-        MediaPlayer p = player;
+        VideoPlayer p = player;
         if (p == null || !prepared) return;
-        float v = muted ? 0 : Math.max(0, Math.min(1, volume));
-        p.setVolume(v, v);
+        p.setVolume(muted ? 0 : Math.max(0, Math.min(1, volume)));
         if (!held) {
             if (paused) {
                 if (p.isPlaying()) p.pause();
-            } else if (!completed && !replaying && !p.isPlaying()) {
+            } else if (!completed && !replaying) {
                 p.start();
             }
         }
-        // Setting a speed starts playback, so only while playing.
-        if (p.isPlaying() && rate > 0 && p.getPlaybackParams().getSpeed() != rate) {
-            p.setPlaybackParams(p.getPlaybackParams().setSpeed(rate));
-        }
+        applyRate();
         scheduleProgress(p.isPlaying(), progressInterval);
         followPlaying();
+    }
+
+    /** Applies rate to a playing video, once a seek, a buffer stall or the wait for its first frame ends: until then the player would hold up the commands after it, such as a pause, for the data. */
+    private void applyRate() {
+        VideoPlayer p = player;
+        if (p == null || !prepared || !p.isPlaying() || rate <= 0 || !Float.isFinite(rate)) return;
+        if (seeking || buffering) return;
+        // Without a surface no frame comes.
+        if (!firstFrameReady && surface != null && hasVideoTrack()) return;
+        p.setRate(rate);
     }
 
     /** The sound of a playback or mix-with-others video is speech; a default one keeps the player's own. */
@@ -389,7 +349,7 @@ final class VideoNode extends TextureView implements TextureView.SurfaceTextureL
 
     /** Holds the audio focus while the video plays, and hears the output go away while it plays and is heard: a muted video has nothing to stop. */
     private void followPlaying() {
-        MediaPlayer p = player;
+        VideoPlayer p = player;
         boolean heard = p != null && prepared && p.isPlaying() && !muted;
         if (heard != hearsNoisy) {
             hearsNoisy = heard;
@@ -411,7 +371,7 @@ final class VideoNode extends TextureView implements TextureView.SurfaceTextureL
 
     /** Holds audio focus while a playback video plays, and only then: other apps pause while it plays and resume once it pauses, ends or goes. Speech pauses rather than ducks when another app takes the focus, and plays on when it comes back unless the app changed paused meanwhile; the focus is kept for that. */
     private void updateFocus() {
-        MediaPlayer p = player;
+        VideoPlayer p = player;
         boolean wanted = audioSession == 1 && p != null && prepared && (p.isPlaying() || resumable);
         if (wanted == hasFocus) return;
         if (!wanted) {
@@ -449,8 +409,7 @@ final class VideoNode extends TextureView implements TextureView.SurfaceTextureL
 
     /** Pauses a playing player that the app did not pause, and reports it. */
     private void platformPause(int reason, boolean transientLoss) {
-        surfacePlaying = false;
-        MediaPlayer p = player;
+        VideoPlayer p = player;
         if (p == null || !prepared || !p.isPlaying()) return;
         p.pause();
         held = !paused;
@@ -462,15 +421,13 @@ final class VideoNode extends TextureView implements TextureView.SurfaceTextureL
 
     /** Plays a paused player that the app did not play, and reports it. */
     private void platformPlay() {
-        MediaPlayer p = player;
+        VideoPlayer p = player;
         if (p == null || !prepared || p.isPlaying()) return;
         completed = replaying = false;
         p.start();
         held = paused;
         resumable = false;
-        if (rate > 0 && p.getPlaybackParams().getSpeed() != rate) {
-            p.setPlaybackParams(p.getPlaybackParams().setSpeed(rate));
-        }
+        applyRate();
         scheduleProgress(true, 0);
         report(Protocol.EVENT_VIDEO_PLAY, "", 0, 0, 0, 0, false);
         followPlaying();
@@ -486,19 +443,31 @@ final class VideoNode extends TextureView implements TextureView.SurfaceTextureL
     /** Progress follows the player even when the view has no window. */
     private void scheduleProgress(boolean playing, long delay) {
         ui.removeCallbacks(progress);
-        if (playing) ui.postDelayed(progress, delay);
+        progressIn = delay;
+        if (playing) ui.postDelayed(progress, Math.min(SAMPLE_MILLIS, delay));
     }
 
     private void progress() {
-        MediaPlayer p = player;
-        if (p == null || !prepared || !p.isPlaying()) return;
-        report(Protocol.EVENT_PROGRESS, "", p.getCurrentPosition(), p.getDuration(), 0, 0, false);
-        ui.postDelayed(progress, Math.max(16, progressInterval));
-        reporter.pictureInPictureChanged(this);
+        VideoPlayer p = player;
+        if (p != null && prepared && p.isPlaying()) p.sample();
+    }
+
+    @Override
+    public void sampled(boolean running) {
+        // One that lost its surface or is about to end reports no progress; what plays it again schedules it.
+        if (!running || !player.isPlaying()) return;
+        progressIn -= SAMPLE_MILLIS;
+        if (progressIn <= 0) {
+            progressIn = Math.max(16, progressInterval);
+            report(Protocol.EVENT_PROGRESS, "", player.getCurrentPosition(), player.getDuration(), 0, 0, false);
+            reporter.pictureInPictureChanged(this);
+        }
+        ui.removeCallbacks(progress);
+        ui.postDelayed(progress, Math.min(SAMPLE_MILLIS, progressIn));
     }
 
     void seek(long millis) {
-        MediaPlayer p = player;
+        VideoPlayer p = player;
         if (p == null || !prepared) return;
         millis = Math.max(0, millis);
         boolean replay = completed && millis < p.getDuration();
@@ -509,7 +478,8 @@ final class VideoNode extends TextureView implements TextureView.SurfaceTextureL
             // The seek is asynchronous, and a start before it lands plays on from the end, which ends again at once: the seek's completion applies paused.
             replaying = true;
         }
-        p.seekTo(millis, MediaPlayer.SEEK_CLOSEST);
+        seeking = true;
+        p.seekTo(millis);
     }
 
     /** Scales the picture inside the view by its resize mode. */
@@ -548,7 +518,6 @@ final class VideoNode extends TextureView implements TextureView.SurfaceTextureL
 
     private void release() {
         ui.removeCallbacks(progress);
-        surfacePlaying = false;
         prepared = false;
         failed = false;
         firstFrameReady = false;
@@ -560,6 +529,8 @@ final class VideoNode extends TextureView implements TextureView.SurfaceTextureL
             player.release();
             player = null;
         }
+        buffering = false;
+        seeking = false;
         held = false;
         resumable = false;
         followPlaying();
@@ -573,10 +544,25 @@ final class VideoNode extends TextureView implements TextureView.SurfaceTextureL
         reporter.pictureInPictureChanged(this);
         if (controller != null) controller.hide();
         release();
-        if (surface != null) {
-            surface.release();
-            surface = null;
+        freeSurface(null);
+        if (playerThread != null) {
+            // The player's release still runs first.
+            playerThread.quitSafely();
+            playerThread = null;
+            playerHandler = null;
         }
+    }
+
+    /** Frees the surface, and the texture it draws into, once the player has let go of it. */
+    private void freeSurface(SurfaceTexture texture) {
+        Surface gone = surface;
+        surface = null;
+        Runnable free = () -> {
+            if (gone != null) gone.release();
+            if (texture != null) texture.release();
+        };
+        if (playerHandler != null) playerHandler.post(free);
+        else free.run();
     }
 
     long pictureInPictureGeneration() { return pictureInPictureGeneration; }
@@ -598,12 +584,9 @@ final class VideoNode extends TextureView implements TextureView.SurfaceTextureL
         surface = new Surface(st);
         if (player != null) {
             player.setSurface(surface);
-            // Moving the TextureView can stop a video-only player while
-            // its output is absent. Preserve the play state the app or
-            // native controls owned before the move.
-            if (surfacePlaying && prepared && !completed && !replaying && !player.isPlaying()) player.start();
+            // Losing its output can stop a video-only player: play it on, whoever plays it.
+            if (player.isPlaying()) player.start();
         }
-        surfacePlaying = false;
         apply();
         fit();
         reporter.pictureInPictureChanged(this);
@@ -616,14 +599,11 @@ final class VideoNode extends TextureView implements TextureView.SurfaceTextureL
 
     @Override
     public boolean onSurfaceTextureDestroyed(SurfaceTexture st) {
-        surfacePlaying = player != null && prepared && player.isPlaying();
         if (player != null) player.setSurface(null);
-        if (surface != null) {
-            surface.release();
-            surface = null;
-        }
+        freeSurface(st);
         reporter.pictureInPictureChanged(this);
-        return true;
+        // freeSurface releases it.
+        return false;
     }
 
     @Override

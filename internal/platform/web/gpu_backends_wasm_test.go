@@ -161,7 +161,7 @@ type headlessView struct {
 	reads int // readbacks submitted and not yet answered
 }
 
-func (h headlessViews) NewGPUHeadless(cfg driver.GPUViewConfig, width, height int, emit func(*driver.GPUEvent)) (driver.GPUHeadless, error) {
+func (h headlessViews) NewGPUHeadless(cfg driver.GPUViewConfig, width, height int, _ bool, emit func(*driver.GPUEvent)) (driver.GPUHeadless, error) {
 	s := &surface{doc: js.Global().Get("document")}
 	s.env.PixelRatio = 1
 	g, err := openTestGPU(s, 2, webgl.BackendKind(h), cfg, width, height)
@@ -213,6 +213,11 @@ func newTestRenderer(t *testing.T, backend webgl.BackendKind) *gpu.HardwareRende
 		t.Fatal(err)
 	}
 	t.Cleanup(r.Close)
+	if a := r.Device().Adapter(); !a.Software && driver.IsSoftwareGPU(a.Vendor+a.Architecture+a.Description) {
+		t.Errorf("Adapter() = %+v, want Software", a)
+	} else {
+		t.Logf("%+v", a)
+	}
 	t.Logf("%s on %+v", backend, r.Device().Adapter())
 	return r
 }

@@ -11,6 +11,7 @@ public class AccessibilityNodeInfo {
     public static final int ACTION_SCROLL_FORWARD = 4096;
     public static final int ACTION_SCROLL_BACKWARD = 8192;
     public static final int ACTION_DISMISS = 1048576;
+    public static final int ACTION_LONG_CLICK = 32;
     public static final String ACTION_ARGUMENT_PROGRESS_VALUE = "android.view.accessibility.action.ARGUMENT_PROGRESS_VALUE";
 
     public static final class AccessibilityAction {
@@ -20,6 +21,7 @@ public class AccessibilityNodeInfo {
         public static final AccessibilityAction ACTION_SCROLL_FORWARD = new AccessibilityAction(4096);
         public static final AccessibilityAction ACTION_SCROLL_BACKWARD = new AccessibilityAction(8192);
         public static final AccessibilityAction ACTION_DISMISS = new AccessibilityAction(1048576);
+        public static final AccessibilityAction ACTION_CONTEXT_CLICK = new AccessibilityAction(16908348);
         public static final AccessibilityAction ACTION_SET_PROGRESS = new AccessibilityAction(16908349);
 
         private final int id;

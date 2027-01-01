@@ -407,3 +407,59 @@ func TestTouchesNameTheEnvironmentsPointer(t *testing.T) {
 		})
 	}
 }
+
+// A game view claims the finger on its on-screen stick (x < 100), so a page
+// around it does not scroll. KeepPress leaves presses working while it holds.
+func startClaimedGame(t *testing.T, keep bool) (app *App, game, menu *int) {
+	t.Helper()
+	game, menu = new(int), new(int)
+	app = Start(t, func(*core.Scope) core.Node {
+		return core.View{
+			TestID:  "game",
+			Style:   core.Style{Width: core.Pt(400), Height: core.Pt(300)},
+			OnPress: func(core.PressEvent) { *game++ },
+			Responder: &core.Responder{Claims: []core.TouchClaim{
+				{KeepPress: keep, Ask: func(ev core.ResponderEvent) bool { return ev.Position.X < 100 }},
+			}},
+			Children: []core.Node{core.View{
+				TestID:  "menu",
+				Style:   core.Style{Position: core.Absolute, Top: core.Pt(0), Right: core.Pt(0), Width: core.Pt(50), Height: core.Pt(50)},
+				OnPress: func(core.PressEvent) { *menu++ },
+			}},
+		}
+	}, Size(400, 300))
+	return app, game, menu
+}
+
+func TestTapUnderClaim(t *testing.T) {
+	app, game, _ := startClaimedGame(t, true)
+	app.Touch("id:game", core.Point{X: 50, Y: 200}).Lift()
+	if *game != 1 {
+		t.Errorf("a tap on the claimed area pressed the view %d times, want 1", *game)
+	}
+}
+
+func TestSecondFingerWhileClaimed(t *testing.T) {
+	app, _, menu := startClaimedGame(t, true)
+	stick := app.Touch("id:game", core.Point{X: 50, Y: 200})
+	app.Touch("id:menu", core.Point{X: 25, Y: 25}).Lift()
+	stick.Lift()
+	if *menu != 1 {
+		t.Errorf("a second finger pressed the menu button %d times, want 1", *menu)
+	}
+}
+
+func TestClaimWithoutKeepPressCancelsThePress(t *testing.T) {
+	app, game, menu := startClaimedGame(t, false)
+	stick := app.Touch("id:game", core.Point{X: 50, Y: 200})
+	app.Touch("id:menu", core.Point{X: 25, Y: 25}).Lift()
+	stick.Lift()
+	if *game != 0 || *menu != 0 {
+		t.Errorf("a claim cancelled the game press %d times and the menu press %d times, want both 0", *game, *menu)
+	}
+	// A fresh press after the cancelled gesture runs normally.
+	app.Touch("id:menu", core.Point{X: 25, Y: 25}).Lift()
+	if *menu != 1 {
+		t.Errorf("fresh press after cancelled claim pressed menu %d times, want 1", *menu)
+	}
+}

@@ -200,6 +200,10 @@ final class Protocol {
                 return true;
             case EXT_SYSTEM_PROXY:
                 return true;
+            case EXT_REMOVABLE_STORAGE:
+                return true;
+            case EXT_VIEW_DRAG_REPLY:
+                return true;
             default:
                 return false;
         }
@@ -341,8 +345,14 @@ final class Protocol {
     static final int EXT_DECODERS = 32;
     /** Asks ProxySelector (SystemProxy) for the proxies of a URL for package systemproxy: request ID and URL, answered by SYSTEM_PROXY_REPLY. */
     static final int EXT_SYSTEM_PROXY = 33;
+    /** Starts or stops watching removable storage volumes and USB mass-storage devices (RemovableStorage), answered by REMOVABLE_STORAGE. */
+    static final int EXT_REMOVABLE_STORAGE = 34;
+    static final int REMOVABLE_STORAGE_STOP = 0;
+    static final int REMOVABLE_STORAGE_WATCH = 1;
+    /** Answers an EVENT_VIEW_DRAG that carried a nonzero request count: surface, request and drop proposal (ViewDrag, viewdrag.go). */
+    static final int EXT_VIEW_DRAG_REPLY = 35;
     /** Sets ImageCache's decoded static-bitmap byte budget (long bytes, featImageCache in handshake.go). */
-    static final int EXT_IMAGE_CACHE_LIMIT = 34;
+    static final int EXT_IMAGE_CACHE_LIMIT = 36;
 
     // Engine protocol version handshake constants (kept in sync with handshake.go).
     static final int PROTOCOL_VERSION = 2;
@@ -406,8 +416,36 @@ final class Protocol {
     static final long FEAT_SYSTEM_PROXY = 1L << 30;
     /** Reads AudioOpen's and AudioSeek's positions and loop points in microseconds, not milliseconds (Audio.command; featAudioMicros in handshake.go). */
     static final long FEAT_AUDIO_MICROS = 1L << 31;
+    /** Reads ITEM_TEXT_LOUPE in mount batches (NsgoView.magnify; featTextLoupe in handshake.go). */
+    static final long FEAT_TEXT_LOUPE = 1L << 32;
+    /** Go reads a composition's selection and clauses in EVENT_COMPOSITION_CHANGE's data (ComposingSpans; featCompositionDetail in handshake.go). */
+    static final long FEAT_COMPOSITION_DETAIL = 1L << 35;
+    /** Reads the size of the frame a menu opens from after ITEM_POPUP_MENU's point (NsgoView.popupMenu; featPopupAnchor in handshake.go). */
+    static final long FEAT_POPUP_ANCHOR = 1L << 33;
+    /** Go reads what an input showed in the data of EVENT_CHANGE_TEXT and EVENT_SELECTION_CHANGE (InputField.shown), and writes the edit count after ITEM_SELECTION's range (featShownText in handshake.go). */
+    static final long FEAT_SHOWN_TEXT = 1L << 43;
+    /** Reads where a text's lines break at the end of TEXT_PREPARE (TextCache.prepare; featLineBreak in handshake.go). */
+    static final long FEAT_LINE_BREAK = 1L << 34;
+    /** Reads LayoutTransition.CONTINUES for a frame's transition in ITEM_FRAME and turns the motion the view is in toward the frame (NsgoView.setFrame; featLayoutContinue in handshake.go). */
+    static final long FEAT_LAYOUT_CONTINUE = 1L << 36;
+    /** Reads the transition at the end of ITEM_INSERT, ITEM_DELETE and ITEM_MATCH (NsgoView.motion; featItemMotion in handshake.go). */
+    static final long FEAT_ITEM_MOTION = 1L << 37;
+    /** Reads each entry's icon after its flags in ITEM_POPUP_MENU (NsgoView.readMenu; featMenuIcons in handshake.go). */
+    static final long FEAT_MENU_ICONS = 1L << 38;
+    /** Go reads what each text of a selection area has selected in EVENT_SELECTION_CHANGE's data (Selection.Report.detail; featSelectionDetail in handshake.go). */
+    static final long FEAT_SELECTION_DETAIL = 1L << 39;
+    /** Reads a selection area's own actions at the end of the view props and offers them in its toolbar (Selection.showToolbar; featSelectionActions in handshake.go). */
+    static final long FEAT_SELECTION_ACTIONS = 1L << 40;
+    /** Reads EXT_REMOVABLE_STORAGE and reports removable storage snapshots in REMOVABLE_STORAGE (RemovableStorage, removablestorage.go; featRemovableStorage in handshake.go). */
+    static final long FEAT_REMOVABLE_STORAGE = 1L << 41;
+    /** Reads bit 2 of an alert field's flags, secure, and hides its text (NsgoView.alert; featSecureAlertInput in handshake.go). */
+    static final long FEAT_SECURE_ALERT_INPUT = 1L << 44;
+    /** Reads the size in points a canvas image declares after an image op's flags (CanvasNode.Player.scaleImage; featImageSize in handshake.go). */
+    static final long FEAT_IMAGE_SIZE = 1L << 42;
+    /** Reads EXT_VIEW_DRAG_REPLY so DragEvent.ACTION_DROP reports whether an accepting target took the view drag (ViewDrag, viewdrag.go; featViewDragReply in handshake.go). */
+    static final long FEAT_VIEW_DRAG_REPLY = 1L << 45;
     /** Reads a trailing cache key on ITEM_IMAGE, caches decoded static bitmaps in ImageCache, and reads EXT_IMAGE_CACHE_LIMIT (featImageCache in handshake.go). */
-    static final long FEAT_IMAGE_CACHE = 1L << 32;
+    static final long FEAT_IMAGE_CACHE = 1L << 46;
     static final long SUPPORTED_FEATURES = FEAT_EXTENDED_MESSAGES | FEAT_BULK_TRANSFER | FEAT_MULTI_SURFACE
             | FEAT_GENERATION_FENCING | FEAT_PROCESS_CHANNEL | FEAT_NATIVE_CHECKPOINT | FEAT_TEXT_BATCH | FEAT_CLIPBOARD
             | FEAT_APP_SHORTCUTS | FEAT_VIDEO_FRAMES | FEAT_INSERT_TEXT | FEAT_EDIT_COMMAND | FEAT_ASSET_PACKS
@@ -415,7 +453,10 @@ final class Protocol {
             | FEAT_WORD_BREAK | FEAT_IMAGE_DECODE | FEAT_DECODERS | FEAT_CLEAR_TEXT_SELECTION | FEAT_WHEEL_ACTIVATION
             | FEAT_MASK_IMAGE | FEAT_MODAL_BACK_PREVIEW | FEAT_STYLE_SHADOW | FEAT_KEYFRAME_FILL | FEAT_SOUND_REGION
             | FEAT_GPU_FRAME_DONE | FEAT_CLIP_PATH | FEAT_GPU_BIND_GROUP_SUBRESOURCE | FEAT_SYSTEM_PROXY
-            | FEAT_AUDIO_MICROS | FEAT_IMAGE_CACHE;
+            | FEAT_AUDIO_MICROS | FEAT_TEXT_LOUPE | FEAT_COMPOSITION_DETAIL | FEAT_POPUP_ANCHOR
+            | FEAT_LINE_BREAK | FEAT_LAYOUT_CONTINUE | FEAT_ITEM_MOTION | FEAT_MENU_ICONS | FEAT_SELECTION_DETAIL
+            | FEAT_SELECTION_ACTIONS | FEAT_REMOVABLE_STORAGE | FEAT_SHOWN_TEXT | FEAT_SECURE_ALERT_INPUT | FEAT_IMAGE_SIZE
+            | FEAT_VIEW_DRAG_REPLY | FEAT_IMAGE_CACHE;
 
     /** Decoded Go reply to ENGINE_HANDSHAKE (EXT_ENGINE_HANDSHAKE payload after the sub-kind byte). */
     static final class HandshakeReply {
@@ -492,6 +533,7 @@ final class Protocol {
                     case EXT_FRAME_RATE:
                     case EXT_GEOMETRY:
                     case EXT_KEY_REPLY:
+                    case EXT_VIEW_DRAG_REPLY:
                     case EXT_PLAY_UPDATE:
                     case EXT_DISCOVERY:
                     case EXT_GPU_FRAME:
@@ -554,7 +596,7 @@ final class Protocol {
     static final int CAP_ACTIVE_DESCENDANT = 8;
     /** The environment's seventh capability byte's bit for a runtime that reads a local file's path or an APK asset's name in place of an image's bytes, marked by IMAGE_FROM_FILE or IMAGE_FROM_ASSET on IMAGE's part byte and CANVAS_IMAGE's flags, and decodes it itself (capImageFile in protocol.go). */
     static final int CAP_IMAGE_FILE = 16;
-    /** The environment's seventh capability byte's bit for a runtime that reads bit 1 of ITEM_ALERT's last flags byte and the text field that follows: its value, its placeholder and a flags byte (bit 0 select all, bit 1 required); its EVENT_ALERT carries the field's text (capAlertInput in protocol.go). */
+    /** The environment's seventh capability byte's bit for a runtime that reads bit 1 of ITEM_ALERT's last flags byte and the text field that follows: its value, its placeholder and a flags byte (bit 0 select all, bit 1 required, bit 2 secure with FEAT_SECURE_ALERT_INPUT); its EVENT_ALERT carries the field's text (capAlertInput in protocol.go). */
     static final int CAP_ALERT_INPUT = 32;
     /** The environment's seventh capability byte's bit for a runtime that reads a custom editor's document after ViewProps.Controls: 0 for none, else 1, its text, its selection's start and end, and its runs, five ints each (capAccessibilityDocument and writeDocument in protocol.go). */
     static final int CAP_ACCESSIBILITY_DOCUMENT = 64;
@@ -713,6 +755,8 @@ final class Protocol {
     static final int CLIPBOARD_REPLY = 59;
     /** Answers EXT_SYSTEM_PROXY: request ID, error ("" for none), then the proxies' URLs in the order to try them (SystemProxy, systemproxy.go). */
     static final int SYSTEM_PROXY_REPLY = 60;
+    /** Reports attached removable storage volumes and USB mass-storage devices after EXT_REMOVABLE_STORAGE starts watching (RemovableStorage, removablestorage.go). */
+    static final int REMOVABLE_STORAGE = 61;
 
     // MemoryPressure levels, matching driver.MemoryPressure.
     static final int MEMORY_PRESSURE_WARNING = 1;
@@ -1012,6 +1056,8 @@ final class Protocol {
     static final int ITEM_EDIT_COMMAND = 147;
     static final int ITEM_COMMIT_COMPOSITION = 150;
     static final int ITEM_TREE_ORDER = 151;
+    static final int ITEM_TEXT_LOUPE = 155;
+    static final int ITEM_SAVE_VIDEO = 157;
 
     // Bitmask carried in ITEM_EDIT_MENU, EVENT_EDIT_ACTION, ITEM_EDIT_COMMAND and an input's EVENT_CONTEXT_MENU, as driver.EditAction.
     static final int EDIT_CUT = 1;
@@ -1087,6 +1133,8 @@ final class Protocol {
     static final int EVENT_LOAD_END = 19;
     static final int EVENT_PRESS_OUTSIDE = 20;
     static final int EVENT_CONTEXT_MENU = 21;
+    /** The text of an EVENT_CONTEXT_MENU assistive technology asked for, whose point and size are the part of a canvas it is on. */
+    static final String MENU_FROM_ACCESS = "access";
     static final int EVENT_PAN = 22;
     static final int EVENT_PINCH = 23;
     static final int EVENT_ROTATION = 24;
@@ -1122,7 +1170,13 @@ final class Protocol {
     static final int EVENT_FIRST_FRAME = 53;
     static final int EVENT_VIEW_DRAG = 54;
     static final int VIEW_DRAG_EXIT = 1;
+    /** EXT_VIEW_DRAG_REPLY proposal values, kept in sync with driver.ViewDragProposal. */
+    static final int VIEW_DRAG_CANCEL = 0;
+    static final int VIEW_DRAG_FORBIDDEN = 1;
+    static final int VIEW_DRAG_ACCEPT = 2;
     static final int EVENT_WEB_FULL_SCREEN = 56;
+    /** A page's new-window request: its URL as the text, and whether the user's press made it as finished. */
+    static final int EVENT_WEB_OPEN_WINDOW = 31;
 
     // Non-mask event kinds (>= 64), as in internal/driver/events.go.
     static final int EVENT_BACK = 64;
@@ -1154,6 +1208,7 @@ final class Protocol {
     static final int EVENT_SAVE_PREFLIGHT = 116;
     static final int EVENT_SHARED = 119;
     static final int EVENT_EDIT_ACTION = 123;
+    static final int EVENT_SELECTION_ACTION = 129;
     static final int EVENT_SCREEN_SEARCH = 139;
     static final int EVENT_BACK_PROGRESS = 145;
     static final int EVENT_WEB_DOWNLOAD_START = 149;
@@ -1410,6 +1465,10 @@ final class Protocol {
     static final int DRAW_IMAGE = 37;
     static final int DRAW_VERTICES = 40;
     static final int DRAW_ATLAS = 41;
+    /** The flags of DRAW_IMAGE, DRAW_VERTICES and DRAW_ATLAS; with DRAW_IMAGE_SIZED the image's size in points follows them (writeDrawImageFlags in drawing.go). */
+    static final int DRAW_IMAGE_NEAREST = 1;
+    static final int DRAW_IMAGE_TINTED = 2;
+    static final int DRAW_IMAGE_SIZED = 4;
 
     // Gradient spreads, as in core/canvas.go; Pad is 0.
     static final int SPREAD_REFLECT = 1;
@@ -1444,6 +1503,10 @@ final class Protocol {
     static final int ELLIPSIZE_HEAD = 2;
     static final int ELLIPSIZE_MIDDLE = 3;
     static final int ELLIPSIZE_CLIP = 4;
+
+    /** Where a text's lines break when not where Android breaks them (driver.LineBreak). */
+    static final int LINE_BREAK_SPACES = 2;
+    static final int LINE_BREAK_ANYWHERE = 3;
 
     // Decoration styles, as in core/style.go; 0 and Solid are solid.
     static final int DECORATION_SOLID = 1;
@@ -1550,6 +1613,27 @@ final class Protocol {
         data.append("file\t").append(sanitizeField(mime)).append('\t')
                 .append(java.util.Base64.getEncoder().encodeToString(bytes == null ? new byte[0] : bytes))
                 .append('\n');
+    }
+
+    /**
+     * The name a file from another app gets in a directory of ours: name, with no separators, control characters or
+     * special names that would leave it, an extension if it has none and no longer than file systems take.
+     */
+    static String fileName(String name, String extension) {
+        String clean = name == null ? "" : name.replaceAll("[/\\\\\\p{Cntrl}]", "_").trim();
+        if (clean.isEmpty() || clean.equals(".") || clean.equals("..")) clean = "file";
+        if (extension != null && !extension.isEmpty() && clean.lastIndexOf('.') <= 0) clean += '.' + extension;
+        // 255 bytes is the most a name takes; leave some for a number that tells two of one name apart.
+        int dot = clean.lastIndexOf('.');
+        String end = dot > 0 && clean.length() - dot <= 16 ? clean.substring(dot) : "";
+        String stem = clean.substring(0, Math.min(clean.length() - end.length(), 240));
+        // Half a surrogate pair has no UTF-8, which would name another file to Go.
+        stem = new String(stem.getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8);
+        end = new String(end.getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8);
+        while ((stem + end).getBytes(StandardCharsets.UTF_8).length > 240) {
+            stem = stem.substring(0, stem.offsetByCodePoints(stem.length(), -1));
+        }
+        return stem + end;
     }
 
     /** Replaces tab and line-break characters so an untrusted field cannot split or forge records. */

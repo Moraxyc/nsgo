@@ -792,7 +792,7 @@ nsgo publish status -store play -track production -json
 - App Store Connect reports the latest builds and their processing state, TestFlight distribution and beta review state, the latest App Store version, its review submission state, and phased release progress. `-platform` filters by `ios`, `macos`, `tvos` or `visionos`.
 - Google Play lists every track's releases with version codes, status, staged rollout fraction and release notes locales, discarding its read-only edit without committing. `-track` limits the query to one track.
 - `-watch` polls on `-interval` (default `30s`) with an optional `-timeout`. `-until` implies `-watch` and waits for `processed`, `testflight-ready`, `approved`, `ready-for-sale`, `completed` (Play), or `change`, exiting 0 when reached and non-zero on timeout or a terminal failure (`REJECTED`, `METADATA_REJECTED`, `INVALID_BINARY`, `DEVELOPER_REJECTED`, `UNRESOLVED_ISSUES`, `FAILED`, `INVALID`, `halted`).
-- `-json` writes a versioned (`version: 1`) JSON object to standard output while keeping watch progress on standard error.
+- `-json` writes a versioned (`version: 1`) JSON object to standard output while keeping watch progress on standard error. Each entry of `appStore.builds` has its own `internalBuildState` and `externalBuildState`, so a script can wait for one build while a newer one is processed.
 ## Store reports
 
 Download sales, financial, statistics and analytics reports from either store as decompressed TSV or CSV files:

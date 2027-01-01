@@ -662,6 +662,10 @@ func closeMarkers(text string) string {
 	var idleByte byte
 	for i := 0; i < scanEnd; {
 		if sp, ok := code.spanAt(i); ok && sp[0] == i {
+			// A code or TeX span after an unclosed `$` shows that `$` is prose,
+			// not an inline formula; closing `$` past the span would make
+			// parseInlineMath swallow the span as raw TeX.
+			stack = slices.DeleteFunc(stack, func(m marker) bool { return m.token[0] == '$' })
 			i = sp[1]
 			continue
 		}
@@ -692,7 +696,7 @@ func closeMarkers(text string) string {
 		}
 		hasPrev, hasNext := i > 0, i+n < len(text)
 		canOpen := hasNext && !unicode.IsSpace(next) && (b != '_' || !hasPrev || !isAlnum(prev)) &&
-			(b != '$' || next < '0' || next > '9') &&
+			(b != '$' || canOpenStreamMath(n, hasPrev, prev, next)) &&
 			// A lone star inside a word (a*b) is text until it closes, and
 			// is never closed for it; CJK text keeps emphasis there.
 			(b != '*' || n != 1 || !hasPrev || !wordRune(prev) || !wordRune(next))
@@ -714,6 +718,17 @@ func closeMarkers(text string) string {
 				closed = true
 			case canOpen:
 				opened = append(opened, token)
+			}
+		}
+		if b == '$' && n == 1 && !closed && len(opened) == 0 {
+			// A single `$` that does not speculatively open math (such as `${a+b}`
+			// or `foo$(a+1)`) may still open an already-closed inline formula;
+			// skip the whole span so its closing `$` is not misread as a new opener
+			// when followed by punctuation or CJK text.
+			if _, end, ok := parseInlineMath(text[:scanEnd], i); ok {
+				stack = slices.DeleteFunc(stack, func(m marker) bool { return m.token[0] == '$' })
+				i = end
+				continue
 			}
 		}
 		if i+n == len(text) && !closed && len(opened) == 0 {
@@ -756,6 +771,9 @@ func closeMarkers(text string) string {
 		} else {
 			out = text[:bodyEnd]
 			codeCloser = openLen
+			// An open code span cannot sit inside an unclosed `$` formula;
+			// closing `$` after it would make parseInlineMath swallow the span.
+			stack = slices.DeleteFunc(stack, func(m marker) bool { return m.token[0] == '$' })
 		}
 	}
 	// Markers with nothing after them yet: removed.
@@ -867,6 +885,7 @@ func isTableLineClean(line string) bool {
 	stack := stackBuf[:0]
 	for i := 0; i < len(line); {
 		if sp, ok := code.spanAt(i); ok && sp[0] == i {
+			stack = slices.DeleteFunc(stack, func(m marker) bool { return m.token[0] == '$' })
 			i = sp[1]
 			continue
 		}
@@ -897,11 +916,12 @@ func isTableLineClean(line string) bool {
 		}
 		hasPrev, hasNext := i > 0, i+n < len(line)
 		canOpen := hasNext && !unicode.IsSpace(next) && (b != '_' || !hasPrev || !isAlnum(prev)) &&
-			(b != '$' || next < '0' || next > '9') &&
+			(b != '$' || canOpenStreamMath(n, hasPrev, prev, next)) &&
 			(b != '*' || n != 1 || !hasPrev || !wordRune(prev) || !wordRune(next))
 		canClose := hasPrev && !unicode.IsSpace(prev) && (b != '_' || !hasNext || !isAlnum(next))
 		var openedBuf [2]string
 		opened := openedBuf[:0]
+		closed := false
 		for _, token := range markerTokens(b, n) {
 			at := -1
 			for k, m := range slices.Backward(stack) {
@@ -913,8 +933,16 @@ func isTableLineClean(line string) bool {
 			switch {
 			case at >= 0 && canClose:
 				stack = slices.Delete(stack, at, at+1)
+				closed = true
 			case canOpen:
 				opened = append(opened, token)
+			}
+		}
+		if b == '$' && n == 1 && !closed && len(opened) == 0 {
+			if _, end, ok := parseInlineMath(line, i); ok {
+				stack = slices.DeleteFunc(stack, func(m marker) bool { return m.token[0] == '$' })
+				i = end
+				continue
 			}
 		}
 		for _, token := range slices.Backward(opened) {
@@ -923,6 +951,21 @@ func isTableLineClean(line string) bool {
 		i += n
 	}
 	return len(stack) == 0
+}
+
+// canOpenStreamMath reports whether a run of n dollars may speculatively open
+// an unclosed inline formula during streaming repair. Prices (`$5`),
+// single-dollar template/shell interpolations (`${var}`), and single dollars
+// attached to an ASCII word (`foo$bar`) stay literal until a closing `$`
+// arrives; CJK text before `$` still opens math.
+func canOpenStreamMath(n int, hasPrev bool, prev, next rune) bool {
+	if next >= '0' && next <= '9' {
+		return false
+	}
+	if n == 1 && (next == '{' || (hasPrev && wordRune(prev))) {
+		return false
+	}
+	return true
 }
 
 func isAlnum(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }

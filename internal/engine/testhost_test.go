@@ -3,6 +3,7 @@ package engine
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"testing"
 
@@ -159,5 +160,25 @@ func TestUseTestRemovesTempDirOnEngineClose(t *testing.T) {
 	}
 	if _, err := os.Stat(tempRoot); !os.IsNotExist(err) {
 		t.Fatalf("nsgo-test temp root %q still exists after Close: %v", tempRoot, err)
+	}
+}
+
+// An app on a target starts with the whole updater snapshot of its test, as a headless one does.
+func TestUseTestKeepsTheUpdaterSnapshot(t *testing.T) {
+	want := core.UpdaterState{Managed: core.UpdaterSelf, ReadsManifest: true, Checking: true, Phase: core.UpdateDownloading, Loaded: 420, Total: 1000}
+	var opts Options
+	opts.UseTest(testhost.Options{Updater: want}, &TestPin{})
+	if opts.DataDir != "" {
+		t.Cleanup(func() { os.RemoveAll(filepath.Dir(opts.DataDir)) })
+	}
+	app := &recorder{mounted: make(chan struct{}, 1)}
+	got := make(chan core.UpdaterState, 1)
+	e := Start(app, func(cx *core.Scope) core.Node {
+		got <- core.UpdaterStatus(cx)
+		return core.View{}
+	}, opts)
+	defer e.Close()
+	if s := <-got; !reflect.DeepEqual(s, want) {
+		t.Errorf("the app starts with %+v, want %+v", s, want)
 	}
 }

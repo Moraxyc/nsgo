@@ -259,3 +259,98 @@ func TestTransparentFittedPanelKeepsItsAnchor(t *testing.T) {
 		})
 	}
 }
+
+// TestNoActivatePanelRefusesInput checks what a panel says to X11 about the keyboard as it is made and each time it shows: one that never takes it has the window type and WM_HINTS that keep sway's Xwayland from focusing it (#5621), and another keeps GTK's.
+func TestNoActivatePanelRefusesInput(t *testing.T) {
+	if testing.Short() {
+		t.Skip("opens windows")
+	}
+	for _, tc := range []struct {
+		name       string
+		noActivate bool
+		input      int32
+		kind       string
+	}{
+		{"no_activate", true, 0, "_NET_WM_WINDOW_TYPE_UTILITY"},
+		{"takes_keyboard", false, 1, "_NET_WM_WINDOW_TYPE_NORMAL"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			type control struct {
+				panel *core.Window
+				scope *core.Scope
+			}
+			ready := make(chan control, 1)
+			host := startTestWindow(t, core.AppRoot(func(cx *core.Scope) {
+				cx.SetShutdownMode(core.ShutdownOnExplicit)
+				ready <- control{cx.OpenPanel(core.PanelOptions{Width: 120, Height: 60, NoActivate: tc.noActivate}, func(*core.Scope) core.Node {
+					return core.View{}
+				}), cx}
+			}), Options{Title: "nsgo-panel-input-" + tc.name, Width: 100, Height: 80, Hidden: true})
+			defer host.onLoop(t, host.close)
+			ctl := <-ready
+			var x11 bool
+			host.onLoop(t, func() { x11 = drawsOnX11() && bindX11Frames() })
+			if !x11 {
+				t.Skip("needs X11")
+			}
+			var p *window
+			waitPanel(t, "the panel", func() bool {
+				host.onLoop(t, func() {
+					windowHandles.Range(func(_, v any) bool {
+						if w := v.(*window); w.opener == host && w.kind == driver.SurfacePanel && !w.closing.Load() {
+							p = w
+						}
+						return p == nil
+					})
+				})
+				return p != nil
+			})
+			check := func(when string) {
+				t.Helper()
+				host.onLoop(t, func() {
+					display, xid, ok := p.x11Window()
+					if !ok {
+						t.Fatal("the panel has no X11 window")
+					}
+					if set := x11GetWMHints(display, xid); set != nil {
+						if set.flags&x11InputHint == 0 || set.input != tc.input {
+							t.Errorf("%s: WM_HINTS flags %#x input %d, want input %d", when, set.flags, set.input, tc.input)
+						}
+						if when != "made" && set.windowGroup == 0 {
+							t.Errorf("%s: WM_HINTS lost GTK's window group", when)
+						}
+						x11FreeWMHints(set)
+					} else if when != "made" || tc.noActivate {
+						t.Errorf("%s: no WM_HINTS", when)
+					}
+					var actual, data uintptr
+					var format int32
+					var count, after uint
+					x11Frames.property(display, xid, x11InternAtom(display, cstr("_NET_WM_WINDOW_TYPE"), 0), 0, 8, 0, 0, &actual, &format, &count, &after, &data)
+					if data == 0 {
+						t.Fatalf("%s: no _NET_WM_WINDOW_TYPE", when)
+					}
+					defer x11Frames.free(data)
+					if got := *(*uintptr)(cPointer(data)); count != 1 || got != x11InternAtom(display, cstr(tc.kind), 0) {
+						t.Errorf("%s: _NET_WM_WINDOW_TYPE = %d atoms, first %d, want %s", when, count, got, tc.kind)
+					}
+				})
+			}
+			show := func(f func(), mapped bool) {
+				t.Helper()
+				ctl.scope.Post(f)
+				waitPanel(t, "the panel to show or hide", func() bool {
+					var now bool
+					host.onLoop(t, func() { now = gtkWidgetGetMapped(p.win) != 0 })
+					return now == mapped
+				})
+			}
+			check("made")
+			show(ctl.panel.Show, true)
+			check("shown")
+			show(ctl.panel.Hide, false)
+			show(ctl.panel.Show, true)
+			check("shown again")
+		})
+	}
+}

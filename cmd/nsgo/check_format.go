@@ -17,7 +17,7 @@ import (
 
 // Check the same tracked files as CI, including testdata, nested modules
 // and files excluded by build constraints. Read their working copies.
-func checkGoFormat(ctx context.Context, p *project, jobs int) error {
+func checkGoFormat(ctx context.Context, p *project, jobs int, dirs ...string) error {
 	repo, err := nsgoRepositoryOf(p)
 	if err != nil || repo == nil {
 		return err
@@ -43,7 +43,7 @@ func checkGoFormat(ctx context.Context, p *project, jobs int) error {
 	var tasks []func(context.Context, int) error
 	dirty := make([]string, len(names))
 	for i, name := range names {
-		if name == "" {
+		if name == "" || !trackedGoFileInTrees(p.Dir, name, dirs) {
 			continue
 		}
 		tasks = append(tasks, func(context.Context, int) error {
@@ -96,6 +96,26 @@ func checkGoFormat(ctx context.Context, p *project, jobs int) error {
 	}
 	step.done("checked gofmt", "")
 	return nil
+}
+
+// trackedGoFileInTrees reports whether a git ls-files name under root falls in one of dirs, or in every tree when dirs is empty.
+func trackedGoFileInTrees(root, name string, dirs []string) bool {
+	if len(dirs) == 0 {
+		return true
+	}
+	full := filepath.Join(root, filepath.FromSlash(name))
+	if abs, err := filepath.Abs(full); err == nil {
+		full = abs
+	}
+	for _, dir := range dirs {
+		if abs, err := filepath.Abs(dir); err == nil {
+			dir = abs
+		}
+		if withinDir(full, dir) {
+			return true
+		}
+	}
+	return false
 }
 
 // hasGitRepository reports whether dir has a .git that git can open: a directory, or a file whose gitdir exists. A copy of a linked worktree made without its repository, such as a build host's mirror, keeps a .git file that points nowhere and counts as having none.

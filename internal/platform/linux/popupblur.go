@@ -744,8 +744,9 @@ func (p *overlayPopup) collectBlurBoxes() []popupBlurBox {
 	if p.node == 0 {
 		origin = p.v.shownFrame().Origin
 	}
-	dx := p.marginX - float32(origin.X)
-	dy := p.marginY - float32(origin.Y)
+	padX, padY := p.framePad()
+	dx := padX - float32(origin.X)
+	dy := padY - float32(origin.Y)
 	rootWorld := driver.Translate3D(float64(dx), float64(dy), 0).Mul(p.v.placementAt(origin, 0, 0))
 
 	var out []popupBlurBox

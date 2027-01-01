@@ -56,6 +56,7 @@ func (host) Open(app func(cx *core.Scope) core.Node, o testhost.Options) (testho
 	engineOpts := engine.Options{
 		ReadAsset:         readAsset,
 		ReadAssetProgress: readAssetProgress,
+		OpenAsset:         openAsset,
 		CheckCommits:      o.CheckCommits,
 		TestCleanup:       o.Cleanup,
 		Size:              s.size0, Environment: s.env, Pin: t.pin.Apply, Clock: o.Clock, Storage: o.Storage,
@@ -209,7 +210,7 @@ func (t *testSurface) replaceInput(id driver.NodeID, v *view, left, right int, i
 func (t *testSurface) setClipboard(text string) {
 	t.s.m.clipboard = text
 	if t.s.bridge.Type() == js.TypeObject && t.s.bridge.Get("clipset").Type() == js.TypeFunction {
-		t.s.bridge.Call("clipset", text, 0)
+		t.s.bridge.Call("clipset", text, 0, "")
 	}
 }
 

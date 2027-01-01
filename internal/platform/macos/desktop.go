@@ -199,6 +199,11 @@ func (s *surface) applyWindowCommand(c *driver.WindowCommand) {
 	case driver.WindowSetFullScreen:
 		s.setFullScreen(c.On, c.DisplayID)
 	case driver.WindowClose:
+		if s.kind == driver.SurfacePanel {
+			// performClose: only beeps in a panel, which has no close button. Its close can be canceled as a window's.
+			s.engine.Dispatch(driver.Event{Kind: driver.EventWindowClose})
+			break
+		}
 		s.panelMotion.Stop()
 		w.Send(sel("performClose:"), objc.ID(0))
 	case driver.WindowSetFrame:
@@ -281,10 +286,9 @@ func (s *surface) applyWindowCommand(c *driver.WindowCommand) {
 		if c.Placement != driver.WindowPlaceDefault {
 			s.panelFramed = false
 		}
-		s.panelMotion.Stop()
 		// Moving a panel that shows leaves the key window as it is.
 		if c.Placement != driver.WindowPlaceDefault && objc.Send[bool](s.window, sel("isVisible")) {
-			frame := objc.Send[apple.CGRect](s.window, sel("frame"))
+			frame := s.endPanelMotion()
 			frame.Origin = placePanel(c.AnchorBounds, frame.Size, c.Placement, c.Align)
 			s.applyPanelFrame(frame)
 		}
@@ -1282,9 +1286,9 @@ func (s *surface) validateRoleMenuItem(item objc.ID, role driver.MenuRole) bool 
 	if action == 0 {
 		return true
 	}
-	w := s.roleWindow()
+	w, ws := s.roleWindow(item)
 	var target objc.ID
-	if ws := windowSurface(w); ws != nil {
+	if ws != nil {
 		if !ws.edits(action) {
 			return true
 		}
@@ -1366,10 +1370,18 @@ func (s *surface) keyField() objc.ID {
 	return w
 }
 
-// validateFullScreen enables a full screen item while a window has the
-// keyboard focus, and titles it by what choosing it does there.
+// fullScreenWindow is the window a full screen item toggles: the one a context menu opened in, else the window with the keyboard focus, 0 for none.
+func (s *surface) fullScreenWindow(item objc.ID) objc.ID {
+	if s != nil && s.window != 0 && s.inPopup(item) {
+		return s.window
+	}
+	return appKeyWindow()
+}
+
+// validateFullScreen enables a full screen item while there is a window for
+// it, and titles it by what choosing it does there.
 func (s *surface) validateFullScreen(item objc.ID) bool {
-	w := objc.ID(apple.Class("NSApplication")).Send(sel("sharedApplication")).Send(sel("keyWindow"))
+	w := s.fullScreenWindow(item)
 	if w == 0 {
 		return false
 	}
@@ -1385,9 +1397,9 @@ func (s *surface) validateFullScreen(item objc.ID) bool {
 	return true
 }
 
-// menuFullScreen toggles the window with the keyboard focus.
-func menuFullScreen(objc.ID, objc.SEL, objc.ID) {
-	objc.ID(apple.Class("NSApplication")).Send(sel("sharedApplication")).Send(sel("keyWindow")).Send(sel("toggleFullScreen:"), objc.ID(0))
+// menuFullScreen toggles the item's window.
+func menuFullScreen(self objc.ID, _ objc.SEL, item objc.ID) {
+	menuTargets[self].fullScreenWindow(item).Send(sel("toggleFullScreen:"), objc.ID(0))
 }
 
 // menuChosen reports a chosen menu item's ID to its surface, or, for an item whose key is an editing role's chosen by that key while a field or a web view has the keyboard focus, sends the role's action to it in the item's place (validateMenu).
@@ -1418,8 +1430,7 @@ func menuRoleChosen(self objc.ID, _ objc.SEL, item objc.ID) {
 		return
 	}
 	app := nsApp()
-	w := s.roleWindow()
-	ws := windowSurface(w)
+	w, ws := s.roleWindow(item)
 	switch {
 	case ws == nil:
 		// A window of AppKit's own, such as a panel, edits by its responder.
@@ -1435,10 +1446,15 @@ func menuRoleChosen(self objc.ID, _ objc.SEL, item objc.ID) {
 	s.engine.Dispatch(driver.Event{Kind: driver.EventMenu, Count: id})
 }
 
-// roleWindow is the window whose editor takes a menu role, for both validation and dispatch. While the app is inactive, use the menu's own window.
-func (s *surface) roleWindow() objc.ID {
+// roleWindow is the window whose editor takes the role of a menu's item, for both validation and dispatch, and its surface, nil for a window of AppKit's or a host's. A context menu's is the one it opened in: AppKit makes that the key window as it sends a chosen item's action, but not yet as it validates the items. The menu bar's is the key window, or the menu's own while the app is inactive.
+func (s *surface) roleWindow(item objc.ID) (objc.ID, *surface) {
+	if s.inPopup(item) {
+		if w := s.focusWindow(); w != 0 {
+			return w, s
+		}
+	}
 	app := nsApp()
-	w := app.Send(sel("keyWindow"))
+	w := appKeyWindow()
 	if w == 0 && panelMenuKeyEvent != 0 {
 		w = panelMenuKeyEvent.Send(selWindow)
 	}
@@ -1448,7 +1464,58 @@ func (s *surface) roleWindow() objc.ID {
 	if w == 0 && !s.embedded {
 		w = s.window
 	}
-	return w
+	return w, windowSurface(w)
+}
+
+// inPopup reports whether item is in the surface's context menu or a submenu of it.
+func (s *surface) inPopup(item objc.ID) bool {
+	if s.popup == 0 {
+		return false
+	}
+	for m := item.Send(sel("menu")); m != 0; m = m.Send(sel("supermenu")) {
+		if m == s.popup {
+			return true
+		}
+	}
+	return false
+}
+
+// aimPopup sends the text and window actions of a context menu's items with no target to the window it opens in, text ones to its responders: to enable them, AppKit would look for one from the key window, which may be another.
+func (s *surface) aimPopup(menu objc.ID) {
+	w := s.focusWindow()
+	if w == 0 {
+		return
+	}
+	for i := range objc.Send[int](menu, sel("numberOfItems")) {
+		it := menu.Send(selItemAtIndex, i)
+		if sub := it.Send(sel("submenu")); sub != 0 {
+			s.aimPopup(sub)
+			continue
+		}
+		if it.Send(sel("target")) != 0 {
+			continue
+		}
+		switch action := objc.Send[objc.SEL](it, sel("action")); {
+		case isTextAction(action):
+			target := windowResponder(w, action)
+			if target == 0 {
+				target = w // answers no such action, which disables the item
+			}
+			it.Send(selSetTarget, target)
+		case action == sel("performClose:") || action == sel("performMiniaturize:") || action == sel("performZoom:"):
+			it.Send(selSetTarget, s.window)
+		}
+	}
+}
+
+// isTextAction reports whether action is that of a role on the text with the keyboard focus.
+func isTextAction(action objc.SEL) bool {
+	for role, name := range roleActions {
+		if (role.EditsText() || role == driver.MenuPasteAndMatchStyle || role == driver.MenuStartSpeaking || role == driver.MenuStopSpeaking) && sel(name) == action {
+			return true
+		}
+	}
+	return false
 }
 
 // edits reports whether an editor in the surface's window takes an editing role's action: a field or a web view with the keyboard focus, or the surface's text selection for Copy (when something is selected) and Select All. A responder for the action does not settle it, since every window answers undo: and redo: and the surface answers copy: and selectAll: with no selection.
@@ -1640,22 +1707,30 @@ func resolveMenuItemTarget(window, item objc.ID, action objc.SEL) objc.ID {
 		return t
 	}
 	if window != 0 {
-		for r := window.Send(sel("firstResponder")); r != 0; r = r.Send(sel("nextResponder")) {
-			if objc.Send[bool](r, sel("respondsToSelector:"), action) {
-				return r
-			}
-		}
-		if objc.Send[bool](window, sel("respondsToSelector:"), action) {
-			return window
-		}
-		if d := window.Send(sel("delegate")); d != 0 && objc.Send[bool](d, sel("respondsToSelector:"), action) {
-			return d
+		if r := windowResponder(window, action); r != 0 {
+			return r
 		}
 	}
 	if objc.Send[bool](app, sel("respondsToSelector:"), action) {
 		return app
 	}
 	if d := app.Send(sel("delegate")); d != 0 && objc.Send[bool](d, sel("respondsToSelector:"), action) {
+		return d
+	}
+	return 0
+}
+
+// windowResponder is what takes action in window: the first of its responders from the focused one up, the window or its delegate, or 0.
+func windowResponder(window objc.ID, action objc.SEL) objc.ID {
+	for r := window.Send(sel("firstResponder")); r != 0; r = r.Send(sel("nextResponder")) {
+		if objc.Send[bool](r, sel("respondsToSelector:"), action) {
+			return r
+		}
+	}
+	if objc.Send[bool](window, sel("respondsToSelector:"), action) {
+		return window
+	}
+	if d := window.Send(sel("delegate")); d != 0 && objc.Send[bool](d, sel("respondsToSelector:"), action) {
 		return d
 	}
 	return 0

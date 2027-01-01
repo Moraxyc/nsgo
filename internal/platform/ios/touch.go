@@ -28,7 +28,9 @@ type fingers struct {
 	ids          []int
 	next         int
 	touching     bool
-	blockView    *view     // the touch responder blocking native scroll views, pans and sheet dismissal
+	blockView    *view // the touch responder blocking native scroll views, pans and sheet dismissal
+	hold         int   // counts the holds waited for, so that a stale one does nothing
+	holdFrom     driver.Point
 	blocked      []objc.ID // the pan recognizers the responder disabled
 	blockedSheet *view     // the presented sheet modal whose swipe dismissal is inhibited while blockView != nil
 }
@@ -110,6 +112,11 @@ func (s *surface) clearTouchRoot(root objc.ID) {
 	f.down = nil
 	f.ids = nil
 	f.touching = false
+	// The fingers' end is no longer heard: what they held lets go here.
+	f.hold++
+	if f.blockView != nil {
+		s.blockNative(nil)
+	}
 }
 
 // touched reports the touches of phase that changed, with the others
@@ -160,6 +167,11 @@ func (s *surface) touched(root objc.ID, phase driver.GesturePhase, touches, even
 			Time: time.Duration(at * float64(time.Second))}
 		s.captureTouches(&ev, coordRoot)
 		s.engine.Dispatch(ev)
+		if phase == driver.GestureBegan && len(f.down) == 1 && s.brakes(&ev) {
+			s.touchesTaken()
+		} else {
+			s.holdTouches(&ev)
+		}
 	}
 	if phase == driver.GestureEnded || phase == driver.GestureCancelled {
 		for _, t := range changed {
@@ -177,7 +189,24 @@ func (s *surface) touched(root objc.ID, phase driver.GesturePhase, touches, even
 	}
 }
 
-// touchesTaken cancels the touches a scroll view started dragging with.
+// brakes reports whether the finger of ev landed in a scroll view that glides, which stops it and has the finger from the start, as when it begins to drag. UIKit says it decelerates until then.
+func (s *surface) brakes(ev *driver.Event) bool {
+	if ev.TouchGeometry == nil {
+		return false
+	}
+	leaf := s.views[ev.TouchGeometry.Targets[ev.Touches[0].ID]]
+	if leaf == nil {
+		return false
+	}
+	for n := leaf.native; n != 0; n = n.Send(selSuperview) {
+		if v := views[n]; v != nil && v.sc != nil && (objc.Send[bool](n, sel("isDecelerating")) || s.handoffGlide == v.id) {
+			return true
+		}
+	}
+	return false
+}
+
+// touchesTaken cancels the touches a scroll view has, as it started dragging with them or they stopped its glide.
 func (s *surface) touchesTaken() {
 	f := &s.fingers
 	if !f.touching || len(f.blocked) > 0 || f.blockedSheet != nil || len(f.down) == 0 {
@@ -191,6 +220,7 @@ func (s *surface) touchesTaken() {
 			Changed: true, PointerState: s.touchState(t, false, root)})
 	}
 	f.touching = false
+	f.hold++
 	ev := driver.Event{Kind: driver.EventTouch, Phase: driver.GestureCancelled, Touches: out}
 	s.captureTouches(&ev, root)
 	s.engine.Dispatch(ev)
@@ -268,10 +298,67 @@ func (s *surface) unblockSheet() {
 	}
 }
 
+// holdTouches waits, as a lone finger goes down, for it to rest on each view around it that takes a held touch (driver.ViewProps.HoldDelay), and gives up as it moves, lifts or is joined. It is no press, so what the finger is on keeps its own.
+func (s *surface) holdTouches(ev *driver.Event) {
+	f := &s.fingers
+	first := ev.Touches[0]
+	d := driver.Point{X: first.PagePosition.X - f.holdFrom.X, Y: first.PagePosition.Y - f.holdFrom.Y}
+	if ev.Phase == driver.GestureChanged && d.X*d.X+d.Y*d.Y <= driver.HoldSlop*driver.HoldSlop {
+		return
+	}
+	f.hold++
+	if ev.Phase != driver.GestureBegan || len(ev.Touches) != 1 || first.Pointer != driver.PointerTouch || ev.TouchGeometry == nil {
+		return
+	}
+	f.holdFrom = first.PagePosition
+	seq, leaf := f.hold, s.views[ev.TouchGeometry.Targets[first.ID]]
+	if leaf == nil {
+		return
+	}
+	for n := leaf.native; n != 0; n = n.Send(selSuperview) {
+		v := views[n]
+		if v == nil || v.surface != s {
+			continue
+		}
+		if delay := v.viewProps().HoldDelay(); delay > 0 {
+			time.AfterFunc(delay, func() {
+				apple.OnMain(func() {
+					if f.hold == seq && !s.closed && !s.ending && s.views[v.id] == v && (f.blockView == nil || v.inside(f.blockView)) {
+						from := v.native
+						if s.views[leaf.id] == leaf {
+							from = leaf.native
+						}
+						s.block(v, from)
+					}
+				})
+			})
+		}
+	}
+}
+
+// inside reports whether v is o or inside it.
+func (v *view) inside(o *view) bool {
+	return objc.Send[bool](v.native, sel("isDescendantOfView:"), o.native)
+}
+
+// keepsFrom reports whether the view that has the touch keeps it from v's pan.
+func (f *fingers) keepsFrom(v *view) bool {
+	return f.blockView != nil && f.blockView != v
+}
+
 // blockNative disables the pans of the scroll views, ancestor pan recognizers
 // and enclosing sheet swipe dismissal around v, the touch responder, or
 // enables them again with nil.
 func (s *surface) blockNative(v *view) {
+	if v == nil {
+		s.block(nil, 0)
+	} else if s.fingers.blockView != v { // one that held the finger has it already
+		s.block(v, v.native)
+	}
+}
+
+// block is blockNative; from is the native view the finger is on, in v, whose scroll views up to v are stopped too, or v's own.
+func (s *surface) block(v *view, from objc.ID) {
 	f := &s.fingers
 	for _, pan := range f.blocked {
 		pan.Send(sel("setEnabled:"), true)
@@ -299,6 +386,12 @@ func (s *surface) blockNative(v *view) {
 		pan.Send(sel("setEnabled:"), false)
 		f.blocked = append(f.blocked, pan.Send(sel("retain")))
 	}
+	for n := from; n != 0 && n != v.native; n = n.Send(selSuperview) {
+		// Not a text view's own, which selects its text.
+		if in := views[n]; in != nil && in.sc != nil {
+			disablePan(n.Send(sel("panGestureRecognizer")))
+		}
+	}
 	for n := v.native.Send(selSuperview); n != 0; n = n.Send(selSuperview) {
 		if objc.Send[bool](n, sel("isKindOfClass:"), apple.Class("UIScrollView")) {
 			disablePan(n.Send(sel("panGestureRecognizer")))
@@ -322,7 +415,7 @@ func (s *surface) blockNative(v *view) {
 		}
 	}
 	for r, g := range gates {
-		if g != nil && g.view != nil && g.view.surface == s && g.view != v && g.finger != 0 {
+		if g != nil && g.view != nil && g.view.surface == s && f.keepsFrom(g.view) && g.finger != 0 {
 			switch objc.Send[int](r, selState) {
 			case statePossible:
 				r.Send(selSetState, stateFailed)

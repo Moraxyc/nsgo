@@ -129,6 +129,13 @@ func Local(source, root string) (path string, ok bool) {
 		return "", false
 	}
 	path = u.Path
+	if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
+		// file://server/share/clip.webm is \\server\share\clip.webm on Windows, and no local file elsewhere.
+		if runtime.GOOS != "windows" {
+			return "", false
+		}
+		return filepath.FromSlash("//" + u.Host + path), true
+	}
 	// file:///C:/clip.webm is C:\clip.webm on Windows.
 	if runtime.GOOS == "windows" && len(path) > 2 && path[0] == '/' && path[2] == ':' {
 		path = path[1:]

@@ -66,11 +66,12 @@ func MoveFocusWithin(cx *Scope, ref *Ref, dir FocusDirection, wrap bool) bool {
 	if t == nil || t.view == nil || ref.t != t || !t.mayMoveFocus(cx.current()) {
 		return false
 	}
-	modalHost := t.activeModalHost()
-	if !nodeVisibleInHost(ref.n, modalHost) && !slices.ContainsFunc(t.overlaysAbove(), func(o *node) bool { return nodeVisibleInHost(ref.n, o) }) {
-		return false
-	}
-	return t.moveFocusIn(ref.n, nil, dir, wrap)
+	return t.focusReaches(ref.n) && t.moveFocusIn(ref.n, nil, dir, wrap)
+}
+
+// focusReaches reports whether n shows where the focus may go: in the topmost modal, or above it.
+func (t *Tree) focusReaches(n *node) bool {
+	return nodeVisibleInHost(n, t.activeModalHost()) || slices.ContainsFunc(t.overlaysAbove(), func(o *node) bool { return nodeVisibleInHost(n, o) })
 }
 
 func (t *Tree) moveFocusIn(host *node, above []*node, dir FocusDirection, wrap bool) bool {
@@ -131,7 +132,7 @@ func ActivateFocused(cx *Scope) bool {
 	if n == nil || n.deleted {
 		return false
 	}
-	t.inputModality(driver.ModalityKeyboard)
+	t.actAsKeyboard()
 	if n.labelProps().Disabled {
 		return false
 	}
@@ -201,7 +202,7 @@ func AdjustFocused(cx *Scope, dir FocusDirection) bool {
 	if id == 0 {
 		return false
 	}
-	t.inputModality(driver.ModalityKeyboard)
+	t.actAsKeyboard()
 	return t.pressKey(id)
 }
 
@@ -223,7 +224,7 @@ func TriggerBack(cx *Scope) {
 
 // focusStopNode moves focus to target with keyboard modality, using native ItemFocus on platforms that focus views (and always for text inputs) and engine-side focus state on platforms where ordinary views cannot hold native focus.
 func (t *Tree) focusStopNode(target *node) {
-	t.inputModality(driver.ModalityKeyboard)
+	t.actAsKeyboard()
 	env := t.root.Env()
 	focusesViews := (&driver.Environment{
 		OS:    env.os.GetUntracked(),

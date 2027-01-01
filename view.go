@@ -22,9 +22,9 @@ type View struct {
 // NewView makes a view showing app, for a host that runs the platform's
 // event loop itself. The host puts Handle in its window and sizes it;
 // the app starts once it is there, so settings made before are in its
-// first frame. Component, Fonts, Appearance, Parent, DataDir, OnError and
-// HostChannel apply; WindowMaterial, WindowSize and HideDock are
-// Run's, as are the engine's command-line flags (--nsgo-fps). OnError
+// first frame. Component, Fonts, Appearance, Parent, DataDir, OnError,
+// OnStopped and HostChannel apply; WindowMaterial, WindowSize and HideDock
+// are Run's, as are the engine's command-line flags (--nsgo-fps). OnError
 // applies to Run's app too. Close the view when the host is done with it.
 func NewView(app App, opts ...Option) *View {
 	o := options{platform: backend.Options{Appearance: startAppearance()}}
@@ -34,8 +34,11 @@ func NewView(app App, opts ...Option) *View {
 	if o.host == nil {
 		o.host = core.NewHost()
 	}
-	h := engine.HostOptions{Channel: o.host, Settings: &engine.HostSettings{}, OnError: o.onError, DataDir: o.dataDir}
-	return &View{p: backend.NewView(app, o.platform, h), host: o.host}
+	return &View{p: backend.NewView(app, o.platform, viewHostOptions(o)), host: o.host}
+}
+
+func viewHostOptions(o options) engine.HostOptions {
+	return engine.HostOptions{Channel: o.host, Settings: &engine.HostSettings{}, OnError: o.onError, OnStopped: o.onStopped, DataDir: o.dataDir}
 }
 
 // Handle returns the native view: an NSView pointer on macOS, a
@@ -98,6 +101,14 @@ func DataDir(dir string) Option {
 // not block. A panic reaches fn as a *core.PanicError with its stack.
 func OnError(fn func(error)) Option {
 	return func(o *options) { o.onError = fn; o.platform.OnError = fn }
+}
+
+// OnStopped has fn hear once, after OnError, that the NewView app stopped
+// by itself and will not draw again: the engine faulted, or starting the
+// app failed and left nothing to show. It runs on the app's goroutine and
+// must not block. Closing the view does not call it.
+func OnStopped(fn func(error)) Option {
+	return func(o *options) { o.onStopped = fn }
 }
 
 // HostChannel has a view use h as its channel to the host, made before

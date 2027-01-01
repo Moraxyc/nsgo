@@ -38,7 +38,7 @@ core.Native{
 }
 ```
 
-Компонент, собственные элементы управления которого принимают фокус клавиатуры, например текстовое поле, реализует `core.NativeFocuser`. С `Focusable` Tab доходит до элемента, а `Focus` получает `core.NativeFocusForward`, `NativeFocusBackward` или `NativeFocusProgrammatic` и сообщает, передал ли он фокус своему элементу управления. Элемент сохраняет `OnFocus`, пока фокус не покинет представления компонента; тогда вызывается `Blur`. Первый и последний элементы управления передают фокус дальше через `NativeContext.FocusNext` и `FocusPrevious`. Пока это поддерживают macOS, Windows, Linux, iOS и Android.
+Компонент, собственные элементы управления которого принимают фокус клавиатуры, например текстовое поле, реализует `core.NativeFocuser`. С `Focusable` Tab доходит до элемента, а `Focus` получает `core.NativeFocusForward`, `NativeFocusBackward` или `NativeFocusProgrammatic` и сообщает, передал ли он фокус своему элементу управления. Элемент сохраняет `OnFocus`, пока фокус не покинет представления компонента; тогда вызывается `Blur`. Первый и последний элементы управления передают фокус дальше через `NativeContext.FocusNext` и `FocusPrevious`. Пока это поддерживают macOS, Windows, Linux, iOS, Android и веб.
 
 ### Дескриптор окна
 

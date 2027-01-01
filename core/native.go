@@ -52,6 +52,12 @@ type Native struct {
 	LabelledBy      []*Ref
 	Invalid         func() bool
 	TestID          string
+
+	// What core's system controls (SystemButton) add: their role and changing test ID, the menu a press opens, and that a stretched side leaves the other as the component asked, where a picture's keeps the ratio.
+	role       Role
+	control    bool
+	testIDFunc func() string
+	menu       func() []MenuItem
 }
 
 // Render implements Node.
@@ -66,6 +72,7 @@ type nativeNode struct {
 	bound     []driver.NativeBinding // the bindings sent
 	named     bool                   // the component's name was sent
 	size      Size                   // what the component asked for
+	control   bool                   // stretching a side leaves the other as asked
 	event     func(name string, data any)
 	onError   func(error)
 	symbol    *symbolNode // an Icon's SF Symbol
@@ -78,15 +85,21 @@ func (t *Tree) mountNative(cx *Scope, parent *node, v Native) {
 	t.bindStyle(cx, n, v.Style, v.StyleFunc)
 	t.setRef(n, v.Ref)
 	n.setHandlers(handlers{press: v.OnPress, layout: v.OnLayout, focus: v.OnFocus, blur: v.OnBlur})
-	n.setProps(driver.ViewProps{Label: v.Label, TestID: v.TestID})
+	n.setProps(driver.ViewProps{Role: v.role, Label: v.Label, TestID: v.TestID})
 	if v.LabelFunc != nil {
 		t.bindAccessibilityText(cx, n, &n.ownProps().Label, v.LabelFunc)
 	}
 	if v.Invalid != nil {
 		t.bindBool(cx, n, v.Invalid, &n.ownProps().Invalid)
 	}
+	if v.testIDFunc != nil {
+		t.bindAccessibilityText(cx, n, &n.ownProps().TestID, v.testIDFunc)
+	}
+	if v.menu != nil {
+		t.bindViewMenu(cx, n, v.menu, nil)
+	}
 	t.bindFocusable(cx, n, v.Focusable)
-	nn := &nativeNode{component: v.Component, props: v.Props, event: v.OnEvent, onError: v.OnError}
+	nn := &nativeNode{component: v.Component, control: v.control, props: v.Props, event: v.OnEvent, onError: v.OnError}
 	n.ownExtra().native = nn
 	if v.PropsFunc != nil {
 		cx.renderEffect(func() {

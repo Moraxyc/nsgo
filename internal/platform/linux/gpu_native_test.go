@@ -83,8 +83,7 @@ func TestLinuxGPUViewDepthTestedTexturedLitAndHUD(t *testing.T) {
 
 	var (
 		ready        atomic.Bool
-		readOK       atomic.Bool
-		readFailed   atomic.Bool
+		readback     = make(chan bool, 1)
 		gpuSupported = make(chan bool, 1)
 		unmount      func()
 	)
@@ -280,11 +279,7 @@ func TestLinuxGPUViewDepthTestedTexturedLitAndHUD(t *testing.T) {
 							if !readSent {
 								readSent = true
 								frame.Device().ReadTexture(rt.Color, gpu.TextureRegion{Width: 16, Height: 16}, func(rgba []byte, err error) {
-									if err != nil || len(rgba) != 16*16*4 || rgba[0] != 0x11 || rgba[1] != 0x22 || rgba[2] != 0x33 {
-										readFailed.Store(true)
-										return
-									}
-									readOK.Store(true)
+									readback <- err == nil && len(rgba) == 16*16*4 && rgba[0] == 0x11 && rgba[1] == 0x22 && rgba[2] == 0x33
 								})
 							}
 						},
@@ -300,8 +295,28 @@ func TestLinuxGPUViewDepthTestedTexturedLitAndHUD(t *testing.T) {
 		t.Skip("OpenGL 3.3 / ES 3.0 unavailable in this Linux environment")
 	}
 
+	// The title can precede device creation and shader compilation. Wait for the first submitted frame's readback before timing presentation.
+	select {
+	case ok := <-readback:
+		if !ok {
+			t.Fatal("offscreen RenderTarget ReadTexture did not return the expected clear color")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("no first frame readback (OnReady=%v)", ready.Load())
+	}
+	if !ready.Load() {
+		t.Fatal("gpu.View OnReady was not invoked")
+	}
+
+	var last pixels
+	defer func() {
+		if t.Failed() {
+			t.Logf("last surface %dx%d, BGRA: HUD %v, center %v, rim %v", last.width, last.height, last.at(12, 12), last.at(100, 100), last.at(35, 100))
+		}
+	}()
 	// Wait for the depth-tested 3D scene and HUD overlay to render. Note Cairo/X11 pixels in waitPixels are BGRA ([0]=B, [1]=G, [2]=R).
 	waitPixels(t, w, "green HUD top-left, red near quad center, blue far quad rim", func(p pixels) bool {
+		last = p
 		hud := p.at(12, 12)      // green HUD child painted OVER the GPU surface
 		center := p.at(100, 100) // near red quad wins depth test
 		rim := p.at(35, 100)     // far blue quad visible around rim
@@ -310,21 +325,9 @@ func TestLinuxGPUViewDepthTestedTexturedLitAndHUD(t *testing.T) {
 			rim[0] > 0xe0 && rim[2] < 0x20
 	})
 
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) && !readOK.Load() && !readFailed.Load() {
-		time.Sleep(20 * time.Millisecond)
-	}
-	if readFailed.Load() || !readOK.Load() {
-		t.Errorf("offscreen RenderTarget ReadTexture did not return expected clear color (ok=%v failed=%v)", readOK.Load(), readFailed.Load())
-	}
-
-	if !ready.Load() {
-		t.Errorf("gpu.View OnReady was not invoked")
-	}
-
 	// Unmount the gpu.View and verify all GL resources are released cleanly.
 	unmount()
-	deadline = time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		var liveGPU int
 		w.onLoop(t, func() {
@@ -522,15 +525,7 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
 			t.Skip("OpenGL 3.3 / ES 3.0 unavailable in this Linux environment")
 		}
 
-		// BGRA in waitPixels: red center triangle, green clear corner.
-		waitPixels(t, w, "red 4x MSAA triangle center on green background", func(p pixels) bool {
-			center := p.at(100, 100)
-			corner := p.at(10, 10)
-			return center[2] > 0xe0 && center[1] < 0x20 &&
-				corner[1] > 0xe0 && corner[2] < 0x20
-		})
-
-		deadline := time.Now().Add(3 * time.Second)
+		deadline := time.Now().Add(10 * time.Second)
 		for time.Now().Before(deadline) && (!offscreenOK.Load() || !surfaceOK.Load()) && !readFailed.Load() {
 			time.Sleep(20 * time.Millisecond)
 		}
@@ -538,8 +533,16 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
 			t.Errorf("expected MSAA4x == true")
 		}
 		if readFailed.Load() || !offscreenOK.Load() || !surfaceOK.Load() {
-			t.Errorf("MSAA readbacks failed: offscreenOK=%v surfaceOK=%v failed=%v", offscreenOK.Load(), surfaceOK.Load(), readFailed.Load())
+			t.Fatalf("MSAA readbacks failed: offscreenOK=%v surfaceOK=%v failed=%v", offscreenOK.Load(), surfaceOK.Load(), readFailed.Load())
 		}
+
+		// BGRA in waitPixels: red center triangle, green clear corner.
+		waitPixels(t, w, "red 4x MSAA triangle center on green background", func(p pixels) bool {
+			center := p.at(100, 100)
+			corner := p.at(10, 10)
+			return center[2] > 0xe0 && center[1] < 0x20 &&
+				corner[1] > 0xe0 && corner[2] < 0x20
+		})
 	})
 
 	t.Run("remount_and_ops_only_preserves_present", func(t *testing.T) {

@@ -160,7 +160,8 @@ func (s SidebarShell) Render(cx *core.Scope) core.Node {
 	// the margin and the window controls; the plain one sets it at once
 	// and lets the platform slide every frame that changes, so a slide
 	// costs the app one layout however much the content holds.
-	shown, reveal := slideFrames(cx, open, inset)
+	shell := new(core.Ref)
+	shown, reveal := slideFrames(cx, shell, open, inset)
 	// margin is the inset variant's around the sidebar and the content,
 	// by which the window controls and the toggle move too.
 	margin := func() core.Points {
@@ -218,7 +219,7 @@ func (s SidebarShell) Render(cx *core.Scope) core.Node {
 
 	var right, rightHandle core.Node
 	if s.Right != nil {
-		right, rightHandle = s.rightPanel(cx)
+		right, rightHandle = s.rightPanel(cx, shell)
 	}
 	head := []core.Node{core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8,
 		FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Height: core.Pct(100), Overflow: core.Hidden}, Children: s.Header}}
@@ -304,7 +305,7 @@ func (s SidebarShell) Render(cx *core.Scope) core.Node {
 	if toggle != nil {
 		children = append(children, toggle)
 	}
-	return core.View{TestID: s.TestID, Style: FillRest.Merge(core.Style{Color: core.ColorText}), StyleFunc: func() core.Style {
+	return core.View{Ref: shell, TestID: s.TestID, Style: FillRest.Merge(core.Style{Color: core.ColorText}), StyleFunc: func() core.Style {
 		if s.ChromeStyle != nil {
 			return s.ChromeStyle().Merge(core.Style{Color: core.ColorText})
 		}
@@ -363,7 +364,7 @@ func insetCard(_ *core.Scope, content core.View, reveal func() core.Points, marg
 // content has slid over it, out of the pointer's and screen readers' way.
 // Only a change of open slides: open may follow more of the app's state,
 // whose other changes would otherwise animate whatever moves with them.
-func slideShown(cx *core.Scope, open func() bool) *core.Signal[bool] {
+func slideShown(cx *core.Scope, shell *core.Ref, open func() bool) *core.Signal[bool] {
 	env := cx.Env()
 	was := core.Untracked(cx, open)
 	shown := core.NewSignal(cx, was)
@@ -376,7 +377,7 @@ func slideShown(cx *core.Scope, open func() bool) *core.Signal[bool] {
 		was = o
 		cx.Untrack(func() {
 			if !env.ReduceMotion() {
-				cx.AnimateLayout(core.LayoutAnimation{Update: &core.LayoutTransition{Curve: core.LayoutEaseInEaseOut, Duration: sidebarSlide}})
+				shell.AnimateLayout(core.LayoutAnimation{Update: &core.LayoutTransition{Curve: core.LayoutEaseInEaseOut, Duration: sidebarSlide}})
 			}
 			if stop != nil {
 				stop()
@@ -395,7 +396,7 @@ func slideShown(cx *core.Scope, open func() bool) *core.Signal[bool] {
 // much of it shows. With frames the shell moves it itself a display frame
 // at a time; without, reveal takes its end at once under a layout
 // animation, which the platform plays.
-func slideFrames(cx *core.Scope, open func() bool, frames bool) (*core.Signal[bool], func() core.Points) {
+func slideFrames(cx *core.Scope, shell *core.Ref, open func() bool, frames bool) (*core.Signal[bool], func() core.Points) {
 	env := cx.Env()
 	was := core.Untracked(cx, open)
 	shown := core.NewSignal(cx, was)
@@ -428,7 +429,7 @@ func slideFrames(cx *core.Scope, open func() bool, frames bool) (*core.Signal[bo
 				return
 			}
 			if !frames {
-				cx.AnimateLayout(core.LayoutAnimation{Update: &core.LayoutTransition{Curve: core.LayoutEaseInEaseOut, Duration: sidebarSlide}})
+				shell.AnimateLayout(core.LayoutAnimation{Update: &core.LayoutTransition{Curve: core.LayoutEaseInEaseOut, Duration: sidebarSlide}})
 				reveal.Set(to)
 				if !o {
 					hide := cx.AfterFunc(sidebarSlide, func() { shown.Set(open()) })
@@ -501,7 +502,7 @@ func (s SidebarShell) rightOpen() bool { return s.RightOpen != nil && s.RightOpe
 // rightPanel is the panel at the content's end, which stays against the
 // window's edge as the content slides over it, and the handle on the
 // content's edge, whose line moves with the content.
-func (s SidebarShell) rightPanel(cx *core.Scope) (panel, handle core.Node) {
+func (s SidebarShell) rightPanel(cx *core.Scope, shell *core.Ref) (panel, handle core.Node) {
 	env := cx.Env()
 	def, lo, hi := s.RightDefaultWidth, s.RightMinWidth, s.RightMaxWidth
 	if lo == 0 {
@@ -535,7 +536,7 @@ func (s SidebarShell) rightPanel(cx *core.Scope) (panel, handle core.Node) {
 			s.OnRightWidthChange(w)
 		}
 	}
-	shown := slideShown(cx, s.rightOpen)
+	shown := slideShown(cx, shell, s.rightOpen)
 	closed := func() bool { return !s.rightOpen() }
 	var start core.Points
 	panel = core.View{TestID: "right-slot", StyleFunc: func() core.Style {

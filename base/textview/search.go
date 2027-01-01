@@ -328,10 +328,26 @@ func (v *searchView) text(cx *core.Scope, place TextRef, text func() string) *se
 // reveal reveals the text's characters from from to to through every scroll view around it, keeping margin clear at the outermost one's edges, once the text is laid out.
 func (t *searchText) reveal(from, to int, margin core.Edges) {
 	ref := t.ref
-	ref.Measure(func(_, _ core.Bounds, ok bool) {
-		if boxes := ref.TextRangeBoxes(from, to); ok && len(boxes) > 0 {
-			ref.RevealBox(boxes[0], core.RevealOptions{Vertical: core.ScrollAlignNearest, Horizontal: core.ScrollAlignNearest, Margin: margin})
+	opts := core.RevealOptions{Vertical: core.ScrollAlignNearest, Horizontal: core.ScrollAlignNearest, Margin: margin}
+	revealRange := func() bool {
+		boxes := ref.TextRangeBoxes(from, to)
+		if len(boxes) == 0 {
+			return false
 		}
+		ref.RevealBox(boxes[0], opts)
+		return true
+	}
+	ref.Measure(func(_, _ core.Bounds, ok bool) {
+		if !ok || revealRange() {
+			return
+		}
+		// A culled block has a frame, but its lines are first laid out when it enters the viewport.
+		ref.Reveal(opts)
+		ref.Measure(func(_, _ core.Bounds, ok bool) {
+			if ok {
+				revealRange()
+			}
+		})
 	})
 }
 
@@ -342,9 +358,11 @@ func (r *renderer) searched(cx *core.Scope, place TextRef, t core.Text) core.Tex
 		return t
 	}
 	var spans func() []core.Span
+	owned := false
 	switch {
 	case t.SpansFunc != nil:
 		spans = t.SpansFunc
+		owned = true
 	case t.Spans != nil:
 		static := pinned(t.Spans)
 		spans = func() []core.Span { return resolvedSpans(static) }
@@ -356,6 +374,9 @@ func (r *renderer) searched(cx *core.Scope, place TextRef, t core.Text) core.Tex
 	t.Ref, t.Content, t.Spans = st.ref, "", nil
 	t.SpansFunc = func() []core.Span {
 		sh := st.shown.Get()
+		if len(sh.ranges) == 0 && owned {
+			return spans()
+		}
 		return r.searchSpans(spans(), sh.ranges, sh.selected)
 	}
 	return t

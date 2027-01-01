@@ -36,11 +36,8 @@ func applyCapabilities(env *driver.Environment, idiom driver.Idiom, c capabiliti
 	env.CanvasShaders = c.canvasShaders
 	env.Camera = !tv && c.camera
 	env.ScanCode = !tv && c.camera
-	env.CanSendInput = !tv
-	if !tv {
-		// A touch has no buttons, clicks, hover, wheel or modifier keys of its own.
-		env.WebInputFeatures = driver.WebInputFeatureKeyModifiers | driver.WebInputFeatureDrag
-	}
+	// UIKit acts on the touches the system made alone: a web view's tap recognizer given one of an app's own ends, but its action never runs, and WebKit takes no typed text or key for a field the user did not tap. sendWebInput waits for a way in.
+	env.CanSendInput = false
 	env.HasWebView = !tv
 	if !tv {
 		isolated := env.OSVersion.AtLeast(17, 0)

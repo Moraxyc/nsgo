@@ -45,12 +45,11 @@ func testMovingGeometry(t *testing.T, layout, late bool) {
 	devtools.Enabled = true
 	t.Cleanup(func() { devtools.Enabled = false })
 	var moved *core.Signal[bool]
-	var scope *core.Scope
+	moving := &core.Ref{}
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		scope = cx
 		moved = core.NewSignal(cx, false)
 		nodes := core.Group{
-			core.View{TestID: "moving", StyleFunc: func() core.Style {
+			core.View{Ref: moving, TestID: "moving", StyleFunc: func() core.Style {
 				x, left := core.Points(10), core.Points(20)
 				if moved.Get() {
 					if layout {
@@ -100,7 +99,7 @@ func testMovingGeometry(t *testing.T, layout, late bool) {
 	}
 	app.Post(func() {
 		if layout {
-			scope.AnimateLayout(core.LayoutAnimation{Update: &core.LayoutTransition{Curve: core.LayoutEaseInEaseOut, Duration: 800 * time.Millisecond}})
+			moving.AnimateLayout(core.LayoutAnimation{Update: &core.LayoutTransition{Curve: core.LayoutEaseInEaseOut, Duration: 800 * time.Millisecond}})
 		}
 		moved.Set(true)
 		go probe()

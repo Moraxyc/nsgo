@@ -168,6 +168,12 @@ func TestMiniProgramHitSlop(t *testing.T) {
 	if got, want := apply(`[["hs",1,null]]`), `{"root.hs":""}`; got != want {
 		t.Errorf("a cleared hit slop sends %s, want %s", got, want)
 	}
+	if got, want := apply(`[["cl",1,"overflow:hidden;"]]`), `{"root.cl":"overflow:hidden;"}`; got != want {
+		t.Errorf("a clip wrapper sends %s, want %s", got, want)
+	}
+	if got, want := apply(`[["cl",1,null]]`), `{"root.cl":""}`; got != want {
+		t.Errorf("a cleared clip wrapper sends %s, want %s", got, want)
+	}
 	for file, want := range map[string]int{"wechat/components/nsgo-node/index.wxml": 1, "alipay/components/nsgo-node/index.axml": 2} {
 		src, err := miniprogramRuntime.ReadFile("miniprogram/" + file)
 		if err != nil {
@@ -175,6 +181,18 @@ func TestMiniProgramHitSlop(t *testing.T) {
 		}
 		if got := strings.Count(string(src), `if="{{node.hs}}" class="slop" style="{{node.hs}}"`); got != want {
 			t.Errorf("%s draws the slop %d times, want %d", file, got, want)
+		}
+		if got := strings.Count(string(src), `<view class="clip" style="{{node.cl}}">`); got != want {
+			t.Errorf("%s draws the clip wrapper %d times, want %d", file, got, want)
+		}
+	}
+	for _, file := range []string{"wechat/components/nsgo-node/index.wxss", "alipay/components/nsgo-node/index.acss"} {
+		src, err := miniprogramRuntime.ReadFile("miniprogram/" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(src), ".clip {\n") || !strings.Contains(string(src), "border-radius: inherit;") {
+			t.Errorf("%s lacks the clip wrapper style", file)
 		}
 	}
 }
@@ -1334,6 +1352,7 @@ func TestMiniProgramBuildStopsAtAPluginRefusal(t *testing.T) {
 func TestMiniProgramBuildTagUnsupportedChecks(t *testing.T) {
 	fullmatrix.Needs(t, "js/wasm", fullmatrix.Tags)
 	t.Parallel()
+	keyOnNSGo(t, "js/wasm")
 	repoRoot, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)

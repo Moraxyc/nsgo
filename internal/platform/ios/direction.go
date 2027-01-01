@@ -36,6 +36,9 @@ func (s *surface) applyDirection() {
 	}
 	s.directTree(s.native)
 	for _, v := range s.views {
+		if v != nil && v.table != nil {
+			v.table.redirect()
+		}
 		if v != nil && v.bar != nil {
 			// A covered screen's controller has its view outside the tree.
 			s.direct(v.bar.controller.Send(sel("viewIfLoaded")))

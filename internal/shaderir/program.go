@@ -22,7 +22,6 @@ import (
 	"bytes"
 	"encoding/base32"
 	"fmt"
-	"go/constant"
 	"go/token"
 	"hash/fnv"
 	"slices"
@@ -149,7 +148,7 @@ type Block struct {
 // Stmt is a statement. A For loop's counter starts from ForInit and runs
 // while it compares with ForEnd as ForOp says, ForDelta at a time; where
 // the compiler made it, Exprs holds the start and the end as expressions,
-// which need not be constants (MyGo's), and ForInit and ForEnd are nil
+// which need not be constants (MyGo's), and ForInit and ForEnd are none
 // for those that are not.
 type Stmt struct {
 	Type        StmtType
@@ -157,10 +156,10 @@ type Stmt struct {
 	Blocks      []*Block
 	ForVarType  Type
 	ForVarIndex int
-	ForInit     constant.Value
-	ForEnd      constant.Value
+	ForInit     Const
+	ForEnd      Const
 	ForOp       Op
-	ForDelta    constant.Value
+	ForDelta    Const
 	InitIndex   int
 }
 
@@ -185,11 +184,8 @@ func (s *Stmt) IsForeverLoop() bool {
 	return !blockUsesLocal(s.Blocks[0], s.ForVarIndex)
 }
 
-func constIntEquals(v constant.Value, want int64) bool {
-	if v == nil || v.Kind() != constant.Int {
-		return false
-	}
-	n, ok := constant.Int64Val(v)
+func constIntEquals(v Const, want int64) bool {
+	n, ok := v.Int64()
 	return ok && n == want
 }
 
@@ -249,7 +245,7 @@ const (
 type Expr struct {
 	Type        ExprType
 	Exprs       []Expr
-	Const       constant.Value
+	Const       Const
 	BuiltinFunc BuiltinFunc
 	// Swizzling is spelled in the xyzw set regardless of [Expr.SwizzlingSet].
 	Swizzling    string
@@ -649,12 +645,15 @@ func IsValidSwizzling(s string) bool {
 }
 
 func (p *Program) ReachableFuncsFromBlock(block *Block) []*Func {
-	indexToFunc := map[int]*Func{}
-	for _, f := range p.Funcs {
-		indexToFunc[f.Index] = &f
+	if len(p.Funcs) == 0 || block == nil {
+		return nil
+	}
+	indexToFunc := make(map[int]*Func, len(p.Funcs))
+	for i := range p.Funcs {
+		indexToFunc[p.Funcs[i].Index] = &p.Funcs[i]
 	}
 
-	visited := map[int]struct{}{}
+	visited := make(map[int]struct{}, len(p.Funcs))
 	var indices []int
 	var f func(expr *Expr)
 	f = func(expr *Expr) {
@@ -670,6 +669,9 @@ func (p *Program) ReachableFuncsFromBlock(block *Block) []*Func {
 	}
 	walkExprs(f, block)
 
+	if len(indices) == 0 {
+		return nil
+	}
 	slices.Sort(indices)
 
 	funcs := make([]*Func, 0, len(indices))
@@ -711,9 +713,10 @@ func walkExprs(f func(expr *Expr), block *Block) {
 	if block == nil {
 		return
 	}
-	for _, s := range block.Stmts {
-		for _, e := range s.Exprs {
-			walkExprsInExpr(f, &e)
+	for i := range block.Stmts {
+		s := &block.Stmts[i]
+		for j := range s.Exprs {
+			walkExprsInExpr(f, &s.Exprs[j])
 		}
 		for _, b := range s.Blocks {
 			walkExprs(f, b)
@@ -726,15 +729,21 @@ func walkExprsInExpr(f func(expr *Expr), expr *Expr) {
 		return
 	}
 	f(expr)
-	for _, e := range expr.Exprs {
-		walkExprsInExpr(f, &e)
+	for i := range expr.Exprs {
+		walkExprsInExpr(f, &expr.Exprs[i])
 	}
 }
 
 func (p *Program) appendReachableUniformVariablesFromBlock(indices []int, block *Block) []int {
-	indexToFunc := map[int]*Func{}
-	for _, f := range p.Funcs {
-		indexToFunc[f.Index] = &f
+	if block == nil {
+		return indices
+	}
+	var indexToFunc map[int]*Func
+	if len(p.Funcs) > 0 {
+		indexToFunc = make(map[int]*Func, len(p.Funcs))
+		for i := range p.Funcs {
+			indexToFunc[p.Funcs[i].Index] = &p.Funcs[i]
+		}
 	}
 
 	visitedFuncs := map[int]struct{}{}

@@ -3,13 +3,16 @@
 package privacy
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"structs"
 	"sync"
+	"time"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -203,6 +206,17 @@ func platformAskOnce(name string, answer func(int)) {
 		return
 	}
 	answer(Status(name))
+}
+
+// FullDiskAccessAfterRestart says whether the app would have Full Disk Access if it started now. macOS may hold a running process to the refusal it met, and says so as the user turns the permission on, but judges a process the app starts anew on the app's behalf: ls reads the folder fullDiskAccess reads.
+func FullDiskAccessAfterRestart() bool {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return exec.CommandContext(ctx, "/bin/ls", filepath.Join(home, "Library/Safari")).Run() == nil
 }
 
 // fullDiskAccess reads what only apps with Full Disk Access read: TCC's database of the user, then Safari's files.

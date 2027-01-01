@@ -52,6 +52,7 @@ type webViewOps struct {
 	closeView      func(*view)
 	closeWindow    func(*window)
 	moved          func(*window)
+	visibility     func(*window)
 	hitAt          func(*window, int32, int32) bool
 	cursor         func(*window, int32, int32) bool
 	rawButton      func(*window, int, bool, int32, int32, uint32) bool
@@ -257,6 +258,14 @@ func (*window) EnableWebView() {
 				}
 				data = &webSnapshotRequest{count: it.Count, opts: *opts}
 			}
+			if it.WebCommand == driver.WebFindText {
+				find, _ := it.Data().(*driver.WebFind)
+				if v.web == nil || find == nil {
+					v.window.engine.Dispatch(driver.WebFindAnswer(it.Count, driver.WebFindResult{}, errors.New("windows: the view shows no web page")))
+					return
+				}
+				data = &webFindRequest{count: it.Count, find: *find}
+			}
 			if v.web != nil {
 				v.web.command(it.WebCommand, it.Value, data)
 			}
@@ -295,6 +304,11 @@ func (*window) EnableWebView() {
 		moved: func(w *window) {
 			for wv := range w.webs {
 				wv.moved()
+			}
+		},
+		visibility: func(w *window) {
+			for wv := range w.webs {
+				wv.place()
 			}
 		},
 		hitAt: func(w *window, x, y int32) bool {

@@ -14,6 +14,24 @@ func continuousSpellCheckingEnabled(c driver.InputConfig) bool {
 	return !c.NoAutoCorrect && !c.HideCaret
 }
 
+const (
+	spellingCorrection = "SpellingCorrection"
+	quoteSubstitution  = "QuoteSubstitution"
+	dashSubstitution   = "DashSubstitution"
+	textReplacement    = "TextReplacement"
+)
+
+// substitutions are what AppKit changes in typed text, as NSTextView's and NSSpellChecker's properties name them.
+var substitutions = [...]string{spellingCorrection, quoteSubstitution, dashSubstitution, textReplacement}
+
+// substitutionEnabled reports whether a field makes the named substitution, given the user's system setting for it. As in AppKit's own fields, a single line has no smart quotes and dashes.
+func substitutionEnabled(c driver.InputConfig, name string, user bool) bool {
+	if c.NoAutoCorrect || !user {
+		return false
+	}
+	return c.Multiline || name != quoteSubstitution && name != dashSubstitution
+}
+
 // shouldFallbackCaretRect reports whether firstRectForCharacterRange:actualRange:
 // should fall back from AppKit's returned rect to the editor's visible bounds.
 // Degenerate zero-height rects (including non-zero-origin TextKit 2 rects) and

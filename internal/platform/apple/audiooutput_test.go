@@ -8,8 +8,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
+	"github.com/nsgo-dev/nsgo/internal/syswait"
 )
 
 func TestPCMStreamTableABASafetyAndCapacity(t *testing.T) {
@@ -282,7 +284,54 @@ func TestAppleOutputDevicesAndUnknownDevice(t *testing.T) {
 		Channels:   2,
 		Device:     "nsgo-no-such-output-device",
 		Render:     func([]float32) int { return 0 },
-	}); !errors.Is(err, driver.ErrAudioNoDevice) {
+	}, nil); !errors.Is(err, driver.ErrAudioNoDevice) {
 		t.Fatalf("OpenAudioOutput(unknown) = %v, want ErrAudioNoDevice", err)
+	}
+}
+
+// TestQuittingEndsTheWaitForAnAudioOutput opens an output while CoreAudio does not answer, as with a stuck coreaudiod: the caller must not wait for it, and the unit CoreAudio makes after all must be disposed of.
+func TestQuittingEndsTheWaitForAnAudioOutput(t *testing.T) {
+	if !loadPCMUnit() {
+		t.Skip("no AudioToolbox")
+	}
+	create, dispose := pcmUnit.create, pcmUnit.dispose
+	reached, answer, disposed := make(chan struct{}), make(chan struct{}), make(chan struct{}, 1)
+	pcmUnit.create = func(component uintptr, unit *uintptr) int32 {
+		close(reached)
+		<-answer
+		return create(component, unit)
+	}
+	pcmUnit.dispose = func(unit uintptr) int32 {
+		defer func() { disposed <- struct{}{} }()
+		return dispose(unit)
+	}
+	late := false
+	defer func() {
+		if !late {
+			close(answer)
+		}
+		pcmUnit.create, pcmUnit.dispose = create, dispose
+	}()
+	quitting, result := make(chan struct{}), make(chan error, 1)
+	go func() {
+		_, err := OpenAudioOutput(driver.AudioOutputConfig{SampleRate: 48000, Channels: 2, Render: func([]float32) int { return 0 }}, quitting)
+		result <- err
+	}()
+	<-reached
+	close(quitting)
+	select {
+	case err := <-result:
+		if !errors.Is(err, syswait.ErrQuitting) {
+			t.Fatalf("OpenAudioOutput = %v, want it to end with the app", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("OpenAudioOutput still waits for CoreAudio")
+	}
+	late = true
+	close(answer)
+	select {
+	case <-disposed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the unit that came late was not disposed of")
 	}
 }

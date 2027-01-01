@@ -11,12 +11,11 @@ import (
 func TestLayoutSpringPhysicsDampingRegimes(t *testing.T) {
 	run := func(dampingRatio float64) (peak core.Points, settle time.Duration, monotonic bool) {
 		var move *core.Signal[bool]
-		var cx0 *core.Scope
+		box := &core.Ref{}
 		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-			cx0 = cx
 			move = core.NewSignal(cx, false)
 			return core.View{Style: core.Style{Width: core.Pt(400), Height: core.Pt(200)}, Children: []core.Node{
-				core.View{TestID: "box", StyleFunc: func() core.Style {
+				core.View{Ref: box, TestID: "box", StyleFunc: func() core.Style {
 					left := core.Pt(0)
 					if move.Get() {
 						left = core.Pt(200)
@@ -26,7 +25,7 @@ func TestLayoutSpringPhysicsDampingRegimes(t *testing.T) {
 			}}
 		}, nsgotest.ManualFrames())
 
-		cx0.AnimateLayout(core.LayoutAnimation{
+		box.AnimateLayout(core.LayoutAnimation{
 			Update: &core.LayoutTransition{
 				Curve:        core.LayoutSpring,
 				Response:     250 * time.Millisecond,
@@ -38,13 +37,13 @@ func TestLayoutSpringPhysicsDampingRegimes(t *testing.T) {
 		move.Set(true)
 		app.Settle()
 
-		box := app.Find("id:box")
-		if box.Frame.Origin.X != 200 || box.ShownFrame.Origin.X != 0 {
-			t.Fatalf("at start: Frame=%v ShownFrame=%v", box.Frame, box.ShownFrame)
+		v := app.Find("id:box")
+		if v.Frame.Origin.X != 200 || v.ShownFrame.Origin.X != 0 {
+			t.Fatalf("at start: Frame=%v ShownFrame=%v", v.Frame, v.ShownFrame)
 		}
 
 		monotonic = true
-		prev := box.ShownFrame.Origin.X
+		prev := v.ShownFrame.Origin.X
 		const step = 10 * time.Millisecond
 		for elapsed := step; elapsed <= 3*time.Second; elapsed += step {
 			app.Advance(step)
@@ -90,14 +89,13 @@ func TestLayoutSpringPhysicsDampingRegimes(t *testing.T) {
 func TestLayoutSpringRetargetPreservesVelocity(t *testing.T) {
 	type pos struct{ x, y core.Points }
 	var target *core.Signal[pos]
-	var cx0 *core.Scope
+	box := &core.Ref{}
 	spring := core.LayoutTransition{Curve: core.LayoutSpring, Response: 300 * time.Millisecond, DampingRatio: 1}
 
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		cx0 = cx
 		target = core.NewSignal(cx, pos{0, 0})
 		return core.View{Style: core.Style{Width: core.Pt(500), Height: core.Pt(300)}, Children: []core.Node{
-			core.View{TestID: "box", StyleFunc: func() core.Style {
+			core.View{Ref: box, TestID: "box", StyleFunc: func() core.Style {
 				p := target.Get()
 				return core.Style{Position: core.Absolute, Left: core.Pt(p.x), Top: core.Pt(p.y), Width: core.Pt(50), Height: core.Pt(50)}
 			}},
@@ -105,7 +103,7 @@ func TestLayoutSpringRetargetPreservesVelocity(t *testing.T) {
 	}, nsgotest.ManualFrames())
 
 	// Launch rightward toward X = 300.
-	cx0.AnimateLayout(core.LayoutAnimation{Update: &spring})
+	box.AnimateLayout(core.LayoutAnimation{Update: &spring})
 	target.Set(pos{300, 0})
 	app.Settle()
 
@@ -117,7 +115,7 @@ func TestLayoutSpringRetargetPreservesVelocity(t *testing.T) {
 	}
 
 	// Retarget back to X = 0 and down to Y = 150 while moving fast in +X.
-	cx0.AnimateLayout(core.LayoutAnimation{Update: &spring})
+	box.AnimateLayout(core.LayoutAnimation{Update: &spring})
 	target.Set(pos{0, 150})
 	app.Settle()
 
@@ -151,10 +149,10 @@ func TestLayoutSpringSettlesOnPressAndSnapsWithReduceMotion(t *testing.T) {
 
 	// Default (non-ManualFrames): Press advances until the spring settles.
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		moved := core.NewSignal(cx, false)
+		moved, button := core.NewSignal(cx, false), &core.Ref{}
 		return core.View{Style: core.Style{Width: core.Pt(300), Height: core.Pt(100)}, Children: []core.Node{
-			core.View{TestID: "go", OnPress: func(core.PressEvent) {
-				cx.AnimateLayout(core.LayoutAnimation{Update: &spring})
+			core.View{Ref: button, TestID: "go", OnPress: func(core.PressEvent) {
+				button.AnimateLayout(core.LayoutAnimation{Update: &spring})
 				moved.Set(true)
 			}, StyleFunc: func() core.Style {
 				x := core.Pt(0)
@@ -172,10 +170,10 @@ func TestLayoutSpringSettlesOnPressAndSnapsWithReduceMotion(t *testing.T) {
 
 	// Reduced motion snaps immediately even under ManualFrames.
 	reduced := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		moved := core.NewSignal(cx, false)
+		moved, button := core.NewSignal(cx, false), &core.Ref{}
 		return core.View{Style: core.Style{Width: core.Pt(300), Height: core.Pt(100)}, Children: []core.Node{
-			core.View{TestID: "go", OnPress: func(core.PressEvent) {
-				cx.AnimateLayout(core.LayoutAnimation{Update: &spring})
+			core.View{Ref: button, TestID: "go", OnPress: func(core.PressEvent) {
+				button.AnimateLayout(core.LayoutAnimation{Update: &spring})
 				moved.Set(true)
 			}, StyleFunc: func() core.Style {
 				x := core.Pt(0)
@@ -189,5 +187,52 @@ func TestLayoutSpringSettlesOnPressAndSnapsWithReduceMotion(t *testing.T) {
 	reduced.Press("id:go")
 	if v := reduced.Find("id:go"); v.ShownFrame.Origin.X != 120 {
 		t.Fatalf("ShownFrame with ReduceMotion = %v, want immediate snap to 120", v.ShownFrame)
+	}
+}
+
+func TestLayoutSpringOnEndWaitsForLongTravel(t *testing.T) {
+	spring := core.LayoutTransition{Curve: core.LayoutSpring, Response: 180 * time.Millisecond, DampingRatio: 1}
+	box := &core.Ref{}
+	var move *core.Signal[bool]
+	var endedAt []time.Duration
+	var start time.Time
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		move = core.NewSignal(cx, false)
+		return core.View{Style: core.Style{Width: core.Pt(100), Height: core.Pt(4000)}, Children: []core.Node{
+			core.View{Ref: box, TestID: "box", StyleFunc: func() core.Style {
+				h := core.Pt(100)
+				if move.Get() {
+					h = core.Pt(3100)
+				}
+				return core.Style{Width: core.Pt(100), Height: h}
+			}},
+		}}
+	}, nsgotest.ManualFrames())
+	start = app.Clock.Now()
+
+	box.AnimateLayout(core.LayoutAnimation{
+		Update: &spring,
+		OnEnd: func() {
+			endedAt = append(endedAt, app.Clock.Now().Sub(start))
+		},
+	})
+	move.Set(true)
+	app.Settle()
+	app.Advance(280 * time.Millisecond)
+	if len(endedAt) != 0 {
+		t.Fatalf("OnEnd fired by 280ms, before the 3000 pt spring settled")
+	}
+	if h := app.Find("id:box").ShownFrame.Size.Height; h == 3100 {
+		t.Fatalf("view already showed 3100 high by 280ms")
+	}
+	app.Advance(200 * time.Millisecond)
+	if len(endedAt) != 1 {
+		t.Fatalf("OnEnd ran %d times by 480ms, want 1", len(endedAt))
+	}
+	if endedAt[0] < 380*time.Millisecond {
+		t.Fatalf("OnEnd ran at %v, before the 3000 pt spring settled", endedAt[0])
+	}
+	if got := app.Find("id:box").ShownFrame.Size.Height; got != 3100 {
+		t.Fatalf("view showed %v high after OnEnd, want 3100", got)
 	}
 }

@@ -23,7 +23,7 @@ curl -fsSL https://github.com/me/hello/releases/latest/download/install.sh | sh 
 irm https://github.com/me/hello/releases/latest/download/install.ps1 | iex         # Windows
 ```
 
-Los scripts comprueban las sumas y luego usan la imagen de disco, el gestor de paquetes de Linux o el instalador silencioso de Windows. `HELLO_VERSION=1.1.0` (el nombre de tu app en mayúsculas) elige una versión.
+Los scripts comprueban las sumas y luego usan la imagen de disco, el gestor de paquetes de Linux o el instalador silencioso de Windows. `HELLO_VERSION=1.1.0` (el nombre de tu app en mayúsculas) elige una versión. Los scripts cubren todos los sistemas de escritorio de `build.targets`; si varias máquinas compilan cada una una parte con `-target`, basta con subir los scripts de cualquiera de ellas.
 
 ## Publicar en itch.io
 

@@ -1,6 +1,7 @@
-name: Gallery
-id: dev.oneo.nsgo.gallery
-version: 0.1.0
+name: NSGoGallery
+id: dev.nsgo.gallery
+version: 1.0.0
+build_number: 6
 
 dev:
   target: native

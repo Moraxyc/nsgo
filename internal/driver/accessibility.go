@@ -238,3 +238,13 @@ func (p *ViewProps) ControlsList() []NodeID {
 	}
 	return *p.Controls
 }
+
+// IsRow reports whether r is a row, or a cell, of a role that HoldsRows.
+func (r Role) IsRow() bool {
+	return r == RoleOption || r == RoleTreeItem || r == RoleRow || r == RoleCell
+}
+
+// HoldsRows reports whether a view of r may keep the keyboard focus while its keys act on a row in it.
+func (r Role) HoldsRows() bool {
+	return r == RoleListbox || r == RoleTree || r == RoleGrid || r == RoleTreeGrid || r == RoleTable
+}

@@ -45,6 +45,7 @@ var (
 	iidTfDisplayAttributeMgr             = parseGUID("8ded7393-5db1-475c-9e71-a39111b0ff67")
 	iidTfSource                          = parseGUID("4ea48a35-60ae-446f-8fd6-e6a8d82459f7")
 	iidTfTextEditSink                    = parseGUID("8127d409-ccd3-4683-967a-b43d5b482bf7")
+	iidTfKeyTraceEventSink               = parseGUID("1cd4c13b-1c36-4191-a70a-7f3e611f367d")
 	iidTfContextComposition              = parseGUID("d40c8aae-ac92-4fc7-9a11-0ee0e23aa39b")
 	iidTfContextOwnerCompositionServices = parseGUID("86462810-593b-4916-9764-19c08e9ce110")
 	iidTfRangeACP                        = parseGUID("057a6296-029b-4154-b79a-0d461d4ea94c")
@@ -60,9 +61,18 @@ var (
 		syscall.NewCallback(tsfSinkRelease),
 		syscall.NewCallback(tsfSinkOnEndEdit),
 	}
+	// tsfKeySinkVtbl is ITfKeyTraceEventSink's.
+	tsfKeySinkVtbl = [5]uintptr{
+		syscall.NewCallback(tsfKeySinkQueryInterface),
+		syscall.NewCallback(tsfKeySinkAddRef),
+		syscall.NewCallback(tsfKeySinkRelease),
+		syscall.NewCallback(tsfKeySinkOnKeyTraceDown),
+		syscall.NewCallback(tsfKeySinkOnKeyTraceUp),
+	}
 
-	tsfSinksMu sync.Mutex
-	tsfSinks   = map[*tsfSink]struct{}{}
+	tsfSinksMu  sync.Mutex
+	tsfSinks    = map[*tsfSink]struct{}{}
+	tsfKeySinks = map[*tsfKeySink]struct{}{}
 )
 
 // Methods of the TSF interfaces (msctf.h), after IUnknown's three.
@@ -567,6 +577,9 @@ func tfColor(c tfDAColor) driver.Color {
 // as ime shows IMM32's, or ends it when ended says the field gave up the
 // focus. A composition IMM32 shows keeps it.
 func (in *textInput) applyTSFComposition(ended bool) {
+	if ended {
+		defer in.endKeyWait()
+	}
 	re := in.re
 	if re == nil {
 		return

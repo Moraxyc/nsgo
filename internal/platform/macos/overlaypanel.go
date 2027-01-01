@@ -65,6 +65,11 @@ type overlayPanel struct {
 	// ordering suppresses AppKit's automatic initial key-view selection while
 	// the panel is being attached or ordered on screen.
 	ordering bool
+	// detached says the panel shows over every app's windows while its own
+	// app is inactive (detach), rather than as owner's child window.
+	detached bool
+	// menuPress is the surface's menuPress as the panel opened.
+	menuPress uint
 }
 
 // registerOverlayPanels registers the panel's and its host's classes.
@@ -144,6 +149,9 @@ func (s *surface) syncOverlayPanels() {
 	for _, p := range overlayPanels {
 		if p.s == s {
 			p.place()
+			if p.detached && s.canOrderOverlay() {
+				p.attach()
+			}
 		}
 	}
 	followOverlayPanels()
@@ -164,7 +172,7 @@ func showsBeyond(v *view) bool { return v.viewProps().BeyondWindow && !v.viewSty
 func (p *overlayPanel) keeps(root *view) bool {
 	v := p.v
 	return root != nil && views[v.native] == v && v.up == root && p.s.window == p.owner &&
-		v.native.Send(selSuperview) == p.host && showsBeyond(v)
+		v.native.Send(selSuperview) == p.host && showsBeyond(v) && (!p.detached || p.s.onScreen())
 }
 
 type nsEdgeInsets struct {
@@ -224,9 +232,55 @@ func (s *surface) canOrderOverlay() bool {
 	return !s.tracksAppActivation() || s.env.Lifecycle == driver.LifecycleActive && objc.Send[bool](nsApp(), sel("isActive"))
 }
 
+// askedForMenu notes a secondary click that asks for a context menu. It
+// leaves an inactive app inactive, as AppKit's own menus do, so the menu
+// opens in a detached panel instead of waiting for activation.
+func (s *surface) askedForMenu() {
+	if s.canOrderOverlay() {
+		return
+	}
+	s.menuPresses++
+	s.menuPress = s.menuPresses
+}
+
+// onScreen reports whether the window shows on the space in front. A
+// detached panel does not follow its window off screen by itself.
+func (s *surface) onScreen() bool {
+	return s.window != 0 && objc.Send[bool](s.window, sel("isVisible")) && objc.Send[bool](s.window, sel("isOnActiveSpace"))
+}
+
+// attach makes p's panel a child window of its owner, which stays above it
+// and moves with it.
+func (p *overlayPanel) attach() {
+	const above = 1
+	prev := p.ordering
+	p.ordering = true
+	if p.detached {
+		p.detached = false
+		p.panel.Send(sel("setLevel:"), objc.Send[int](p.owner, sel("level")))
+	}
+	// AppKit shows the child above its owner. Ordering it to the front
+	// as well would raise the owner over other windows on hover.
+	p.owner.Send(sel("addChildWindow:ordered:"), p.panel, above)
+	p.ordering = prev
+}
+
+// detach shows p's panel at the level of the system's menus, over the
+// active app's windows too. It is no child window yet, since ordering one
+// would raise its owner.
+func (p *overlayPanel) detach() {
+	const popUpMenuLevel = 101
+	prev := p.ordering
+	p.ordering, p.detached = true, true
+	p.panel.Send(sel("setLevel:"), max(popUpMenuLevel, objc.Send[int](p.owner, sel("level"))))
+	p.panel.Send(sel("orderFrontRegardless"))
+	p.ordering = prev
+}
+
 // openOverlayPanel moves overlay v of root into a panel of its own.
 func (s *surface) openOverlayPanel(root, v *view) {
-	if !s.canOrderOverlay() {
+	active := s.canOrderOverlay()
+	if !active && (s.menuPress == 0 || !s.onScreen()) {
 		if v.events.Has(driver.EventPressOutside) {
 			waitingOutside[s] = true
 		}
@@ -253,7 +307,7 @@ func (s *surface) openOverlayPanel(root, v *view) {
 	host := objc.ID(classOverlayHost).Send(selAlloc).Send(sel("initWithFrame:"), apple.Rect(0, 0, 1, 1))
 	panel.Send(sel("setContentView:"), host)
 	host.Send(selRelease)
-	p := &overlayPanel{s: s, v: v, owner: s.window, panel: panel, host: host}
+	p := &overlayPanel{s: s, v: v, owner: s.window, panel: panel, host: host, menuPress: s.menuPress}
 	// A view of the overlay that has the focus already, focused as it
 	// opened, keeps it in the panel (along with its selection for inputs).
 	focused := s.firstResponder()
@@ -272,12 +326,11 @@ func (s *surface) openOverlayPanel(root, v *view) {
 	overlayPanels = append(overlayPanels, p)
 	p.place()
 	v.reblendSubtree()
-	// A child window stays above its parent and moves with it.
-	const above = 1
-	p.ordering = true
-	s.window.Send(sel("addChildWindow:ordered:"), panel, above)
-	panel.Send(sel("orderFront:"), objc.ID(0))
-	p.ordering = false
+	if active {
+		p.attach()
+	} else {
+		p.detach()
+	}
 	if focused != 0 {
 		prev := s.focusRequest
 		s.focusRequest = true
@@ -321,6 +374,11 @@ func (p *overlayPanel) close() {
 	// Detach from overlayPanels before AppKit calls (makeKeyWindow, orderOut:)
 	// that synchronously post window notifications and re-enter syncOverlayPanels.
 	overlayPanels = slices.DeleteFunc(overlayPanels, func(q *overlayPanel) bool { return q == p })
+	// The menu's last panel ends what its click allowed, unless another
+	// click has asked for a menu since.
+	if p.menuPress == s.menuPress && !slices.ContainsFunc(overlayPanels, func(q *overlayPanel) bool { return q.s == s }) {
+		s.menuPress = 0
+	}
 	prevSuppress := s.suppressImplicitFocus
 	s.suppressImplicitFocus = true
 	defer func() { s.suppressImplicitFocus = prevSuppress }()
@@ -341,7 +399,7 @@ func (p *overlayPanel) close() {
 			}
 		}
 	}
-	if p.owner != 0 {
+	if p.owner != 0 && !p.detached {
 		p.owner.Send(sel("removeChildWindow:"), panel)
 	}
 	s.notePanelClosed(objc.Send[int](panel, sel("windowNumber")))
@@ -709,7 +767,8 @@ func windowEditingIn(w objc.ID) bool {
 
 // keyToOverlayPanel hands key event event, which the surface's window got, to the
 // view of a popup that has the keyboard focus while its panel is not key,
-// and reports whether it did.
+// and reports whether it did. An editor knows an Edit menu shortcut by its
+// action, not as a key, and the menu would send it to the key window's.
 func (s *surface) keyToOverlayPanel(event objc.ID) bool {
 	w := s.focusWindow()
 	if w == s.window || objc.Send[bool](w, sel("isKeyWindow")) {
@@ -721,7 +780,15 @@ func (s *surface) keyToOverlayPanel(event objc.ID) bool {
 	}
 	const keyDown = 10
 	if objc.Send[uint](event, sel("type")) == keyDown {
-		first.Send(sel("keyDown:"), event)
+		if windowEditingIn(w) {
+			if action := editAction(keyName(event), objc.Send[uint](event, sel("modifierFlags"))); action != "" {
+				first.Send(sel("tryToPerform:with:"), sel(action), objc.ID(0))
+				return true
+			}
+		}
+		if !passContextMenuKey(first, event) {
+			first.Send(sel("keyDown:"), event)
+		}
 	} else {
 		first.Send(sel("keyUp:"), event)
 	}
@@ -772,6 +839,10 @@ func followOverlayPanels() {
 		local.Release()
 		followPointer()
 	}
+	if testInputFilter != nil {
+		// A test's overlays hear its own presses, not the user's in another app.
+		return
+	}
 	var lastPress objc.ID
 	var lastTime float64
 	global := objcblock.New(func(_ objc.Block, event objc.ID) {
@@ -817,11 +888,12 @@ func followPointer() {
 		if p.owner == 0 {
 			continue
 		}
-		loc := objc.Send[apple.CGPoint](p.owner, sel("convertPointFromScreen:"), screen)
+		at := screen
 		if p.s.testPointer != nil {
 			// A test's pointer, which its events carry.
-			loc = *p.s.testPointer
+			at = *p.s.testPointer
 		}
+		loc := objc.Send[apple.CGPoint](p.owner, sel("convertPointFromScreen:"), at)
 		takes := p.takesPointer(loc)
 		if objc.Send[bool](p.panel, sel("ignoresMouseEvents")) == takes {
 			p.panel.Send(sel("setIgnoresMouseEvents:"), !takes)

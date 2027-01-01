@@ -193,8 +193,10 @@ func portalFileResult(code uint32, uris []string) (paths []string, why string) {
 		return nil, driver.NoFileChooser
 	}
 	for _, uri := range uris {
-		if u, err := url.Parse(uri); err == nil && u.Scheme == "file" && u.Path != "" {
-			paths = append(paths, u.Path)
+		if u, err := url.Parse(uri); err == nil && u.Scheme == "file" {
+			if path, err := driver.FileURLPath(u, false); err == nil {
+				paths = append(paths, path)
+			}
 		}
 	}
 	if len(paths) == 0 {

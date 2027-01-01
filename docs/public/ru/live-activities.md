@@ -13,6 +13,7 @@ Live Activity следит за событием по ходу дела, нап�
 live_activities:
   enabled: true
   # frequent_updates: true   # iOS: more updates than the system's budget, as the user allows
+  # push: false              # iOS: only the app updates its activities, no server does, so nsgo sign leaves the push capability out
 ```
 
 ## Запуск, обновление и завершение

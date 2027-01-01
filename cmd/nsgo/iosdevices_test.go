@@ -50,11 +50,16 @@ func iosDevicesProject(t *testing.T, devices string) *project {
 
 // fakeXcode answers the commands that build an iOS bundle's parts, writing what they would, and hands each actool command to compile.
 func fakeXcode(t *testing.T, compile func(args []string)) context.Context {
+	return fakeXcodeVersion(t, "27.0", compile)
+}
+
+// fakeXcodeVersion is fakeXcode whose actool is of Xcode version.
+func fakeXcodeVersion(t *testing.T, version string, compile func(args []string)) context.Context {
 	return withProcessRunner(t, func(_ context.Context, cmd processCommand) ([]byte, error) {
 		line := cmd.name + " " + strings.Join(cmd.args, " ")
 		switch {
 		case line == "xcrun actool --version":
-			return actoolVersionPlist("27.0"), nil
+			return actoolVersionPlist(version), nil
 		case strings.HasPrefix(line, "xcrun actool --compile"):
 			compile(cmd.args)
 			if err := os.WriteFile(filepath.Join(actoolArg(cmd.args, "--compile"), "Assets.car"), []byte("car"), 0o644); err != nil {

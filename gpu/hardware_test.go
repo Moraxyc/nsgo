@@ -987,13 +987,13 @@ func TestHardwareRendererFirstFromGoroutine(t *testing.T) {
 // failingHeadless reports what Metal does with a pipeline whose shader does not compile: the compile error when the pipeline is made, then a missing pipeline for each pass that sets it.
 type failingHeadless struct{ emit func(*driver.GPUEvent) }
 
-func (h *failingHeadless) NewGPUHeadless(cfg driver.GPUViewConfig, width, height int, emit func(*driver.GPUEvent)) (driver.GPUHeadless, error) {
+func (h *failingHeadless) NewGPUHeadless(cfg driver.GPUViewConfig, width, height int, _ bool, emit func(*driver.GPUEvent)) (driver.GPUHeadless, error) {
 	h.emit = emit
 	return h, nil
 }
 
-func (h *failingHeadless) NewGPUHeadlessCompute(cfg driver.GPUViewConfig, emit func(*driver.GPUEvent)) (driver.GPUHeadless, error) {
-	return h.NewGPUHeadless(cfg, 1, 1, emit)
+func (h *failingHeadless) NewGPUHeadlessCompute(cfg driver.GPUViewConfig, software bool, emit func(*driver.GPUEvent)) (driver.GPUHeadless, error) {
+	return h.NewGPUHeadless(cfg, 1, 1, software, emit)
 }
 
 func (h *failingHeadless) Ready() *driver.GPUEvent {
@@ -1114,7 +1114,7 @@ func TestComputeOnlyDeviceRefusesDrawing(t *testing.T) {
 		}
 	}
 	t.Run("software", func(t *testing.T) {
-		sr := gpu.NewSoftwareRendererWithFeatures(1, 1, gpu.FormatUndefined, gpu.Features{Compute: true, StorageBuffers: true, ComputeOnly: true})
+		sr := gpu.NewSoftwareRendererFromConfig(1, 1, gpu.SoftwareRendererConfig{Features: &gpu.Features{Compute: true, StorageBuffers: true, ComputeOnly: true}})
 		t.Cleanup(sr.Close)
 		check(t, sr.Device(), sr.LastError)
 	})

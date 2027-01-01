@@ -46,7 +46,7 @@ func (c *canvasPlayer) atlas(op *driver.DrawOp) {
 		return
 	}
 	if imgSrc.Offscreen != nil {
-		c.atlasImages(op, sprites)
+		c.composed(func() { c.atlasImages(op, sprites) })
 		return
 	}
 	effSrc := *imgSrc
@@ -60,10 +60,15 @@ func (c *canvasPlayer) atlas(op *driver.DrawOp) {
 	if bitmap == nil {
 		return
 	}
-	scale := float32(s.pic.width) / max(float32(natural(s).Width), 1e-3)
-	if c.batchAtlas(bitmap, sprites, scale, s.pic.width, s.pic.height, op.Sampling()) {
+	kx, ky := s.pixelScales(effSrc)
+	if c.batchAtlas(bitmap, sprites, kx, ky, s.pic.width, s.pic.height, op.Sampling()) {
 		return
 	}
+	c.composed(func() { c.atlasParts(op, sprites, s, bitmap, kx, ky) })
+}
+
+// atlasParts draws each sprite as a part of bitmap, s's picture, kx and ky of whose pixels make a point.
+func (c *canvasPlayer) atlasParts(op *driver.DrawOp, sprites driver.AtlasSprites, s *imageSlot, bitmap *comObject, kx, ky float32) {
 	var tintedBitmaps map[driver.Color]*comObject
 	defer func() {
 		for _, bmp := range tintedBitmaps {
@@ -95,8 +100,9 @@ func (c *canvasPlayer) atlas(op *driver.DrawOp) {
 				tintedBitmaps[rgbTint] = bmp
 			}
 		}
-		source, dest := atlasRects(sprite, scale)
+		source, dest := atlasRects(sprite, kx, ky)
 		transform := atlasMatrix(sprite.Transform).then(c.st.ctm)
+		c.hold(bmp)
 		c.paintBitmap(bmp, source, dest, c.st.alpha*spriteAlpha, transform, op.Sampling())
 	}
 }
@@ -122,13 +128,13 @@ func atlasMatrix(t driver.AtlasTransform) matrix {
 	return matrix{float64(t.A), float64(t.B), float64(t.C), float64(t.D), float64(t.TX), float64(t.TY)}
 }
 
-func atlasRects(sprite driver.AtlasSprite, scale float32) (source, dest rectF) {
+func atlasRects(sprite driver.AtlasSprite, kx, ky float32) (source, dest rectF) {
 	r := sprite.Rect
 	w, h := float32(r.Size.Width), float32(r.Size.Height)
-	return canvasImageCrop(float32(r.Origin.X), float32(r.Origin.Y), w, h, scale), rectF{0, 0, w, h}
+	return canvasImageCrop(float32(r.Origin.X), float32(r.Origin.Y), w, h, kx, ky), rectF{0, 0, w, h}
 }
 
-func (c *canvasPlayer) batchAtlas(bitmap *comObject, sprites driver.AtlasSprites, scale float32, width, height int, sampling driver.ImageSampling) bool {
+func (c *canvasPlayer) batchAtlas(bitmap *comObject, sprites driver.AtlasSprites, kx, ky float32, width, height int, sampling driver.ImageSampling) bool {
 	st := c.st
 	sh := st.shadow
 	if st.composite != driver.CompositeSourceOver || visible(sh.Color) && (sh.X != 0 || sh.Y != 0 || sh.R() != 0) {
@@ -149,7 +155,7 @@ func (c *canvasPlayer) batchAtlas(bitmap *comObject, sprites driver.AtlasSprites
 		if sa == 0 {
 			continue
 		}
-		native, mirrored, ok := nativeAtlasSprite(sprite, canvas, scale, c.p.scale, width, height)
+		native, mirrored, ok := nativeAtlasSprite(sprite, canvas, kx, ky, c.p.scale, width, height)
 		if !ok {
 			return false
 		}
@@ -196,8 +202,8 @@ func (c *canvasPlayer) batchAtlas(bitmap *comObject, sprites driver.AtlasSprites
 	return true
 }
 
-func nativeAtlasSprite(sprite driver.AtlasSprite, canvas matrix, scale, dpiScale float32, width, height int) (atlasBatchSprite, bool, bool) {
-	source, dest := atlasRects(sprite, scale)
+func nativeAtlasSprite(sprite driver.AtlasSprite, canvas matrix, kx, ky, dpiScale float32, width, height int) (atlasBatchSprite, bool, bool) {
+	source, dest := atlasRects(sprite, kx, ky)
 	if !(source.left >= 0 && source.top >= 0 && source.right <= float32(width) && source.bottom <= float32(height) &&
 		source.left < source.right && source.top < source.bottom && integralAtlasRect(source, 1)) {
 		return atlasBatchSprite{}, false, false

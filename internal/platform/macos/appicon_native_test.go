@@ -41,6 +41,18 @@ func TestAppIconNative(t *testing.T) {
 		if got := size(); got.Width != 41 {
 			t.Fatalf("an unreadable image changed the icon to %v wide", got.Width)
 		}
+		if !setAppIcon(appIconPNG(t, 1024, color.NRGBA{R: 255, A: 255})) {
+			t.Fatal("AppKit refused a 1024 point PNG")
+		}
+		if got := size(); got.Width != 128 || got.Height != 128 {
+			t.Fatalf("icon %vx%v after a 1024 point image, want 128x128", got.Width, got.Height)
+		}
+		if !setAppIcon(appIconPNGSize(t, 1024, 512, color.NRGBA{G: 255, A: 255})) {
+			t.Fatal("AppKit refused a 1024x512 PNG")
+		}
+		if got := size(); got.Width != 128 || got.Height != 64 {
+			t.Fatalf("icon %vx%v after a 1024x512 image, want 128x64", got.Width, got.Height)
+		}
 		dockProgressCall = 0
 		setDockProgress(driver.TaskProgress{State: driver.TaskProgressNormal, Value: .5, Call: 1})
 		setAppIcon(appIconPNG(t, 43, color.NRGBA{G: 255, A: 255}))
@@ -59,7 +71,12 @@ func TestAppIconNative(t *testing.T) {
 
 func appIconPNG(t *testing.T, side int, c color.NRGBA) []byte {
 	t.Helper()
-	img := image.NewNRGBA(image.Rect(0, 0, side, side))
+	return appIconPNGSize(t, side, side, c)
+}
+
+func appIconPNGSize(t *testing.T, width, height int, c color.NRGBA) []byte {
+	t.Helper()
+	img := image.NewNRGBA(image.Rect(0, 0, width, height))
 	for i := 0; i < len(img.Pix); i += 4 {
 		img.Pix[i], img.Pix[i+1], img.Pix[i+2], img.Pix[i+3] = c.R, c.G, c.B, c.A
 	}

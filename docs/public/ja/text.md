@@ -73,7 +73,7 @@ core.Text{Spans: []core.Span{
 
 テキストはユーザーの文字サイズに従います（`NoFontScaling` を除く）。`MaxFontSizeMultiplier` で上限を設けます。
 
-`FontSmoothing: core.FontSmoothingAntialiased` または `antialiased` クラスは、CSS の `-webkit-font-smoothing: antialiased` と同じく、macOS と Web でグレースケールのアンチエイリアスによる細めのグリフを描きます（macOS の入力欄はシステムの描画のままです）。テキストはこれを継承し、`FontSmoothingAuto`（`subpixel-antialiased`）でプラットフォームの描画に戻ります。
+`FontSmoothing: core.FontSmoothingAntialiased` または `antialiased` クラスは、CSS の `-webkit-font-smoothing: antialiased` と同じく、macOS（入力欄を含む）と Web でグレースケールのアンチエイリアスによる細めのグリフを描きます。テキストと入力欄はこれを継承し、`FontSmoothingAuto`（`subpixel-antialiased`）でプラットフォームの描画に戻ります。
 
 ## 選択
 

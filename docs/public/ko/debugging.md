@@ -103,7 +103,7 @@ nsgo dev -target web -preview ./components
 
 빌드 실패나 렌더링 중 패닉은 앱 위에 표시되고, 복사와 다시 빌드 버튼이 있습니다. Command+R(다른 곳에서는 Control+R)로 언제든 다시 빌드합니다. `log.Print` 출력은 터미널에 나옵니다.
 
-`nsgo check`는 앱을 검사하고, `-target all`은 Mac에서 모든 플랫폼을 검사합니다.
+`nsgo check`는 앱을 검사하고 카탈로그를 확인하며, 알 수 없는 정적 Tailwind 클래스를 경고하고, `nsgo.yaml`에 선언되거나 `-target`으로 전달된 대상에서 미지원 또는 부분 지원으로 표시된 NSGo API를 가드 없이 사용할 때도 경고합니다. 의도적인 사용은 Go 빌드 태그, 런타임 검사(`cx.Env().HasWebView()`, `desktop.IsAvailable(cx)`, `cx.Env().OS()`, `runtime.GOOS`, `core.Show` 등) 또는 `// nsgo:allow-capability` 주석으로 보호하세요. 플래그 앞에 여러 경로(각각 디렉터리 또는 `dir/...` 트리)를 지정하면 같은 모듈에 속한 경우 함께 검사하고 그렇지 않으면 차례로 검사합니다. `-target all`은 Mac에서 모든 플랫폼을 검사하고, `-format json`은 진행 표시 줄을 stderr에 유지한 채 모든 오류와 경고를 하나의 JSON 문서(`version`, `ok`, `root`, `errors`, `warnings`, `diagnostics`)로 stdout에 출력합니다.
 
 ### Apple 패키지의 로그
 

@@ -22,6 +22,9 @@ func TestTextIMECorpus(t *testing.T) {
 			HardwareKeyboard: true,
 		}))
 	})
+	t.Run("inline", func(t *testing.T) {
+		RunTextIMECorpus(t, InlineComposition())
+	})
 }
 
 type imeOutcomeTB struct {

@@ -1348,10 +1348,12 @@ func glAdapterInfo(es bool) driver.GPUAdapterInfo {
 	if glGetString == nil {
 		return driver.GPUAdapterInfo{API: api}
 	}
+	renderer := goString(glGetString(gpuGLRenderer))
 	return driver.GPUAdapterInfo{
 		API:         api,
 		Vendor:      goString(glGetString(gpuGLVendor)),
-		Description: goString(glGetString(gpuGLRenderer)),
+		Description: renderer,
+		Software:    driver.IsSoftwareGPU(renderer),
 	}
 }
 

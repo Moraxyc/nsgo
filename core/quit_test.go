@@ -73,6 +73,52 @@ func TestQuitRequestRunsNewestFirstAndCanCancel(t *testing.T) {
 	}
 }
 
+func TestQuitRequestReportsRestartKind(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		ev        *driver.Event
+		request   bool
+		restart   bool
+		forced    bool
+		item      driver.ItemKind
+		restarted bool
+	}{
+		{"user", &driver.Event{Kind: driver.EventQuitRequest, Count: 21}, false, false, false, driver.ItemQuitResponse, false},
+		{"forced", &driver.Event{Kind: driver.EventQuitRequest, Count: 22, Forced: true}, false, false, true, driver.ItemQuitResponse, false},
+		{"restart", nil, true, true, false, driver.ItemQuit, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			restarting.Store(nil)
+			t.Cleanup(func() { restarting.Store(nil) })
+			var root *Scope
+			var gotRestart, gotForced bool
+			h := newHost(t, Size{Width: 100, Height: 100}, func(cx *Scope) Node {
+				root = cx
+				cx.OnQuitRequest(func(q *QuitRequest) {
+					gotRestart, gotForced = q.Restart(), q.Forced()
+				})
+				return View{}
+			})
+			h.commit()
+			if tc.request {
+				root.RequestRestart()
+			} else {
+				h.tree.Dispatch(*tc.ev)
+			}
+			b := h.tree.Commit()
+			if gotRestart != tc.restart || gotForced != tc.forced {
+				t.Fatalf("handler saw restart=%v forced=%v, want restart=%v forced=%v", gotRestart, gotForced, tc.restart, tc.forced)
+			}
+			if it := command(b, tc.item); it == nil || !it.On {
+				t.Fatalf("%s command = %+v, want On", tc.item, it)
+			}
+			if Restarting() != tc.restarted {
+				t.Fatalf("Restarting = %v, want %v", Restarting(), tc.restarted)
+			}
+		})
+	}
+}
+
 func TestRequestRestartMarksTheProcessOnlyAfterApproval(t *testing.T) {
 	restarting.Store(nil)
 	t.Cleanup(func() { restarting.Store(nil) })
@@ -82,6 +128,9 @@ func TestRequestRestartMarksTheProcessOnlyAfterApproval(t *testing.T) {
 	h := newHost(t, Size{Width: 100, Height: 100}, func(c *Scope) Node {
 		cx = c
 		cx.OnQuitRequest(func(q *QuitRequest) {
+			if !q.Restart() || q.Forced() {
+				t.Errorf("restart request: restart=%v forced=%v", q.Restart(), q.Forced())
+			}
 			if cancel {
 				q.Cancel()
 			} else {
@@ -121,6 +170,9 @@ func TestRequestRestartWithMarksTheProcessOnlyAfterApproval(t *testing.T) {
 	h := newHost(t, Size{Width: 100, Height: 100}, func(c *Scope) Node {
 		cx = c
 		cx.OnQuitRequest(func(q *QuitRequest) {
+			if !q.Restart() || q.Forced() {
+				t.Errorf("restart request: restart=%v forced=%v", q.Restart(), q.Forced())
+			}
 			if cancel {
 				q.Cancel()
 			} else {

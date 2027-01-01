@@ -2,6 +2,7 @@ package vt
 
 import (
 	"runtime"
+	"strings"
 	"unsafe"
 )
 
@@ -163,6 +164,7 @@ func (t *Terminal) ScreenPoint(ref *GridRef) (x, y int, found bool) {
 
 // GhosttyPointTag's coordinate systems.
 const (
+	pointActive   = 0
 	pointViewport = 1
 	pointScreen   = 2
 )
@@ -177,6 +179,26 @@ func (t *Terminal) pointOf(ref *GridRef, tag uintptr) (x, y int, found bool) {
 		return 0, 0, false
 	}
 	return int(p.x), int(p.y), true
+}
+
+// LastTextRow returns the last row of the screen with text, 0 its first, among
+// those from row from on, and false when none has any.
+func (t *Terminal) LastTextRow(from int) (int, bool) {
+	cols, rows := t.Size()
+	if from < 0 || from >= rows {
+		return 0, false
+	}
+	var sel Selection
+	if terminalGridRef(t.h, point{tag: pointActive, y: uint32(from)}, &sel.start) != 0 ||
+		terminalGridRef(t.h, point{tag: pointActive, x: uint16(cols - 1), y: uint32(rows - 1)}, &sel.end) != 0 {
+		return 0, false
+	}
+	// It leaves out the blank rows at the end, not those before text.
+	text, ok := t.format(&sel, false)
+	if !ok || text == "" {
+		return 0, false
+	}
+	return from + strings.Count(text, "\n"), true
 }
 
 // Ends returns the cells a selection starts and ends at.

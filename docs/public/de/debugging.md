@@ -103,7 +103,7 @@ Wähle Testdaten, eine Sprache, hell oder dunkel, eine Größe und eine Richtung
 
 Ein fehlgeschlagener Build oder ein Panic beim Rendern erscheint über der App, mit Buttons zum Kopieren und erneuten Bauen. Befehl+R (anderswo Strg+R) baut jederzeit neu. Die Ausgabe von `log.Print` erscheint im Terminal.
 
-`nsgo check` prüft die App; `-target all` prüft jede Plattform von einem Mac aus.
+`nsgo check` prüft die App, überprüft Kataloge, warnt vor unbekannten statischen Tailwind-Klassen und warnt, wenn Code eine ungeschützte NSGo-API verwendet, die auf einem in `nsgo.yaml` deklarierten (oder an `-target` übergebenen) Ziel als nicht unterstützt oder teilweise unterstützt markiert ist; sichere beabsichtigte Verwendungen mit Go-Build-Tags, Laufzeitprüfungen (etwa `cx.Env().HasWebView()`, `desktop.IsAvailable(cx)`, `cx.Env().OS()`, `runtime.GOOS` oder `core.Show`) oder einem Kommentar `// nsgo:allow-capability` ab. Mehrere Pfade vor seinen Flags (jeweils ein Verzeichnis oder ein `dir/...`-Baum) werden gemeinsam geprüft, wenn sie ein Modul teilen, andernfalls nacheinander. `-target all` prüft jede Plattform von einem Mac aus, und `-format json` gibt alle Fehler und Warnungen als ein einzelnes JSON-Dokument auf stdout aus (`version`, `ok`, `root`, `errors`, `warnings`, `diagnostics`), während Fortschrittszeilen auf stderr bleiben.
 
 ### Logs paketierter Apple-Apps
 

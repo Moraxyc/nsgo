@@ -1,0 +1,128 @@
+<test name="column_leaf" use-rounding="false">
+  <viewport width="max-content" height="max-content"/>
+  <input>
+    <div position="absolute" display="flex" flex-direction="column" align-items="center" width="500px" height="400px">
+      <div position="relative" display="flex" flex-grow="1" flex-shrink="1" min-height="0px" max-width="100%" aspect-ratio="1"/>
+    </div>
+  </input>
+  <expectations>
+    <node x="0" y="0" width="500" height="400">
+      <node x="50" y="0" width="400" height="400"/>
+    </node>
+  </expectations>
+</test>
+<test name="row_leaf" use-rounding="false">
+  <viewport width="max-content" height="max-content"/>
+  <input>
+    <div position="absolute" display="flex" align-items="center" width="500px" height="400px">
+      <div position="relative" display="flex" flex-grow="1" flex-shrink="1" min-width="0px" max-height="100%" aspect-ratio="1"/>
+    </div>
+  </input>
+  <expectations>
+    <node x="0" y="0" width="500" height="400">
+      <node x="0" y="0" width="500" height="400"/>
+    </node>
+  </expectations>
+</test>
+<test name="column_flex" use-rounding="false">
+  <viewport width="max-content" height="max-content"/>
+  <input>
+    <div position="absolute" display="flex" flex-direction="column" align-items="center" width="500px" height="400px">
+      <div position="relative" display="flex" flex-grow="1" flex-shrink="1" min-height="0px" max-width="100%" aspect-ratio="1">
+        <div position="relative" display="block" width="10px" height="10px"/>
+      </div>
+    </div>
+  </input>
+  <expectations>
+    <node x="0" y="0" width="500" height="400">
+      <node x="50" y="0" width="400" height="400">
+        <node x="0" y="0" width="10" height="10"/>
+      </node>
+    </node>
+  </expectations>
+</test>
+<test name="row_flex" use-rounding="false">
+  <viewport width="max-content" height="max-content"/>
+  <input>
+    <div position="absolute" display="flex" align-items="center" width="500px" height="400px">
+      <div position="relative" display="flex" flex-grow="1" flex-shrink="1" min-width="0px" max-height="100%" aspect-ratio="1">
+        <div position="relative" display="block" width="10px" height="10px"/>
+      </div>
+    </div>
+  </input>
+  <expectations>
+    <node x="0" y="0" width="500" height="400">
+      <node x="0" y="0" width="500" height="400">
+        <node x="0" y="0" width="10" height="10"/>
+      </node>
+    </node>
+  </expectations>
+</test>
+<test name="column_block" use-rounding="false">
+  <viewport width="max-content" height="max-content"/>
+  <input>
+    <div position="absolute" display="flex" flex-direction="column" align-items="center" width="500px" height="400px">
+      <div position="relative" display="block" flex-grow="1" flex-shrink="1" min-height="0px" max-width="100%" aspect-ratio="1">
+        <div position="relative" display="block" width="10px" height="10px"/>
+      </div>
+    </div>
+  </input>
+  <expectations>
+    <node x="0" y="0" width="500" height="400">
+      <node x="50" y="0" width="400" height="400">
+        <node x="0" y="0" width="10" height="10"/>
+      </node>
+    </node>
+  </expectations>
+</test>
+<test name="row_block" use-rounding="false">
+  <viewport width="max-content" height="max-content"/>
+  <input>
+    <div position="absolute" display="flex" align-items="center" width="500px" height="400px">
+      <div position="relative" display="block" flex-grow="1" flex-shrink="1" min-width="0px" max-height="100%" aspect-ratio="1">
+        <div position="relative" display="block" width="10px" height="10px"/>
+      </div>
+    </div>
+  </input>
+  <expectations>
+    <node x="0" y="0" width="500" height="400">
+      <node x="0" y="0" width="500" height="400">
+        <node x="0" y="0" width="10" height="10"/>
+      </node>
+    </node>
+  </expectations>
+</test>
+<test name="column_grid" use-rounding="false">
+  <viewport width="max-content" height="max-content"/>
+  <input>
+    <div position="absolute" display="flex" flex-direction="column" align-items="center" width="500px" height="400px">
+      <div position="relative" display="grid" flex-grow="1" flex-shrink="1" min-height="0px" max-width="100%" aspect-ratio="1">
+        <div position="relative" display="block" width="10px" height="10px"/>
+      </div>
+    </div>
+  </input>
+  <expectations>
+    <node x="0" y="0" width="500" height="400">
+      <node x="50" y="0" width="400" height="400">
+        <node x="0" y="0" width="10" height="10"/>
+      </node>
+    </node>
+  </expectations>
+</test>
+<test name="row_grid" use-rounding="false">
+  <viewport width="max-content" height="max-content"/>
+  <input>
+    <div position="absolute" display="flex" align-items="center" width="500px" height="400px">
+      <div position="relative" display="grid" flex-grow="1" flex-shrink="1" min-width="0px" max-height="100%" aspect-ratio="1">
+        <div position="relative" display="block" width="10px" height="10px"/>
+      </div>
+    </div>
+  </input>
+  <expectations>
+    <node x="0" y="0" width="500" height="400">
+      <node x="0" y="0" width="500" height="400">
+        <node x="0" y="0" width="10" height="10"/>
+      </node>
+    </node>
+  </expectations>
+</test>

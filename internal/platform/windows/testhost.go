@@ -5,10 +5,7 @@ package windows
 import (
 	"errors"
 	"os"
-	"runtime"
-	"sync"
 	"time"
-	"unsafe"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/internal/testhost"
@@ -40,128 +37,24 @@ func (host) Open(app func(cx *core.Scope) core.Node, o testhost.Options) (testho
 		// Registered before Run registers the engine's teardown, so it runs after the engine has stopped.
 		o.Cleanup(func() { closeTestApp(opened, ended) })
 	}
-	onTestThread(func() {
+	if !onTestThread(func() {
 		w, end := startRun(app, Options{Title: "NSGo test", Width: o.Size.Width, Height: o.Size.Height, Hidden: o.Windows, test: test})
 		if w == nil {
 			end()
 			close(ended)
 			return
 		}
-		testThread.apps = append(testThread.apps, testApp{w: w, end: end, ended: ended})
-	})
+		registerTestApp(w, end, ended)
+	}) {
+		close(ended)
+		return nil, errors.New("the window did not open")
+	}
 	select {
 	case w := <-test.ready:
 		opened = w
 		return &testSurface{w: w, test: test}, nil
 	case <-time.After(20 * time.Second):
 		return nil, errors.New("the window did not open")
-	}
-}
-
-// testThread is the thread the test host's apps run on, as one app's windows do in Run: every app a test opens, a second beside the first too, shares it. The backend keeps its windows, the graphics devices (mainGfx: a single-threaded Direct2D factory and the device context every frame draws with) and what is made on them in package state that one thread owns; two apps on threads of their own painted with them at once and corrupted the heap.
-var testThread struct {
-	start sync.Once
-	// wake is a message-only window that wakes the thread's loop for tasks.
-	wake  uintptr
-	mu    sync.Mutex
-	tasks []func()
-	// apps are the apps running on the thread, on the thread.
-	apps []testApp
-}
-
-// testApp is an app running on testThread: its root window, what ends it (startRun's end), and ended, closed once it has.
-type testApp struct {
-	w     *window
-	end   func()
-	ended chan struct{}
-}
-
-// onTestThread runs fn on testThread, starting the thread the first time.
-func onTestThread(fn func()) {
-	testThread.start.Do(func() {
-		started := make(chan struct{})
-		go func() {
-			runtime.LockOSThread()
-			instance, className := registerClass()
-			const hwndMessage = ^uintptr(2) // HWND_MESSAGE (-3)
-			testThread.wake, _, _ = createWindowExW.Call(0, uintptr(unsafe.Pointer(className)), 0, 0, 0, 0, 0, 0, hwndMessage, 0, instance, 0)
-			close(started)
-			serveTestThread()
-		}()
-		<-started
-	})
-	testThread.mu.Lock()
-	wake := len(testThread.tasks) == 0
-	testThread.tasks = append(testThread.tasks, fn)
-	testThread.mu.Unlock()
-	if wake {
-		postMessageW.Call(testThread.wake, wmRun, 0, 0)
-	}
-}
-
-// serveTestThread serves the messages of every app on testThread, as serveMessages does one app's. An app whose root window is destroyed posts WM_QUIT (onDestroy), which here ends that app alone. The wake window, which wndProc does not know, takes the thread's tasks; they also run after each message, as a modal loop, such as a menu's, hands the wake to the window procedure, which drops it.
-func serveTestThread() {
-	var m msg
-	own := func(*window) bool { return true }
-	serveLoop(func() bool {
-		switch r := nextMessage(&m, own); {
-		case r <= 0:
-			endTestApps()
-		case m.Hwnd == testThread.wake && m.Message == wmRun:
-		default:
-			serveMessage(&m, own)
-		}
-		runTestThreadTasks()
-		return true
-	})
-}
-
-func runTestThreadTasks() {
-	testThread.mu.Lock()
-	tasks := testThread.tasks
-	testThread.tasks = nil
-	testThread.mu.Unlock()
-	for _, fn := range tasks {
-		fn()
-	}
-}
-
-// endTestApps ends the apps whose root window is gone, as Run does once its loop ends.
-func endTestApps() {
-	live := testThread.apps[:0]
-	for _, a := range testThread.apps {
-		if !a.w.destroyed {
-			live = append(live, a)
-			continue
-		}
-		a.w.endMessages()
-		a.end()
-		close(a.ended)
-	}
-	clear(testThread.apps[len(live):])
-	testThread.apps = live
-}
-
-// closeTestApp destroys the windows of a test's app, its root and with it every window the app opened, and waits for the app to end, so no window of a finished test stays behind the next test's.
-func closeTestApp(w *window, ended <-chan struct{}) {
-	if w != nil {
-		select {
-		case <-w.closed:
-		default:
-			w.post(func() {
-				if hwnd := w.hwnd; !w.destroyed && hwnd != 0 {
-					w.destroying = true
-					destroyWindowFn(hwnd)
-					if !w.destroyed {
-						w.onDestroy(hwnd)
-					}
-				}
-			})
-		}
-	}
-	select {
-	case <-ended:
-	case <-time.After(10 * time.Second):
 	}
 }
 

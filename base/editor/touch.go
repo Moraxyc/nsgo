@@ -1,6 +1,8 @@
 package editor
 
 import (
+	"math"
+
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -179,6 +181,32 @@ func (e *ed) hideLoupe() {
 	}
 	e.touch.loupe = false
 	e.box.HideTextLoupe()
+}
+
+// handleUnder reports whether a finger that landed at page on the start's handle (start), or the end's, takes the start's: the two overlap around a short selection, where the one whose middle is nearer takes the finger.
+func (e *ed) handleUnder(start bool, page core.Point) bool {
+	box, ok := e.box.Bounds()
+	if !ok {
+		return start
+	}
+	at := core.Point{X: page.X - box.Origin.X, Y: page.Y - box.Origin.Y}
+	// away is how far at is from the middle of a handle, and whether it is on it.
+	away := func(start bool) (float64, bool) {
+		sel := e.st.primary()
+		p, lift := sel.end(), 0.0
+		if start {
+			p, lift = sel.start(), touchKnobRoom
+		}
+		row := e.st.disp.rowOf(p)
+		h := float64(e.rowHeight(row)) + touchKnobRoom
+		dx, dy := float64(at.X)-float64(e.xOf(p)), float64(at.Y)-(float64(e.rowTop(row))-lift+h/2)
+		return math.Hypot(dx, dy), math.Abs(dx) <= touchHandleWidth/2 && math.Abs(dy) <= h/2
+	}
+	mine, _ := away(start)
+	if its, on := away(!start); on && its < mine {
+		return !start
+	}
+	return start
 }
 
 func (e *ed) beginHandleDrag(start bool, page core.Point) {

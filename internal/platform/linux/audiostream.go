@@ -87,6 +87,7 @@ func openTrackDecoder(uri string) (*trackDecoder, string) {
 	gstObjectUnref(source)
 	if remoteAudio(uri) {
 		patchMP3Stream(pipeline)
+		honorNoProxy(pipeline)
 	}
 	var state int32
 	if gstElementSetState(pipeline, gstStatePlaying) == gstStateChangeFail ||
@@ -221,7 +222,11 @@ func localAudio(source string) string {
 	if err != nil || u.Scheme != "file" {
 		return ""
 	}
-	return u.Path
+	path, err := driver.FileURLPath(u, false)
+	if err != nil {
+		return ""
+	}
+	return path
 }
 
 // trackURI is the URI GStreamer reads a player's source from, as videoFile opens it for GtkMediaFile: an asset under the resource root, a URI as it is, or a file path.

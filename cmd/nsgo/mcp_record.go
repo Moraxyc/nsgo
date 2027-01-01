@@ -31,7 +31,7 @@ import (
 // nsgo mcp records the steps an agent takes and exports them as an nsgotest test. The app's agent answers each step with its nsgotest line (package nsgotest's automation_record.go); the recorder keeps them here, in the tool, as the app starts again on every save and would lose them.
 
 // mcpRecorded are the methods whose lines a recording keeps: the steps, and find and wait, which assert what they found.
-var mcpRecorded = []string{automation.Press, automation.Type, automation.Key, automation.Scroll, automation.Drag, automation.Hover, automation.Menu, automation.Alert, automation.Wait, automation.Find}
+var mcpRecorded = []string{automation.Press, automation.Type, automation.Key, automation.Scroll, automation.Drag, automation.Hover, automation.SelectTab, automation.Menu, automation.Alert, automation.Wait, automation.Find}
 
 // mcpRecorder keeps the lines of the steps an agent took while recording.
 type mcpRecorder struct {

@@ -182,18 +182,29 @@ type ed struct {
 	// wraps says long lines wrap: SoftWrap, or what SoftWrapFunc returns.
 	wraps *core.Signal[bool]
 	// Search.
-	search         Search
-	re             *regexp.Regexp
-	searchErr      string
-	matches        []span
-	scope          []span
-	searchGen      int
-	searchCancel   *atomic.Bool
-	searchStop     func() bool
-	searchComplete bool
-	marks          []mark
-	multiMarks     []int // indices into marks where to.line > from.line, in marks order
-	markReach      int   // max(m.to.line - m.from.line) across marks
+	search            Search
+	re                *regexp.Regexp
+	searchErr         string
+	matches           []span
+	matchSpare        []span
+	lastMatchCap      int
+	curMatchSrc       *Styles
+	curMatchPtr       *core.Style
+	matchRectBuf      [2][]rect
+	matchRectLast     []rect
+	matchRectSpareIdx int
+	scope             []span
+	searchGen         int
+	searchCancel      *atomic.Bool
+	searchStop        func() bool
+	searchComplete    bool
+	marks             []mark
+	multiMarks        []int // indices into marks where to.line > from.line, in marks order
+	markReach         int   // max(m.to.line - m.from.line) across marks
+	marksGen          uint64
+	decoStoreBuf      [2][]Decoration
+	diagStoreBuf      [2][]Diagnostic
+	markStoreIdx      int
 	// strip says the gutter holds its strip of marks, hasShapes that a
 	// decoration hides or replaces its inline range, hasInlays that one
 	// has an Inlay, hasLineBoxes that one styles a line box, hasBlocks
@@ -1816,16 +1827,43 @@ func (e *ed) cancelSearch() {
 	}
 }
 
+func (e *ed) takeMatchBuf() []span {
+	if e.matchSpare != nil {
+		buf := e.matchSpare[:0]
+		e.matchSpare = nil
+		return buf
+	}
+	if e.lastMatchCap > 0 {
+		return make([]span, 0, e.lastMatchCap)
+	}
+	return nil
+}
+
+func (e *ed) putMatchBuf(buf []span) {
+	c := cap(buf)
+	if c == 0 || c > maxMatches*2 {
+		return
+	}
+	if want := min(c, maxMatches); want > e.lastMatchCap {
+		e.lastMatchCap = want
+	}
+	if c >= cap(e.matchSpare) {
+		e.matchSpare = buf[:0]
+	}
+}
+
 func (e *ed) findMatches() {
 	e.cancelSearch()
+	prev := e.matches
 	e.matches = nil
+	e.putMatchBuf(prev)
 	if e.re == nil {
 		e.searchComplete = true
 		e.matchRev.Update(inc)
 		return
 	}
 	if e.st.r().lines() <= syncSearchLines {
-		e.matches = findAll(e.st.r(), e.re, e.scope)
+		e.matches = findAllAppend(e.takeMatchBuf(), e.st.r(), e.re, e.scope)
 		e.searchComplete = true
 		e.matchRev.Update(inc)
 		return
@@ -1840,14 +1878,19 @@ func (e *ed) findMatches() {
 func (e *ed) updateSearchAfterEdit(changes []change) bool {
 	if e.re == nil {
 		if len(e.matches) > 0 {
+			prev := e.matches
 			e.matches = nil
+			e.putMatchBuf(prev)
 			return true
 		}
 		return false
 	}
 	if e.st.r().lines() <= syncSearchLines {
 		e.cancelSearch()
-		e.matches = findAll(e.st.r(), e.re, e.scope)
+		prev := e.matches
+		e.matches = nil
+		e.putMatchBuf(prev)
+		e.matches = findAllAppend(e.takeMatchBuf(), e.st.r(), e.re, e.scope)
 		e.searchComplete = true
 		return true
 	}
@@ -1918,17 +1961,21 @@ func (e *ed) startAsyncSearch(debounce bool) {
 		re := e.re
 		scope := slices.Clone(e.scope)
 		version := e.st.buf.version
+		dst := e.takeMatchBuf()
 		go func() {
-			found, ok := findAllCancelable(snap, re, scope, cancel)
+			found, ok := findAllCancelableAppend(dst, snap, re, scope, cancel)
 			if !ok {
 				return
 			}
 			e.cx.Post(func() {
 				if e.searchGen != gen || e.st.buf.version != version {
+					e.putMatchBuf(found)
 					return
 				}
 				e.searchCancel = nil
+				prev := e.matches
 				e.matches = found
+				e.putMatchBuf(prev)
 				e.searchComplete = true
 				e.matchRev.Update(inc)
 				e.reportSearch()
@@ -1947,7 +1994,10 @@ func (e *ed) ensureMatchesSync() {
 		return
 	}
 	e.cancelSearch()
-	e.matches = findAll(e.st.r(), e.re, e.scope)
+	prev := e.matches
+	e.matches = nil
+	e.putMatchBuf(prev)
+	e.matches = findAllAppend(e.takeMatchBuf(), e.st.r(), e.re, e.scope)
 	e.searchComplete = true
 	e.matchRev.Update(inc)
 }
@@ -2099,6 +2149,13 @@ func (e *ed) visitLineMarks(line int, fn func(m *mark)) {
 	}
 }
 
+// decoKey pairs a Decoration pointer with the marksGen that populated it so
+// double-buffered backing slices never alias keyed views across setMarks calls.
+type decoKey struct {
+	deco *Decoration
+	gen  uint64
+}
+
 // setMarks resolves the app's diagnostics and decorations.
 func (e *ed) setMarks(diags []Diagnostic, decos []Decoration) {
 	hadInlays := e.hasInlays
@@ -2106,6 +2163,11 @@ func (e *ed) setMarks(diags []Diagnostic, decos []Decoration) {
 	if hadInlays {
 		oldInlays = e.inlayMarks()
 	}
+	e.marksGen++
+	slot := e.markStoreIdx
+	e.markStoreIdx ^= 1
+	e.blockH = nil
+
 	total := len(diags) + len(decos)
 	if cap(e.marks) < total {
 		e.marks = make([]mark, 0, total)
@@ -2113,33 +2175,89 @@ func (e *ed) setMarks(diags []Diagnostic, decos []Decoration) {
 		clear(e.marks)
 		e.marks = e.marks[:0]
 	}
+
+	r := e.st.r()
+	lines := r.lines()
+	chunkIdx := 0
+	lineTextAt := func(line int) (int, string) {
+		line = min(max(line, 0), lines-1)
+		if line < r.starts[chunkIdx] || line >= r.starts[chunkIdx+1] {
+			chunkIdx = r.chunkOf(line)
+		}
+		return line, r.chunks[chunkIdx][line-r.starts[chunkIdx]]
+	}
+	resolveRange := func(startPos, endPos Position) (pos, pos) {
+		if startPos.Line == endPos.Line {
+			line, text := lineTextAt(startPos.Line)
+			return pos{line, byteCol(text, startPos.Column)}, pos{line, byteCol(text, endPos.Column)}
+		}
+		sLine, sText := lineTextAt(startPos.Line)
+		eLine, eText := lineTextAt(endPos.Line)
+		return pos{sLine, byteCol(sText, startPos.Column)}, pos{eLine, byteCol(eText, endPos.Column)}
+	}
+
+	sorted := true
+	var prevFrom pos
 	var diagStore []Diagnostic
-	if len(diags) > 0 {
-		diagStore = make([]Diagnostic, len(diags))
-		copy(diagStore, diags)
+	if len(diags) == 0 {
+		if len(e.diagStoreBuf[slot]) > 0 {
+			clear(e.diagStoreBuf[slot])
+			e.diagStoreBuf[slot] = nil
+		}
+	} else {
+		buf := e.diagStoreBuf[slot]
+		if cap(buf) < len(diags) || (cap(buf) > 1024 && cap(buf) > 8*len(diags)) {
+			buf = make([]Diagnostic, len(diags))
+		} else {
+			if prev := len(buf); len(diags) < prev {
+				clear(buf[len(diags):prev])
+			}
+			buf = buf[:len(diags)]
+		}
+		copy(buf, diags)
+		e.diagStoreBuf[slot] = buf
+		diagStore = buf
 	}
 	for i := range diagStore {
 		d := &diagStore[i]
-		from, to := e.pos(d.Range.Start), e.pos(d.Range.End)
+		from, to := resolveRange(d.Range.Start, d.Range.End)
 		if from == to {
 			// An empty range marks the character after it, or before it
 			// at a line's end.
-			if l := e.st.line(from.line); from.col < len(l) {
+			if _, l := lineTextAt(from.line); from.col < len(l) {
 				to = e.st.nextChar(from)
 			} else if from.col > 0 {
 				from = e.st.prevChar(from)
 			}
 		}
+		if len(e.marks) > 0 && cmpPos(from, prevFrom) < 0 {
+			sorted = false
+		}
+		prevFrom = from
 		e.marks = append(e.marks, mark{from: from, to: to, diag: d})
 	}
 	hasShapes, hasInlays := false, false
 	hasLineBoxes, hasBlocks, hasLineMetrics, hasRuler := false, false, false, false
 	strip := false
-	lines := e.st.r().lines()
 	var decoStore []Decoration
-	if len(decos) > 0 {
-		decoStore = make([]Decoration, len(decos))
-		copy(decoStore, decos)
+	if len(decos) == 0 {
+		if len(e.decoStoreBuf[slot]) > 0 {
+			clear(e.decoStoreBuf[slot])
+			e.decoStoreBuf[slot] = nil
+		}
+	} else {
+		buf := e.decoStoreBuf[slot]
+		if cap(buf) < len(decos) || (cap(buf) > 1024 && cap(buf) > 8*len(decos)) {
+			buf = make([]Decoration, len(decos))
+		} else {
+			if prev := len(buf); len(decos) < prev {
+				clear(buf[len(decos):prev])
+			}
+			buf = buf[:len(decos)]
+		}
+		copy(buf, decos)
+		e.decoStoreBuf[slot] = buf
+		decoStore = buf
 	}
 	for i := range decoStore {
 		d := &decoStore[i]
@@ -2156,13 +2274,11 @@ func (e *ed) setMarks(diags []Diagnostic, decos []Decoration) {
 			if d.LineClass != "" {
 				hasLineBoxes = true
 			}
-			if (!hasLineBoxes || !hasLineMetrics) && !d.LineStyle.IsZero() {
-				if !hasLineBoxes && hasLineBoxStyle(d.LineStyle) {
-					hasLineBoxes = true
-				}
-				if !hasLineMetrics && hasLineTextStyle(d.LineStyle) {
-					hasLineMetrics = true
-				}
+			if !hasLineMetrics && hasLineTextStyle(&d.LineStyle) {
+				hasLineMetrics = true
+			}
+			if !hasLineBoxes && hasLineBoxStyle(&d.LineStyle) {
+				hasLineBoxes = true
 			}
 		}
 		if d.Gutter != nil {
@@ -2172,11 +2288,18 @@ func (e *ed) setMarks(diags []Diagnostic, decos []Decoration) {
 			hasRuler = true
 		}
 		after := d.Range.Start.Column > 0 || d.Range.Start.Line >= lines
-		e.marks = append(e.marks, mark{from: e.pos(d.Range.Start), to: e.pos(d.Range.End), after: after, deco: d})
+		from, to := resolveRange(d.Range.Start, d.Range.End)
+		if len(e.marks) > 0 && cmpPos(from, prevFrom) < 0 {
+			sorted = false
+		}
+		prevFrom = from
+		e.marks = append(e.marks, mark{from: from, to: to, after: after, deco: d})
 	}
 	e.hasShapes, e.hasInlays = hasShapes, hasInlays
 	e.hasLineBoxes, e.hasBlocks, e.hasLineMetrics, e.hasRuler = hasLineBoxes, hasBlocks, hasLineMetrics, hasRuler
-	slices.SortStableFunc(e.marks, func(a, b mark) int { return cmpPos(a.from, b.from) })
+	if !sorted {
+		slices.SortStableFunc(e.marks, func(a, b mark) int { return cmpPos(a.from, b.from) })
+	}
 	e.indexMarks()
 	var newInlays []inlayMark
 	if hasInlays {

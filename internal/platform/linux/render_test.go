@@ -587,6 +587,21 @@ func TestAttachmentsPastTheLineLimitAreCut(t *testing.T) {
 			t.Errorf("attachment on the last line at %v, text %v tall", box, l.height)
 		}
 	}
+
+	// A single-line attachment replaced by Pango's ellipsis run (which shares
+	// the attachment's byte offset and 3-byte length) must also report cut off.
+	ellipText := "You: " + string(driver.AttachmentRune)
+	ellipAt := driver.TextAttachment{Offset: len("You: "), Size: driver.Size{Width: 200, Height: 16}}
+	ellip := layoutText(t, w, &driver.AttributedText{
+		Text:        ellipText,
+		Style:       textStyle,
+		MaxLines:    1,
+		Ellipsize:   driver.EllipsizeTail,
+		Attachments: []driver.TextAttachment{ellipAt},
+	}, 100)
+	if box, shown := ellip.Attachment(0); shown {
+		t.Errorf("ellipsized attachment reported shown at %v, want cut off", box)
+	}
 }
 
 // TestMaxLinesCountsEveryParagraph caps a text of several paragraphs at

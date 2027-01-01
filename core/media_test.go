@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"math"
 	"reflect"
 	"slices"
@@ -137,6 +138,29 @@ func TestFileDropReachesHandlers(t *testing.T) {
 	h.tree.Dispatch(driver.Event{Kind: driver.EventFileDrop, ID: n.id, URIs: []string{"file:///tmp/a%20b.txt"}})
 	if entered != 1 || left != 1 || len(got) != 1 || got[0] != "file:///tmp/a%20b.txt" {
 		t.Fatalf("enter %d leave %d drop %v", entered, left, got)
+	}
+}
+
+// A view whose files are written only once another app asks for them carries what writes them.
+func TestLoadDragFileReachesProps(t *testing.T) {
+	var asked []string
+	h := newHost(t, Size{Width: 300, Height: 300}, func(*Scope) Node {
+		return Group{
+			View{TestID: "far", Desktop: DesktopViewProps{DragFiles: func() []string { return []string{"/cache/a.mov"} }},
+				IOS: IOSViewProps{LoadDragFile: func(_ context.Context, path string) error { asked = append(asked, path); return nil }}},
+			View{TestID: "near", Desktop: DesktopViewProps{DragFiles: func() []string { return []string{"/tmp/b.mov"} }}},
+		}
+	})
+	h.commit()
+	far, near := h.find("far").props, h.find("near").props
+	if near.LoadDragFile != nil {
+		t.Error("files on the device have something that writes them")
+	}
+	if far.LoadDragFile == nil {
+		t.Fatal("nothing writes the files")
+	}
+	if err := (*far.LoadDragFile)(t.Context(), far.DragFileList()[0]); err != nil || !slices.Equal(asked, []string{"/cache/a.mov"}) {
+		t.Fatalf("asked for %v (%v)", asked, err)
 	}
 }
 
@@ -302,28 +326,34 @@ func TestLayoutTransitionMovesTheFrameItsStyleChanges(t *testing.T) {
 
 func TestLayoutAnimationRidesTheNextBatch(t *testing.T) {
 	var wide *Signal[bool]
-	var cx0 *Scope
+	box := &Ref{}
 	h := newHost(t, Size{Width: 300, Height: 300}, func(cx *Scope) Node {
-		cx0 = cx
 		wide = NewSignal(cx, false)
-		return View{TestID: "box", StyleFunc: func() Style {
+		return View{Ref: box, TestID: "box", StyleFunc: func() Style {
 			if wide.Get() {
 				return Style{Width: Pt(200), Height: Pt(10)}
 			}
 			return Style{Width: Pt(100), Height: Pt(10)}
 		}}
 	})
-	if b := h.commit(); b.LayoutAnimation != nil {
+	moves := func(b *driver.MountBatch) (tr *driver.LayoutTransition) {
+		for i := range b.Items {
+			if it := &b.Items[i]; it.Kind == driver.ItemFrame && it.Transition() != nil {
+				tr = it.Transition()
+			}
+		}
+		return tr
+	}
+	if moves(h.commit()) != nil {
 		t.Fatal("animated without asking")
 	}
-	cx0.AnimateLayout(LayoutSpringPreset)
+	box.AnimateLayout(LayoutSpringPreset)
 	wide.Set(true)
-	b := h.commit()
-	if b.LayoutAnimation == nil || b.LayoutAnimation.Update.Curve != driver.LayoutSpring {
-		t.Fatalf("layout animation %+v", b.LayoutAnimation)
+	if tr := moves(h.commit()); tr == nil || tr.Curve != driver.LayoutSpring {
+		t.Fatalf("layout animation %+v", tr)
 	}
 	wide.Set(false)
-	if b := h.commit(); b.LayoutAnimation != nil {
+	if moves(h.commit()) != nil {
 		t.Fatal("the animation applied twice")
 	}
 	tr := LayoutEaseInEaseOutPreset.Update
@@ -382,11 +412,10 @@ func TestRubberBandClamp(t *testing.T) {
 
 func TestMatchedViewsCountAsOne(t *testing.T) {
 	var open *Signal[bool]
-	var cx0 *Scope
+	all := &Ref{}
 	h := newHost(t, Size{Width: 300, Height: 300}, func(cx *Scope) Node {
-		cx0 = cx
 		open = NewSignal(cx, false)
-		return Show{When: open.Get,
+		return View{Ref: all, Children: []Node{Show{When: open.Get,
 			Then: func(cx *Scope) Node {
 				return View{TestID: "page", Children: []Node{
 					View{TestID: "hero", MatchID: "photo", Style: Style{Width: Pt(300), Height: Pt(200)}},
@@ -395,7 +424,7 @@ func TestMatchedViewsCountAsOne(t *testing.T) {
 			Else: func(cx *Scope) Node {
 				return View{TestID: "thumb", MatchID: "photo", Style: Style{Width: Pt(40), Height: Pt(40)}}
 			},
-		}
+		}}}
 	})
 	h.commit()
 	thumb := h.find("thumb").id
@@ -423,7 +452,7 @@ func TestMatchedViewsCountAsOne(t *testing.T) {
 	h.commit()
 	thumb = h.find("thumb").id
 
-	cx0.AnimateLayout(LayoutEaseInEaseOutPreset)
+	all.AnimateLayout(LayoutEaseInEaseOutPreset)
 	open.Set(true)
 	m := matches(h.commit())
 	if len(m) != 1 || m[0].ID != h.find("hero").id || m[0].Before != thumb {
@@ -433,11 +462,10 @@ func TestMatchedViewsCountAsOne(t *testing.T) {
 
 func TestMatchedViewsPairOnlyWithinOneLayoutRoot(t *testing.T) {
 	var open *Signal[bool]
-	var cx0 *Scope
+	all := &Ref{}
 	h := newHost(t, Size{Width: 300, Height: 300}, func(cx *Scope) Node {
-		cx0 = cx
 		open = NewSignal(cx, false)
-		return View{Children: []Node{
+		return View{Ref: all, Children: []Node{
 			Show{When: open.Get,
 				Then: func(cx *Scope) Node {
 					return Modal{Children: []Node{
@@ -462,7 +490,7 @@ func TestMatchedViewsPairOnlyWithinOneLayoutRoot(t *testing.T) {
 	})
 	h.commit()
 	small := h.find("small").id
-	cx0.AnimateLayout(LayoutEaseInEaseOutPreset)
+	all.AnimateLayout(LayoutEaseInEaseOutPreset)
 	open.Set(true)
 	var m []driver.MountItem
 	for _, it := range h.commit().Items {

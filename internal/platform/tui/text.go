@@ -291,6 +291,7 @@ func (p *preparedText) lay(width driver.Points) (*textLayout, bool) {
 		start = end
 		startUnits = endUnits
 	}
+	broken := p.brokenLines(width.IsAuto(), columns, indent)
 	truncated := false
 	for _, original := range p.glyphs {
 		g := original
@@ -306,8 +307,20 @@ func (p *preparedText) lay(width driver.Points) (*textLayout, bool) {
 			g.width = 4 - x%4
 			g.text = strings.Repeat(" ", g.width)
 		}
-		if len(l.glyphs) > first && x+g.width > columns {
-			finish(g.start, g.units, false)
+		wraps, hard := len(l.glyphs) > first && x+g.width > columns, false
+		if broken != nil {
+			for broken[0].End <= g.start && len(broken) > 1 {
+				broken = broken[1:]
+			}
+			wraps, hard = broken[0].Start == g.start && start < g.start, broken[0].First
+			if g.start >= broken[0].Content {
+				// White space at a line's end hangs: what the line has no room for takes none.
+				g.width = min(g.width, max(columns-x, 0))
+				g.text = strings.Repeat(" ", g.width)
+			}
+		}
+		if wraps {
+			finish(g.start, g.units, hard)
 			if p.text.MaxLines > 0 && row >= p.text.MaxLines {
 				truncated = true
 				break
@@ -323,6 +336,7 @@ func (p *preparedText) lay(width driver.Points) (*textLayout, bool) {
 	if p.text.MaxLines == 0 || row < p.text.MaxLines {
 		finish(len(p.text.Text), driver.UTF16Len(p.text.Text), false)
 	} else if truncated && (p.text.Ellipsize == 0 || p.text.Ellipsize == driver.EllipsizeTail) && len(l.lines) > 0 {
+		l.dropHung(lastLineFirst)
 		if lastLineFirst == len(l.glyphs) {
 			l.appendEmptyLineEllipsis(p.text.Style)
 			return l, truncated
@@ -351,6 +365,31 @@ func (p *preparedText) lay(width driver.Points) (*textLayout, bool) {
 		}
 	}
 	return l, truncated
+}
+
+// brokenLines returns the lines a text that chooses where they break takes in columns, or nil when it breaks at any cell.
+func (p *preparedText) brokenLines(whole bool, columns, indent int) []driver.WrappedLine {
+	if p.text.Style.LineBreak == 0 || p.text.Text == "" {
+		return nil
+	}
+	advances := make([]driver.Points, len(p.text.Text))
+	for _, g := range p.glyphs {
+		advances[g.start] = driver.Points(g.width)
+	}
+	limit := driver.Points(columns)
+	if whole {
+		limit = driver.Auto
+	}
+	return driver.WrapText(p.text.Style.LineBreak, p.text.Text, advances, limit, driver.Points(indent), 4, 0)
+}
+
+// dropHung drops from the last line, whose glyphs start at first, the white space it had no room for, so an ellipsis goes after what shows.
+func (l *textLayout) dropHung(first int) {
+	for len(l.glyphs) > first && l.glyphs[len(l.glyphs)-1].width == 0 {
+		l.glyphs = l.glyphs[:len(l.glyphs)-1]
+		caret := &l.CaretLayout[len(l.CaretLayout)-1]
+		caret.Clusters = caret.Clusters[:len(caret.Clusters)-1]
+	}
 }
 
 // indentCells is a paragraph's first-line indent in whole cells, at

@@ -21,23 +21,27 @@ on:
         type: string
 
 concurrency:
-  group: release-assets-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  group: release-assets-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}${{ github.event.pull_request.draft && github.event.action != 'converted_to_draft' && '-draft' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
+# On Blacksmith's Linux machines GOCACHEPROG serves Go's build cache from one every branch and pull request of the repository writes to, so the binaries a release attaches are compiled without it.
+env:
+  GOCACHEPROG: ""
+
 jobs:
   build:
     name: Build the release archives
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 20
     env:
       # A pull request has no version, so it builds a prerelease that is never tagged anywhere but its own checkout.
       VERSION: ${{ inputs.version || '0.0.0-check' }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1
         with:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0

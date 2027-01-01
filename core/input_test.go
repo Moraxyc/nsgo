@@ -1,7 +1,9 @@
 package core
 
 import (
+	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
@@ -949,5 +951,96 @@ func TestInputContinuesNoListWhileComposing(t *testing.T) {
 	h.tree.Dispatch(driver.Event{Kind: driver.EventChangeText, ID: in.id, Text: "- a\n", Count: 1})
 	if got != "- a\n" {
 		t.Fatalf("a composition left %q", got)
+	}
+}
+
+// editorEngine lays multiline inputs out in lines of 30 points for every 40 of width, and records what it was asked.
+type editorEngine struct {
+	ApproxTextEngine
+	asked *[]string
+}
+
+type editorText struct {
+	driver.PreparedText
+	text  string
+	ratio float32
+	asked *[]string
+}
+
+func (e editorEngine) PrepareInput(t *driver.AttributedText, ratio float32) driver.PreparedInput {
+	return editorText{e.Prepare(t), t.Text, ratio, e.asked}
+}
+
+func (p editorText) Height(width Points) Points {
+	*p.asked = append(*p.asked, fmt.Sprintf("%s@%vx%v", p.text, width, p.ratio))
+	return 300 - 30*Points(int(width/40))
+}
+
+func (p editorText) Measure(width Points) Size {
+	return Size{Width: width, Height: p.Height(width)}
+}
+
+// TestMultilineInputTakesItsEditorsHeight checks that a multiline input's value is measured by the engine's editor where it has its own rules, at whole pixels, and again for another display, while the placeholder is measured as the text it is drawn as (#5943).
+func TestMultilineInputTakesItsEditorsHeight(t *testing.T) {
+	root := NewRoot(RootOptions{})
+	t.Cleanup(root.Dispose)
+	var asked []string
+	tree := NewTree(root, editorEngine{asked: &asked})
+	tree.Resize(Size{Width: 400, Height: 600}, Geometry{})
+	style := Style{Width: Pt(80.7), FontSize: 16}
+	tree.Mount(func(*Scope) Node {
+		return View{Style: Style{AlignItems: AlignStart}, Children: []Node{
+			Input{Multiline: true, DefaultValue: "v", Style: style},
+			Input{Multiline: true, Placeholder: "p", Style: style},
+			Input{DefaultValue: "l", Style: style},
+		}}
+	})
+	tree.Commit()
+	height := func(value string) Points {
+		for _, n := range tree.nodes {
+			if n != nil && n.input != nil && n.input.value == value {
+				return n.frame.Size.Height
+			}
+		}
+		t.Fatalf("no input holds %q", value)
+		return 0
+	}
+	if got := height("v"); got != 240 {
+		t.Errorf("the value's field is %v tall, want the editor's 240", got)
+	}
+	if got := height(""); got >= 240 {
+		t.Errorf("the placeholder's field is %v tall, want a text's line", got)
+	}
+	tree.SetEnvironment(Environment{PixelRatio: 2})
+	tree.Commit()
+	want := []string{"v@80x1", "v@80.5x2"}
+	if got := slices.Compact(asked); !slices.Equal(got, want) {
+		t.Errorf("the editor was asked for %q, want %q", got, want)
+	}
+}
+
+func TestCompositionReplacementNeedsCurrentField(t *testing.T) {
+	var got Composition
+	h := newHost(t, Size{Width: 200, Height: 200}, func(cx *Scope) Node {
+		return Input{TestID: "in", Value: func() string { return "前新后" }, OnCompositionChange: func(c Composition) { got = c }}
+	})
+	h.commit()
+	in := h.find("in")
+	r := TextRange{End: 1}
+	for _, base := range []string{"新", "前旧后", "前新后"} {
+		for i, text := range []string{"a", "an"} {
+			ev := driver.Event{ID: in.id, Kind: driver.EventCompositionChange, Text: text, CompositionReplacement: r}
+			if i == 0 {
+				ev.Shown = &base
+			}
+			h.tree.Dispatch(ev)
+			if !got.Composing || (got.Replacement != nil) != (base == "前新后") || got.Replacement != nil && *got.Replacement != r {
+				t.Fatalf("base %q update %d: replacement %v", base, i, got.Replacement)
+			}
+		}
+		h.tree.Dispatch(driver.Event{ID: in.id, Kind: driver.EventCompositionChange, Finished: true})
+		if got.Replacement != nil {
+			t.Fatal("replacement survived end")
+		}
 	}
 }

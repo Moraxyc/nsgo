@@ -61,6 +61,83 @@ func TestRemoveAppData(t *testing.T) {
 	}
 }
 
+func TestRemoveCacheData(t *testing.T) {
+	base := t.TempDir()
+	m := testManifest()
+	dir := filepath.Join(base, m.ID)
+	for _, name := range []string{"games/level.pak", "WebView2/EBWebView/Cookies", "models/x", "keep"} {
+		file := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte("data"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := removeCacheData("", m); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeCacheData(base, m); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "models/x")); err != nil {
+		t.Fatal("default uninstall removed cache", err)
+	}
+	m.RemoveCacheOnUninstall = []string{"games", "WebView2", "missing/file"}
+	if err := m.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeCacheData("", m); err == nil {
+		t.Fatal("missing LOCALAPPDATA fell back to the working directory")
+	}
+	for range 2 {
+		if err := removeCacheData(base, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range m.RemoveCacheOnUninstall {
+		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			t.Errorf("%s still present: %v", name, err)
+		}
+	}
+	for _, name := range []string{"models/x", "keep"} {
+		if got, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(got) != "data" {
+			t.Errorf("%s changed: %q, %v", name, got, err)
+		}
+	}
+}
+
+func TestRemoveCacheDataLinks(t *testing.T) {
+	base := t.TempDir()
+	m := testManifest()
+	dir := filepath.Join(base, m.ID)
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	victim := filepath.Join(dir, "keep")
+	if err := os.WriteFile(victim, []byte("data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(m.ID, filepath.Join(base, "other.app")); err != nil {
+		t.Skipf("symlink not available: %v", err)
+	}
+	if err := os.Symlink(".", filepath.Join(dir, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	m.RemoveCacheOnUninstall = []string{"alias/keep"}
+	if err := removeCacheData(base, m); err == nil {
+		t.Fatal("followed an intermediate link")
+	}
+	m.ID = "other.app"
+	m.RemoveCacheOnUninstall = []string{"keep"}
+	if err := removeCacheData(base, m); err == nil {
+		t.Fatal("followed the app directory link")
+	}
+	if _, err := os.Stat(victim); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRemoveAppDataLinks(t *testing.T) {
 	base := t.TempDir()
 	m := testManifest()
@@ -93,17 +170,25 @@ func TestRemoveAppDataLinks(t *testing.T) {
 }
 
 func TestInvalidUninstallDataPaths(t *testing.T) {
-	m := testManifest()
-	for _, name := range []string{".", "..", "../sibling", "/other", "a/../b", "C:/data", `a\b`, "a:b", "*", "a./b", "a /b", "CON", "NUL.txt", "a/com1", "CONIN$", "CONOUT$.log", "COM¹", "lpt³.dat"} {
-		m.RemoveOnUninstall = []string{name}
-		if err := m.Validate(); err == nil {
-			t.Errorf("accepted %q", name)
+	for _, tc := range []struct {
+		kind string
+		set  func(*Manifest, []string)
+	}{
+		{"data", func(m *Manifest, paths []string) { m.RemoveOnUninstall, m.RemoveCacheOnUninstall = paths, nil }},
+		{"cache", func(m *Manifest, paths []string) { m.RemoveCacheOnUninstall, m.RemoveOnUninstall = paths, nil }},
+	} {
+		m := testManifest()
+		for _, name := range []string{".", "..", "../sibling", "/other", "a/../b", "C:/data", `a\b`, "a:b", "*", "a./b", "a /b", "CON", "NUL.txt", "a/com1", "CONIN$", "CONOUT$.log", "COM¹", "lpt³.dat"} {
+			tc.set(&m, []string{name})
+			if err := m.Validate(); err == nil {
+				t.Errorf("accepted %s %q", tc.kind, name)
+			}
 		}
-	}
-	m.ID = ".."
-	m.RemoveOnUninstall = []string{"keep"}
-	if err := m.Validate(); err == nil {
-		t.Error("accepted unsafe application ID")
+		m.ID = ".."
+		tc.set(&m, []string{"keep"})
+		if err := m.Validate(); err == nil {
+			t.Errorf("accepted unsafe application ID for %s", tc.kind)
+		}
 	}
 }
 

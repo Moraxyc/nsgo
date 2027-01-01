@@ -51,11 +51,6 @@ func privacySettingsURL(name string) string {
 	return "x-apple.systempreferences:com.apple.preference.security?" + anchor
 }
 
-// pickerHintBeside says whether a picker guide's hint fits on the copy button's row, in the text column of width textW. PermissionFlow lays them side by side when they fit and stacks them otherwise.
-func pickerHintBeside(buttonW, hintW, textW float64) bool {
-	return buttonW+guidePickerGap+hintW <= textW
-}
-
 // takesDrag says the list of the permission's pane takes an app dragged into it; the others list only the apps that asked with the system's prompt. macOS 27.3 stopped taking a drag in these panes' lists, so guideStyleFor guides them through the app picker from that version on.
 func takesDrag(name string) bool {
 	switch name {
@@ -207,4 +202,26 @@ func mainSettingsWindow(windows []settingsWindow) (guideRect, bool) {
 		}
 	}
 	return best, found
+}
+
+// guideFollow is what the tracker last had the panel do.
+type guideFollow struct {
+	at    guideRect
+	shown bool
+	// gone is how many ticks in a row System Settings had no window on screen.
+	gone int
+}
+
+// next says whether the panel shows with System Settings' window at frame, ok false when none is on screen, and whether that changes anything. The window is missing for a moment as it changes panes; missing for guideMisses ticks, it is closed, minimized or in another space, where the panel, which joins all of them, must not stay behind.
+func (f *guideFollow) next(frame guideRect, ok, front bool) (show, changed bool) {
+	if ok {
+		f.gone = 0
+	} else {
+		frame = f.at
+		f.gone++
+	}
+	show = front && (ok || f.shown && f.gone < guideMisses)
+	changed = show != f.shown || ok && frame != f.at
+	f.at, f.shown = frame, show
+	return show, changed
 }

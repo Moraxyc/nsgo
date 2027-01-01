@@ -1,7 +1,5 @@
 package driver
 
-import "container/list"
-
 // Shareable reports whether d is an immutable static drawing whose raster
 // a platform may share by pointer across the views that show it and the
 // views that show it again after a remount: not pooled, as a pooled
@@ -35,18 +33,20 @@ const (
 // the raster goes. The zero value is empty and ready; it is not safe for
 // concurrent use.
 type RasterCache[K comparable, V any] struct {
-	release func(V)
-	order   list.List
-	entries map[K]*list.Element
-	pixels  int
+	release    func(V)
+	head, tail *rasterEntry[K, V]
+	count      int
+	entries    map[K]*rasterEntry[K, V]
+	pixels     int
 	// seen are keys looked up once and not kept (Seen).
 	seen map[K]struct{}
 }
 
 type rasterEntry[K comparable, V any] struct {
-	key    K
-	raster V
-	pixels int
+	key        K
+	raster     V
+	pixels     int
+	prev, next *rasterEntry[K, V]
 }
 
 // NewRasterCache returns an empty cache that hands the rasters it lets go
@@ -55,13 +55,64 @@ func NewRasterCache[K comparable, V any](release func(V)) *RasterCache[K, V] {
 	return &RasterCache[K, V]{release: release}
 }
 
+func (c *RasterCache[K, V]) moveToFront(ent *rasterEntry[K, V]) {
+	if c.head == ent {
+		return
+	}
+	if ent.prev != nil {
+		ent.prev.next = ent.next
+	}
+	if ent.next != nil {
+		ent.next.prev = ent.prev
+	} else {
+		c.tail = ent.prev
+	}
+	ent.prev = nil
+	ent.next = c.head
+	if c.head != nil {
+		c.head.prev = ent
+	} else {
+		c.tail = ent
+	}
+	c.head = ent
+}
+
+func (c *RasterCache[K, V]) pushFront(ent *rasterEntry[K, V]) {
+	ent.prev = nil
+	ent.next = c.head
+	if c.head != nil {
+		c.head.prev = ent
+	} else {
+		c.tail = ent
+	}
+	c.head = ent
+	c.count++
+}
+
+func (c *RasterCache[K, V]) popBack() *rasterEntry[K, V] {
+	ent := c.tail
+	if ent == nil {
+		return nil
+	}
+	c.tail = ent.prev
+	if c.tail != nil {
+		c.tail.next = nil
+	} else {
+		c.head = nil
+	}
+	ent.prev = nil
+	ent.next = nil
+	c.count--
+	return ent
+}
+
 // Get returns the raster kept for k, as the most recently used, without a
 // reference of the caller's own.
 func (c *RasterCache[K, V]) Get(k K) (V, bool) {
 	if c != nil {
-		if el, ok := c.entries[k]; ok {
-			c.order.MoveToFront(el)
-			return el.Value.(*rasterEntry[K, V]).raster, true
+		if ent, ok := c.entries[k]; ok {
+			c.moveToFront(ent)
+			return ent.raster, true
 		}
 	}
 	var zero V
@@ -94,22 +145,40 @@ func (c *RasterCache[K, V]) Put(k K, raster V, pixels int) bool {
 	if pixels <= 0 || pixels > MaxCachedRasterEntry {
 		return false
 	}
-	delete(c.seen, k)
-	if c.entries == nil {
-		c.entries = make(map[K]*list.Element)
+	if len(c.seen) > 0 {
+		delete(c.seen, k)
 	}
-	if el, ok := c.entries[k]; ok {
-		ent := el.Value.(*rasterEntry[K, V])
+	if c.entries == nil {
+		c.entries = make(map[K]*rasterEntry[K, V])
+	}
+	if ent, ok := c.entries[k]; ok {
 		c.drop(ent.raster)
 		c.pixels += pixels - ent.pixels
 		ent.raster, ent.pixels = raster, pixels
-		c.order.MoveToFront(el)
+		c.moveToFront(ent)
 	} else {
-		c.entries[k] = c.order.PushFront(&rasterEntry[K, V]{key: k, raster: raster, pixels: pixels})
-		c.pixels += pixels
+		var ent *rasterEntry[K, V]
+		// Reuse the tail entry when eviction is guaranteed, avoiding heap
+		// allocation on steady-state LRU churn.
+		if c.tail != nil && (c.count >= MaxCachedRasters || c.pixels+pixels > MaxCachedRasterPixels) {
+			ent = c.popBack()
+			delete(c.entries, ent.key)
+			c.pixels -= ent.pixels
+			oldRaster := ent.raster
+			ent.key, ent.raster, ent.pixels = k, raster, pixels
+			c.pushFront(ent)
+			c.entries[k] = ent
+			c.pixels += pixels
+			c.drop(oldRaster)
+		} else {
+			ent = &rasterEntry[K, V]{key: k, raster: raster, pixels: pixels}
+			c.pushFront(ent)
+			c.entries[k] = ent
+			c.pixels += pixels
+		}
 	}
-	for c.order.Len() > MaxCachedRasters || c.pixels > MaxCachedRasterPixels {
-		ent := c.order.Remove(c.order.Back()).(*rasterEntry[K, V])
+	for c.count > MaxCachedRasters || c.pixels > MaxCachedRasterPixels {
+		ent := c.popBack()
 		delete(c.entries, ent.key)
 		c.pixels -= ent.pixels
 		c.drop(ent.raster)
@@ -122,7 +191,7 @@ func (c *RasterCache[K, V]) Len() int {
 	if c == nil {
 		return 0
 	}
-	return c.order.Len()
+	return c.count
 }
 
 // Pixels is how many pixels the rasters c keeps have in all.
@@ -138,10 +207,10 @@ func (c *RasterCache[K, V]) Clear() {
 	if c == nil {
 		return
 	}
-	for el := c.order.Front(); el != nil; el = el.Next() {
-		c.drop(el.Value.(*rasterEntry[K, V]).raster)
+	for ent := c.head; ent != nil; ent = ent.next {
+		c.drop(ent.raster)
 	}
-	c.order.Init()
+	c.head, c.tail, c.count = nil, nil, 0
 	clear(c.entries)
 	clear(c.seen)
 	c.pixels = 0

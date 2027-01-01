@@ -37,7 +37,8 @@ var holdLinear = core.BezierEasing(core.Linear)
 // Confirmed is the app's: true shows the done state, and setting it back
 // to false resets the button. Hint is what assistive technology reads
 // after the label, such as "Hold to confirm". Prefer an AlertDialog when
-// people need to read the consequences first.
+// people need to read the consequences first. Under reduced motion the
+// fill still takes its full Duration, so a hold cannot confirm early.
 type HoldToConfirm struct {
 	Text              string
 	TextFunc          func() string
@@ -155,7 +156,9 @@ func (h HoldToConfirm) Render(cx *core.Scope) core.Node {
 			fill.Set(to)
 			return
 		}
-		cx.StartAnimation(core.Timing(fill, to, core.TimingConfig{Duration: d, Easing: holdLinear}), done)
+		a := core.Timing(fill, to, core.TimingConfig{Duration: d, Easing: holdLinear})
+		a.KeepTime = true
+		cx.StartAnimation(a, done)
 	}
 	begin := func() {
 		if core.Untracked(cx, confirmed) || core.Untracked(cx, func() bool { return is(h.Disabled) }) || holding.GetUntracked() {

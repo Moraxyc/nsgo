@@ -17,21 +17,22 @@ const maxPipelineSourceBytes = 256 << 10
 
 var pipelineBuiltinsCache struct {
 	once sync.Once
-	mod  *module
+	rb   *resolvedBuiltins
 }
 
-// pipelineBuiltins parses the shared WGSL built-in helper structs and functions
-// once, shifting their source positions past maxPipelineSourceBytes so every
-// checker pos < c.user check treats them as compiler-internal declarations.
-func pipelineBuiltins() *module {
+// pipelineBuiltins parses and resolves the shared WGSL built-in helper structs
+// and function signatures once, shifting their source positions past
+// maxPipelineSourceBytes so every checker pos < c.user check treats them as
+// compiler-internal declarations.
+func pipelineBuiltins() *resolvedBuiltins {
 	pipelineBuiltinsCache.once.Do(func() {
 		m, err := parseWithOffset(wgslBuiltinSource(), true, maxPipelineSourceBytes+1)
 		if err != nil {
 			panic("wgsl: invalid built-in helper source: " + err.Error())
 		}
-		pipelineBuiltinsCache.mod = m
+		pipelineBuiltinsCache.rb = resolveBuiltins(m)
 	})
-	return pipelineBuiltinsCache.mod
+	return pipelineBuiltinsCache.rb
 }
 
 // PipelineProgram is a compiled 3D GPU WGSL module containing @vertex, @fragment, and/or @compute entry points and explicit @group/@binding resource declarations.
@@ -81,17 +82,19 @@ type pipelineEntryNames struct {
 }
 
 type pipelineEntries struct {
-	base         shaderir.Program
-	baseBuiltins map[*fnInfo]bool
-	global       *scope
-	src          string
-	rayQuery     bool
-	initPriv     *shaderir.Func
-	vertices     []*fnDecl
-	fragments    []*fnDecl
-	computes     []*fnDecl
-	mu           sync.Mutex
-	programs     map[pipelineEntryNames]*shaderir.Program
+	base          shaderir.Program
+	baseBuiltins  map[*fnInfo]bool
+	global        *scope
+	builtins      *resolvedBuiltins
+	builtinFnBase int
+	src           string
+	rayQuery      bool
+	initPriv      *shaderir.Func
+	vertices      []*fnDecl
+	fragments     []*fnDecl
+	computes      []*fnDecl
+	mu            sync.Mutex
+	programs      map[pipelineEntryNames]*shaderir.Program
 }
 
 func (e *pipelineEntries) selectEntries(vertex, fragment, compute string) (*shaderir.Program, error) {
@@ -109,7 +112,7 @@ func (e *pipelineEntries) selectEntries(vertex, fragment, compute string) (*shad
 	p.Funcs = slices.Clone(e.base.Funcs)
 	compiledBuiltins := make(map[*fnInfo]bool, len(e.baseBuiltins))
 	maps.Copy(compiledBuiltins, e.baseBuiltins)
-	c := checker{user: len(e.src), pipeline: true, rayQuery: e.rayQuery, prog: &p, global: e.global, scope: e.global, initPriv: e.initPriv}
+	c := checker{user: len(e.src), pipeline: true, rayQuery: e.rayQuery, prog: &p, global: e.global, builtins: e.builtins, builtinFnBase: e.builtinFnBase, initPriv: e.initPriv}
 	err := catch(func() {
 		var entryInfos []*fnInfo
 		if vertex != "" {
@@ -146,6 +149,7 @@ func findPipelineEntry(entries []*fnDecl, stage, name string) *fnDecl {
 }
 
 func compilePipelineModule(m *module, src string) *PipelineProgram {
+	bm := pipelineBuiltins()
 	c := &checker{
 		m:        m,
 		user:     len(src),
@@ -153,26 +157,36 @@ func compilePipelineModule(m *module, src string) *PipelineProgram {
 		rayQuery: m.rayQuery,
 		prog:     &shaderir.Program{},
 	}
-	c.global = &scope{names: map[string]*symbol{}}
-	c.scope = c.global
+	c.global = &scope{names: make(map[string]*symbol, len(m.order)+8)}
+	c.builtins = bm
 	c.uniforms = map[string]uniformInfo{}
 	p := c.prog
 
 	// 1. Aliases and structs (in source order so structs may reference aliases and earlier structs),
 	// followed by built-in helper result structs (__modf_result_*, __frexp_result_*).
-	bm := pipelineBuiltins()
 	for _, decl := range m.order {
 		switch d := decl.(type) {
 		case *aliasDecl:
 			c.declare(d.name, d.pos, &symbol{kind: symType, t: c.resolveType(d.typ)})
 		case *structDecl:
-			st := &structType{name: d.name}
-			seen := map[string]bool{}
+			st := &structType{name: d.name, fields: make([]structField, 0, len(d.members))}
+			var seen map[string]bool
+			if len(d.members) > 8 {
+				seen = make(map[string]bool, len(d.members))
+			}
 			for i, mb := range d.members {
-				if seen[mb.name] {
-					fail(mb.pos, "struct %s declares member %s twice", d.name, mb.name)
+				if seen != nil {
+					if seen[mb.name] {
+						fail(mb.pos, "struct %s declares member %s twice", d.name, mb.name)
+					}
+					seen[mb.name] = true
+				} else {
+					for j := range st.fields {
+						if st.fields[j].name == mb.name {
+							fail(mb.pos, "struct %s declares member %s twice", d.name, mb.name)
+						}
+					}
 				}
-				seen[mb.name] = true
 				ft := c.resolveType(mb.typ)
 				if ft.k == kPtr {
 					fail(mb.pos, "struct %s member %s cannot have a pointer type", d.name, mb.name)
@@ -192,22 +206,6 @@ func compilePipelineModule(m *module, src string) *PipelineProgram {
 			}
 			c.declare(d.name, d.pos, &symbol{kind: symType, t: ty{k: kStruct, st: st}})
 		}
-	}
-	for _, decl := range bm.order {
-		d, ok := decl.(*structDecl)
-		if !ok {
-			continue
-		}
-		st := &structType{name: d.name, builtin: true}
-		for _, mb := range d.members {
-			st.fields = append(st.fields, structField{
-				name:  mb.name,
-				t:     c.resolveType(mb.typ),
-				attrs: mb.attrs,
-				pos:   mb.pos,
-			})
-		}
-		c.declare(d.name, d.pos, &symbol{kind: symType, t: ty{k: kStruct, st: st}})
 	}
 
 	// 2. Module-scope consts, var<private>, var<workgroup>, and @group/@binding resource variables.
@@ -394,18 +392,8 @@ func compilePipelineModule(m *module, src string) *PipelineProgram {
 		}
 	}
 
-	// Register built-in helper signatures so built-in lowering can call them on demand.
-	for _, f := range bm.fns {
-		info := &fnInfo{decl: f, index: len(c.fns)}
-		for _, prm := range f.params {
-			info.params = append(info.params, c.resolveType(prm.typ))
-		}
-		if f.ret != nil {
-			info.ret = c.resolveType(f.ret)
-		}
-		c.fns = append(c.fns, info)
-		c.declare(f.name, f.pos, &symbol{kind: symFn, fn: info})
-	}
+	// Record the base function index for lazily materialized built-in helpers.
+	c.builtinFnBase = len(c.fns)
 
 	if len(vertFns) == 0 && len(fragFns) == 0 && len(compFns) == 0 {
 		fail(0, "pipeline module defines no @vertex, @fragment, or @compute entry point")
@@ -453,15 +441,17 @@ func compilePipelineModule(m *module, src string) *PipelineProgram {
 		base := *p
 		base.Funcs = slices.Clone(p.Funcs)
 		entries := &pipelineEntries{
-			base:         base,
-			baseBuiltins: maps.Clone(compiledBuiltins),
-			global:       c.global,
-			src:          src,
-			rayQuery:     m.rayQuery,
-			initPriv:     c.initPriv,
-			vertices:     vertFns,
-			fragments:    fragFns,
-			computes:     compFns,
+			base:          base,
+			baseBuiltins:  maps.Clone(compiledBuiltins),
+			global:        c.global,
+			builtins:      bm,
+			builtinFnBase: c.builtinFnBase,
+			src:           src,
+			rayQuery:      m.rayQuery,
+			initPriv:      c.initPriv,
+			vertices:      vertFns,
+			fragments:     fragFns,
+			computes:      compFns,
 		}
 		res.SelectEntries = entries.selectEntries
 	}
@@ -485,6 +475,7 @@ func compilePipelineModule(m *module, src string) *PipelineProgram {
 		entryInfos = append(entryInfos, c.compileComputeEntry(compFns[0]))
 	}
 	c.checkPrivateAlias(entryInfos)
+	c.checkHelperUniformity(userFns)
 	c.compileReachedBuiltins(entryInfos, compiledBuiltins)
 	p.MemoizeRayQuery()
 	return res
@@ -948,6 +939,7 @@ func (c *checker) compileFragmentEntry(f *fnDecl) *fnInfo {
 	if reachWorkgroup(info) {
 		fail(f.pos, "var<workgroup> is only allowed in @compute shaders")
 	}
+	c.checkEntryUniformity(info, "fragment", nil)
 	if !p.FragmentVoid && !returns(f.body.stmts) {
 		fail(f.pos, "%s does not return a value on every path", f.name)
 	}
@@ -1031,6 +1023,23 @@ func (c *checker) compileComputeEntry(f *fnDecl) *fnInfo {
 	c.emitInitPrivates(&top.Stmts)
 	c.stmts(f.body.stmts, &top.Stmts)
 	checkFragmentOnly(info, "compute")
+	var uniformParams map[string]bool
+	for _, plan := range plans {
+		allUniform := len(plan.fields) > 0
+		for _, fb := range plan.fields {
+			if fb.builtin != shaderir.BuiltinWorkgroupID && fb.builtin != shaderir.BuiltinNumWorkgroups {
+				allUniform = false
+				break
+			}
+		}
+		if allUniform {
+			if uniformParams == nil {
+				uniformParams = map[string]bool{}
+			}
+			uniformParams[plan.name] = true
+		}
+	}
+	c.checkEntryUniformity(info, "compute", uniformParams)
 	c.pop()
 	for _, b := range c.cur.blocks {
 		b.LocalVarIndexOffset = len(top.LocalVars)
@@ -1475,6 +1484,7 @@ func (c *checker) useComputeOnly(name string, pos int) {
 		c.cur.info.computeOnly = &stageOnlyUse{name: name, pos: pos}
 	}
 	c.cur.info.waits = true
+	c.cur.info.hasUniformityReq = true
 }
 
 // checkComputeOnly fails when entry, a vertex or fragment entry point as stage says, or a function it reaches calls a barrier, which WGSL allows only in a compute shader (#5453).

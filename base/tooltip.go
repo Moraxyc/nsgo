@@ -81,6 +81,7 @@ func (t Tooltip) Hint(cx *core.Scope, anchor *core.Ref) (core.Node, func(core.Hi
 	if margin == 0 {
 		margin = 4
 	}
+	disabled := t.Disabled
 	var stop func() bool
 	hovered, focused := false, core.NewSignal(cx, false)
 	// The pointer resting on the trigger asks to open, on desktops, and
@@ -94,7 +95,7 @@ func (t Tooltip) Hint(cx *core.Scope, anchor *core.Ref) (core.Node, func(core.Hi
 		switch c {
 		case core.HintHover:
 			hovered = true
-			if !t.Disabled && !focused.GetUntracked() && cx.Env().Desktop() {
+			if !disabled && !focused.GetUntracked() && cx.Env().Desktop() {
 				stop = cx.AfterFunc(delay, func() { stop = nil; st.set(true, ReasonHover) })
 			}
 		case core.HintLeave:
@@ -104,7 +105,7 @@ func (t Tooltip) Hint(cx *core.Scope, anchor *core.Ref) (core.Node, func(core.Hi
 			}
 		case core.HintFocus:
 			focused.Set(true)
-			if !t.Disabled {
+			if !disabled {
 				st.set(true, ReasonFocus)
 			}
 		case core.HintBlur:
@@ -116,12 +117,18 @@ func (t Tooltip) Hint(cx *core.Scope, anchor *core.Ref) (core.Node, func(core.Hi
 	}
 	// An element's tooltip has no trigger of its own: Class and Style
 	// style the popup, under PopupClass and PopupStyle.
-	class, style, fn := parts.JoinClasses(t.Class, t.PopupClass), t.Style.Merge(t.PopupStyle), t.PopupStyleFunc
-	if t.StyleFunc != nil {
+	class := parts.JoinClasses(t.Class, t.PopupClass)
+	style := t.PopupStyle
+	if !t.Style.IsZero() {
+		style = t.Style.Merge(t.PopupStyle)
+	}
+	fn := t.PopupStyleFunc
+	if styleFn := t.StyleFunc; styleFn != nil {
+		popupStyleFn := t.PopupStyleFunc
 		fn = func() core.Style {
-			s := t.StyleFunc()
-			if t.PopupStyleFunc != nil {
-				s = s.Merge(t.PopupStyleFunc())
+			s := styleFn()
+			if popupStyleFn != nil {
+				s = s.Merge(popupStyleFn())
 			}
 			return s
 		}

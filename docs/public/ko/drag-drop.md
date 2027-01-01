@@ -61,6 +61,7 @@ core.View{
 
 - 상대 앱이 파일을 복사하며, `DragFilesMove`로 이동도 허용합니다.
 - `OnDragFilesEnd`는 `core.DragCopied`, `DragMoved`, `DragLinked`, `DragCancelled`를 보고합니다.
-- 휴대폰과 웹에서는 무시됩니다.
+- iOS에서는 뷰를 길게 누른 뒤 움직이면 드래그가 시작되고 상대 앱은 항상 복사하며, `IOS.LoadDragFile`은 상대 앱이 파일을 요청할 때 비로소 파일을 씁니다.
+- Android와 웹에서는 무시됩니다.
 
 `app.DragFilesOut("id:recording", core.DragCopied)`로 테스트합니다.

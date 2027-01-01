@@ -19,8 +19,9 @@ Metti la spaziatura interna sul contenuto, non attorno alla vista scorrevole, co
 
 - `Behavior` imposta paginazione, aggancio, rimbalzo e quando si nasconde la tastiera.
 - `OnRefresh` e `Refreshing` aggiungono il trascina per aggiornare.
+- `OnLoadMore` scatta vicino alla fine, per caricare la pagina successiva, ma non mentre `LoadingMore` restituisce true.
 - `MinZoomScale` e `MaxZoomScale` permettono lo zoom con due dita.
-- `OnScroll` riporta lo spostamento; `Ref` scorre dal codice con `ScrollTo`, `ScrollToEnd` e `ScrollBy`.
+- `OnScroll` riporta lo spostamento; `Ref` scorre dal codice con `ScrollTo`, `ScrollToEnd` e `ScrollBy`, e fino alla riga di un `core.Each` con `RevealKey`.
 
 ```go
 page := core.Scroll{
@@ -64,6 +65,10 @@ Le righe vengono riciclate: leggi `r.Index()` dentro funzioni come `ContentFunc`
 core.List{Ref: list, Count: count, EstimatedSize: 64, Row: row, OnLoadMore: loadMore,
 	StickyHeaderIndices: headers(cx), Footer: core.View{Style: core.Style{Height: core.Pt(24)}}}
 ```
+
+## Liste raggruppate
+
+`ui.FormList` mostra righe su schede, in sezioni con titoli, come impostazioni o elementi per giorno, e su iOS come la tabella del sistema quando `ui.Adapt.System` è attivo: [una pagina di righe](forms.md#una-pagina-di-righe).
 
 ## Tabelle
 

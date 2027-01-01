@@ -213,6 +213,7 @@ const (
 	layoutGetLineMetrics      = 59
 	layoutGetMetrics          = 60
 	layoutGetOverhangMetrics  = 61
+	layoutGetClusterMetrics   = 62
 	layoutHitTestPoint        = 64
 	layoutHitTestTextPosition = 65
 	layoutHitTestTextRange    = 66
@@ -287,6 +288,7 @@ const (
 	dwWrap               = 0
 	dwNoWrap             = 1
 	dwEmergencyBreak     = 2 // DWRITE_WORD_WRAPPING_EMERGENCY_BREAK
+	dwCharacterWrap      = 4 // DWRITE_WORD_WRAPPING_CHARACTER
 	dwReadingRTL         = 1 // DWRITE_READING_DIRECTION_RIGHT_TO_LEFT
 	dwLineSpacingUniform = 1
 	dwTrimmingNone       = 0
@@ -400,6 +402,12 @@ type lineMetrics struct {
 	length, trailingWhitespace, newline uint32
 	height, baseline                    float32
 	trimmed                             int32
+}
+
+// clusterMetrics is DWRITE_CLUSTER_METRICS.
+type clusterMetrics struct {
+	width         float32
+	length, flags uint16
 }
 
 // hitTestMetrics is DWRITE_HIT_TEST_METRICS.

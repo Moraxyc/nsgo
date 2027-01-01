@@ -627,7 +627,8 @@ final class CanvasDamage {
                     float ax = a.getFloat(), ay = a.getFloat(), aw = a.getFloat(), ah = a.getFloat();
                     float asx = a.getFloat(), asy = a.getFloat(), asw = a.getFloat(), ash = a.getFloat();
                     byte aFlags = a.get();
-                    boolean aTinted = (aFlags & 2) != 0;
+                    long aSize = imageSize(a, aFlags);
+                    boolean aTinted = (aFlags & Protocol.DRAW_IMAGE_TINTED) != 0;
                     int aTint = aTinted ? a.getInt() : 0;
 
                     int kbLen = b.getInt(), kbStart = b.position();
@@ -636,13 +637,14 @@ final class CanvasDamage {
                     float bx = b.getFloat(), by = b.getFloat(), bw = b.getFloat(), bh = b.getFloat();
                     float bsx = b.getFloat(), bsy = b.getFloat(), bsw = b.getFloat(), bsh = b.getFloat();
                     byte bFlags = b.get();
-                    boolean bTinted = (bFlags & 2) != 0;
+                    long bSize = imageSize(b, bFlags);
+                    boolean bTinted = (bFlags & Protocol.DRAW_IMAGE_TINTED) != 0;
                     int bTint = bTinted ? b.getInt() : 0;
 
                     boolean changed = kaLen != kbLen || aDens != bDens
                             || ax != bx || ay != by || aw != bw || ah != bh
                             || asx != bsx || asy != bsy || asw != bsw || ash != bsh
-                            || aFlags != bFlags || aTint != bTint
+                            || aFlags != bFlags || aSize != bSize || aTint != bTint
                             || !bytesEqual(rawA, kaStart, rawB, kbStart, kaLen);
                     if (!changed && !cur1.painted && !cur1.moved && !cur1.composed) {
                         return true;
@@ -660,7 +662,8 @@ final class CanvasDamage {
                 case Protocol.DRAW_VERTICES: {
                     int kaLen = a.getInt(), kaStart = a.position();
                     skipBytes(a, kaLen);
-                    byte aNear = a.get();
+                    byte aFlags = a.get();
+                    long aSize = imageSize(a, aFlags);
                     int aCount = a.getInt();
                     int aVertStart = a.position();
                     if (aCount < 0) return false;
@@ -668,13 +671,14 @@ final class CanvasDamage {
 
                     int kbLen = b.getInt(), kbStart = b.position();
                     skipBytes(b, kbLen);
-                    byte bNear = b.get();
+                    byte bFlags = b.get();
+                    long bSize = imageSize(b, bFlags);
                     int bCount = b.getInt();
                     int bVertStart = b.position();
                     if (bCount < 0) return false;
                     skipBytes(b, bCount * 20L);
 
-                    boolean changed = kaLen != kbLen || aNear != bNear || aCount != bCount
+                    boolean changed = kaLen != kbLen || aFlags != bFlags || aSize != bSize || aCount != bCount
                             || !bytesEqual(rawA, kaStart, rawB, kbStart, kaLen)
                             || !bytesEqual(rawA, aVertStart, rawB, bVertStart, aCount * 20);
                     if (!changed && !cur1.painted && !cur1.moved && !cur1.composed) {
@@ -687,7 +691,8 @@ final class CanvasDamage {
                 case Protocol.DRAW_ATLAS: {
                     int kaLen = a.getInt(), kaStart = a.position();
                     skipBytes(a, kaLen);
-                    byte aNear = a.get();
+                    byte aFlags = a.get();
+                    long aSize = imageSize(a, aFlags);
                     int aCount = a.getInt();
                     int aSpriteStart = a.position();
                     if (aCount < 0) return false;
@@ -695,13 +700,14 @@ final class CanvasDamage {
 
                     int kbLen = b.getInt(), kbStart = b.position();
                     skipBytes(b, kbLen);
-                    byte bNear = b.get();
+                    byte bFlags = b.get();
+                    long bSize = imageSize(b, bFlags);
                     int bCount = b.getInt();
                     int bSpriteStart = b.position();
                     if (bCount < 0) return false;
                     skipBytes(b, bCount * (long) ATLAS_SPRITE_BYTES);
 
-                    boolean changed = kaLen != kbLen || aNear != bNear || aCount != bCount
+                    boolean changed = kaLen != kbLen || aFlags != bFlags || aSize != bSize || aCount != bCount
                             || !bytesEqual(rawA, kaStart, rawB, kbStart, kaLen)
                             || !bytesEqual(rawA, aSpriteStart, rawB, bSpriteStart, aCount * ATLAS_SPRITE_BYTES);
                     if (!changed && !cur1.painted && !cur1.moved && !cur1.composed) {
@@ -714,6 +720,11 @@ final class CanvasDamage {
                 default:
                     return false;
             }
+        }
+
+        /** The bits of the size in points that follows an image op's flags, or 0 without one. */
+        private long imageSize(ByteBuffer in, byte flags) {
+            return (flags & Protocol.DRAW_IMAGE_SIZED) != 0 ? in.getLong() : 0;
         }
 
         private boolean paint(Box b0, Box b1) {

@@ -26,15 +26,15 @@ final class CompressedCanvasBlitter {
     }
 
     static void drawImage(Canvas canvas, float sx, float sy, float w, float h, Matrix ctm,
-            CanvasNode.Picture p, float x, float y, float dw, float dh,
+            CanvasNode.Picture p, float kx, float ky, float x, float y, float dw, float dh,
             float srcX, float srcY, float srcW, float srcH, float alpha,
             boolean nearest, boolean tinted, int tint, Paint paint) {}
 
     static void drawVertices(Canvas canvas, float sx, float sy, float w, float h, Matrix ctm,
-            CanvasNode.Picture p, ByteBuffer b, int count, float alpha, boolean nearest, Paint paint) {}
+            CanvasNode.Picture p, float kx, float ky, ByteBuffer b, int count, float alpha, boolean nearest, Paint paint) {}
 
     static void drawAtlas(Canvas canvas, float sx, float sy, float w, float h, Matrix ctm,
-            CanvasNode.Picture p, ByteBuffer sprites, int count, float alpha, boolean nearest, Paint paint) {}
+            CanvasNode.Picture p, float kx, float ky, ByteBuffer sprites, int count, float alpha, boolean nearest, Paint paint) {}
 }
 
 final class PixelFrame {
@@ -46,7 +46,7 @@ final class PixelFrame {
 final class AtlasMesh {
     static final int SPRITE_BYTES = 11 * 4;
 
-    static boolean draw(Canvas canvas, CanvasNode.Picture p, ByteBuffer sprites, int count, float alpha, boolean nearest) {
+    static boolean draw(Canvas canvas, CanvasNode.Picture p, float kx, float ky, ByteBuffer sprites, int count, float alpha, boolean nearest) {
         return false;
     }
 }

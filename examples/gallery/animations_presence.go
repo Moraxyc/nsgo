@@ -49,8 +49,9 @@ func sharedElements(cx *core.Scope) core.Node {
 	tr := locales.For(cx)
 	fin := ui.FinOf(cx)
 	open := core.NewSignal(cx, -1)
+	shared := new(core.Ref)
 	choose := func(i int) {
-		cx.AnimateLayout(core.LayoutSpringPreset)
+		shared.AnimateLayout(core.LayoutSpringPreset)
 		open.Set(i)
 	}
 	const tiles = 4
@@ -70,8 +71,7 @@ func sharedElements(cx *core.Scope) core.Node {
 		return v
 	}
 	return Card{Title: tr.AnimSharedElements(), Description: tr.AnimViewsOfOneMatchIDAreOne(), Children: []core.Node{
-		core.VStack(
-			core.Style{Gap: 10},
+		core.View{Ref: shared, Style: core.Style{Gap: 10}, Children: []core.Node{
 			core.VStack(
 				core.Style{},
 				core.Dynamic(func(*core.Scope) core.Node {
@@ -95,8 +95,8 @@ func sharedElements(cx *core.Scope) core.Node {
 					return core.Group(row)
 				}),
 			),
-		),
-		APILine{Label: tr.AnimATileOpensIntoItsPanel(), Names: "View.MatchID · AnimateLayout"},
+		}},
+		APILine{Label: tr.AnimATileOpensIntoItsPanel(), Names: "View.MatchID · Ref.AnimateLayout"},
 	}}
 }
 

@@ -4,7 +4,25 @@ import (
 	"math"
 	"strconv"
 	"strings"
+
+	"github.com/nsgo-dev/nsgo/internal/driver"
+	"github.com/nsgo-dev/nsgo/internal/platform/webstyle"
 )
+
+// tabStopCSS returns the CSS tab-size value for eight spaces whose unspaced
+// advance is eightSpaces, with per-character letterSpacing applied. It falls
+// back to CSS's default "8" when eightSpaces is not positive (for example when
+// DOM layout metrics are unavailable).
+func tabStopCSS(eightSpaces, letterSpacing driver.Points) string {
+	if !(eightSpaces > 0) {
+		return "8"
+	}
+	stop := eightSpaces + 8*letterSpacing
+	if stop < 0 {
+		stop = 0
+	}
+	return webstyle.Px(stop)
+}
 
 // parseCSSLineHeight parses a computed CSS line-height value (such as "24px")
 // into points, returning 0 for "normal" or unparseable values.

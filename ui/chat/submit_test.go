@@ -195,3 +195,79 @@ func TestComposerContinuesLists(t *testing.T) {
 		}
 	}
 }
+
+// TestComposerSendDoesNotFocusStop checks that pressing Enter on a focused Send
+// button leaves Stop unfocused so a second Enter does not stop the reply, while
+// deliberately Tabbing to Stop and pressing Enter still stops it once.
+func TestComposerSendDoesNotFocusStop(t *testing.T) {
+	for _, tc := range []struct {
+		name, testID, sendID, stopID string
+		variant                      ComposerVariant
+	}{
+		{"default", "", "composer-send", "composer-stop", ComposerStacked},
+		{"named", "reply", "reply-send", "reply-stop", ComposerStacked},
+		{"inline", "inline", "inline-send", "inline-stop", ComposerInline},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sent, stopped := 0, 0
+			app := start(t, desktopEnv, func(cx *core.Scope) core.Node {
+				running, draft := core.NewSignal(cx, false), core.NewSignal(cx, "hi")
+				return Composer{
+					Variant: tc.variant, TestID: tc.testID,
+					Label: "Message", SendLabel: "Send", StopLabel: "Stop",
+					Draft: draft.Get, OnDraftChange: draft.Set, Running: running.Get,
+					OnSend: func() { sent++; draft.Set(""); running.Set(true) },
+					OnStop: func() { stopped++; running.Set(false) },
+				}
+			})
+			tabTo := func(query string) {
+				t.Helper()
+				for range 10 {
+					app.Key("tab")
+					if app.Find(query).Focused {
+						return
+					}
+				}
+				t.Fatalf("Tab never reached %s", query)
+			}
+
+			tabTo("role:button Send")
+			if got := app.Find("role:button Send").Props.TestID; got != tc.sendID {
+				t.Errorf("Send TestID = %q, want %q", got, tc.sendID)
+			}
+
+			// First Enter sends the draft and replaces Send with Stop; Stop must
+			// not inherit Send's keyboard focus.
+			app.Key("enter")
+			if sent != 1 || stopped != 0 {
+				t.Fatalf("after first Enter: sent %d, stopped %d, want 1 and 0", sent, stopped)
+			}
+			stop := app.Find("role:button Stop")
+			if stop.Props.TestID != tc.stopID {
+				t.Errorf("Stop TestID = %q, want %q", stop.Props.TestID, tc.stopID)
+			}
+			if stop.Focused {
+				t.Fatal("Stop inherited focus after Enter on Send")
+			}
+
+			// A second Enter must not trigger OnStop.
+			app.Key("enter")
+			if sent != 1 || stopped != 0 {
+				t.Fatalf("after second Enter: sent %d, stopped %d, want 1 and 0", sent, stopped)
+			}
+			if app.Find("role:button Stop").Focused {
+				t.Fatal("Stop became focused after second Enter")
+			}
+
+			// Deliberately Tabbing to Stop and pressing Enter stops the reply once.
+			tabTo("id:" + tc.stopID)
+			app.Key("enter")
+			if stopped != 1 {
+				t.Fatalf("after Tab+Enter on Stop: stopped %d, want 1", stopped)
+			}
+			if app.Find("id:" + tc.sendID).Focused {
+				t.Fatal("Send inherited focus after Enter on Stop")
+			}
+		})
+	}
+}

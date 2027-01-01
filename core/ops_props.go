@@ -162,6 +162,7 @@ const (
 	epScrollBehavior
 	epContentOffset
 	epAnchorContent
+	epAnchorContentPastStart
 	epEdgeEffects
 	epRefreshing
 	epMinZoomScale
@@ -527,6 +528,9 @@ func PropScrollBehavior(b ScrollBehavior) ElementProp {
 func PropContentOffset(pt Point) ElementProp { return ElementProp{kind: epContentOffset, val: pt} }
 func PropAnchorContent(v bool) ElementProp {
 	return ElementProp{kind: epAnchorContent, num: boolNum(v)}
+}
+func PropAnchorContentPastStart(v bool) ElementProp {
+	return ElementProp{kind: epAnchorContentPastStart, num: boolNum(v)}
 }
 func PropEdgeEffects(e EdgeEffects) ElementProp {
 	return ElementProp{kind: epEdgeEffects, val: e}
@@ -1999,6 +2003,12 @@ func (t *Tree) applyElementProp(cx *Scope, n *node, prop ElementProp) elemDirty 
 			}
 		}
 		return 0
+	case epAnchorContentPastStart:
+		if n.kind != driver.KindScroll {
+			return 0
+		}
+		n.scroll.anchorPastStart = prop.num != 0
+		return 0
 	case epEdgeEffects:
 		if n.kind != driver.KindScroll {
 			return 0
@@ -2381,7 +2391,7 @@ func (t *Tree) applyElementProp(cx *Scope, n *node, prop ElementProp) elemDirty 
 			return 0
 		}
 		r, _ := prop.val.(TextRange)
-		t.commands = append(t.commands, driver.MountItem{Kind: driver.ItemSelection, ID: n.id, Selection: r})
+		t.selectText(n, r)
 		t.changed = true
 		return 0
 	case epInputAccessoryViewID:

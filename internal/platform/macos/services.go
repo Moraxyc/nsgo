@@ -317,7 +317,7 @@ func (s *surface) pickFiles(r driver.FilesRequest, id uint32) {
 	panel.Send(sel("setCanChooseFiles:"), true)
 	panel.Send(sel("setCanChooseDirectories:"), false)
 	panel.Send(sel("setAllowsMultipleSelection:"), r.Limit > 1)
-	panel.Send(sel("setAllowedContentTypes:"), apple.ContentTypes(r))
+	panel.Send(sel("setAllowedContentTypes:"), apple.ContentTypes(r, true))
 	configureFilePanel(panel, r.Title, r.Button, r.Start)
 	panel.Send(sel("retain"))
 	s.beginFilePanel(panel, func(response int) {
@@ -445,30 +445,35 @@ func (s *surface) drainNextPopups() {
 	}
 }
 
-// popupMenu shows entries as a context menu at p in the root's points.
+// popupMenu shows entries as a context menu at p in the root's points, kept off the frame from when it has one.
 // AppKit tracks it in a loop of its own, so it opens from the main run loop
 // after the batch, which keeps applying batches and main-thread work meanwhile.
-func (s *surface) popupMenu(entries []driver.MenuEntry, p driver.Point, id uint32) {
+func (s *surface) popupMenu(entries []driver.MenuEntry, p driver.Point, from driver.Bounds, id uint32) {
 	s.ensureMenuTarget()
 	menu := s.submenu("", entries)
 	s.directMenu(menu)
 	// One menu at a time: the one tracking closes first.
 	s.closePopup()
 	s.popup = menu
-	schedulePopup(func() { s.showPopup(menu, p, id) })
+	schedulePopup(func() { s.showPopup(menu, p, from, id) })
+}
+
+// trackMenu shows a context menu at a point of view and returns once it closes. Tests replace it.
+var trackMenu = func(menu objc.ID, at apple.CGPoint, view objc.ID) {
+	menu.Send(sel("popUpMenuPositioningItem:atLocation:inView:"), objc.ID(0), at, view)
 }
 
 // showPopup tracks menu unless another replaced it, once the menu
 // tracking before it has returned, then reports it closed.
-func (s *surface) showPopup(menu objc.ID, p driver.Point, id uint32) {
+func (s *surface) showPopup(menu objc.ID, p driver.Point, from driver.Bounds, id uint32) {
 	if s.tracking {
-		s.nextPopups = append(s.nextPopups, func() { s.showPopup(menu, p, id) })
+		s.nextPopups = append(s.nextPopups, func() { s.showPopup(menu, p, from, id) })
 		return
 	}
 	if s.popup == menu && !finished {
+		s.aimPopup(menu)
 		s.tracking = true
-		menu.Send(sel("popUpMenuPositioningItem:atLocation:inView:"), objc.ID(0),
-			apple.CGPoint{X: float64(p.X), Y: float64(p.Y)}, s.native)
+		trackMenu(menu, s.popupAt(menu, p, from), s.native)
 		s.tracking = false
 	}
 	if s.popup == menu {
@@ -478,6 +483,34 @@ func (s *surface) showPopup(menu objc.ID, p driver.Point, id uint32) {
 	// The chosen item's action is sent before the menu returns.
 	s.engine.Dispatch(driver.Event{Kind: driver.EventMenuClosed, Count: id})
 	s.drainNextPopups()
+}
+
+// popupAt is where menu opens for a menu at p, the bottom left corner of from: from its leading edge, and above it where it does not fit below, as AppKit would open it upward from p, over what it opens from.
+func (s *surface) popupAt(menu objc.ID, p driver.Point, from driver.Bounds) apple.CGPoint {
+	at := apple.CGPoint{X: float64(p.X), Y: float64(p.Y)}
+	if from.Size.Height <= 0 {
+		return at
+	}
+	size := objc.Send[apple.CGSize](menu, sel("size"))
+	if s.rtl {
+		// From the frame's right edge leftward.
+		at.X += float64(from.Size.Width) - size.Width
+	}
+	window := s.native.Send(sel("window"))
+	if window == 0 {
+		return at
+	}
+	screen := window.Send(sel("screen"))
+	if screen == 0 {
+		return at
+	}
+	room := objc.Send[apple.CGRect](screen, sel("visibleFrame"))
+	frame := objc.Send[apple.CGRect](s.native, sel("convertRect:toView:"), apple.Rect(float64(from.Origin.X), float64(from.Origin.Y), float64(from.Size.Width), float64(from.Size.Height)), objc.ID(0))
+	frame = objc.Send[apple.CGRect](window, sel("convertRectToScreen:"), frame)
+	if frame.Origin.Y-size.Height < room.Origin.Y && frame.Origin.Y+frame.Size.Height+size.Height <= room.Origin.Y+room.Size.Height {
+		at.Y = float64(from.Origin.Y) - size.Height
+	}
+	return at
 }
 
 // closePopup closes the context menu that tracks, if any.

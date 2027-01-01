@@ -266,7 +266,19 @@ func openGSTVideo(w *window, v *view, file uintptr, headers *driver.VideoHeaders
 	}
 	videoGST.refSink(p.sink)
 	videoGST.setObject(pipeline, cstr("video-sink"), p.sink, uintptr(0))
+	// Clear GST_PLAY_FLAG_DEINTERLACE so playsink does not insert vdbin
+	// (vdconv + deinterlace) upstream of vbin's vqueue: tearing down a
+	// playbin3 that is still opening can otherwise race playsink's unlocked
+	// vdbin cleanup against multiqueue negotiating caps into deinterlace and
+	// crash in gst_pad_template_get_caps (nsgo#6813).
+	const gstPlayFlagDeinterlace uint32 = 0x200
+	var flags uint32
+	gObjectGet(pipeline, cstr("flags"), &flags, uintptr(0))
+	if flags&gstPlayFlagDeinterlace != 0 {
+		videoGST.setObject(pipeline, cstr("flags"), flags&^gstPlayFlagDeinterlace, uintptr(0))
+	}
 	gSignalConnect(pipeline, "deep-element-added", videoGST.sourceAdded, 0)
+	honorNoProxy(pipeline)
 	p.stream = gObjectNew(videoGST.streamType, nil)
 	gstVideos[p.stream] = p
 	// GtkMediaStream and the play signal adapter both use the GTK main context. Register before setting the URI or prerolling.
@@ -289,8 +301,11 @@ func openGSTVideo(w *window, v *view, file uintptr, headers *driver.VideoHeaders
 		}
 	}
 	// Before the pipeline starts, so an autoplaying muted video never sounds. Later changes go through audio.
-	videoGST.mute(p.play, boolInt(v.video.config.Muted))
-	videoGST.volume(p.play, gstPlayVolume(float64(min(max(v.video.config.Volume, 0), 1))))
+	muted := boolInt(v.video.config.Muted)
+	volume := gstPlayVolume(float64(min(max(v.video.config.Volume, 0), 1)))
+	videoGST.mute(p.play, muted)
+	videoGST.volume(p.play, volume)
+	p.audio.init(muted, volume)
 	uri := videoGST.fileURI(file)
 	if headers.Len() > 0 {
 		nextGSTVideo++
@@ -398,13 +413,26 @@ type gstPlayAudio struct {
 	mu               sync.Mutex
 	muted            int32
 	volume           float64
+	applied          bool
+	appliedMuted     int32
+	appliedVolume    float64
 	changed, running bool
 	work             sync.WaitGroup
+}
+
+func (a *gstPlayAudio) init(muted int32, volume float64) {
+	a.mu.Lock()
+	a.muted, a.volume = muted, volume
+	a.applied, a.appliedMuted, a.appliedVolume = true, muted, volume
+	a.mu.Unlock()
 }
 
 func (a *gstPlayAudio) set(play uintptr, muted int32, volume float64) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if !a.running && a.applied && a.appliedMuted == muted && a.appliedVolume == volume {
+		return
+	}
 	a.muted, a.volume, a.changed = muted, volume, true
 	if a.running {
 		return
@@ -418,6 +446,9 @@ func (a *gstPlayAudio) apply(play uintptr) {
 		a.mu.Lock()
 		muted, volume, changed := a.muted, a.volume, a.changed
 		a.changed, a.running = false, changed
+		if changed {
+			a.applied, a.appliedMuted, a.appliedVolume = true, muted, volume
+		}
 		a.mu.Unlock()
 		if !changed {
 			return

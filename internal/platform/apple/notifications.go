@@ -233,7 +233,7 @@ func ShowNotification(n driver.Notification, answer func(bool)) {
 	}()
 }
 
-// notificationCalls are the calls that show and close notifications, in the order the app made them. UserNotifications waits for the system's notification service in some of them, as in removing the pending ones, so they never run on the main thread: a service that is stuck would freeze the app, before its first frame when it closes an old notification as it starts.
+// notificationCalls are the calls that show and close notifications and set the badge, in the order the app made them. UserNotifications waits for the system's notification service in some of them, as in removing the pending ones, so they never run on the main thread: a service that is stuck would freeze the app, before its first frame when it closes an old notification as it starts.
 var notificationCalls callQueue
 
 // callQueue runs calls one after the other on a goroutine of its own, which ends when none is left.
@@ -528,13 +528,12 @@ func CloseNotification(id string) {
 	})
 }
 
-// SetCenterBadge sets the badge through the center, as iOS 16 and later
-// do, and reports whether it could.
+// SetCenterBadge sets the badge through the center, as iOS 16 and later do, and reports whether the center can. The badge is set after the notification calls made before it (notificationCalls), as the center makes a caller wait for those.
 func SetCenterBadge(count uint32) bool {
 	center := notificationCenter()
 	if center == 0 || !MsgBool(center, sel("respondsToSelector:"), uintptr(sel("setBadgeCount:withCompletionHandler:"))) {
 		return false
 	}
-	center.Send(sel("setBadgeCount:withCompletionHandler:"), int(count), objc.ID(0))
+	notificationCalls.do(func() { center.Send(sel("setBadgeCount:withCompletionHandler:"), int(count), objc.ID(0)) })
 	return true
 }

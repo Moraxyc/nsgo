@@ -19,6 +19,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/internal/driver"
+	"github.com/nsgo-dev/nsgo/internal/exif/exiftest"
 )
 
 func TestSettingsToWatchIncludesColorScheme(t *testing.T) {
@@ -212,6 +213,19 @@ func TestServicesReachGTK(t *testing.T) {
 		})
 	}); got != "true true {3 2} false" {
 		t.Errorf("image = %s", got)
+	}
+	cx.Post(func() { cx.SetClipboardImage(exiftest.Encode("jpeg", 6)) })
+	if got := ask(func(say func(string)) {
+		cx.ReadClipboardImage(func(img core.ClipboardImage, _ bool, _ error) {
+			m, err := png.Decode(bytes.NewReader(img.PNG))
+			if err != nil {
+				say(err.Error())
+				return
+			}
+			say(exiftest.Check(m))
+		})
+	}); got != "" {
+		t.Errorf("an image with an EXIF orientation: %s", got)
 	}
 	cx.Post(func() { cx.SetClipboard("linux text") })
 	if got := ask(func(say func(string)) {

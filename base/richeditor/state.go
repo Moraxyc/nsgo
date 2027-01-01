@@ -233,6 +233,9 @@ type Plugin struct {
 	HandleClick func(v *Session, c Click) bool
 	// Decorations are what the view draws without changing the document.
 	Decorations func(s *State) []Decoration
+	// boundKeys lists normalized key names registered via Keymap so the view
+	// only binds Mod shortcuts the session actually handles.
+	boundKeys map[string]struct{}
 }
 
 // Decoration styles a range without changing the document: Class on the

@@ -4,6 +4,7 @@ package apple
 
 import (
 	"encoding/binary"
+	"fmt"
 	"math"
 	"os"
 	"os/exec"
@@ -1197,6 +1198,20 @@ func TestAudioFileURLRefusesWhatNoURLNames(t *testing.T) {
 	})
 }
 
+// TestPlayerSourceOnAnotherHost checks that a player opens no local file for a file: URL that names another host.
+func TestPlayerSourceOnAnotherHost(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a.wav")
+	if err := os.WriteFile(path, wavOf(time.Millisecond, 8000, 1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for host, want := range map[string]string{"": "", "localhost": "", "server": driver.AudioNotSupported} {
+		got, _, code, message := resolvePlayerSource(driver.ImageSource{URI: "file://" + host + path})
+		if code != want || want == "" && got != path || want != "" && got != "" {
+			t.Errorf("host %q: played %q with code %q (%s), want code %q", host, got, code, message, want)
+		}
+	}
+}
+
 // toneWAV is length of a 440 Hz sine wave as 16-bit PCM WAV at rate with channels.
 func toneWAV(length time.Duration, rate, channels int) []byte {
 	b := wavOf(length, rate, channels)
@@ -1228,9 +1243,10 @@ func (ta *testAudio) enableOfflineRendering() bool {
 	return true
 }
 
-// renderPlayingRMS renders the offline engine until player has played 2048 frames of its own timeline, so it has started and the mixer's click-free pan ramp has settled, then renders 1024 frames more and returns their left and right RMS, on the main thread. Offline, a play takes effect at a later render call, and how much later varies by machine: on a hosted macOS runner a player restarted on a reused node stayed silent through two 2048-frame renders, so a fixed number of render calls cannot say the measured block lies inside the playback. The sound must last more than the wait it allows, half a second, plus the measured block.
-func (ta *testAudio) renderPlayingRMS(player objc.ID) (left, right float64) {
+// renderPlayingRMS renders the offline engine until the player's mix produces sound, so the play has started, renders 2048 frames more so the mixer's click-free pan ramp has settled, then renders 1024 frames and returns their left and right RMS, on the main thread. Offline, a play takes effect at a later render call, and how much later varies by machine: a player's timeline can advance past 2048 frames while its output is still silent, so waiting for the timeline alone can measure silence before the sound starts. The sound must last more than the wait it allows, half a second, plus the settling and measured blocks.
+func (ta *testAudio) renderPlayingRMS(v *soundVoice) (left, right float64) {
 	const block, settle, measured, maxWait = 512, 2048, 1024, 22050
+	player := v.player
 	outFmt := ta.audio.engine.Send(sel("manualRenderingFormat"))
 	buf := objc.ID(Class("AVAudioPCMBuffer")).Send(sel("alloc")).Send(sel("initWithPCMFormat:frameCapacity:"), outFmt, uint32(measured))
 	defer buf.Send(sel("release"))
@@ -1242,6 +1258,18 @@ func (ta *testAudio) renderPlayingRMS(player objc.ID) (left, right float64) {
 			return false
 		}
 		return true
+	}
+	rms := func() (left, right float64) {
+		n := int(objc.Send[uint32](buf, sel("frameLength")))
+		chPtrs := objc.Send[*[2]*float32](buf, sel("floatChannelData"))
+		lSamples := unsafe.Slice(chPtrs[0], n)
+		rSamples := unsafe.Slice(chPtrs[1], n)
+		var lSum, rSum float64
+		for i := range n {
+			lSum += float64(lSamples[i]) * float64(lSamples[i])
+			rSum += float64(rSamples[i]) * float64(rSamples[i])
+		}
+		return math.Sqrt(lSum / float64(n)), math.Sqrt(rSum / float64(n))
 	}
 	// played is the player's sample time at its last render, -1 until it is playing.
 	played := func() int64 {
@@ -1255,36 +1283,52 @@ func (ta *testAudio) renderPlayingRMS(player objc.ID) (left, right float64) {
 		}
 		return objc.Send[int64](playerTime, sel("sampleTime"))
 	}
+	voiceState := func(rendered int) string {
+		var rate float64
+		var busChannels uint32
+		if v.busFormat != 0 {
+			rate = objc.Send[float64](v.busFormat, sel("sampleRate"))
+			busChannels = objc.Send[uint32](v.busFormat, sel("channelCount"))
+		}
+		var mixerVolume, mixerPan float32
+		if v.mixer != 0 {
+			mixerVolume = objc.Send[float32](v.mixer, sel("outputVolume"))
+			mixerPan = objc.Send[float32](v.mixer, sel("pan"))
+		}
+		playing := player != 0 && objc.Send[bool](player, sel("isPlaying"))
+		return fmt.Sprintf("player played %d frames after %d rendered, bus %g Hz %d channels, mixer volume %.2f pan %.2f, player playing %v connected %v, engine mono %v", played(), rendered, rate, busChannels, mixerVolume, mixerPan, playing, v.player != 0, ta.audio.engineMono)
+	}
 	waited := 0
 	for {
 		if !render(block) {
 			return 0, 0
 		}
 		waited += block
-		if played() >= settle {
+		left, right = rms()
+		if left > 1e-4 || right > 1e-4 {
 			break
 		}
 		if waited >= maxWait {
-			ta.t.Errorf("the player played %d frames after %d rendered, want %d", max(played(), 0), waited, settle)
+			ta.t.Errorf("no sound before the wait: %s", voiceState(waited))
 			return 0, 0
 		}
 	}
-	if waited > settle {
-		ta.t.Logf("the player reached %d frames after %d rendered", settle, waited)
+	for settled := 0; settled < settle; {
+		n := uint32(min(block, settle-settled))
+		if !render(n) {
+			return 0, 0
+		}
+		waited += int(n)
+		settled += int(n)
 	}
 	if !render(measured) {
 		return 0, 0
 	}
-	n := int(objc.Send[uint32](buf, sel("frameLength")))
-	chPtrs := objc.Send[*[2]*float32](buf, sel("floatChannelData"))
-	lSamples := unsafe.Slice(chPtrs[0], n)
-	rSamples := unsafe.Slice(chPtrs[1], n)
-	var lSum, rSum float64
-	for i := range n {
-		lSum += float64(lSamples[i]) * float64(lSamples[i])
-		rSum += float64(rSamples[i]) * float64(rSamples[i])
+	left, right = rms()
+	if left <= 1e-4 && right <= 1e-4 {
+		ta.t.Logf("measured block is silent: %s", voiceState(waited+measured))
 	}
-	return math.Sqrt(lSum / float64(n)), math.Sqrt(rSum / float64(n))
+	return left, right
 }
 
 // TestASoundPansStereo renders a mono and a stereo sound offline through AVAudioEngine at left (-1), center (0) and right (+1) pan and verifies the rendered stereo channels.
@@ -1320,7 +1364,7 @@ func TestASoundPansStereo(t *testing.T) {
 					if gotPan != pan {
 						t.Errorf("mixer pan = %v, want %v", gotPan, pan)
 					}
-					left, right = ta.renderPlayingRMS(ta.audio.voices[0].player)
+					left, right = ta.renderPlayingRMS(ta.audio.voices[0])
 					ta.audio.stop(1)
 				})
 				return left, right
@@ -1364,7 +1408,7 @@ func TestASoundPlaysLouderAboveUnity(t *testing.T) {
 				t.Error("no voice")
 				return
 			}
-			left, right := ta.renderPlayingRMS(ta.audio.voices[0].player)
+			left, right := ta.renderPlayingRMS(ta.audio.voices[0])
 			rms = (left + right) / 2
 			ta.audio.stop(1)
 		})
@@ -1922,7 +1966,7 @@ func TestMonoOutputRendersEqualChannelsOffline(t *testing.T) {
 				ta.audio.Handle(0, &driver.AudioRequest{Command: driver.AudioSetMono, Mono: true})
 				ta.audio.play(1, &driver.AudioRequest{Command: driver.AudioPlay, Volume: 1, Rate: 1, Pan: -1})
 				ta.audio.flush()
-				left, right = ta.renderPlayingRMS(ta.audio.voices[0].player)
+				left, right = ta.renderPlayingRMS(ta.audio.voices[0])
 				ta.audio.stop(1)
 			})
 			if left < 0.05 || right < 0.05 {

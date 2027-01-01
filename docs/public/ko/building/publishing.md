@@ -23,7 +23,7 @@ curl -fsSL https://github.com/me/hello/releases/latest/download/install.sh | sh 
 irm https://github.com/me/hello/releases/latest/download/install.ps1 | iex         # Windows
 ```
 
-스크립트는 체크섬을 확인한 뒤 디스크 이미지, Linux 패키지 관리자, 조용한 Windows 설치 프로그램을 씁니다. `HELLO_VERSION=1.1.0`(앱 이름을 대문자로)으로 릴리스를 고릅니다.
+스크립트는 체크섬을 확인한 뒤 디스크 이미지, Linux 패키지 관리자, 조용한 Windows 설치 프로그램을 씁니다. `HELLO_VERSION=1.1.0`(앱 이름을 대문자로)으로 릴리스를 고릅니다. 스크립트는 `build.targets`의 모든 데스크톱 시스템을 지원하므로, 여러 머신이 `-target`으로 나누어 빌드할 때는 그중 한 대의 스크립트만 올리면 됩니다.
 
 ## itch.io에 게시
 

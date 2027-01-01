@@ -133,7 +133,7 @@ func (v *view) setLabel(label string) {
 	cp.Label = label
 	v.props = &cp
 	// Empty and nonempty labels can change whether a plain view is a leaf.
-	if wasNamed != (label != "") || switchViewOf(v.component) != 0 {
+	if wasNamed != (label != "") || controlViewOf(v.component) != 0 {
 		v.updateAccessibility()
 	}
 	v.announceLive(label)
@@ -442,10 +442,11 @@ func (v *view) updateAccessibility() {
 		}
 		apple.Msg(native, selSetAccessibilityElementsHidden, h)
 	}
-	if sw := switchViewOf(v.component); sw != 0 {
+	if control := controlViewOf(v.component); control != 0 {
 		native.Send(selSetIsAccessibilityElement, false)
 		v.axElement = false
-		sw.Send(sel("setAccessibilityLabel:"), nsOrNil(p.Label))
+		control.Send(sel("setAccessibilityLabel:"), nsOrNil(p.Label))
+		control.Send(sel("setAccessibilityHint:"), nsOrNil(p.Hint))
 		return
 	}
 	v.keepVoiceOver()

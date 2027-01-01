@@ -71,8 +71,7 @@ func (v *view) followScale(vs *driver.ViewStyle) {
 	walk(v.native)
 }
 
-// restretch gives canvas v's content layer the pixels per point and the
-// stretch of its drawing, which replaced was, when they changed.
+// restretch gives canvas v's content layer the pixels per point, the stretch and the format of its drawing, which replaced was, when they changed.
 func (v *view) restretch(was *driver.Drawing) {
 	if v.contentLayer == 0 {
 		return
@@ -83,4 +82,5 @@ func (v *view) restretch(was *driver.Drawing) {
 	if was == nil || was.Smooth() != v.drawing.Smooth() {
 		apple.StretchCanvas(v.contentLayer, v.drawing)
 	}
+	apple.FormatCanvas(v.contentLayer, was, v.drawing)
 }

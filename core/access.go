@@ -109,6 +109,8 @@ const (
 	AccessIdleTime = "idleTime"
 	// AccessWatchPointer is observing pointer events across other apps (desktop.WatchPointer and desktop.CanWatchPointer).
 	AccessWatchPointer = "watchPointer"
+	// AccessRemovableStorage is the removable volumes and USB mass-storage devices attached (Env.RemovableStorage and Scope.OnRemovableStorageChange), as their names, IDs and paths say what the user plugs in.
+	AccessRemovableStorage = "removableStorage"
 )
 
 // AccessInput is AccessRequest.Method for a web view's trusted input, AccessMedia for the devices its pages capture, AccessCookies for writing, listing or clearing the store every web view of the app shares, which a sandbox host grants only on purpose, AccessRead for reading local media files under AccessFS, and AccessOpen for opening a file or folder in its default app or showing it in the file manager under AccessFS. Opening a program or a script runs it, outside what holds the code that asked, so an Access allows AccessOpen only on purpose.
@@ -210,6 +212,7 @@ const (
 	serviceCursorPoint        service = "cursorPoint"
 	serviceIdleTime           service = "idleTime"
 	serviceWatchPointer       service = "watchPointer"
+	serviceRemovableStorage   service = "removableStorage"
 	serviceStore              service = "store"
 	serviceCloudStore         service = "cloudStore"
 	serviceOpenFile           service = "openFile"
@@ -311,6 +314,8 @@ func serviceRuleOf(kind service) (serviceRule, bool) {
 		return serviceRule{permission: AccessIdleTime}, true
 	case serviceWatchPointer:
 		return serviceRule{permission: AccessWatchPointer}, true
+	case serviceRemovableStorage:
+		return serviceRule{permission: AccessRemovableStorage}, true
 	case serviceStore:
 		return serviceRule{permission: string(serviceStore), unrestrictedOnly: true}, true
 	case serviceCloudStore:

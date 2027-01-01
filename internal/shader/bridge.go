@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/nsgo-dev/nsgo/internal/shaderir"
 )
@@ -142,6 +143,23 @@ func %s(dst vec2, pos vec2) (vec4, vec2) {
 
 const vertexEntry = "__vertex"
 
+var bridgeCache struct {
+	once   sync.Once
+	prefix string
+	suffix string
+	images [MaxImages + 1]string
+}
+
+func initBridgeCache() {
+	bridge := bridgeSource()
+	end := strings.LastIndex(bridge, InternalRegionEnd)
+	bridgeCache.prefix = bridge[:end]
+	bridgeCache.suffix = bridge[end:]
+	for i := 1; i <= MaxImages; i++ {
+		bridgeCache.images[i] = imageBridge(i)
+	}
+}
+
 // CompileFragment compiles an NSGo shader: Go's syntax in package main,
 // with uniform variables (exported, package level) that the app sets and
 // the entry point Fragment, which may call functions of its own.
@@ -150,17 +168,15 @@ func CompileFragment(src []byte) (*shaderir.Program, error) {
 	if err != nil {
 		return nil, err
 	}
-	bridge := bridgeSource()
-	end := strings.LastIndex(bridge, InternalRegionEnd)
-	imgSrc := imageBridge(images)
-	var b bytes.Buffer
-	b.Grow(len(src) + len(bridge) + len(imgSrc))
-	b.Write(src)
+	bridgeCache.once.Do(initBridgeCache)
+	imgSrc := bridgeCache.images[images]
+	combined := make([]byte, 0, len(src)+len(bridgeCache.prefix)+len(imgSrc)+len(bridgeCache.suffix))
+	combined = append(combined, src...)
 	// One internal region holds the bridge and the image functions.
-	b.WriteString(bridge[:end])
-	b.WriteString(imgSrc)
-	b.WriteString(bridge[end:])
-	p, err := Compile(b.Bytes(), vertexEntry, Entry, images)
+	combined = append(combined, bridgeCache.prefix...)
+	combined = append(combined, imgSrc...)
+	combined = append(combined, bridgeCache.suffix...)
+	p, err := Compile(combined, vertexEntry, Entry, images)
 	if err != nil {
 		return nil, err
 	}

@@ -107,6 +107,18 @@ func TestPerfAnimations(t *testing.T) {
 	app.Mark("-")
 }
 
+// TestPerfAurora scrolls the gallery's Animations page to its Aurora card
+// (four blurred, blended, continuously moving gradient views) and measures
+// steady-state frame pacing.
+func TestPerfAurora(t *testing.T) {
+	app := perfOpen(t, "Animations")
+	app.ScrollIntoView("text:Each light drifts")
+	app.Advance(2 * time.Second)
+	app.Mark("Aurora")
+	app.Advance(perfSeconds(6))
+	app.Mark("-")
+}
+
 // TestPerfEmojiPicker scrolls the EmojiPicker grid down and back up.
 func TestPerfEmojiPicker(t *testing.T) {
 	app := perfOpen(t, "EmojiPicker")

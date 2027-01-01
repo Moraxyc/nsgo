@@ -48,3 +48,22 @@ func TestWebHardwareKeyboard(t *testing.T) {
 		}
 	}
 }
+
+func TestCoveredBottom(t *testing.T) {
+	for _, tc := range []struct {
+		name                      string
+		inner, root, visible, pan float64
+		want                      driver.Points
+	}{
+		{"no keyboard", 874, 874, 874, 0, 0},
+		{"Chrome on Android", 800, 800, 500, 0, 300},
+		{"WebKit on iOS takes the keyboard off innerHeight", 477, 874, 477, 0, 397},
+		{"WebKit on iOS panned to the page's bottom", 477, 874, 477, 397, 0},
+		{"a horizontal scrollbar lowers the root element", 800, 785, 800, 0, 0},
+		{"a viewport that outgrows the page", 800, 800, 801, 0, 0},
+	} {
+		if got := coveredBottom(tc.inner, tc.root, tc.visible, tc.pan); got != tc.want {
+			t.Errorf("%s: coveredBottom = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

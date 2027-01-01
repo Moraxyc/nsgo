@@ -1299,13 +1299,32 @@ func (cx *Scope) SetSubtreeAppearance(a Appearance) {
 	}
 }
 
+// subtreeOwner is the scope Theme, Dark and Palette resolve cx's subtree from:
+// the running owner when it is cx or inside cx's subtree, else cx itself. Code
+// running under an owner outside cx, such as the app scope over a window's,
+// reads cx's own subtree rather than that owner's overrides.
+func (cx *Scope) subtreeOwner() *Scope {
+	o := cx.current()
+	if o == cx {
+		return cx
+	}
+	for s := o; s != nil; s = s.parent {
+		if s == cx {
+			return o
+		}
+	}
+	return cx
+}
+
 // Theme returns the theme of cx's subtree: the nearest SetTheme's, else
 // DefaultTheme (adopting Env.AccentColor when the platform reports one), with
 // any host non-color tokens overlaid. Host color tokens reach its colors
-// through Palette. A binding that reads it runs again when it changes.
+// through Palette. The running owner is followed only when it is cx or in cx's
+// subtree; an owner outside cx reads cx's own subtree. A binding that reads it
+// runs again when it changes.
 func (cx *Scope) Theme() *Theme {
 	var base *Theme
-	for s := cx.current(); s != nil; s = s.parent {
+	for s := cx.subtreeOwner(); s != nil; s = s.parent {
 		if sig, ok := s.values[scopeTheme{}].(*Signal[*Theme]); ok {
 			if t := sig.Get(); t != nil {
 				base = cx.dynamicTheme(t)
@@ -1402,7 +1421,7 @@ func (cx *Scope) dynamicTheme(t *Theme) *Theme {
 // Dark reports whether cx's subtree shows dark: as the nearest
 // SetSubtreeAppearance forces it, else as the app shows (Env.Dark).
 func (cx *Scope) Dark() bool {
-	switch subtreeAppearance(cx.current()) {
+	switch subtreeAppearance(cx.subtreeOwner()) {
 	case AppearanceLight:
 		return false
 	case AppearanceDark:

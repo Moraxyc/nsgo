@@ -318,6 +318,9 @@ func runTests(ctx context.Context, p *project, opts testOptions) error {
 	if opts.target != "" {
 		return runTargetTests(ctx, p, opts)
 	}
+	if err := p.checkResources(); err != nil {
+		return err
+	}
 	// The parent owns go test's work directory, which stays the same from run to run so the test cache holds (testWorkDir).
 	var goEnv map[string]string
 	if !hasCustomRunner(ctx) {
@@ -403,7 +406,7 @@ func runTests(ctx context.Context, p *project, opts testOptions) error {
 		cmd := exec.Command("go", a...)
 		cmd.Dir = p.Dir
 		cmd.Env = append(append(os.Environ(), opts.env...), execEnv...)
-		cmd.Env = append(cmd.Env, "NSGO_TEST_RESOURCES="+filepath.Join(p.Dir, resourcesDir))
+		cmd.Env = append(cmd.Env, "NSGO_TEST_RESOURCES="+strings.Join(p.resourceRoots(), "\n"))
 		if opts.trace {
 			cmd.Env = append(cmd.Env, "NSGO_TEST_TRACE=1")
 		}

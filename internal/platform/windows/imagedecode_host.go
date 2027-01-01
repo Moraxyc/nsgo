@@ -7,13 +7,13 @@ import (
 	"context"
 	"image"
 	"math"
-	"os"
 	"runtime"
 	"unsafe"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
+	"github.com/nsgo-dev/nsgo/internal/exif"
 	"github.com/nsgo-dev/nsgo/internal/platform/imagedecode"
-	"github.com/nsgo-dev/nsgo/internal/platform/picked"
+	"github.com/nsgo-dev/nsgo/internal/platform/imageload"
 	"github.com/nsgo-dev/nsgo/internal/platform/raster"
 	"github.com/nsgo-dev/nsgo/internal/platform/raster/gofallback"
 )
@@ -85,20 +85,12 @@ func (imageDecodeHost) ReadRaster(ctx context.Context, r raster.Request) (driver
 		return d, err
 	}
 	turn := 1
-	if format == imagedecode.JPEG {
-		if r.Path != "" {
-			if f, oerr := os.Open(r.Path); oerr == nil {
-				turn = picked.JPEGOrientation(f)
-				_ = f.Close()
-			}
-		} else {
-			turn = picked.JPEGOrientation(bytes.NewReader(r.Data))
-		}
+	if r.Path != "" {
+		turn = imageload.LocalFile{Path: r.Path}.Orientation(r.Header)
+	} else {
+		turn = exif.Orientation(bytes.NewReader(r.Data))
 	}
-	uprightW, uprightH := int(w), int(h)
-	if turn >= 5 {
-		uprightW, uprightH = uprightH, uprightW
-	}
+	uprightW, uprightH := exif.UprightSize(int(w), int(h), turn)
 	if err := r.CheckSize(uprightW, uprightH); err != nil {
 		return d, err
 	}
@@ -142,7 +134,7 @@ func (imageDecodeHost) ReadRaster(ctx context.Context, r raster.Request) (driver
 	}
 	img := &image.RGBA{Pix: pix, Stride: outW * 4, Rect: image.Rect(0, 0, outW, outH)}
 	if turn > 1 {
-		img = picked.Orient(img, turn)
+		img = exif.Orient(img, turn)
 	}
 	d.Image = img
 	return d, nil

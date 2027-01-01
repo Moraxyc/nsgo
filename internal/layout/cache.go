@@ -28,11 +28,17 @@ const (
 	cacheCollapsibleEnd
 )
 
+const (
+	keyDefiniteWidth uint8 = 1 << iota
+	keyDefiniteHeight
+	keyIgnoreSizeConstraints
+	keyBaseline
+)
+
 type cacheKey struct {
-	kdAvailableSpace           uint64
-	parentSize                 uint64
-	knownDimensionsAreDefinite Size[bool]
-	ignoreSizeConstraints      bool
+	kdAvailableSpace uint64
+	parentSize       uint64
+	flags            uint8
 }
 
 func optionCacheKey(o Opt) uint32 {
@@ -59,26 +65,33 @@ func mixedCacheKey(kd Opt, a AvailableSpace) uint32 {
 	return spaceCacheKey(a)
 }
 
+var axisBitsTable = [3]uint64{
+	requestHorizontal: signBit1,
+	requestVertical:   signBit2,
+	requestBoth:       bothSignBitsMask,
+}
+
 func newCacheKey(in *layoutInput) cacheKey {
-	var axisBits uint64
-	switch in.axis {
-	case requestHorizontal:
-		axisBits = signBit1
-	case requestVertical:
-		axisBits = signBit2
-	default:
-		axisBits = signBit1 | signBit2
-	}
+	axisBits := axisBitsTable[in.axis]
 	kd, as := in.knownDimensions, in.availableSpace
 	parent := uint64(optionCacheKey(in.parentSize.Width))<<32 | uint64(optionCacheKey(in.parentSize.Height))
+	var flags uint8
+	if in.knownDimensionsAreDefinite.Width || !kd.Width.Valid {
+		flags |= keyDefiniteWidth
+	}
+	if in.knownDimensionsAreDefinite.Height || !kd.Height.Valid {
+		flags |= keyDefiniteHeight
+	}
+	if in.ignoreSizeConstraints {
+		flags |= keyIgnoreSizeConstraints
+	}
+	if in.baseline {
+		flags |= keyBaseline
+	}
 	return cacheKey{
 		kdAvailableSpace: uint64(mixedCacheKey(kd.Width, as.Width))<<32 | uint64(mixedCacheKey(kd.Height, as.Height)),
 		parentSize:       parent&nonSignBitsMask | axisBits,
-		knownDimensionsAreDefinite: Size[bool]{
-			in.knownDimensionsAreDefinite.Width || !kd.Width.Valid,
-			in.knownDimensionsAreDefinite.Height || !kd.Height.Valid,
-		},
-		ignoreSizeConstraints: in.ignoreSizeConstraints,
+		flags:            flags,
 	}
 }
 
@@ -110,44 +123,15 @@ func cacheModeOf(in *layoutInput) uint8 {
 }
 
 type measureEntry struct {
-	kdAvailableSpace           uint64
-	parentSize                 uint64
-	size                       Size[float32]
-	knownDimensionsAreDefinite Size[bool]
-	ignoreSizeConstraints      bool
-	valid                      bool
-	ignoresParentHeight        bool
-}
-
-func (e *measureEntry) key() cacheKey {
-	return cacheKey{
-		kdAvailableSpace:           e.kdAvailableSpace,
-		parentSize:                 e.parentSize,
-		knownDimensionsAreDefinite: e.knownDimensionsAreDefinite,
-		ignoreSizeConstraints:      e.ignoreSizeConstraints,
-	}
-}
-
-func (e *measureEntry) matches(key cacheKey) bool {
-	if e.kdAvailableSpace != key.kdAvailableSpace ||
-		!e.valid ||
-		e.knownDimensionsAreDefinite != key.knownDimensionsAreDefinite ||
-		e.ignoreSizeConstraints != key.ignoreSizeConstraints {
-		return false
-	}
-	axis := e.parentSize & bothSignBitsMask
-	if axis != bothSignBitsMask && axis != key.parentSize&bothSignBitsMask {
-		return false
-	}
-	return e.parentSize&nonSignBitsMask == key.parentSize&nonSignBitsMask ||
-		e.ignoresParentHeight && e.parentSize&(xAxisValueMask&nonSignBitsMask) == key.parentSize&(xAxisValueMask&nonSignBitsMask)
+	kdAvailableSpace    uint64
+	parentSize          uint64
+	size                Size[float32]
+	flags               uint8
+	ignoresParentHeight bool
 }
 
 func (e *measureEntry) matchesStoreKey(key cacheKey, ignoresParentHeight bool) bool {
-	if !e.valid ||
-		e.kdAvailableSpace != key.kdAvailableSpace ||
-		e.knownDimensionsAreDefinite != key.knownDimensionsAreDefinite ||
-		e.ignoreSizeConstraints != key.ignoreSizeConstraints {
+	if e.kdAvailableSpace != key.kdAvailableSpace || e.flags != key.flags {
 		return false
 	}
 	if e.parentSize == key.parentSize {
@@ -163,10 +147,9 @@ func (e *measureEntry) matchesStoreKey(key cacheKey, ignoresParentHeight bool) b
 type cache struct {
 	final            layoutOutput
 	measure          []measureEntry
-	measureBuf       [1]measureEntry
+	measureBuf       [2]measureEntry
 	finalKdAvailable uint64
 	finalParentSize  uint64
-	finalDefinite    Size[bool]
 	recentlyUsed     uint16
 	finalFlags       uint8
 	filled           bool
@@ -177,18 +160,30 @@ type cache struct {
 const (
 	finalPresent uint8 = 1 << iota
 	finalIgnoresParentHeight
+	finalDefiniteWidth
+	finalDefiniteHeight
+	finalBaseline
 )
 
 func (c *cache) setFinalKey(k cacheKey) {
 	c.finalKdAvailable = k.kdAvailableSpace
 	c.finalParentSize = k.parentSize
-	c.finalDefinite = k.knownDimensionsAreDefinite
 }
 
 func (c *cache) matchesFinal(key cacheKey) bool {
-	return c.finalFlags&finalPresent != 0 &&
+	// A layout with the baseline answers one without, not the reverse.
+	if key.flags&keyBaseline != 0 && c.finalFlags&finalBaseline == 0 {
+		return false
+	}
+	wantDef := uint8(0)
+	if key.flags&keyDefiniteWidth != 0 {
+		wantDef |= finalDefiniteWidth
+	}
+	if key.flags&keyDefiniteHeight != 0 {
+		wantDef |= finalDefiniteHeight
+	}
+	return c.finalFlags&(finalPresent|finalDefiniteWidth|finalDefiniteHeight) == (finalPresent|wantDef) &&
 		c.finalKdAvailable == key.kdAvailableSpace &&
-		c.finalDefinite == key.knownDimensionsAreDefinite &&
 		(c.finalParentSize == key.parentSize ||
 			c.finalFlags&finalIgnoresParentHeight != 0 &&
 				c.finalParentSize&(xAxisValueMask|bothSignBitsMask) == key.parentSize&(xAxisValueMask|bothSignBitsMask))
@@ -196,6 +191,33 @@ func (c *cache) matchesFinal(key cacheKey) bool {
 
 func (c *cache) get(in *layoutInput) (layoutOutput, bool) {
 	return c.getKey(in.runMode, cacheModeOf(in), newCacheKey(in))
+}
+
+func (c *cache) getMeasure(cacheMode uint8, key cacheKey) (Size[float32], bool) {
+	if c.mode != cacheMode || len(c.measure) == 0 {
+		return Size[float32]{}, false
+	}
+	kd := key.kdAvailableSpace
+	flags := key.flags
+	keyAxis := key.parentSize & bothSignBitsMask
+	keyParent := key.parentSize & nonSignBitsMask
+	keyParentX := key.parentSize & (xAxisValueMask & nonSignBitsMask)
+	for i := range c.measure {
+		e := &c.measure[i]
+		if e.kdAvailableSpace != kd || e.flags != flags {
+			continue
+		}
+		axis := e.parentSize & bothSignBitsMask
+		if axis != bothSignBitsMask && axis != keyAxis {
+			continue
+		}
+		if e.parentSize&nonSignBitsMask == keyParent ||
+			(e.ignoresParentHeight && e.parentSize&(xAxisValueMask&nonSignBitsMask) == keyParentX) {
+			c.recentlyUsed |= 1 << i
+			return e.size, true
+		}
+	}
+	return Size[float32]{}, false
 }
 
 func (c *cache) getKey(mode runMode, cacheMode uint8, key cacheKey) (layoutOutput, bool) {
@@ -208,12 +230,8 @@ func (c *cache) getKey(mode runMode, cacheMode uint8, key cacheKey) (layoutOutpu
 			return c.final.clone(), true
 		}
 	case computeSize:
-		for i := range c.measure {
-			e := &c.measure[i]
-			if e.matches(key) {
-				c.recentlyUsed |= 1 << i
-				return outputFromOuterSize(e.size), true
-			}
+		if sz, ok := c.getMeasure(cacheMode, key); ok {
+			return outputFromOuterSize(sz), true
 		}
 	}
 	return layoutOutput{}, false
@@ -239,10 +257,20 @@ func (c *cache) storeKey(mode runMode, cacheMode uint8, key cacheKey, out *layou
 		c.filled = true
 		c.setFinalKey(key)
 		c.final = out.clone()
-		c.finalFlags = finalPresent
+		f := finalPresent
 		if ignoresParentHeight {
-			c.finalFlags |= finalIgnoresParentHeight
+			f |= finalIgnoresParentHeight
 		}
+		if key.flags&keyDefiniteWidth != 0 {
+			f |= finalDefiniteWidth
+		}
+		if key.flags&keyDefiniteHeight != 0 {
+			f |= finalDefiniteHeight
+		}
+		if key.flags&keyBaseline != 0 {
+			f |= finalBaseline
+		}
+		c.finalFlags = f
 	case computeSize:
 		// Measurements keep only the size, and a hit rebuilds the output from
 		// it, losing margin-collapse metadata: outputs carrying some are not
@@ -262,25 +290,18 @@ func (c *cache) storeKey(mode runMode, cacheMode uint8, key cacheKey, out *layou
 			}
 		}
 		entry := measureEntry{
-			kdAvailableSpace:           key.kdAvailableSpace,
-			parentSize:                 key.parentSize,
-			size:                       out.size,
-			knownDimensionsAreDefinite: key.knownDimensionsAreDefinite,
-			ignoreSizeConstraints:      key.ignoreSizeConstraints,
-			valid:                      true,
-			ignoresParentHeight:        ignoresParentHeight,
+			kdAvailableSpace:    key.kdAvailableSpace,
+			parentSize:          key.parentSize,
+			size:                out.size,
+			flags:               key.flags,
+			ignoresParentHeight: ignoresParentHeight,
 		}
 		if len(c.measure) < cacheSize {
 			if c.measure == nil {
 				c.measure = c.measureBuf[:0]
 			} else if len(c.measure) == cap(c.measure) {
-				// Grow 1 -> 4 -> cacheSize (9) instead of Go's 1 -> 2 -> 4 -> 8 -> 16,
-				// cutting heap allocations and avoiding over-allocating past cacheSize.
-				newCap := 4
-				if len(c.measure) >= 4 {
-					newCap = cacheSize
-				}
-				grown := make([]measureEntry, len(c.measure), newCap)
+				// Grow directly from inline measureBuf (2) to cacheSize (9) in one step.
+				grown := make([]measureEntry, len(c.measure), cacheSize)
 				copy(grown, c.measure)
 				c.measure = grown
 			}

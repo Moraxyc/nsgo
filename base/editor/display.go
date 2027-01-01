@@ -505,7 +505,7 @@ func blocksShiftedCleanly(oldBlocks, newBlocks []blockSpec, c change) bool {
 	lineDelta := c.newEnd.line - c.oldEnd.line
 	for i, ob := range oldBlocks {
 		nb := newBlocks[i]
-		if ob.inserted != nb.inserted || ob.after != nb.after || ob.hidden != nb.hidden || ob.deco != nb.deco {
+		if ob.inserted != nb.inserted || ob.after != nb.after || ob.hidden != nb.hidden || ob.deco != nb.deco || ob.gen != nb.gen {
 			return false
 		}
 		switch {

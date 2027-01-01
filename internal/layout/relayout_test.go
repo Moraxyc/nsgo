@@ -254,6 +254,14 @@ func TestRootConstraints(t *testing.T) {
 		computeLayout(root, maxContentSpaces)
 		wantSize(t, "root", root, 40, 40)
 	})
+	// The width a keyword gives the root is settled before its children, whose percentages are of it.
+	t.Run("root with fit-content", func(t *testing.T) {
+		wide := newLeaf(Style{Size: Size[Length]{Px(400), Auto}, MaxSize: Size[Length]{Percent(1), Auto}, AspectRatio: Some(4)})
+		root := newNode(Style{Display: DisplayFlex, FlexDirection: Column, AlignItems: Align{Keyword: AlignFlexStart}, Size: Size[Length]{FitContent, Auto}, MaxSize: Size[Length]{Percent(1), Auto}}, wide)
+		computeLayout(root, definiteSpace(100))
+		wantSize(t, "root", root, 100, 25)
+		wantSize(t, "wide child", wide, 100, 25)
+	})
 }
 
 func TestPositionVariants(t *testing.T) {

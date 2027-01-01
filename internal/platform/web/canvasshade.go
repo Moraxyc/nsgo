@@ -50,6 +50,7 @@ type canvasGL struct {
 	textures boundedImageCache[glTexture]
 	pixels   map[*goimage.RGBA]*shadePixels
 	pass     uint64
+	dither   ditherGL
 }
 
 type shadePixels struct {
@@ -161,7 +162,8 @@ func (s *surface) shadeCanvas(v *view, p *canvas2d.Player, op *driver.DrawOp) bo
 			return true
 		}
 		first = t
-		size = canvasshade.Image{W: t.w / density, H: t.h / density, PixelsW: t.w, PixelsH: t.h}
+		kx, ky := imgSrc.PixelScales(t.w, t.h, density)
+		size = canvasshade.Image{W: t.w / kx, H: t.h / ky, PixelsW: t.w, PixelsH: t.h}
 	}
 	m := p.Ctx.Call("getTransform")
 	at := canvasshade.Affine{A: m.Get("a").Float(), B: m.Get("b").Float(), C: m.Get("c").Float(),
@@ -250,10 +252,7 @@ func (s *surface) shadeCanvas(v *view, p *canvas2d.Player, op *driver.DrawOp) bo
 func (s *surface) canvasTexture(g *canvasGL, v *view, src driver.ImageSource) (glTexture, float64, bool) {
 	gl := g.gl
 	if px := src.Pixels; px != nil {
-		density := 1.0
-		if driver.ValidImageSize(src.Size) {
-			density = float64(px.Rect.Dx()) / float64(src.Size.Width)
-		}
+		const density = 1.0
 		if t := g.pixels[px]; t != nil {
 			t.used = g.pass
 			return t.glTexture, density, true
@@ -279,9 +278,6 @@ func (s *surface) canvasTexture(g *canvasGL, v *view, src driver.ImageSource) (g
 		}
 		key := src.Key()
 		density := float64(src.Density())
-		if driver.ValidImageSize(src.Size) {
-			density = float64(comp.Width) / float64(src.Size.Width)
-		}
 		if t, ok := g.textures.get(key); ok {
 			return t, density, true
 		}
@@ -308,19 +304,20 @@ func (s *surface) canvasTexture(g *canvasGL, v *view, src driver.ImageSource) (g
 	if nw <= 0 || nh <= 0 {
 		return glTexture{}, 0, false
 	}
-	t, ok := g.textures.get(key)
-	if !ok {
-		t = glTexture{tex: gl.Call("createTexture")}
+	t, kept := g.textures.get(key)
+	if !kept {
+		t = glTexture{tex: gl.Call("createTexture"), w: nw, h: nh}
 	}
-	t.w, t.h = nw, nh
 	gl.Call("bindTexture", gl.Get("TEXTURE_2D"), t.tex)
 	// Programs read premultiplied colors, the image's top row first.
 	gl.Call("pixelStorei", gl.Get("UNPACK_PREMULTIPLY_ALPHA_WEBGL"), true)
 	gl.Call("texImage2D", gl.Get("TEXTURE_2D"), 0, gl.Get("RGBA"), gl.Get("RGBA"), gl.Get("UNSIGNED_BYTE"), img)
 	nearest(gl)
 	// An offscreen image's canvas changes in place, so its texture is
-	// written again on each pass that reads it.
-	g.textures.put(key, t, int64(nw)*int64(nh)*4)
+	// written again on each pass that reads it. Putting it again would delete it.
+	if !kept {
+		g.textures.put(key, t, int64(nw)*int64(nh)*4)
+	}
 	return t, im.density, true
 }
 
@@ -354,6 +351,7 @@ func (g *canvasGL) release() {
 		delete(g.pixels, px)
 	}
 	g.textures.clear()
+	g.dither.release(g.gl)
 	if lose := g.gl.Call("getExtension", "WEBGL_lose_context"); lose.Truthy() {
 		lose.Call("loseContext")
 	}

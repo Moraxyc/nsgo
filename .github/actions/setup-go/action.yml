@@ -53,8 +53,8 @@ runs:
       with:
         go-version-file: go.mod
         cache: false
-    # Container jobs normalize GOMODCACHE and GOCACHE under $RUNNER_WORKSPACE (/__w/nsgo), where GOROOT (/usr/local/go) and GITHUB_WORKSPACE (/__w/nsgo/nsgo) are identical on both GitHub-hosted and Cirun runners, so one go-container- cache serves both.
-    # Bare self-hosted Linux jobs (the Cirun Android emulator and CodeQL Go jobs, outside a container) run as another user in another work directory with another GOROOT, so GOCACHE from GitHub-hosted runners would miss there; instead they restore a module-only cache (go-mod-Linux-X64-) at /tmp/nsgo-gomod, which cache.yml saves on ubuntu-24.04.
+    # Container jobs normalize GOMODCACHE and GOCACHE under $RUNNER_WORKSPACE (/__w/nsgo), where GOROOT (/usr/local/go) and GITHUB_WORKSPACE (/__w/nsgo/nsgo) are the same on every runner, so one go-container- cache serves them all.
+    # Bare self-hosted Linux jobs (Blacksmith's, such as CodeQL's Go scan, and the Cirun Android emulator's, outside a container) run as another user in another work directory with another GOROOT, so GOCACHE from GitHub-hosted runners would miss there; instead they restore a module-only cache (go-mod-Linux-X64-) at /tmp/nsgo-gomod, which cache.yml saves on ubuntu-24.04.
     - name: Name the Go caches
       id: paths
       shell: bash

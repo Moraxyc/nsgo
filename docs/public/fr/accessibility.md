@@ -13,6 +13,7 @@ Les composants de `ui` sont déjà accessibles. Cette page concerne les vues que
 - `Role` : ce que c'est, comme `core.RoleButton`, `RoleHeader`, `RoleCheckbox` ou `RoleAdjustable`.
 - `Hint` : ce que fait son activation.
 - `LabelFunc` et `HintFunc` suivent des signaux, comme un changement de langue.
+- `KeyShortcuts` (`KeyShortcutsFunc`) indique au lecteur d'écran quelles touches activent le contrôle, écrites comme pour `cx.OnKey`, avec une espace entre les variantes, comme `"mod+k"` ou `"3 f5"`. Il n'associe aucune touche : appelez aussi `cx.OnKey`. `base.Button`, `base.Toggle`, `base.Checkbox` et `base.MenuItem` l'acceptent, et les contrôles de `ui` dotés d'un `Shortcut` signalent celui-ci. macOS, Windows, Linux (GTK 4.18 et ultérieur) et le web le signalent ; iOS, Android et les autres plateformes n'ont pas de propriété pour cela.
 
 ```go
 core.View{

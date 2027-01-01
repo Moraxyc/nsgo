@@ -192,7 +192,9 @@ func (p *project) writeHomebrewCask(ctx context.Context, targets []string, base 
 	}
 	if p.commandsIncluded() {
 		for _, c := range p.Commands {
-			cask.Binaries = append(cask.Binaries, c.Name)
+			if c.Linked() {
+				cask.Binaries = append(cask.Binaries, c.Name)
+			}
 		}
 	}
 	preferUni := hasUni && (slices.Contains(targets, "macos_universal") || (!hasArm && !hasX64))

@@ -104,11 +104,16 @@ type NodeView func(cx *core.Scope, props NodeProps) core.Node
 // FlexGrow gives it a fixed box the document scrolls in.
 type View struct {
 	// Editor is the session it shows; without one it makes its own of
-	// StarterKit and TableKit from Markdown.
-	Editor   *Session
-	Markdown string
-	// Placeholder shows while the document is empty.
-	Placeholder string
+	// StarterKit and TableKit from Markdown. EditorFunc, when set, supplies
+	// the session reactively and swaps sessions in place without unmounting
+	// the view or disturbing focus or the software keyboard.
+	Editor     *Session
+	EditorFunc func() *Session
+	Markdown   string
+	// Placeholder shows while the document is empty. PlaceholderFunc, when
+	// set, supplies it reactively in place of Placeholder.
+	Placeholder     string
+	PlaceholderFunc func() string
 	// NodeViews render node types by name: a block's in place of its own,
 	// an inline node's as a view in the line where the node stands.
 	NodeViews map[string]NodeView
@@ -141,6 +146,9 @@ type View struct {
 	// the session.
 	OnChange          func(revision int)
 	OnSelectionChange func(s Selection)
+	// OnPaste receives every paste event before OnPasteFiles and text/HTML
+	// pasting. Return true to consume the paste.
+	OnPaste func(core.PasteEvent) bool
 	// OnPasteFiles receives pasted files and images, which insert nothing.
 	OnPasteFiles func(paths []string)
 	// OnFileDrop, OnFileDragEnter and OnFileDragLeave are its view's, as a
@@ -166,7 +174,11 @@ type View struct {
 	ScrollMargin core.Edges
 	OnFocus      func()
 	OnBlur       func()
-	AutoFocus    bool
+	// OnCompositionChange reports preedit updates and an end after the final
+	// edit or on cleanup. Replacement counts UTF-16 units in the hidden
+	// field's window of textblocks.
+	OnCompositionChange func(core.Composition)
+	AutoFocus           bool
 	// AutoCapitalize sets the editor's automatic capitalization, as core.Input's;
 	// its zero value capitalizes sentences (core.AutoCapitalizeSentences).
 	AutoCapitalize core.AutoCapitalize
@@ -175,14 +187,18 @@ type View struct {
 	// InputAccessoryViewID names the InputAccessoryView shown above the
 	// software keyboard while the editor has the focus, as core.Input's.
 	InputAccessoryViewID string
-	Label                string
-	Classes              Classes
-	Styles               Styles
-	StylesFunc           func() Styles
-	Class                string
-	Style                core.Style
-	StyleFunc            func() core.Style
-	TestID               string
+	// ReturnKeyType and ReturnKeyTypeFunc configure the software keyboard's
+	// return key, as core.Input's.
+	ReturnKeyType     core.ReturnKeyType
+	ReturnKeyTypeFunc func() core.ReturnKeyType
+	Label             string
+	Classes           Classes
+	Styles            Styles
+	StylesFunc        func() Styles
+	Class             string
+	Style             core.Style
+	StyleFunc         func() core.Style
+	TestID            string
 	// OnLayout and Tooltip are its view's, as a core.View's.
 	OnLayout func(core.Bounds)
 	Tooltip  core.Node
@@ -357,7 +373,7 @@ type relDeco struct {
 
 // textRun is a stretch of a textblock: DocLen positions at DocAt shown as
 // TextLen characters at TextAt. An atom's text is one position however long;
-// a composition takes none.
+// a composition takes the range it replaces, normally empty.
 type textRun struct {
 	docAt, docLen, textAt, textLen int
 	atom                           bool
@@ -420,14 +436,16 @@ type rv struct {
 	buildTextCount int
 	// link is the hint of the link under the pointer.
 	link linkHover
-	// rev counts states; geo the layouts they took; compRev composition updates.
-	rev, geo, compRev *core.Signal[int]
-	focused           *core.Signal[bool]
-	composing, sink   *core.Signal[string]
-	compSel           core.TextRange
-	compHasSel        bool
-	compClauses       []core.CompositionClause
-	typed             string
+	// rev counts states; sessionRev counts EditorFunc swaps; geo the layouts they took; compRev composition updates.
+	rev, sessionRev, geo, compRev *core.Signal[int]
+	focused                       *core.Signal[bool]
+	composing, sink               *core.Signal[string]
+	compSel                       core.TextRange
+	compNotified                  bool
+	compReplacement               compositionReplacement
+	compHasSel                    bool
+	compClauses                   []core.CompositionClause
+	typed                         string
 	// Ignore a pending platform commit only until the composition ends. The next ordinary edit may contain exactly the same text.
 	resettingComposition bool
 	// startingComposition suppresses endCompositionForApp during the initial
@@ -486,6 +504,11 @@ func parseStyles(p View) func() *Styles {
 // Render implements core.Node.
 func (p View) Render(cx *core.Scope) core.Node {
 	s := p.Editor
+	if p.EditorFunc != nil {
+		if next := core.Untracked(cx, p.EditorFunc); next != nil {
+			s = next
+		}
+	}
 	if s == nil {
 		var err error
 		s, err = NewSession(SessionConfig{Extensions: append(StarterKit(StarterOptions{}), TableKit(TableOptions{})), Markdown: p.Markdown})
@@ -494,7 +517,7 @@ func (p View) Render(cx *core.Scope) core.Node {
 			return core.Group{}
 		}
 	}
-	v := &rv{p: p, cx: cx, s: s, rev: core.NewSignal(cx, 0), geo: core.NewSignal(cx, 0), compRev: core.NewSignal(cx, 0), focused: core.NewSignal(cx, false),
+	v := &rv{p: p, cx: cx, s: s, rev: core.NewSignal(cx, 0), sessionRev: core.NewSignal(cx, 0), geo: core.NewSignal(cx, 0), compRev: core.NewSignal(cx, 0), focused: core.NewSignal(cx, false),
 		composing: core.NewSignal(cx, ""), sink: core.NewSignal(cx, ""), sinkCenter: -1, content: new(core.Ref), vs: new(core.Ref), sinkRef: new(core.Ref),
 		viewport: core.NewSignal(cx, core.Size{}), scrollY: core.NewSignal(cx, core.Points(0)),
 		touch:     touchState{rev: core.NewSignal(cx, 0)},
@@ -512,9 +535,38 @@ func (p View) Render(cx *core.Scope) core.Node {
 		hidden: v.hiddenRanges, unfold: v.unfold}
 	s.views = append(s.views, h)
 	stop := s.Subscribe(func(st *State, trs []*Transaction) { v.changed(st, trs) })
+	if p.EditorFunc != nil {
+		cx.Effect(func() {
+			next := p.EditorFunc()
+			if next == nil || next == v.s {
+				return
+			}
+			cx.Untrack(func() {
+				stop()
+				v.endCompositionForApp()
+				v.s.views = slices.DeleteFunc(v.s.views, func(o *viewHandle) bool { return o == h })
+				v.s = next
+				next.views = append(next.views, h)
+				stop = next.Subscribe(func(st *State, trs []*Transaction) { v.changed(st, trs) })
+				st := next.State()
+				v.closeEditMenu()
+				v.link.hide()
+				v.revealReq = revealReq{}
+				v.root.built = false
+				v.cx.Batch(func() {
+					v.sync(st)
+					v.lastSel, v.lastDoc, v.lastLineage, v.lastSeq = st.Selection, st.Doc, st.lineage, st.seq
+					v.syncSink()
+					v.sessionRev.Update(func(n int) int { return n + 1 })
+					v.rev.Update(func(n int) int { return n + 1 })
+				})
+			})
+		})
+	}
 	cx.Cleanup(func() {
 		stop()
-		s.views = slices.DeleteFunc(s.views, func(o *viewHandle) bool { return o == h })
+		v.notifyCompositionEnded()
+		v.s.views = slices.DeleteFunc(v.s.views, func(o *viewHandle) bool { return o == h })
 		if p.Ref != nil && p.Ref.v == v {
 			p.Ref.v = nil
 		}
@@ -528,6 +580,25 @@ func (p View) Render(cx *core.Scope) core.Node {
 		cx.Untrack(func() {
 			if v.revealReq.kind != revealNone && !v.revealScheduled {
 				v.applyReveal()
+			}
+		})
+	})
+	lastKB := core.Untracked(cx, cx.Env().KeyboardHeight)
+	cx.Effect(func() {
+		kb := cx.Env().KeyboardHeight()
+		if kb == lastKB {
+			return
+		}
+		rises := kb > lastKB
+		lastKB = kb
+		if !rises && core.Untracked(cx, v.s.Editable) {
+			cx.Untrack(v.closeEditMenu)
+			return
+		}
+		// The keyboard arrives after the long press that brought it up opened the menu, or leaves as the text becomes read-only, and moves the page: the menu follows the text to its new place.
+		v.content.Measure(func(_, _ core.Bounds, ok bool) {
+			if ok && v.touch.menu.kind != menuClosed {
+				v.openEditMenu()
 			}
 		})
 	})
@@ -577,10 +648,13 @@ func (p View) Render(cx *core.Scope) core.Node {
 			v.bubbleMenu(),
 			v.linkHint(),
 			v.dragPreview(),
-			core.Show{When: func() bool { return v.focused.Get() && v.composing.Get() == "" }, Then: func(cx *core.Scope) core.Node {
-				v.keys(cx)
-				return core.Group{}
-			}},
+			core.Dynamic(func(cx *core.Scope) core.Node {
+				v.sessionRev.Get()
+				return core.Show{When: func() bool { return v.focused.Get() && v.composing.Get() == "" }, Then: func(cx *core.Scope) core.Node {
+					v.keys(cx)
+					return core.Group{}
+				}}
+			}),
 			v.escapeKey(),
 		},
 	}
@@ -1068,7 +1142,7 @@ func findBlockAt(b *block, pos int) *block {
 func (v *rv) sync(st *State) {
 	v.indexDecos(st)
 	v.compText = v.composing.GetUntracked()
-	v.compHead = st.Selection.From()
+	v.compHead, _ = v.compositionRange()
 	if v.root.built && v.root.nowNode == st.Doc &&
 		!v.root.subHasTextState && !v.root.subHasNodeDeco &&
 		len(v.widgetDecos) == 0 && len(v.inlineDecos) == 0 && len(v.nodeDecos) == 0 &&
@@ -1089,7 +1163,7 @@ func (v *rv) changed(st *State, trs []*Transaction) {
 		v.dirty = true
 	} else {
 		derived := len(trs) > 0 || (v.lastLineage != 0 && st.lineage == v.lastLineage && st.seq > v.lastSeq)
-		if !v.startingComposition && st.Doc != v.lastDoc && v.composing.GetUntracked() != "" && (!derived || !sameCaretText(v.lastDoc, v.lastSel, st.Doc, st.Selection)) {
+		if !v.startingComposition && st.Doc != v.lastDoc && v.composing.GetUntracked() != "" && (!derived || !v.mapComposition(st, trs)) {
 			v.endCompositionForApp()
 		}
 		if st.Doc != v.lastDoc || !st.Selection.Eq(v.lastSel) {
@@ -1134,7 +1208,7 @@ const (
 )
 
 // buildText makes a textblock's pieces and runs: its children split at the
-// decorations, the composition at the caret.
+// decorations and the range an input method is composing over.
 func (v *rv) buildText(b *block) {
 	v.buildTextCount++
 	n, start := b.nowNode, b.pos+1
@@ -1142,15 +1216,19 @@ func (v *rv) buildText(b *block) {
 	var pieces []piece
 	var runs []textRun
 	comp := v.composing.GetUntracked()
-	compAt := -1
+	compAt, compTo := -1, -1
 	if comp != "" {
-		if head := v.s.State().Selection.From(); head >= start && head <= end {
-			compAt = head - start
+		if from, to := v.compositionRange(); from >= start && to <= end {
+			compAt, compTo = from-start, to-start
 		}
 	}
 	compAtRaw := compAt
 	textAt := 0
 	add := func(p piece, docAt, docLen int, atom bool) {
+		// Once the composition is drawn, skip what it covers.
+		if compAt < 0 && docAt < compTo {
+			return
+		}
 		l := utf16Len(p.text)
 		if p.attach {
 			// Its view stands in for the text, one position long.
@@ -1189,6 +1267,12 @@ func (v *rv) buildText(b *block) {
 			for _, cp := range compositionPieces(comp, v.compClauses) {
 				add(cp, at, 0, false)
 			}
+			// The trailing edge of the last clause maps to the original
+			// range's end. Earlier clauses take no document positions.
+			if compTo > at {
+				last := &runs[len(runs)-1]
+				last.docLen, last.atom = compTo-at, true
+			}
 			compAt = -1
 		}
 		widgetsAt(at, false)
@@ -1200,6 +1284,9 @@ func (v *rv) buildText(b *block) {
 		allEdges = make([]int, 0, len(widgets)+2*len(inlines)+1)
 		if compAt > 0 && compAt < blockSize {
 			allEdges = append(allEdges, compAt)
+		}
+		if compTo > compAt && compTo < blockSize {
+			allEdges = append(allEdges, compTo)
 		}
 		for _, d := range widgets {
 			if p := d.From - start; p > 0 && p < blockSize {
@@ -1274,7 +1361,7 @@ func (v *rv) buildText(b *block) {
 		size := c.NodeSize()
 		switch {
 		case c.IsText():
-			if compAt < 0 && len(widgets) == 0 && len(inlines) == 0 {
+			if compAt < 0 && at >= compTo && len(widgets) == 0 && len(inlines) == 0 {
 				composed(at)
 				add(piece{text: c.Text, marks: c.Marks}, at, size, false)
 			} else {
@@ -1957,7 +2044,7 @@ func (v *rv) contentBox() core.Node {
 }
 
 func (v *rv) placeholder() core.Node {
-	if v.p.Placeholder == "" {
+	if v.p.Placeholder == "" && v.p.PlaceholderFunc == nil {
 		return core.Group{}
 	}
 	empty := func() bool {
@@ -1966,13 +2053,16 @@ func (v *rv) placeholder() core.Node {
 		return d.ChildCount() == 1 && d.FirstChild().IsTextblock() && d.FirstChild().Content.Size == 0 && v.composing.Get() == ""
 	}
 	return core.Show{When: empty, Then: func(cx *core.Scope) core.Node {
-		return core.Text{Content: v.p.Placeholder, Class: v.p.Classes.Placeholder, PointerEvents: core.PointerEventsNone,
+		return core.Text{Content: v.p.Placeholder, ContentFunc: v.p.PlaceholderFunc, MaxLines: 1, Class: v.p.Classes.Placeholder, PointerEvents: core.PointerEventsNone,
 			StyleFunc: func() core.Style {
 				v.geo.Get()
 				st := core.Style{Position: core.Absolute, PhysicalEdges: core.PhysicalEdges{Inset: core.SideLeft | core.SideRight}}
 				if len(v.textblocks) > 0 {
 					if b, ok := v.boxOf(v.textblocks[0]); ok {
 						st.Left, st.Top = core.Pt(core.Points(b.X)), core.Pt(core.Points(b.Y))
+						if b.Width > 0 {
+							st.Width = core.Pt(core.Points(b.Width))
+						}
 					}
 				}
 				return st.Merge(v.looks.Get().Placeholder)

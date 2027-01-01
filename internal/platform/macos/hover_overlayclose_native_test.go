@@ -85,7 +85,7 @@ func hoverReturnsAsOverlayPanelCloses(t *testing.T) {
 
 	// In the window and under the menu, which reaches past its bottom.
 	at := objc.Send[apple.CGPoint](ev.s.native, sel("convertPoint:toView:"), apple.CGPoint{X: 80, Y: 190}, objc.ID(0))
-	*ev.s.testPointer = at
+	ev.s.setTestPointer(at)
 	front := func() int {
 		return windowNumberAtPoint(objc.Send[apple.CGPoint](window, sel("convertPointToScreen:"), at), 0)
 	}

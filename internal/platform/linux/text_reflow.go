@@ -211,7 +211,7 @@ func (r *textReflow) release(w *window) {
 func (p *preparedText) buildReflowLocked() *textReflow {
 	if p.layout == 0 || p.text == "" || p.style.RTL || p.maxLines > 0 ||
 		(p.style.Align != 0 && p.style.Align != driver.TextAlignStart && p.style.Align != driver.TextAlignLeft) ||
-		p.style.Indent != 0 ||
+		p.style.Indent != 0 || p.style.LineBreak != 0 ||
 		p.letterSpaced() || len(p.atts) > 0 || p.hasHidden() ||
 		p.pangoDecorated() || hasKeepAll(&p.textSource) ||
 		pangoLayoutGetLogAttrsReadonly == nil {

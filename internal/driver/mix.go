@@ -32,26 +32,160 @@ func StartStyleTransition(prev *StyleTransition, prevStyle, nextStyle ViewStyle,
 	}
 	from := prevStyle
 	if prev != nil {
+		if now > prev.start {
+			prev.firstFrame = false
+		}
+		done := now-prev.start-prev.delay >= prev.duration
 		// Keep an in-flight transition running when its target for props did not change, updating non-props fields on to so At preserves them.
-		if prev.props == props {
-			if _, done := prev.At(now); !done {
-				a, b := MixStyles(prev.to, nextStyle, 0, props), MixStyles(prev.to, nextStyle, 1, props)
-				if sameStyleProps(anim.Apply(a), anim.Apply(b), props) {
-					prev.to = nextStyle
-					return prev
-				}
+		if prev.props == props && !done {
+			if sameTransitionProps(&prev.to, &nextStyle, props, anim) {
+				prev.to = nextStyle
+				return prev
 			}
 		}
-		from, _ = prev.At(now)
+		if done {
+			from = prev.to
+		} else {
+			from, _ = prev.At(now)
+		}
 	}
-	first, last := MixStyles(from, nextStyle, 0, props), MixStyles(from, nextStyle, 1, props)
-	if sameStyleProps(anim.Apply(first), anim.Apply(last), props) {
+	if sameTransitionProps(&from, &nextStyle, props, anim) {
 		return nil
 	}
 	return &StyleTransition{
 		from: from, to: nextStyle, start: now, firstFrame: true,
 		delay: tr.Delay, duration: tr.Duration, curve: tr.Easing, props: props,
 	}
+}
+
+// sameTransitionProps reports whether MixStyles(from, to, 0, props) and
+// MixStyles(from, to, 1, props) match after applying anim, without allocating
+// intermediate Effects/Shadows slices on the common path.
+func sameTransitionProps(from, to *ViewStyle, props TransitionProperty, anim AnimatedValues) bool {
+	if *from == *to {
+		return true
+	}
+	if anim.Set != 0 {
+		a, b := MixStyles(*from, *to, 0, props), MixStyles(*from, *to, 1, props)
+		return sameStyleProps(anim.Apply(a), anim.Apply(b), props)
+	}
+	if props&TransitionOpacity != 0 && from.Opacity != to.Opacity {
+		return false
+	}
+	if props&TransitionBackground != 0 && !sameMixedColor(from.Background, to.Background) {
+		return false
+	}
+	if props&TransitionTransform != 0 {
+		if from.Origin != to.Origin {
+			return false
+		}
+		a, b := &from.Transform, &to.Transform
+		if *a != *b {
+			if a.TranslateX != b.TranslateX || a.TranslateY != b.TranslateY ||
+				normScale(a.Scale) != normScale(b.Scale) ||
+				normScale(a.ScaleX) != normScale(b.ScaleX) ||
+				normScale(a.ScaleY) != normScale(b.ScaleY) ||
+				a.Rotate != b.Rotate || a.RotateX != b.RotateX ||
+				a.RotateY != b.RotateY || a.RotateZ != b.RotateZ ||
+				a.SkewX != b.SkewX || a.SkewY != b.SkewY ||
+				a.Perspective != b.Perspective ||
+				normMatrix(a.Then) != normMatrix(b.Then) {
+				return false
+			}
+		}
+	}
+	if props&TransitionBorder != 0 {
+		if from.BorderWidth != to.BorderWidth ||
+			!sameMixedColor(from.BorderColor, to.BorderColor) ||
+			from.Borders != to.Borders ||
+			!sameMixedColor(from.BorderColors.Top, to.BorderColors.Top) ||
+			!sameMixedColor(from.BorderColors.Right, to.BorderColors.Right) ||
+			!sameMixedColor(from.BorderColors.Bottom, to.BorderColors.Bottom) ||
+			!sameMixedColor(from.BorderColors.Left, to.BorderColors.Left) {
+			return false
+		}
+		if from.Corners != (Corners{}) || to.Corners != (Corners{}) {
+			big := Size{Width: 1 << 20, Height: 1 << 20}
+			if from.Radii(big) != to.Radii(big) {
+				return false
+			}
+		} else if from.CornerRadius != to.CornerRadius {
+			return false
+		}
+		if from.Outline.Width > 0 || to.Outline.Width > 0 {
+			if from.Outline.Width != to.Outline.Width ||
+				from.Outline.Offset != to.Outline.Offset ||
+				!sameMixedColor(from.Outline.Color, to.Outline.Color) {
+				return false
+			}
+		}
+	}
+	if props&TransitionShadow != 0 {
+		if !sameMixedColor(from.ShadowColor, to.ShadowColor) ||
+			from.ShadowRadius != to.ShadowRadius ||
+			from.ShadowOffset != to.ShadowOffset {
+			return false
+		}
+		if a, b := from.Effects, to.Effects; a != b && a != nil && b != nil && len(a.Shadows) == len(b.Shadows) && len(a.Shadows) > 0 {
+			for i := range b.Shadows {
+				f, s := &a.Shadows[i], &b.Shadows[i]
+				if f.Inset != s.Inset {
+					continue
+				}
+				if f.Offset != s.Offset || f.Blur != s.Blur || f.Spread != s.Spread || !sameMixedColor(f.Color, s.Color) {
+					return false
+				}
+			}
+		}
+	}
+	if props&(TransitionFilter|TransitionClipPath) != 0 && from.Effects != to.Effects && (from.Effects != nil || to.Effects != nil) {
+		var fa, fb []Filter
+		var ca, cb *ClipPath
+		if from.Effects != nil {
+			fa, ca = from.Effects.Filters, from.Effects.ClipPath
+		}
+		if to.Effects != nil {
+			fb, cb = to.Effects.Filters, to.Effects.ClipPath
+		}
+		if props&TransitionFilter != 0 {
+			if ra, okA := LoneBlur(fa); okA {
+				if rb, okB := LoneBlur(fb); okB && ra != rb {
+					return false
+				}
+			}
+		}
+		if props&TransitionClipPath != 0 && ca != nil && cb != nil && *ca != *cb {
+			if ca.Insets != cb.Insets || ca.Fractions != cb.Fractions ||
+				max(ca.Radii.TopLeft, 0) != max(cb.Radii.TopLeft, 0) ||
+				max(ca.Radii.TopRight, 0) != max(cb.Radii.TopRight, 0) ||
+				max(ca.Radii.BottomRight, 0) != max(cb.Radii.BottomRight, 0) ||
+				max(ca.Radii.BottomLeft, 0) != max(cb.Radii.BottomLeft, 0) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func sameMixedColor(a, b Color) bool {
+	if a == b {
+		return true
+	}
+	return mixColor(a, b, 0) == mixColor(a, b, 1)
+}
+
+func normScale(v float32) float32 {
+	if v == 0 {
+		return 1
+	}
+	return v
+}
+
+func normMatrix(m Matrix3D) Matrix3D {
+	if m == (Matrix3D{}) {
+		return Identity3D
+	}
+	return m
 }
 
 // Props returns the transition property groups st steps.
@@ -133,25 +267,39 @@ func MixStyles(from, to ViewStyle, t float64, props TransitionProperty) ViewStyl
 	}
 	if props&TransitionTransform != 0 {
 		a, b := from.Transform, to.Transform
-		out.Transform = Transform{
-			TranslateX: mixPoints(a.TranslateX, b.TranslateX, t), TranslateY: mixPoints(a.TranslateY, b.TranslateY, t),
-			Scale: mixScale(a.Scale, b.Scale, t), ScaleX: mixScale(a.ScaleX, b.ScaleX, t), ScaleY: mixScale(a.ScaleY, b.ScaleY, t),
-			Rotate: mixFloat(a.Rotate, b.Rotate, t), RotateX: mixFloat(a.RotateX, b.RotateX, t), RotateY: mixFloat(a.RotateY, b.RotateY, t),
-			RotateZ: mixFloat(a.RotateZ, b.RotateZ, t),
-			SkewX:   mixFloat(a.SkewX, b.SkewX, t), SkewY: mixFloat(a.SkewY, b.SkewY, t),
-			Perspective: mixDepth(a.Perspective, b.Perspective, t), Then: mixMatrix(a.Then, b.Then, t),
+		if a != b {
+			out.Transform = Transform{
+				TranslateX: mixPoints(a.TranslateX, b.TranslateX, t), TranslateY: mixPoints(a.TranslateY, b.TranslateY, t),
+				Scale: mixScale(a.Scale, b.Scale, t), ScaleX: mixScale(a.ScaleX, b.ScaleX, t), ScaleY: mixScale(a.ScaleY, b.ScaleY, t),
+				Rotate: mixFloat(a.Rotate, b.Rotate, t), RotateX: mixFloat(a.RotateX, b.RotateX, t), RotateY: mixFloat(a.RotateY, b.RotateY, t),
+				RotateZ: mixFloat(a.RotateZ, b.RotateZ, t),
+				SkewX:   mixFloat(a.SkewX, b.SkewX, t), SkewY: mixFloat(a.SkewY, b.SkewY, t),
+				Perspective: mixDepth(a.Perspective, b.Perspective, t), Then: mixMatrix(a.Then, b.Then, t),
+			}
 		}
-		out.Origin = Point{X: mixPoints(from.Origin.X, to.Origin.X, t), Y: mixPoints(from.Origin.Y, to.Origin.Y, t)}
+		if from.Origin != to.Origin {
+			out.Origin = Point{X: mixPoints(from.Origin.X, to.Origin.X, t), Y: mixPoints(from.Origin.Y, to.Origin.Y, t)}
+		}
 	}
 	if props&TransitionBorder != 0 {
-		out.BorderWidth = mixPoints(from.BorderWidth, to.BorderWidth, t)
-		out.BorderColor = mixColor(from.BorderColor, to.BorderColor, t)
-		out.Borders = mixEdges(from.Borders, to.Borders, t)
-		out.BorderColors = EdgeColors{Top: mixColor(from.BorderColors.Top, to.BorderColors.Top, t),
-			Right:  mixColor(from.BorderColors.Right, to.BorderColors.Right, t),
-			Bottom: mixColor(from.BorderColors.Bottom, to.BorderColors.Bottom, t),
-			Left:   mixColor(from.BorderColors.Left, to.BorderColors.Left, t)}
-		out.CornerRadius = mixPoints(from.CornerRadius, to.CornerRadius, t)
+		if from.BorderWidth != to.BorderWidth {
+			out.BorderWidth = mixPoints(from.BorderWidth, to.BorderWidth, t)
+		}
+		if from.BorderColor != to.BorderColor {
+			out.BorderColor = mixColor(from.BorderColor, to.BorderColor, t)
+		}
+		if from.Borders != to.Borders {
+			out.Borders = mixEdges(from.Borders, to.Borders, t)
+		}
+		if from.BorderColors != to.BorderColors {
+			out.BorderColors = EdgeColors{Top: mixColor(from.BorderColors.Top, to.BorderColors.Top, t),
+				Right:  mixColor(from.BorderColors.Right, to.BorderColors.Right, t),
+				Bottom: mixColor(from.BorderColors.Bottom, to.BorderColors.Bottom, t),
+				Left:   mixColor(from.BorderColors.Left, to.BorderColors.Left, t)}
+		}
+		if from.CornerRadius != to.CornerRadius {
+			out.CornerRadius = mixPoints(from.CornerRadius, to.CornerRadius, t)
+		}
 		if from.Corners != (Corners{}) || to.Corners != (Corners{}) {
 			a, b := from.Radii(Size{Width: 1 << 20, Height: 1 << 20}), to.Radii(Size{Width: 1 << 20, Height: 1 << 20})
 			out.CornerRadius = 0
@@ -170,14 +318,31 @@ func MixStyles(from, to ViewStyle, t float64, props TransitionProperty) ViewStyl
 		}
 	}
 	if props&TransitionShadow != 0 {
-		out.ShadowColor = mixColor(from.ShadowColor, to.ShadowColor, t)
-		out.ShadowRadius = mixPoints(from.ShadowRadius, to.ShadowRadius, t)
-		out.ShadowOffset = Point{X: mixPoints(from.ShadowOffset.X, to.ShadowOffset.X, t),
-			Y: mixPoints(from.ShadowOffset.Y, to.ShadowOffset.Y, t)}
+		if from.ShadowColor != to.ShadowColor {
+			out.ShadowColor = mixColor(from.ShadowColor, to.ShadowColor, t)
+		}
+		if from.ShadowRadius != to.ShadowRadius {
+			out.ShadowRadius = mixPoints(from.ShadowRadius, to.ShadowRadius, t)
+		}
+		if from.ShadowOffset != to.ShadowOffset {
+			out.ShadowOffset = Point{X: mixPoints(from.ShadowOffset.X, to.ShadowOffset.X, t),
+				Y: mixPoints(from.ShadowOffset.Y, to.ShadowOffset.Y, t)}
+		}
 		// Box shadows move layer by layer when the layers match.
-		if a, b := from.Effects, to.Effects; a != nil && b != nil && len(a.Shadows) == len(b.Shadows) && len(a.Shadows) > 0 {
-			e := *b
-			e.Shadows = make([]BoxShadow, len(b.Shadows))
+		if a, b := from.Effects, to.Effects; a != b && a != nil && b != nil && len(a.Shadows) == len(b.Shadows) && len(a.Shadows) > 0 && !slices.Equal(a.Shadows, b.Shadows) {
+			var e *Effects
+			if len(b.Shadows) <= 2 {
+				box := &struct {
+					e Effects
+					s [2]BoxShadow
+				}{e: *b}
+				box.e.Shadows = box.s[:len(b.Shadows)]
+				e = &box.e
+			} else {
+				cp := *b
+				cp.Shadows = make([]BoxShadow, len(b.Shadows))
+				e = &cp
+			}
 			for i, s := range b.Shadows {
 				f := a.Shadows[i]
 				if f.Inset != s.Inset {
@@ -188,29 +353,38 @@ func MixStyles(from, to ViewStyle, t float64, props TransitionProperty) ViewStyl
 					Blur: mixPoints(f.Blur, s.Blur, t), Spread: mixPoints(f.Spread, s.Spread, t),
 					Color: mixColor(f.Color, s.Color, t), Inset: s.Inset}
 			}
-			out.Effects = &e
+			out.Effects = e
 		}
 	}
 	if props&(TransitionFilter|TransitionClipPath) != 0 && (from.Effects != nil || to.Effects != nil) {
-		var a, b Effects
+		var fa, fb []Filter
+		var ca, cb *ClipPath
 		if from.Effects != nil {
-			a = *from.Effects
+			fa, ca = from.Effects.Filters, from.Effects.ClipPath
 		}
 		if out.Effects != nil {
-			b = *out.Effects
+			fb, cb = out.Effects.Filters, out.Effects.ClipPath
 		}
-		e := b
-		if props&TransitionFilter != 0 {
-			e.Filters = MixFilters(a.Filters, b.Filters, t)
-		}
-		if props&TransitionClipPath != 0 {
-			e.ClipPath = MixClipPaths(a.ClipPath, b.ClipPath, t)
-		}
-		if !slices.EqualFunc(e.Filters, b.Filters, Filter.Equal) || e.ClipPath != b.ClipPath {
-			if e.Empty() {
-				out.Effects = nil
-			} else {
-				out.Effects = &e
+		if len(fa) > 0 || len(fb) > 0 || ca != nil || cb != nil {
+			nf, nc := fb, cb
+			if props&TransitionFilter != 0 {
+				nf = MixFilters(fa, fb, t)
+			}
+			if props&TransitionClipPath != 0 {
+				nc = MixClipPaths(ca, cb, t)
+			}
+			if !slices.EqualFunc(nf, fb, Filter.Equal) || nc != cb {
+				var e Effects
+				if out.Effects != nil {
+					e = *out.Effects
+				}
+				e.Filters = nf
+				e.ClipPath = nc
+				if e.Empty() {
+					out.Effects = nil
+				} else {
+					out.Effects = &e
+				}
 			}
 		}
 	}
@@ -272,6 +446,20 @@ func mixEdges(a, b Edges, t float64) Edges {
 func mixColor(a, b Color, t float64) Color {
 	if a == b {
 		return a
+	}
+	if !a.IsDeferred() && !b.IsDeferred() {
+		if t == 0 {
+			if a&0xff == 0 {
+				return 0
+			}
+			return a
+		}
+		if t == 1 {
+			if b&0xff == 0 {
+				return 0
+			}
+			return b
+		}
 	}
 	return MixColors(a, b, float32(t), ColorSpaceSRGB)
 }

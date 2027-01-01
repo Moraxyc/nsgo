@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/internal/driver"
 )
 
 // probe is an app in a 300-point square at (40, 40) of a taller page, driven by the browser's own trusted input, and the log of what its views heard.
@@ -21,6 +22,9 @@ type probe struct {
 	mu    sync.Mutex
 	log   []string
 }
+
+// probeComponents are the native components a probe's app has.
+var probeComponents driver.NativeComponents
 
 func newProbe(t *testing.T, app func(p *probe, cx *core.Scope) core.Node) *probe {
 	t.Helper()
@@ -37,7 +41,7 @@ func newProbe(t *testing.T, app func(p *probe, cx *core.Scope) core.Node) *probe
 	setStyle(m, map[string]string{"position": "absolute", "top": "40px", "left": "40px", "width": "300px", "height": "300px"})
 	doc.Get("body").Call("appendChild", m)
 	p := &probe{t: t, mount: m}
-	p.s = open(func(cx *core.Scope) core.Node { return app(p, cx) }, Options{Mount: "#nsgo-probe"}, nil)
+	p.s = open(func(cx *core.Scope) core.Node { return app(p, cx) }, Options{Mount: "#nsgo-probe", Components: probeComponents}, nil)
 	t.Cleanup(func() {
 		p.s.engine.Close()
 		m.Call("remove")

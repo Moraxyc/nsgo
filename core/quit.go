@@ -20,9 +20,10 @@ type quitHandler struct {
 	fn    func(ctx context.Context)
 }
 
-// QuitRequest is the core's part of desktop.QuitRequest, which apps use for user and system requests to quit.
+// QuitRequest is the core's part of desktop.QuitRequest, which apps use for user and system requests to quit and requests to restart.
 type QuitRequest struct {
 	forced   bool
+	restart  bool
 	canceled bool
 	deferred bool
 	answered atomic.Bool
@@ -31,6 +32,9 @@ type QuitRequest struct {
 
 // Forced reports whether the app must quit: the system is ending the session, as at logout, restart or shutdown, or NSGo's Windows setup or uninstaller is closing the app.
 func (q *QuitRequest) Forced() bool { return q != nil && q.forced }
+
+// Restart reports whether the app restarts after it quits: a request from RequestRestart or RequestRestartWith, including an update's restart. It is false when the system ends the session.
+func (q *QuitRequest) Restart() bool { return q != nil && q.restart }
 
 // Cancel keeps the app running. It has an effect in a user quit's request handler.
 func (q *QuitRequest) Cancel() {
@@ -42,7 +46,7 @@ func (q *QuitRequest) Cancel() {
 // Canceled reports whether a handler canceled the quit: what a test of a handler reads.
 func (q *QuitRequest) Canceled() bool { return q != nil && q.canceled }
 
-// Defer keeps a user quit pending and returns a one-shot answer. quit true proceeds with quitting; false cancels it. The returned function is safe to call from another goroutine. Call it in every case: until it is called, a later user quit request waits for this one's answer. A handler that panics after Defer, without having answered, cancels the request, and the function it got then does nothing. For a forced request, Defer returns a function that does nothing.
+// Defer keeps a user quit or restart pending and returns a one-shot answer. quit true proceeds with quitting or restarting; false cancels it. The returned function is safe to call from another goroutine. Call it in every case: until it is called, a later user quit request waits for this one's answer. A handler that panics after Defer, without having answered, cancels the request, and the function it got then does nothing. For a forced request, Defer returns a function that does nothing.
 func (q *QuitRequest) Defer() func(quit bool) {
 	if q == nil || q.forced || q.canceled || q.deferred || q.answer == nil {
 		return func(bool) {}
@@ -61,7 +65,7 @@ type quitRequestHandler struct {
 	fn    func(*QuitRequest)
 }
 
-// OnQuitRequest is the core's part of desktop.OnQuitRequest. On desktop it runs fn while the current owner lives, when the user asks the app to quit or the system ends the session. Handlers run newest first. A user request goes on to the next handler until one cancels or defers it, or all accept it. A forced request cannot be canceled or deferred. Scope.Quit and Restart remain immediate.
+// OnQuitRequest is the core's part of desktop.OnQuitRequest. On desktop it runs fn while the current owner lives, when the user asks the app to quit or restart or the system ends the session. Handlers run newest first. A user or restart request goes on to the next handler until one cancels or defers it, or all accept it. A forced request cannot be canceled or deferred. Scope.Quit and Restart remain immediate.
 func (cx *Scope) OnQuitRequest(fn func(*QuitRequest)) {
 	rt := cx.rt
 	h := &quitRequestHandler{owner: cx.current(), fn: fn}
@@ -71,10 +75,18 @@ func (cx *Scope) OnQuitRequest(fn func(*QuitRequest)) {
 	})
 }
 
+type quitKind uint8
+
+const (
+	quitUser quitKind = iota
+	quitForced
+	quitRestart
+)
+
 // RequestQuit is the core's part of desktop.RequestQuit.
 func (cx *Scope) RequestQuit() {
 	rt := cx.rt
-	rt.requestQuit(false, func(approved bool) {
+	rt.requestQuit(quitUser, func(approved bool) {
 		if approved {
 			rt.quit(false)
 		}
@@ -84,33 +96,36 @@ func (cx *Scope) RequestQuit() {
 // RequestRestart is the core's part of desktop.RequestRestart. It asks the
 // quit request handlers before restarting, leaving the app running when a
 // handler cancels and waiting when one defers its answer.
-func (cx *Scope) RequestRestart() {
-	cx.rt.requestQuit(false, func(approved bool) {
-		if approved {
-			cx.Restart()
-		}
-	})
-}
+func (cx *Scope) RequestRestart() { cx.requestRestart(nil) }
 
 // RequestRestartWith is the core's part of desktop.RequestRestartWith: RequestRestart, starting the program again with the arguments args returns (RestartWith).
 func (cx *Scope) RequestRestartWith(args func(launched []string) []string) {
-	cx.rt.requestQuit(false, func(approved bool) {
+	cx.requestRestart(args)
+}
+
+func (cx *Scope) requestRestart(args func(launched []string) []string) {
+	cx.rt.requestQuit(quitRestart, func(approved bool) {
 		if approved {
-			cx.RestartWith(args)
+			cx.restart(args)
 		}
 	})
 }
 
 func (rt *runtime) quitRequest(id uint32, forced bool) {
-	rt.requestQuit(forced, func(quit bool) {
+	kind := quitUser
+	if forced {
+		kind = quitForced
+	}
+	rt.requestQuit(kind, func(quit bool) {
 		rt.app(driver.MountItem{Kind: driver.ItemQuitResponse, Count: id, On: quit})
 	})
 }
 
-func (rt *runtime) requestQuit(forced bool, reply func(bool)) {
+func (rt *runtime) requestQuit(kind quitKind, reply func(bool)) {
 	if rt.tree == nil {
 		return
 	}
+	forced := kind == quitForced
 	if !forced {
 		if rt.quitPending {
 			reply(false)
@@ -138,7 +153,7 @@ func (rt *runtime) requestQuit(forced bool, reply func(bool)) {
 		if h.owner.Disposed() {
 			continue
 		}
-		q := &QuitRequest{forced: forced, answer: func(quit bool) {
+		q := &QuitRequest{forced: forced, restart: kind == quitRestart, answer: func(quit bool) {
 			if rt.post != nil {
 				rt.post(func() { answer(quit) })
 			} else {

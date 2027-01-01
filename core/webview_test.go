@@ -96,6 +96,7 @@ func TestWebViewConfiguresLoadsAndReports(t *testing.T) {
 			Headers:                             map[string]string{"X-Test": "one"},
 			Incognito:                           true,
 			PinchZoom:                           true,
+			NoKeyboardToolbar:                   true,
 			Mobile:                              true,
 			RunInBackground:                     true,
 			MutedFunc:                           muted.Get,
@@ -123,7 +124,7 @@ func TestWebViewConfiguresLoadsAndReports(t *testing.T) {
 	if n := h.find("web"); n.kind != driver.KindWeb {
 		t.Fatalf("kind %v, want KindWeb", n.kind)
 	}
-	if cfg == nil || cfg.Source.Src != "https://example.com" || cfg.InjectedJavaScriptBeforeContent != "before" || cfg.InjectedJavaScript != "1" || cfg.Headers["X-Test"] != "one" || cfg.UserAgentSuffix != "TestBrowser/1.0" || !cfg.Incognito || !cfg.PinchZoom || !cfg.Mobile || !cfg.RunInBackground || !cfg.Muted {
+	if cfg == nil || cfg.Source.Src != "https://example.com" || cfg.InjectedJavaScriptBeforeContent != "before" || cfg.InjectedJavaScript != "1" || cfg.Headers["X-Test"] != "one" || cfg.UserAgentSuffix != "TestBrowser/1.0" || !cfg.Incognito || !cfg.PinchZoom || !cfg.NoKeyboardToolbar || !cfg.Mobile || !cfg.RunInBackground || !cfg.Muted {
 		t.Fatalf("config %+v", cfg)
 	}
 	if !mask.Has(driver.EventLoad) || !mask.Has(driver.EventMessage) || mask.Has(driver.EventLoadStart) {
@@ -329,6 +330,35 @@ func TestWebErrorCarriesFailure(t *testing.T) {
 		if got == nil || got.Domain != tc.domain || got.Code != tc.code || got.URL != tc.url || got.Message != tc.msg {
 			t.Fatalf("error %#v, want domain=%q code=%d url=%q msg=%q", got, tc.domain, tc.code, tc.url, tc.msg)
 		}
+	}
+}
+
+func TestTrustCertificateSendsWhatTheErrorCarried(t *testing.T) {
+	var ref Ref
+	var got *WebError
+	h := newHost(t, Size{Width: 100, Height: 100}, func(*Scope) Node {
+		return WebView{Ref: &ref, OnError: func(err error) { got = err.(*WebError) }, TestID: "web"}
+	})
+	h.commit()
+	h.tree.Dispatch(driver.Event{Kind: driver.EventError, ID: h.find("web").id, Text: "not trusted",
+		Data: &driver.WebFailure{Certificate: []byte{1, 2}}})
+	if got == nil || !slices.Equal(got.Certificate, []byte{1, 2}) {
+		t.Fatalf("error %#v, want the refused certificate", got)
+	}
+	ref.TrustCertificate("", got.Certificate)
+	ref.TrustCertificate("localhost", nil)
+	if b := h.commit(); len(b.Items) != 0 {
+		t.Fatalf("trusting nothing sent %v", b.Items)
+	}
+	ref.TrustCertificate("[FE80::1]", got.Certificate)
+	b := h.commit()
+	if len(b.Items) != 1 || b.Items[0].WebCommand != driver.WebTrustCertificate {
+		t.Fatalf("sent %v, want one certificate to trust", b.Items)
+	}
+	var trusted driver.WebTrusted
+	trusted.Add(*b.Items[0].Payload.(*driver.WebTrust))
+	if !trusted.Accepts("fe80::1", []byte{1, 2}) || trusted.Accepts("fe80::1", []byte{1, 3}) || trusted.Accepts("fe80::2", []byte{1, 2}) || trusted.Accepts("fe80::2", nil) {
+		t.Fatalf("%v accepts more or less than the certificate of its host", trusted)
 	}
 }
 

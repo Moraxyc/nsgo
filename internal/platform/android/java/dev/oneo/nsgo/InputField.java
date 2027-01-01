@@ -3,9 +3,11 @@ package dev.oneo.nsgo;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.res.ColorStateList;
+import android.graphics.Canvas;
 import android.graphics.Rect;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.DrawableWrapper;
 import android.os.Build;
 import android.text.Editable;
 import android.text.InputFilter;
@@ -16,6 +18,7 @@ import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.TextWatcher;
 import android.view.ActionMode;
+import android.view.DragEvent;
 import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.Menu;
@@ -48,6 +51,19 @@ final class InputField extends EditText {
 
         void send(int kind, long count, int index, String text, boolean finished);
 
+        /** An edit of the user's or a selection of theirs, with what the field showed (shown()). */
+        default void send(int kind, long count, int index, String text, String shown) {
+            send(kind, count, index, text, false);
+        }
+
+        /** Whether the engine reads a composition's detail. */
+        default boolean composesInDetail() { return false; }
+
+        /** The input method composes text, with its selection and clauses in detail (ComposingSpans.describe), or ended when finished. */
+        default void composition(String text, String detail, boolean finished) {
+            send(Protocol.EVENT_COMPOSITION_CHANGE, 0, 0, text, finished);
+        }
+
         void blur();
 
         /** Offers an IME's Return to the keymap; null is a software action or committed newline. */
@@ -58,6 +74,9 @@ final class InputField extends EditText {
          * method composition) to the views around the field before EditText or Tab sees it.
          */
         default boolean passKey(KeyEvent event) { return false; }
+
+        /** Whether the input connection being made edits the field's text, which the one the device's keyboard gets in a test does not (TestInputGate). */
+        default boolean takesInput() { return true; }
 
         /** The caret is at (x, y), w by h, in points in the field's parent. */
         void caret(float x, float y, float w, float h);
@@ -87,6 +106,11 @@ final class InputField extends EditText {
     long count;
     /** The text as last reported or set. */
     private String known = "";
+    /** The text the engine has from the event numbered tells, null before the first. */
+    private String told;
+    private long tells;
+    /** The selection moved with an edit the field has yet to report. */
+    private boolean selectionDue;
     private boolean multiline;
     private boolean readonly, disabled;
     /** Whether the field hides its characters, which it does not copy. */
@@ -105,14 +129,21 @@ final class InputField extends EditText {
     private final ColorStateList themeHint;
     private final int themeHighlight;
     private Drawable themeCursor;
+    /** What draws the caret from Android 10 on, in the look it has now: the editor keeps the first drawable it drew the caret with, whatever setTextCursorDrawable gives it later. */
+    private DrawableWrapper caret;
     private Drawable[] themeHandles;
     private int caretTint;
     private boolean inComposition;
     private String composed = "";
+    /** The selection and clauses last reported with composed. */
+    private String composedDetail = "";
     /** The composition in known, as the edit last reported held it; field.State's inText. */
     private String composedInText = "";
     private String pendingText;
     private long pendingCount;
+    /** The count of a selection the app set during a composition, 0 for none, as field.State's selectionCount, and its range. */
+    private long pendingSelection;
+    private int pendingStart, pendingEnd;
     /** Inside the text watcher, where replacing the text would corrupt the IME's edit. */
     private boolean watching;
     private int selStart = -1, selEnd = -1;
@@ -155,6 +186,15 @@ final class InputField extends EditText {
             setFocusable(false);
             setFocusableInTouchMode(false);
             setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        }
+
+        /** Clips the text to the padding box: the views around clip no children, and this one's own clip is the field's whole height. */
+        @Override
+        protected void dispatchDraw(Canvas canvas) {
+            int save = canvas.save();
+            canvas.clipRect(getScrollX(), getScrollY(), getScrollX() + getWidth(), getScrollY() + getHeight());
+            super.dispatchDraw(canvas);
+            canvas.restoreToCount(save);
         }
 
         @Override
@@ -207,6 +247,7 @@ final class InputField extends EditText {
                 } finally {
                     watching = false;
                 }
+                if (selectionDue) selectionMoved(getSelectionStart(), getSelectionEnd());
             }
         });
         setOnEditorActionListener((v, action, event) -> {
@@ -264,6 +305,8 @@ final class InputField extends EditText {
         // TextView hides the action key of multiline inputs; one that submits
         // shows it, as React Native does.
         if (multiline && submit != NEWLINE) info.imeOptions &= ~EditorInfo.IME_FLAG_NO_ENTER_ACTION;
+        // The keyboard shows as ever, but edits a text of its own. It would end a composition it did not make, when it hears of it or connects anew, in the middle of a test's.
+        if (connection != null && !listener.takesInput()) return new BaseInputConnection(this, true);
         return connection == null ? null : new KeyConnection(connection);
     }
 
@@ -278,11 +321,41 @@ final class InputField extends EditText {
                 caretMoved();
             });
         }
-        if (listener == null || applying || !listener.has(Protocol.EVENT_SELECTION_CHANGE)) return;
-        if (start == selStart && end == selEnd || cancels(String.valueOf(getText()))) return;
+        if (listener != null && !applying) moveInComposition();
+        if (listener == null || applying) return;
+        selectionMoved(start, end);
+    }
+
+    /** Reports a selection of the user's, once the engine has heard the edit it moved with, as it is one of the text that edit left. */
+    private void selectionMoved(int start, int end) {
+        selectionDue = false;
+        if (!listener.has(Protocol.EVENT_SELECTION_CHANGE) || start == selStart && end == selEnd) return;
+        String text = String.valueOf(getText());
+        if (cancels(text)) return;
+        if (!text.equals(known)) {
+            selectionDue = true;
+            return;
+        }
+        if (!inComposition && holdsSelection()) return; // about to be replaced
         selStart = start;
         selEnd = end;
-        listener.send(Protocol.EVENT_SELECTION_CHANGE, Math.max(start, end), Math.min(start, end), "", false);
+        listener.send(Protocol.EVENT_SELECTION_CHANGE, Math.max(start, end), Math.min(start, end), "", shown());
+    }
+
+    /** What the field showed before the event about to go: its number and, where the engine does not have it since the app set another, a colon and the text. As shownTexts.read reads it. */
+    private String shown() {
+        if (known.equals(told)) return Long.toString(tells);
+        told = known;
+        return ++tells + ":" + known;
+    }
+
+    /** Reports that the user's edit left text in the field. */
+    private void changed(String text) {
+        String shown = shown();
+        known = told = text;
+        tells++;
+        count++;
+        listener.send(Protocol.EVENT_CHANGE_TEXT, count, 0, text, shown);
     }
 
     /** Reports where the caret is, while the field has the focus, from its Layout. */
@@ -517,6 +590,13 @@ final class InputField extends EditText {
         return super.showContextMenu();
     }
 
+    /** Leaves dragged files, whose URIs EditText would write as text, to the view around the field that takes them (FileDrop). */
+    @Override
+    public boolean onDragEvent(DragEvent e) {
+        if (e.getAction() == DragEvent.ACTION_DRAG_STARTED && FileDrop.carries(e.getClipDescription()) == FileDrop.FILES) return false;
+        return super.onDragEvent(e);
+    }
+
     @Override
     public boolean onTextContextMenuItem(int id) {
         if (id == android.R.id.paste || id == android.R.id.pasteAsPlainText) {
@@ -607,9 +687,7 @@ final class InputField extends EditText {
     private void edited(String text) {
         if (text.equals(known) || cancels(text)) return;
         composedInText = inComposition && text.contains(composed) ? composed : "";
-        known = text;
-        count++;
-        listener.send(Protocol.EVENT_CHANGE_TEXT, count, 0, text, false);
+        changed(text);
     }
 
     /** Whether text only lacks what was composed, while a value the app set waits to replace it. */
@@ -753,16 +831,7 @@ final class InputField extends EditText {
         if (placeholderColor != 0) setHintTextColor(Text.argb(placeholderColor));
         else setHintTextColor(themeHint);
         setCursorVisible(!hideCaret);
-        if (caretColor != caretTint && Build.VERSION.SDK_INT >= 29) {
-            if (caretTint == 0) themeCursor = getTextCursorDrawable();
-            caretTint = caretColor;
-            setTextCursorDrawable(caretColor == 0 ? themeCursor : new ColorDrawable(Text.argb(caretColor)) {
-                @Override
-                public int getIntrinsicWidth() {
-                    return Math.round(2 * density);
-                }
-            });
-        }
+        if (Build.VERSION.SDK_INT >= 29) tintCaret(caretColor, density);
         if (highlight != 0) {
             int c = Text.argb(highlight);
             setHighlightColor(c);
@@ -789,6 +858,33 @@ final class InputField extends EditText {
             InputMethodManager imm = (InputMethodManager) getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
             if (imm != null) imm.restartInput(this);
         }
+    }
+
+    /** Draws the caret in color, 0 for the theme's own. */
+    private void tintCaret(int color, float density) {
+        if (caret == null) {
+            themeCursor = getTextCursorDrawable();
+            // Without a cursor drawable in the theme, the editor draws the caret in the text's color.
+            if (themeCursor == null && color == 0) return;
+            caret = new DrawableWrapper(themeCursor) {};
+            setTextCursorDrawable(caret);
+        }
+        if (color == caretTint) return;
+        caretTint = color;
+        Rect was = new Rect(), pad = new Rect(), at = caret.copyBounds();
+        caret.getPadding(was);
+        caret.setDrawable(color == 0 && themeCursor != null ? themeCursor : new ColorDrawable(color != 0 ? Text.argb(color) : getCurrentTextColor()) {
+            @Override
+            public int getIntrinsicWidth() {
+                return Math.round(2 * density);
+            }
+        });
+        if (at.isEmpty()) return;
+        // The editor places the caret only as it moves: the new look stands where the old one did, around it by its own padding.
+        caret.getPadding(pad);
+        int left = at.left + was.left - pad.left;
+        caret.setBounds(left, at.top + was.top - pad.top, left + caret.getIntrinsicWidth(), at.bottom - was.bottom + pad.bottom);
+        invalidate();
     }
 
     /** Tints the selection handles argb (SelectionColors.handle), 0 for the theme's own, where Android lets an app set them. */
@@ -891,14 +987,17 @@ final class InputField extends EditText {
         int end = text == null ? -1 : BaseInputConnection.getComposingSpanEnd(text);
         boolean now = start >= 0 && end >= 0 && start != end;
         String composedNow = now ? text.subSequence(Math.min(start, end), Math.max(start, end)).toString() : "";
-        if (now == inComposition && composedNow.equals(composed)) return;
+        String detail = now && listener.composesInDetail()
+                ? ComposingSpans.describe(text, Math.min(start, end), Math.max(start, end), getSelectionStart(), getSelectionEnd()) : "";
+        if (now == inComposition && composedNow.equals(composed) && detail.equals(composedDetail)) return;
         inComposition = now;
         composed = composedNow;
+        composedDetail = detail;
         if (!now) composedInText = "";
         if (listener.has(Protocol.EVENT_COMPOSITION_CHANGE)) {
-            listener.send(Protocol.EVENT_COMPOSITION_CHANGE, 0, 0, composedNow, !now);
+            listener.composition(composedNow, detail, !now);
         }
-        if (!now && pendingText != null) {
+        if (!now && (pendingText != null || holdsSelection())) {
             // Not from inside the text watcher: the edit that ended the
             // composition is still in progress there.
             if (watching) post(this::applyPending);
@@ -906,12 +1005,29 @@ final class InputField extends EditText {
         }
     }
 
-    private void applyPending() {
-        if (inComposition || pendingText == null) return;
-        String text = pendingText;
-        pendingText = null;
-        setValue(text, pendingCount);
+    /** Reports the selection moving in the composing text, unless an edit is under way, which changes the span or the text and reports itself. */
+    private void moveInComposition() {
+        Editable text = getText();
+        if (!inComposition || !hasComposingSpan(text)) return;
+        int start = BaseInputConnection.getComposingSpanStart(text), end = BaseInputConnection.getComposingSpanEnd(text);
+        if (text.subSequence(Math.min(start, end), Math.max(start, end)).toString().equals(composed)) syncComposition();
     }
+
+    private void applyPending() {
+        if (inComposition) return;
+        // Before setValue, which gives count the app's.
+        boolean select = holdsSelection();
+        pendingSelection = 0;
+        if (pendingText != null) {
+            String text = pendingText;
+            pendingText = null;
+            setValue(text, pendingCount);
+        }
+        if (select) select(pendingStart, pendingEnd, 0);
+    }
+
+    /** Whether a selection the app set during the composition waits, and the user has not edited the text since. */
+    private boolean holdsSelection() { return pendingSelection > count; }
 
     /** driver.CaretAfter, a caret's place once the app replaces old by text. */
     static int caretAfter(String old, int caret, String text) {
@@ -924,8 +1040,9 @@ final class InputField extends EditText {
         return at;
     }
 
-    /** ItemInputValue: the app's text unless the user typed since it saw count. */
+    /** ItemInputValue: the app's text unless the user typed since it saw count. It drops a selection held from before it, as field.State's Value. */
     void setValue(String text, long count) {
+        if (count >= this.count) pendingSelection = 0;
         if (inComposition) {
             pendingText = text;
             pendingCount = count;
@@ -1008,8 +1125,16 @@ final class InputField extends EditText {
         }
     }
 
-    /** ItemSelection: selects start to end, clamped to the text. */
-    void select(int start, int end) {
+    /** ItemSelection: selects start to end, clamped to the text, unless the user edited the text since the app chose them: count is one more than the edits it had seen, 0 for any. One that comes during a composition is held until it ends, after the value that waits for that. As field.State's Select. */
+    void select(int start, int end, long count) {
+        if (count == 0) count = this.count + 1;
+        if (count <= this.count) return;
+        if (inComposition || holdsSelection() || pendingText != null && pendingCount >= this.count) {
+            pendingSelection = count;
+            pendingStart = start;
+            pendingEnd = end;
+            return;
+        }
         int length = length();
         int s = Math.min(Math.max(start, 0), length);
         applying = true;
@@ -1077,17 +1202,13 @@ final class InputField extends EditText {
         }
         String after = editable.toString();
         boolean changed = !after.equals(known);
-        if (changed) {
-            known = after;
-            count++;
-            listener.send(Protocol.EVENT_CHANGE_TEXT, count, 0, after, false);
-        }
+        if (changed) changed(after);
         int newStart = getSelectionStart(), newEnd = getSelectionEnd();
         if (newStart != prevSelStart || newEnd != prevSelEnd) {
             selStart = newStart;
             selEnd = newEnd;
             if (listener.has(Protocol.EVENT_SELECTION_CHANGE)) {
-                listener.send(Protocol.EVENT_SELECTION_CHANGE, Math.max(newStart, newEnd), Math.min(newStart, newEnd), "", false);
+                listener.send(Protocol.EVENT_SELECTION_CHANGE, Math.max(newStart, newEnd), Math.min(newStart, newEnd), "", shown());
             }
         }
         if ((changed || newStart != prevSelStart || newEnd != prevSelEnd) && !caretPosted) {

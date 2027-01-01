@@ -3,7 +3,6 @@
 package macos
 
 import (
-	"github.com/ebitengine/purego/objc"
 	"github.com/nsgo-dev/nsgo/internal/driver"
 	"github.com/nsgo-dev/nsgo/internal/platform/apple"
 )
@@ -19,8 +18,7 @@ func (s *surface) dockOrigin(size apple.CGSize) (apple.CGPoint, bool) {
 }
 
 func (s *surface) placeDockedPanel() bool {
-	s.panelMotion.Stop()
-	frame := objc.Send[apple.CGRect](s.window, sel("frame"))
+	frame := s.endPanelMotion()
 	origin, ok := s.dockOrigin(frame.Size)
 	if !ok {
 		s.dockFailed()

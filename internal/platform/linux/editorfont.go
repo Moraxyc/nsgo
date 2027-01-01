@@ -4,6 +4,8 @@ package linux
 
 import (
 	"math"
+	"strings"
+	"unsafe"
 
 	"github.com/ebitengine/purego"
 
@@ -23,7 +25,15 @@ var (
 	pangoFontGetFontMap          func(uintptr) uintptr
 	pangoFontMapReloadFont       func(uintptr, uintptr, float64, uintptr, uintptr) uintptr
 	cbEditorFont                 = newCallback(editorFont)
+
+	pangoCairoContextGetFontOptions func(context uintptr) uintptr
+	cairoFontOptionsCopy            func(options uintptr) uintptr
+	cairoFontOptionsGetHintMetrics  func(options uintptr) int32
+	cairoFontOptionsDestroy         func(options uintptr)
 )
+
+// cursorSpace is the pixel GtkTextView keeps free for the caret beside its lines (SPACE_FOR_CURSOR), which wrap within the rest.
+const cursorSpace = 1
 
 func bindEditorFont() {
 	if sym, err := purego.Dlsym(pangoLib, "pango_item_get_char_offset"); err == nil {
@@ -57,13 +67,31 @@ func spaceEditorAsText(v *view) {
 		}
 		return
 	}
-	keepGlyphFractions(gtkWidgetGetPangoContext(v.hint))
-	ltr, rtl := keepGlyphFractions(gtkTextViewGetLTRContext(v.textView)), keepGlyphFractions(gtkTextViewGetRTLContext(v.textView))
+	spaceContextAsText(gtkWidgetGetPangoContext(v.hint))
+	ltr, rtl := spaceContextAsText(gtkTextViewGetLTRContext(v.textView)), spaceContextAsText(gtkTextViewGetRTLContext(v.textView))
 	if ltr || rtl {
 		// Pango lays a line out again by itself, but GTK keeps the heights and wrapping of the lines it validated until the view's own style changes.
 		gtkTextViewSetWrapMode(v.textView, gtkWrapWord)
 		gtkTextViewSetWrapMode(v.textView, gtkWrapWordChar)
 	}
+}
+
+// spaceContextAsText gives a multiline editor's Pango context a Text's glyph advances and line heights and reports whether either changed. The measuring contexts keep Cairo's default of whole-pixel font metrics, which GTK turns off, so without a LineHeight the editor's lines were a fraction of a pixel lower than those the field is measured with.
+func spaceContextAsText(context uintptr) bool {
+	const hintMetricsOn = 2 // CAIRO_HINT_METRICS_ON
+	changed := keepGlyphFractions(context)
+	if context == 0 {
+		return changed
+	}
+	old := pangoCairoContextGetFontOptions(context)
+	if old == 0 || cairoFontOptionsGetHintMetrics(old) != 1 /* CAIRO_HINT_METRICS_OFF */ {
+		return changed
+	}
+	options := cairoFontOptionsCopy(old)
+	cairoFontOptionsSetHintMetrics(options, hintMetricsOn)
+	pangoCairoContextSetFontOptions(context, options)
+	cairoFontOptionsDestroy(options)
+	return true
 }
 
 // keepGlyphFractions stops a Pango context from rounding glyph positions and reports whether it did.
@@ -119,11 +147,78 @@ func (w *window) alignBuffer(v *view, text string, start, end *textIter) {
 	}
 }
 
-// textViewWidth is the width a multiline input's text wraps at: allocateNative's whole pixels less the text view's margins.
-func textViewWidth(in *driver.InputConfig) driver.Points {
-	p := in.Padding
-	return driver.Points(math.Ceil(float64(editorBounds(in).Size.Width)) - math.Round(float64(p.Left)) - math.Round(float64(p.Right)))
+// textViewBox is where a multiline input's text view goes, in the input's view, and its left and right margins, which leave its text the content's width in whole pixels. It reaches a pixel past the padding box where the right padding has no room for the caret's.
+func textViewBox(in *driver.InputConfig) (box driver.Bounds, left, right int32) {
+	box = editorBounds(in)
+	width := int32(math.Ceil(float64(box.Size.Width)))
+	left = int32(math.Round(float64(in.Padding.Left)))
+	right = width - left - int32(textViewWidth(in)) - cursorSpace
+	if right < 0 {
+		width, right = width-right, 0
+	}
+	box.Size.Width = driver.Points(width)
+	return box, left, right
 }
+
+// textViewWidth is the width a multiline input's text wraps at.
+func textViewWidth(in *driver.InputConfig) driver.Points {
+	return driver.Points(math.Ceil(float64(in.Content.Size.Width)))
+}
+
+// PrepareInput implements driver.InputTextEngine.
+func (w *window) PrepareInput(t *driver.AttributedText, _ float32) driver.PreparedInput {
+	return &preparedInput{w.Prepare(t).(*preparedText)}
+}
+
+// preparedInput measures a multiline input's value as GtkTextView lays it out.
+type preparedInput struct{ *preparedText }
+
+// Measure measures the value at the whole pixels textViewWidth wraps it at, with each paragraph's height in whole pixels, as GtkTextView gives each a layout of its own and rounds that.
+func (p *preparedInput) Measure(maxWidth driver.Points) driver.Size {
+	if maxWidth.IsAuto() {
+		return p.preparedText.Measure(maxWidth)
+	}
+	width := driver.Points(math.Ceil(float64(maxWidth)))
+	size := p.preparedText.Measure(width)
+	size.Width = min(size.Width, max(maxWidth, 0))
+	if !strings.ContainsAny(p.text, "\n\r\u2029") {
+		size.Height = driver.Points(pangoPixels(toPango(size.Height)))
+		return size
+	}
+	p.w.runPangoOp(textOpMeasure, func() {
+		p.measureLocked(width)
+		size.Height = driver.Points(p.paragraphPixels())
+	})
+	return size
+}
+
+// Height implements driver.PreparedInput.
+func (p *preparedInput) Height(maxWidth driver.Points) driver.Points {
+	return p.Measure(maxWidth).Height
+}
+
+// paragraphPixels adds up the heights of the measuring layout's paragraphs, each rounded to a pixel.
+func (p *preparedText) paragraphPixels() (height int32) {
+	iter := pangoLayoutGetIter(p.layout)
+	defer pangoLayoutIterFree(iter)
+	var paragraph int32
+	for {
+		line := pangoLayoutIterGetLine(iter)
+		if from := int(*(*int32)(unsafe.Add(cPointer(line), 8))); startsParagraph(p.text, min(from, len(p.text))) {
+			height += pangoPixels(paragraph)
+			paragraph = 0
+		}
+		var ink, logical pangoRectangle
+		pangoLayoutIterGetLineExtents(iter, &ink, &logical)
+		paragraph += logical.Height
+		if pangoLayoutIterNextLine(iter) == 0 {
+			return height + pangoPixels(paragraph)
+		}
+	}
+}
+
+// pangoPixels is PANGO_PIXELS, which rounds to the nearest.
+func pangoPixels(units int32) int32 { return (units + pangoScale/2) >> 10 }
 
 func (v *view) riseTag(rise int32) uintptr {
 	if tag := v.riseTags[rise]; tag != 0 {

@@ -194,15 +194,25 @@ func (t *Tree) heldButtonList() []MouseButton {
 }
 
 // ContextMenuEvent is where a context menu was asked for. PagePosition is
-// where a menu for it opens.
+// where a menu for it opens: the pointer, or with Keyboard an input's caret
+// or just inside the bottom leading corner of what shows of the focused view, of its
+// ActiveDescendant or of its selected row.
 type ContextMenuEvent struct {
 	Position     Point
 	PagePosition Point
 	Modifiers    Modifiers
 	// Anchor, when non-empty, is the surface-coordinate box (such as an input's
-	// selected text or field vertical band) that a context menu should open
-	// beside rather than over.
-	Anchor   Bounds
+	// selected text or field vertical band, or the focused view's with Keyboard)
+	// that a context menu should open beside rather than over.
+	Anchor Bounds
+	// Keyboard is set when a key asked for the menu, as the Menu key, Shift+F10
+	// and macOS's Control+Return do, or a screen reader's menu action: a menu
+	// opened so focuses its first item.
+	Keyboard bool
+	// Pointer is the kind of pointing device that asked for the menu (mouse,
+	// touch, pen, or touchpad); zero with Keyboard, or when the platform did
+	// not report it.
+	Pointer  PointerKind
 	declined *bool
 }
 

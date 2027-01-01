@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -255,7 +256,7 @@ func TestJavaMessagesMatchTheBackend(t *testing.T) {
 		return string(data)
 	}
 	goSource, java := read("android.go"), read("java", "dev", "oneo", "nsgo", "Protocol.java")
-	for goName, javaName := range map[string]string{"msgBulkReply": "BULK_REPLY", "msgSystemProxyReply": "SYSTEM_PROXY_REPLY", "msgGeometryReport": "GEOMETRY_REPORT", "msgRecording": "RECORDING", "msgAssetReply": "ASSET_REPLY", "msgRecordingReport": "RECORDING_REPORT", "msgCookies": "COOKIES", "msgCookiesSet": "COOKIES_SET", "msgCanvasImage": "CANVAS_IMAGE", "msgCanvasRequest": "CANVAS_REQUEST", "msgPixelFrame": "PIXEL_FRAME", "msgDiskSpace": "DISK_SPACE", "msgDiskSpaceReply": "DISK_SPACE_REPLY", "msgPerfPanel": "PERF_PANEL", "msgPerfFrame": "PERF_FRAME", "msgDiscoveryReply": "DISCOVERY_REPLY", "msgPlayUpdateReply": "PLAY_UPDATE_REPLY", "msgShaderRelease": "SHADER_RELEASE", "msgDownloadReport": "DOWNLOAD_REPORT", "msgGPUEvent": "GPU_EVENT", "msgAudioOutputReport": "AUDIO_OUTPUT_REPORT", "msgCloudStorageReport": "CLOUD_STORAGE_REPORT", "msgCaptureReply": "CAPTURE_REPLY", "msgAgeSignalsReply": "AGE_SIGNALS_REPLY", "msgAttestReport": "ATTEST_REPORT", "msgMemoryPressure": "MEMORY_PRESSURE", "msgPurchaseReply": "PURCHASE_REPLY", "msgBackgroundRefresh": "BACKGROUND_REFRESH", "msgAppShortcutsReply": "APP_SHORTCUTS_REPLY", "msgCameraReport": "CAMERA_REPORT", "msgVoiceReport": "VOICE_REPORT", "msgVideoFrameReply": "VIDEO_FRAME_REPLY", "msgAssetPacks": "ASSET_PACKS", "msgGPUFrameDone": "GPU_FRAME_DONE", "msgClipboardReply": "CLIPBOARD_REPLY", "extAssetPacks": "EXT_ASSET_PACKS", "msgImageDecodeReply": "IMAGE_DECODE_REPLY", "msgDecodersReply": "DECODERS_REPLY"} {
+	for goName, javaName := range map[string]string{"msgBulkReply": "BULK_REPLY", "msgSystemProxyReply": "SYSTEM_PROXY_REPLY", "msgRemovableStorage": "REMOVABLE_STORAGE", "msgGeometryReport": "GEOMETRY_REPORT", "msgRecording": "RECORDING", "msgAssetReply": "ASSET_REPLY", "msgRecordingReport": "RECORDING_REPORT", "msgCookies": "COOKIES", "msgCookiesSet": "COOKIES_SET", "msgCanvasImage": "CANVAS_IMAGE", "msgCanvasRequest": "CANVAS_REQUEST", "msgPixelFrame": "PIXEL_FRAME", "msgDiskSpace": "DISK_SPACE", "msgDiskSpaceReply": "DISK_SPACE_REPLY", "msgPerfPanel": "PERF_PANEL", "msgPerfFrame": "PERF_FRAME", "msgDiscoveryReply": "DISCOVERY_REPLY", "msgPlayUpdateReply": "PLAY_UPDATE_REPLY", "msgShaderRelease": "SHADER_RELEASE", "msgDownloadReport": "DOWNLOAD_REPORT", "msgGPUEvent": "GPU_EVENT", "msgAudioOutputReport": "AUDIO_OUTPUT_REPORT", "msgCloudStorageReport": "CLOUD_STORAGE_REPORT", "msgCaptureReply": "CAPTURE_REPLY", "msgAgeSignalsReply": "AGE_SIGNALS_REPLY", "msgAttestReport": "ATTEST_REPORT", "msgMemoryPressure": "MEMORY_PRESSURE", "msgPurchaseReply": "PURCHASE_REPLY", "msgBackgroundRefresh": "BACKGROUND_REFRESH", "msgAppShortcutsReply": "APP_SHORTCUTS_REPLY", "msgCameraReport": "CAMERA_REPORT", "msgVoiceReport": "VOICE_REPORT", "msgVideoFrameReply": "VIDEO_FRAME_REPLY", "msgAssetPacks": "ASSET_PACKS", "msgGPUFrameDone": "GPU_FRAME_DONE", "msgClipboardReply": "CLIPBOARD_REPLY", "extAssetPacks": "EXT_ASSET_PACKS", "msgImageDecodeReply": "IMAGE_DECODE_REPLY", "msgDecodersReply": "DECODERS_REPLY"} {
 		g := regexp.MustCompile(`\b` + goName + ` += (\d+)`).FindStringSubmatch(goSource)
 		j := regexp.MustCompile(`static final int ` + javaName + ` = (\d+);`).FindStringSubmatch(java)
 		if g == nil || j == nil || g[1] != j[1] {
@@ -810,13 +811,13 @@ func TestReadEventLongPressIndex(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	calls := regexp.MustCompile(`pressed\(n,\s*Protocol\.EVENT_LONG_PRESS,\s*([^;]+)\);`).FindAllStringSubmatch(string(java), -1)
+	calls := regexp.MustCompile(`longPressed\(n,\s*([^;]+)\);`).FindAllStringSubmatch(string(java), -1)
 	if len(calls) < 2 {
-		t.Fatalf("expected at least 2 EVENT_LONG_PRESS emissions in NsgoView.java (system and custom delay), found %d", len(calls))
+		t.Fatalf("expected at least 2 longPressed calls in NsgoView.java (system and custom delay), found %d", len(calls))
 	}
 	for _, m := range calls {
 		if strings.TrimSpace(m[1]) != "pressedIndex(v)" {
-			t.Errorf("NsgoView.java emits EVENT_LONG_PRESS with %q, want pressedIndex(v)", m[1])
+			t.Errorf("NsgoView.java reports a long press with %q, want pressedIndex(v)", m[1])
 		}
 	}
 }
@@ -968,7 +969,7 @@ func TestWriteScrollConfigEncodesEdges(t *testing.T) {
 // decodes its text and area-relative box (and zero size/empty text when cleared) and that
 // NsgoView gates emission on Protocol.EVENT_SELECTION_CHANGE and scales by density (#1555).
 func TestReadEventSelectionChange(t *testing.T) {
-	encode := func(surface uint32, id driver.NodeID, text string, box driver.Bounds) []byte {
+	encode := func(surface uint32, id driver.NodeID, text string, box driver.Bounds, detail string) []byte {
 		var w writer
 		w.u32(surface)
 		w.byte(byte(driver.EventSelectionChange))
@@ -988,8 +989,8 @@ func TestReadEventSelectionChange(t *testing.T) {
 		w.u64(0)   // time
 		w.u64(0)   // duration
 		w.byte(0)  // buffering
-		w.str("")  // data
-		w.byte(0)  // finished
+		w.str(detail)
+		w.byte(0) // finished
 		w.points(0)
 		w.points(0)
 		w.points(0)
@@ -1003,24 +1004,41 @@ func TestReadEventSelectionChange(t *testing.T) {
 		id      driver.NodeID
 		text    string
 		box     driver.Bounds
+		detail  string
+		ranges  []driver.SelectedRange
+		lines   *driver.SelectionGeometry
+		data    string
 	}{
 		{
 			name: "selected", surface: 0, id: 17, text: "alpha\nbeta",
 			box: driver.Bounds{Origin: driver.Point{X: 12.5, Y: 24}, Size: driver.Size{Width: 160, Height: 48}},
 		},
 		{
+			name: "ranges", surface: 0, id: 17, text: "ta\nbe", box: driver.Bounds{Origin: driver.Point{X: 12.5, Y: 24}, Size: driver.Size{Width: 160, Height: 48}},
+			detail: "12.5 24.0 60.25 48.0 32.5 48.0 0.0 24.0 21 3 5 23 0 2 ",
+			ranges: []driver.SelectedRange{{ID: 21, Start: 3, End: 5}, {ID: 23, Start: 0, End: 2}},
+			lines: &driver.SelectionGeometry{
+				Range: driver.Bounds{Origin: driver.Point{X: 12.5, Y: 24}, Size: driver.Size{Width: 60.25, Height: 48}},
+				Focus: driver.Bounds{Origin: driver.Point{X: 32.5, Y: 48}, Size: driver.Size{Height: 24}},
+			},
+		},
+		{name: "a detail cut short", surface: 0, id: 17, text: "ta", detail: "12.5 24.0 60.25 48.0 32.5 48.0 0.0 24.0 21 3"},
+		{name: "a detail with no numbers", surface: 0, id: 17, text: "ta", detail: "a b c d e f g h i j k"},
+		{name: "a field's text", surface: 0, id: 17, detail: "5:12.5 24 x", data: "5:12.5 24 x"},
+		{name: "a field's text Go has", surface: 0, id: 17, detail: "5", data: "5"},
+		{
 			name: "cleared", surface: 2, id: 17, text: "",
 			box: driver.Bounds{},
 		},
 	}
 	for _, tc := range cases {
-		r := reader{encode(tc.surface, tc.id, tc.text, tc.box)}
+		r := reader{encode(tc.surface, tc.id, tc.text, tc.box, tc.detail)}
 		from, ev, data, _ := readEvent(&r, nil)
-		if len(r.buf) != 0 || from != tc.surface || data != "" {
+		if len(r.buf) != 0 || from != tc.surface || data != tc.data {
 			t.Fatalf("%s: from=%d data=%q remaining=%d", tc.name, from, data, len(r.buf))
 		}
 		if ev.Kind != driver.EventSelectionChange || ev.ID != tc.id || ev.Text != tc.text ||
-			ev.Point != tc.box.Origin || ev.Size != tc.box.Size || ev.Count != 0 || ev.Index != 0 || ev.Ranges != nil {
+			ev.Point != tc.box.Origin || ev.Size != tc.box.Size || ev.Count != 0 || ev.Index != 0 || !slices.Equal(ev.Ranges, tc.ranges) || !reflect.DeepEqual(ev.SelectionGeometry, tc.lines) {
 			t.Errorf("%s: decoded %+v, want text=%q box=%+v", tc.name, ev, tc.text, tc.box)
 		}
 	}
@@ -1034,7 +1052,7 @@ func TestReadEventSelectionChange(t *testing.T) {
 	if !strings.Contains(string(java), want) {
 		t.Errorf("NsgoView.java missing %q gate for selection reports", want)
 	}
-	wantCall := `event(Protocol.EVENT_SELECTION_CHANGE, n.id, 0, x / density, y / density, text, width / density, height / density, 0)`
+	wantCall := `event(Protocol.EVENT_SELECTION_CHANGE, n.id, 0, r.x / density, r.y / density, r.text, r.width / density, r.height / density, 0`
 	if !strings.Contains(string(java), wantCall) {
 		t.Errorf("NsgoView.java missing %q", wantCall)
 	}
@@ -1386,7 +1404,7 @@ func TestWriteAlertSendsItsFieldOnlyToRuntimesThatReadIt(t *testing.T) {
 	}
 
 	b := &driver.MountBatch{Items: []driver.MountItem{{Kind: driver.ItemAlert, Payload: alert}}}
-	old := withoutAlertInputs(b)
+	old := withoutAlertInputs(b, false, false)
 	if old == b || old.Items[0].Alert().Input != nil || b.Items[0].Alert().Input != in {
 		t.Fatal("an older runtime's batch kept the field, or the field left the engine's batch")
 	}
@@ -1395,8 +1413,28 @@ func TestWriteAlertSendsItsFieldOnlyToRuntimesThatReadIt(t *testing.T) {
 	if got := plain.buf[len(plain.buf)-1]; got != 0 || len(plain.buf) != len(w.buf)-len("Trip")-len("Name")-9 {
 		t.Fatalf("an older runtime's alert ends with %d in %d bytes", got, len(plain.buf))
 	}
-	if b2 := (&driver.MountBatch{}); withoutAlertInputs(b2) != b2 {
+	if b2 := (&driver.MountBatch{}); withoutAlertInputs(b2, false, false) != b2 {
 		t.Fatal("a batch without fields was copied")
+	}
+}
+
+// TestSecureAlertFieldsAreNotSentInClear leaves a secure field out of the alert for a runtime that shows fields but would show its text.
+func TestSecureAlertFieldsAreNotSentInClear(t *testing.T) {
+	for _, tc := range []struct{ secure, shows, showsSecure, sent bool }{
+		{secure: false, shows: true, sent: true},
+		{secure: true, shows: true, sent: false},
+		{secure: true, shows: true, showsSecure: true, sent: true},
+		{secure: true, showsSecure: true, sent: false},
+	} {
+		b := &driver.MountBatch{Items: []driver.MountItem{driver.NewAlertItem(&driver.AlertConfig{ID: 1, Input: &driver.AlertInput{Value: "hunter2", Secure: tc.secure}})}}
+		if got := withoutAlertInputs(b, tc.shows, tc.showsSecure).Items[0].Alert().Input != nil; got != tc.sent {
+			t.Errorf("%+v: field sent %v", tc, got)
+		}
+	}
+	var w writer
+	writeAlert(&w, &driver.AlertConfig{ID: 1, Actions: []driver.AlertAction{{Label: "Unlock"}}, Input: &driver.AlertInput{Secure: true}}, "en")
+	if got := w.buf[len(w.buf)-1]; got != 4 {
+		t.Errorf("a secure field's flags are %d, want bit 2 alone", got)
 	}
 }
 
@@ -1517,6 +1555,21 @@ func TestReadEventPopulatesPressPointerBackwardsCompatibly(t *testing.T) {
 		if a11yEv.Pointer != driver.PointerUnknown {
 			t.Fatalf("%v accessibility press Pointer = %v, want PointerUnknown", kind, a11yEv.Pointer)
 		}
+	}
+}
+
+func TestTextPressIncludesPlainTextBesideLinks(t *testing.T) {
+	var w writer
+	writeTextPrepare(&w, &driver.AttributedText{
+		Text: "read docs",
+		Spans: []driver.TextSpan{
+			{Start: 0, End: 5, TextPress: true},
+			{Start: 5, End: 9, Link: true, TextPress: true},
+		},
+	}, 0)
+	// The two span flags immediately precede the surface ID.
+	if flags := w.buf[len(w.buf)-6 : len(w.buf)-4]; flags[0] != 0 || flags[1] != 0 {
+		t.Fatalf("text with OnPress restricted touches to links: %v", flags)
 	}
 }
 

@@ -91,7 +91,43 @@ ui.NumberInput{Value: gravity.Get, OnChange: gravity.Set, Min: 0, Max: 100, Step
 
 - `CardStyle` 修改卡片；`DividerInset` 調整分隔線。
 - `LeadingWidth`、`TileSize` 和 `MinHeight` 調整行的尺寸。
-- 單選時，用 `base.RadioGroup` 包住分組，並給行設定 `Role: core.RoleRadio`。
+- `TileColor` 和 `IconColor` 設定圖示及其底塊的顏色，`SymbolFunc` 和 `IconColorFunc` 讓圖示跟隨狀態變化，`TitleMaxLines` 和 `DetailMaxLines` 限制行數，`ValueStyle` 設定值的樣式，`Accessory: ui.FormRowAccessoryExternal` 在會離開應用程式的行末顯示箭頭。
+- `IconVariant: ui.FormRowIconPlain` 只用圖示自己的顏色顯示它，不帶底塊，適合表示狀態的圖示。
+- `Menu` 是行的右鍵選單；`SwipeLeading` 和 `SwipeTrailing` 是滑動後露出的操作，螢幕閱讀器也會提供它們。第一個操作是 `ui.SwipeActionDanger` 時，滑到底會直接執行它。
+- 單選時，用 `base.RadioGroup` 包住分組，並給行設定 `Role: core.RoleRadio` 和 `Accessory: ui.FormRowAccessoryCheck`，後者在 `Checked` 的行上顯示勾選標記。在 `ui.FormList` 裡不需要包這一層。
+
+## 整頁的行
+
+`ui.FormList` 是由分組組成、可以捲動的頁面：設定、表單，或按天分組的幾千行。設定 `ui.Adapt{System: ui.SystemAuto}` 後，它在 iOS 上就是系統自己的表格 `UITableView`，儲存格、滑動操作、選單和大號文字都是系統的。在其他平台上它是 `ui` 的外觀，較長的 `core.Each` 裡的行在捲動進入視野時才建置。
+
+```go
+ui.FormList{
+	OnRefresh: reload, Refreshing: refreshing.Get,
+	OnLoadMore: nextPage, LoadingMore: loading.Get,
+	Children: []core.Node{
+		core.Each(days.Get, func(d Day) string { return d.Name }, func(cx *core.Scope, day func() Day, _ func() int) core.Node {
+			return ui.FormSection{TitleFunc: func() string { return day().Name }, Children: []core.Node{
+				core.Each(func() []Build { return day().Builds }, func(b Build) int { return b.ID }, func(cx *core.Scope, build func() Build, _ func() int) core.Node {
+					return ui.FormRow{
+						Icon: lucide.CircleCheck, Symbol: "checkmark.circle.fill", IconVariant: ui.FormRowIconPlain, IconColor: core.ColorSuccess,
+						TitleFunc: func() string { return build().Title }, DetailFunc: func() string { return build().Branch },
+						Value:         func() string { return build().Took },
+						OnPress:       func() { open(build().ID) },
+						Menu:          []core.Node{ui.MenuItem{Text: "複製連結", Symbol: "link", OnSelect: func() { copyLink(build()) }}},
+						SwipeTrailing: []ui.SwipeAction{{Label: "刪除", Symbol: "trash", Variant: ui.SwipeActionDanger, OnPress: func() { remove(build().ID) }}},
+					}
+				}),
+			}}
+		}),
+	},
+}
+```
+
+- 它的子元素可以是 `ui.FormSection`、`ui.FormRow`、任何其他視圖，以及增刪它們的區域，例如 `core.Each` 和 `core.Show`。不是 `ui.FormRow` 的視圖，例如 `ui.FormField` 或一段日誌摘錄，在 iOS 上顯示在儲存格裡，與卡片同寬，高度由它自己決定。自己寫的列用 `ui.FormRowMargin(cx)` 作左右內邊距，文字的起訖位置就和其他列對齊。
+- 把 `Ref` 交給 `ui.NavHeader` 的 `Scroll`，就有大標題。`Ref.RevealKey(id, core.RevealOptions{})` 按鍵捲動到 `core.Each` 的某一行。
+- `OnLoadMore` 在接近末尾時執行；`LoadingMore` 返回 true 期間不執行，末尾顯示載入指示。
+- 它的末尾會避開安全區、`ui.TabShell` 的懸浮標籤欄和鍵盤：不要再為它們加內邊距。
+- 用到系統儲存格沒有的功能的行，例如 `Leading`、`Below` 或 `Style`，在儲存格裡保持 `ui` 的外觀。
 
 ## 校驗
 
@@ -120,4 +156,4 @@ core.VStack(core.Style{Gap: 4},
 )
 ```
 
-`cx.AnimateLayout` 讓提示以動畫出現。
+在外層視圖的 `Ref` 上呼叫 `AnimateLayout`，提示就會以動畫出現。

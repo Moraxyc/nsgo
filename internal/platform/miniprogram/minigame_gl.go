@@ -969,10 +969,7 @@ func (sg *screenWebGL) shaderImage(v *view, g *glView, i int) (glTexture, bool) 
 func (sg *screenWebGL) texture(src driver.ImageSource, id driver.NodeID) (glTexture, float64, bool) {
 	gl := sg.gl
 	if px := src.Pixels; px != nil {
-		density := 1.0
-		if driver.ValidImageSize(src.Size) {
-			density = float64(px.Rect.Dx()) / float64(src.Size.Width)
-		}
+		const density = 1.0
 		if t := sg.pixels[px]; t != nil {
 			t.used = sg.pass
 			return t.glTexture, density, true
@@ -1100,7 +1097,8 @@ func (sg *screenWebGL) shadeCanvas(ctx js.Value, drawing *driver.Drawing, op *dr
 			return true
 		}
 		first = t
-		size = canvasshade.Image{W: t.w / density, H: t.h / density, PixelsW: t.w, PixelsH: t.h}
+		kx, ky := imgSrc.PixelScales(t.w, t.h, density)
+		size = canvasshade.Image{W: t.w / kx, H: t.h / ky, PixelsW: t.w, PixelsH: t.h}
 	}
 	m := ctx.Call("getTransform")
 	at := canvasshade.Affine{A: m.Get("a").Float(), B: m.Get("b").Float(), C: m.Get("c").Float(),

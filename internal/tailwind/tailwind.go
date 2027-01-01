@@ -64,51 +64,85 @@ func UnknownClassesWithColors(s string, extraColors map[string]bool) []string {
 // CheckToken reports whether token is a known Tailwind class under NSGo's
 // grammar and default theme (plus any extraColors).
 func CheckToken(token string, extraColors map[string]bool) bool {
-	var utility string
-	var variants []string
-	var varBuf [8]string
-	if strings.IndexByte(token, ':') < 0 {
-		utility = token
-	} else {
-		parts := splitVariantsInto(token, varBuf[:0])
-		utility, variants = parts[len(parts)-1], parts[:len(parts)-1]
+	if strings.IndexByte(token, ':') >= 0 {
+		return checkTokenWithVariants(token, extraColors)
 	}
-	if u, ok := strings.CutPrefix(utility, "!"); ok {
-		utility = u
-	} else if u, ok := strings.CutSuffix(utility, "!"); ok {
-		utility = u
-	}
-	if len(variants) == 0 {
-		if utility == "peer" || utility == "group" || utility == "@container" {
-			return true
-		}
-		if name, ok := strings.CutPrefix(utility, "peer/"); ok && name != "" {
-			return true
-		}
-		if name, ok := strings.CutPrefix(utility, "group/"); ok && name != "" {
-			return true
-		}
-		if name, ok := strings.CutPrefix(utility, "@container/"); ok && name != "" {
-			return true
+	utility := token
+	if len(utility) > 0 {
+		if utility[0] == '!' {
+			utility = utility[1:]
+		} else if utility[len(utility)-1] == '!' {
+			utility = utility[:len(utility)-1]
 		}
 	}
+	if utility == "" {
+		return false
+	}
+	switch utility[0] {
+	case 'p':
+		if utility == "peer" || (strings.HasPrefix(utility, "peer/") && len(utility) > 5) {
+			return true
+		}
+	case 'g':
+		if utility == "group" || (strings.HasPrefix(utility, "group/") && len(utility) > 6) {
+			return true
+		}
+	case '@':
+		if utility == "@container" || (strings.HasPrefix(utility, "@container/") && len(utility) > 11) {
+			return true
+		}
+	}
+	if isKeyword(utility) || ignoredUtility(utility) {
+		return true
+	}
+	return checkUtilityBody(utility, extraColors)
+}
+
+func checkTokenWithVariants(token string, extraColors map[string]bool) bool {
 	var st variantState
-	for _, v := range variants {
-		if selector, arb := arbitrary(v); arb {
-			if st.placeholder || st.selection {
+	var utility string
+	if strings.IndexByte(token, '[') < 0 && strings.IndexByte(token, '(') < 0 {
+		rest := token
+		for {
+			colon := strings.IndexByte(rest, ':')
+			if colon < 0 {
+				utility = rest
+				break
+			}
+			if !st.apply(rest[:colon]) {
 				return false
 			}
-			if !strings.Contains(selector, "&") {
-				selector = "&:is(" + selector + ")"
-			}
-			if !validArbitraryVariantSelector(selector) {
-				return false
-			}
-			st = variantState{}
-			continue
+			rest = rest[colon+1:]
 		}
-		if !st.apply(v) {
-			return false
+	} else {
+		var varBuf [8]string
+		parts := splitVariantsInto(token, varBuf[:0])
+		utility = parts[len(parts)-1]
+		for _, v := range parts[:len(parts)-1] {
+			if selector, arb := arbitrary(v); arb {
+				if st.placeholder || st.selection {
+					return false
+				}
+				if !strings.Contains(selector, "&") {
+					if !validWrappedArbitraryVariantSelector(selector) {
+						return false
+					}
+				} else if !validArbitraryVariantSelector(selector) {
+					return false
+				}
+				st = variantState{}
+				continue
+			}
+			if !st.apply(v) {
+				return false
+			}
+		}
+	}
+	if len(utility) > 0 {
+		if utility[0] == '!' {
+			utility = utility[1:]
+		} else if utility[len(utility)-1] == '!' {
+			utility = utility[:len(utility)-1]
 		}
 	}
 	if ignoredUtility(utility) {
@@ -121,6 +155,50 @@ func CheckToken(token string, extraColors map[string]bool) bool {
 		return false
 	}
 	return true
+}
+
+func validWrappedArbitraryVariantSelector(selector string) bool {
+	if len(selector)+6 > 2048 {
+		return false
+	}
+	// Check whether &:is(<selector>) is a single balanced part without
+	// allocating a concatenated string.
+	brackets, parens := 0, 0
+	var quote byte
+	for i := range len(selector) {
+		c := selector[i]
+		if c == '\\' {
+			return false
+		}
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '\'', '"':
+			quote = c
+		case '[':
+			brackets++
+		case ']':
+			brackets--
+			if brackets < 0 {
+				return false
+			}
+		case '(':
+			parens++
+		case ')':
+			parens--
+			if parens < 0 {
+				return validArbitraryVariantSelector("&:is(" + selector + ")")
+			}
+		}
+	}
+	if quote != 0 || brackets != 0 || parens != 0 {
+		return false
+	}
+	return validSelector(strings.TrimSpace(selector), false, 1)
 }
 
 func splitVariantsInto(token string, parts []string) []string {
@@ -295,13 +373,34 @@ func colorOnly(u string, placeholder bool) bool {
 }
 
 func ignoredUtility(u string) bool {
-	switch u {
-	case "isolation-auto", "appearance-none", "appearance-auto",
-		"will-change-auto", "will-change-scroll", "will-change-contents", "will-change-transform", "box-border":
-		return true
+	if len(u) < 10 {
+		return false
 	}
-	_, ok := arbitrary(strings.TrimPrefix(u, "will-change-"))
-	return ok && strings.HasPrefix(u, "will-change-")
+	switch u[0] {
+	case 'a':
+		return u == "appearance-none" || u == "appearance-auto"
+	case 'b':
+		return u == "box-border"
+	case 'i':
+		return u == "isolation-auto"
+	case 'w':
+		if rest, ok := strings.CutPrefix(u, "will-change-"); ok {
+			switch rest {
+			case "auto", "scroll", "contents", "transform":
+				return true
+			}
+			_, ok := arbitraryRaw(rest)
+			return ok
+		}
+	}
+	return false
+}
+
+func arbitraryRaw(s string) (string, bool) {
+	if len(s) >= 3 && s[0] == '[' && s[len(s)-1] == ']' {
+		return s[1 : len(s)-1], true
+	}
+	return "", false
 }
 
 func arbitrary(s string) (string, bool) {
@@ -339,12 +438,14 @@ func validSelectorWithAnchorCheck(s string, relative bool, depth int, requireSin
 		if text == "" {
 			return false
 		}
-		if relative {
-			text = "& " + text
-		}
 		steps := 0
 		anchors := 0
 		var relation byte
+		if relative {
+			steps = 1
+			anchors = 1
+			relation = ' '
+		}
 		for len(text) > 0 {
 			trimmed := strings.TrimLeft(text, " \t\r\n")
 			if len(trimmed) != len(text) && steps > 0 && relation == 0 {
@@ -596,114 +697,151 @@ func selectorAttrKnown(name string) bool {
 
 // Utility matching.
 
-var (
-	keywordSet       map[string]bool
-	defaultColors    map[string]bool
-	themeColors      map[string]bool
-	cssNamedColorSet map[string]bool
-)
+var cssNamedColorSet map[string]bool
 
 func init() {
-	keywordSet = map[string]bool{
-		"flex": true, "inline-flex": true, "text-left": true, "text-right": true,
-		"inset-ring": true, "truncate": true, "text-ellipsis": true, "text-clip": true,
-		"line-clamp-none": true, "pointer-events-none": true, "pointer-events-auto": true,
-		"space-x-reverse": true, "space-y-reverse": true,
-		"transition": true, "transition-all": true, "transition-colors": true,
-		"transition-opacity": true, "transition-shadow": true, "transition-transform": true,
-		"transition-none": true, "border": true, "outline": true,
-		"outline-none": true, "outline-hidden": true, "outline-solid": true,
-		"outline-dashed": true, "outline-dotted": true, "ring": true, "ring-inset": true,
-		"shadow-none": true, "blur-none": true, "grayscale": true, "invert": true, "sepia": true,
-		"bg-none": true, "bg-radial": true, "bg-conic": true,
-		"transform-none": true, "translate-none": true, "scale-none": true, "rotate-none": true,
-		"perspective-none": true, "justify-items-normal": true, "self-auto": true,
-		"justify-self-auto": true, "place-self-auto": true, "text-current": true, "text-inherit": true,
-		"fill-current": true, "stroke-current": true, "fill-inherit": true, "stroke-inherit": true,
-		"block": true, "inline-block": true, "inline": true, "flow-root": true,
-		"grid": true, "inline-grid": true, "hidden": true, "box-content": true,
-		"static": true, "relative": true, "absolute": true, "fixed": true, "sticky": true,
-		"visible": true, "invisible": true, "collapse": true,
-		"overflow-hidden": true, "overflow-clip": true, "overflow-visible": true,
-		"overflow-scroll": true, "overflow-auto": true,
-		"overflow-x-hidden": true, "overflow-y-hidden": true,
-		"overflow-x-auto": true, "overflow-y-auto": true,
-		"overflow-x-scroll": true, "overflow-y-scroll": true,
-		"flex-row": true, "flex-row-reverse": true, "flex-col": true, "flex-col-reverse": true,
-		"flex-wrap": true, "flex-wrap-reverse": true, "flex-nowrap": true,
-		"flex-auto": true, "flex-initial": true, "flex-none": true, "grow": true, "shrink": true,
-		"justify-start": true, "justify-normal": true, "justify-end": true, "justify-center": true,
-		"justify-between": true, "justify-around": true, "justify-evenly": true, "justify-stretch": true,
-		"justify-items-start": true, "justify-items-end": true, "justify-items-center": true, "justify-items-stretch": true,
-		"justify-self-start": true, "justify-self-end": true, "justify-self-center": true, "justify-self-stretch": true,
-		"content-normal": true, "content-start": true, "content-end": true, "content-center": true,
-		"content-between": true, "content-around": true, "content-evenly": true, "content-stretch": true,
-		"items-start": true, "items-end": true, "items-center": true, "items-baseline": true, "items-stretch": true,
-		"self-start": true, "self-end": true, "self-center": true, "self-stretch": true, "self-baseline": true,
-		"place-content-center": true, "place-content-start": true, "place-content-end": true,
-		"place-content-between": true, "place-content-stretch": true,
-		"place-items-center": true, "place-items-start": true, "place-items-end": true, "place-items-stretch": true,
-		"place-self-center": true, "place-self-start": true, "place-self-end": true, "place-self-stretch": true,
-		"grid-flow-row": true, "grid-flow-col": true, "grid-flow-dense": true,
-		"grid-flow-row-dense": true, "grid-flow-col-dense": true,
-		"col-span-full": true, "row-span-full": true,
-		"auto-cols-auto": true, "auto-cols-min": true, "auto-cols-max": true, "auto-cols-fr": true,
-		"auto-rows-auto": true, "auto-rows-min": true, "auto-rows-max": true, "auto-rows-fr": true,
-		"italic": true, "not-italic": true, "underline": true, "line-through": true, "no-underline": true,
-		"decoration-solid": true, "decoration-double": true, "decoration-dotted": true,
-		"decoration-dashed": true, "decoration-wavy": true, "decoration-auto": true,
-		"decoration-from-font": true, "underline-offset-auto": true,
-		"normal-nums": true, "small-caps": true, "oldstyle-nums": true, "lining-nums": true,
-		"tabular-nums": true, "proportional-nums": true,
-		"uppercase": true, "lowercase": true, "capitalize": true, "normal-case": true,
-		"antialiased": true, "subpixel-antialiased": true,
-		"text-start": true, "text-center": true, "text-end": true, "text-justify": true,
-		"align-baseline": true, "align-text-top": true, "align-text-bottom": true,
-		"align-middle": true, "align-center": true, "align-sub": true, "align-super": true,
-		"whitespace-nowrap": true, "text-nowrap": true, "whitespace-normal": true,
-		"text-wrap": true, "text-balance": true, "text-pretty": true,
-		"select-none": true, "select-text": true, "select-auto": true,
-		"border-solid": true, "border-dashed": true, "border-dotted": true,
-		"border-hidden": true, "border-none": true,
-		"rounded-full": true, "aspect-auto": true, "backface-hidden": true,
-		"animate-spin": true, "animate-ping": true, "animate-pulse": true, "animate-bounce": true, "animate-none": true,
-		"fill-none": true, "stroke-none": true,
-	}
-	defaultColors = map[string]bool{"black": true, "white": true, "transparent": true}
-	for name := range Palette {
-		for _, shade := range Shades {
-			defaultColors[name+"-"+shade] = true
-		}
-	}
-	themeColors = map[string]bool{
-		// Palette roles (camelCase and kebab-case)
-		"background": true, "surface": true, "surfaceHover": true, "surface-hover": true,
-		"surfacePressed": true, "surface-pressed": true, "border": true, "text": true,
-		"textMuted": true, "text-muted": true, "accent": true, "accentHover": true, "accent-hover": true,
-		"accentPressed": true, "accent-pressed": true, "accentText": true, "accent-text": true,
-		"danger": true, "warning": true, "success": true, "selection": true, "focus": true, "scrollbar": true,
-		// DefaultTheme shadcn/ui tokens
-		"foreground": true, "card": true, "card-foreground": true, "popover": true, "popover-foreground": true,
-		"primary": true, "primary-foreground": true, "secondary": true, "secondary-foreground": true,
-		"muted": true, "muted-foreground": true, "accent-foreground": true, "destructive": true,
-		"input": true, "ring": true, "chart-1": true, "chart-2": true, "chart-3": true, "chart-4": true, "chart-5": true,
-		"sidebar": true, "sidebar-foreground": true, "sidebar-primary": true, "sidebar-primary-foreground": true,
-		"sidebar-accent": true, "sidebar-accent-foreground": true, "sidebar-border": true, "sidebar-ring": true,
-		// DefaultTheme ui roles
-		"inset": true, "raised": true, "field": true, "fieldBorder": true, "line": true,
-		"faint": true, "accentFill": true, "light": true, "onLight": true, "track": true,
-		"knob": true, "code": true, "info": true, "down": true,
-	}
 	cssNamedColorSet = make(map[string]bool, 150)
 	for name := range strings.FieldsSeq(cssNamedColors) {
 		cssNamedColorSet[name] = true
 	}
 }
 
-func checkUtility(u string, extraColors map[string]bool) bool {
-	if keywordSet[u] {
+func isKeyword(u string) bool {
+	switch u {
+	case "flex", "inline-flex", "text-left", "text-right",
+		"inset-ring", "truncate", "text-ellipsis", "text-clip",
+		"line-clamp-none", "pointer-events-none", "pointer-events-auto", "pointer-events-box-none",
+		"space-x-reverse", "space-y-reverse",
+		"transition", "transition-all", "transition-colors",
+		"transition-opacity", "transition-shadow", "transition-transform",
+		"transition-none", "border", "outline",
+		"outline-none", "outline-hidden", "outline-solid",
+		"outline-dashed", "outline-dotted", "ring", "ring-inset",
+		"shadow-none", "blur-none", "grayscale", "invert", "sepia",
+		"bg-none", "bg-radial", "bg-conic",
+		"transform-none", "translate-none", "scale-none", "rotate-none",
+		"perspective-none", "justify-items-normal", "self-auto",
+		"justify-self-auto", "place-self-auto", "text-current", "text-inherit",
+		"fill-current", "stroke-current", "fill-inherit", "stroke-inherit",
+		"block", "inline-block", "inline", "flow-root",
+		"grid", "inline-grid", "hidden", "box-content",
+		"static", "relative", "absolute", "fixed", "sticky",
+		"visible", "invisible", "collapse",
+		"overflow-hidden", "overflow-clip", "overflow-visible",
+		"overflow-scroll", "overflow-auto",
+		"overflow-x-hidden", "overflow-y-hidden",
+		"overflow-x-auto", "overflow-y-auto",
+		"overflow-x-scroll", "overflow-y-scroll",
+		"flex-row", "flex-row-reverse", "flex-col", "flex-col-reverse",
+		"flex-wrap", "flex-wrap-reverse", "flex-nowrap",
+		"flex-auto", "flex-initial", "flex-none", "grow", "shrink",
+		"justify-start", "justify-normal", "justify-end", "justify-center",
+		"justify-between", "justify-around", "justify-evenly", "justify-stretch",
+		"justify-items-start", "justify-items-end", "justify-items-center", "justify-items-stretch",
+		"justify-self-start", "justify-self-end", "justify-self-center", "justify-self-stretch",
+		"content-normal", "content-start", "content-end", "content-center",
+		"content-between", "content-around", "content-evenly", "content-stretch",
+		"items-start", "items-end", "items-center", "items-baseline", "items-stretch",
+		"self-start", "self-end", "self-center", "self-stretch", "self-baseline",
+		"place-content-center", "place-content-start", "place-content-end",
+		"place-content-between", "place-content-stretch",
+		"place-items-center", "place-items-start", "place-items-end", "place-items-stretch",
+		"place-self-center", "place-self-start", "place-self-end", "place-self-stretch",
+		"grid-flow-row", "grid-flow-col", "grid-flow-dense",
+		"grid-flow-row-dense", "grid-flow-col-dense",
+		"col-span-full", "row-span-full",
+		"auto-cols-auto", "auto-cols-min", "auto-cols-max", "auto-cols-fr",
+		"auto-rows-auto", "auto-rows-min", "auto-rows-max", "auto-rows-fr",
+		"italic", "not-italic", "underline", "line-through", "no-underline",
+		"decoration-solid", "decoration-double", "decoration-dotted",
+		"decoration-dashed", "decoration-wavy", "decoration-auto",
+		"decoration-from-font", "underline-offset-auto",
+		"normal-nums", "small-caps", "oldstyle-nums", "lining-nums",
+		"tabular-nums", "proportional-nums",
+		"uppercase", "lowercase", "capitalize", "normal-case",
+		"antialiased", "subpixel-antialiased",
+		"text-start", "text-center", "text-end", "text-justify",
+		"align-baseline", "align-text-top", "align-text-bottom",
+		"align-middle", "align-center", "align-sub", "align-super",
+		"whitespace-nowrap", "text-nowrap", "whitespace-normal",
+		"text-wrap", "text-balance", "text-pretty",
+		"select-none", "select-text", "select-auto",
+		"border-solid", "border-dashed", "border-dotted",
+		"border-hidden", "border-none",
+		"rounded-full", "aspect-auto", "backface-hidden",
+		"animate-spin", "animate-ping", "animate-pulse", "animate-bounce", "animate-none",
+		"fill-none", "stroke-none":
 		return true
 	}
+	return false
+}
+
+func isPaletteName(name string) bool {
+	switch name {
+	case "red", "orange", "amber", "yellow", "lime", "green", "emerald", "teal",
+		"cyan", "sky", "blue", "indigo", "violet", "purple", "fuchsia", "pink",
+		"rose", "slate", "gray", "zinc", "neutral", "stone", "mauve", "olive",
+		"mist", "taupe":
+		return true
+	}
+	return false
+}
+
+func isPaletteShade(shade string) bool {
+	switch shade {
+	case "50", "100", "200", "300", "400", "500", "600", "700", "800", "900", "950":
+		return true
+	}
+	return false
+}
+
+func isThemeColorDirect(name string) bool {
+	switch name {
+	case "background", "surface", "surfaceHover", "surface-hover",
+		"surfacePressed", "surface-pressed", "border", "text",
+		"textMuted", "text-muted", "accent", "accentHover", "accent-hover",
+		"accentPressed", "accent-pressed", "accentText", "accent-text",
+		"danger", "warning", "success", "selection", "focus", "scrollbar",
+		"foreground", "card", "card-foreground", "popover", "popover-foreground",
+		"primary", "primary-foreground", "secondary", "secondary-foreground",
+		"muted", "muted-foreground", "accent-foreground", "destructive",
+		"input", "ring", "chart-1", "chart-2", "chart-3", "chart-4", "chart-5",
+		"sidebar", "sidebar-foreground", "sidebar-primary", "sidebar-primary-foreground",
+		"sidebar-accent", "sidebar-accent-foreground", "sidebar-border", "sidebar-ring",
+		"inset", "raised", "field", "fieldBorder", "field-border", "line",
+		"faint", "accentFill", "accent-fill", "light", "onLight", "on-light", "track",
+		"knob", "code", "info", "down":
+		return true
+	}
+	return false
+}
+
+func isKnownColor(name string) bool {
+	if dash := strings.LastIndexByte(name, '-'); dash > 0 && dash+1 < len(name) {
+		suffix := name[dash+1:]
+		if suffix[0] >= '0' && suffix[0] <= '9' {
+			if isPaletteShade(suffix) && isPaletteName(name[:dash]) {
+				return true
+			}
+			return isThemeColorDirect(name)
+		}
+		return isThemeColorDirect(name)
+	}
+	switch name {
+	case "black", "white", "transparent", "current":
+		return true
+	}
+	return isThemeColorDirect(name)
+}
+
+func checkUtility(u string, extraColors map[string]bool) bool {
+	if isKeyword(u) {
+		return true
+	}
+	return checkUtilityBody(u, extraColors)
+}
+
+func checkUtilityBody(u string, extraColors map[string]bool) bool {
 	if u == "" {
 		return false
 	}
@@ -720,11 +858,11 @@ func checkUtility(u string, extraColors map[string]bool) bool {
 			return !neg && (v == "square" || v == "video" || validRatio(v))
 		}
 		if v, ok := strings.CutPrefix(u, "auto-cols-"); ok {
-			_, ok := arbitrary(v)
+			_, ok := arbitraryRaw(v)
 			return !neg && ok
 		}
 		if v, ok := strings.CutPrefix(u, "auto-rows-"); ok {
-			_, ok := arbitrary(v)
+			_, ok := arbitraryRaw(v)
 			return !neg && ok
 		}
 	case 'b':
@@ -928,7 +1066,7 @@ func checkUtility(u string, extraColors map[string]bool) bool {
 				case "2xs", "xs", "sm":
 					return true
 				}
-				if a, ok := arbitrary(rest); ok && validCSSShadowList(a, true) {
+				if a, ok := arbitraryRaw(rest); ok && validCSSShadowListArb(a, true) {
 					return true
 				}
 				return validColor(rest, extraColors)
@@ -1226,7 +1364,7 @@ func isGradientDirection(d string) bool {
 }
 
 func checkEdgeSpacing(prefix, v string, signed, neg bool) bool {
-	if a, ok := arbitrary(v); ok && strings.Contains(a, "env(") {
+	if a, ok := arbitraryRaw(v); ok && strings.Contains(a, "env(") {
 		if neg || (prefix[0] != 'p' && prefix[0] != 'm') || strings.ContainsAny(prefix[1:2], "se") {
 			return false
 		}
@@ -1410,6 +1548,9 @@ func parseInteger(v string) (int, bool) {
 }
 
 func validPercent(v string) bool {
+	if len(v) <= 6 && digits(v) {
+		return true
+	}
 	if a, ok := arbitrary(v); ok {
 		if p, ok := strings.CutSuffix(strings.TrimSpace(a), "%"); ok {
 			f, err := strconv.ParseFloat(strings.TrimSpace(p), 32)
@@ -1423,7 +1564,10 @@ func validPercent(v string) bool {
 }
 
 func validFraction(v string) bool {
-	if _, ok := arbitrary(v); ok {
+	if len(v) <= 6 && digits(v) {
+		return true
+	}
+	if _, ok := arbitraryRaw(v); ok {
 		return validPercent(v)
 	}
 	f, ok := parseNumber(v)
@@ -1464,7 +1608,7 @@ func validRatio(v string) bool {
 
 func validPositiveNumeric(v string) bool {
 	n, ok := parseNumber(v)
-	if _, arb := arbitrary(v); !arb && !digits(v) {
+	if _, arb := arbitraryRaw(v); !arb && !digits(v) {
 		return false
 	}
 	return ok && n >= 0 && isFinite32(n)
@@ -1547,23 +1691,56 @@ func validTracks(v string) bool {
 		return true
 	}
 	if digits(v) {
+		if len(v) <= 9 {
+			n := 0
+			for i := range len(v) {
+				n = n*10 + int(v[i]-'0')
+			}
+			return n > 0
+		}
 		n, err := strconv.Atoi(v)
 		return err == nil && n > 0
 	}
-	a, ok := arbitrary(v)
+	a, ok := arbitraryRaw(v)
 	if !ok {
 		return false
 	}
-	return validGridTemplate(typeHint(a))
+	return validGridTemplateArb(typeHint(a))
 }
 
-func validGridTemplate(s string) bool {
-	s = strings.TrimSpace(s)
+func trimSpaceAndUnderscore(s string) string {
+	start := 0
+	for start < len(s) {
+		c := s[start]
+		if c == ' ' || c == '_' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v' {
+			start++
+			continue
+		}
+		break
+	}
+	end := len(s)
+	for end > start {
+		c := s[end-1]
+		if c == ' ' || c == '_' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v' {
+			end--
+			continue
+		}
+		break
+	}
+	s = s[start:end]
+	if len(s) > 0 && (s[0] >= 0x80 || s[len(s)-1] >= 0x80) {
+		s = strings.TrimSpace(s)
+	}
+	return s
+}
+
+func validGridTemplateArb(s string) bool {
+	s = trimSpaceAndUnderscore(s)
 	if s == "" || s == "none" {
 		return true
 	}
 	var tokBuf [8]string
-	tokens := splitGridTokensInto(s, tokBuf[:0])
+	tokens := splitGridTokensArbInto(s, tokBuf[:0])
 	if len(tokens) == 0 {
 		return false
 	}
@@ -1578,20 +1755,20 @@ func validGridTemplate(s string) bool {
 			if !ok {
 				return false
 			}
-			countStr = strings.TrimSpace(countStr)
+			countStr = trimSpaceAndUnderscore(countStr)
 			if countStr != "auto-fill" && countStr != "auto-fit" {
 				n, err := strconv.Atoi(countStr)
 				if err != nil || n <= 0 {
 					return false
 				}
 			}
-			if !validGridTemplate(trackStr) {
+			if !validGridTemplateArb(trackStr) {
 				return false
 			}
 			tracks++
 			continue
 		}
-		if !validTrackSize(tok) {
+		if !validTrackSizeArb(tok) {
 			return false
 		}
 		tracks++
@@ -1599,7 +1776,7 @@ func validGridTemplate(s string) bool {
 	return tracks > 0
 }
 
-func splitGridTokensInto(s string, out []string) []string {
+func splitGridTokensArbInto(s string, out []string) []string {
 	depth, start := 0, -1
 	for i := range len(s) {
 		c := s[i]
@@ -1614,7 +1791,7 @@ func splitGridTokensInto(s string, out []string) []string {
 			if depth < 0 {
 				return nil
 			}
-		case (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v' || (c >= 0x80 && unicode.IsSpace(rune(c)))) && depth == 0:
+		case (c == '_' || c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v' || (c >= 0x80 && unicode.IsSpace(rune(c)))) && depth == 0:
 			if start >= 0 {
 				out = append(out, s[start:i])
 				start = -1
@@ -1634,28 +1811,28 @@ func splitGridTokensInto(s string, out []string) []string {
 	return out
 }
 
-func validTrackSize(tok string) bool {
+func validTrackSizeArb(tok string) bool {
 	switch tok {
 	case "auto", "min-content", "max-content":
 		return true
 	}
 	if strings.HasPrefix(tok, "minmax(") && strings.HasSuffix(tok, ")") {
 		a, b, ok := strings.Cut(tok[len("minmax("):len(tok)-1], ",")
-		return ok && validTrackBreadth(strings.TrimSpace(a)) && validTrackBreadth(strings.TrimSpace(b))
+		return ok && validTrackBreadthArb(trimSpaceAndUnderscore(a)) && validTrackBreadthArb(trimSpaceAndUnderscore(b))
 	}
 	if strings.HasPrefix(tok, "fit-content(") && strings.HasSuffix(tok, ")") {
-		return validNonNegCSSLengthOrPercent(tok[len("fit-content(") : len(tok)-1])
+		return validNonNegCSSLengthOrPercent(trimSpaceAndUnderscore(tok[len("fit-content(") : len(tok)-1]))
 	}
-	return validTrackBreadth(tok)
+	return validTrackBreadthArb(tok)
 }
 
-func validTrackBreadth(tok string) bool {
+func validTrackBreadthArb(tok string) bool {
 	switch tok {
 	case "auto", "min-content", "max-content":
 		return true
 	}
 	if n, ok := strings.CutSuffix(tok, "fr"); ok {
-		f, ok := cssNumber(n)
+		f, ok := cssNumber(trimSpaceAndUnderscore(n))
 		return ok && f >= 0
 	}
 	return validNonNegCSSLengthOrPercent(tok)
@@ -1730,7 +1907,7 @@ func validFont(v string) bool {
 		"sans", "serif", "mono":
 		return true
 	}
-	if _, ok := arbitrary(v); ok {
+	if _, ok := arbitraryRaw(v); ok {
 		return true
 	}
 	hint, _, ok := typedToken(v)
@@ -1745,22 +1922,26 @@ func validFont(v string) bool {
 }
 
 func validText(v string, extraColors map[string]bool) bool {
-	name, lead, hasLead := cutModifier(v)
+	name, mod, hasMod := cutModifier(v)
 	if isTextSize(name) {
-		if !hasLead {
+		if !hasMod {
 			return true
 		}
-		return validLeading(lead)
+		return validLeading(mod)
 	}
-	if a, ok := arbitrary(v); ok {
-		if p, ok := parseLength(strings.TrimPrefix(a, "length:")); ok {
+	if a, ok := arbitraryRaw(v); ok {
+		a = trimSpaceAndUnderscore(a)
+		if rest, has := strings.CutPrefix(a, "length:"); has {
+			a = trimSpaceAndUnderscore(rest)
+		}
+		if p, ok := parseLength(a); ok {
 			return p >= 0
 		}
 	}
 	if _, ok := tokenVar(v); ok && strings.HasPrefix(v, "(length:") {
 		return true
 	}
-	return validColor(v, extraColors)
+	return validColorSplit(name, mod, hasMod, extraColors)
 }
 
 func isTextSize(name string) bool {
@@ -1909,8 +2090,8 @@ func validShadowLayers(v string, drop bool) bool {
 		known = !drop
 	}
 	if !known {
-		a, ok := arbitrary(name)
-		if !ok || !validCSSShadowList(a, !drop) {
+		a, ok := arbitraryRaw(name)
+		if !ok || !validCSSShadowListArb(a, !drop) {
 			return false
 		}
 	}
@@ -1918,45 +2099,76 @@ func validShadowLayers(v string, drop bool) bool {
 }
 
 func validFilter(v string, backdrop bool, extraColors map[string]bool) bool {
-	if rest, ok := strings.CutPrefix(v, "blur"); ok && (rest == "" || rest[0] == '-') {
-		size := strings.TrimPrefix(rest, "-")
-		switch size {
-		case "", "none", "xs", "sm", "md", "lg", "xl", "2xl", "3xl":
-			return true
-		}
-		a, ok := arbitrary(size)
-		if !ok {
-			return false
-		}
-		r, ok := parseLength(a)
-		return ok && isFinite32(r) && r >= 0
+	if v == "" {
+		return false
 	}
-	for _, p := range []string{"brightness-", "contrast-", "saturate-", "grayscale-", "invert-", "sepia-"} {
-		if n, ok := strings.CutPrefix(v, p); ok {
+	switch v[0] {
+	case 'b':
+		if rest, ok := strings.CutPrefix(v, "blur"); ok && (rest == "" || rest[0] == '-') {
+			size := strings.TrimPrefix(rest, "-")
+			switch size {
+			case "", "none", "xs", "sm", "md", "lg", "xl", "2xl", "3xl":
+				return true
+			}
+			a, ok := arbitrary(size)
+			if !ok {
+				return false
+			}
+			r, ok := parseLength(a)
+			return ok && isFinite32(r) && r >= 0
+		}
+		if n, ok := strings.CutPrefix(v, "brightness-"); ok {
 			return validNonNegPercent(n)
 		}
-	}
-	if backdrop {
-		if n, ok := strings.CutPrefix(v, "opacity-"); ok {
-			return validNonNegFraction(n)
+	case 'c':
+		if n, ok := strings.CutPrefix(v, "contrast-"); ok {
+			return validNonNegPercent(n)
 		}
-		switch v {
-		case "grayscale", "invert", "sepia":
+	case 'd':
+		if size, ok := strings.CutPrefix(v, "drop-shadow"); ok && !backdrop {
+			if size != "" && size[0] != '-' {
+				return false
+			}
+			rest := strings.TrimPrefix(size, "-")
+			if rest == "none" {
+				return true
+			}
+			return validShadowLayers(rest, true) || validColor(rest, extraColors)
+		}
+	case 'g':
+		if backdrop && v == "grayscale" {
 			return true
 		}
-	}
-	if n, ok := strings.CutPrefix(v, "hue-rotate-"); ok {
-		return validAngle(n)
-	}
-	if size, ok := strings.CutPrefix(v, "drop-shadow"); ok && !backdrop {
-		if size != "" && size[0] != '-' {
-			return false
+		if n, ok := strings.CutPrefix(v, "grayscale-"); ok {
+			return validNonNegPercent(n)
 		}
-		rest := strings.TrimPrefix(size, "-")
-		if rest == "none" {
+	case 'h':
+		if n, ok := strings.CutPrefix(v, "hue-rotate-"); ok {
+			return validAngle(n)
+		}
+	case 'i':
+		if backdrop && v == "invert" {
 			return true
 		}
-		return validShadowLayers(rest, true) || validColor(rest, extraColors)
+		if n, ok := strings.CutPrefix(v, "invert-"); ok {
+			return validNonNegPercent(n)
+		}
+	case 'o':
+		if backdrop {
+			if n, ok := strings.CutPrefix(v, "opacity-"); ok {
+				return validNonNegFraction(n)
+			}
+		}
+	case 's':
+		if backdrop && v == "sepia" {
+			return true
+		}
+		if n, ok := strings.CutPrefix(v, "saturate-"); ok {
+			return validNonNegPercent(n)
+		}
+		if n, ok := strings.CutPrefix(v, "sepia-"); ok {
+			return validNonNegPercent(n)
+		}
 	}
 	return false
 }
@@ -1977,7 +2189,7 @@ func validNonNegPercent(v string) bool {
 }
 
 func validNonNegFraction(v string) bool {
-	if _, ok := arbitrary(v); ok {
+	if _, ok := arbitraryRaw(v); ok {
 		return validNonNegPercent(v)
 	}
 	f, ok := parseNumber(v)
@@ -2164,6 +2376,9 @@ func validObjectPosition(s string) bool {
 }
 
 func cutModifier(v string) (string, string, bool) {
+	if strings.IndexByte(v, '/') < 0 {
+		return v, "", false
+	}
 	depth := 0
 	for i := len(v) - 1; i >= 0; i-- {
 		switch v[i] {
@@ -2182,18 +2397,22 @@ func cutModifier(v string) (string, string, bool) {
 
 func validColor(v string, extraColors map[string]bool) bool {
 	name, mod, hasMod := cutModifier(v)
+	return validColorSplit(name, mod, hasMod, extraColors)
+}
+
+func validColorSplit(name, mod string, hasMod bool, extraColors map[string]bool) bool {
 	if hasMod && !validFraction(mod) {
 		return false
 	}
-	if name == "current" || defaultColors[name] {
+	if isKnownColor(name) {
 		return true
 	}
-	if a, ok := arbitrary(name); ok {
+	if a, ok := arbitraryRaw(name); ok {
 		a = strings.TrimPrefix(a, "color:")
 		if strings.HasPrefix(a, "length:") || strings.HasPrefix(a, "number:") {
 			return false
 		}
-		return validCSSColor(a)
+		return validCSSColorArb(a)
 	}
 	if inner, ok := strings.CutPrefix(name, "(--"); ok && strings.HasSuffix(inner, ")") {
 		role := strings.TrimPrefix(strings.TrimSuffix(inner, ")"), "color:")
@@ -2203,7 +2422,7 @@ func validColor(v string, extraColors map[string]bool) bool {
 }
 
 func isThemeColor(name string) bool {
-	if themeColors[name] {
+	if isThemeColorDirect(name) {
 		return true
 	}
 	if strings.IndexByte(name, '-') < 0 {
@@ -2223,16 +2442,16 @@ func isThemeColor(name string) bool {
 				if c >= 'a' && c <= 'z' {
 					c -= 'a' - 'A'
 				} else if c >= 0x80 {
-					return themeColors[camel(name)]
+					return isThemeColorDirect(camel(name))
 				}
 				upper = false
 			}
 			buf[n] = c
 			n++
 		}
-		return themeColors[string(buf[:n])]
+		return isThemeColorDirect(string(buf[:n]))
 	}
-	return themeColors[camel(name)]
+	return isThemeColorDirect(camel(name))
 }
 
 func camel(s string) string {
@@ -2245,8 +2464,16 @@ func camel(s string) string {
 	return strings.Join(parts, "")
 }
 
-func validCSSColor(v string) bool {
-	v = strings.TrimSpace(v)
+func validCSSColorArb(v string) bool {
+	return validCSSColorMode(v, true)
+}
+
+func validCSSColorMode(v string, underscoreSpace bool) bool {
+	if underscoreSpace {
+		v = trimSpaceAndUnderscore(v)
+	} else {
+		v = strings.TrimSpace(v)
+	}
 	if v == "" {
 		return false
 	}
@@ -2267,7 +2494,12 @@ func validCSSColor(v string) bool {
 		return false
 	}
 	if open := strings.IndexByte(v, '('); open > 0 && v[len(v)-1] == ')' {
-		fn := strings.TrimSpace(v[:open])
+		var fn string
+		if underscoreSpace {
+			fn = trimSpaceAndUnderscore(v[:open])
+		} else {
+			fn = strings.TrimSpace(v[:open])
+		}
 		inner := v[open+1 : len(v)-1]
 		switch {
 		case strings.EqualFold(fn, "rgb"), strings.EqualFold(fn, "rgba"),
@@ -2277,7 +2509,7 @@ func validCSSColor(v string) bool {
 			inField := false
 			for i := range len(inner) {
 				c := inner[i]
-				if c == ',' || c == '/' || c == ' ' || c == '\t' || c == '\n' || c == '\r' {
+				if c == ',' || c == '/' || c == ' ' || c == '\t' || c == '\n' || c == '\r' || (underscoreSpace && c == '_') {
 					inField = false
 				} else if !inField {
 					inField = true
@@ -2289,8 +2521,17 @@ func validCSSColor(v string) bool {
 			}
 			return count == 3 || count == 4
 		case strings.EqualFold(fn, "color-mix"):
-			trimmed := strings.TrimSpace(inner)
-			return len(trimmed) >= 3 && strings.EqualFold(trimmed[:3], "in ") && strings.IndexByte(inner, ',') >= 0
+			var trimmed string
+			if underscoreSpace {
+				trimmed = trimSpaceAndUnderscore(inner)
+			} else {
+				trimmed = strings.TrimSpace(inner)
+			}
+			if len(trimmed) < 3 {
+				return false
+			}
+			inSep := trimmed[2] == ' ' || (underscoreSpace && trimmed[2] == '_')
+			return inSep && strings.EqualFold(trimmed[:2], "in") && strings.IndexByte(inner, ',') >= 0
 		}
 		return false
 	}
@@ -2328,7 +2569,7 @@ func splitTopInto(s string, sep byte, parts []string) []string {
 	return append(parts, strings.TrimSpace(s[start:]))
 }
 
-func cssWordsInto(s string, out []string) []string {
+func cssWordsArbInto(s string, out []string) []string {
 	depth, start := 0, -1
 	for i, c := range s {
 		switch {
@@ -2339,7 +2580,7 @@ func cssWordsInto(s string, out []string) []string {
 			}
 		case c == ')' || c == ']':
 			depth--
-		case (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v' || (c >= 0x80 && unicode.IsSpace(c))) && depth == 0:
+		case (c == '_' || c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v' || (c >= 0x80 && unicode.IsSpace(c))) && depth == 0:
 			if start >= 0 {
 				out = append(out, s[start:i])
 				start = -1
@@ -2356,26 +2597,26 @@ func cssWordsInto(s string, out []string) []string {
 	return out
 }
 
-func validCSSShadowList(s string, allowInsetSpread bool) bool {
-	s = strings.TrimSpace(s)
+func validCSSShadowListArb(s string, allowInsetSpread bool) bool {
+	s = trimSpaceAndUnderscore(s)
 	if s == "" || s == "none" {
 		return true
 	}
 	var buf [4]string
 	for _, part := range splitTopInto(s, ',', buf[:0]) {
-		if !validCSSShadow(part, allowInsetSpread) {
+		if !validCSSShadowArb(part, allowInsetSpread) {
 			return false
 		}
 	}
 	return true
 }
 
-func validCSSShadow(s string, allowInsetSpread bool) bool {
+func validCSSShadowArb(s string, allowInsetSpread bool) bool {
 	var lengths [4]float32
 	nLen := 0
 	insetSeen, colorSeen := false, false
 	var wordBuf [8]string
-	for _, w := range cssWordsInto(s, wordBuf[:0]) {
+	for _, w := range cssWordsArbInto(s, wordBuf[:0]) {
 		if w == "inset" {
 			if !allowInsetSpread || insetSeen {
 				return false
@@ -2387,7 +2628,7 @@ func validCSSShadow(s string, allowInsetSpread bool) bool {
 			}
 			lengths[nLen] = l
 			nLen++
-		} else if validCSSColor(w) && !colorSeen {
+		} else if validCSSColorArb(w) && !colorSeen {
 			colorSeen = true
 		} else {
 			return false
@@ -2431,27 +2672,29 @@ func validCSSGradients(s string) bool {
 }
 
 func validEnvLength(s string) bool {
-	inner := strings.TrimSpace(s)
+	inner := trimSpaceAndUnderscore(s)
+	isCalc := false
 	if c, ok := strings.CutPrefix(inner, "calc("); ok {
 		if !strings.HasSuffix(c, ")") {
 			return false
 		}
 		inner = strings.TrimSuffix(c, ")")
-		inner = strings.ReplaceAll(strings.ReplaceAll(inner, "+", " + "), ")-", ") - ")
+		isCalc = true
 	}
 	hasEnv := false
 	sign := 1
-	var wordBuf [8]string
-	for _, w := range cssWordsInto(inner, wordBuf[:0]) {
+	checkWord := func(w string) bool {
 		switch {
 		case w == "+":
 			sign = 1
+			return true
 		case w == "-":
 			sign = -1
+			return true
 		case strings.HasPrefix(w, "env(") && strings.HasSuffix(w, ")"):
-			name := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(w, "env("), ")"))
+			name := trimSpaceAndUnderscore(w[4 : len(w)-1])
 			if i := strings.IndexByte(name, ','); i >= 0 {
-				name = strings.TrimSpace(name[:i])
+				name = trimSpaceAndUnderscore(name[:i])
 			}
 			if hasEnv || sign < 0 {
 				return false
@@ -2459,13 +2702,87 @@ func validEnvLength(s string) bool {
 			switch name {
 			case "safe-area-inset-top", "safe-area-inset-right", "safe-area-inset-bottom", "safe-area-inset-left", "keyboard-inset-height":
 				hasEnv = true
+				return true
 			default:
 				return false
 			}
 		default:
-			if _, ok := cssLength(w); !ok {
+			_, ok := cssLength(w)
+			return ok
+		}
+	}
+
+	if !isCalc {
+		var wordBuf [8]string
+		for _, w := range cssWordsArbInto(inner, wordBuf[:0]) {
+			if !checkWord(w) {
 				return false
 			}
+		}
+		return hasEnv
+	}
+
+	// Scan calc(...) tokens directly without ReplaceAll allocations:
+	// '+' and ')-' split into separate operator tokens just like ReplaceAll("+", " + ") and ReplaceAll(")-", ") - ").
+	depth := 0
+	start := -1
+	n := len(inner)
+	for i := 0; i < n; i++ {
+		c := inner[i]
+		if c == '(' || c == '[' {
+			depth++
+			if start < 0 {
+				start = i
+			}
+			continue
+		}
+		if c == ')' || c == ']' {
+			depth--
+			if depth == 0 && c == ')' && i+1 < n && inner[i+1] == '-' {
+				if start < 0 {
+					start = i
+				}
+				if !checkWord(inner[start : i+1]) {
+					return false
+				}
+				if !checkWord("-") {
+					return false
+				}
+				start = -1
+				i++
+			}
+			continue
+		}
+		if depth == 0 {
+			if c == '+' {
+				if start >= 0 {
+					if !checkWord(inner[start:i]) {
+						return false
+					}
+					start = -1
+				}
+				if !checkWord("+") {
+					return false
+				}
+				continue
+			}
+			if c == '_' || c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v' {
+				if start >= 0 {
+					if !checkWord(inner[start:i]) {
+						return false
+					}
+					start = -1
+				}
+				continue
+			}
+		}
+		if start < 0 {
+			start = i
+		}
+	}
+	if start >= 0 {
+		if !checkWord(inner[start:]) {
+			return false
 		}
 	}
 	return hasEnv

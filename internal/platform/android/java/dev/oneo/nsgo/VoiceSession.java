@@ -545,7 +545,7 @@ final class VoiceSession {
                 }
                 Audio.acquireCommunicationMode(context);
                 holdsCommMode = true;
-                applyRoute(route);
+                CallRoute.setCall(context, this, route);
                 requestFocus();
                 registerObservers();
                 running = true;
@@ -598,6 +598,7 @@ final class VoiceSession {
                 }
                 unregisterObservers();
                 abandonFocus();
+                CallRoute.endCall(context, this);
                 if (holdsCommMode) {
                     Audio.releaseCommunicationMode(context);
                     holdsCommMode = false;
@@ -863,52 +864,11 @@ final class VoiceSession {
             }
         }
 
-        @SuppressWarnings("deprecation")
+        /** Before the call starts, and while it is paused, the route only waits for start. */
         String applyRoute(int newRoute) {
-            this.route = newRoute;
-            AudioManager am = context.getSystemService(AudioManager.class);
-            if (am == null) return "AudioManager unavailable";
-            try {
-                if (Build.VERSION.SDK_INT >= 31) {
-                    if (newRoute == Audio.ROUTE_DEFAULT) {
-                        am.clearCommunicationDevice();
-                        return "";
-                    }
-                    int wantType = AudioDeviceInfo.TYPE_BUILTIN_SPEAKER;
-                    if (newRoute == Audio.ROUTE_EARPIECE) {
-                        wantType = AudioDeviceInfo.TYPE_BUILTIN_EARPIECE;
-                    } else if (newRoute == Audio.ROUTE_BLUETOOTH) {
-                        wantType = AudioDeviceInfo.TYPE_BLUETOOTH_SCO;
-                    }
-                    for (AudioDeviceInfo dev : am.getAvailableCommunicationDevices()) {
-                        int t = dev.getType();
-                        if (t == wantType || (newRoute == Audio.ROUTE_BLUETOOTH && t == AudioDeviceInfo.TYPE_BLE_HEADSET)) {
-                            am.setCommunicationDevice(dev);
-                            return "";
-                        }
-                    }
-                    return "";
-                }
-                if (newRoute == Audio.ROUTE_SPEAKER) {
-                    am.stopBluetoothSco();
-                    am.setBluetoothScoOn(false);
-                    am.setSpeakerphoneOn(true);
-                } else if (newRoute == Audio.ROUTE_EARPIECE) {
-                    am.stopBluetoothSco();
-                    am.setBluetoothScoOn(false);
-                    am.setSpeakerphoneOn(false);
-                } else if (newRoute == Audio.ROUTE_BLUETOOTH) {
-                    am.setSpeakerphoneOn(false);
-                    am.startBluetoothSco();
-                    am.setBluetoothScoOn(true);
-                } else {
-                    am.stopBluetoothSco();
-                    am.setBluetoothScoOn(false);
-                    am.setSpeakerphoneOn(false);
-                }
-                return "";
-            } catch (RuntimeException e) {
-                return String.valueOf(e.getMessage());
+            synchronized (stateLock) {
+                route = newRoute;
+                return running ? CallRoute.setCall(context, this, newRoute) : "";
             }
         }
 

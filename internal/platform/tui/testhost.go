@@ -5,6 +5,7 @@ package tui
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	imagecolor "image/color"
@@ -197,11 +198,37 @@ func (t *testSurface) Key(key string) error {
 	})
 }
 func (t *testSurface) Back() error { return t.Key("Escape") }
+
+// AnswerInput implements testhost.AlertInputSurface: it types text in place of the alert's own, as the user would, then answers it.
+func (t *testSurface) AnswerInput(id uint32, index int, text string) error {
+	var err error
+	if e := t.onLoop(func() {
+		tr := t.w.tree
+		if len(tr.alerts) == 0 || tr.alerts[0].cfg.ID != id || tr.alerts[0].field == nil {
+			err = fmt.Errorf("terminal alert %d shows no text field", id)
+			return
+		}
+		tr.alerts[0].typing = true
+		tr.key("a", "", driver.Modifiers{Control: true}, false)
+		tr.key("backspace", "", driver.Modifiers{}, false)
+	}); e != nil || err != nil {
+		return errors.Join(e, err)
+	}
+	if err := t.Type(text); err != nil {
+		return err
+	}
+	return t.Answer(id, index)
+}
 func (t *testSurface) Answer(id uint32, index int) error {
 	var err error
 	if e := t.onLoop(func() {
-		if a := t.w.tree.alerts; len(a) == 0 || a[0].cfg.ID != id {
+		a := t.w.tree.alerts
+		if len(a) == 0 || a[0].cfg.ID != id {
 			err = fmt.Errorf("terminal alert %d is not shown", id)
+			return
+		}
+		if a[0].disabled(index) {
+			err = fmt.Errorf("button %d of terminal alert %d is disabled while its field is empty", index, id)
 			return
 		}
 		t.w.tree.answerAlert(index)

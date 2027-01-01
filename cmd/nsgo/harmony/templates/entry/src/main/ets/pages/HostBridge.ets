@@ -234,15 +234,34 @@ export function clipboardErrorText(e: Error | null | undefined): string {
   return s !== '' ? s : 'the pasteboard refused the text';
 }
 
-// setClipboardWith writes text through writeFn and reports completion once via
-// reply(id, ok, errText) when id > 0.
+// writeClipboardData creates a pasteboard payload with plain text and, when
+// html is non-empty, appends an HTML record to the same PasteData before
+// writing it through setData.
+export function writeClipboardData<T>(
+  text: string,
+  html: string,
+  createPlain: (text: string) => T,
+  addHtml: (data: T, html: string) => void,
+  setData: (data: T) => Promise<void>
+): Promise<void> {
+  const data = createPlain(text);
+  if (html !== '') {
+    addHtml(data, html);
+  }
+  return setData(data);
+}
+
+// setClipboardWith writes text (and optional HTML) through writeFn and reports
+// completion once via reply(id, ok, errText) when id > 0.
 export function setClipboardWith(
   text: string,
   id: number,
-  writeFn: (text: string) => Promise<void>,
+  html: string | undefined,
+  writeFn: (text: string, html: string) => Promise<void>,
   onError: (errText: string) => void,
   reply: (id: number, ok: boolean, errText: string) => void
 ): void {
+  const htmlText = typeof html === 'string' ? html : '';
   let settled = false;
   const finish = (ok: boolean, errText: string): void => {
     if (settled) {
@@ -257,7 +276,7 @@ export function setClipboardWith(
     }
   };
   try {
-    writeFn(text).then((): void => {
+    writeFn(text, htmlText).then((): void => {
       finish(true, '');
     }).catch((e: Error): void => {
       finish(false, clipboardErrorText(e));

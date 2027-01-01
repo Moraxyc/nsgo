@@ -10,6 +10,17 @@ body:
     validations:
       required: true
   - type: dropdown
+    id: pr
+    attributes:
+      label: Will you submit a PR for this issue? / 是否会为该 issue 提交 PR？
+      description: Pull requests are welcome, and one for an issue you raised is highly encouraged. / 欢迎提交 PR，强烈鼓励为自己提出的 issue 提交 PR。
+      options:
+        - No / 不会
+        - Yes / 会
+      default: 0
+    validations:
+      required: true
+  - type: dropdown
     id: platforms
     attributes:
       label: Target platforms / 目标平台

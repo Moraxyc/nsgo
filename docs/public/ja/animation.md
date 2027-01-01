@@ -5,7 +5,7 @@ group: コアコンセプト
 order: 30
 ---
 
-アニメーションはプラットフォームのフレームクロックで動くので、エンジンにはフレームごとの負荷がかかりません。システムで視差効果を減らす設定がオンなら、アニメーションは最後の状態に飛びます。
+アニメーションはプラットフォームのフレームクロックで動くので、エンジンにはフレームごとの負荷がかかりません。システムで視差効果を減らす設定がオンなら、有限のアニメーションは最後の状態に飛び、無限のアニメーションは動きません。
 
 ## トランジション
 
@@ -25,10 +25,11 @@ core.View{Style: core.Style{
 
 ## レイアウトアニメーション
 
-`cx.AnimateLayout` は次の変更での移動、挿入、削除をアニメーションします。React Native の `LayoutAnimation` と同じです。
+`Ref.AnimateLayout` は、次の変更で要素の中に起こる移動、挿入、削除と、それが周りで押したり大きさを変えたりするものをアニメーションします。
 
 ```go
-cx.AnimateLayout(core.LayoutAnimation{
+panel := &core.Ref{} // core.View{Ref: panel, …}
+panel.AnimateLayout(core.LayoutAnimation{
 	Update: &core.LayoutTransition{
 		Curve:        core.LayoutSpring,
 		Response:     280 * time.Millisecond,
@@ -37,6 +38,8 @@ cx.AnimateLayout(core.LayoutAnimation{
 })
 open.Set(!open.Get())
 ```
+
+同時に起こるほかの変更はすぐに反映されます。呼び出しは次の変更だけに効くので、両方を同じターンで行ってください。互いに押し合うビューは、最後の呼び出しの `Update` で一緒に動きます。
 
 `core.LayoutEaseInEaseOutPreset` などのプリセットがよく使う曲線をカバーします。
 
@@ -56,6 +59,7 @@ core.View{Style: core.Style{Animated: &core.AnimatedStyle{Opacity: fade}}}
 
 - `Timing`、`Spring`、`Decay` が値を動かし、`Sequence`、`Parallel`、`Stagger`、`Loop` で組み合わせます。
 - `cx.StartAnimation` は `Stop` や `Reset` できる実行を返します。
+- 視差効果を減らす設定では、有限のアニメーションは即座に終端に到達して `done(true)` を呼びます。無限の実行は動かず、`Velocity` のない `Decay` はその場で止まります。時間を保つ必要がある実行には `Animation.KeepTime` を設定します（`ui.HoldToConfirm` と同様）。
 - `core.Interpolate` は値を別の範囲や色に変換します。
 
 ```go

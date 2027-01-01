@@ -41,7 +41,7 @@ var unsupportedItems = map[string]string{
 		ItemQuickLook ItemCursorPoint ItemIdleTime ItemPointerLock ItemWatchPointer
 		ItemStartDrag ItemCancelDrag`,
 	"Apple only":         `ItemAppleCredentialState ItemSignInWithApple ItemAppClipOverlay ItemViewMenu`,
-	"Android wire only":  `ItemSaveFilePreflight ItemSavePhoto`,
+	"Android wire only":  `ItemSaveFilePreflight ItemSavePhoto ItemSaveVideo`,
 	"mini programs only": `ItemMiniProgramSignIn`,
 	"web only":           `ItemPageHead`,
 	// Services no HarmonyOS kit answers here yet, which the core never sends while the Env gate envGates names is false, as it is here. A request with no such gate must be answered in mount.go instead, as ItemSensor and ItemAuthSession are, or the app waits for an answer that never comes.

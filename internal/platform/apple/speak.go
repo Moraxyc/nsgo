@@ -135,7 +135,11 @@ func HandleSpeak(id uint32, r driver.SpeakRequest, dispatch func(driver.Event)) 
 			stopSpeaking()
 		}
 	case driver.SpeakVoices:
-		report(driver.SpeakEvent{Voices: speakVoices()})
+		// AVFoundation may wait for speech services on a cold device. Only copied Go values leave the worker's autorelease pool.
+		go WithPool(func() {
+			voices := speakVoices()
+			OnMain(func() { report(driver.SpeakEvent{Voices: voices}) })
+		})
 	}
 }
 

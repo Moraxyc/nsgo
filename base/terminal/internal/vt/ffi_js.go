@@ -137,6 +137,10 @@ func registerFunc(pointer any, fn uintptr) {
 		*f = func(t uintptr, value point, out *GridRef) int32 {
 			return int32(call(fn, t, uintptr(unsafe.Pointer(&value)), uintptr(unsafe.Pointer(out))))
 		}
+	case *func(uintptr, point, *uintptr) int32:
+		*f = func(t uintptr, value point, out *uintptr) int32 {
+			return int32(call(fn, t, uintptr(unsafe.Pointer(&value)), uintptr(unsafe.Pointer(out))))
+		}
 	case *func(uintptr, cString) int32:
 		*f = func(event uintptr, value cString) int32 {
 			return int32(call(fn, event, uintptr(unsafe.Pointer(&value))))

@@ -21,6 +21,7 @@ ui.Input{
 }
 ```
 
+- `OnSubmit` 在按下回车时运行，收到的是你的 `Value`（即 `OnChange` 处理后的值）；没有设置 `Value` 时收到输入框里的文字。
 - `Masked`（`MaskedFunc`）隐藏字符；`Multiline` 换行并随内容增高。
 - `Readonly`（`ReadonlyFunc`）允许选择但不能编辑；`Disabled` 禁用。
 - `KeyboardType`（`KeyboardTypeFunc`）选择手机键盘，比如 `core.KeyboardEmail`；`ReturnKeyType`（`ReturnKeyTypeFunc`）和 `SubmitBehavior`（`SubmitBehaviorFunc`）原地更新回车键外观与提交行为，保留焦点与选区。
@@ -29,7 +30,10 @@ ui.Input{
 - `MaxLength` 限制长度。
 - `OnKeyPress` 和 `OnPaste` 接收按键和粘贴；设 `PasteBehavior: core.PasteReport` 时可调用 `Ref.InsertText` 作为一次编辑替换选区或在光标处插入。
 - `OnContextMenu` 用自定义菜单替代系统的编辑菜单（`ContextMenuEvent.Anchor` 给出所选行或文本框的纵向范围，便于在文字旁而非遮挡文字处弹出菜单）；选区保持原生，`Ref.EditActions` 报告可执行的编辑动作并由 `Ref` 的 `Cut`、`Copy`、`Paste`、`SelectAll`、`Undo`、`Redo` 执行。位于 `ContextMenu` 触发器中的文本框会改为打开该菜单。
+- macOS 输入法显式回改时，`Composition.Replacement` 记录组字开始前原文中的 UTF-16 范围。富文本编辑器以隐藏输入框的局部文本为准。范围失效或组字结束时该字段为 nil。
 - `Suggest` 配合 `ui.SuggestList`，在 `@` 或其他触发字符后提供补全。
+
+`chat.Composer` 设 `Variant: chat.ComposerInline` 时整个输入框排成一行，草稿只有一行时高 40 点，依次为 `Accessory`、文字、`Trailing` 和发送或停止按钮。草稿增高时按钮留在最后一行旁边，到 `MaxLines` 行（默认十行）后开始滚动。默认的 `chat.ComposerStacked` 把控件放在文字下方单独一行。
 
 ## 焦点与键盘
 
@@ -68,6 +72,7 @@ core.Scroll{Behavior: core.ScrollBehavior{
 - `ui.Select`：多项中选一项，用下拉菜单或底部面板。
 - `ui.NumberInput`：数字，带 `Min`、`Max`、`Step` 和 `Precision`；`Live` 会在输入范围内的数字时立即上报，不必等离开输入框，`OnSubmit` 在按下回车时上报当前值。
 - `ui.DatePicker`（`DefaultMonth` 是为空时打开的月份）、`ui.TimeField`、`ui.ColorPicker`、`ui.TagInput` 和 `ui.OtpInput`（`Validation: base.OtpInputAlphanumeric` 除数字外也接受字母）。
+- `ui.ShortcutInput`：为设置页录制键盘快捷键。获得焦点后，下一次按下的按键连同修饰键就是它的值，写法与键位映射绑定的按键相同（`"ctrl+shift+t"`），此时应用的快捷键不会触发；按 Escape 结束录制，按 Backspace 清除。
 
 ```go
 notifications := core.NewSignal(cx, true)
@@ -89,11 +94,47 @@ ui.NumberInput{Value: gravity.Get, OnChange: gravity.Set, Min: 0, Max: 100, Step
 
 ## 分组行
 
-`ui.FormSection` 把行放在卡片上，上方有标题，下方有脚注，行之间有分隔线。`ui.FormRow` 是一行：标题、详情、图标或控件。
+`ui.FormSection` 把行放在卡片上，上方有标题，下方有脚注，行之间有分隔线。`ui.FormRow` 是一行：标题、详情、图标或控件。它的 `Style` 合并到行的样式上，例如默认没有的 `Hover` 底色。
 
 - `CardStyle` 修改卡片；`DividerInset` 调整分隔线。
 - `LeadingWidth`、`TileSize` 和 `MinHeight` 调整行的尺寸。
-- 单选时，用 `base.RadioGroup` 包住分组，并给行设置 `Role: core.RoleRadio`。
+- `TileColor` 和 `IconColor` 设置图标及其底块的颜色，`SymbolFunc` 和 `IconColorFunc` 让图标跟随状态变化，`TitleMaxLines` 和 `DetailMaxLines` 限制行数，`ValueStyle` 设置值的样式，`Accessory: ui.FormRowAccessoryExternal` 在会离开应用的行末显示箭头。
+- `IconVariant: ui.FormRowIconPlain` 只用图标自己的颜色显示它，不带底块，适合表示状态的图标。
+- `Menu` 是行的右键菜单；`SwipeLeading` 和 `SwipeTrailing` 是滑动后露出的操作，屏幕阅读器也会提供它们。第一个操作是 `ui.SwipeActionDanger` 时，滑到底会直接运行它。
+- 单选时，用 `base.RadioGroup` 包住分组，并给行设置 `Role: core.RoleRadio` 和 `Accessory: ui.FormRowAccessoryCheck`，后者在 `Checked` 的行上显示勾选标记。在 `ui.FormList` 里不需要包这一层。
+
+## 整页的行
+
+`ui.FormList` 是由分组组成、可以滚动的页面：设置、表单，或按天分组的几千行。设置 `ui.Adapt{System: ui.SystemAuto}` 后，它在 iOS 上就是系统自己的表格 `UITableView`，单元格、滑动操作、菜单和大号文字都是系统的。在其他平台上它是 `ui` 的外观，较长的 `core.Each` 里的行在滚动进入视野时才构建。
+
+```go
+ui.FormList{
+	OnRefresh: reload, Refreshing: refreshing.Get,
+	OnLoadMore: nextPage, LoadingMore: loading.Get,
+	Children: []core.Node{
+		core.Each(days.Get, func(d Day) string { return d.Name }, func(cx *core.Scope, day func() Day, _ func() int) core.Node {
+			return ui.FormSection{TitleFunc: func() string { return day().Name }, Children: []core.Node{
+				core.Each(func() []Build { return day().Builds }, func(b Build) int { return b.ID }, func(cx *core.Scope, build func() Build, _ func() int) core.Node {
+					return ui.FormRow{
+						Icon: lucide.CircleCheck, Symbol: "checkmark.circle.fill", IconVariant: ui.FormRowIconPlain, IconColor: core.ColorSuccess,
+						TitleFunc: func() string { return build().Title }, DetailFunc: func() string { return build().Branch },
+						Value:         func() string { return build().Took },
+						OnPress:       func() { open(build().ID) },
+						Menu:          []core.Node{ui.MenuItem{Text: "复制链接", Symbol: "link", OnSelect: func() { copyLink(build()) }}},
+						SwipeTrailing: []ui.SwipeAction{{Label: "删除", Symbol: "trash", Variant: ui.SwipeActionDanger, OnPress: func() { remove(build().ID) }}},
+					}
+				}),
+			}}
+		}),
+	},
+}
+```
+
+- 它的子元素可以是 `ui.FormSection`、`ui.FormRow`、任何其他视图，以及增删它们的区域，例如 `core.Each` 和 `core.Show`。不是 `ui.FormRow` 的视图，例如 `ui.FormField` 或一段日志摘录，在 iOS 上显示在单元格里，与卡片同宽，高度由它自己决定。自己写的行用 `ui.FormRowMargin(cx)` 作左右内边距，文字的起止位置就和其他行对齐。
+- 把 `Ref` 交给 `ui.NavHeader` 的 `Scroll`，就有大标题。`Ref.RevealKey(id, core.RevealOptions{})` 按键滚动到 `core.Each` 的某一行。
+- `OnLoadMore` 在接近末尾时运行；`LoadingMore` 返回 true 期间不运行，末尾显示加载指示。
+- 它的末尾会避开安全区、`ui.TabShell` 的悬浮标签栏和键盘：不要再为它们加内边距。
+- 用到系统单元格没有的功能的行，例如 `Leading`、`Below` 或 `Style`，在单元格里保持 `ui` 的外观。
 
 ## 校验
 
@@ -122,4 +163,4 @@ core.VStack(core.Style{Gap: 4},
 )
 ```
 
-`cx.AnimateLayout` 让提示以动画出现。
+在外层视图的 `Ref` 上调用 `AnimateLayout`，提示就会以动画出现。

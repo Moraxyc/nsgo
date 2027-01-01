@@ -31,10 +31,11 @@ type touchNode struct {
 	// header is how far down a screen its system header covers it.
 	header driver.Points
 	// native says ArkUI's own content takes the touches on it: a text field, a web page, a native component or a video with controls.
-	native  bool
-	sticky  []driver.StickyCell
-	shift   driver.Point
-	deleted bool
+	native        bool
+	sticky        []driver.StickyCell
+	shift         driver.Point
+	accessCovered bool
+	deleted       bool
 }
 
 func (n *touchNode) viewStyle() *driver.ViewStyle {
@@ -65,8 +66,10 @@ type touchScene struct {
 	anim  *driver.Animator
 	// style returns the in-flight transitioned style the mounter currently
 	// draws for a view (before bound animated values), when wired.
-	style   func(driver.NodeID) (driver.ViewStyle, bool)
-	tracker driver.TouchTracker
+	style        func(driver.NodeID) (driver.ViewStyle, bool)
+	tracker      driver.TouchTracker
+	modalCount   int
+	accessCovers []*touchNode
 }
 
 func newTouchScene(anim *driver.Animator) *touchScene {
@@ -118,6 +121,12 @@ func (s *touchScene) applyItem(root driver.NodeID, it *driver.MountItem) {
 func (s *touchScene) applyItemBatched(root driver.NodeID, it *driver.MountItem, detached *driver.DetachBatch[touchNode]) {
 	switch it.Kind {
 	case driver.ItemCreate:
+		if old := s.nodes[it.ID]; old != nil && old.kind == driver.KindModal {
+			s.modalCount--
+		}
+		if it.View == driver.KindModal {
+			s.modalCount++
+		}
 		n := &touchNode{
 			id:      it.ID,
 			kind:    it.View,
@@ -170,6 +179,9 @@ func (s *touchScene) applyItemBatched(root driver.NodeID, it *driver.MountItem, 
 			}
 			n.children = nil
 			n.deleted = true
+			if n.kind == driver.KindModal {
+				s.modalCount--
+			}
 			delete(s.nodes, it.ID)
 			if s.root == it.ID {
 				s.root = 0
@@ -180,7 +192,7 @@ func (s *touchScene) applyItemBatched(root driver.NodeID, it *driver.MountItem, 
 			n.frame = it.Frame
 		}
 	case driver.ItemViewStyle:
-		if n := s.nodes[it.ID]; n != nil && it.ViewStyle != nil {
+		if n := s.nodes[it.ID]; n != nil {
 			n.style = it.ViewStyle
 		}
 	case driver.ItemViewProps:

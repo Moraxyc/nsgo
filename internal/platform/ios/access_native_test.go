@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -95,6 +96,56 @@ func TestVoiceOverReachesAPageSheetOverADialog(t *testing.T) {
 				return ok && exposed == want
 			})
 		}
+	}
+}
+
+// VoiceOver finds the options of a select that shows as a sheet, and activating one selects it; a sheet with a role and a label is a container of what it holds that keeps its label (#6882).
+func TestVoiceOverReachesWhatASheetHolds(t *testing.T) {
+	const wait = 5 * time.Second
+	var chosen atomic.Value
+	var settings *core.Signal[bool]
+	box := core.Style{Width: core.Pt(160), Height: core.Pt(44)}
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		settings = core.NewSignal(cx, false)
+		return core.View{Style: core.Style{FlexGrow: 1, Padding: core.Edges{Top: 80}}, Children: []core.Node{
+			base.Select{TestID: "color", Label: "Color", Style: box, Presentation: base.PresentSheet, Trigger: core.Text{Content: "Color"},
+				Items: func() []base.SelectItem {
+					return []base.SelectItem{{Value: "red", Title: "Red"}, {Value: "green", Title: "Green"}}
+				},
+				PopupStyle: core.Style{Height: core.Pt(200)}, ItemStyle: core.Style{Height: core.Pt(44)},
+				OnChange: func(v *string) { chosen.Store(*v) }},
+			base.Sheet{TestID: "settings", Label: "Settings", Open: settings.Get, Children: []core.Node{
+				core.Text{TestID: "choose", Content: "Choose one"},
+				base.Button{TestID: "save", Label: "Save", Style: box},
+			}},
+		}}
+	})
+	app.Press("id:color")
+	var labels []string
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("with the select's sheet open VoiceOver found %q", labels)
+		}
+	})
+	app.WaitUntil(wait, func() bool {
+		labels = ios.AccessibilityLabelsForTest()
+		return slices.Contains(labels, "Red") && slices.Contains(labels, "Green")
+	})
+	if !ios.ActivateForTest("Green") {
+		t.Fatal("no element took the activation of Green")
+	}
+	app.WaitUntil(wait, func() bool { return chosen.Load() == "green" })
+	app.WaitUntil(wait, func() bool { return !slices.Contains(ios.AccessibilityLabelsForTest(), "Green") })
+
+	app.Post(func() { settings.Set(true) })
+	for _, id := range []string{"choose", "save"} {
+		app.WaitUntil(wait, func() bool {
+			_, exposed, ok := ios.ViewAccessibilityForTest(id)
+			return ok && exposed
+		})
+	}
+	if label, element, ok := ios.ViewAccessibilityForTest("settings"); !ok || element || label != "Settings" {
+		t.Errorf("the sheet: found %v, one element %v, label %q", ok, element, label)
 	}
 }
 

@@ -13,6 +13,7 @@ type ContentNodeInfo struct {
 	Clip        bool          // non-scroll clipping container (style.Clip)
 	Scroll      bool          // scroll view whose viewport clips children
 	ScrollAt    driver.Point  // current scroll offset (valid when Scroll is true)
+	Zoom        float64       // scale the scroll view shows its content at, 0 as 1 (valid when Scroll is true)
 	BlocksClip  bool          // transform, zoomable scroll, or window-independent overlay blocks viewport clipping
 	BlocksEvict bool          // transform or zoomable scroll blocks offscreen eviction while not hidden
 }
@@ -35,6 +36,8 @@ func VisiblePart[V comparable](
 	r.Origin.X += first.Shift.X
 	r.Origin.Y += first.Shift.Y
 	o := r.Origin
+	// zoomed is how many of the points of r and o one of v's own takes.
+	zoomed := driver.Points(1)
 	cur, curInfo := v, first
 	for {
 		if !curInfo.Alive || curInfo.Hidden {
@@ -54,8 +57,10 @@ func VisiblePart[V comparable](
 					Size:   driver.Size{Width: x1 - x0, Height: y1 - y0},
 				}
 			}
-			r.Origin.X -= o.X
-			r.Origin.Y -= o.Y
+			r.Origin.X = (r.Origin.X - o.X) / zoomed
+			r.Origin.Y = (r.Origin.Y - o.Y) / zoomed
+			r.Size.Width /= zoomed
+			r.Size.Height /= zoomed
 			return r, true
 		}
 		p, ok := parent(cur)
@@ -64,6 +69,12 @@ func VisiblePart[V comparable](
 		}
 		pInfo := info(p)
 		if pInfo.Scroll {
+			if z := driver.Points(pInfo.Zoom); z > 0 && z != 1 {
+				r.Origin.X, r.Origin.Y = r.Origin.X*z, r.Origin.Y*z
+				r.Size.Width, r.Size.Height = r.Size.Width*z, r.Size.Height*z
+				o.X, o.Y = o.X*z, o.Y*z
+				zoomed *= z
+			}
 			// The content shows from the offset, as large as the scroll view.
 			at, size := pInfo.ScrollAt, pInfo.Frame.Size
 			x0, y0 := max(r.Origin.X, at.X), max(r.Origin.Y, at.Y)

@@ -60,6 +60,20 @@ func inspectControllerChain[ID comparable](
 	return top, busy, coordinator
 }
 
+// presenterOf is the controller that presents ctrl on the chain presented from root, or zero when ctrl is not on it. A controller's own presentingViewController does not say so: on iOS 18 a sheet that left with the one under it keeps it.
+func presenterOf[ID comparable](root, ctrl ID, presented func(ID) ID) ID {
+	var zero ID
+	if root == zero || ctrl == zero {
+		return zero
+	}
+	for c, steps := root, 0; c != zero && steps < 64; c, steps = presented(c), steps+1 {
+		if presented(c) == ctrl {
+			return c
+		}
+	}
+	return zero
+}
+
 // isPresentedWithin reports whether ctrl is presented directly or transitively
 // by ancestor along presenting(c).
 func isPresentedWithin[ID comparable](ctrl, ancestor ID, presenting func(ID) ID) bool {

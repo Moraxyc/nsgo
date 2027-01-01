@@ -44,7 +44,8 @@ type TextView struct {
 	// 160 ms behind its arrival, so a reply arriving in bursts shows
 	// smoothly; under reduced motion, each burst together over at most
 	// 200 ms. Images, formulas and other attachments show at once. 0
-	// shows them at once.
+	// shows them at once. A hidden view shows new characters at once, and
+	// a fade in flight ends when the view hides.
 	FadeIn time.Duration
 
 	// Styles style the parts; StyleOf's result for a part goes under
@@ -135,6 +136,9 @@ type TextView struct {
 	// borders and margins of PartCodeBlockScroll and PartCodeBlockCode;
 	// without a line height there, blocks are not capped.
 	CodeBlockMaxLines int
+	// MaxLines, when above 0, caps paragraph and heading texts at that many
+	// lines, ellipsizing any overflow.
+	MaxLines int
 	// RenderTableActions shows content above each table, in
 	// PartTableActions.
 	RenderTableActions func(cx *core.Scope, table Table) core.Node
@@ -235,17 +239,29 @@ func (tv TextView) Render(cx *core.Scope) core.Node {
 	if tv.StreamingCaret != nil {
 		r.caret = &pinnedNode{tv.StreamingCaret}
 	}
-	if tv.FadeIn > 0 {
-		r.fade = newFader(cx, tv.FadeIn)
-	}
 	search := tv.Search
 	if search == nil {
 		search = searchKey.Use(cx)
 	}
 	root := tv.Ref
+	if search != nil || tv.Headings != nil {
+		// A match, or the heading to scroll to, can be in a block, list item or table row that has never entered the viewport.
+		core.ProvideEagerRows(cx, core.NewMemo(cx, func() bool {
+			return search != nil && search.finder.Get() != nil || tv.Headings != nil && tv.Headings.building.Get()
+		}).Get)
+	}
 	if search != nil {
 		r.search = search.join(cx, root)
 		root = r.search.root
+	}
+	if root == nil && tv.Headings != nil {
+		root = new(core.Ref)
+	}
+	if tv.FadeIn > 0 {
+		if root == nil {
+			root = new(core.Ref)
+		}
+		r.fade = newFader(cx, tv.FadeIn, root)
 	}
 	// What the sources read may change more often than they do.
 	if tv.MarkdownFunc != nil {
@@ -260,7 +276,7 @@ func (tv TextView) Render(cx *core.Scope) core.Node {
 	var inc incrementalParser
 	doc := core.NewMemoFunc(cx, func() parsedDoc { return tv.parsed(&inc) }, nil)
 	if tv.Headings != nil {
-		tv.Headings.follow(cx, doc.Get)
+		tv.Headings.follow(cx, doc.Get, root)
 	}
 	var caret func() bool
 	if r.caret != nil {
@@ -270,7 +286,7 @@ func (tv TextView) Render(cx *core.Scope) core.Node {
 	blocks := r.liveSharedBlocks(cx, func() []*sharedBlock { return doc.Get().blocks }, 0, caret, TextRef{Footnote: -1})
 	return core.View{
 		Class:           r.class(PartRoot),
-		StyleFunc:       func() core.Style { return r.style(PartRoot) },
+		StyleFunc:       r.partStyleFunc(PartRoot),
 		Selectable:      tv.Selectable,
 		OnTextSelection: tv.OnTextSelection,
 		Ref:             root,
@@ -331,9 +347,6 @@ type CodeBlockAction struct {
 
 func equal[T any](a, b T) bool { return reflect.DeepEqual(a, b) }
 
-// noStyle is the style of text outside any inline part.
-func noStyle() core.Style { return core.Style{} }
-
 // renderer builds a TextView's blocks with the primitives.
 type renderer struct {
 	tv      TextView
@@ -346,18 +359,73 @@ type renderer struct {
 	caret core.Node
 	// fade, if set, fades in the characters the texts gain.
 	fade *fader
+	// partStyleFn caches single-part StyleFunc closures so streaming span
+	// rebuilds do not allocate a fresh closure per formatted span.
+	partStyleFn      [PartSearchSelected + 1]func() core.Style
+	searchSelStyleFn func() core.Style
+}
+
+// style1 returns the merged style of a single part without variadic or
+// redundant Style.Merge overhead.
+func (r *renderer) style1(p Part) core.Style {
+	if r.tv.StyleOf == nil {
+		return r.tv.Styles[p]
+	}
+	s := r.tv.StyleOf(p)
+	if len(r.tv.Styles) > 0 {
+		if ov, ok := r.tv.Styles[p]; ok {
+			s = s.Merge(ov)
+		}
+	}
+	return s
+}
+
+func (r *renderer) partStyleFunc(p Part) func() core.Style {
+	if int(p) < len(r.partStyleFn) {
+		if fn := r.partStyleFn[p]; fn != nil {
+			return fn
+		}
+		fn := func() core.Style { return r.style1(p) }
+		r.partStyleFn[p] = fn
+		return fn
+	}
+	return func() core.Style { return r.style1(p) }
+}
+
+func (r *renderer) searchSelectedStyleFunc() func() core.Style {
+	if r.searchSelStyleFn == nil {
+		r.searchSelStyleFn = func() core.Style { return r.style(searchPartsSelected...) }
+	}
+	return r.searchSelStyleFn
 }
 
 // style merges the parts' styles: StyleOf's for each, then Styles'.
 func (r *renderer) style(parts ...Part) core.Style {
+	if len(parts) == 1 {
+		return r.style1(parts[0])
+	}
 	var s core.Style
+	has := false
 	if r.tv.StyleOf != nil {
 		for _, p := range parts {
-			s = s.Merge(r.tv.StyleOf(p))
+			ps := r.tv.StyleOf(p)
+			if !has {
+				s, has = ps, true
+			} else {
+				s = s.Merge(ps)
+			}
 		}
 	}
-	for _, p := range parts {
-		s = s.Merge(r.tv.Styles[p])
+	if len(r.tv.Styles) > 0 {
+		for _, p := range parts {
+			if ps, ok := r.tv.Styles[p]; ok {
+				if !has {
+					s, has = ps, true
+				} else {
+					s = s.Merge(ps)
+				}
+			}
+		}
 	}
 	return s
 }
@@ -392,7 +460,7 @@ func (r *renderer) blocksWithTask(cx *core.Scope, blocks []Block, depth int, in 
 			if _, isList := b.(List); !isList {
 				n = core.View{
 					Class:     r.class(PartTaskDone),
-					StyleFunc: func() core.Style { return r.style(PartTaskDone) },
+					StyleFunc: r.partStyleFunc(PartTaskDone),
 					Children:  []core.Node{n},
 				}
 			}
@@ -409,6 +477,43 @@ func (r *renderer) blocksAt(cx *core.Scope, blocks []Block, live func() []Block,
 	return r.liveBlocks(cx, live, depth, caret, in, nil, nil)
 }
 
+func sameSharedRow(a, b sharedRow) bool {
+	return a.index == b.index && a.block == b.block
+}
+
+func sameBlockFrame(a, b Block) bool {
+	switch a := a.(type) {
+	case Paragraph:
+		b, ok := b.(Paragraph)
+		if !ok {
+			return false
+		}
+		if len(a.Content) == 0 && len(b.Content) == 0 {
+			return true
+		}
+		return reflect.DeepEqual(a, b)
+	case Heading:
+		b, ok := b.(Heading)
+		return ok && a.Level == b.Level && a.Anchor == b.Anchor && len(a.Content) == 0 && len(b.Content) == 0
+	case List:
+		b, ok := b.(List)
+		return ok && a.Ordered == b.Ordered && a.Start == b.Start && a.Loose == b.Loose && len(a.Items) == 0 && len(b.Items) == 0
+	case Table:
+		b, ok := b.(Table)
+		return ok && len(a.Head) == 0 && len(b.Head) == 0 && len(a.Rows) == 0 && len(b.Rows) == 0 && len(a.Align) == 0 && len(b.Align) == 0
+	case CodeBlock:
+		b, ok := b.(CodeBlock)
+		return ok && a == b
+	case Rule:
+		_, ok := b.(Rule)
+		return ok
+	case Math:
+		b, ok := b.(Math)
+		return ok && a == b
+	}
+	return reflect.DeepEqual(a, b)
+}
+
 // liveSharedBlocks is liveBlocks for top-level blocks backed by *sharedBlock,
 // comparing settled blocks by pointer before falling back to reflect.DeepEqual.
 func (r *renderer) liveSharedBlocks(cx *core.Scope, live func() []*sharedBlock, depth int, caret func() bool, in TextRef) []core.Node {
@@ -421,11 +526,12 @@ func (r *renderer) liveSharedBlocks(cx *core.Scope, live func() []*sharedBlock, 
 		return out
 	}
 	count := core.NewMemo(cx, func() int { return len(live()) })
-	blocks := []core.Node{core.Each(rows, func(r sharedRow) rowKey { return rowKey{r.index, r.block.block.Kind()} },
+	blocks := []core.Node{core.EachFunc(rows, func(r sharedRow) rowKey { return rowKey{r.index, r.block.block.Kind()} },
+		sameSharedRow,
 		func(cx *core.Scope, item func() sharedRow, index func() int) core.Node {
 			shared := core.NewMemoFunc(cx, func() *sharedBlock { return item().block }, func(a, b *sharedBlock) bool { return a.equal(b) })
 			block := func() Block { return shared.Get().block }
-			frame := core.NewMemoFunc(cx, func() Block { return r.frame(block()) }, equal[Block])
+			frame := core.NewMemoFunc(cx, func() Block { return r.frame(block()) }, sameBlockFrame)
 			last := tailCaret(cx, caret, index, count.Get)
 			return core.Dynamic(func(cx *core.Scope) core.Node {
 				frame.Get()
@@ -566,9 +672,17 @@ func grown[T Block](live func() Block, b T) T {
 
 // inlineText is t at at showing content, the caret after it when caret. With live, which gives the content as it grows, t follows it in place, and its attachments keep their views while they stay. blk describes the text's semantic block for Markdown/HTML selection serialization.
 func (r *renderer) inlineText(cx *core.Scope, at TextRef, content []Inline, live func() []Inline, caret func() bool, blk core.SelectionBlock, t core.Text) core.Text {
+	if r.tv.MaxLines > 0 && t.MaxLines == 0 {
+		t.MaxLines = r.tv.MaxLines
+	}
 	// A spoiler's spans change as it is revealed, so its text follows them.
 	if live == nil && caret == nil && !hasSpoiler(content) {
-		t.Spans = r.spans(nil, content, inlineContext{style: noStyle}, nil)
+		n := countInlineSpans(content)
+		var out []core.Span
+		if n > 0 {
+			out = make([]core.Span, 0, n)
+		}
+		t.Spans = r.spans(out, content, inlineContext{}, nil)
 		b := blk
 		b.Inlines = r.selectionInlines(content, false)
 		t.SelectionBlock = &b
@@ -581,8 +695,18 @@ func (r *renderer) inlineText(cx *core.Scope, at TextRef, content []Inline, live
 	t.SpansFunc = func() []core.Span {
 		keep.run()
 		spoilers.next = 0
-		c := inlineContext{style: noStyle, spoilers: spoilers}
-		return r.caretSpans(r.spans(nil, live(), c, keep), hasCaret(caret))
+		cur := live()
+		withCaret := hasCaret(caret)
+		capN := countInlineSpans(cur)
+		if withCaret {
+			capN++
+		}
+		var out []core.Span
+		if capN > 0 {
+			out = make([]core.Span, 0, capN)
+		}
+		c := inlineContext{spoilers: spoilers}
+		return r.caretSpans(r.spans(out, cur, c, keep), withCaret)
 	}
 	t.SelectionBlockFunc = func() *core.SelectionBlock {
 		b := blk
@@ -590,6 +714,42 @@ func (r *renderer) inlineText(cx *core.Scope, at TextRef, content []Inline, live
 		return &b
 	}
 	return r.searched(cx, at, t)
+}
+
+// countInlineSpans returns the exact number of core.Span elements r.spans will
+// append for content, so callers allocate the backing slice once without
+// repeated 1.6 KB-per-element slice doublings.
+func countInlineSpans(content []Inline) int {
+	n := 0
+	for _, in := range content {
+		switch in := in.(type) {
+		case Text, Code, Keyboard, Math, Image, Break, FootnoteReference, Custom:
+			n++
+		case Strong:
+			n += countInlineSpans(in.Content)
+		case Emphasis:
+			n += countInlineSpans(in.Content)
+		case Strikethrough:
+			n += countInlineSpans(in.Content)
+		case Underline:
+			n += countInlineSpans(in.Content)
+		case Mark:
+			n += countInlineSpans(in.Content)
+		case Span:
+			n += countInlineSpans(in.Content)
+		case Spoiler:
+			n += countInlineSpans(in.Content)
+		case Superscript:
+			n += countInlineSpans(in.Content)
+		case Subscript:
+			n += countInlineSpans(in.Content)
+		case Small:
+			n += countInlineSpans(in.Content)
+		case Link:
+			n += countInlineSpans(in.Content)
+		}
+	}
+	return n
 }
 
 // blockAt builds b. live, when set, gives b as it grows, which the texts whose content its frame leaves out follow; first drops a heading's top margin; depth is how many lists b is in; caret puts the streaming caret at its end; at is its place, which a search names its texts by.
@@ -616,7 +776,7 @@ func (r *renderer) blockAt(cx *core.Scope, b Block, live func() Block, first boo
 			content = func() []Inline { return grown(live, b).Content }
 		}
 		return r.inlineText(cx, at, b.Content, content, caret, core.SelectionBlock{Kind: core.SelectionBlockParagraph},
-			core.Text{Class: r.class(PartParagraph), StyleFunc: func() core.Style { return r.style(PartParagraph) }})
+			core.Text{Class: r.class(PartParagraph), StyleFunc: r.partStyleFunc(PartParagraph)})
 	case Heading:
 		level := min(max(b.Level, 1), 6)
 		heading := func() core.Style {
@@ -652,7 +812,7 @@ func (r *renderer) blockAt(cx *core.Scope, b Block, live func() Block, first boo
 		}
 		children := r.blocksAt(cx, b.Children, quoted, depth, caret, at)
 		if b.Alert == AlertNone {
-			return core.View{Class: r.class(PartBlockquote), StyleFunc: func() core.Style { return r.style(PartBlockquote) },
+			return core.View{Class: r.class(PartBlockquote), StyleFunc: r.partStyleFunc(PartBlockquote),
 				SelectionBlock: &core.SelectionBlock{Kind: core.SelectionBlockQuote}, Children: children}
 		}
 		alert := []Part{PartBlockquote, PartAlert, PartAlertNote + Part(b.Alert-AlertNote)}
@@ -663,8 +823,8 @@ func (r *renderer) blockAt(cx *core.Scope, b Block, live func() Block, first boo
 				return &core.SelectionBlock{Kind: core.SelectionBlockQuote, Alert: kind, Title: alertTitle(cx, a)}
 			},
 			Children: []core.Node{
-				r.selectable(core.Text{ContentFunc: func() string { return alertTitle(cx, b.Alert) }, Class: r.class(PartAlertTitle), StyleFunc: func() core.Style { return r.style(PartAlertTitle) }, SelectionBlock: selectionIgnore}),
-				core.View{Class: r.class(PartAlertContent), StyleFunc: func() core.Style { return r.style(PartAlertContent) }, Children: children},
+				r.selectable(core.Text{ContentFunc: func() string { return alertTitle(cx, b.Alert) }, Class: r.class(PartAlertTitle), StyleFunc: r.partStyleFunc(PartAlertTitle), SelectionBlock: selectionIgnore}),
+				core.View{Class: r.class(PartAlertContent), StyleFunc: r.partStyleFunc(PartAlertContent), Children: children},
 			}}
 	case List:
 		var liveList func() List
@@ -696,7 +856,7 @@ func (r *renderer) blockAt(cx *core.Scope, b Block, live func() Block, first boo
 		}
 		return r.table(cx, b, table, caret, at)
 	case Rule:
-		return after(core.View{Class: r.class(PartRule), StyleFunc: func() core.Style { return r.style(PartRule) },
+		return after(core.View{Class: r.class(PartRule), StyleFunc: r.partStyleFunc(PartRule),
 			SelectionBlock: &core.SelectionBlock{Kind: core.SelectionBlockRule}})
 	case Details:
 		return after(r.details(cx, b, depth, at))
@@ -710,10 +870,10 @@ func (r *renderer) blockAt(cx *core.Scope, b Block, live func() Block, first boo
 		mathInlines := []core.SelectionInline{{Kind: core.SelectionInlineMath, Text: b.TeX}}
 		if hasCaret(caret) {
 			mathInlines = append(mathInlines, core.SelectionInline{Kind: core.SelectionInlineSkip, UTF16Len: 1})
-			return r.searched(cx, at, core.Text{Spans: r.caretSpans([]core.Span{{Content: b.TeX}}, true), Class: r.class(PartMathBlock), StyleFunc: func() core.Style { return r.style(PartMathBlock) },
+			return r.searched(cx, at, core.Text{Spans: r.caretSpans([]core.Span{{Content: b.TeX}}, true), Class: r.class(PartMathBlock), StyleFunc: r.partStyleFunc(PartMathBlock),
 				SelectionBlock: &core.SelectionBlock{Kind: core.SelectionBlockMath, TeX: b.TeX, Inlines: mathInlines}})
 		}
-		return r.searched(cx, at, core.Text{Content: b.TeX, Class: r.class(PartMathBlock), StyleFunc: func() core.Style { return r.style(PartMathBlock) },
+		return r.searched(cx, at, core.Text{Content: b.TeX, Class: r.class(PartMathBlock), StyleFunc: r.partStyleFunc(PartMathBlock),
 			SelectionBlock: &core.SelectionBlock{Kind: core.SelectionBlockMath, TeX: b.TeX, Inlines: mathInlines}})
 	case Custom:
 		if r.tv.RenderCustomLive != nil {
@@ -977,7 +1137,7 @@ func (r *renderer) listItem(cx *core.Scope, l List, item ListItem, live func() L
 			marker = strconv.Itoa(l.Start+index) + "."
 		}
 		return r.selectable(core.Text{Content: marker, Class: r.class(PartListMarker),
-			StyleFunc: func() core.Style { return r.style(PartListMarker) }, SelectionBlock: selectionIgnore})
+			StyleFunc: r.partStyleFunc(PartListMarker), SelectionBlock: selectionIgnore})
 	}
 	var marker core.Node = core.Dynamic(makeMarker)
 	if live == nil {
@@ -994,7 +1154,7 @@ func (r *renderer) listItem(cx *core.Scope, l List, item ListItem, live func() L
 		}).Get
 		body = r.liveBlocks(cx, children, depth+1, caret, at, task, done)
 	}
-	return core.View{Class: r.class(PartListItem), StyleFunc: func() core.Style { return r.style(PartListItem) },
+	return core.View{Class: r.class(PartListItem), StyleFunc: r.partStyleFunc(PartListItem),
 		SelectionBlockFunc: func() *core.SelectionBlock {
 			task := state()
 			return &core.SelectionBlock{Kind: core.SelectionBlockListItem, Index: index, Task: task.task, Done: task.done}
@@ -1002,7 +1162,7 @@ func (r *renderer) listItem(cx *core.Scope, l List, item ListItem, live func() L
 		Children: []core.Node{
 			marker,
 			core.View{Class: r.class(PartListItemContent),
-				StyleFunc: func() core.Style { return r.style(PartListItemContent) },
+				StyleFunc: r.partStyleFunc(PartListItemContent),
 				Children:  body},
 		}}
 }
@@ -1042,7 +1202,7 @@ func (r *renderer) code(cx *core.Scope, c CodeBlock, live func() CodeBlock, care
 			return &core.SelectionBlock{Kind: core.SelectionBlockCode, Language: cur.Language, Meta: cur.Meta, Inlines: inlines}
 		}})
 	var scroll core.Node = core.Scroll{Horizontal: true, HideIndicator: r.tv.NoCodeBlockScrollbar,
-		Class: r.class(PartCodeBlockScroll), StyleFunc: func() core.Style { return r.style(PartCodeBlockScroll) }, Children: []core.Node{code}}
+		Class: r.class(PartCodeBlockScroll), StyleFunc: r.partStyleFunc(PartCodeBlockScroll), Children: []core.Node{code}}
 	if r.tv.CodeBlockMaxLines > 0 {
 		inner := scroll
 		scroll = core.Scroll{NoShrink: true, HideIndicator: r.tv.NoCodeBlockScrollbar, StyleFunc: func() core.Style {
@@ -1329,9 +1489,28 @@ func sameHighlightStyle(a, b *core.Style) bool {
 }
 
 func codeRangeSpans(code string, start, end int, highlights []Highlight) []core.Span {
-	out := make([]core.Span, 0, len(highlights)*2+1)
-	at := start
 	boundary := func(i int) bool { return i == len(code) || utf8.RuneStart(code[i]) }
+	spanCount := 0
+	at := start
+	for _, h := range highlights {
+		hs, he := max(h.Start, start), min(h.End, end)
+		if hs < at || he <= hs || he > end || !boundary(hs) || !boundary(he) {
+			continue
+		}
+		if hs > at {
+			spanCount++
+		}
+		spanCount++
+		at = he
+	}
+	if at < end {
+		spanCount++
+	}
+	if spanCount == 0 {
+		return nil
+	}
+	out := make([]core.Span, 0, spanCount)
+	at = start
 	for _, h := range highlights {
 		hs, he := max(h.Start, start), min(h.End, end)
 		if hs < at || he <= hs || he > end || !boundary(hs) || !boundary(he) {
@@ -1682,7 +1861,7 @@ func (r *renderer) table(cx *core.Scope, t Table, live func() Table, caret func(
 			body,
 		}
 	}
-	return core.View{Class: r.class(PartTable), StyleFunc: func() core.Style { return r.style(PartTable) },
+	return core.View{Class: r.class(PartTable), StyleFunc: r.partStyleFunc(PartTable),
 		SelectionBlockFunc: func() *core.SelectionBlock {
 			return &core.SelectionBlock{Kind: core.SelectionBlockTable, Align: selectionAligns(align.Get())}
 		},
@@ -1810,8 +1989,12 @@ type inlineContext struct {
 
 // in is c inside part p, its style over c's.
 func (c inlineContext) in(r *renderer, p Part) inlineContext {
-	style := c.style
-	c.style = func() core.Style { return style().Merge(r.style(p)) }
+	if c.style == nil {
+		c.style = r.partStyleFunc(p)
+	} else {
+		style := c.style
+		c.style = func() core.Style { return style().Merge(r.style1(p)) }
+	}
 	c.class = joinClasses(c.class, r.class(p))
 	c.trail += "/" + strconv.Itoa(int(p))
 	return c
@@ -2004,9 +2187,13 @@ func (r *renderer) spans(out []core.Span, content []Inline, c inlineContext, kee
 			mark := c.in(r, PartMark)
 			if in.Color != 0 {
 				under := mark.style
+				bg := in.Color
 				mark.style = func() core.Style {
-					s := under()
-					s.Background = in.Color
+					var s core.Style
+					if under != nil {
+						s = under()
+					}
+					s.Background = bg
 					return s
 				}
 				mark.trail += "#" + strconv.FormatUint(uint64(in.Color), 16)
@@ -2016,13 +2203,17 @@ func (r *renderer) spans(out []core.Span, content []Inline, c inlineContext, kee
 			span := c
 			if in.Color != 0 || in.Background != 0 {
 				under := span.style
+				fg, bg := in.Color, in.Background
 				span.style = func() core.Style {
-					s := under()
-					if in.Color != 0 {
-						s.Color = in.Color
+					var s core.Style
+					if under != nil {
+						s = under()
 					}
-					if in.Background != 0 {
-						s.Background = in.Background
+					if fg != 0 {
+						s.Color = fg
+					}
+					if bg != 0 {
+						s.Background = bg
 					}
 					return s
 				}
@@ -2060,7 +2251,7 @@ func (r *renderer) spans(out []core.Span, content []Inline, c inlineContext, kee
 			linked.trail += "\x00" + in.URL + "\x00"
 			out = r.spans(out, in.Content, linked, keep)
 		case Image:
-			out = append(out, core.Span{Attachment: keep.node(c.trail, in, func() core.Node { return r.inlineImage(in, style, link, menu, iosMenu, c.tip) })})
+			out = append(out, core.Span{Style: fitLine, Attachment: keep.node(c.trail, in, func() core.Node { return r.inlineImage(in, style, link, menu, iosMenu, c.tip) })})
 		case Break:
 			out = append(out, core.Span{Content: "\n", Class: class, StyleFunc: style})
 		case FootnoteReference:
@@ -2073,7 +2264,10 @@ func (r *renderer) spans(out []core.Span, content []Inline, c inlineContext, kee
 				own, ownFunc := s.Style, s.StyleFunc
 				s.Class = joinClasses(class, s.Class)
 				s.Style, s.StyleFunc = core.Style{}, func() core.Style {
-					st := style().Merge(own)
+					st := own
+					if style != nil {
+						st = style().Merge(own)
+					}
 					if ownFunc != nil {
 						st = st.Merge(ownFunc())
 					}
@@ -2120,12 +2314,15 @@ func (r *renderer) spoiler(out []core.Span, s Spoiler, c inlineContext, keep *ke
 	hidden.link, hidden.menu, hidden.iosMenu = reveal, nil, nil
 	partClass := r.class(PartSpoiler)
 	bar := func() core.Color {
-		if ps := r.style(PartSpoiler); ps.Background != 0 {
+		if ps := r.style1(PartSpoiler); ps.Background != 0 {
 			return ps.Background
 		} else if ps.Color != 0 {
 			return ps.Color
 		}
-		return c.style().Color
+		if c.style != nil {
+			return c.style().Color
+		}
+		return 0
 	}
 	var tip core.Node
 	if s.Reason != "" && r.tv.SpoilerTooltip != nil {
@@ -2299,8 +2496,11 @@ func onlyImages(content []Inline) ([]linkedImage, bool) {
 	return out, len(out) > 0
 }
 
+// fitLine is the style of each view around an image in a line of text: as wide as the image, at most as wide as the text. FitContent settles that width before the content is laid out, so a percentage inside is of it.
+var fitLine = core.Style{Width: core.FitContent, MaxWidth: core.Pct(100)}
+
 // inlineImage shows an image in a line of text styled style: the size it
-// asks for, else three quarters of a line tall at its natural aspect.
+// asks for, else three quarters of a line tall at its natural aspect, at most as wide as the text.
 func (r *renderer) inlineImage(im Image, style func() core.Style, link func(core.PressEvent), menu func(core.ContextMenuEvent), iosMenu func() []core.MenuItem, tip core.Node) core.Node {
 	return core.Func(func(cx *core.Scope) core.Node {
 		press := link
@@ -2311,20 +2511,23 @@ func (r *renderer) inlineImage(im Image, style func() core.Style, link func(core
 			return r.renderedImage(cx, im, press, menu, iosMenu, tip, true, link != nil || menu != nil || iosMenu != nil)
 		}
 		natural := core.NewSignal(cx, core.Size{})
-		return around(tip, menu, iosMenu, core.Style{}, core.Image{
+		return around(tip, menu, iosMenu, fitLine, core.Image{
 			Source:  core.Src(im.Src),
 			Label:   im.Alt,
 			OnLoad:  natural.Set,
 			OnPress: press,
 			StyleFunc: func() core.Style {
-				text := r.style(PartRoot, PartParagraph).Merge(style())
+				text := r.style(PartRoot, PartParagraph)
+				if style != nil {
+					text = text.Merge(style())
+				}
 				line := text.LineHeight
 				if size := text.FontSize; line == 0 && size > 0 {
 					line = size * 1.2
 				} else if line == 0 {
 					line = core.DefaultFontSize * 1.2
 				}
-				s := core.Style{Width: im.Width, Height: im.Height}
+				s := core.Style{MaxWidth: core.Pct(100), Width: im.Width, Height: im.Height}
 				if s.Width.IsAuto() && s.Height.IsAuto() {
 					s.Height = core.Pt(line * 0.75)
 				}
@@ -2430,6 +2633,7 @@ func (r *renderer) selectable(t core.Text) core.Text {
 func (r *renderer) renderedImage(cx *core.Scope, im Image, press func(core.PressEvent), menu func(core.ContextMenuEvent), iosMenu func() []core.MenuItem, tip core.Node, inline, linked bool) core.Node {
 	var style core.Style
 	if inline {
+		style = fitLine
 		style.AlignItems = core.AlignStart
 	}
 	return core.View{Label: im.Alt, Role: core.RoleImage, YieldsToControls: !linked, OnPress: press, OnContextMenu: menu, IOS: core.IOSViewProps{ContextMenu: iosMenu}, Tooltip: tip, Style: style, Children: []core.Node{r.tv.RenderImage(cx, im)}}

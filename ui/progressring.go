@@ -49,14 +49,35 @@ func (p ProgressRing) Render(cx *core.Scope) core.Node {
 		}
 		return min(max(v, 0), 100)
 	}
-	turn := core.NewAnimatedValue(cx, 0)
-	turnTo := 360.0
-	if p.CounterClockwise {
-		turnTo = -360
-	}
-	if p.Indeterminate != nil && !ReduceMotion(cx) {
-		cx.StartAnimation(core.ValueKeyframes(turn, core.KeyframeTiming{Duration: 1400 * time.Millisecond, Iterations: core.Forever},
-			core.Stops(0, turnTo)...), nil)
+	var styleFunc func() core.Style
+	if p.Indeterminate != nil {
+		turn := core.NewAnimatedValue(cx, 0)
+		turnTo := 360.0
+		if p.CounterClockwise {
+			turnTo = -360
+		}
+		active := core.NewMemo(cx, func() bool {
+			return p.Indeterminate() && !cx.Env().ReduceMotion()
+		})
+		started := false
+		cx.Effect(func() {
+			if !active.Get() {
+				if started {
+					turn.Set(0)
+					started = false
+				}
+				return
+			}
+			started = true
+			cx.StartAnimation(core.ValueKeyframes(turn, core.KeyframeTiming{Duration: 1400 * time.Millisecond, Iterations: core.Forever},
+				core.Stops(0, turnTo)...), nil)
+		})
+		styleFunc = func() core.Style {
+			if !p.Indeterminate() {
+				return core.Style{}
+			}
+			return core.Style{Animated: &core.AnimatedStyle{Rotate: turn}}
+		}
 	}
 	draw := func(d *core.Drawing, s core.Size) {
 		dia := float32(min(s.Width, s.Height))
@@ -94,15 +115,6 @@ func (p ProgressRing) Render(cx *core.Scope) core.Node {
 			end = start - sweep
 		}
 		d.BeginPath().Arc(x, y, r, start, end, p.CounterClockwise).SetStrokeColor(arc).Stroke()
-	}
-	var styleFunc func() core.Style
-	if p.Indeterminate != nil {
-		styleFunc = func() core.Style {
-			if !p.Indeterminate() {
-				return core.Style{}
-			}
-			return core.Style{Animated: &core.AnimatedStyle{Rotate: turn}}
-		}
 	}
 	// The ring is drawn; base's bar is its semantics.
 	return base.Progress{TestID: p.TestID, Label: p.Label, LabelFunc: p.LabelFunc, Value: value, Indeterminate: p.Indeterminate,

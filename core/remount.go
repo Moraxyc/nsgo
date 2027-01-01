@@ -52,7 +52,7 @@ func (t *Tree) Remount() {
 	t.focusStartSent = [2]NodeID{}
 	t.full, t.changed = true, true
 	t.cull.dirty = true
-	clear(t.cull.cols)
+	t.cull.clearCols()
 }
 
 // forgetNativeParts marks what n's native view carried beyond its style and
@@ -75,6 +75,9 @@ func (t *Tree) forgetNativeParts(n *node) {
 	}
 	if n.native != nil {
 		n.native.sent, n.native.bound, n.native.named = nil, nil, false
+	}
+	if n.table != nil {
+		n.table.named = false
 	}
 	if n.screen != nil {
 		n.screen.sentOK = false

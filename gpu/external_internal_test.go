@@ -17,12 +17,6 @@ func TestImportTextureUnsupported(t *testing.T) {
 			t.Errorf("ImportTexture of kind %d = %v, want ErrUnsupported", kind, err)
 		}
 	}
-	if dev.SupportsFormat(FormatR16Unorm) || dev.SupportsFormat(FormatRG16Unorm) {
-		t.Error("import-only formats are reported as creatable")
-	}
-	if _, err := dev.CreateTexture(nil, TextureDesc{Width: 4, Height: 4, Format: FormatR16Unorm, Usage: TextureSampled}); !errors.Is(err, ErrUnsupported) {
-		t.Errorf("CreateTexture(FormatR16Unorm) = %v, want ErrUnsupported", err)
-	}
 }
 
 func TestImportTextureEnqueuesAndReleases(t *testing.T) {

@@ -50,7 +50,7 @@ public final class WebErrorCheck {
         };
 
         WebNode node = new WebNode(new Context(), reporter);
-        configureRestricted(node, "allowed.example");
+        configureRestricted(node, "*.invalid");
         WebViewClient client = node.view.client;
         if (client == null) {
             throw new AssertionError("WebNode did not install a WebViewClient");
@@ -76,6 +76,7 @@ public final class WebErrorCheck {
         client.onReceivedError(node.view, request("https://subframe.invalid/img.png", false),
                 error(WebViewClient.ERROR_HOST_LOOKUP, "net::ERR_NAME_NOT_RESOLVED"));
 
+        configureRestricted(node, "allowed.example");
         // Navigation policy checks: disallowed main-frame reports an error with empty domain and code 0.
         if (!client.shouldOverrideUrlLoading(node.view, request("https://evil.invalid/page", true))) {
             throw new AssertionError("expected disallowed main-frame URL to be refused");

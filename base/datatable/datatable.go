@@ -77,11 +77,12 @@ type Column struct {
 	// CellStyle styles its cells after the Cell part, HeaderStyle its
 	// title after the HeaderCell part, and PositiveStyle and NegativeStyle
 	// its cells that hold a rise or a fall: a number above or below zero,
-	// or a text starting with + or -. Their classes go under them.
+	// or a text starting with + or -. Their classes go under them. They are
+	// pointers for tables of very many columns: a Style takes 1.5 kB.
 	CellClass, HeaderClass       string
 	PositiveClass, NegativeClass string
-	CellStyle, HeaderStyle       core.Style
-	PositiveStyle, NegativeStyle core.Style
+	CellStyle, HeaderStyle       *core.Style
+	PositiveStyle, NegativeStyle *core.Style
 }
 
 func (c Column) title() string {
@@ -226,9 +227,7 @@ type Dump struct {
 // whole look; a state's part merges over the part it follows.
 type Styles struct {
 	// Header is the header across the table; GroupCell a group label;
-	// HeaderCell every title, HeaderContent the row of its label and sort
-	// button, and HeaderCellDragging, HeaderCellSorted and
-	// HeaderCellSelected the dragged, sorted and selected column's title.
+	// HeaderCell every title, HeaderContent the row of its label and sort button, and HeaderCellDragging, HeaderCellSorted and HeaderCellSelected the dragged, sorted and selected column's title. A title may take the keyboard (OnSortChange): give HeaderCell a FocusVisible with an outline inside the title, as the header clips.
 	Header, GroupCell, HeaderCell, HeaderContent             core.Style
 	HeaderCellDragging, HeaderCellSorted, HeaderCellSelected core.Style
 	// SortIndicator is a sortable column's sort button; SortAscending and
@@ -289,13 +288,22 @@ type DataTable struct {
 	// RowCount, when nil, is where it ends.
 	Data      func() *Rows
 	DataStart func() int
+	// RowKey names a row whatever its index, unique among the rows, for a table whose rows move or are replaced, as one that sorts live data: presses in a row are one row's only while its key stays (OnDoublePress). Without it a row is its index.
+	RowKey func(row int) string
 	// RowStyle is a row's own look, after the row's parts, and RowClass
 	// its classes, after the row's parts' classes.
 	RowClass func(row int) string
 	RowStyle func(row int) core.Style
+	// RowTree makes the table a tree table, whose rows open and close: it says where each row is in the tree. The app draws it, in RenderCell with a Disclosure, and keeps the rows: RowCount and the cells count those shown now. Rows tell assistive technology their level and whether they are expanded. With a row selected and no cells selecting, Left closes it or goes to its parent and Right opens it or goes to its first child, the other way around right to left; Left and Right then select no column.
+	RowTree func(row int) TreeState
+	// OnRowToggle is asked to open or close a row, by a press of its Disclosure, a key or assistive technology. The selection is of row indexes, so an app that opens or closes a row above the selected one moves Selection with it.
+	OnRowToggle func(row int, expand bool)
 	// RowHeight is a body row's height (32 when 0); HeaderHeight a title
-	// row's (RowHeight when 0).
+	// row's (RowHeight when 0). ContentInset adds space inside the scrolled
+	// rows before the first row and after the last one; Top and Bottom
+	// apply, and the default zero adds none.
 	RowHeight, HeaderHeight core.Points
+	ContentInset            core.Edges
 	// Groups are labels above the columns, the lowest level first.
 	Groups func() [][]ColumnGroup
 	Sort   func() Sort
@@ -376,12 +384,10 @@ type DataTable struct {
 	// OnSelectedRowsChange receives the rows a user selected in MultiSelect mode, in ascending order. It does not run for app or Ref writes.
 	OnSelectedRowsChange func([]int)
 	OnRowPress           func(Press)
-	// OnDoublePress receives a row, a cell or a title pressed twice: its
-	// row and column, -1 for none.
+	// OnDoublePress receives a row, a cell or a title pressed twice: its row and column, -1 for none. Both presses are of one row when they are of one RowKey, wherever the row moved between them, or of one index without RowKey.
 	OnDoublePress func(row, column int)
 	OnContextMenu func(ContextMenu)
-	// OnSortChange receives the next sort of the cycle unsorted, ascending,
-	// descending as a sort button is pressed; the zero value clears it.
+	// OnSortChange receives the next sort of the cycle unsorted, ascending, descending as a sort button is pressed, or Enter or Space on a selected column that is Sortable; the zero value clears it. Where the arrow keys do not reach every sortable column, as with NoColumnSelect, MultiSelect or cells selecting, the sortable titles are one more Tab stop after the grid: Left, Right, Home and End move among them, Enter and Space sort, Down goes to the rows, and Styles.HeaderCell's FocusVisible shows the focused one.
 	OnSortChange func(Sort)
 	// OnColumnResize receives a column's width at every step of a drag
 	// and when a fit sets it.
@@ -590,6 +596,9 @@ type tableGeo struct {
 	// at the right.
 	rowHeight, header, lead, fixed, right float32
 	y, x                                  tableAxis
+	// insetTop and insetBottom are the content inset above the first row
+	// and below the last.
+	insetTop, insetBottom float64
 	// cx and cy are the content offsets.
 	cx, cy float64
 }
@@ -599,8 +608,9 @@ type dataTable struct {
 	cx *core.Scope
 	st *tableState
 	// layoutRev counts changes of the columns, their widths and order;
-	// dataRev of what is drawn over the data (selection, marks).
-	layoutRev, dataRev *core.Signal[int]
+	// dataRev of what is drawn over the data (selection, marks); defsRev of
+	// the app's columns alone.
+	layoutRev, dataRev, defsRev *core.Signal[int]
 	// scrollX is how far the columns scrolled from their start, which right
 	// to left is the scroll view's right end (nativeX).
 	scrollX, scrollY *core.Signal[core.Points]
@@ -614,6 +624,9 @@ type dataTable struct {
 	// move to (tableNav.tab), so they are left unbound and focus leaves the
 	// table.
 	tabEdges *core.Signal[[2]bool]
+	// sortAt is the key of the sortable column whose title last had the keyboard and sortTo that of the one whose title is to take it, empty for none (sortkeys.go).
+	sortAt   *core.Signal[string]
+	sortTo   *core.Signal[string]
 	focusRef *core.Ref
 	drag     *core.Signal[tableDrag]
 	// cellDrag is a mouse drag selecting a range of cells.
@@ -622,6 +635,8 @@ type dataTable struct {
 	tip     *core.Signal[tableHit]
 	tipAt   tableHit
 	tipStop func() bool
+	// disclosures are the Disclosures mounted, nil without RowTree (tree.go).
+	disclosures map[*treeCell]bool
 	// sizes is the geometry without the offsets, so what reads only sizes
 	// does not run again at each scroll.
 	sizes *core.Memo[tableGeo]
@@ -641,6 +656,8 @@ type dataTable struct {
 	hasLastPress    bool
 	lastPress       tableHit
 	lastPressClicks int
+	// lastPressKey is the RowKey of lastPress's row as it was pressed.
+	lastPressKey string
 	// hlead is which of the horizontal strip (true) and the horizontal
 	// scroll view moved last.
 	hlead tableLead
@@ -658,18 +675,21 @@ func (t *dataTable) dataStart() int {
 
 func newDataTable(cx *core.Scope, p DataTable) *dataTable {
 	t := &dataTable{p: p, cx: cx, st: &tableState{columns: newTableColumns(nil), loadMoreAt: -1, anchorRow: -1},
-		layoutRev: core.NewSignal(cx, 0), dataRev: core.NewSignal(cx, 0),
+		layoutRev: core.NewSignal(cx, 0), dataRev: core.NewSignal(cx, 0), defsRev: core.NewSignal(cx, 0),
 		scrollX: core.NewSignal(cx, core.Points(0)), scrollY: core.NewSignal(cx, core.Points(0)),
 		originX: core.NewSignal(cx, 0.0), originY: core.NewSignal(cx, 0.0),
 		viewport: core.NewSignal(cx, core.Size{}), hover: core.NewSignal(cx, -1), tip: core.NewSignal(cx, noHit), tipAt: noHit, focused: core.NewSignal(cx, false), tabEdges: core.NewSignal(cx, [2]bool{true, true}), focusRef: &core.Ref{},
 		drag: core.NewSignal(cx, tableDrag{from: -1}), vscroll: &core.Ref{}, hscroll: &core.Ref{},
 		stripRef: &core.Ref{}, rtl: core.NewSignal(cx, core.Untracked(cx, cx.Env().RTL)),
-		colsWin: window.New(1, 3), resizing: -1, handleTap: -1}
+		colsWin: window.New(1, 3), resizing: -1, handleTap: -1, sortAt: core.NewSignal(cx, ""), sortTo: core.NewSignal(cx, "")}
 	if p.StylesFunc != nil {
 		t.looks = core.NewMemoFunc(cx, func() *Styles {
 			s := p.StylesFunc()
 			return &s
 		}, nil)
+	}
+	if p.RowTree != nil {
+		t.disclosures = map[*treeCell]bool{}
 	}
 	if p.Ref != nil {
 		p.Ref.t = t
@@ -724,10 +744,16 @@ func (t *dataTable) syncColumns() {
 				}
 				return -1
 			}
-			st.columns = st.columns.updated(specs, oldOf)
-			// A selected column stays the column of its key.
+			was := st.columns
+			st.columns = was.updated(specs, oldOf)
+			// A selected column stays the column of its key, or of its place without one.
 			kept := func(c int) int {
-				if c < 0 || c >= len(old) {
+				switch {
+				case c < 0 || c >= len(old):
+					return -1
+				case c < len(defs) && defs[c].Key == old[c].Key:
+					return c
+				case old[c].Key == "":
 					return -1
 				}
 				return slices.IndexFunc(defs, func(d Column) bool { return d.Key == old[c].Key })
@@ -749,12 +775,46 @@ func (t *dataTable) syncColumns() {
 			st.defs = defs
 			st.toned = make([]bool, len(defs))
 			for i, c := range defs {
-				st.toned[i] = !c.PositiveStyle.IsZero() || !c.NegativeStyle.IsZero() || c.PositiveClass != "" || c.NegativeClass != ""
+				st.toned[i] = styled(c.PositiveStyle) || styled(c.NegativeStyle) || c.PositiveClass != "" || c.NegativeClass != ""
 			}
+			t.followColumns(was, kept)
+			t.defsRev.Update(func(r int) int { return r + 1 })
 			t.bumpLayout()
 			t.bumpData()
 		})
 	})
+}
+
+// followColumns has what is under way on a column, a press, a drag or its menu, go on with the column as the app's columns change from those of was, and end with a column that is gone; kept is where a def of was is now, or -1.
+func (t *dataTable) followColumns(was *tableColumns, kept func(def int) int) {
+	t.resizing, t.handleTap = kept(t.resizing), kept(t.handleTap)
+	if d := t.drag.GetUntracked(); d.from >= 0 {
+		c := t.st.columns
+		if from := kept(was.def(d.from)); from < 0 {
+			d = tableDrag{from: -1}
+		} else {
+			to := kept(was.def(d.to))
+			if to < 0 {
+				to = from
+			}
+			d.from = c.displayOf(from)
+			lo, hi := c.groupRange(d.from)
+			d.to = max(lo, min(c.displayOf(to), hi))
+		}
+		t.drag.Set(d)
+	}
+	if d := &t.cellDrag; d.on {
+		d.c0, d.c1 = kept(d.c0), kept(d.c1)
+		d.on = d.c0 >= 0 && d.c1 >= 0
+	}
+	if t.hasLastPress && t.lastPress.col >= 0 {
+		t.lastPress.col = kept(t.lastPress.col)
+		t.hasLastPress = t.lastPress.col >= 0
+	}
+	if st := t.st; st.active && st.activeCol >= 0 {
+		st.activeCol = kept(st.activeCol)
+		st.active = st.activeCol >= 0
+	}
 }
 
 // syncSelection follows the app's selection and keeps the selection
@@ -1137,8 +1197,9 @@ func (t *dataTable) measureSizes() tableGeo {
 	w, h := max(float32(size.Width), 0), max(float32(size.Height), 0)
 	rh := t.rowHeight()
 	g := tableGeo{rowHeight: rh, header: t.headerRowHeight() * float32(t.headerLevels()), lead: t.leadWidth(),
-		fixed: float32(t.st.columns.fixedWidth()), right: float32(t.st.columns.rightWidth())}
-	g.y = tableAxis{float64(t.rowCount()) * float64(rh), float64(max(h-g.header, 0))}
+		fixed: float32(t.st.columns.fixedWidth()), right: float32(t.st.columns.rightWidth()),
+		insetTop: max(float64(t.p.ContentInset.Top), 0), insetBottom: max(float64(t.p.ContentInset.Bottom), 0)}
+	g.y = tableAxis{g.insetTop + float64(t.rowCount())*float64(rh) + g.insetBottom, float64(max(h-g.header, 0))}
 	g.x = tableAxis{t.st.columns.scrollWidth(), float64(max(w-g.lead-g.fixed-g.right, 0))}
 	return g
 }
@@ -1161,11 +1222,18 @@ func (t *dataTable) viewX(display int, g tableGeo) float32 {
 
 // visibleRows is the rows in view (tracked).
 func (t *dataTable) visibleRows() (int, int) {
-	g := t.geo()
-	rows := t.rowCount()
+	return t.geo().visibleRows(t.rowCount())
+}
+
+// visibleRows is the rows whose boxes intersect the body viewport, end
+// excluded, counted from the top inset.
+func (g tableGeo) visibleRows(rows int) (int, int) {
 	rh := float64(g.rowHeight)
-	first := min(int(math.Max(math.Floor(g.cy/rh), 0)), rows)
-	last := min(int(math.Max(math.Ceil((g.cy+g.y.viewport)/rh), 0)), rows)
+	if rows <= 0 || rh <= 0 {
+		return 0, 0
+	}
+	first := min(max(int(math.Floor((g.cy-g.insetTop)/rh)), 0), rows)
+	last := min(max(int(math.Ceil((g.cy+g.y.viewport-g.insetTop)/rh)), 0), rows)
 	return first, max(last, first)
 }
 
@@ -1363,6 +1431,9 @@ func (t *dataTable) sideways(m tableMove) tableMove {
 // keyMove moves the selection by a key.
 func (t *dataTable) keyMove(m tableMove) {
 	m = t.sideways(m)
+	if t.keyTree(m) {
+		return
+	}
 	if t.multiRows() {
 		t.keyMoveRows(m, false)
 		return
@@ -1464,13 +1535,25 @@ func (t *dataTable) keyMoveRows(m tableMove, extend bool) {
 			anchor = row
 		}
 		t.setSelectedRows(rangeSelection(anchor, row, nav.rows), true)
-	} else {
+		t.setSelection(next, false)
+		t.revealRow(row)
+		return
+	}
+	t.keyToRow(row)
+}
+
+// keyToRow selects row alone, as a key does, and brings it into view.
+func (t *dataTable) keyToRow(row int) {
+	next := tableSel{kind: selRow, row: row}
+	if t.multiRows() {
 		if t.st.selectedRows.count != 1 || t.st.selectedRows.spans[0].start != row {
-			t.setSelectedRows(singleRowSelection(row, nav.rows), true)
+			t.setSelectedRows(singleRowSelection(row, core.Untracked(t.cx, t.rowCount)), true)
 		}
 		t.st.anchorRow = row
+		t.setSelection(next, false)
+	} else {
+		t.setSelection(next, true)
 	}
-	t.setSelection(next, false)
 	t.revealRow(row)
 }
 
@@ -1573,6 +1656,7 @@ func (t *dataTable) keys(cx *core.Scope) core.Node {
 			cx.OnKeyWith("shift+tab", core.KeyOptions{When: core.KeyNotEditing}, func() { t.tabMove(false) })
 			return nil
 		}},
+		t.bindSort(),
 	}
 }
 
@@ -1619,7 +1703,7 @@ func (t *dataTable) scrollToContentX(target float64, animated bool) {
 
 func (t *dataTable) revealRow(row int) {
 	g := t.untrackedGeo()
-	top := float64(row) * float64(g.rowHeight)
+	top := g.insetTop + float64(row)*float64(g.rowHeight)
 	if to := g.y.reveal(g.cy, top, top+float64(g.rowHeight)); to != g.cy {
 		t.scrollToContentY(to, false)
 	}
@@ -1647,7 +1731,7 @@ func (t *dataTable) scrollToRow(row int, animated bool) {
 	if rows == 0 {
 		return
 	}
-	top := float64(min(max(row, 0), rows-1)) * float64(g.rowHeight)
+	top := g.insetTop + float64(min(max(row, 0), rows-1))*float64(g.rowHeight)
 	t.scrollToContentY(top, animated)
 }
 
@@ -1687,8 +1771,19 @@ func (t *dataTable) clicksOn(hit tableHit, clicks int) int {
 	if clicks <= 0 {
 		return 0
 	}
-	counted := streakClicks(t.hasLastPress, t.lastPress, t.lastPressClicks, hit, clicks)
-	t.hasLastPress, t.lastPress, t.lastPressClicks = true, hit, counted
+	last, key := t.lastPress, ""
+	if t.p.RowKey != nil && hit.row >= 0 {
+		key = core.Untracked(t.cx, func() string { return t.p.RowKey(hit.row) })
+		if last.row >= 0 {
+			// The last press's row is where its key is now: here or nowhere.
+			last.row = -1
+			if key == t.lastPressKey {
+				last.row = hit.row
+			}
+		}
+	}
+	counted := streakClicks(t.hasLastPress, last, t.lastPressClicks, hit, clicks)
+	t.hasLastPress, t.lastPress, t.lastPressClicks, t.lastPressKey = true, hit, counted, key
 	return counted
 }
 
@@ -1699,7 +1794,7 @@ func (t *dataTable) hitAt(p core.Point) tableHit {
 	t.cx.Untrack(func() { vx = t.inward(p.X-t.nativeX(t.scrollX.Get()), t.viewport.Get().Width) })
 	vy := float64(p.Y - t.scrollY.GetUntracked())
 	h := tableHit{row: -1, col: -1}
-	if at := math.Floor((g.cy + vy) / float64(g.rowHeight)); at >= 0 && int(at) < core.Untracked(t.cx, t.rowCount) {
+	if at := math.Floor((g.cy + vy - g.insetTop) / float64(g.rowHeight)); at >= 0 && int(at) < core.Untracked(t.cx, t.rowCount) {
 		h.row = int(at)
 	}
 	if vx < core.Points(g.lead) {
@@ -2057,21 +2152,82 @@ func (t *dataTable) dump(start, end int) Dump {
 			ds := t.dataStart()
 			dataLen := data.len
 			cols := make([]rowColumn, nCols)
+			var numColBuf [16]int
+			numColIdx := numColBuf[:0]
 			for j, def := range order {
 				if def >= 0 && def < len(t.st.defs) {
 					cols[j] = data.columns[t.st.defs[def].Key]
+					if len(cols[j].numbers) > 0 {
+						numColIdx = append(numColIdx, j)
+					}
 				}
 			}
+			if len(numColIdx) == 0 {
+				for i := range nRows {
+					row := start + i
+					cells := flat[i*nCols : (i+1)*nCols : (i+1)*nCols]
+					dr := row - ds
+					if dr >= 0 && dr < dataLen {
+						for j := range nCols {
+							cells[j] = cols[j].text(dr)
+						}
+					}
+					out.Rows[i] = cells
+				}
+				return
+			}
+			numLens := make([]uint16, 0, nRows*len(numColIdx))
+			var numBuf strings.Builder
+			numBuf.Grow(nRows * len(numColIdx) * 8)
+			var scratch [64]byte
 			for i := range nRows {
 				row := start + i
-				cells := flat[i*nCols : (i+1)*nCols : (i+1)*nCols]
+				baseIdx := i * nCols
+				cells := flat[baseIdx : baseIdx+nCols : baseIdx+nCols]
 				dr := row - ds
 				if dr >= 0 && dr < dataLen {
 					for j := range nCols {
-						cells[j] = cols[j].text(dr)
+						c := cols[j]
+						switch {
+						case dr < len(c.texts):
+							cells[j] = c.texts[dr]
+						case dr < len(c.numbers):
+							if n := c.numbers[dr]; !math.IsNaN(n) {
+								pStart := numBuf.Len()
+								if n >= -1e15 && n <= 1e15 && n == math.Trunc(n) && !(n == 0 && math.Signbit(n)) {
+									numBuf.Write(strconv.AppendInt(scratch[:0], int64(n), 10))
+								} else {
+									numBuf.Write(strconv.AppendFloat(scratch[:0], n, 'f', -1, 64))
+								}
+								numLens = append(numLens, uint16(numBuf.Len()-pStart))
+							}
+						case dr < len(c.bools):
+							cells[j] = strconv.FormatBool(c.bools[dr])
+						}
 					}
 				}
 				out.Rows[i] = cells
+			}
+			if len(numLens) > 0 {
+				formatted := numBuf.String()
+				pos := 0
+				k := 0
+				for i := range nRows {
+					dr := start + i - ds
+					if dr < 0 || dr >= dataLen {
+						continue
+					}
+					baseIdx := i * nCols
+					for _, j := range numColIdx {
+						c := cols[j]
+						if dr >= len(c.texts) && dr < len(c.numbers) && !math.IsNaN(c.numbers[dr]) {
+							l := int(numLens[k])
+							flat[baseIdx+j] = formatted[pos : pos+l]
+							pos += l
+							k++
+						}
+					}
+				}
 			}
 			return
 		}

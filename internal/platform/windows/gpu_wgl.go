@@ -1128,7 +1128,7 @@ func (r *wglRunner) start() error {
 	}
 	r.api = api
 	renderer := api.glString(glgpu.GLRenderer)
-	if renderer == "" || glgpu.IsSoftwareRenderer(renderer) {
+	if renderer == "" || driver.IsSoftwareGPU(renderer) {
 		return fmt.Errorf("only %q, a software rasterizer, draws OpenGL", renderer)
 	}
 	if !api.SupportsCompute() {

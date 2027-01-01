@@ -66,9 +66,11 @@ Dragging is a shortcut: offer a menu item or button for the same action. Test it
 
 Files dropped from other apps arrive through `OnFileDrop`. `core.FileFromURL` opens the URL of a file as a `core.File`, and on desktops `core.DirectoryFromURL` that of a folder as a `core.Directory`, which reads as a picked one does.
 
+On iOS and Android, where apps share the screen in split view, each file is a copy in the app's cache: it stays readable after the drop, and the app moves what it keeps and deletes the rest. What the other app does not let it read is left out.
+
 ## Files out of the app
 
-On desktops, `Desktop.DragFiles` lets a view drag files to Finder, Explorer, mail or any app that takes files:
+On desktops and iOS, `Desktop.DragFiles` lets a view drag files to Finder, Explorer, Files, mail or any app that takes files:
 
 ```go
 core.View{
@@ -83,7 +85,21 @@ core.View{
 
 - The other app copies the files; `DragFilesMove` lets it move them.
 - `OnDragFilesEnd` reports `core.DragCopied`, `DragMoved`, `DragLinked` or `DragCancelled`.
-- Phones and the web ignore it.
+- On iOS the drag starts once the view is held and moved, and the other app always copies.
+- Android and the web ignore it.
+
+On iOS the files need not be on the device yet: `IOS.LoadDragFile` writes one when the other app asks for it.
+
+```go
+core.View{
+	Desktop: core.DesktopViewProps{DragFiles: func() []string { return []string{filepath.Join(cacheDir, doc.Name)} }},
+	IOS: core.IOSViewProps{LoadDragFile: func(ctx context.Context, path string) error {
+		return download(ctx, doc, path)
+	}},
+}
+```
+
+It runs on its own goroutine, may outlive the view, and an error leaves the file out.
 
 Test it with `app.DragFilesOut("id:recording", core.DragCopied)`.
 

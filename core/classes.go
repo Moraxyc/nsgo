@@ -88,7 +88,8 @@ func (t *Tree) resolveSharedClasses(l *classList, env *classEnv) *nodeClasses {
 	e.position = 0
 	e.peer = nil
 	e.has = nil
-	props := l.resolveInto(&e, &t.cnormal, &t.cimportant, &t.cnprops, &t.ciprops)
+	props, sc := l.resolveIntoPooled(&e, &t.cnormal, &t.cimportant, &t.cnprops, &t.ciprops, true)
+	defer sc.release()
 	if g := l.groups; len(g) > 0 {
 		t.cnormal.Group = g[len(g)-1]
 		if t.cnormal.Group == "" {
@@ -309,6 +310,18 @@ func (t *Tree) followSpanClasses(n *node) {
 	}
 }
 
+type (
+	themeClassKey struct{}
+	envClassKey   struct{}
+)
+
+// classScopeBinding shares one owner-scoped renderEffect across all classed
+// nodes under the same owner, avoiding per-node computations and signal
+// subscriptions for Tailwind theme/env invalidation.
+type classScopeBinding struct {
+	nodes []any
+}
+
 // followTheme resolves n's classes again only when its subtree theme or host
 // tokens change, so named radius/text steps follow SetTheme and SetTokens
 // without subscribing to window resizes or appearance switches.
@@ -316,20 +329,39 @@ func (t *Tree) followTheme(n *node) {
 	if !tailwindEnabled {
 		return
 	}
+	o := n.owner
+	if o.values != nil {
+		if b, ok := o.values[themeClassKey{}].(*classScopeBinding); ok {
+			b.nodes = append(b.nodes, n)
+			return
+		}
+	} else {
+		o.values = map[any]any{}
+	}
+	b := &classScopeBinding{nodes: []any{n}}
+	o.values[themeClassKey{}] = b
 	first := true
-	t.within(n.owner, func() {
-		n.owner.renderEffect(func() {
-			o := n.owner
+	t.within(o, func() {
+		o.renderEffect(func() {
 			_ = o.Theme()
 			_ = o.Env().tokens.Get()
 			if first {
 				first = false
 				return
 			}
-			if n.hasFlag(flagClassEnvBound) {
-				return
+			env := t.classEnvUntracked(n)
+			live := b.nodes[:0]
+			for _, raw := range b.nodes {
+				nd := raw.(*node)
+				if nd.hasFlag(flagClassEnvBound) {
+					continue
+				}
+				if t.reapplyEnvClasses(nd, env) {
+					live = append(live, raw)
+				}
 			}
-			t.reapplyEnvClasses(n, t.classEnvUntracked(n))
+			clear(b.nodes[len(live):])
+			b.nodes = live
 		})
 	})
 }
@@ -342,23 +374,45 @@ func (t *Tree) followEnv(n *node) {
 	if !tailwindEnabled {
 		return
 	}
+	o := n.owner
+	if o.values != nil {
+		if b, ok := o.values[envClassKey{}].(*classScopeBinding); ok {
+			b.nodes = append(b.nodes, n)
+			return
+		}
+	} else {
+		o.values = map[any]any{}
+	}
+	b := &classScopeBinding{nodes: []any{n}}
+	o.values[envClassKey{}] = b
 	first := true
-	t.within(n.owner, func() {
-		n.owner.renderEffect(func() {
+	t.within(o, func() {
+		o.renderEffect(func() {
 			env := t.classEnv(n)
 			if first {
 				first = false
 				return
 			}
-			t.reapplyEnvClasses(n, env)
+			live := b.nodes[:0]
+			for _, raw := range b.nodes {
+				nd := raw.(*node)
+				if t.reapplyEnvClasses(nd, env) {
+					live = append(live, raw)
+				}
+			}
+			clear(b.nodes[len(live):])
+			b.nodes = live
 		})
 	})
 }
 
-func (t *Tree) reapplyEnvClasses(n *node, env classEnv) {
+func (t *Tree) reapplyEnvClasses(n *node, env classEnv) bool {
+	if n.deleted {
+		return false
+	}
 	c := n.cls
-	if c == nil || n.deleted {
-		return
+	if c == nil {
+		return true
 	}
 	if n.created {
 		env.rtl = n.rtl
@@ -392,6 +446,7 @@ func (t *Tree) reapplyEnvClasses(n *node, env classEnv) {
 		t.markLayout(n)
 	}
 	t.restyleGroup(n)
+	return true
 }
 
 // classEnvUntracked reads classEnv without tracking signals or allocating a closure.
@@ -425,7 +480,7 @@ func (t *Tree) resolveClassesAt(n *node, position uint8) {
 		return
 	}
 	c := n.ownClasses()
-	if c.list != nil && len(c.list.rules) > 0 {
+	if c.list != nil && (len(c.list.plain) > 0 || len(c.list.rules) > 0) {
 		t.work.StyleCacheMisses++
 	}
 	c.position = position
@@ -448,7 +503,8 @@ func (t *Tree) resolveClassesAt(n *node, position uint8) {
 		env.has = func(s *classSelector) bool { return s.has(t, n) }
 	}
 	env.position = position
-	props := c.list.resolveInto(&env, &t.cnormal, &t.cimportant, &t.cnprops, &t.ciprops)
+	props, sc := c.list.resolveIntoPooled(&env, &t.cnormal, &t.cimportant, &t.cnprops, &t.ciprops, true)
+	defer sc.release()
 	if g := c.list.groups; len(g) > 0 {
 		// An unnamed group takes a name, as only named groups are groups
 		// to Style; GroupStyle's empty Name follows any.
@@ -608,7 +664,9 @@ func mergeStyles(a, b Style) Style {
 			BottomRight: cmpOr(b.CornerRadii.BottomRight, a.CornerRadii.BottomRight),
 			BottomLeft:  cmpOr(b.CornerRadii.BottomLeft, a.CornerRadii.BottomLeft)}
 	}
-	mergeStates(out.states(), a.states(), b.states())
+	if a.hasStateStyles() && b.hasStateStyles() {
+		mergeStates(out.states(), a.states(), b.states())
+	}
 	if a.GroupStyle != nil && b.GroupStyle != nil && a.GroupStyle.Name == b.GroupStyle.Name {
 		g := *b.GroupStyle
 		mergeStates(g.states(), a.GroupStyle.states(), b.GroupStyle.states())
@@ -691,8 +749,8 @@ func hasEnvSpans(n *node) bool {
 	if n.text == nil {
 		return false
 	}
-	for _, sp := range n.text.spans {
-		if sp.cls != nil && (sp.cls.list.env || len(sp.cls.list.unknown) > 0) {
+	for i := range n.text.spans {
+		if sp := &n.text.spans[i]; sp.cls != nil && (sp.cls.list.env || len(sp.cls.list.unknown) > 0) {
 			return true
 		}
 	}
@@ -703,8 +761,8 @@ func hasStepSpans(n *node) bool {
 	if n.text == nil {
 		return false
 	}
-	for _, sp := range n.text.spans {
-		if sp.cls != nil && sp.cls.list.stepTokens {
+	for i := range n.text.spans {
+		if sp := &n.text.spans[i]; sp.cls != nil && sp.cls.list.stepTokens {
 			return true
 		}
 	}
@@ -723,10 +781,12 @@ func (t *Tree) resolveSpanClasses(n *node) {
 		if sp.cls != nil && !sp.cls.list.parsedFor(&env) {
 			sp.cls.list = t.rt.parseClasses(&env, sp.cls.list.class)
 			t.rt.reportClassesWithoutPeers(sp.cls.list, "span classes")
-			sp.style = sp.cls.resolve(&env)
+			resolved := sp.cls.resolve(&env)
+			sp.style = t.internStyle(&resolved)
 			changed = true
 		} else if sp.cls != nil && sp.cls.list.env {
-			sp.style = sp.cls.resolve(&env)
+			resolved := sp.cls.resolve(&env)
+			sp.style = t.internStyle(&resolved)
 			changed = true
 		}
 	}

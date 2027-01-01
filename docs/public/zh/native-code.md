@@ -38,7 +38,7 @@ core.Native{
 }
 ```
 
-自身控件会获得键盘焦点的组件（如文本框）实现 `core.NativeFocuser`。设置 `Focusable` 后，Tab 会到达该元素，`Focus` 收到 `core.NativeFocusForward`、`NativeFocusBackward` 或 `NativeFocusProgrammatic`，并返回是否把焦点交给了自己的控件。焦点离开组件的视图前，元素一直保持 `OnFocus`，离开时运行 `Blur`；首尾控件用 `NativeContext.FocusNext` 和 `FocusPrevious` 把焦点交出去。目前由 macOS、Windows、Linux、iOS 和 Android 路由。
+自身控件会获得键盘焦点的组件（如文本框）实现 `core.NativeFocuser`。设置 `Focusable` 后，Tab 会到达该元素，`Focus` 收到 `core.NativeFocusForward`、`NativeFocusBackward` 或 `NativeFocusProgrammatic`，并返回是否把焦点交给了自己的控件。焦点离开组件的视图前，元素一直保持 `OnFocus`，离开时运行 `Blur`；首尾控件用 `NativeContext.FocusNext` 和 `FocusPrevious` 把焦点交出去。目前由 macOS、Windows、Linux、iOS、Android 和 Web 路由。
 
 ### 窗口句柄
 

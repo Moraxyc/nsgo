@@ -2,7 +2,9 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"slices"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
@@ -323,15 +325,78 @@ func formFieldCard(cx *core.Scope) core.Node {
 func formSectionCard(cx *core.Scope) core.Node {
 	tr := locales.For(cx)
 	last := core.NewSignal(cx, "")
-	name, notify := core.NewSignal(cx, ""), core.NewSignal(cx, true)
-	return Playground{Title: "FormSection", Adapt: adaptTouch, UIOnly: true, Event: last.Get, Stage: func() core.Node {
+	name, notify, theme := core.NewSignal(cx, ""), core.NewSignal(cx, true), core.NewSignal(cx, core.AppearanceSystem)
+	return Playground{Title: "FormSection", Adapt: adaptTouch | adaptSystem, UIOnly: true, Event: last.Get, Stage: func() core.Node {
 		return ui.FormSection{Title: tr.FormAccount(), Footer: tr.FormSectionFooter(), Style: core.Style{Width: core.Pt(320)}, Children: []core.Node{
 			ui.FormField{Title: tr.FormName(), Input: base.Input{Value: name.Get, OnChange: name.Set, Placeholder: tr.FormEnterYourName()}},
-			ui.FormRow{Icon: lucide.Bell, Title: tr.FormNotifications(),
+			ui.FormRow{Icon: lucide.Bell, Symbol: "bell.fill", TileColor: core.ColorDanger, Title: tr.FormNotifications(),
 				Control: ui.Switch{Label: tr.FormNotifications(), Checked: notify.Get, OnChange: notify.Set}},
-			ui.FormRow{Icon: lucide.Globe, Title: tr.FormWebsite(), Value: func() string { return "nsgo.dev" },
-				OnPress: func() { last.Set("FormRow: " + tr.FormWebsite()) }},
+			ui.FormRow{Icon: lucide.Palette, Symbol: "circle.lefthalf.filled", Title: tr.Theme(),
+				Control: ui.Select[core.Appearance]{Label: tr.Theme(), Value: theme.Get, OnChange: theme.Set, Style: core.Style{Width: core.Pt(140)},
+					Options: options([]core.Appearance{core.AppearanceSystem, core.AppearanceLight, core.AppearanceDark}, tr.ThemeSystem(), tr.ThemeLight(), tr.ThemeDark())}},
+			ui.FormRow{Icon: lucide.Globe, Symbol: "globe", Title: tr.FormWebsite(), Value: func() string { return "nsgo.dev" }, ValueStyle: core.Style{Color: core.ColorAccent},
+				Accessory: ui.FormRowAccessoryExternal, OnPress: func() { last.Set("FormRow: " + tr.FormWebsite()) }},
 			ui.FormRow{Title: tr.FormSignOut(), Variant: ui.FormRowDanger, OnPress: func() { last.Set("FormRow: " + tr.FormSignOut()) }},
 		}}
+	}}
+}
+
+// formListCard is ui.FormList: a page of sections that scrolls, iOS's own table with System on, whose people come 40 at a time and can be archived and deleted by a swipe or a menu.
+func formListCard(cx *core.Scope) core.Node {
+	tr := locales.For(cx)
+	last := core.NewSignal(cx, "")
+	notify, theme := core.NewSignal(cx, true), core.NewSignal(cx, core.AppearanceSystem)
+	const page = 40
+	count, loading := core.NewSignal(cx, page), core.NewSignal(cx, false)
+	gone := core.NewSignalFunc(cx, map[int]bool{}, nil)
+	people := func() []int {
+		var out []int
+		for i := range count.Get() {
+			if !gone.Get()[i] {
+				out = append(out, i)
+			}
+		}
+		return out
+	}
+	choice := func(a core.Appearance, title string) core.Node {
+		return ui.FormRow{Title: title, Role: core.RoleRadio, Accessory: ui.FormRowAccessoryCheck, Checked: func() bool { return theme.Get() == a }, OnPress: func() { theme.Set(a) }}
+	}
+	return Playground{Title: "FormList", Adapt: adaptTouch | adaptSystem, UIOnly: true, Fill: true, Event: last.Get, Stage: func() core.Node {
+		return ui.FormList{Label: "FormList", Style: core.Style{Height: core.Pt(420)}, LoadingMore: loading.Get,
+			OnLoadMore: func() {
+				if count.Get() >= 10*page {
+					return
+				}
+				loading.Set(true)
+				cx.AfterFunc(600*time.Millisecond, func() { count.Set(count.Get() + page); loading.Set(false) })
+			},
+			Children: []core.Node{
+				ui.FormSection{Title: tr.FormAccount(), Footer: tr.FormSectionFooter(), Children: []core.Node{
+					ui.FormRow{Icon: lucide.Bell, Symbol: "bell.fill", TileColor: core.ColorDanger, Title: tr.FormNotifications(),
+						Control: ui.Switch{Label: tr.FormNotifications(), Checked: notify.Get, OnChange: notify.Set}},
+					ui.FormRow{Icon: lucide.Globe, Symbol: "globe", Title: tr.FormWebsite(), Value: func() string { return "nsgo.dev" },
+						Accessory: ui.FormRowAccessoryExternal, OnPress: func() { last.Set("FormRow: " + tr.FormWebsite()) }},
+				}},
+				ui.FormSection{Title: tr.Theme(), Children: []core.Node{choice(core.AppearanceSystem, tr.ThemeSystem()), choice(core.AppearanceLight, tr.ThemeLight()), choice(core.AppearanceDark, tr.ThemeDark())}},
+				ui.FormSection{Children: []core.Node{core.Each(people, func(i int) int { return i }, func(_ *core.Scope, item func() int, _ func() int) core.Node {
+					i := item()
+					name := demoPeople[i%len(demoPeople)]
+					say := func(what string) func() { return func() { last.Set(what + ": " + name) } }
+					remove := func() {
+						next := maps.Clone(gone.Get())
+						next[i] = true
+						gone.Set(next)
+						last.Set(tr.MenusDelete() + ": " + name)
+					}
+					return ui.FormRow{Icon: lucide.CircleUser, Symbol: "person.crop.circle", IconVariant: ui.FormRowIconPlain, Title: name, Detail: tr.ListsItem(i + 1), OnPress: say("FormRow"),
+						Menu: []core.Node{
+							ui.MenuItem{Text: tr.MenusArchive(), Icon: lucide.Archive, Symbol: "archivebox", OnSelect: say(tr.MenusArchive())},
+							ui.MenuItem{Text: tr.MenusDelete(), Icon: lucide.Trash, Symbol: "trash", Variant: ui.MenuItemDanger, OnSelect: remove},
+						},
+						SwipeLeading:  []ui.SwipeAction{{Name: "archive", Label: tr.MenusArchive(), Icon: lucide.Archive, Symbol: "archivebox", Variant: ui.SwipeActionSuccess, OnPress: say(tr.MenusArchive())}},
+						SwipeTrailing: []ui.SwipeAction{{Name: "delete", Label: tr.MenusDelete(), Icon: lucide.Trash, Symbol: "trash", Variant: ui.SwipeActionDanger, OnPress: remove}},
+					}
+				})}},
+			}}
 	}}
 }

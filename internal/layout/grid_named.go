@@ -45,7 +45,7 @@ func (a *areaLines) line(axis gridAreaAxis, end gridAreaEnd) *uint32 {
 }
 
 // gridAreasMap maps area names to their lines.
-type gridAreasMap map[string]*areaLines
+type gridAreasMap map[string]areaLines
 
 // namedLinesMap maps line names to the sorted 1-based lines with that name.
 type namedLinesMap map[string][]uint32
@@ -61,18 +61,14 @@ func splitAreaEdgeName(name string) (string, gridAreaEnd, bool) {
 	return "", 0, false
 }
 
-func upsertLineName(lines namedLinesMap, areas gridAreasMap, axis gridAreaAxis, key string, value uint32) {
+func upsertLineName(lines namedLinesMap, areas gridAreasMap, axis gridAreaAxis, key string, value uint32, slab *[]uint32) {
 	// A line named foo-start or foo-end is also an edge of the (implicitly)
 	// named area foo. Record it as such if it is the first such line. If foo
 	// is also an area defined by grid-template-areas, then the line that area
 	// generated also has this name.
 	var areaLine uint32
 	if area, end, ok := splitAreaEdgeName(key); ok {
-		a, exists := areas[area]
-		if !exists {
-			a = &areaLines{}
-			areas[area] = a
-		}
+		a := areas[area]
 		edge := a.line(axis, end)
 		areaLine = *edge
 		if *edge == 0 {
@@ -80,6 +76,7 @@ func upsertLineName(lines namedLinesMap, areas gridAreasMap, axis gridAreaAxis, 
 		} else {
 			*edge = min(*edge, value)
 		}
+		areas[area] = a
 	}
 
 	if existing, ok := lines[key]; ok {
@@ -89,9 +86,21 @@ func upsertLineName(lines namedLinesMap, areas gridAreasMap, axis gridAreaAxis, 
 	// Until this entry is created, the only line that can have been recorded
 	// for this edge is the area's own.
 	if areaLine == 0 {
-		lines[key] = []uint32{value}
+		if len(*slab) < cap(*slab) {
+			i := len(*slab)
+			*slab = append(*slab, value)
+			lines[key] = (*slab)[i : i+1 : i+1]
+		} else {
+			lines[key] = []uint32{value}
+		}
 	} else {
-		lines[key] = []uint32{areaLine, value}
+		if len(*slab)+2 <= cap(*slab) {
+			i := len(*slab)
+			*slab = append(*slab, areaLine, value)
+			lines[key] = (*slab)[i : i+2 : i+2]
+		} else {
+			lines[key] = []uint32{areaLine, value}
+		}
 	}
 }
 
@@ -282,11 +291,11 @@ func newNamedLineResolver(style *Style, columnAutoRepetitions, rowAutoRepetition
 	if !styleHasNamedLinesOrAreas(style) {
 		return r
 	}
-	r.rowLines = namedLinesMap{}
-	r.columnLines = namedLinesMap{}
-	r.areas = gridAreasMap{}
+	r.rowLines = make(namedLinesMap, len(style.GridTemplateRowNames))
+	r.columnLines = make(namedLinesMap, len(style.GridTemplateColumnNames))
+	r.areas = make(gridAreasMap, len(style.GridTemplateAreas.Areas))
 	for _, area := range style.GridTemplateAreas.Areas {
-		r.areas[area.Name] = &areaLines{
+		r.areas[area.Name] = areaLines{
 			rowStart:    uint32(area.RowStart),
 			rowEnd:      uint32(area.RowEnd),
 			columnStart: uint32(area.ColumnStart),
@@ -294,32 +303,71 @@ func newNamedLineResolver(style *Style, columnAutoRepetitions, rowAutoRepetition
 		}
 	}
 
-	r.collectLineNames(style.GridTemplateColumns, style.GridTemplateColumnNames, columnAutoRepetitions,
-		areaColumn, r.columnLines, &r.columnLineNamePairs)
-	r.collectLineNames(style.GridTemplateRows, style.GridTemplateRowNames, rowAutoRepetitions, areaRow,
-		r.rowLines, &r.rowLineNamePairs)
+	colNamesCount := 0
+	for _, set := range style.GridTemplateColumnNames {
+		colNamesCount += len(set)
+	}
+	rowNamesCount := 0
+	for _, set := range style.GridTemplateRowNames {
+		rowNamesCount += len(set)
+	}
+	slabCap := colNamesCount + rowNamesCount
+	if len(style.GridTemplateAreas.Areas) > 0 {
+		for _, set := range style.GridTemplateColumnNames {
+			for _, name := range set {
+				if _, _, ok := splitAreaEdgeName(name); ok {
+					slabCap++
+				}
+			}
+		}
+		for _, set := range style.GridTemplateRowNames {
+			for _, name := range set {
+				if _, _, ok := splitAreaEdgeName(name); ok {
+					slabCap++
+				}
+			}
+		}
+	}
+	var slab []uint32
+	if slabCap > 0 {
+		slab = make([]uint32, 0, slabCap)
+	}
+	if colNamesCount > 0 {
+		r.columnLineNamePairs = make([]lineNamePair, 0, colNamesCount)
+	}
+	if rowNamesCount > 0 {
+		r.rowLineNamePairs = make([]lineNamePair, 0, rowNamesCount)
+	}
+	r.columnLineNamePairs = r.collectLineNames(style.GridTemplateColumns, style.GridTemplateColumnNames, columnAutoRepetitions,
+		areaColumn, r.columnLines, r.columnLineNamePairs, &slab)
+	r.rowLineNamePairs = r.collectLineNames(style.GridTemplateRows, style.GridTemplateRowNames, rowAutoRepetitions, areaRow,
+		r.rowLines, r.rowLineNamePairs, &slab)
 
 	// Sort and dedup the lines of each name.
 	for name, lines := range r.columnLines {
-		slices.Sort(lines)
-		r.columnLines[name] = slices.Compact(lines)
+		if len(lines) > 1 {
+			slices.Sort(lines)
+			r.columnLines[name] = slices.Compact(lines)
+		}
 	}
 	for name, lines := range r.rowLines {
-		slices.Sort(lines)
-		r.rowLines[name] = slices.Compact(lines)
+		if len(lines) > 1 {
+			slices.Sort(lines)
+			r.rowLines[name] = slices.Compact(lines)
+		}
 	}
 	return r
 }
 
 func (r *namedLineResolver) collectLineNames(tracks []GridTemplateComponent, names [][]string,
-	autoRepetitions uint16, axis gridAreaAxis, lines namedLinesMap, pairs *[]lineNamePair) {
+	autoRepetitions uint16, axis gridAreaAxis, lines namedLinesMap, pairs []lineNamePair, slab *[]uint32) []lineNamePair {
 	var currentLine uint32
 	trackIndex := 0
 	for _, lineNames := range names {
 		currentLine++
 		for _, name := range lineNames {
-			*pairs = append(*pairs, lineNamePair{currentLine, name})
-			upsertLineName(lines, r.areas, axis, name, currentLine)
+			pairs = append(pairs, lineNamePair{currentLine, name})
+			upsertLineName(lines, r.areas, axis, name, currentLine, slab)
 		}
 
 		var repeat *Repetition
@@ -353,8 +401,8 @@ func (r *namedLineResolver) collectLineNames(tracks []GridTemplateComponent, nam
 			for i, set := range repeat.LineNames {
 				line := currentLine + uint32(i)
 				for _, name := range set {
-					*pairs = append(*pairs, lineNamePair{line, name})
-					upsertLineName(lines, r.areas, axis, name, line)
+					pairs = append(pairs, lineNamePair{line, name})
+					upsertLineName(lines, r.areas, axis, name, line, slab)
 				}
 			}
 			currentLine += linesPerRepetition
@@ -371,6 +419,7 @@ func (r *namedLineResolver) collectLineNames(tracks []GridTemplateComponent, nam
 			currentLine--
 		}
 	}
+	return pairs
 }
 
 // detailedLineNames builds the names of each explicit line of an axis.
@@ -384,17 +433,30 @@ func (r *namedLineResolver) detailedLineNames(axis AbsoluteAxis) gridLineNames {
 	}
 
 	// A stable sort by line keeps the source order of each line's names.
-	sorted := slices.Clone(pairs)
-	slices.SortStableFunc(sorted, func(a, b lineNamePair) int { return cmp.Compare(a.line, b.line) })
+	// pairs is consumed once per axis here, so sorting in place avoids cloning;
+	// skip sorting when collectLineNames already emitted pairs in order.
+	sorted := true
+	for i := 1; i < len(pairs); i++ {
+		if pairs[i].line < pairs[i-1].line {
+			sorted = false
+			break
+		}
+	}
+	if !sorted {
+		slices.SortStableFunc(pairs, func(a, b lineNamePair) int { return cmp.Compare(a.line, b.line) })
+	}
 
 	lineCount := int(explicitTrackCount) + 1
-	names := gridLineNames{offsets: make([]uint32, 1, lineCount+2)}
+	names := gridLineNames{
+		names:   make([]string, 0, len(pairs)),
+		offsets: make([]uint32, 1, lineCount+2),
+	}
 	k := 0
 	for line := uint32(1); line <= uint32(lineCount); line++ {
 		names.startLine()
-		for k < len(sorted) && sorted[k].line == line {
-			if !names.currentLineContains(sorted[k].name) {
-				names.pushName(sorted[k].name)
+		for k < len(pairs) && pairs[k].line == line {
+			if !names.currentLineContains(pairs[k].name) {
+				names.pushName(pairs[k].name)
 			}
 			k++
 		}

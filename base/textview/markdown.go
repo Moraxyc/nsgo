@@ -2,6 +2,7 @@ package textview
 
 import (
 	"maps"
+	"net/netip"
 	"regexp"
 	"slices"
 	"strconv"
@@ -289,6 +290,12 @@ type mdParser struct {
 	topDefs       []mdDefSpan
 	traceHeadings *[]string
 	traceNotes    *[]string
+
+	// Reusable scratch buffers for inline tokenization and emphasis resolution.
+	tokBuf     []inlineToken
+	delimNext  []int
+	delimStack []int
+	delimSub   []inlineToken
 }
 
 func splitLines(s string) []string {
@@ -1524,14 +1531,43 @@ type inlineToken struct {
 	canClose  bool
 }
 
+func hasInlineSpecial(s string) bool {
+	for i := range len(s) {
+		switch s[i] {
+		case '\\', '\n', '`', '$', '<', '!', '[', '*', '_', '~', '&', ':', '.':
+			return true
+		}
+	}
+	return false
+}
+
 func (p *mdParser) parseInlineText(src string) []Inline {
-	toks, hasDelim := p.tokenizeInlines(src)
+	if src == "" {
+		return nil
+	}
+	if !hasInlineSpecial(src) {
+		t := strings.TrimRightFunc(src, unicode.IsSpace)
+		if t == "" {
+			return []Inline{}
+		}
+		out := []Inline{Text{t}}
+		if len(p.ext) == 0 {
+			return out
+		}
+		return applyPatterns(out, p.ext)
+	}
+	toks := p.tokBuf
+	p.tokBuf = nil
+	toks, hasDelim := p.tokenizeInlinesInto(toks[:0], src)
 	if !hasDelim {
 		if len(toks) == 0 {
+			p.tokBuf = toks[:0]
 			return nil
 		}
 		if len(toks) == 1 && toks[0].kind == tokText {
 			t := strings.TrimRightFunc(toks[0].text, unicode.IsSpace)
+			clear(toks)
+			p.tokBuf = toks[:0]
 			if t == "" {
 				return []Inline{}
 			}
@@ -1545,11 +1581,16 @@ func (p *mdParser) parseInlineText(src string) []Inline {
 		p.resolveDelimiters(toks)
 	}
 	out := p.tokensToInlines(toks, 0, len(toks), src)
+	clear(toks)
+	p.tokBuf = toks[:0]
 	return p.finish(out)
 }
 
 func (p *mdParser) tokenizeInlines(src string) ([]inlineToken, bool) {
-	var toks []inlineToken
+	return p.tokenizeInlinesInto(nil, src)
+}
+
+func (p *mdParser) tokenizeInlinesInto(toks []inlineToken, src string) ([]inlineToken, bool) {
 	hasDelim := false
 	// Bracket matches for the whole text, built on the first link
 	// attempt: one pass, so a run of opens with no close costs one
@@ -1810,51 +1851,62 @@ func (p *mdParser) tokenizeInlines(src string) ([]inlineToken, bool) {
 	return toks, hasDelim
 }
 
+func delimFloorSlot(ch byte, canOpen bool, origCount int) int {
+	var c int
+	switch ch {
+	case '*':
+		c = 0
+	case '_':
+		c = 1
+	default: // '~'
+		c = 2
+	}
+	rem := origCount % 3
+	if ch == '~' {
+		rem = origCount
+	}
+	slot := (c*2)*3 + rem
+	if canOpen {
+		slot += 3
+	}
+	return slot
+}
+
 func (p *mdParser) resolveDelimiters(toks []inlineToken) {
 	// Track matched pairs on the token slice using inline nodes written back in-place.
 	// Use a simple stack pass over tokDelim tokens matching CommonMark's process_emphasis.
-	type delimEntry struct{ idx int }
-	var stack []delimEntry
+	stack := p.delimStack[:0]
 	// next links each token to the next live one: a matched span
 	// collapses into its first slot, and walks over a span follow next
 	// past the blanked slots a collapse leaves, so wrapping nested
 	// emphasis costs the live tokens in the span, not its whole width.
-	next := make([]int, len(toks))
+	next := p.delimNext
+	if cap(next) < len(toks) {
+		next = make([]int, len(toks))
+	} else {
+		next = next[:len(toks)]
+	}
 	for i := range toks {
 		next[i] = i + 1
 	}
+	sub := p.delimSub[:0]
 	// floors is CommonMark's openers_bottom: for a closer no opener
 	// matched, openers below that closer's token index need not be
-	// searched again by a later closer of the same kind. Matching for
-	// a fixed key depends on the opener's character, canOpen, and
-	// origCount, none of which change; partial consumption lowers only
-	// count, which decides exhaustion, and for ~ equality with the
-	// closer's count, which matching a ~ opener always exhausts.
-	type floorKey struct {
-		ch      byte
-		canOpen bool
-		rem     int
-	}
-	var floors map[floorKey]int
+	// searched again by a later closer of the same kind.
+	var floors [18]int
 	for i := range toks {
 		if toks[i].kind != tokDelim {
 			continue
 		}
 		if toks[i].canClose {
-			// ~ matches on exact count, so its floor key carries the
-			// count itself rather than mod 3.
-			rem := toks[i].origCount % 3
-			if toks[i].ch == '~' {
-				rem = toks[i].origCount
-			}
-			key := floorKey{toks[i].ch, toks[i].canOpen, rem}
+			slot := delimFloorSlot(toks[i].ch, toks[i].canOpen, toks[i].origCount)
 			for toks[i].count > 0 {
 				matched := -1
-				for s, entry := range slices.Backward(stack) {
-					if entry.idx < floors[key] {
+				floor := floors[slot]
+				for s, oi := range slices.Backward(stack) {
+					if oi < floor {
 						break
 					}
-					oi := entry.idx
 					o := &toks[oi]
 					if o.count == 0 || !o.canOpen || o.ch != toks[i].ch {
 						continue
@@ -1871,13 +1923,10 @@ func (p *mdParser) resolveDelimiters(toks []inlineToken) {
 					break
 				}
 				if matched < 0 {
-					if floors == nil {
-						floors = map[floorKey]int{}
-					}
-					floors[key] = i
+					floors[slot] = i
 					break
 				}
-				oi := stack[matched].idx
+				oi := stack[matched]
 				use := 1
 				if toks[oi].ch == '~' {
 					use = toks[oi].count
@@ -1895,7 +1944,7 @@ func (p *mdParser) resolveDelimiters(toks []inlineToken) {
 				// Strong / Emphasis / Strikethrough and collapse them
 				// into slot oi+1. Walking next visits each live token
 				// once; slots earlier collapses blanked stay skipped.
-				var sub []inlineToken
+				sub = sub[:0]
 				for k := next[oi]; k < i; k = next[k] {
 					sub = append(sub, toks[k])
 				}
@@ -1930,9 +1979,13 @@ func (p *mdParser) resolveDelimiters(toks []inlineToken) {
 			}
 		}
 		if toks[i].canOpen && toks[i].count > 0 {
-			stack = append(stack, delimEntry{idx: i})
+			stack = append(stack, i)
 		}
 	}
+	clear(sub)
+	p.delimStack = stack[:0]
+	p.delimNext = next
+	p.delimSub = sub[:0]
 	// Convert remaining unmatched delimiters to literal text.
 	for i := range toks {
 		if toks[i].kind == tokDelim {
@@ -2524,8 +2577,7 @@ func parseBareAutolink(src string, pos int) (url, label string, end int, ok bool
 		}
 		break
 	}
-	host := raw[len(prefix):]
-	if host == "" || !strings.ContainsRune(host, '.') {
+	if !isValidBareAutolinkHost(prefix, raw[len(prefix):]) {
 		return "", "", 0, false
 	}
 	u := raw
@@ -2533,6 +2585,107 @@ func parseBareAutolink(src string, pos int) (url, label string, end int, ok bool
 		u = "http://" + raw
 	}
 	return u, raw, pos + len(raw), true
+}
+
+// isValidBareAutolinkHost validates the authority portion (before '/', '?', or '#')
+// of a bare autolink. For "www." links it requires a dotted host; for explicit
+// "http://" / "https://" links it accepts dotted hosts (domains, IDNs, IPv4),
+// "localhost", bracketed IPv6 literals, and single-label hosts with a valid port.
+func isValidBareAutolinkHost(prefix, remainder string) bool {
+	authority := remainder
+	if sep := strings.IndexAny(authority, "/?#"); sep >= 0 {
+		authority = authority[:sep]
+	}
+	if authority == "" {
+		return false
+	}
+
+	hostPort := authority
+	if prefix != "www." {
+		if at := strings.LastIndexByte(hostPort, '@'); at >= 0 {
+			hostPort = hostPort[at+1:]
+		}
+	}
+	if hostPort == "" {
+		return false
+	}
+
+	if hostPort[0] == '[' {
+		if prefix == "www." {
+			return false
+		}
+		closeIdx := strings.IndexByte(hostPort, ']')
+		if closeIdx < 2 {
+			return false
+		}
+		addr, err := netip.ParseAddr(hostPort[1:closeIdx])
+		if err != nil || !addr.Is6() {
+			return false
+		}
+		restPort := hostPort[closeIdx+1:]
+		if restPort == "" {
+			return true
+		}
+		return restPort[0] == ':' && isValidBareAutolinkPort(restPort[1:])
+	}
+
+	host := hostPort
+	hasPort := false
+	if colon := strings.LastIndexByte(hostPort, ':'); colon >= 0 {
+		if !isValidBareAutolinkPort(hostPort[colon+1:]) {
+			return false
+		}
+		host = hostPort[:colon]
+		hasPort = true
+	}
+	if host == "" || strings.ContainsAny(host, ":[]") {
+		return false
+	}
+	if prefix == "www." {
+		return hasValidDottedHost(host)
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	if hasValidDottedHost(host) {
+		return true
+	}
+	return hasPort && isValidSingleLabelHost(host)
+}
+
+func isValidBareAutolinkPort(s string) bool {
+	if len(s) == 0 || len(s) > 5 {
+		return false
+	}
+	n := 0
+	for i := 0; i < len(s); i++ {
+		if !isDigit(s[i]) {
+			return false
+		}
+		n = n*10 + int(s[i]-'0')
+	}
+	return n >= 1 && n <= 65535
+}
+
+func hasValidDottedHost(host string) bool {
+	if !strings.ContainsRune(host, '.') || host[0] == '.' || host[len(host)-1] == '.' || strings.Contains(host, "..") {
+		return false
+	}
+	return true
+}
+
+func isValidSingleLabelHost(host string) bool {
+	var first, last rune
+	for i, r := range host {
+		if i == 0 {
+			first = r
+		}
+		last = r
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '-' && r != '_' {
+			return false
+		}
+	}
+	return (unicode.IsLetter(first) || unicode.IsDigit(first)) && (unicode.IsLetter(last) || unicode.IsDigit(last))
 }
 
 // isTagNameByte reports whether c may continue a tag name: CommonMark's

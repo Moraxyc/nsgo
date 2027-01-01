@@ -127,7 +127,7 @@ final class WidgetRenderer {
                 break;
             }
             case "image": {
-                Bitmap image = image(node.optString("image"));
+                Bitmap image = image(imageName(node));
                 if (image != null) {
                     float scale = Math.min(availableW / image.getWidth(), availableH / image.getHeight());
                     w = image.getWidth() * scale; h = image.getHeight() * scale;
@@ -348,12 +348,16 @@ final class WidgetRenderer {
         options.inSampleSize = 1;
         while (Math.max(options.outWidth, options.outHeight) / options.inSampleSize > 1024) options.inSampleSize *= 2;
         options.inJustDecodeBounds = false;
-        Bitmap image = BitmapFactory.decodeFile(file.getAbsolutePath(), options);
+        Bitmap image = Upright.turn(BitmapFactory.decodeFile(file.getAbsolutePath(), options), file);
         images.put(name, image); return image;
     }
 
+    private String imageName(JSONObject n) {
+        return WidgetFamilies.imageName(n.optString("image", ""), n.optString("darkImage", ""), dark);
+    }
+
     private void drawImage(JSONObject n, float x, float y, float width, float height) {
-        Bitmap image = image(n.optString("image", "")); if (image == null || width <= 0 || height <= 0) return;
+        Bitmap image = image(imageName(n)); if (image == null || width <= 0 || height <= 0) return;
         float scale = n.optBoolean("cover") ? Math.max(width / image.getWidth(), height / image.getHeight()) : Math.min(width / image.getWidth(), height / image.getHeight());
         float w = image.getWidth() * scale, h = image.getHeight() * scale;
         canvas.save(); canvas.clipRect(x, y, x + width, y + height);

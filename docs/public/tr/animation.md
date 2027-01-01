@@ -5,7 +5,7 @@ group: Temel kavramlar
 order: 30
 ---
 
-Animasyonlar platformun kendi kare saatinde çalışır, bu yüzden motora kare başına maliyeti yoktur. Sistemin hareketi azaltma ayarı açıkken doğrudan sona atlarlar.
+Animasyonlar platformun kendi kare saatinde çalışır, bu yüzden motora kare başına maliyeti yoktur. Sistemin hareketi azaltma ayarı açıkken sonlu animasyonlar doğrudan sona atlar, sonsuz olanlar hareketsiz kalır.
 
 ## Geçişler
 
@@ -25,10 +25,11 @@ core.View{Style: core.Style{
 
 ## Yerleşim animasyonu
 
-`cx.AnimateLayout`, sonraki değişikliğin taşımalarını, eklemelerini ve kaldırmalarını React Native'in `LayoutAnimation`'ı gibi canlandırır:
+`Ref.AnimateLayout`, sonraki değişikliğin bir öğenin içinde taşıdığı, eklediği ve kaldırdığı şeyleri ve bunun çevrede ittiği ya da yeniden boyutlandırdığı şeyleri canlandırır:
 
 ```go
-cx.AnimateLayout(core.LayoutAnimation{
+panel := &core.Ref{} // core.View{Ref: panel, …}
+panel.AnimateLayout(core.LayoutAnimation{
 	Update: &core.LayoutTransition{
 		Curve:        core.LayoutSpring,
 		Response:     280 * time.Millisecond,
@@ -37,6 +38,8 @@ cx.AnimateLayout(core.LayoutAnimation{
 })
 open.Set(!open.Get())
 ```
+
+Aynı anda değişen diğer her şey hemen yerini alır. Çağrı yalnızca bir sonraki değişiklik içindir, bu yüzden ikisini aynı turda yapın. Birbirini iten görünümler, son çağrının `Update` değeriyle birlikte hareket eder.
 
 `core.LayoutEaseInEaseOutPreset` ve diğer hazır ayarlar yaygın eğrileri kapsar.
 
@@ -56,6 +59,7 @@ core.View{Style: core.Style{Animated: &core.AnimatedStyle{Opacity: fade}}}
 
 - `Timing`, `Spring` ve `Decay` bir değeri hareket ettirir; `Sequence`, `Parallel`, `Stagger` ve `Loop` onları birleştirir.
 - `cx.StartAnimation`, `Stop` veya `Reset` yapabileceğiniz bir çalıştırma döndürür.
+- Hareketi azaltma açıkken sonlu animasyonlar anında sona ulaşır ve `done(true)` çağırır; sonsuz bir çalıştırma hareketsiz kalır ve `Velocity` olmadan `Decay` olduğu yerde durur. Zamanını koruması gereken bir çalıştırma için `Animation.KeepTime` ayarlayın; `ui.HoldToConfirm` gibi.
 - `core.Interpolate` bir değeri başka bir aralığa veya renge eşler:
 
 ```go

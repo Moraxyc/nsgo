@@ -28,6 +28,7 @@ const (
 	dxgiFmtR32G32B32Uint      uint32 = 7
 	dxgiFmtR32G32B32Sint      uint32 = 8
 	dxgiFmtR16G16B16A16Float  uint32 = 10
+	dxgiFmtR16G16B16A16Unorm  uint32 = 11
 	dxgiFmtR32G32Float        uint32 = 16
 	dxgiFmtR32G32Uint         uint32 = 17
 	dxgiFmtR32G32Sint         uint32 = 18
@@ -43,8 +44,10 @@ const (
 	dxgiFmtR24G8Typeless      uint32 = 44
 	dxgiFmtD24UnormS8Uint     uint32 = 45
 	dxgiFmtR24UnormX8Typeless uint32 = 46
+	dxgiFmtR16G16Float        uint32 = 34
 	dxgiFmtR16G16Unorm        uint32 = 35
 	dxgiFmtR8G8Unorm          uint32 = 49
+	dxgiFmtR16Float           uint32 = 54
 	dxgiFmtR16Unorm           uint32 = 56
 	dxgiFmtR16Uint            uint32 = 57
 	dxgiFmtR8Unorm            uint32 = 61
@@ -54,6 +57,8 @@ const (
 	dxgiFmtBC1UnormSRGB       uint32 = 72
 	dxgiFmtBC3Unorm           uint32 = 77
 	dxgiFmtBC3UnormSRGB       uint32 = 78
+	dxgiFmtBC4Unorm           uint32 = 80
+	dxgiFmtBC5Unorm           uint32 = 83
 	dxgiFmtBC6HUF16           uint32 = 95
 	dxgiFmtBC6HSF16           uint32 = 96
 	dxgiFmtBC7Unorm           uint32 = 98
@@ -653,6 +658,16 @@ func d3dTextureFormats(f driver.GPUTextureFormat, sampled bool) (texFmt, srvFmt,
 		return dxgiFmtR16G16B16A16Float, dxgiFmtR16G16B16A16Float, dxgiFmtR16G16B16A16Float, dxgiFmtUnknown
 	case driver.GPUFormatBGRA8UnormSRGB:
 		return dxgiFmtB8G8R8A8UnormSRGB, dxgiFmtB8G8R8A8UnormSRGB, dxgiFmtB8G8R8A8UnormSRGB, dxgiFmtUnknown
+	case driver.GPUFormatR16Unorm:
+		return dxgiFmtR16Unorm, dxgiFmtR16Unorm, dxgiFmtR16Unorm, dxgiFmtUnknown
+	case driver.GPUFormatRG16Unorm:
+		return dxgiFmtR16G16Unorm, dxgiFmtR16G16Unorm, dxgiFmtR16G16Unorm, dxgiFmtUnknown
+	case driver.GPUFormatRGBA16Unorm:
+		return dxgiFmtR16G16B16A16Unorm, dxgiFmtR16G16B16A16Unorm, dxgiFmtR16G16B16A16Unorm, dxgiFmtUnknown
+	case driver.GPUFormatR16Float:
+		return dxgiFmtR16Float, dxgiFmtR16Float, dxgiFmtR16Float, dxgiFmtUnknown
+	case driver.GPUFormatRG16Float:
+		return dxgiFmtR16G16Float, dxgiFmtR16G16Float, dxgiFmtR16G16Float, dxgiFmtUnknown
 	case driver.GPUFormatRG11B10Float:
 		return dxgiFmtR11G11B10Float, dxgiFmtR11G11B10Float, dxgiFmtR11G11B10Float, dxgiFmtUnknown
 	case driver.GPUFormatR32Float:
@@ -669,6 +684,10 @@ func d3dTextureFormats(f driver.GPUTextureFormat, sampled bool) (texFmt, srvFmt,
 		return dxgiFmtBC3Unorm, dxgiFmtBC3Unorm, dxgiFmtUnknown, dxgiFmtUnknown
 	case driver.GPUFormatBC3RGBAUnormSRGB:
 		return dxgiFmtBC3UnormSRGB, dxgiFmtBC3UnormSRGB, dxgiFmtUnknown, dxgiFmtUnknown
+	case driver.GPUFormatBC4RUnorm:
+		return dxgiFmtBC4Unorm, dxgiFmtBC4Unorm, dxgiFmtUnknown, dxgiFmtUnknown
+	case driver.GPUFormatBC5RGUnorm:
+		return dxgiFmtBC5Unorm, dxgiFmtBC5Unorm, dxgiFmtUnknown, dxgiFmtUnknown
 	case driver.GPUFormatBC6HRGBUfloat:
 		return dxgiFmtBC6HUF16, dxgiFmtBC6HUF16, dxgiFmtUnknown, dxgiFmtUnknown
 	case driver.GPUFormatBC6HRGBFloat:
@@ -1796,7 +1815,7 @@ const (
 // d3dFormatUsages is what the device behind ops does with the extended formats. Stencil8 is left out, because no attachment here is stencil alone.
 func d3dFormatUsages(ops d3dFormatOps) map[driver.GPUTextureFormat]driver.GPUFormatUsage {
 	usages := map[driver.GPUTextureFormat]driver.GPUFormatUsage{}
-	for _, f := range []driver.GPUTextureFormat{driver.GPUFormatBGRA8UnormSRGB, driver.GPUFormatRG11B10Float, driver.GPUFormatR32Float, driver.GPUFormatRGBA32Float} {
+	for _, f := range append(driver.GPU16BitFormats(), driver.GPUFormatBGRA8UnormSRGB, driver.GPUFormatRG11B10Float, driver.GPUFormatR32Float, driver.GPUFormatRGBA32Float) {
 		dxgi, _, _, _ := d3dTextureFormats(f, true)
 		flags, msaa4x := ops.FormatSupport(dxgi)
 		has := func(want uint32) bool { return flags&want == want }

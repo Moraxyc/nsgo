@@ -161,6 +161,7 @@ var itemKindNames = map[ItemKind]string{
 	ItemPickMedia:               "ItemPickMedia",
 	ItemTextLoupe:               "ItemTextLoupe",
 	ItemFocusStart:              "ItemFocusStart",
+	ItemSaveVideo:               "ItemSaveVideo",
 }
 
 // String returns the kind's name, as a log or an event prints it.

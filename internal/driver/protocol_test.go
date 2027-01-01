@@ -151,6 +151,7 @@ func TestItemSpecsExhaustive(t *testing.T) {
 		"Head":             {NewPageHeadItem(&PageHead{Title: "t"}), func(m MountItem) bool { return m.Head() != nil && m.Head().Title == "t" }},
 		"Address":          {NewHistoryItem(1, false, &PageAddress{URL: "/a"}), func(m MountItem) bool { return m.Address() != nil && m.Address().URL == "/a" }},
 		"Transition":       {NewFrameItem(1, Bounds{}, &LayoutTransition{Curve: LayoutLinear}), func(m MountItem) bool { return m.Transition() != nil }},
+		"Continues":        {MountItem{Kind: ItemFrame, ID: 1, Payload: LayoutContinue{}}, func(m MountItem) bool { return m.Continues() }},
 		"Input":            {NewInputItem(1, &InputConfig{Placeholder: "p"}), func(m MountItem) bool { return m.Input() != nil && m.Input().Placeholder == "p" }},
 		"Scroll":           {NewScrollConfigItem(1, &ScrollConfig{Horizontal: true}), func(m MountItem) bool { return m.Scroll() != nil && m.Scroll().Horizontal }},
 		"Image":            {NewImageItem(1, &ImageConfig{Source: ImageSource{URI: "a"}}), func(m MountItem) bool { return m.Image() != nil }},
@@ -290,6 +291,8 @@ func validSampleFor(k ItemKind) MountItem {
 	case payloadPageAddressOptional:
 		return NewHistoryItem(1, true, &PageAddress{URL: "/"})
 	case payloadLayoutTransitionOptional:
+		return MountItem{Kind: k, ID: 1, Payload: &LayoutTransition{Curve: LayoutLinear}}
+	case payloadFrameMotionOptional:
 		return NewFrameItem(1, Bounds{}, &LayoutTransition{Curve: LayoutLinear})
 	case payloadInputConfig:
 		return NewInputItem(1, &InputConfig{})
@@ -459,6 +462,9 @@ func TestValidateItemAllDeclaredKinds(t *testing.T) {
 		{Kind: ItemWebCommand, ID: 1, WebCommand: WebInjectJavaScript, Value: "1+1"},
 		NewWebSendInputItem(1, &WebInput{Kind: WebInputClick}),
 		NewWebSnapshotItem(1, 7, &WebSnapshot{FullPage: true}),
+		{Kind: ItemWebCommand, ID: 1, WebCommand: WebTrustCertificate, Payload: &WebTrust{Host: "localhost", Certificate: []byte{1}}},
+		NewWebFindItem(1, 8, &WebFind{Text: "word"}),
+		NewWebFindItem(1, 9, &WebFind{}),
 	}
 	for i, it := range optionalValid {
 		if err := ValidateItem(it); err != nil {
@@ -500,6 +506,7 @@ func TestValidateItemRejectsInvalid(t *testing.T) {
 	var nilWebSrc *WebSource
 	var nilWebIn *WebInput
 	var nilWebSnap *WebSnapshot
+	var nilWebFind *WebFind
 	var nilWebDec *WebDownloadDecision
 
 	invalidCases := []struct {
@@ -545,7 +552,10 @@ func TestValidateItemRejectsInvalid(t *testing.T) {
 		{"web send input typed-nil payload", MountItem{Kind: ItemWebCommand, ID: 1, WebCommand: WebSendInput, Payload: nilWebIn}},
 		{"web snapshot missing payload", MountItem{Kind: ItemWebCommand, ID: 1, WebCommand: WebSnapshotPage}},
 		{"web snapshot typed-nil payload", MountItem{Kind: ItemWebCommand, ID: 1, WebCommand: WebSnapshotPage, Payload: nilWebSnap}},
+		{"web find missing payload", MountItem{Kind: ItemWebCommand, ID: 1, WebCommand: WebFindText}},
+		{"web find typed-nil payload", MountItem{Kind: ItemWebCommand, ID: 1, WebCommand: WebFindText, Payload: nilWebFind}},
 		{"web decide download missing payload", MountItem{Kind: ItemWebCommand, ID: 1, WebCommand: WebDecideDownload}},
+		{"web trust certificate missing payload", MountItem{Kind: ItemWebCommand, ID: 1, WebCommand: WebTrustCertificate}},
 		{"web decide download typed-nil payload", MountItem{Kind: ItemWebCommand, ID: 1, WebCommand: WebDecideDownload, Payload: nilWebDec}},
 	}
 	if err := ValidateItem(NewWebDownloadDecisionItem(1, &WebDownloadDecision{ID: "dl-1", Path: "/tmp/out.pdf"})); err != nil {
@@ -637,7 +647,7 @@ func TestTypedConstructors(t *testing.T) {
 		NewMenuItem([]MenuEntry{{Label: "File"}}),
 		NewDockMenuItem(nil),
 		NewDockMenuItem([]MenuEntry{{Label: "New"}}),
-		NewPopupMenuItem(1, Point{}, []MenuEntry{{Label: "Copy"}}),
+		NewPopupMenuItem(1, Bounds{}, []MenuEntry{{Label: "Copy"}}),
 		NewTrayItem(&TrayConfig{ID: 1}),
 		NewTrayMenuItem(1, &TrayMenu{Tray: &TrayConfig{ID: 1}}),
 		NewOpenSurfaceItem(&SurfaceConfig{ID: 2}),
@@ -650,6 +660,7 @@ func TestTypedConstructors(t *testing.T) {
 		NewWebLoadItem(1, &WebSource{Src: "https://example.com"}),
 		NewWebSendInputItem(1, &WebInput{Kind: WebInputClick}),
 		NewWebSnapshotItem(1, 1, &WebSnapshot{}),
+		NewWebFindItem(1, 1, &WebFind{}),
 		NewVideoItem(1, &VideoConfig{}),
 		NewNativeItem(1, &NativeConfig{Component: "map"}),
 		NewNativeCommandItem(1, "ping", nil),

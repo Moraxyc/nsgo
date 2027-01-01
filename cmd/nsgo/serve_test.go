@@ -227,6 +227,7 @@ func TestServedWebBuildRunsAsTheDevServerRunsIt(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
+	keyOnNSGo(t, "js/wasm", "internal/testhost/testdata/site")
 	p, err := load("../../internal/testhost/testdata/site")
 	if err != nil {
 		t.Fatal(err)

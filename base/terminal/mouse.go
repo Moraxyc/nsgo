@@ -207,6 +207,7 @@ func (v *view) reportMouse(action vt.MouseAction, button int, mods core.Modifier
 	}
 	cw, ch := max(int(v.cellW*v.ratio), 1), max(int(v.cellH*v.ratio), 1)
 	col, row, px, py := v.cellAt(pos)
+	row = min(row, v.rows-1)
 	x, y := (float32(col)+.5)*float32(cw), (float32(row)+.5)*float32(ch)
 	width, height := v.cols*cw, v.rows*ch
 	if t.term.Mode(vt.Mode(1016)) {
@@ -444,7 +445,7 @@ func (v *view) wheel(e core.WheelEvent) bool {
 	if mode == wheelScrollback {
 		// The view's scroll layer follows the viewport as it redraws.
 		if y != 0 {
-			t.term.ScrollBy(y)
+			v.scrollByLocked(y)
 			t.redraw()
 		}
 		return true
@@ -499,7 +500,8 @@ func (v *view) scrollbackMoves(dy core.Points) bool {
 	case term == nil:
 		return false
 	case dy > 0:
-		return term.Scrollbar().Offset > 0
+		_, past := v.scrollRow()
+		return term.Scrollbar().Offset > 0 || past > 0
 	case dy < 0:
 		return !term.AtBottom()
 	}

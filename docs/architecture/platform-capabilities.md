@@ -63,10 +63,12 @@ Running the contract suite:
 
 ## Automated enforcement
 
-`internal/moduletest/capabilities_test.go` (`TestPlatformCapabilitiesMatrix`) parses `platform-capabilities.yaml` strictly (`KnownFields(true)`) and cross-checks it against the AST of `internal/driver/mount.go`:
+`internal/moduletest/capabilities_test.go` (`TestPlatformCapabilitiesMatrix`, `TestPlatformCapabilitySymbolsMatchPackages`) parses `platform-capabilities.yaml` strictly (`KnownFields(true)`) and cross-checks it against `internal/driver/mount.go`, the public packages (`core`, `base`, `ui`, `desktop`, `mobile`), and `cmd/nsgo/platform-capabilities.yaml`:
 
 - Adding a new `driver.ItemKind` or `driver.ViewKind` without classifying it in `platform-capabilities.yaml` fails CI.
 - Leaving any target out of a domain, using an unknown status, or omitting `notes` (for `partial`/`fallback`/`unsupported`) or `fallback` (for `fallback`/`unsupported`) fails CI.
 - Every target's declared `package` directory must exist in the repository.
+- Every entry in `symbols` must name a real exported type, function, method, or struct field in its package, own a valid domain (and optional `item`/`view_kind`), remain consistent with its domain's target matrix, and declare valid runtime guard probes (`Env.*`, `desktop.*`, `mobile.*`).
+- `cmd/nsgo/platform-capabilities.yaml`, which `nsgo check` embeds for static capability warnings (`cmd/nsgo/check_capabilities.go`), must stay byte-for-byte identical to `platform-capabilities.yaml`.
 
-When adding a new core or driver capability, update `platform-capabilities.yaml`, add or extend its shared contract test in `nsgotest/contract.go`, and verify both `internal/moduletest` and `nsgotest`.
+When adding a new core or driver capability, update `platform-capabilities.yaml` (and copy it to `cmd/nsgo/platform-capabilities.yaml`), add or extend its shared contract test in `nsgotest/contract.go`, and verify both `internal/moduletest` and `nsgotest`.

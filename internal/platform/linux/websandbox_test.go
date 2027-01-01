@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-func TestWebKitSandboxWithAppArmorRestriction(t *testing.T) {
+func TestWebKitSandboxProbe(t *testing.T) {
 	if webKitPackagedSandbox() {
 		t.Skip("WebKit uses a package or container sandbox")
 	}
@@ -21,15 +21,16 @@ func TestWebKitSandboxWithAppArmorRestriction(t *testing.T) {
 	}
 	t.Setenv("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS", "0")
 	for _, tc := range []struct {
-		name     string
-		setting  string
-		helper   string
-		wantFail bool
+		name    string
+		setting string
+		helper  string
+		want    string
 	}{
-		{name: "no restriction file", helper: bwrap},
-		{name: "restriction off", setting: "0\n", helper: bwrap},
+		{name: "no restriction file and denied", helper: bwrap, want: "allow unprivileged user namespaces"},
+		{name: "no restriction file and allowed", helper: "/usr/bin/true"},
+		{name: "restriction off and denied", setting: "0\n", helper: bwrap, want: "allow unprivileged user namespaces"},
 		{name: "restriction on and allowed", setting: "1\n", helper: "/usr/bin/true"},
-		{name: "restriction on and denied", setting: "1\n", helper: bwrap, wantFail: true},
+		{name: "restriction on and denied", setting: "1\n", helper: bwrap, want: "AppArmor profile that grants userns"},
 		{name: "no system helper", setting: "1\n", helper: filepath.Join(dir, "missing")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -39,10 +40,9 @@ func TestWebKitSandboxWithAppArmorRestriction(t *testing.T) {
 				}
 			}
 			err := checkWebKitSandbox(restriction, tc.helper)
-			if tc.wantFail {
-				if err == nil || !strings.Contains(err.Error(), "AppArmor's unprivileged user namespace restriction") ||
-					!strings.Contains(err.Error(), "namespace denied") || !strings.Contains(err.Error(), "grants userns") {
-					t.Fatalf("checkWebKitSandbox = %v, want AppArmor diagnosis and helper output", err)
+			if tc.want != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "namespace denied") {
+					t.Fatalf("checkWebKitSandbox = %v, want %q and helper output", err, tc.want)
 				}
 			} else if err != nil {
 				t.Fatal(err)

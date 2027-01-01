@@ -81,6 +81,47 @@ type diskCache struct {
 	mu      sync.Mutex
 	size    int64 // the bytes of the entries, -1 until counted
 	scanned bool
+	// fetches are the entries being fetched, by key, and began numbers their fetches in the order they began.
+	fetches map[string]*entryFetches
+	began   uint64
+}
+
+// entryFetches orders the fetches of one entry, so that an answer to an older request that comes last does not take the place of a newer one's.
+type entryFetches struct {
+	active int // under the cache's mu
+	mu     sync.Mutex
+	kept   uint64 // the newest fetch whose answer changed the entry
+}
+
+// beginFetch starts a fetch of key's entry. keep runs change, which writes or removes the entry, unless a fetch that began later did; end ends the fetch.
+func (c *diskCache) beginFetch(key string) (keep func(change func()), end func()) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.began++
+	n, f := c.began, c.fetches[key]
+	if f == nil {
+		if c.fetches == nil {
+			c.fetches = map[string]*entryFetches{}
+		}
+		f = &entryFetches{}
+		c.fetches[key] = f
+	}
+	f.active++
+	keep = func(change func()) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if n >= f.kept {
+			f.kept = n
+			change()
+		}
+	}
+	return keep, func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if f.active--; f.active == 0 {
+			delete(c.fetches, key)
+		}
+	}
 }
 
 func newDiskCache(dir string, limit int64) *diskCache {
@@ -115,10 +156,11 @@ func diskCacheKey(url string, headers map[string]string) string {
 // fetch returns the bytes at url, from the cache when a fresh copy is
 // there, else from the network through the cache.
 func (c *diskCache) fetch(ctx context.Context, url string, progress Progress) ([]byte, error) {
-	return c.fetchWithHeaders(ctx, url, nil, progress)
+	return c.fetchWithHeaders(ctx, url, nil, false, progress)
 }
 
-func (c *diskCache) fetchWithHeaders(ctx context.Context, url string, headers map[string]string, progress Progress) ([]byte, error) {
+// With reread the server confirms or replaces a copy however fresh, and a copy it did not answer for is not served.
+func (c *diskCache) fetchWithHeaders(ctx context.Context, url string, headers map[string]string, reread bool, progress Progress) ([]byte, error) {
 	norm := driver.NormalizeImageHeaders(headers)
 	if shouldSkipDiskCache(norm) {
 		resp, hops, _, _, err := getWithHeadersAndRedirects(ctx, url, norm, nil, nil, progress)
@@ -133,10 +175,12 @@ func (c *diskCache) fetchWithHeaders(ctx context.Context, url string, headers ma
 	key := diskCacheKey(url, norm)
 	e := c.read(key)
 	now := c.now()
-	if e != nil && e.fresh(now) {
+	if e != nil && !reread && e.fresh(now) {
 		c.touch(e, now)
 		return e.body, nil
 	}
+	keep, end := c.beginFetch(key)
+	defer end()
 	condHeader := Header{}
 	if e != nil {
 		if tag := e.header.Get("Etag"); tag != "" {
@@ -156,7 +200,7 @@ func (c *diskCache) fetchWithHeaders(ctx context.Context, url string, headers ma
 		resp, err = get(ctx, url, condHeader, progress)
 	}
 	if err != nil {
-		if e != nil && e.servesStale() && ctx.Err() == nil {
+		if e != nil && !reread && e.servesStale() && ctx.Err() == nil {
 			return e.body, nil
 		}
 		return nil, err
@@ -168,11 +212,11 @@ func (c *diskCache) fetchWithHeaders(ctx context.Context, url string, headers ma
 		delete(fresh.header, "Age")
 	case resp.Status == 200 || resp.Status == 203:
 		fresh = &cached{url: key, header: Header{}, body: resp.Body}
-	case resp.Status >= 500 && e != nil && e.servesStale():
+	case resp.Status >= 500 && e != nil && !reread && e.servesStale():
 		return e.body, nil
 	default:
-		if resp.Status >= 400 && resp.Status < 500 && e != nil {
-			c.remove(e.path)
+		if resp.Status >= 400 && resp.Status < 500 {
+			keep(func() { c.remove(c.path(key)) })
 		}
 		return nil, fmt.Errorf("imageload: %s: status %d", url, resp.Status)
 	}
@@ -183,9 +227,9 @@ func (c *diskCache) fetchWithHeaders(ctx context.Context, url string, headers ma
 		}
 	}
 	if fresh.storable(c.limit) {
-		c.write(fresh)
-	} else if e != nil {
-		c.remove(e.path)
+		keep(func() { c.write(fresh) })
+	} else {
+		keep(func() { c.remove(c.path(key)) })
 	}
 	return fresh.body, nil
 }

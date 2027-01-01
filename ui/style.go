@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"strings"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -28,6 +29,14 @@ func Touch(cx *core.Scope) bool {
 // can hover (a mouse or trackpad), rather than touches or a TV remote.
 func finePointer(cx *core.Scope) bool {
 	return core.Untracked(cx, cx.Env().Pointer) == core.PointerFine
+}
+
+// keyShortcuts is a control's Shortcut as its base form's KeyShortcuts, for assistive technology, or "" for a sequence, whose strokes KeyShortcuts would read as alternatives.
+func keyShortcuts(shortcut string) string {
+	if strings.Contains(core.NormalizeShortcut(shortcut, false), " ") {
+		return ""
+	}
+	return shortcut
 }
 
 // showShortcuts reports whether shortcut hints should show, tracked on

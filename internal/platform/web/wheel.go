@@ -15,7 +15,13 @@ import (
 // twice as far as NSH's at 2x). A scroll goes to the innermost scroll view
 // along its axis that can move that way (a vertical wheel scrolls a
 // horizontal view when no vertical one can) and stays on it until events
-// stop for wheelLockGap. Notches glide.
+// stop, as Chromium's does: for wheelRestGap while the pointer rests, so
+// what a scroll brings under it does not take the scroll over, and for
+// wheelLockGap once it moved on. Notches glide.
+//
+// A multiline input takes a scroll its text can move by as a scroll view
+// does, gliding alike, and a scrolling element of an app's native view as
+// well, which the browser scrolls, as it is the app's own.
 //
 // Touchpads depart from NSH's: a scroll that starts small along the view's
 // axis is left to the browser, whose scrolling has the system's inertia and
@@ -27,22 +33,44 @@ import (
 
 const (
 	wheelLockGap = 200 // ms between the events of one scroll
+	wheelRestGap = 500 // the same while the pointer rests
+	wheelRest    = 30  // points a resting pointer may stray
 	glideSettle  = 200 // ms without input before a glide's scroll ends
 	wheelNotch   = 40  // points a notch moves at least; a touchpad starts below it
 )
 
-// wheelLock is the scroll view a wheel scroll goes to, and when its last
+// wheelLock is what a wheel scroll goes to, and when and where its last
 // event came.
 type wheelLock struct {
-	v *view
-	t float64
+	scroller
+	t    float64
+	x, y float64
 	// browser is set when the browser scrolls it (a touchpad's).
 	browser bool
+}
+
+// holds reports whether an event at t and (x, y) belongs to l's scroll.
+func (l *wheelLock) holds(t, x, y float64) bool {
+	gap := float64(wheelLockGap)
+	if math.Hypot(x-l.x, y-l.y) <= wheelRest {
+		gap = wheelRestGap
+	}
+	return t-l.t <= gap
+}
+
+// scroller is an element a wheel can scroll: a scroll view's, a multiline
+// input's or, foreign, one of the app's own in native view v.
+type scroller struct {
+	v          *view
+	el         js.Value
+	horizontal bool
+	foreign    bool
 }
 
 // glide moves a scroll view to where the wheel sends it a part of the way
 // each frame.
 type glide struct {
+	el    js.Value
 	to    [2]float64 // scrollLeft and scrollTop it goes to
 	at    [2]float64 // where it is, unrounded
 	last  float64
@@ -76,25 +104,24 @@ func (s *surface) wheelScroll(e js.Value) {
 	if e.Get("shiftKey").Bool() && dx == 0 {
 		dx, dy = dy, 0
 	}
-	t := now()
+	t, x, y := now(), e.Get("clientX").Float(), e.Get("clientY").Float()
 	g := &s.gestures
 	lock := g.scroll
-	if lock == nil || t-lock.t > wheelLockGap || s.view(lock.v.id) != lock.v {
+	if lock == nil || !lock.holds(t, x, y) || s.view(lock.v.id) != lock.v || !lock.el.Get("isConnected").Bool() {
 		g.scroll = nil
-		v := s.wheelTarget(e.Get("target"), dx, dy)
-		if v == nil || v.snaps() {
+		to, ok := s.wheelTarget(e, dx, dy)
+		if !ok || to.v.snaps() {
 			return // the page around, or the browser's snapping
 		}
-		lock = &wheelLock{v: v, browser: v.sc.glide == nil && startsTouchpad(v, e, dx, dy)}
+		lock = &wheelLock{scroller: to, browser: to.foreign || *to.v.gliding() == nil && to.startsTouchpad(e, dx, dy)}
 		g.scroll = lock
 	}
-	lock.t = t
+	lock.t, lock.x, lock.y = t, x, y
 	if lock.browser {
 		return
 	}
 	e.Call("preventDefault")
-	v := lock.v
-	if v.sc.config.Horizontal {
+	if lock.horizontal {
 		if dx == 0 {
 			dx = dy
 		}
@@ -103,69 +130,121 @@ func (s *surface) wheelScroll(e js.Value) {
 		dx = 0
 	}
 	d := dx + dy
-	s.glide(v, dx, dy, e.Get("deltaMode").Int() != 0 || math.Abs(d) >= wheelNotch)
+	s.glide(lock.scroller, dx, dy, e.Get("deltaMode").Int() != 0 || math.Abs(d) >= wheelNotch)
 }
 
-// startsTouchpad reports whether a scroll of (dx, dy) starting on v is a
-// touchpad's the browser can do: small, in pixels and along v's axis. Mice
+// startsTouchpad reports whether a scroll of (dx, dy) starting on sc is a
+// touchpad's the browser can do: small, in pixels and along sc's axis. Mice
 // that send small deltas, as macOS's do, are the system's to scroll too.
-func startsTouchpad(v *view, e js.Value, dx, dy float64) bool {
+func (sc scroller) startsTouchpad(e js.Value, dx, dy float64) bool {
 	return e.Get("deltaMode").Int() == 0 && max(math.Abs(dx), math.Abs(dy)) < wheelNotch &&
-		v.sc.config.Horizontal == (math.Abs(dx) > math.Abs(dy))
+		sc.horizontal == (math.Abs(dx) > math.Abs(dy))
 }
 
-// wheelTarget is the scroll view around el that a scroll of (dx, dy)
-// moves.
-func (s *surface) wheelTarget(el js.Value, dx, dy float64) *view {
-	var chain []*view
-	for ; el.Truthy() && !el.Equal(s.host); el = el.Get("parentElement") {
-		if v := s.viewOf(el); v != nil && v.kind == driver.KindScroll && !v.sc.config.Behavior.NoScroll {
-			chain = append(chain, v)
-		}
-	}
+// wheelTarget is the scroller under event e that a scroll of (dx, dy)
+// moves, and whether there is one.
+func (s *surface) wheelTarget(e js.Value, dx, dy float64) (scroller, bool) {
 	horizontal := math.Abs(dx) > math.Abs(dy)
 	d := dy
 	if horizontal {
 		d = dx
 	}
-	for _, v := range chain {
-		if v.sc.config.Horizontal == horizontal && v.canScroll(d) {
-			return v
+	var chain []scroller
+	var plain []js.Value // elements inside the next view that are no views
+	path := e.Call("composedPath")
+	for i := range path.Length() {
+		el := path.Index(i)
+		if el.Equal(s.host) {
+			break
+		}
+		v := s.viewOf(el)
+		if v == nil {
+			plain = append(plain, el)
+			continue
+		}
+		switch {
+		case v.component != nil:
+			for _, el := range plain {
+				if scrollsItself(el, horizontal) {
+					chain = append(chain, scroller{v: v, el: el, horizontal: horizontal, foreign: true})
+				}
+			}
+		case v.kind == driver.KindInput && v.editsLines():
+			chain = append(chain, scroller{v: v, el: v.inner})
+		case v.kind == driver.KindScroll && !v.sc.config.Behavior.NoScroll:
+			chain = append(chain, scroller{v: v, el: v.el, horizontal: v.sc.config.Horizontal})
+		}
+		plain = plain[:0]
+	}
+	for _, sc := range chain {
+		if sc.horizontal == horizontal && sc.canScroll(d) {
+			return sc, true
 		}
 	}
 	if !horizontal {
-		for _, v := range chain {
-			if v.sc.config.Horizontal && v.canScroll(dy) {
-				return v
+		for _, sc := range chain {
+			if sc.horizontal && sc.canScroll(dy) {
+				return sc, true
 			}
 		}
 	}
-	return nil
+	return scroller{}, false
 }
 
-// canScroll reports whether scroll view v can move by d along its axis.
-func (v *view) canScroll(d float64) bool {
+// editsLines reports whether input v shows a text of several lines the user scrolls, not the hidden one an editor types through.
+func (v *view) editsLines() bool {
+	return v.inner.Get("localName").String() == "textarea" && !inputShowsNothing(v.input.config) && v.inner.Get("value").String() != ""
+}
+
+// scrollsItself reports whether el, an element of the app's own, lets the user scroll it along the axis.
+func scrollsItself(el js.Value, horizontal bool) bool {
+	if el.Get("nodeType").Int() != 1 { // a shadow root
+		return false
+	}
+	prop := "overflowY"
+	if horizontal {
+		prop = "overflowX"
+	}
+	switch js.Global().Call("getComputedStyle", el).Get(prop).String() {
+	case "auto", "scroll":
+		return true
+	}
+	return false
+}
+
+// canScroll reports whether sc can move by d along its axis.
+func (sc scroller) canScroll(d float64) bool {
 	pos, size, seen := "scrollTop", "scrollHeight", "clientHeight"
-	if v.sc.config.Horizontal {
+	if sc.horizontal {
 		pos, size, seen = "scrollLeft", "scrollWidth", "clientWidth"
 	}
-	at := v.el.Get(pos).Float()
-	end := v.el.Get(size).Float() - v.el.Get(seen).Float()
+	at := sc.el.Get(pos).Float()
+	end := sc.el.Get(size).Float() - sc.el.Get(seen).Float()
 	return d < 0 && at > 0.5 || d > 0 && at < end-0.5
 }
 
-// snaps reports whether scroll view v stops at snap points.
-func (v *view) snaps() bool { return len(v.sc.markers) > 0 }
+// snaps reports whether v is a scroll view that stops at snap points.
+func (v *view) snaps() bool { return v.sc != nil && len(v.sc.markers) > 0 }
 
-// glide moves v by (dx, dy), gliding there when smooth or while it already
+// gliding is where v, a scroll view or an input, keeps its glide.
+func (v *view) gliding() **glide {
+	if v.input != nil {
+		return &v.input.glide
+	}
+	return &v.sc.glide
+}
+
+// glide moves to by (dx, dy), gliding there when smooth or while it already
 // glides, and ends its scroll once no more input comes for glideSettle.
-func (s *surface) glide(v *view, dx, dy float64, smooth bool) {
-	sc := v.sc
-	a := sc.glide
+func (s *surface) glide(to scroller, dx, dy float64, smooth bool) {
+	v, el := to.v, to.el
+	a := *v.gliding()
 	if a == nil {
-		a = &glide{to: [2]float64{v.el.Get("scrollLeft").Float(), v.el.Get("scrollTop").Float()}}
-		sc.glide = a
-		sc.driven++
+		a = &glide{el: el, to: [2]float64{el.Get("scrollLeft").Float(), el.Get("scrollTop").Float()}}
+		*v.gliding() = a
+		if v.sc != nil {
+			v.sc.driven++
+		}
 		a.step = js.FuncOf(func(_ js.Value, args []js.Value) any {
 			s.glideFrame(v, a, args[0].Float())
 			return nil
@@ -176,17 +255,17 @@ func (s *surface) glide(v *view, dx, dy float64, smooth bool) {
 			return nil
 		})
 	}
-	a.to[0] = min(max(a.to[0]+dx, 0), v.el.Get("scrollWidth").Float()-v.el.Get("clientWidth").Float())
-	a.to[1] = min(max(a.to[1]+dy, 0), v.el.Get("scrollHeight").Float()-v.el.Get("clientHeight").Float())
+	a.to[0] = min(max(a.to[0]+dx, 0), el.Get("scrollWidth").Float()-el.Get("clientWidth").Float())
+	a.to[1] = min(max(a.to[1]+dy, 0), el.Get("scrollHeight").Float()-el.Get("clientHeight").Float())
 	switch {
 	case a.frame.Truthy():
 	case !smooth:
-		v.el.Set("scrollLeft", a.to[0])
-		v.el.Set("scrollTop", a.to[1])
+		el.Set("scrollLeft", a.to[0])
+		el.Set("scrollTop", a.to[1])
 	default:
 		a.last = now()
 		// Where the glide is: browsers round the offsets they are given.
-		a.at = [2]float64{v.el.Get("scrollLeft").Float(), v.el.Get("scrollTop").Float()}
+		a.at = [2]float64{el.Get("scrollLeft").Float(), el.Get("scrollTop").Float()}
 		a.frame = js.Global().Call("requestAnimationFrame", a.step)
 	}
 	if a.timer.Truthy() {
@@ -205,8 +284,8 @@ func (s *surface) glideFrame(v *view, a *glide, t float64) {
 		x, y = a.to[0], a.to[1]
 	}
 	a.at = [2]float64{x, y}
-	v.el.Set("scrollLeft", x)
-	v.el.Set("scrollTop", y)
+	a.el.Set("scrollLeft", x)
+	a.el.Set("scrollTop", y)
 	a.frame = js.Undefined()
 	if !done {
 		a.frame = js.Global().Call("requestAnimationFrame", a.step)
@@ -218,16 +297,18 @@ func (s *surface) glideFrame(v *view, a *glide, t float64) {
 // settleGlide ends v's scroll once its glide is still and no input
 // comes.
 func (s *surface) settleGlide(v *view, a *glide) {
-	if a.frame.Truthy() || a.timer.Truthy() || v.sc.glide != a {
+	if a.frame.Truthy() || a.timer.Truthy() || *v.gliding() != a {
 		return
 	}
 	s.dropGlide(v)
-	s.ownEnd(v)
+	if v.sc != nil {
+		s.ownEnd(v)
+	}
 }
 
 // dropGlide stops v's glide where it is.
 func (s *surface) dropGlide(v *view) {
-	a := v.sc.glide
+	a := *v.gliding()
 	if a == nil {
 		return
 	}
@@ -239,8 +320,10 @@ func (s *surface) dropGlide(v *view) {
 	}
 	a.step.Release()
 	a.end.Release()
-	v.sc.glide = nil
-	v.sc.driven--
+	*v.gliding() = nil
+	if v.sc != nil {
+		v.sc.driven--
+	}
 }
 
 // stopGlide stops v's glide for a scroll command of the core's to

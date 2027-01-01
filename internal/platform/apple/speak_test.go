@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/ebitengine/purego/objc"
 
@@ -98,7 +99,24 @@ func TestHandleSpeakLifecycleAndAudioSession(t *testing.T) {
 	synthStop = func() { stopCalls++ }
 
 	// SpeakVoices answers without acquiring the audio session.
-	HandleSpeak(1, driver.SpeakRequest{Command: driver.SpeakVoices}, dispatch)
+	defer holdMainLoop()()
+	answered := make(chan driver.Event, 1)
+	onMain(func() {
+		returned := false
+		HandleSpeak(1, driver.SpeakRequest{Command: driver.SpeakVoices}, func(ev driver.Event) {
+			if !IsMainThread() || !returned {
+				t.Error("voice enumeration must complete in a later main thread turn")
+			}
+			answered <- ev
+		})
+		returned = true
+	})
+	select {
+	case ev := <-answered:
+		dispatch(ev)
+	case <-time.After(30 * time.Second):
+		t.Fatal("voice enumeration did not complete")
+	}
 	if acquires != 0 || activeHolds != 0 {
 		t.Fatalf("SpeakVoices touched audio session: acquires=%d active=%d", acquires, activeHolds)
 	}

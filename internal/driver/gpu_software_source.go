@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/internal/colorspace"
+	"github.com/nsgo-dev/nsgo/internal/exif"
 )
 
 // GPUSoftTextureSource holds the completion status of a GPUOpCreateTextureFromSource op on GPUSoftwareDevice.
@@ -81,7 +82,7 @@ func (d *GPUSoftwareDevice) execCreateTextureFromSource(op GPUResourceOp) GPUSof
 		res.Message = "decoded image has empty dimensions"
 		return res
 	}
-	lim := DefaultSoftwareGPULimits()
+	lim := d.limits
 	if decoded.Width > lim.MaxTextureDimension2D || decoded.Height > lim.MaxTextureDimension2D {
 		res.ErrorCode = GPUErrorInvalidDescriptor
 		res.Message = fmt.Sprintf("decoded texture %dx%d exceeds limit %d", decoded.Width, decoded.Height, lim.MaxTextureDimension2D)
@@ -187,6 +188,12 @@ func softLoadAndDecodeImage(src ImageSource, format GPUTextureFormat, alpha GPUA
 		draw.Draw(rgba, rgba.Rect, m, b.Min, draw.Src)
 		pix = rgba.Pix
 	}
+	if turn := exif.Orientation(bytes.NewReader(data)); turn > 1 {
+		upright := make([]byte, len(pix))
+		exif.OrientPixels(upright, pix, w, h, w*4, turn)
+		pix = upright
+		w, h = exif.UprightSize(w, h, turn)
+	}
 	if format.IsBGRA() {
 		for i := 0; i+3 < len(pix); i += 4 {
 			pix[i], pix[i+2] = pix[i+2], pix[i]
@@ -233,7 +240,9 @@ func softLoadSourceBytes(src ImageSource) ([]byte, string, error) {
 			if err != nil {
 				return nil, ImageNetwork, err
 			}
-			path = u.Path
+			if path, err = FileURLPath(u, runtime.GOOS == "windows"); err != nil {
+				return nil, ImageNetwork, err
+			}
 		}
 		if check := ImageSourceCheck(src); check != nil {
 			canonPath, err := ResolveLocalMediaPath(uri, runtime.GOOS == "windows")

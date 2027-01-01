@@ -38,6 +38,8 @@ type input struct {
 	applying, clipping, lineBreak bool
 	// hardwareReturn keeps a physical Return's unhandled UIKit edit from being matched again as an unmodified software-keyboard action.
 	hardwareReturn bool
+	// replacement is the word the keyboard last put another text in place of in a field with NoAutoCorrect, until the main thread's next turn.
+	replacement textReplacement
 	// caretDrag is a floating cursor reported as EventCaretDrag, begun at
 	// caretFrom and last at caretAt.
 	caretDrag          bool
@@ -370,6 +372,8 @@ func (v *view) setEditor(multiline bool) {
 		tv := objc.ID(classTextView).Send(selNew)
 		tv.Send(sel("setBackgroundColor:"), objc.ID(apple.Class("UIColor")).Send(sel("clearColor")))
 		tv.Send(sel("setTextContainerInset:"), edgeInsets{})
+		// As a scroll view's (newScroll): UIKit would add the safe area a field reaches into, such as the status bar's, as empty room above or below its text, and scroll offsets count from there.
+		tv.Send(sel("setContentInsetAdjustmentBehavior:"), 2) // never
 		tv.Send(sel("textContainer")).Send(sel("setLineFragmentPadding:"), 0.0)
 		tv.Send(selSetDeleg, v.native)
 		if d := textDropDelegate(); d != 0 && objc.Send[bool](tv, sel("respondsToSelector:"), sel("setTextDropDelegate:")) {
@@ -616,6 +620,28 @@ func (in *input) compose(composing bool, marked string, selRange *driver.TextRan
 	} else if apply {
 		in.replaceText(value)
 	}
+	if !composing {
+		in.selectLater()
+	}
+}
+
+// selectLater selects what the app set during a composition once UIKit is done with the edit that ended it, which leaves its own caret.
+func (in *input) selectLater() {
+	if !in.fs.HoldsSelection() {
+		return
+	}
+	apple.OnMain(func() {
+		if v := views[in.field]; v != nil && v.input == in {
+			in.selectHeld()
+		}
+	})
+}
+
+// selectHeld selects what the app set during a composition, if it has ended.
+func (in *input) selectHeld() {
+	if r, ok := in.fs.TakeSelection(); ok {
+		in.setSelection(r)
+	}
 }
 
 // replaceLater puts the app's text in the field once UIKit is done with the edit that cancelled a composition: it goes on to change the text by the ranges it had before. An edit or a value that comes first wins.
@@ -660,6 +686,7 @@ func (in *input) focusChanged(focused bool) {
 		v.surface.keepFocusedClear()
 	} else {
 		in.closeEditMenu()
+		in.undoReplacement()
 		in.compose(false, "", nil)
 		v.dispatch(driver.EventBlur)
 	}
@@ -687,6 +714,7 @@ func (in *input) returnPressed() {
 	if _, composing := in.markedText(); composing {
 		return
 	}
+	in.undoReplacement()
 	if in.takeSoftwareReturn() {
 		return
 	}
@@ -718,9 +746,7 @@ func (in *input) readonlyReturn(presses objc.ID) bool {
 	return taken
 }
 
-// shouldChange answers whether the editor may replace r with repl: Return
-// in a text view does what SubmitBehavior says, and an insertion is cut
-// to maxLength, the cut edit made here.
+// shouldChange answers whether the editor may replace r with repl: Return in a text view does what SubmitBehavior says, and an insertion is cut to maxLength, the cut edit made here, as is one after a text replacement that NoAutoCorrect undoes.
 func (in *input) shouldChange(r apple.NSRange, repl string) bool {
 	if in.applying || in.clipping {
 		return true
@@ -731,6 +757,12 @@ func (in *input) shouldChange(r apple.NSRange, repl string) bool {
 		}
 		return false
 	}
+	held := in.replacement
+	undone := held.endsAt(int(r.Location), int(r.Length), repl) && in.undoReplacement()
+	if undone {
+		r.Location = uint(held.start + driver.UTF16Len(held.was))
+	}
+	in.replacement = textReplacement{}
 	if in.multiline && repl == "\n" && !in.lineBreak {
 		if _, composing := in.markedText(); !composing {
 			if in.takeSoftwareReturn() {
@@ -746,22 +778,61 @@ func (in *input) shouldChange(r apple.NSRange, repl string) bool {
 		}
 	}
 	kept, ok, whole := in.fs.Insert(in.text(), int(r.Length), repl)
-	if whole {
+	in.holdReplacement(r, kept)
+	if whole && !undone {
 		return true
 	}
 	if ok && kept != "" {
-		f := in.field
-		begin := f.Send(sel("beginningOfDocument"))
-		from := f.Send(sel("positionFromPosition:offset:"), begin, int(r.Location))
-		to := f.Send(sel("positionFromPosition:offset:"), begin, int(r.Location+r.Length))
-		if from != 0 && to != 0 {
-			in.clipping = true
-			f.Send(sel("replaceRange:withText:"), f.Send(sel("textRangeFromPosition:toPosition:"), from, to), apple.NSString(kept))
-			in.clipping = false
-			in.changed()
-		}
+		in.edit(r, kept)
 	}
 	return false
+}
+
+// edit replaces r with text as an edit of the user's.
+func (in *input) edit(r apple.NSRange, text string) {
+	f := in.field
+	begin := f.Send(sel("beginningOfDocument"))
+	from := f.Send(sel("positionFromPosition:offset:"), begin, int(r.Location))
+	to := f.Send(sel("positionFromPosition:offset:"), begin, int(r.Location+r.Length))
+	if from == 0 || to == 0 {
+		return
+	}
+	in.clipping = true
+	f.Send(sel("replaceRange:withText:"), f.Send(sel("textRangeFromPosition:toPosition:"), from, to), apple.NSString(text))
+	in.clipping = false
+	in.changed()
+}
+
+// holdReplacement remembers that the keyboard puts repl in place of r, the word before the caret, in a field with NoAutoCorrect. iOS makes the text replacements of the user's settings whatever the autocorrection, and the trait that turns them off is private. It makes one and enters the key that ended the word in the same turn of the main thread, which tells it from a keyboard that composes by replacing letters, as the Vietnamese one does, and from dictation.
+func (in *input) holdReplacement(r apple.NSRange, repl string) {
+	if !in.fs.Config.NoAutoCorrect || r.Length == 0 || repl == "" {
+		return
+	}
+	if _, composing := in.markedText(); composing {
+		return
+	}
+	end := int(r.Location + r.Length)
+	if s, ok := in.selection(); !ok || s != (driver.TextRange{Start: end, End: end}) {
+		return
+	}
+	held := textReplacement{start: int(r.Location), was: textAt(in.text(), int(r.Location), int(r.Length)), now: repl}
+	in.replacement = held
+	apple.OnMain(func() {
+		if in.replacement == held {
+			in.replacement = textReplacement{}
+		}
+	})
+}
+
+// undoReplacement puts back the word of a text replacement the keyboard has just made, if its text is still there.
+func (in *input) undoReplacement() bool {
+	held := in.replacement
+	n := driver.UTF16Len(held.now)
+	if held.was == "" || textAt(in.text(), held.start, n) != held.now {
+		return false
+	}
+	in.edit(apple.NSRange{Location: uint(held.start), Length: uint(n)}, held.was)
+	return true
 }
 
 func inputShouldChange(self objc.ID, _ objc.SEL, _ objc.ID, r apple.NSRange, repl objc.ID) bool {
@@ -799,6 +870,7 @@ func (in *input) commitComposition() {
 	in.updatePlaceholder()
 	in.fs.Edited(in.text())
 	in.compose(false, "", nil)
+	in.selectHeld()
 }
 
 // insertText is ItemInsertText: replaces the current selection (or inserts at

@@ -13,6 +13,7 @@ order: 32
 - `Role`：它是什麼，比如 `core.RoleButton`、`RoleHeader`、`RoleCheckbox` 或 `RoleAdjustable`。
 - `Hint`：啟用它會做什麼。
 - `LabelFunc` 和 `HintFunc` 跟隨 訊號，比如語言切換。
+- `KeyShortcuts`（`KeyShortcutsFunc`）告訴螢幕閱讀器哪些按鍵會啟用控制項，寫法與 `cx.OnKey` 相同，多個可選快速鍵以空格隔開，比如 `"mod+k"` 或 `"3 f5"`。它不綁定按鍵，仍需呼叫 `cx.OnKey`。`base.Button`、`base.Toggle`、`base.Checkbox` 和 `base.MenuItem` 都有它，`ui` 中帶 `Shortcut` 的控制項會回報該快速鍵。macOS、Windows、Linux（GTK 4.18 以上）和網頁會回報它；iOS、Android 和其他平台沒有對應的屬性。
 
 ```go
 core.View{

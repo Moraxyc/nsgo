@@ -143,7 +143,7 @@ type Surface interface {
 	Wheel(at, delta driver.Point, mods driver.Modifiers) error
 	// Hover moves the mouse to at; a point outside the surface leaves it.
 	Hover(at driver.Point) error
-	// Type types text into the focused field, a key at a time.
+	// Type types text into the focused field, a key at a time and as given: a platform's keyboard that would correct or capitalize it does not.
 	Type(text string) error
 	// Compose has an input method compose text in the focused field
 	// through the platform's text input client, as one marks what it
@@ -222,6 +222,12 @@ type OpenLinksSurface interface {
 	OpenLinks(links []string)
 }
 
+// LeaveFieldSurface is a surface whose focused field Back leaves before it goes back.
+type LeaveFieldSurface interface {
+	// LeaveField takes the keyboard from the focused field and reports whether there was one.
+	LeaveField() bool
+}
+
 // MouseButtonSurface is a surface that presses one mouse button at a point and holds it (MouseDown), or lets it come up (MouseUp), with optional modifiers.
 type MouseButtonSurface interface {
 	MouseDown(at driver.Point, button driver.MouseButton, mods driver.Modifiers) error
@@ -233,6 +239,24 @@ type MouseButtonSurface interface {
 // press after at least hold has elapsed.
 type PressHoldSurface interface {
 	PressWhile(at driver.Point, hold time.Duration, mods driver.Modifiers, during func()) error
+}
+
+// Finger is one of the fingers of a touch: its Touch.ID and where it is on the surface.
+type Finger struct {
+	ID   int
+	X, Y driver.Points
+}
+
+// FingerSurface is a surface that puts fingers down and holds them there from one step to the next.
+type FingerSurface interface {
+	// Finger sends one event of a touch: fingers[index] lands (GestureBegan), moves (GestureChanged) or lifts (GestureEnded), with fingers all that are down, that one included. GestureCancelled takes every finger, as the system taking a touch does. The event is stamped after the touch's last one, however long the steps between them took, and what it had the platform report has reached the engine as Finger returns.
+	Finger(phase driver.GesturePhase, index int, fingers []Finger, after time.Duration) error
+}
+
+// EditMenuSurface is a surface that chooses an item of the system's touch edit menu an input opened with Ref.OpenEditMenu.
+type EditMenuSurface interface {
+	// ChooseEditAction chooses the item of action; for EditPaste it first puts clip on the system's clipboard.
+	ChooseEditAction(action driver.EditAction, clip driver.PasteEvent) error
 }
 
 // BlurWindowSurface is a surface whose window can lose focus in a test, releasing held keys and mouse buttons as the platform does on focus loss.
@@ -249,6 +273,22 @@ type TabBarSurface interface {
 type PlacedViewsSurface interface {
 	// PlacedViews returns the surface point of the top left of each of the views ids that the platform shows, leaving out the others.
 	PlacedViews(ids []driver.NodeID) (map[driver.NodeID]driver.Point, error)
+}
+
+// HeaderButtonSurface is a surface whose header shows buttons of the system in the place of the app's (driver.ScreenConfig.RightSymbols).
+type HeaderButtonSurface interface {
+	// HeaderButton returns the surface point of the middle of the system's button that stands for view id, and false while none shows.
+	HeaderButton(id driver.NodeID) (driver.Point, bool)
+}
+
+// TableSurface is a surface with the platform's own list (driver.TableComponent), which places its rows itself.
+type TableSurface interface {
+	// TableRows returns the frames, in the content of the list that view table is, of the rows that show, by their IDs, and the size of the content, and false while the list does not show.
+	TableRows(table driver.NodeID) (rows map[driver.NodeID]driver.Bounds, content driver.Size, shown bool)
+	// TableButton returns the surface point of the middle of the button that a swipe on a row of the list revealed for its action label.
+	TableButton(table driver.NodeID, label string) (driver.Point, bool)
+	// RunTableAction runs the swipe action label of a row of the list without a swipe, where the platform takes none from a test, as a physical iPhone does not. It returns false where a swipe opens the row.
+	RunTableAction(table, row driver.NodeID, label string) bool
 }
 
 // SplitSurface is a surface whose platform shows the app's split views itself, a collapsed one a column at a time, which the engine does not know: a UISplitViewController's.
@@ -417,6 +457,8 @@ type EnvironmentPin struct {
 	InterfaceOrientation *driver.Orientation
 	// Locale, the Locale option's, takes precedence over Full's locale.
 	Locale *string
+	// RemovableStorage, the RemovableStorage option's, takes precedence over Full's removable storage.
+	RemovableStorage *driver.RemovableStorage
 }
 
 // Pin applies the test's overrides to env as the platform reports it.
@@ -440,6 +482,10 @@ func Pin(env driver.Environment, p EnvironmentPin) driver.Environment {
 		env.LaunchedAtLogin, env.FrontmostApp, env.CanReadFrontmostApp = pin.LaunchedAtLogin, pin.FrontmostApp, pin.CanReadFrontmostApp
 		if pin.Network != nil {
 			env.Network = pin.Network
+		}
+		if pin.RemovableStorage != nil {
+			v := pin.RemovableStorage.Normalize()
+			env.RemovableStorage = &v
 		}
 		if pin.Displays != nil {
 			env.Displays, env.DisplayID = pin.Displays, pin.DisplayID
@@ -467,6 +513,10 @@ func Pin(env driver.Environment, p EnvironmentPin) driver.Environment {
 	}
 	if p.Locale != nil {
 		env.Locale = *p.Locale
+	}
+	if p.RemovableStorage != nil {
+		v := p.RemovableStorage.Normalize()
+		env.RemovableStorage = &v
 	}
 	if p.VerticalBarEdge != nil {
 		edge = *p.VerticalBarEdge
