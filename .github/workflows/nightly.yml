@@ -26,14 +26,14 @@ permissions:
 jobs:
   prepare:
     name: Compute the nightly version
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 5
     outputs:
       should_release: ${{ steps.version.outputs.should_release }}
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -148,7 +148,7 @@ jobs:
     name: Tag and publish the nightly release
     needs: [prepare, assets]
     if: ${{ needs.prepare.outputs.should_release == 'true' && needs.assets.result == 'success' }}
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 10
     # The only job that writes: it creates the tag and the prerelease.
     permissions:
@@ -203,7 +203,7 @@ jobs:
           set -euo pipefail
           gh release create "$TAG" --verify-tag --prerelease --title "NSGo $VERSION" --notes-file notes.md assets/*
       # setup-go reads the toolchain from go.mod, so the job checks out that file alone, without credentials, into src, which leaves the downloaded notes and assets alone.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1
         with:
           sparse-checkout: go.mod
           sparse-checkout-cone-mode: false

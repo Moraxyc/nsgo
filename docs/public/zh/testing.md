@@ -62,8 +62,8 @@ func TestMain(m *testing.M) {
 - **按下与输入**：`Press`、`DoublePress`、`LongPress`、`Type`、`Clear`、`Key("mod+a")`。
 - **指针**：`Hover`、`RightClick`、`Drag`、`DragTo`、`Touch`、`TouchWith`（带压力和倾斜的笔）、`Pan`、`Pinch`、`Wheel`、`Scroll`、`ScrollIntoView`。
 - **焦点**：`Focus`，然后 `Key("Return")`。
-- **菜单与提醒框**：`ChooseMenu`、`ChoosePopup`；在 iOS 的 `Environment` 下，`Press` 一个 `base.MenuButton` 会把它的菜单（`View.Menu`）作为 `app.PopupMenu` 打开，供 `ChoosePopup` 选择；`Alerts()` 列出提醒框，`Answer` 选择操作，`AnswerInput` 先往提醒框的文本框里输入；Windows、Linux 或手表的环境不显示文本框。未回答的提醒框会得到它的取消操作。
-- **窗口**：`Surfaces()` 列出窗口、面板和托盘图标；`Surface("title:Settings")` 操作其中一个。`CloseWindow` 和 `RequestQuit` 测试关闭。
+- **菜单与提醒框**：`ChooseMenu`、`ChoosePopup`；在 iOS 的 `Environment` 下，`Press` 一个 `base.MenuButton` 会把它的菜单（`View.Menu`）作为 `app.PopupMenu` 打开，供 `ChoosePopup` 选择，`LongPress` 和 `RightClick` 也会这样打开 `ui.ContextMenu` 在 `ui.Adapt.System` 下的系统右键菜单（`View.ContextMenu`）；`Alerts()` 列出提醒框，`Answer` 选择操作，`AnswerInput` 先往提醒框的文本框里输入；手表的环境不显示文本框。未回答的提醒框会得到它的取消操作。
+- **窗口**：`Surfaces()` 列出窗口、面板和托盘图标；`Surface("title:Settings")` 操作其中一个。`CloseWindow`、`RequestQuit` 和 `RequestRestart` 测试关闭和重启。
 - **系统**：`OpenLinks`、`ReceiveShare`、`DropFiles`、`DragFilesOut`，以及应用发出的请求，比如 `app.Shares`。
 - **保存文件**：在无窗口测试和 macOS、Windows、Linux 原生测试中，让 `app.SaveFile` 返回 `t.TempDir()` 下的路径。回调为 `nil` 或返回空路径时取消保存。即使应用拒绝了保存位置，`app.Saves` 也会记录请求。等操作完成后再检查写入的字节。
 - **更新**：无窗口模式下，`app.Update` 应答更新检查，`app.DownloadUpdate` 以进度和错误应答下载，`app.InstallPackage` 应答安装（[测试更新](#测试更新)）。
@@ -99,6 +99,7 @@ finish <- nil // 或返回错误，如取消下载时返回 context.Canceled
 app.WaitFor("text:Restart to update", 5*time.Second)
 ```
 
+- `app.HoldUpdates = true` 让每次检查保持进行中（`updater.Status(cx).Checking` 为 true），直到 `app.AnswerUpdate(core.UpdateCheck{...})` 应答它，用来查看按钮的忙碌状态。
 - 未设置 `DownloadUpdate` 时，每次下载都会立即成功。
 - `app.InstallPackage` 返回安装的错误，`app.Installs` 列出已安装的包，`app.Restarts` 统计 `updater.Install` 请求重启的次数。
 - `app.RequestQuit(false)` 模拟用户退出应用，会安装由 `updater.InstallOnQuit` 就绪的更新。
@@ -149,11 +150,32 @@ macOS 默认显示测试窗口。用 `nsgo test -target macos -offscreen` 可以
 - 在手机上，测试安装在你的应用旁边，结束后移除。
 - `-timeout` 设置每个测试的时限，默认三分钟。
 - `-env KEY=VALUE` 向测试传递环境变量，手机上也可以。
+- `NSGO_TEST_TIMEOUT_SCALE=4 nsgo test` 把 `WaitFor`、`WaitForGone`、`WaitUntil` 和 `nsgotest` 其他真实时间的上限延长到四倍，适合 CI 等较慢的机器，无窗口运行和所有目标都支持。条件一满足，等待仍会立即返回，应用的时钟也不受影响。`go test` 和 `-timeout` 各自的时限不变，等待较长时请一并调大。
 - `nsgotest.Measure()` 使用真实时钟以测量性能；`app.Mark` 标注读数，`nsgotest.ProcessMemory()` 读取内存。
 - 在网页视图中，`page.SendInput(core.WebClick(...))` 发送真实的点击和按键；`Env.CanSendWebInput` 说明平台支持哪些。
 - 在 Web 上，测试浏览器有假的麦克风和摄像头，并且不询问就允许。
 
 NSGo 的参数要放在目录之前：`nsgo test -target web ./app`。
+
+### 与 Web 测试一起运行服务器
+
+浏览器中的测试无法监听端口，测试页面每次运行也使用不同的空闲端口。如果测试需要一个会检查页面来源（origin）的服务器，让 `nsgo test` 来启动它：
+
+```sh
+nsgo test -target web -server 'go run ./cmd/testserver' ./app
+```
+
+命令在当前目录中运行，在加载任何测试之前启动，在最后一个测试结束后停止。命令从环境变量中读取以下两项，测试也可以用 `os.Getenv` 读取：
+
+- `NSGO_TEST_PAGE_ORIGIN`：测试页面的来源，如 `http://127.0.0.1:38343`；不用 `-server` 时，Web 测试也能读取
+- `NSGO_TEST_SERVER_ADDR`：要监听的地址，如 `127.0.0.1:40165`，每次运行都是空闲的，因此并行运行不会冲突
+
+```go
+origin := os.Getenv("NSGO_TEST_PAGE_ORIGIN")
+http.ListenAndServe(os.Getenv("NSGO_TEST_SERVER_ADDR"), game.Handler(game.AllowOrigins(origin)))
+```
+
+服务器接受连接后，测试才会开始。如果命令提前退出，或两分钟内没有开始监听，运行就会失败。
 
 ## 无窗口绘制
 
@@ -166,6 +188,12 @@ img, err := nsgotest.Render(app.Find("id:score").Drawing, core.Size{Width: 600, 
 - `nsgotest.PlatformTextEngine()` 在桌面上使用系统真实的文字度量。
 - `GPUReadPixels` 读取 GPU 视图的像素；软件 GPU 在同一架构上结果完全一致，跨机器比较时请留出少量容差。
 - `nsgotest.NoGPU()` 测试没有 GPU 时的回退。
+- `nsgotest.NoGPUCompute()` 让 GPU 视图只有 WebGL 2 和 OpenGL ES 3.0 在没有扩展时共有的能力和限制：没有计算着色器、压缩纹理和 16 位归一化纹理，只有一个颜色目标，32 位浮点纹理只能用 `textureLoad` 读取（用 `Device.SupportsFormatUsage` 查询）。
+- `nsgotest.EditGPUFeatures` 单独关闭某项能力并保留计算着色器，也能修改 `NoGPUCompute` 留下的能力：
+
+  ```go
+  nsgotest.EditGPUFeatures(func(f *nsgotest.GPUFeatures) { f.ExtendedFormats = false })
+  ```
 - `nsgotest.TranslateShader` 检查着色器能为每个后端编译。
 
 ## 小组件与实时活动

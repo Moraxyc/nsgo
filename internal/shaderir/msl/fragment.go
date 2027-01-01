@@ -1,7 +1,6 @@
 package msl
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/internal/shaderir"
@@ -22,67 +21,121 @@ func Fragment(p *shaderir.Program, name string) string {
 	}
 	c := &compileContext{structNames: map[string]string{}, library: true}
 
-	var lines []string
-	lines = append(lines, Prelude(), "", "{{.Structs}}")
+	var body strings.Builder
+	body.Grow(1024)
 	if len(lib.Uniforms) > 0 {
-		lines = append(lines, "", "struct Uniforms {")
+		body.WriteString("\nstruct Uniforms {\n")
 		for i, u := range lib.Uniforms {
-			lines = append(lines, fmt.Sprintf("\t%s;", c.varDecl(lib, &u, fmt.Sprintf("U%d", i), false)))
+			body.WriteByte('\t')
+			c.writeVarDeclPrefix(&body, lib, &u, false)
+			body.WriteString(" U")
+			writeInt(&body, i)
+			body.WriteString(";\n")
 		}
-		lines = append(lines, "};")
+		body.WriteString("};\n")
 	}
 	if len(lib.Privates) > 0 {
-		lines = append(lines, "", "struct Privates {")
+		body.WriteString("\nstruct Privates {\n")
 		for i, pv := range lib.Privates {
-			lines = append(lines, fmt.Sprintf("\t%s;", c.varDecl(lib, &pv, fmt.Sprintf("P%d", i), false)))
+			body.WriteByte('\t')
+			c.writeVarDeclPrefix(&body, lib, &pv, false)
+			body.WriteString(" P")
+			writeInt(&body, i)
+			body.WriteString(";\n")
 		}
-		lines = append(lines, "};")
+		body.WriteString("};\n")
 	}
-	lines = append(lines, "")
+	body.WriteByte('\n')
 	for _, f := range funcs {
-		lines = append(lines, c.function(lib, f, true)...)
+		c.writeFunction(&body, lib, f, true)
 	}
 	for _, f := range funcs {
-		lines = append(lines, "")
-		lines = append(lines, c.function(lib, f, false)...)
+		body.WriteByte('\n')
+		c.writeFunction(&body, lib, f, false)
 	}
 
 	// The entry point, under its name.
-	var params, args []string
+	body.WriteString("\nfloat4 ")
+	body.WriteString(name)
+	body.WriteByte('(')
+	needComma := false
 	if len(lib.Uniforms) > 0 {
-		params, args = append(params, "constant Uniforms& uniforms"), append(args, "uniforms")
+		body.WriteString("constant Uniforms& uniforms")
+		needComma = true
 	}
 	for i := 0; i < lib.TextureCount; i++ {
-		params, args = append(params, fmt.Sprintf("texture2d<float> T%d", i)), append(args, fmt.Sprintf("T%d", i))
-	}
-	if len(lib.Privates) > 0 {
-		args = append(args, "privates")
+		if needComma {
+			body.WriteString(", ")
+		}
+		body.WriteString("texture2d<float> T")
+		writeInt(&body, i)
+		needComma = true
 	}
 	for i, t := range entry.InParams {
-		n := "position"
-		if i > 0 {
-			n = fmt.Sprintf("v%d", i-1)
+		if needComma {
+			body.WriteString(", ")
 		}
-		params, args = append(params, c.varDecl(lib, &t, n, false)), append(args, n)
+		c.writeVarDeclPrefix(&body, lib, &t, false)
+		body.WriteByte(' ')
+		if i == 0 {
+			body.WriteString("position")
+		} else {
+			body.WriteByte('v')
+			writeInt(&body, i-1)
+		}
+		needComma = true
 	}
-	lines = append(lines, "", fmt.Sprintf("float4 %s(%s) {", name, strings.Join(params, ", ")))
+	body.WriteString(") {\n")
 	if len(lib.Privates) > 0 {
-		lines = append(lines, "\tPrivates privates = {};")
+		body.WriteString("\tPrivates privates = {};\n")
 	}
-	lines = append(lines,
-		fmt.Sprintf("\treturn F%d(%s);", entry.Index, strings.Join(args, ", ")),
-		"}")
-
-	ls := strings.Join(lines, "\n")
-	var st []string
-	for i, t := range c.structTypes {
-		st = append(st, fmt.Sprintf("struct S%d {", i))
-		for j, m := range t.Sub {
-			st = append(st, fmt.Sprintf("\t%s;", c.varDecl(lib, &m, fmt.Sprintf("M%d", j), false)))
+	body.WriteString("\treturn F")
+	writeInt(&body, entry.Index)
+	body.WriteByte('(')
+	needComma = false
+	if len(lib.Uniforms) > 0 {
+		body.WriteString("uniforms")
+		needComma = true
+	}
+	for i := 0; i < lib.TextureCount; i++ {
+		if needComma {
+			body.WriteString(", ")
 		}
-		st = append(st, "};")
+		body.WriteByte('T')
+		writeInt(&body, i)
+		needComma = true
 	}
-	ls = strings.ReplaceAll(ls, "{{.Structs}}", strings.Join(st, "\n"))
-	ls = collapseBlankLines(ls)
+	if len(lib.Privates) > 0 {
+		if needComma {
+			body.WriteString(", ")
+		}
+		body.WriteString("privates")
+		needComma = true
+	}
+	for i := range entry.InParams {
+		if needComma {
+			body.WriteString(", ")
+		}
+		if i == 0 {
+			body.WriteString("position")
+		} else {
+			body.WriteByte('v')
+			writeInt(&body, i-1)
+		}
+		needComma = true
+	}
+	body.WriteString(");\n}\n")
+
+	prelude := Prelude()
+	var out strings.Builder
+	out.Grow(len(prelude) + body.Len() + 256)
+	out.WriteString(prelude)
+	out.WriteString("\n\n")
+	if len(c.structTypes) > 0 {
+		c.writeStructDecls(&out, lib)
+	}
+	out.WriteString(body.String())
+
+	ls := collapseBlankLines(out.String())
 	return strings.TrimSpace(ls) + "\n"
 }

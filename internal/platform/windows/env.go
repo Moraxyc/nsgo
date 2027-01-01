@@ -15,6 +15,7 @@ import (
 	"unsafe"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
+	"github.com/nsgo-dev/nsgo/internal/syslocale"
 )
 
 // withCOMProbe ensures the calling OS thread has a COM apartment for WinRT or
@@ -108,13 +109,12 @@ var (
 	dwmapi = syscall.NewLazyDLL("dwmapi.dll")
 	shcore = syscall.NewLazyDLL("shcore.dll")
 
-	systemParametersInfoW    = user32.NewProc("SystemParametersInfoW")
-	getUserDefaultLocaleName = kernel32.NewProc("GetUserDefaultLocaleName")
-	getLocaleInfoEx          = kernel32.NewProc("GetLocaleInfoEx")
-	globalMemoryStatusEx     = kernel32.NewProc("GlobalMemoryStatusEx")
-	dwmSetWindowAttribute    = dwmapi.NewProc("DwmSetWindowAttribute")
-	enumDisplayMonitors      = user32.NewProc("EnumDisplayMonitors")
-	getDpiForMonitor         = shcore.NewProc("GetDpiForMonitor")
+	systemParametersInfoW = user32.NewProc("SystemParametersInfoW")
+	getLocaleInfoEx       = kernel32.NewProc("GetLocaleInfoEx")
+	globalMemoryStatusEx  = kernel32.NewProc("GlobalMemoryStatusEx")
+	dwmSetWindowAttribute = dwmapi.NewProc("DwmSetWindowAttribute")
+	enumDisplayMonitors   = user32.NewProc("EnumDisplayMonitors")
+	getDpiForMonitor      = shcore.NewProc("GetDpiForMonitor")
 
 	isWindowVisible          = user32.NewProc("IsWindowVisible")
 	getForegroundWindow      = user32.NewProc("GetForegroundWindow")
@@ -134,7 +134,6 @@ const (
 	localeSShortDate          = 0x001F
 	localeIMeasure            = 0x000D // 0 metric, 1 U.S.
 	localeReturnNumber        = 0x20000000
-	localeNameMaxLength       = 85
 	hcfHighContrastOn         = 0x00000001
 
 	dwmwaUseImmersiveDarkMode    = 20
@@ -170,7 +169,7 @@ func (w *window) environmentLazy() driver.Environment {
 
 func (w *window) buildEnvironment(lazy bool) driver.Environment {
 	readWheelSettings()
-	locale := userLocale()
+	locale := syslocale.System()
 	displays, displayID := w.displays()
 	probed := driver.EnvLazy(winProbed.Load())
 	var lazyMask driver.EnvLazy
@@ -697,7 +696,14 @@ func (w *window) reportFrameWindow() {
 	}
 	foreground, _, _ := getForegroundWindow.Call()
 	window := w.kind != driver.SurfaceTrayIcon
-	w.engine.SetFrameWindow(window && w.windowLifecycle() != driver.LifecycleBackground, window && (foreground == w.owner() || w.opensForeground()))
+	visible := window && w.windowLifecycle() != driver.LifecycleBackground
+	w.engine.SetFrameWindow(visible, window && (foreground == w.owner() || w.opensForeground()))
+	if visible != w.frameVisible {
+		w.frameVisible = visible
+		if ops := webViews.Load(); ops != nil {
+			ops.visibility(w)
+		}
+	}
 }
 
 // opensForeground reports whether the window waits for its first batch to show and become the foreground window (presentFirst), as it does in the active app.
@@ -805,17 +811,6 @@ func readWheelSettings() {
 			s.to.Store(n)
 		}
 	}
-}
-
-// userLocale returns the user's locale as a BCP 47 tag, such as "en-US".
-func userLocale() string {
-	var buf [localeNameMaxLength]uint16
-	if n, _, _ := getUserDefaultLocaleName.Call(uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf))); n == 0 {
-		return ""
-	}
-	// An alternate sort order follows an underscore, as in "de-DE_phoneb".
-	name, _, _ := strings.Cut(syscall.UTF16ToString(buf[:]), "_")
-	return name
 }
 
 // localeSettings reads the user's first weekday, short date, hour cycle and measurement system.

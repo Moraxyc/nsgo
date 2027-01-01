@@ -111,6 +111,8 @@ func TestCompressedFormatMetadataAndCapabilities(t *testing.T) {
 		gpu.FormatBC1RGBAUnormSRGB,
 		gpu.FormatBC3RGBAUnorm,
 		gpu.FormatBC3RGBAUnormSRGB,
+		gpu.FormatBC4RUnorm,
+		gpu.FormatBC5RGUnorm,
 		gpu.FormatBC6HRGBUfloat,
 		gpu.FormatBC6HRGBFloat,
 		gpu.FormatBC7RGBAUnorm,
@@ -119,6 +121,8 @@ func TestCompressedFormatMetadataAndCapabilities(t *testing.T) {
 		gpu.FormatETC2RGB8UnormSRGB,
 		gpu.FormatETC2RGBA8Unorm,
 		gpu.FormatETC2RGBA8UnormSRGB,
+		gpu.FormatEACR11Unorm,
+		gpu.FormatEACRG11Unorm,
 		gpu.FormatASTC4x4Unorm,
 		gpu.FormatASTC4x4UnormSRGB,
 	}
@@ -178,14 +182,18 @@ func TestCompressedFormatMetadataAndCapabilities(t *testing.T) {
 	}
 
 	// Device advertising only BC formats rejects ETC2 and ASTC with ErrUnsupported.
-	bcOnly := gpu.NewSoftwareRendererWithFeatures(16, 16, gpu.FormatUndefined, gpu.Features{
-		TextureCompressionBC: true,
-	}).Device()
+	bcOnly := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{Features: &gpu.Features{TextureCompressionBC: true}}).Device()
 	if !bcOnly.SupportsCompressedFormat(gpu.FormatBC1RGBAUnorm) {
 		t.Errorf("bcOnly should support BC1")
 	}
 	if !bcOnly.SupportsCompressedFormat(gpu.FormatBC6HRGBUfloat) || !bcOnly.SupportsCompressedFormat(gpu.FormatBC6HRGBFloat) {
 		t.Errorf("bcOnly should support BC6H")
+	}
+	if !bcOnly.SupportsCompressedFormat(gpu.FormatBC4RUnorm) || !bcOnly.SupportsCompressedFormat(gpu.FormatBC5RGUnorm) {
+		t.Errorf("bcOnly should support BC4 and BC5")
+	}
+	if bcOnly.SupportsCompressedFormat(gpu.FormatEACR11Unorm) || bcOnly.SupportsCompressedFormat(gpu.FormatEACRG11Unorm) {
+		t.Errorf("bcOnly should not support EAC")
 	}
 	if bcOnly.SupportsCompressedFormat(gpu.FormatETC2RGB8Unorm) {
 		t.Errorf("bcOnly should not support ETC2")
@@ -199,11 +207,9 @@ func TestCompressedFormatMetadataAndCapabilities(t *testing.T) {
 		t.Errorf("bcOnly CreateTexture(ETC2) got %v, want ErrUnsupported", err)
 	}
 
-	// A device without BC rejects BC6H as it does BC7.
-	etc2Only := gpu.NewSoftwareRendererWithFeatures(16, 16, gpu.FormatUndefined, gpu.Features{
-		TextureCompressionETC2: true,
-	}).Device()
-	for _, fm := range []gpu.TextureFormat{gpu.FormatBC7RGBAUnorm, gpu.FormatBC6HRGBUfloat, gpu.FormatBC6HRGBFloat} {
+	// A device without BC rejects its every format.
+	etc2Only := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{Features: &gpu.Features{TextureCompressionETC2: true}}).Device()
+	for _, fm := range []gpu.TextureFormat{gpu.FormatBC7RGBAUnorm, gpu.FormatBC4RUnorm, gpu.FormatBC5RGUnorm, gpu.FormatBC6HRGBUfloat, gpu.FormatBC6HRGBFloat} {
 		if _, err := etc2Only.CreateTexture(nil, gpu.TextureDesc{
 			Width: 4, Height: 4, Format: fm, Usage: gpu.TextureSampled,
 		}); !errors.Is(err, gpu.ErrUnsupported) {
@@ -630,9 +636,7 @@ func TestGPUTimingQueriesSoftwareAndHeadlessView(t *testing.T) {
 	})
 
 	t.Run("UnsupportedTimestampQueries", func(t *testing.T) {
-		sr := gpu.NewSoftwareRendererWithFeatures(16, 16, gpu.FormatUndefined, gpu.Features{
-			TimestampQueries: false,
-		})
+		sr := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{Features: &gpu.Features{TimestampQueries: false}})
 		dev := sr.Device()
 		if dev.Capabilities().TimestampQueries || dev.SupportsTimestampQueries() {
 			t.Fatalf("expected TimestampQueries == false")
@@ -746,6 +750,9 @@ func TestTextureFormatByteSize(t *testing.T) {
 		{"RG8Unorm", gpu.FormatRG8Unorm, 16, 8, 256},
 		{"R16Unorm", gpu.FormatR16Unorm, 16, 8, 256},
 		{"RG16Unorm", gpu.FormatRG16Unorm, 16, 8, 512},
+		{"RGBA16Unorm", gpu.FormatRGBA16Unorm, 16, 8, 1024},
+		{"R16Float", gpu.FormatR16Float, 16, 8, 256},
+		{"RG16Float", gpu.FormatRG16Float, 16, 8, 512},
 		{"RGBA8Unorm", gpu.FormatRGBA8Unorm, 512, 512, 512 * 512 * 4},
 		{"RGBA8UnormSRGB", gpu.FormatRGBA8UnormSRGB, 16, 8, 512},
 		{"BGRA8Unorm", gpu.FormatBGRA8Unorm, 16, 8, 512},
@@ -758,6 +765,8 @@ func TestTextureFormatByteSize(t *testing.T) {
 		{"BC1_RoundedBlocks", gpu.FormatBC1RGBAUnorm, 5, 5, 2 * 2 * 8},
 		{"BC7_ExactBlocks", gpu.FormatBC7RGBAUnorm, 8, 4, 2 * 1 * 16},
 		{"BC6HUfloat_RoundedBlocks", gpu.FormatBC6HRGBUfloat, 5, 5, 2 * 2 * 16},
+		{"BC4_RoundedBlocks", gpu.FormatBC4RUnorm, 5, 5, 2 * 2 * 8},
+		{"EACRG11_RoundedBlocks", gpu.FormatEACRG11Unorm, 5, 5, 2 * 2 * 16},
 		{"BC6HFloat_ExactBlocks", gpu.FormatBC6HRGBFloat, 8, 4, 2 * 1 * 16},
 	}
 	for _, tc := range otherCases {
@@ -806,9 +815,7 @@ func TestCreateTextureFromCompressedImage(t *testing.T) {
 	}
 
 	// 2. Device without ASTC support (BC-only) decodes level 0 once to RGBA8UnormSRGB.
-	bcSR := gpu.NewSoftwareRendererWithFeatures(32, 32, gpu.FormatUndefined, gpu.Features{
-		TextureCompressionBC: true,
-	})
+	bcSR := gpu.NewSoftwareRendererFromConfig(32, 32, gpu.SoftwareRendererConfig{Features: &gpu.Features{TextureCompressionBC: true}})
 	bcDev := bcSR.Device()
 	fbTex, err := bcDev.CreateTextureFromImage(nil, core.ImageSource{Compressed: comp}, gpu.TextureDesc{
 		Usage: gpu.TextureSampled | gpu.TextureCopyDst,
@@ -1132,7 +1139,7 @@ func TestCreateTextureFromImageRefusesBC6HWithoutBC(t *testing.T) {
 		t.Fatal(err)
 	}
 	src := core.ImageSource{Data: bc6hKTX2(gpu.FormatBC6HRGBUfloat, block)}
-	dev := gpu.NewSoftwareRendererWithFeatures(4, 4, gpu.FormatUndefined, gpu.Features{TextureCompressionASTC: true}).Device()
+	dev := gpu.NewSoftwareRendererFromConfig(4, 4, gpu.SoftwareRendererConfig{Features: &gpu.Features{TextureCompressionASTC: true}}).Device()
 	if dev.SupportsCompressedFormat(gpu.FormatBC6HRGBUfloat) {
 		t.Fatal("device without TextureCompressionBC supports BC6H")
 	}

@@ -48,6 +48,8 @@ ui.ContextMenu{Trigger: fileRow, Children: []core.Node{
 }}
 ```
 
+[`ui.SetAdapt`](../ui.md#適配裝置和視窗) 設了 `System` 時，iOS 顯示系統自己的右鍵選單：觸發器按選單的 `Style.CornerRadius` 圓角浮起，選單項（包括子選單）列在旁邊。系統不回報選單的開啟和關閉，所以設了 `Open`、`OnOpenChange`、`OnCancel` 或 `NoLongPress`，或者含有 iOS 畫不出的選單項時，保持 ui 的外觀。
+
 ## 鍵盤
 
 按 Esc 或點選外部關閉選單。方向鍵在選單項間移動，右方向鍵開啟子選單，回車選擇。

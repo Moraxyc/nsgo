@@ -23,6 +23,62 @@ func testNotaryProject(t *testing.T) *project {
 	return p
 }
 
+// TestNotarizingNeedsAnIdentityOnlyForMacOS builds with an ended context, which stops a build that passes the check before it writes anything.
+func TestNotarizingNeedsAnIdentityOnlyForMacOS(t *testing.T) {
+	const refusal = "notarizing needs sign.identity"
+	for _, credentials := range []struct{ name, key, yaml string }{
+		{"key", "key.p8", ""},
+		{"profile", "", "sign:\n  notarize: nsgo\n"},
+	} {
+		for _, c := range []struct {
+			name, build string
+			embed       bool
+			refused     bool
+		}{
+			{"web and Linux", "targets: [web, linux]", false, false},
+			{"Windows and Android", "targets: [windows, android]", false, false},
+			{"terminal", "targets: [tui_macos_arm64]", false, false},
+			{"embedded", "targets: [macos, android]", true, false},
+			{"macOS", "targets: [macos]", false, true},
+			{"universal", "targets: [macos_universal]", false, true},
+			{"macOS among others", "targets: [web, macos_x64, linux_x64]", false, true},
+			{"all", "targets: [all]", false, true},
+			// Without build.targets, a build is for macOS on every host.
+			{"default", "", false, true},
+		} {
+			t.Run(credentials.name+"/"+c.name, func(t *testing.T) {
+				for _, k := range notaryKeyEnv {
+					t.Setenv(k, "")
+				}
+				t.Setenv(notaryKeyEnv[0], credentials.key)
+				yaml := "name: App\nid: dev.example.app\n" + credentials.yaml
+				if c.build != "" {
+					yaml += "build:\n  " + c.build + "\n"
+				}
+				dir := t.TempDir()
+				writeFiles(t, dir, map[string]string{"nsgo.yaml": yaml, "go.mod": "module example.com/app\n", "main.go": "package main\n\nfunc main() {}\n"})
+				p, err := load(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				p.buildEmbed = c.embed
+				ctx, cancel := context.WithCancel(t.Context())
+				cancel()
+				err = buildAll(ctx, p)
+				if err == nil {
+					t.Fatal("a build with an ended context succeeded")
+				}
+				if refused := strings.Contains(err.Error(), refusal); refused != c.refused {
+					t.Errorf("buildAll = %v, want refused for notarizing: %v", err, c.refused)
+				}
+				if _, err := os.Stat(p.Build.Output); !os.IsNotExist(err) {
+					t.Errorf("the build wrote its output: %v", err)
+				}
+			})
+		}
+	}
+}
+
 func mountpointArg(args []string) string {
 	if i := slices.Index(args, "-mountpoint"); i >= 0 && i+1 < len(args) {
 		return args[i+1]

@@ -85,13 +85,13 @@ func (cs *compileState) shiftCount(pos token.Pos, op token.Token, c gconstant.Va
 	return uint(shift), true
 }
 
-func (cs *compileState) parseExpr(block *block, fname string, expr ast.Expr, markLocalVariableUsed bool) ([]shaderir.Expr, []shaderir.Type, []shaderir.Stmt, bool) {
+func (cs *compileState) parseExpr(block *block, fname string, expr ast.Expr, markLocalVariableUsed bool) ([]draftExpr, []shaderir.Type, []draftStmt, bool) {
 	switch e := expr.(type) {
 	case *ast.BasicLit:
 		switch e.Kind {
 		case token.INT:
 			// The type is not determined yet.
-			return []shaderir.Expr{
+			return []draftExpr{
 				{
 					Type:  shaderir.NumberExpr,
 					Const: gconstant.MakeFromLiteral(e.Value, e.Kind, 0),
@@ -99,7 +99,7 @@ func (cs *compileState) parseExpr(block *block, fname string, expr ast.Expr, mar
 			}, []shaderir.Type{{}}, nil, true
 		case token.FLOAT:
 			// The type is not determined yet.
-			return []shaderir.Expr{
+			return []draftExpr{
 				{
 					Type:  shaderir.NumberExpr,
 					Const: gconstant.MakeFromLiteral(e.Value, e.Kind, 0),
@@ -110,7 +110,7 @@ func (cs *compileState) parseExpr(block *block, fname string, expr ast.Expr, mar
 		}
 
 	case *ast.BinaryExpr:
-		var stmts []shaderir.Stmt
+		var stmts []draftStmt
 
 		// Parse LHS first for the order of the statements.
 		lhs, ts, ss, ok := cs.parseExpr(block, fname, e.X, markLocalVariableUsed)
@@ -163,7 +163,7 @@ func (cs *compileState) parseExpr(block *block, fname string, expr ast.Expr, mar
 		}
 
 		// Resolve untyped constants.
-		l, r, ok := shaderir.ResolveUntypedConstsForBinaryOp(op2, lhs[0].Const, rhs[0].Const, lhst, rhst)
+		l, r, ok := ResolveUntypedConstsForBinaryOp(op2, lhs[0].Const, rhs[0].Const, lhst, rhst)
 		if !ok {
 			cs.addError(e.Pos(), fmt.Sprintf("types don't match: %s %s %s", typeString(lhst, lhs[0].Const), op, typeString(rhst, rhs[0].Const)))
 			return nil, nil, nil, false
@@ -173,7 +173,7 @@ func (cs *compileState) parseExpr(block *block, fname string, expr ast.Expr, mar
 		// A shift of an untyped constant by a count that is not one is
 		// untyped (Expr.Untyped), as are operations of such shifts and
 		// untyped constants: their type comes from their context.
-		untypedInt := func(e *shaderir.Expr, t shaderir.Type) bool {
+		untypedInt := func(e *draftExpr, t shaderir.Type) bool {
 			return e.Untyped || e.Const != nil && t.Main == shaderir.None && e.Const.Kind() == gconstant.Int
 		}
 		shift := op2 == shaderir.LeftShift || op2 == shaderir.RightShift
@@ -226,7 +226,7 @@ func (cs *compileState) parseExpr(block *block, fname string, expr ast.Expr, mar
 			}
 		}
 
-		t, ok := shaderir.TypeFromBinaryOp(op2, lhst, rhst, lhs[0].Const, rhs[0].Const)
+		t, ok := TypeFromBinaryOp(op2, lhst, rhst, lhs[0].Const, rhs[0].Const)
 		if !ok {
 			cs.addError(e.Pos(), fmt.Sprintf("types don't match: %s %s %s", typeString(lhst, lhs[0].Const), op, typeString(rhst, rhs[0].Const)))
 			return nil, nil, nil, false
@@ -256,7 +256,7 @@ func (cs *compileState) parseExpr(block *block, fname string, expr ast.Expr, mar
 				v = gconstant.BinaryOp(lhs[0].Const, op, rhs[0].Const)
 			}
 
-			return []shaderir.Expr{
+			return []draftExpr{
 				{
 					Type:     shaderir.NumberExpr,
 					Const:    v,
@@ -271,21 +271,21 @@ func (cs *compileState) parseExpr(block *block, fname string, expr ast.Expr, mar
 			}
 		}
 
-		return []shaderir.Expr{
+		return []draftExpr{
 			{
 				Type:    shaderir.Binary,
 				Op:      op2,
-				Exprs:   []shaderir.Expr{lhs[0], rhs[0]},
+				Exprs:   []draftExpr{lhs[0], rhs[0]},
 				Untyped: untyped,
 			},
 		}, []shaderir.Type{t}, stmts, true
 
 	case *ast.CallExpr:
 		var (
-			args         []shaderir.Expr
+			args         []draftExpr
 			argts        []shaderir.Type
 			argPositions []token.Pos
-			stmts        []shaderir.Stmt
+			stmts        []draftStmt
 		)
 
 		// Parse the argument first for the order of the statements.
@@ -335,7 +335,7 @@ func (cs *compileState) parseExpr(block *block, fname string, expr ast.Expr, mar
 					cs.addError(argPositions[0], fmt.Sprintf("%s takes an array but %s", callee.BuiltinFunc, typeString(argts[0], args[0].Const)))
 					return nil, nil, nil, false
 				}
-				return []shaderir.Expr{
+				return []draftExpr{
 					{
 						Type:  shaderir.NumberExpr,
 						Const: gconstant.MakeInt64(int64(argts[0].Length)),
@@ -347,7 +347,7 @@ func (cs *compileState) parseExpr(block *block, fname string, expr ast.Expr, mar
 						cs.addError(argPositions[0], fmt.Sprintf("cannot convert %s to type bool", args[0].Const.String()))
 						return nil, nil, nil, false
 					}
-					return []shaderir.Expr{
+					return []draftExpr{
 						{
 							Type:  shaderir.NumberExpr,
 							Const: args[0].Const,
@@ -363,7 +363,7 @@ func (cs *compileState) parseExpr(block *block, fname string, expr ast.Expr, mar
 						cs.addError(argPositions[0], fmt.Sprintf("cannot convert %s to type int", args[0].Const.String()))
 						return nil, nil, nil, false
 					}
-					return []shaderir.Expr{
+					return []draftExpr{
 						{
 							Type:  shaderir.NumberExpr,
 							Const: v,
@@ -377,7 +377,7 @@ func (cs *compileState) parseExpr(block *block, fname string, expr ast.Expr, mar
 						cs.addError(argPositions[0], fmt.Sprintf("cannot convert %s to type uint", args[0].Const.String()))
 						return nil, nil, nil, false
 					}
-					return []shaderir.Expr{
+					return []draftExpr{
 						{
 							Type:     shaderir.NumberExpr,
 							Const:    v,
@@ -392,7 +392,7 @@ func (cs *compileState) parseExpr(block *block, fname string, expr ast.Expr, mar
 						cs.addError(argPositions[0], fmt.Sprintf("cannot convert %s to type float", args[0].Const.String()))
 						return nil, nil, nil, false
 					}
-					return []shaderir.Expr{
+					return []draftExpr{
 						{
 							Type:  shaderir.NumberExpr,
 							Const: v,
@@ -581,7 +581,7 @@ func (cs *compileState) parseExpr(block *block, fname string, expr ast.Expr, mar
 					cs.addError(e.Pos(), fmt.Sprintf("discard is available only in %s", cs.fragmentEntry))
 					return nil, nil, nil, false
 				}
-				stmts = append(stmts, shaderir.Stmt{
+				stmts = append(stmts, draftStmt{
 					Type: shaderir.Discard,
 				})
 				return nil, nil, stmts, true
@@ -960,10 +960,10 @@ func (cs *compileState) parseExpr(block *block, fname string, expr ast.Expr, mar
 					finalType = argts[0]
 				}
 			}
-			return []shaderir.Expr{
+			return []draftExpr{
 				{
 					Type:  shaderir.Call,
-					Exprs: append([]shaderir.Expr{callee}, args...),
+					Exprs: append([]draftExpr{callee}, args...),
 				},
 			}, []shaderir.Type{finalType}, stmts, true
 		}
@@ -1003,7 +1003,7 @@ func (cs *compileState) parseExpr(block *block, fname string, expr ast.Expr, mar
 			block.vars = append(block.vars, variable{
 				typ: p,
 			})
-			args = append(args, shaderir.Expr{
+			args = append(args, draftExpr{
 				Type:  shaderir.LocalVariable,
 				Index: idx,
 			})
@@ -1018,30 +1018,30 @@ func (cs *compileState) parseExpr(block *block, fname string, expr ast.Expr, mar
 
 			// The actual expression here is just a local variable that includes the result of the
 			// function call.
-			return []shaderir.Expr{
+			return []draftExpr{
 				{
 					Type:  shaderir.Call,
-					Exprs: append([]shaderir.Expr{callee}, args...),
+					Exprs: append([]draftExpr{callee}, args...),
 				},
 			}, []shaderir.Type{t}, stmts, true
 		}
 
 		// Even if the function doesn't return anything, calling the function should be done earlier to keep
 		// the evaluation order.
-		stmts = append(stmts, shaderir.Stmt{
+		stmts = append(stmts, draftStmt{
 			Type: shaderir.ExprStmt,
-			Exprs: []shaderir.Expr{
+			Exprs: []draftExpr{
 				{
 					Type:  shaderir.Call,
-					Exprs: append([]shaderir.Expr{callee}, args...),
+					Exprs: append([]draftExpr{callee}, args...),
 				},
 			},
 		})
 
 		// These local-variable expressions are used by callers of an outside function.
-		var exprs []shaderir.Expr
+		var exprs []draftExpr
 		for _, p := range outParams {
-			exprs = append(exprs, shaderir.Expr{
+			exprs = append(exprs, draftExpr{
 				Type:  shaderir.LocalVariable,
 				Index: p,
 			})
@@ -1056,7 +1056,7 @@ func (cs *compileState) parseExpr(block *block, fname string, expr ast.Expr, mar
 				cs.addError(e.Pos(), "cannot use _ as value")
 				return nil, nil, nil, false
 			}
-			return []shaderir.Expr{
+			return []draftExpr{
 				{
 					Type: shaderir.Blank,
 				},
@@ -1070,7 +1070,7 @@ func (cs *compileState) parseExpr(block *block, fname string, expr ast.Expr, mar
 			cs.addError(e.Pos(), fmt.Sprintf("function %s is used as a value without a call", e.Name))
 			return nil, nil, nil, false
 		}
-		return []shaderir.Expr{expr}, []shaderir.Type{t}, nil, true
+		return []draftExpr{expr}, []shaderir.Type{t}, nil, true
 
 	case *ast.ParenExpr:
 		return cs.parseExpr(block, fname, e.X, markLocalVariableUsed)
@@ -1122,10 +1122,10 @@ func (cs *compileState) parseExpr(block *block, fname string, expr ast.Expr, mar
 			return nil, nil, nil, false
 		}
 		swizzling, set := normalizeSwizzling(e.Sel.Name)
-		return []shaderir.Expr{
+		return []draftExpr{
 			{
 				Type: shaderir.FieldSelector,
-				Exprs: []shaderir.Expr{
+				Exprs: []draftExpr{
 					exprs[0],
 					{
 						Type:         shaderir.SwizzlingExpr,
@@ -1177,7 +1177,7 @@ func (cs *compileState) parseExpr(block *block, fname string, expr ast.Expr, mar
 			v := gconstant.UnaryOp(e.Op, exprs[0].Const, prec)
 			// Use the original type as it is.
 			// Keep the type untyped if the original expression is untyped (#2705).
-			return []shaderir.Expr{
+			return []draftExpr{
 				{
 					Type:     shaderir.NumberExpr,
 					Const:    v,
@@ -1214,7 +1214,7 @@ func (cs *compileState) parseExpr(block *block, fname string, expr ast.Expr, mar
 			cs.addError(e.Pos(), fmt.Sprintf("invalid operation: operator %s not defined on %s", e.Op, ts[0].String()))
 			return nil, nil, nil, false
 		}
-		return []shaderir.Expr{
+		return []draftExpr{
 			{
 				Type:    shaderir.Unary,
 				Op:      op,
@@ -1250,7 +1250,7 @@ func (cs *compileState) parseExpr(block *block, fname string, expr ast.Expr, mar
 			typ: t,
 		})
 
-		var stmts []shaderir.Stmt
+		var stmts []draftStmt
 		for i, e := range e.Elts {
 			exprs, ets, ss, ok := cs.parseExpr(block, fname, e, markLocalVariableUsed)
 			if !ok {
@@ -1293,12 +1293,12 @@ func (cs *compileState) parseExpr(block *block, fname string, expr ast.Expr, mar
 			}
 
 			stmts = append(stmts, ss...)
-			stmts = append(stmts, shaderir.Stmt{
+			stmts = append(stmts, draftStmt{
 				Type: shaderir.Assign,
-				Exprs: []shaderir.Expr{
+				Exprs: []draftExpr{
 					{
 						Type: shaderir.Index,
-						Exprs: []shaderir.Expr{
+						Exprs: []draftExpr{
 							{
 								Type:  shaderir.LocalVariable,
 								Index: idx,
@@ -1314,7 +1314,7 @@ func (cs *compileState) parseExpr(block *block, fname string, expr ast.Expr, mar
 			})
 		}
 
-		return []shaderir.Expr{
+		return []draftExpr{
 			{
 				Type:  shaderir.LocalVariable,
 				Index: idx,
@@ -1322,7 +1322,7 @@ func (cs *compileState) parseExpr(block *block, fname string, expr ast.Expr, mar
 		}, []shaderir.Type{t}, stmts, true
 
 	case *ast.IndexExpr:
-		var stmts []shaderir.Stmt
+		var stmts []draftStmt
 
 		// Parse the index first
 		exprs, its, ss, ok := cs.parseExpr(block, fname, e.Index, true)
@@ -1407,10 +1407,10 @@ func (cs *compileState) parseExpr(block *block, fname string, expr ast.Expr, mar
 			return nil, nil, nil, false
 		}
 
-		return []shaderir.Expr{
+		return []draftExpr{
 			{
 				Type: shaderir.Index,
-				Exprs: []shaderir.Expr{
+				Exprs: []draftExpr{
 					x,
 					idx,
 				},
@@ -1426,34 +1426,34 @@ func (cs *compileState) parseExpr(block *block, fname string, expr ast.Expr, mar
 // parseIdent resolves a non-blank identifier in the scope of block.
 //
 // A function name resolves to an expression without a type.
-func (cs *compileState) parseIdent(block *block, e *ast.Ident, markLocalVariableUsed bool) (shaderir.Expr, shaderir.Type, bool) {
+func (cs *compileState) parseIdent(block *block, e *ast.Ident, markLocalVariableUsed bool) (draftExpr, shaderir.Type, bool) {
 	if i, t, ok := block.findLocalVariable(e.Name, markLocalVariableUsed); ok {
-		return shaderir.Expr{
+		return draftExpr{
 			Type:  shaderir.LocalVariable,
 			Index: i,
 		}, t, true
 	}
 	if c, ok := block.findConstant(e.Name); ok {
-		return shaderir.Expr{
+		return draftExpr{
 			Type:     shaderir.NumberExpr,
 			Const:    c.value,
 			Unsigned: c.typ.Main == shaderir.Uint,
 		}, c.typ, true
 	}
 	if i, ok := cs.findFunction(e.Name); ok {
-		return shaderir.Expr{
+		return draftExpr{
 			Type:  shaderir.FunctionExpr,
 			Index: i,
 		}, shaderir.Type{}, true
 	}
 	if i, ok := cs.findUniformVariable(e.Name); ok {
-		return shaderir.Expr{
+		return draftExpr{
 			Type:  shaderir.UniformVariable,
 			Index: i,
 		}, cs.ir.Uniforms[i], true
 	}
 	if f, ok := shaderir.ParseBuiltinFunc(e.Name); ok {
-		return shaderir.Expr{
+		return draftExpr{
 			Type:        shaderir.BuiltinFuncExpr,
 			BuiltinFunc: f,
 		}, shaderir.Type{}, true
@@ -1461,45 +1461,45 @@ func (cs *compileState) parseIdent(block *block, e *ast.Ident, markLocalVariable
 	if i, ok := textureVariable(e.Name); ok {
 		if i >= cs.ir.TextureCount {
 			cs.addError(e.Pos(), fmt.Sprintf("texture index out of range: %s", e.Name))
-			return shaderir.Expr{}, shaderir.Type{}, false
+			return draftExpr{}, shaderir.Type{}, false
 		}
-		return shaderir.Expr{
+		return draftExpr{
 			Type:  shaderir.TextureVariable,
 			Index: i,
 		}, shaderir.Type{Main: shaderir.Texture}, true
 	}
 	if e.Name == "true" || e.Name == "false" {
-		return shaderir.Expr{
+		return draftExpr{
 			Type:  shaderir.NumberExpr,
 			Const: gconstant.MakeBool(e.Name == "true"),
 		}, shaderir.Type{Main: shaderir.Bool}, true
 	}
 	cs.addError(e.Pos(), fmt.Sprintf("unexpected identifier: %s", e.Name))
-	return shaderir.Expr{}, shaderir.Type{}, false
+	return draftExpr{}, shaderir.Type{}, false
 }
 
 // parseCallee resolves the callee of a call expression to a function expression.
-func (cs *compileState) parseCallee(block *block, e ast.Expr) (shaderir.Expr, bool) {
+func (cs *compileState) parseCallee(block *block, e ast.Expr) (draftExpr, bool) {
 	switch e := e.(type) {
 	case *ast.ParenExpr:
 		return cs.parseCallee(block, e.X)
 	case *ast.Ident:
 		if e.Name == "_" {
 			cs.addError(e.Pos(), "cannot use _ as value")
-			return shaderir.Expr{}, false
+			return draftExpr{}, false
 		}
 		expr, _, ok := cs.parseIdent(block, e, false)
 		if !ok {
-			return shaderir.Expr{}, false
+			return draftExpr{}, false
 		}
 		if expr.Type != shaderir.FunctionExpr && expr.Type != shaderir.BuiltinFuncExpr {
 			cs.addError(e.Pos(), fmt.Sprintf("function callee must be a function name but %s", e.Name))
-			return shaderir.Expr{}, false
+			return draftExpr{}, false
 		}
 		return expr, true
 	}
 	cs.addError(e.Pos(), fmt.Sprintf("function callee must be a function name but %s", e))
-	return shaderir.Expr{}, false
+	return draftExpr{}, false
 }
 
 // normalizeSwizzling returns s spelled in the xyzw set, and the set s is written in.
@@ -1547,7 +1547,7 @@ func isValidSwizzling(swizzling string, t shaderir.Type) bool {
 	}
 }
 
-func resolveConstKind(exprs []shaderir.Expr, ts []shaderir.Type) (kind gconstant.Kind, allConsts bool) {
+func resolveConstKind(exprs []draftExpr, ts []shaderir.Type) (kind gconstant.Kind, allConsts bool) {
 	if len(exprs) != len(ts) {
 		panic("not reached")
 	}
@@ -1615,7 +1615,7 @@ func resolveConstKind(exprs []shaderir.Expr, ts []shaderir.Type) (kind gconstant
 
 // integerKind returns the kind of integer, int or uint, of the typed ones
 // among args, int when none is typed.
-func integerKind(args []shaderir.Expr, argts []shaderir.Type) shaderir.BasicType {
+func integerKind(args []draftExpr, argts []shaderir.Type) shaderir.BasicType {
 	for i := range args {
 		if args[i].Const == nil && argts[i].Main == shaderir.Uint {
 			return shaderir.Uint

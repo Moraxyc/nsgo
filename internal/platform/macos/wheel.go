@@ -50,17 +50,37 @@ func (g *wheelGesture) clearBegan() {
 	}
 }
 
+// navTouch tracks indirect trackpad touches (NSTouch.normalizedPosition in
+// [0, 1] across the trackpad surface) so two-finger navigation swipes follow
+// physical finger travel independent of macOS scroll acceleration curves.
+type navTouch struct {
+	receiving bool
+	start     apple.CGPoint
+	current   apple.CGPoint
+	totalY    float64
+}
+
+func (t *navTouch) reset() {
+	*t = navTouch{}
+}
+
 // navSwipe tracks an unconsumed two-finger horizontal trackpad scroll gesture
 // with Chrome-style continuous progress in [0, 1] and release-to-commit
-// semantics: pulling past navSwipeCommit arms the gesture, pulling back
+// semantics: pulling past the commit threshold arms the gesture, pulling back
 // cancels smoothly, and releasing while armed commits Back or Forward.
+// On trackpads delivering NSTouch events, progress is measured from physical
+// normalized finger position (matching Chromium's HistorySwiper); touchless
+// devices (Magic Mouse, synthetic scroll events) fall back to scrollingDeltaX.
 type navSwipe struct {
-	active   bool
-	rejected bool
-	engaged  bool
-	dir      int // 0 = back (left edge), 1 = forward (right edge)
-	dx, dy   float64
-	progress float32
+	active     bool
+	rejected   bool
+	engaged    bool
+	useTouch   bool
+	unconsumed bool
+	inverted   bool
+	dir        int // 0 = back (left edge), 1 = forward (right edge)
+	dx, dy     float64
+	progress   float32
 }
 
 func (n *navSwipe) reset() {
@@ -68,17 +88,31 @@ func (n *navSwipe) reset() {
 }
 
 const (
+	// Touchless (Magic Mouse / synthetic scroll) thresholds in points.
 	navSwipeEngage          = 8.0
 	navSwipeCommit          = 120.0
 	navSwipeMaxProgress     = 1.0
 	navSwipeHorizontalRatio = 1.3
 	navSwipeVerticalReject  = 16.0
+
+	// Indirect trackpad NSTouch.normalizedPosition [0, 1] thresholds aligned
+	// with Chromium's chrome_render_widget_host_view_mac_history_swiper.mm.
+	navSwipeTouchEngage        = 0.002
+	navSwipeTouchCommit        = 0.08
+	navSwipeTouchVerticalMax   = 0.24
+	navSwipeTouchVerticalLower = 0.01
+	navSwipeTouchVerticalRatio = 1.3
+
+	nsTouchPhaseTouching = uint(1<<0 | 1<<1 | 1<<2)
+	nsTouchPhaseAny      = ^uint(0)
 )
 
 // wheels is what a surface's wheel events are doing.
 type wheels struct {
 	gesture *wheelGesture
-	// nav tracks two-finger horizontal navigation swipes from scrollWheel:.
+	// touch tracks live indirect trackpad touches across scrollWheel: phases.
+	touch navTouch
+	// nav tracks two-finger horizontal navigation swipes from scrollWheel: and NSTouch.
 	nav navSwipe
 	// navSwipeEnabledOverride lets unit tests override NSEvent.isSwipeTrackingFromScrollEventsEnabled.
 	navSwipeEnabledOverride *bool
@@ -225,6 +259,177 @@ func (s *surface) finishNavSwipe(phase uint) {
 	nav.reset()
 }
 
+// averageTouchPosition returns the mean NSTouch.normalizedPosition and count
+// of touches in event matching phase.
+func averageTouchPosition(event objc.ID, phase uint) (apple.CGPoint, int) {
+	touches := event.Send(sel("touchesMatchingPhase:inView:"), phase, objc.ID(0))
+	if touches == 0 {
+		return apple.CGPoint{}, 0
+	}
+	all := touches.Send(sel("allObjects"))
+	if all == 0 {
+		return apple.CGPoint{}, 0
+	}
+	n := int(objc.Send[uint](all, sel("count")))
+	if n == 0 {
+		return apple.CGPoint{}, 0
+	}
+	var sumX, sumY float64
+	for i := range n {
+		touch := all.Send(sel("objectAtIndex:"), uint(i))
+		pos := objc.Send[apple.CGPoint](touch, sel("normalizedPosition"))
+		sumX += pos.X
+		sumY += pos.Y
+	}
+	return apple.CGPoint{X: sumX / float64(n), Y: sumY / float64(n)}, n
+}
+
+func touchesBegan(self objc.ID, cmd objc.SEL, event objc.ID) {
+	v := views[self]
+	if v == nil || v.surface == nil || v.surface.embedded {
+		apple.Super(self, cmd, event)
+		return
+	}
+	s := v.surface
+	pos, count := averageTouchPosition(event, nsTouchPhaseAny)
+	if count == 0 {
+		return
+	}
+	s.handleTouchBegan(pos, count)
+}
+
+func touchesMoved(self objc.ID, cmd objc.SEL, event objc.ID) {
+	v := views[self]
+	if v == nil || v.surface == nil || v.surface.embedded {
+		apple.Super(self, cmd, event)
+		return
+	}
+	s := v.surface
+	pos, count := averageTouchPosition(event, nsTouchPhaseAny)
+	if count == 0 {
+		return
+	}
+	s.handleTouchMoved(pos)
+}
+
+func touchesEnded(self objc.ID, cmd objc.SEL, event objc.ID) {
+	v := views[self]
+	if v == nil || v.surface == nil || v.surface.embedded {
+		apple.Super(self, cmd, event)
+		return
+	}
+	s := v.surface
+	pos, count := averageTouchPosition(event, nsTouchPhaseAny)
+	remPos, remCount := averageTouchPosition(event, nsTouchPhaseTouching)
+	s.handleTouchEnded(pos, count, remPos, remCount)
+}
+
+func touchesCancelled(self objc.ID, cmd objc.SEL, event objc.ID) {
+	v := views[self]
+	if v == nil || v.surface == nil || v.surface.embedded {
+		apple.Super(self, cmd, event)
+		return
+	}
+	v.surface.handleTouchCancelled()
+}
+
+func (s *surface) handleTouchBegan(pos apple.CGPoint, count int) {
+	t := &s.wheels.touch
+	t.receiving = true
+	// If a third finger joins an active two-finger swipe (e.g. transitioning
+	// into a system three-finger gesture), cancel cleanly rather than jumping.
+	if s.wheels.nav.engaged && count >= 3 {
+		s.cancelNavSwipe()
+		s.wheels.nav.rejected = true
+	}
+	t.start = pos
+	t.current = pos
+	t.totalY = 0
+}
+
+func (s *surface) handleTouchMoved(pos apple.CGPoint) {
+	t := &s.wheels.touch
+	if !t.receiving {
+		t.receiving = true
+		t.start = pos
+		t.current = pos
+		t.totalY = 0
+		return
+	}
+	t.totalY += math.Abs(pos.Y - t.current.Y)
+	t.current = pos
+	s.updateNavSwipeFromTouch()
+}
+
+func (s *surface) handleTouchEnded(pos apple.CGPoint, count int, remPos apple.CGPoint, remCount int) {
+	t := &s.wheels.touch
+	if t.receiving && count > 0 {
+		t.totalY += math.Abs(pos.Y - t.current.Y)
+		t.current = pos
+	}
+	nav := &s.wheels.nav
+	if nav.active && !nav.rejected && nav.useTouch && nav.engaged {
+		dx := t.current.X - t.start.X
+		if navSwipeTouchShouldCancel(dx, t.totalY) {
+			s.cancelNavSwipe()
+		} else {
+			nav.progress = navSwipeTouchProgress(dx, nav.dir, nav.inverted)
+			s.finishNavSwipe(phaseEnded)
+		}
+	}
+	if remCount > 0 {
+		t.receiving = true
+		t.start = remPos
+		t.current = remPos
+		t.totalY = 0
+	} else {
+		t.reset()
+	}
+}
+
+func (s *surface) handleTouchCancelled() {
+	s.wheels.touch.reset()
+	if s.wheels.nav.active && s.wheels.nav.useTouch {
+		s.finishNavSwipe(phaseCancelled)
+	}
+}
+
+func (s *surface) updateNavSwipeFromTouch() {
+	nav := &s.wheels.nav
+	t := &s.wheels.touch
+	if s.embedded || s.engine == nil || !nav.active || nav.rejected || !nav.useTouch || !t.receiving {
+		return
+	}
+	dx := t.current.X - t.start.X
+	if navSwipeTouchShouldCancel(dx, t.totalY) {
+		s.cancelNavSwipe()
+		nav.rejected = true
+		return
+	}
+	if !nav.engaged {
+		if !nav.unconsumed || math.Abs(dx) < navSwipeTouchEngage {
+			return
+		}
+		nav.engaged = true
+		nav.dir = navSwipeTouchDirection(dx, nav.inverted)
+		nav.progress = navSwipeTouchProgress(dx, nav.dir, nav.inverted)
+		s.engine.Dispatch(driver.Event{
+			Kind:  driver.EventSwipeNav,
+			Phase: driver.GestureBegan,
+			Index: nav.dir,
+			Value: nav.progress,
+		})
+		return
+	}
+	nav.progress = navSwipeTouchProgress(dx, nav.dir, nav.inverted)
+	s.engine.Dispatch(driver.Event{
+		Kind:  driver.EventSwipeNav,
+		Phase: driver.GestureChanged,
+		Index: nav.dir,
+		Value: nav.progress,
+	})
+}
+
 // trackNavSwipe observes trackpad scrollWheel phases after scroll/wheel routing,
 // emitting continuous EventSwipeNav progress while fingers move and committing
 // EventBack or EventForward on release when progress >= 1.0.
@@ -250,6 +455,8 @@ func (s *surface) trackNavSwipe(event objc.ID, owned bool) {
 			return
 		}
 		nav.active = true
+		nav.inverted = objc.Send[bool](event, sel("isDirectionInvertedFromDevice"))
+		nav.useTouch = s.wheels.touch.receiving
 	}
 	if phase&(phaseEnded|phaseCancelled) != 0 {
 		s.finishNavSwipe(phase)
@@ -268,6 +475,15 @@ func (s *surface) trackNavSwipe(event objc.ID, owned bool) {
 	if sdx == 0 && sdy == 0 {
 		return
 	}
+	if nav.useTouch && s.wheels.touch.receiving {
+		if !nav.engaged && math.Abs(sdy) > math.Abs(sdx) {
+			return
+		}
+		nav.unconsumed = true
+		s.updateNavSwipeFromTouch()
+		return
+	}
+	nav.unconsumed = true
 	nav.dx += sdx
 	nav.dy += sdy
 	adx, ady := math.Abs(nav.dx), math.Abs(nav.dy)
@@ -318,6 +534,45 @@ func navSwipeProgress(dx float64, dir int) float32 {
 		p = navSwipeMaxProgress
 	}
 	return float32(p)
+}
+
+func navSwipeTouchDirection(dx float64, inverted bool) int {
+	if (dx > 0) == inverted {
+		return 0 // back (left edge)
+	}
+	return 1 // forward (right edge)
+}
+
+func navSwipeTouchProgress(dx float64, dir int, inverted bool) float32 {
+	signed := dx
+	if dir == 0 {
+		signed = -signed
+	}
+	if inverted {
+		signed = -signed
+	}
+	if signed <= 0 {
+		return 0
+	}
+	p := signed / navSwipeTouchCommit
+	if p > navSwipeMaxProgress {
+		p = navSwipeMaxProgress
+	}
+	return float32(p)
+}
+
+func navSwipeTouchShouldCancel(dx, totalY float64) bool {
+	adx := math.Abs(dx)
+	if totalY > 2*adx {
+		return true
+	}
+	if totalY*navSwipeTouchVerticalRatio > adx && totalY > navSwipeTouchVerticalLower {
+		return true
+	}
+	if totalY > navSwipeTouchVerticalMax {
+		return true
+	}
+	return false
 }
 
 func (in *input) clearPendingBegan() {
@@ -567,7 +822,7 @@ func (s *surface) scrollTarget(dx, dy driver.Points) *view {
 		along = along || v.along(horizontal)
 	}
 	for _, v := range s.wheels.chain {
-		if (!along || v.along(horizontal)) && v.canScroll(dx, dy) {
+		if (v.along(horizontal) || (!horizontal && !along)) && v.canScroll(dx, dy) {
 			return v
 		}
 	}

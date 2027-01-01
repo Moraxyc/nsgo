@@ -2,6 +2,7 @@ package dev.oneo.nsgo;
 
 final class Text {
     static boolean coverage;
+    static boolean opaque;
     static final class Shadow {
         final int color;
         final float dx, dy, radius;

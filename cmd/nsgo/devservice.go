@@ -115,7 +115,7 @@ func (ds *devServices) stop() {
 
 // start runs the service and waits until its ready probe answers, or for no probe returns once it runs. A service that exits first fails with its exit.
 func (s *devService) start(ctx context.Context) error {
-	proc, err := startServiceProcess(s.cfg.Run, s.dir, s.out)
+	proc, err := startServiceProcess(s.cfg.Run, s.dir, nil, s.out)
 	if err != nil {
 		return err
 	}
@@ -217,9 +217,9 @@ func (s *devService) restart(ctx context.Context) {
 	step.done("restarted "+s.cfg.Name, "")
 }
 
-// startServiceProcess runs the command line run in dir through the system's shell, in a watched process group of its own, its output going to out.
-func startServiceProcess(run, dir string, out *prefixWriter) (*serviceProcess, error) {
-	w, err := startWatchedServiceProcess(run, dir, out, out)
+// startServiceProcess runs the command line run in dir, with env added to the tool's environment, through the system's shell, in a watched process group of its own, its output going to out.
+func startServiceProcess(run, dir string, env []string, out *prefixWriter) (*serviceProcess, error) {
+	w, err := startWatchedServiceProcess(run, dir, env, out, out)
 	if err != nil {
 		return nil, err
 	}
@@ -281,7 +281,7 @@ func devServiceReady(ctx context.Context, ready, dir string) bool {
 
 // devServiceReadyRun runs the ready command line run in dir, in a watched process group of its own as a service is, and reports whether it exits 0 within 10 seconds; its output is dropped, as it fails until the service is up.
 func devServiceReadyRun(ctx context.Context, run, dir string) bool {
-	proc, err := startWatchedServiceProcess(run, dir, nil, nil)
+	proc, err := startWatchedServiceProcess(run, dir, nil, nil, nil)
 	if err != nil {
 		return false
 	}

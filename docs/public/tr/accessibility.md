@@ -13,6 +13,7 @@ order: 32
 - `Role`: ne olduğu; örneğin `core.RoleButton`, `RoleHeader`, `RoleCheckbox` veya `RoleAdjustable`.
 - `Hint`: etkinleştirmenin ne yaptığı.
 - `LabelFunc` ve `HintFunc`, dil değişikliği gibi sinyalleri izler.
+- `KeyShortcuts` (`KeyShortcutsFunc`), ekran okuyucuya denetimi hangi tuşların etkinleştirdiğini bildirir; `cx.OnKey` ile aynı biçimde, seçenekler arasında boşlukla yazılır, örneğin `"mod+k"` veya `"3 f5"`. Hiçbir tuşu bağlamaz: `cx.OnKey` işlevini de çağırın. `base.Button`, `base.Toggle`, `base.Checkbox` ve `base.MenuItem` bunu alır; `Shortcut` alanı olan `ui` denetimleri o kısayolu bildirir. macOS, Windows, Linux (GTK 4.18 ve sonrası) ve web bunu bildirir; iOS, Android ve diğer platformlarda bunun için bir özellik yoktur.
 
 ```go
 core.View{

@@ -72,6 +72,8 @@ type decor struct {
 	// filtered says the layer has Core Animation filters on iOS
 	// (layoutFilters), which a style without them takes off.
 	filtered bool
+	// faded says a filter scaled the layer's opacity on iOS (layoutFilters), which a style without that filter gives back.
+	faded bool
 	// keyframes is the animation the layer runs, made for a box of
 	// keyframedAt and base opacity keyframedOpacity, begun at keyframedSince on Core Animation's clock.
 	keyframes        driver.KeyframeAnimation
@@ -966,6 +968,23 @@ func (d *decor) layoutMask(p *driver.GradientPaint, w, h float64) {
 	paintGradient(d.mask, p, w, h)
 }
 
+// scalesAlphaOnly reports whether m changes nothing but the alpha.
+func scalesAlphaOnly(m driver.ColorMatrix) bool {
+	m[18] = 1
+	return m == driver.IdentityColorMatrix
+}
+
+// LayerOpacity is the opacity a UIView's layer shows vs with: its own times that of its filters where layoutFilters draws them as the layer's opacity.
+func LayerOpacity(vs *driver.ViewStyle) float32 {
+	if vs.Effects == nil || len(vs.Effects.Filters) == 0 {
+		return vs.Opacity
+	}
+	if m, color, _, _ := driver.SplitFilters(vs.Effects.Filters); color && scalesAlphaOnly(m) {
+		return vs.Opacity * m[18]
+	}
+	return vs.Opacity
+}
+
 // layoutFilters gives the layer its filters: Core Image filters on
 // macOS, where the view must use Core Image filters (UsesFilters), and
 // Core Animation's own on iOS, whose layers take no Core Image filters.
@@ -976,11 +995,9 @@ func (d *decor) layoutFilters(layer objc.ID, filters []driver.Filter) {
 	if runtime.GOOS == "ios" {
 		// A color matrix that only scales alpha is the layer's opacity,
 		// which needs no offscreen pass.
-		if color && m[0] == 1 && m[6] == 1 && m[12] == 1 && m[4] == 0 && m[9] == 0 && m[14] == 0 &&
-			m[1] == 0 && m[2] == 0 && m[3] == 0 && m[5] == 0 && m[7] == 0 && m[8] == 0 &&
-			m[10] == 0 && m[11] == 0 && m[13] == 0 && m[15] == 0 && m[16] == 0 && m[17] == 0 && m[19] == 0 {
-			layer.Send(selSetOpacity, float32(d.vs.Opacity*m[18]))
-			color = false
+		if faded := color && scalesAlphaOnly(m); faded || d.faded {
+			layer.Send(selSetOpacity, LayerOpacity(&d.vs))
+			color, d.faded = color && !faded, faded
 		}
 		if !color && blur == 0 && !d.filtered {
 			return

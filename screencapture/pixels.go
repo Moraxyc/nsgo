@@ -1,6 +1,7 @@
 package screencapture
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"image"
@@ -10,7 +11,15 @@ import (
 // rgbaToBGRA swaps the red and blue channels of tightly packed 32-bit RGBA
 // pixels in place to produce BGRA bytes.
 func rgbaToBGRA(pixels []byte) {
-	for i := 0; i+3 < len(pixels); i += 4 {
+	i := 0
+	for ; i+15 < len(pixels); i += 16 {
+		s := pixels[i : i+16 : i+16]
+		s[0], s[2] = s[2], s[0]
+		s[4], s[6] = s[6], s[4]
+		s[8], s[10] = s[10], s[8]
+		s[12], s[14] = s[14], s[12]
+	}
+	for ; i+3 < len(pixels); i += 4 {
 		pixels[i], pixels[i+2] = pixels[i+2], pixels[i]
 	}
 }
@@ -54,17 +63,43 @@ func copyAndScaleBGRA(src []byte, srcStride, srcW, srcH int, crop image.Rectangl
 	}
 
 	// Nearest-neighbor scaling for fast real-time screen frame resizing.
+	// Precompute source X byte offsets once to avoid per-pixel divisions.
+	var stackXMap [2048]uint32
+	var xMap []uint32
+	if dstW <= len(stackXMap) {
+		xMap = stackXMap[:dstW]
+	} else {
+		xMap = make([]uint32, dstW)
+	}
+	for dx := range dstW {
+		xMap[dx] = uint32((crop.Min.X + (dx*cw)/dstW) * 4)
+	}
+	srcRowLen := srcW * 4
+	prevSY := -1
 	for dy := range dstH {
 		sy := crop.Min.Y + (dy*ch)/dstH
-		sRow := src[sy*srcStride:]
-		dRow := dst[dy*dstStride:]
-		for dx := range dstW {
-			sx := (crop.Min.X + (dx*cw)/dstW) * 4
+		dOff := dy * dstStride
+		dRow := dst[dOff : dOff+dstStride : dOff+dstStride]
+		if sy == prevSY {
+			prevOff := (dy - 1) * dstStride
+			copy(dRow, dst[prevOff:prevOff+dstStride])
+			continue
+		}
+		prevSY = sy
+		sOff := sy * srcStride
+		sRow := src[sOff : sOff+srcRowLen : sOff+srcRowLen]
+		dx := 0
+		for ; dx+3 < dstW; dx += 4 {
+			xm := xMap[dx : dx+4 : dx+4]
+			d := dRow[dx*4 : dx*4+16 : dx*4+16]
+			binary.LittleEndian.PutUint32(d[0:4], binary.LittleEndian.Uint32(sRow[xm[0]:]))
+			binary.LittleEndian.PutUint32(d[4:8], binary.LittleEndian.Uint32(sRow[xm[1]:]))
+			binary.LittleEndian.PutUint32(d[8:12], binary.LittleEndian.Uint32(sRow[xm[2]:]))
+			binary.LittleEndian.PutUint32(d[12:16], binary.LittleEndian.Uint32(sRow[xm[3]:]))
+		}
+		for ; dx < dstW; dx++ {
 			do := dx * 4
-			dRow[do] = sRow[sx]
-			dRow[do+1] = sRow[sx+1]
-			dRow[do+2] = sRow[sx+2]
-			dRow[do+3] = sRow[sx+3]
+			binary.LittleEndian.PutUint32(dRow[do:do+4], binary.LittleEndian.Uint32(sRow[xMap[dx]:]))
 		}
 	}
 	return dst, dstStride, dstW, dstH

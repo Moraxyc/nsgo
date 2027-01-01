@@ -19,8 +19,9 @@ core.Scroll{Style: core.Style{FlexGrow: 1}, Children: []core.Node{
 
 - `Behavior` задаёт постраничную прокрутку, привязку, отскок и момент скрытия клавиатуры.
 - `OnRefresh` и `Refreshing` добавляют «потянуть для обновления».
+- `OnLoadMore` срабатывает у конца, чтобы загрузить следующую страницу, но не пока `LoadingMore` возвращает true.
 - `MinZoomScale` и `MaxZoomScale` разрешают масштабирование щипком.
-- `OnScroll` сообщает смещение; `Ref` прокручивает из кода через `ScrollTo`, `ScrollToEnd` и `ScrollBy`.
+- `OnScroll` сообщает смещение; `Ref` прокручивает из кода через `ScrollTo`, `ScrollToEnd` и `ScrollBy`, а к строке `core.Each` — через `RevealKey`.
 
 ```go
 page := core.Scroll{
@@ -64,6 +65,10 @@ core.List{
 core.List{Ref: list, Count: count, EstimatedSize: 64, Row: row, OnLoadMore: loadMore,
 	StickyHeaderIndices: headers(cx), Footer: core.View{Style: core.Style{Height: core.Pt(24)}}}
 ```
+
+## Группированные списки
+
+`ui.FormList` показывает строки на карточках, в разделах с заголовками, например настройки или элементы по дням, а на iOS — как собственную таблицу системы, когда включён `ui.Adapt.System`: [страница строк](forms.md#страница-строк).
 
 ## Таблицы
 

@@ -87,7 +87,7 @@ func TestHiddenSpansSkippedJava(t *testing.T) {
 		writeTextPrepare(&input, &tc.at, 0)
 	}
 
-	out := runJavaAlgorithm(t, "hiddenspan", "HiddenSpanCheck", input.buf, "Text", "TextNode", "Protocol", "FontFallback", "RasterScale", "TextCopy")
+	out := runJavaAlgorithm(t, "hiddenspan", "HiddenSpanCheck", input.buf, "Text", "LineBoxes", "LineWrap", "TextNode", "Protocol", "FontFallback", "RasterScale", "TextCopy")
 	r := reader{out}
 	for _, tc := range cases {
 		w, h := r.float(), r.float()
@@ -157,5 +157,23 @@ func TestTextPrepareAppendsIndent(t *testing.T) {
 	}
 	if got := r.u32(); got != 7 {
 		t.Errorf("surface ID = %d, want 7", got)
+	}
+}
+
+// TestTextPrepareAppendsLineBreak checks that TEXT_PREPARE sends where lines break after the indent, which it then always has, and nothing for text that breaks where Android does.
+func TestTextPrepareAppendsLineBreak(t *testing.T) {
+	plain := driver.AttributedText{Text: "one", Style: driver.TextStyle{Font: driver.Font{Size: 16, Weight: 400}}}
+	broken := plain
+	broken.Style.LineBreak = driver.LineBreakAnywhere
+	var old, now writer
+	writeTextPrepare(&old, &plain, 7)
+	writeTextPrepare(&now, &broken, 7)
+	const surface = 4
+	if len(now.buf) != len(old.buf)+5 || !slices.Equal(now.buf[:len(old.buf)-surface], old.buf[:len(old.buf)-surface]) {
+		t.Fatalf("a line break changed the payload before its end")
+	}
+	r := reader{now.buf[len(old.buf)-surface:]}
+	if indent, b, id := r.points(), r.byte(), r.u32(); indent != 0 || b != byte(driver.LineBreakAnywhere) || id != 7 {
+		t.Errorf("indent %v, line break %d, surface ID %d, want 0, %d, 7", indent, b, id, driver.LineBreakAnywhere)
 	}
 }

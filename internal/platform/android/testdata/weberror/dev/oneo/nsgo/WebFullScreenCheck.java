@@ -2,6 +2,8 @@ package dev.oneo.nsgo;
 
 import android.content.Context;
 import android.graphics.Color;
+import android.os.Handler;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -13,7 +15,8 @@ import java.util.function.Consumer;
 /**
  * Verifies WebNode HTML fullscreen enter, duplicate refusal, app-initiated
  * leaveFullScreen (Back), page-initiated onHideCustomView, system bar hiding
- * and restoration, and cleanup on renderer process death.
+ * and restoration, Back and Escape keys, a hidden or detached web view, one
+ * in an overlay, and cleanup on renderer process death.
  */
 public final class WebFullScreenCheck {
     private static void check(boolean ok, String why) {
@@ -29,6 +32,7 @@ public final class WebFullScreenCheck {
 
         final boolean[] fullScreenActive = {false};
         final int[] fullScreenTransitions = {0};
+        final boolean[] overlay = {false};
 
         WebNode.Reporter reporter = new WebNode.Reporter() {
             @Override
@@ -58,10 +62,18 @@ public final class WebFullScreenCheck {
             public boolean hasFullScreenWeb() {
                 return fullScreenActive[0];
             }
+
+            @Override
+            public boolean overlay() {
+                return overlay[0];
+            }
         };
 
         WebNode node = new WebNode(ctx, reporter);
-        root.addView(node.view, new FrameLayout.LayoutParams(
+        FrameLayout app = new FrameLayout(ctx);
+        root.addView(app, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        app.addView(node.view, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         node.view.rootView = root;
         node.view.attachedToWindow = true;
@@ -93,7 +105,7 @@ public final class WebFullScreenCheck {
         check(root.children.size() == 2, "refused request must not add cover");
 
         // 3. App-side exit (Back) removes cover, restores bars, and notifies callback once.
-        node.leaveFullScreen();
+        node.leaveFullScreen(false);
         check(!fullScreenActive[0], "reporter should see fullscreen ended");
         check(root.children.size() == 1, "cover should be removed");
         check(insets.behavior == 1, "system bar behavior should be restored");
@@ -110,15 +122,62 @@ public final class WebFullScreenCheck {
         check(insets.behavior == 1 && insets.hiddenMask == 0, "onHideCustomView should restore bars");
         check(hiddenCalls2[0] == 0, "onHideCustomView should not invoke page callback");
 
-        // 5. Renderer process death clears active fullscreen cover cleanly.
+        // 5. Back and an unmodified Escape leave as their key goes up; the page's view gets the others.
+        for (int code : new int[] {KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE}) {
+            int[] calls = {0};
+            chrome.onShowCustomView(new View(ctx), () -> calls[0]++);
+            FrameLayout keyed = (FrameLayout) root.children.get(1);
+            check(!keyed.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_A)), "a letter is the page's");
+            KeyEvent canceled = new KeyEvent(KeyEvent.ACTION_UP, code);
+            canceled.canceled = true;
+            check(keyed.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, code)), "the key should be taken");
+            check(keyed.dispatchKeyEvent(canceled) && fullScreenActive[0], "a canceled key should not leave");
+            check(keyed.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, code)), "the key should be taken");
+            check(!fullScreenActive[0] && calls[0] == 1 && root.children.size() == 1, "the key should leave fullscreen");
+        }
+
+        // 6. A web view hidden with a view around it ends fullscreen and gets none; the system hiding a stopped activity's root does not end it.
+        int[] hiddenCalls4 = {0};
+        chrome.onShowCustomView(new View(ctx), () -> hiddenCalls4[0]++);
+        root.setVisibility(View.INVISIBLE);
+        root.setVisibility(View.VISIBLE);
+        check(fullScreenActive[0] && hiddenCalls4[0] == 0, "a stopped activity should keep fullscreen");
+        app.setVisibility(View.GONE);
+        check(!fullScreenActive[0] && hiddenCalls4[0] == 1 && root.children.size() == 1, "a hidden web view should end fullscreen");
+        chrome.onShowCustomView(new View(ctx), () -> hiddenCalls4[0]++);
+        check(!fullScreenActive[0] && hiddenCalls4[0] == 2, "a hidden web view should get no fullscreen");
+        app.setVisibility(View.VISIBLE);
+
+        // 7. While the window detaches its views, the cover leaves the root only afterwards.
+        int[] hiddenCalls5 = {0};
+        chrome.onShowCustomView(new View(ctx), () -> hiddenCalls5[0]++);
+        Handler.defer = true;
+        node.leaveFullScreen(true);
+        check(!fullScreenActive[0] && hiddenCalls5[0] == 1 && insets.hiddenMask == 0, "detaching should end fullscreen at once");
+        check(root.children.size() == 2 && root.children.get(1).getVisibility() == View.GONE, "detaching should keep the root's children");
+        Handler.flush();
+        Handler.defer = false;
+        check(root.children.size() == 1, "the cover should go after detaching");
+
+        // 8. An overlay's fullscreen leaves the system bars alone.
+        overlay[0] = true;
+        chrome.onShowCustomView(new View(ctx), () -> {});
+        check(fullScreenActive[0] && insets.hiddenMask == 0, "an overlay should not hide the bars");
+        chrome.onHideCustomView();
+        check(insets.behavior == 1 && insets.hiddenMask == 0, "an overlay should not touch the bars");
+        overlay[0] = false;
+
+        // 9. Renderer process death clears active fullscreen cover cleanly.
         View video3 = new View(ctx);
-        chrome.onShowCustomView(video3, () -> {});
+        int[] hiddenCalls3 = {0};
+        chrome.onShowCustomView(video3, () -> hiddenCalls3[0]++);
         check(fullScreenActive[0] && root.children.size() == 2, "third enter should succeed");
         node.view.client.onRenderProcessGone(node.view, new RenderProcessGoneDetail() {
             @Override public boolean didCrash() { return true; }
             @Override public int rendererPriorityAtExit() { return 0; }
         });
         check(!fullScreenActive[0], "renderer death should clear fullscreen state");
+        check(hiddenCalls3[0] == 1, "renderer death should fire the callback once");
         check(root.children.size() == 1, "renderer death should remove cover");
         check(insets.behavior == 1 && insets.hiddenMask == 0, "renderer death should restore bars");
 

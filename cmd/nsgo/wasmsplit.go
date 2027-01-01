@@ -151,7 +151,7 @@ func hasLazyChunkSpec(specs []wasmsplit.LazyChunkSpec, name string) bool {
 	return false
 }
 
-// webHasShippedWOFF reports whether p's resources directory contains a WOFF 1.0
+// webHasShippedWOFF reports whether p's resources directories contain a WOFF 1.0
 // or WOFF2 font (detected by extension or "wOFF"/"wOF2" signature). Apps that
 // ship a WOFF font keep the decoder in their primary module so startup needs
 // no extra round trip.
@@ -159,30 +159,31 @@ func webHasShippedWOFF(p *project) bool {
 	if p == nil || p.Dir == "" {
 		return false
 	}
-	root := p.resourceRoot()
 	found := false
-	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+	for _, root := range p.resourceRoots() {
+		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return nil
+			}
+			switch strings.ToLower(filepath.Ext(d.Name())) {
+			case ".woff", ".woff2":
+				found = true
+				return fs.SkipAll
+			}
+			f, err := os.Open(path)
+			if err != nil {
+				return nil
+			}
+			var hdr [4]byte
+			n, _ := f.Read(hdr[:])
+			_ = f.Close()
+			if n == 4 && (string(hdr[:]) == "wOFF" || string(hdr[:]) == "wOF2") {
+				found = true
+				return fs.SkipAll
+			}
 			return nil
-		}
-		switch strings.ToLower(filepath.Ext(d.Name())) {
-		case ".woff", ".woff2":
-			found = true
-			return fs.SkipAll
-		}
-		f, err := os.Open(path)
-		if err != nil {
-			return nil
-		}
-		var hdr [4]byte
-		n, _ := f.Read(hdr[:])
-		_ = f.Close()
-		if n == 4 && (string(hdr[:]) == "wOFF" || string(hdr[:]) == "wOF2") {
-			found = true
-			return fs.SkipAll
-		}
-		return nil
-	})
+		})
+	}
 	return found
 }
 

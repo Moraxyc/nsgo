@@ -48,8 +48,8 @@ Está desactivado por defecto. Lo que trama depende de la plataforma; el resto s
 | --- | --- | --- | --- |
 | Linux | Sí | Sí | Sí |
 | Plataformas de Apple | Sí | Ya lo hace el sistema | Sí |
-| Windows | No | No | Sí |
-| Web | No | Depende del navegador | Sí |
+| Windows | Sí | Sí | Sí |
+| Web | Sí | Translúcidos (los opacos dependen del navegador) | Sí |
 | Android, HarmonyOS, miniprogramas | No | No | No |
 
 - Los colores sólidos quedan exactos. Un color translúcido que un degradado o shader mantiene constante puede alternar entre sus dos niveles más cercanos.
@@ -79,16 +79,17 @@ d.DrawSVGIn(badge, 12, 12, 180, 60)
 
 ```go
 d.Node(core.CanvasNode{
-	ID:        "volume",
-	Bounds:    core.Bounds{Origin: core.Point{X: x, Y: y}, Size: core.Size{Width: w, Height: h}},
-	Role:      core.RoleAdjustable,
-	Label:     "Volume",
-	Hint:      "Swipe up or down to adjust",
-	Value:     level,
-	Min:       0,
-	Max:       100,
-	Step:      10,
-	ValueText: fmt.Sprintf("%.0f%%", level),
+	ID:          "volume",
+	Bounds:      core.Bounds{Origin: core.Point{X: x, Y: y}, Size: core.Size{Width: w, Height: h}},
+	Role:        core.RoleAdjustable,
+	Label:       "Volume",
+	Hint:        "Swipe up or down to adjust",
+	Value:       level,
+	Min:         0,
+	Max:         100,
+	Step:        10,
+	ValueText:   fmt.Sprintf("%.0f%%", level),
+	Orientation: core.AccessibilityVertical,
 })
 ```
 
@@ -162,6 +163,7 @@ core.Shader{
 ```
 
 - `RenderScale` dibuja los fotogramas con una fracción de los píxeles de la vista por lado, de más de 0 a 1, estirados sobre la caja: un fondo suave, como un degradado o nubes, se ve igual con la mitad de píxeles por una cuarta parte del trabajo de la GPU.
+- `FrameRate` limita cuántas veces por segundo avanza el `nsh.time` de un programa WGSL, para que un fondo lento se redibuje menos: la animación mantiene su velocidad y un cambio de tamaño, uniforms o imágenes se sigue dibujando al momento. Avanza con los fotogramas de la pantalla, así que 24 dibuja 20 veces por segundo en una pantalla de 60 Hz.
 - Un lienzo también puede sombrear: `d.DrawShader` sombrea un rectángulo, y `d.SetShader` sombrea las imágenes dibujadas después, como glifos de un atlas de campo de distancia:
 
 ```go

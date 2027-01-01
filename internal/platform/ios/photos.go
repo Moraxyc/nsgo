@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -144,4 +145,131 @@ func (s *surface) savePhoto(r driver.SaveRequest, id uint32) {
 	permission := objcblock.New(func(_ objc.Block, status int64) { go write(status) })
 	libraryClass.Send(sel("requestAuthorizationForAccessLevel:handler:"), phAccessLevelAddOnly, permission)
 	permission.Release()
+}
+
+func (s *surface) saveVideo(r driver.SaveRequest, id uint32) {
+	answer := func(saved bool, identifier, message string) {
+		ev := driver.Event{Kind: driver.EventFiles, Count: id, Finished: saved, Text: message}
+		if saved && identifier != "" {
+			ev.Data = identifier
+		}
+		s.engine.Dispatch(ev)
+	}
+	if onTV() {
+		answer(false, "", "video library saving is unavailable on tvOS")
+		return
+	}
+	// iOS ends an app that asks for the photo library without a reason in its Info.plist.
+	if !privacy.DeclaresUsage("NSPhotoLibraryAddUsageDescription") {
+		logging.Errorf("nsgo: SaveVideo needs NSPhotoLibraryAddUsageDescription in the app's Info.plist (nsgo.yaml's apple.info)")
+		answer(false, "", "the app declares no NSPhotoLibraryAddUsageDescription")
+		return
+	}
+	libraryClass, err := photoLibrary()
+	if err != nil {
+		answer(false, "", err.Error())
+		return
+	}
+	write := func(status int64) {
+		if status != phAuthAuthorized && status != phAuthLimited {
+			answer(false, "", "photo library access denied")
+			return
+		}
+		stageReq := r
+		stageReq.Name = videoStageName(stageReq.Name, stageReq.MIME)
+		path, err := stageReq.Stage(filepath.Join(os.TempDir(), "nsgo-video"))
+		if err != nil {
+			answer(false, "", err.Error())
+			return
+		}
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		pool := objc.ID(apple.Class("NSAutoreleasePool")).Send(selNew)
+		defer pool.Send(sel("drain"))
+		shared := libraryClass.Send(sel("sharedPhotoLibrary"))
+		changeClass := objc.ID(apple.Class("PHAssetChangeRequest"))
+		if shared == 0 || changeClass == 0 {
+			os.RemoveAll(filepath.Dir(path))
+			answer(false, "", "photo library is unavailable")
+			return
+		}
+		var created atomic.Bool
+		var localID atomic.Pointer[string]
+		changes := objcblock.New(func(objc.Block) {
+			url := objc.ID(apple.Class("NSURL")).Send(sel("fileURLWithPath:"), apple.NSString(path))
+			request := changeClass.Send(sel("creationRequestForAssetFromVideoAtFileURL:"), url)
+			if request == 0 {
+				return
+			}
+			created.Store(true)
+			if placeholder := request.Send(sel("placeholderForCreatedAsset")); placeholder != 0 {
+				if raw := placeholder.Send(sel("localIdentifier")); raw != 0 {
+					s := apple.GoString(raw)
+					localID.Store(&s)
+				}
+			}
+		})
+		completed := objcblock.New(func(_ objc.Block, success bool, err objc.ID) {
+			os.RemoveAll(filepath.Dir(path))
+			if !created.Load() {
+				success = false
+			}
+			identifier := ""
+			if success {
+				if p := localID.Load(); p != nil {
+					identifier = *p
+				}
+			}
+			message := ""
+			if !success {
+				message = "the photo library could not save the video"
+				if err != 0 {
+					if desc := apple.GoString(err.Send(sel("localizedDescription"))); desc != "" {
+						message = desc
+					}
+				}
+			}
+			answer(success, identifier, message)
+		})
+		shared.Send(sel("performChanges:completionHandler:"), changes, completed)
+		changes.Release()
+		completed.Release()
+	}
+	status := objc.Send[int64](libraryClass, sel("authorizationStatusForAccessLevel:"), phAccessLevelAddOnly)
+	if status != phAuthNotDetermined {
+		go write(status)
+		return
+	}
+	permission := objcblock.New(func(_ objc.Block, status int64) { go write(status) })
+	libraryClass.Send(sel("requestAuthorizationForAccessLevel:handler:"), phAccessLevelAddOnly, permission)
+	permission.Release()
+}
+
+// videoStageName ensures the staged file carries a video extension when the
+// caller gave none, because PHAssetChangeRequest determines the container UTI
+// from the file URL's path extension.
+func videoStageName(name, mime string) string {
+	if filepath.Ext(name) != "" {
+		return name
+	}
+	switch strings.ToLower(strings.TrimSpace(mime)) {
+	case "video/mp4":
+		return name + ".mp4"
+	case "video/quicktime":
+		return name + ".mov"
+	case "video/webm":
+		return name + ".webm"
+	case "video/x-matroska":
+		return name + ".mkv"
+	case "video/x-msvideo":
+		return name + ".avi"
+	case "video/3gpp":
+		return name + ".3gp"
+	case "video/ogg":
+		return name + ".ogv"
+	case "video/x-flv":
+		return name + ".flv"
+	default:
+		return name
+	}
 }

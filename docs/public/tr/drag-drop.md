@@ -61,6 +61,7 @@ core.View{
 
 - Diğer uygulama dosyaları kopyalar; `DragFilesMove` onları taşımasına izin verir.
 - `OnDragFilesEnd`, `core.DragCopied`, `DragMoved`, `DragLinked` veya `DragCancelled` bildirir.
-- Telefonlar ve web bunu yok sayar.
+- iOS'ta sürükleme, görünüm basılı tutulup hareket ettirilince başlar; diğer uygulama her zaman kopyalar ve `IOS.LoadDragFile` bir dosyayı ancak o istediğinde yazar.
+- Android ve web bunu yok sayar.
 
 `app.DragFilesOut("id:recording", core.DragCopied)` ile test edin.

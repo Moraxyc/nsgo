@@ -26,6 +26,8 @@ type CommandDialog struct {
 	TestIDFunc func() string
 	// Style merges over the surface's.
 	Style core.Style
+	// StyleFunc merges over Style and follows the signals it reads.
+	StyleFunc func() core.Style
 }
 
 // Render implements core.Node.
@@ -51,6 +53,6 @@ func (d CommandDialog) render(cx *core.Scope, compact bool) core.Node {
 	}
 	searchLabel, searchLabelFunc := textBinding(c.SearchLabel, c.SearchLabelFunc, "", func() string { return locales.CommandSearch(cx) })
 	label, labelFunc := textBinding(c.Label, nil, searchLabel, searchLabelFunc)
-	return Dialog{Open: d.Open, OnOpenChange: d.OnOpenChange, OnClose: d.OnClose, Bare: true, Inset: d.Inset, Style: style, Label: label, LabelFunc: labelFunc, Busy: d.Busy, TestID: d.TestID, TestIDFunc: d.TestIDFunc,
+	return Dialog{Open: d.Open, OnOpenChange: d.OnOpenChange, OnClose: d.OnClose, Bare: true, Inset: d.Inset, Style: style, StyleFunc: d.StyleFunc, Label: label, LabelFunc: labelFunc, Busy: d.Busy, TestID: d.TestID, TestIDFunc: d.TestIDFunc,
 		Children: []core.Node{c}}
 }

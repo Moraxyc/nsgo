@@ -476,6 +476,9 @@ func readD3D11AdapterDesc(d3d *comObject, desc *dxgiAdapterDesc) error {
 	return nil
 }
 
+// isWARP reports whether desc is the Microsoft Basic Render Driver's, which draws on the CPU.
+func (desc *dxgiAdapterDesc) isWARP() bool { return desc.vendorID == 0x1414 && desc.deviceID == 0x008c }
+
 func d3d11AdapterInfo(d3d *comObject) driver.GPUAdapterInfo {
 	var desc dxgiAdapterDesc
 	if d3d == nil || readD3D11AdapterDesc(d3d, &desc) != nil {
@@ -484,6 +487,7 @@ func d3d11AdapterInfo(d3d *comObject) driver.GPUAdapterInfo {
 	return driver.GPUAdapterInfo{
 		Vendor:      dxgiVendorName(desc.vendorID),
 		Description: syscall.UTF16ToString(desc.description[:]),
+		Software:    desc.isWARP(),
 	}
 }
 

@@ -2,6 +2,7 @@ package press
 
 import (
 	"testing"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
@@ -59,5 +60,65 @@ func TestStepsOnAnAppsOtherWindow(t *testing.T) {
 	}
 	if !settings.Close() || len(app.Surfaces()) != 1 {
 		t.Fatal("closing settings left its surface in the open list")
+	}
+}
+
+// TestAppClosesItsOtherWindow has the app ask to close its settings window and a panel, as their close buttons do: OnClosing may refuse, and the app goes on without the window it allows to close. Headless, the model only records the request, which Surface.Close answers.
+func TestAppClosesItsOtherWindow(t *testing.T) {
+	switch nsgotest.Target() {
+	case "", "macos", "windows", "linux":
+	default:
+		t.Skip("needs an app with desktop windows")
+	}
+
+	asked, cleaned, keep := map[string]int{}, map[string]int{}, true
+	content := func(name string) func(cx *core.Scope) core.Node {
+		return func(cx *core.Scope) core.Node {
+			desktop.CurrentWindow(cx).OnClosing(cx, func(q *core.WindowClosing) {
+				if asked[name]++; keep {
+					q.Cancel()
+				}
+			})
+			cx.Cleanup(func() { cleaned[name]++ })
+			return core.View{TestID: "done", Role: core.RoleButton, OnPress: func(core.PressEvent) { desktop.CloseWindow(cx) }, Style: core.Style{Width: core.Pt(80), Height: core.Pt(40)}}
+		}
+	}
+	var settings, tools *desktop.Window
+	app := nsgotest.StartApp(t, func(cx *core.Scope) {
+		settings = desktop.OpenWindow(cx, desktop.WindowOptions{Title: "Settings", Width: 300, Height: 220}, content("settings"))
+		tools = desktop.OpenPanel(cx, desktop.PanelOptions{Key: "tools", Width: 200, Height: 120}, content("tools"))
+		tools.Show()
+		cx.SetMainView(func(*core.Scope) core.Node { return core.Text{TestID: "main", Content: "Main"} })
+	}, nsgotest.Environment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop}))
+
+	for i, name := range []string{"settings", "tools"} {
+		w := []*desktop.Window{settings, tools}[i]
+		s := app.Surface("index:1")
+		ask := func() {
+			s.Press("id:done")
+			if nsgotest.Target() == "" {
+				if got := s.Window(); len(got) == 0 || got[len(got)-1].Action != nsgotest.WindowClose {
+					t.Fatalf("%s sent %+v, want a close request", name, got)
+				}
+				s.Close()
+			}
+		}
+		keep = true
+		ask()
+		if asked[name] != 1 || cleaned[name] != 0 || w.Closed() {
+			t.Fatalf("%s refused to close: OnClosing ran %d times, cleanups %d, Closed %v", name, asked[name], cleaned[name], w.Closed())
+		}
+		keep = false
+		ask()
+		if !w.Closed() && nsgotest.Target() != "" {
+			app.WaitUntil(5*time.Second, w.Closed)
+		}
+		if asked[name] != 2 || cleaned[name] != 1 || !w.Closed() {
+			t.Fatalf("%s: OnClosing ran %d times, cleanups %d, Closed %v, want a closed window", name, asked[name], cleaned[name], w.Closed())
+		}
+	}
+	app.Find("id:main")
+	if n := len(app.Surfaces()); n != 1 || app.Quits != 0 {
+		t.Fatalf("%d windows are left and the app quit %d times, want the main window alone", n, app.Quits)
 	}
 }

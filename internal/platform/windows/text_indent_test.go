@@ -5,6 +5,7 @@ package windows
 import (
 	"math"
 	"slices"
+	"strings"
 	"testing"
 	"unicode/utf16"
 
@@ -93,5 +94,79 @@ func TestTextIndentLeavesSpansAndPresses(t *testing.T) {
 	}
 	if got := l.indexAt(indent+2, y); got != 0 {
 		t.Errorf("press past the indent hits %d, want 0", got)
+	}
+}
+
+// TestTextIndentsParagraphsThatOpenWithATab holds a tab that opens a paragraph, and the text after it, to where they are past an indent narrower and wider than the tab stops, on every path that lays text out.
+func TestTextIndentsParagraphsThatOpenWithATab(t *testing.T) {
+	font := driver.Font{Family: "Segoe UI", Size: 16, Weight: 400}
+	w := &window{scale: 1}
+	stop := func() driver.Points {
+		p := w.prepareAlone(&driver.AttributedText{Text: "\ta", Style: driver.TextStyle{Font: font}})
+		defer p.Release()
+		p.Measure(driver.Auto)
+		return p.tab
+	}()
+	near := func(a, b driver.Points) bool { return math.Abs(float64(a-b)) < 0.6 }
+	for name, edit := range map[string]func(*driver.AttributedText){
+		"plain":        func(*driver.AttributedText) {},
+		"by spaces":    func(a *driver.AttributedText) { a.Style.LineBreak = driver.LineBreakSpaces },
+		"anywhere":     func(a *driver.AttributedText) { a.Style.LineBreak = driver.LineBreakAnywhere },
+		"spacing":      func(a *driver.AttributedText) { a.Style.LetterSpacing = 1 },
+		"justified":    func(a *driver.AttributedText) { a.Style.Align = driver.TextAlignJustify },
+		"one line":     func(a *driver.AttributedText) { a.MaxLines = 1 },
+		"line height":  func(a *driver.AttributedText) { a.Style.LineHeight = 40 },
+		"Korean words": func(a *driver.AttributedText) { a.Style.Font.Language = "ko"; a.Text = "\t한국어 b\n\tc" },
+		"right to left": func(a *driver.AttributedText) {
+			a.Style.RTL = true
+			a.Text = "\tאב\n\tג"
+		},
+	} {
+		for _, stops := range []driver.Points{0.4, 1.3, 2.5} {
+			text := driver.AttributedText{Text: "\tab cd\n\tef", Style: driver.TextStyle{Font: font}}
+			edit(&text)
+			tab := stop
+			if text.Style.LetterSpacing > 0 {
+				tab += 8 * text.Style.LetterSpacing
+			}
+			text.Style.Indent = tab * stops
+			p := w.prepareAlone(&text)
+			size := p.Measure(300)
+			l := p.Layout(driver.Size{Width: 300, Height: size.Height}).(*textLayout)
+			// Where a tab from the indent goes.
+			want := tab * driver.Points(math.Floor(float64(stops))+1)
+			lines := l.TextLines()
+			for i, line := range lines {
+				at := driver.UTF16Len(text.Text[:line.Start])
+				boxes := l.RangeRects(at, at+1, nil)
+				if len(boxes) != 1 {
+					t.Fatalf("%s: the tab has boxes %+v", name, boxes)
+				}
+				left, right, edge := boxes[0].Origin.X, boxes[0].Origin.X+boxes[0].Size.Width, line.Bounds.Origin.X
+				if text.Style.RTL {
+					left, right, edge = 300-right, 300-left, 300-line.Bounds.Origin.X-line.Bounds.Size.Width
+				}
+				if !near(left, text.Style.Indent) || !near(right, want) || !near(edge, text.Style.Indent) {
+					t.Errorf("%s, line %d: indented by %.1f the tab is from %.1f to %.1f and the line from %.1f, want the tab to end at %.1f", name, i, text.Style.Indent, left, right, edge, want)
+				}
+			}
+			if n := map[bool]int{true: 1, false: 2}[text.MaxLines == 1]; len(lines) != n || lines[0].Start != 0 || n == 2 && lines[1].Start != strings.Index(text.Text, "\n")+1 {
+				t.Errorf("%s: lines %+v", name, lines)
+			}
+			y := float32(lines[0].Bounds.Origin.Y + lines[0].Bounds.Size.Height/2)
+			if !text.Style.RTL {
+				if got := l.indexAt(float32(text.Style.Indent)/2, y); got != -1 {
+					t.Errorf("%s: a press in the indent hits %d", name, got)
+				}
+				if got := l.indexAt(float32(want)-1, y); got != 0 {
+					t.Errorf("%s: a press on the tab hits %d", name, got)
+				}
+				if got := l.indexAt(float32(want)+2, y); got != 1 {
+					t.Errorf("%s: a press past the tab hits %d", name, got)
+				}
+			}
+			l.Release()
+			p.Release()
+		}
 	}
 }

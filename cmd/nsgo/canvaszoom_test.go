@@ -30,6 +30,7 @@ func TestWebCanvasScrollZoom(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 			defer cancel()
+			keyOnNSGo(t, "js/wasm", "cmd/nsgo/testdata/canvaszoom", "internal/platform/web")
 			p, err := loadForTest(tc.dir, nil)
 			if err != nil {
 				t.Fatal(err)

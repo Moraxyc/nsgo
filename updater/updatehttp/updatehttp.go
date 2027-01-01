@@ -6,18 +6,18 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/internal/driver"
 )
 
 // Use has every request for update manifests and packages go through client, from the next one on; nil restores the platform's HTTP client. The updater follows redirects itself, only to https URLs, so client's own CheckRedirect never runs, and client's Timeout, if any, bounds each request, beside the updater's own deadline for a check and its stall timeout for a download.
 func Use(client *http.Client) {
 	if client == nil {
-		core.SetUpdaterHTTP(nil)
+		driver.SetUpdateHTTP(nil)
 		return
 	}
 	c := *client
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	core.SetUpdaterHTTP(func(ctx context.Context, url string, header map[string][]string, body io.Writer, progress func(loaded, total int64)) (int, map[string][]string, error) {
+	driver.SetUpdateHTTP(func(ctx context.Context, url string, header map[string][]string, body io.Writer, progress func(loaded, total int64)) (int, map[string][]string, error) {
 		return get(ctx, &c, url, header, body, progress)
 	})
 }

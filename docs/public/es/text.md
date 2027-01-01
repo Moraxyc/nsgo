@@ -73,7 +73,7 @@ core.Text{Spans: []core.Span{
 
 El texto sigue el tamaño de texto del usuario salvo que se establezca `NoFontScaling`; `MaxFontSizeMultiplier` lo limita.
 
-`FontSmoothing: core.FontSmoothingAntialiased`, o la clase `antialiased`, dibuja glifos más ligeros con antialiasing en escala de grises en macOS y la web, como `-webkit-font-smoothing: antialiased` de CSS, aunque las entradas de macOS conservan el renderizado del sistema; el texto lo hereda, y `FontSmoothingAuto` (`subpixel-antialiased`) restaura el renderizado de la plataforma.
+`FontSmoothing: core.FontSmoothingAntialiased`, o la clase `antialiased`, dibuja glifos más ligeros con antialiasing en escala de grises en macOS (incluidas las entradas de texto) y la web, como `-webkit-font-smoothing: antialiased` de CSS; el texto y las entradas lo heredan, y `FontSmoothingAuto` (`subpixel-antialiased`) restaura el renderizado de la plataforma.
 
 ## Selección
 

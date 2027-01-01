@@ -703,13 +703,18 @@ final class Box extends GradientDrawable implements BackgroundClipText {
 
     private static Paint srcIn;
 
+    @Override
+    public boolean clipsToText() {
+        return look.clipText && ((look.background >>> 24) != 0 || look.gradients.length > 0);
+    }
+
     /**
      * Draws the box's background and gradients inside the glyphs already in canvas, in view
      * coordinates: the layer composites over the glyphs with SRC_IN, so only their coverage keeps.
      */
     @Override
     public void drawClippedBackground(Canvas canvas) {
-        if (!look.clipText || ((look.background >>> 24) == 0 && look.gradients.length == 0)) return;
+        if (!clipsToText()) return;
         Rect b = getBounds();
         float w = b.width(), h = b.height();
         if (w <= 0 || h <= 0) return;

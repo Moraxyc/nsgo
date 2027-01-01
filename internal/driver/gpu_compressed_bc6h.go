@@ -1,9 +1,6 @@
 package driver
 
-import (
-	"encoding/binary"
-	"fmt"
-)
+import "encoding/binary"
 
 // BC6H block decoder for the software device, following the BC6H format specification as Microsoft documents it (Direct3D 11 "BC6H Format": mode table, endpoint transform, unquantization and finish_unquantize).
 // bc6hField names the header fields of a BC6H block: the red, green and blue components of endpoints w, x, y and z (index endpoint*3 + channel), then the 5-bit partition d.
@@ -270,41 +267,4 @@ func decodeBC6HTexels(format GPUTextureFormat, block []byte, out *[16][4]float32
 	for i, h := range halves {
 		out[i] = [4]float32{float16ToFloat32(h[0]), float16ToFloat32(h[1]), float16ToFloat32(h[2]), 1}
 	}
-}
-
-// decodeBC6HToFloats validates and decodes BC6H blocks in src into dst (texW x texH linear RGBA floats) at (originX, originY) covering regionW x regionH, keeping values above 1 and, for the signed format, below 0.
-func decodeBC6HToFloats(format GPUTextureFormat, dst []float32, texW, texH, originX, originY, regionW, regionH uint32, layout GPUDataLayout, src []byte) error {
-	if err := ValidateCompressedTextureUpload(format, regionW, regionH, originX, originY, layout, len(src)); err != nil {
-		return err
-	}
-	if originX+regionW > texW || originY+regionH > texH {
-		return fmt.Errorf("gpu: compressed texture write (%d,%d)+(%d,%d) exceeds texture size %dx%d", originX, originY, regionW, regionH, texW, texH)
-	}
-	blocksX, blocksY := (regionW+3)/4, (regionH+3)/4
-	rowBytes := layout.BytesPerRow
-	if rowBytes == 0 {
-		rowBytes = blocksX * 16
-	}
-	data := src[layout.Offset:]
-	var texels [16][4]float32
-	for by := range blocksY {
-		for bx := range blocksX {
-			off := by*rowBytes + bx*16
-			decodeBC6HTexels(format, data[off:off+16], &texels)
-			for py := range uint32(4) {
-				dy := originY + by*4 + py
-				if dy >= originY+regionH {
-					continue
-				}
-				for px := range uint32(4) {
-					dx := originX + bx*4 + px
-					if dx >= originX+regionW {
-						continue
-					}
-					copy(dst[(dy*texW+dx)*4:], texels[py*4+px][:])
-				}
-			}
-		}
-	}
-	return nil
 }

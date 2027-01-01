@@ -145,7 +145,7 @@ func decodeCompressed(c *driver.CompressedImage, r request) (decoded, error) {
 // canvasCompressed loads a CompressedImage for canvas drawing: uploads directly to
 // a compressed Metal texture when supported (zero RGBA expansion), or decodes once
 // to a CGImage otherwise.
-func loadCompressedCanvas(im *loadedImage, c *driver.CompressedImage, scale float64, declaredSize driver.Size) error {
+func loadCompressedCanvas(im *loadedImage, c *driver.CompressedImage, scale float64) error {
 	if c == nil || !c.Format.Valid() || c.Width == 0 || c.Height == 0 || c.LevelCount() == 0 {
 		return errors.New("apple: invalid compressed image")
 	}
@@ -153,9 +153,6 @@ func loadCompressedCanvas(im *loadedImage, c *driver.CompressedImage, scale floa
 		scale = 1
 	}
 	pts := pointsOf(float64(c.Width), float64(c.Height), scale)
-	if declaredSize.Width > 0 && declaredSize.Height > 0 {
-		pts = declaredSize
-	}
 	if tex := uploadCompressedMetal(c); tex != 0 {
 		im.metal = tex
 		im.width = float64(c.Width)
@@ -323,7 +320,7 @@ func compressedCanvasPipeline() objc.ID {
 // drawCompressedMetal renders op directly from im's compressed Metal texture into
 // a tight-bounds BGRA target and composites it into p.ctx under the current clip,
 // alpha, blend mode, and shadow.
-func (p *player) drawCompressedMetal(op *driver.DrawOp, im *loadedImage) bool {
+func (p *player) drawCompressedMetal(op *driver.DrawOp, src driver.ImageSource, im *loadedImage) bool {
 	if im == nil || im.metal == 0 {
 		return false
 	}
@@ -342,9 +339,10 @@ func (p *player) drawCompressedMetal(op *driver.DrawOp, im *loadedImage) bool {
 		x0, y0, x1, y1 = min(x0, x), min(y0, y), max(x1, x), max(y1, y)
 	}
 	bounds := image.Rect(int(math.Floor(x0)), int(math.Floor(y0)), int(math.Ceil(x1)), int(math.Ceil(y1)))
+	points := im.pointsAs(src)
 	size := canvasshade.Image{
-		W:       float64(im.points.Width),
-		H:       float64(im.points.Height),
+		W:       float64(points.Width),
+		H:       float64(points.Height),
 		PixelsW: im.width,
 		PixelsH: im.height,
 	}
@@ -367,6 +365,12 @@ func (p *player) drawCompressedMetal(op *driver.DrawOp, im *loadedImage) bool {
 	binary.LittleEndian.PutUint32(ubuf[4:8], math.Float32bits(float32(im.height)))
 	binary.LittleEndian.PutUint32(ubuf[8:12], flags)
 
+	st := p.st()
+	alpha := st.alpha
+	if op.Kind == driver.DrawAtlas && st.composite.Unbounded() && !st.shadow {
+		pass.FadeEach(alpha) // as composed does
+		alpha = 1
+	}
 	w, h := pass.Bounds.Dx(), pass.Bounds.Dy()
 	img := renderCompressedCanvasPass(state, w, h, pass.Pack(nil, false), len(pass.Vertices), ubuf[:], im.metal)
 	if img == 0 {
@@ -374,6 +378,7 @@ func (p *player) drawCompressedMetal(op *driver.DrawOp, im *loadedImage) bool {
 	}
 	defer Release(img)
 	cgContextSaveGState(p.ctx)
+	cgContextSetAlpha(p.ctx, alpha)
 	cgContextConcatCTM(p.ctx, ctm.invert())
 	p.drawImage(img, float64(pass.Bounds.Min.X), float64(pass.Bounds.Min.Y), float64(w), float64(h), driver.ImageSamplingNearest)
 	cgContextRestoreGState(p.ctx)

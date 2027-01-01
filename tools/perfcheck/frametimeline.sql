@@ -9,7 +9,7 @@
 --     -input frametimeline.csv -out trace.json
 --
 -- perfcheck capture-android replaces {{PACKAGE}} with the target Android
--- package name (default: dev.oneo.nsgo.gallery.nsgotest). When running this
+-- package name (default: dev.nsgo.gallery.nsgotest). When running this
 -- file manually, replace {{PACKAGE}} with the profiled package name.
 WITH target_process AS (
   SELECT upid

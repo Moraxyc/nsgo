@@ -118,6 +118,80 @@ public final class ProcessTextCheck {
         out.writeInt(intent.getFlags());
     }
 
+    private static void check(String name, Object got, Object want) {
+        if (!got.equals(want)) throw new AssertionError(name + ": got " + got + ", want " + want);
+    }
+
+    private static List<String> titles(ToolbarHost host) {
+        List<String> out = new ArrayList<>();
+        for (FakeItem item : host.mode.menu.items) out.add(item.title);
+        return out;
+    }
+
+    /** The area's own actions come between Select all and the other apps', follow what it offers, and answer once. */
+    private static void ownActions(Context base) {
+        ToolbarHost host = new ToolbarHost(base);
+        ViewGroup area = new ViewGroup(base);
+        area.addView(new TextNode(base, "gamma delta", 0, 0, 110, 20));
+        Selection selection = new Selection(host, area, null, new WindowPlaces(host), new TextMagnifier(host));
+        String[][][] offered = {{{"quote", "Quote"}, {"share", "Share"}}};
+        List<String> chosen = new ArrayList<>();
+        selection.actions = new Selection.Actions() {
+            @Override public String[][] offered() { return offered[0]; }
+            @Override public void choose(String name) { chosen.add(name); }
+        };
+        selection.selectWordAt(15, 5);
+        selection.showToolbar();
+        check("toolbar", titles(host), Arrays.asList("res:1", "res:2", "Quote", "Share", "Translate", "Dictionary", "Own Action"));
+        int before = 0;
+        for (FakeItem item : host.mode.menu.items) {
+            if (item.order < before) throw new AssertionError(item.title + " has the order " + item.order + " after " + before);
+            before = item.order;
+        }
+        FakeActionMode mode = host.mode;
+        check("handled", mode.callback.onActionItemClicked(mode, mode.menu.items.get(3)), true);
+        check("chosen", chosen, Arrays.asList("share"));
+        check("finished", mode.finished, true);
+        check("still selected", selection.text(), "gamma");
+
+        selection.showToolbar();
+        mode = host.mode;
+        FakeItem share = mode.menu.items.get(3);
+        offered[0] = new String[][] {{"quote", "Quote them"}};
+        mode.callback.onActionItemClicked(mode, share);
+        check("an action offered no more", chosen, Arrays.asList("share"));
+
+        // Buttons of the toolbar before the actions changed: there are fewer now, or others in their places.
+        String[][][] later = {{{"cite", "Cite"}}, {{"cite", "Cite"}, {"note", "Quote"}, {"quote", "Quote"}}, {}};
+        for (String[][] now : later) {
+            offered[0] = new String[][] {{"quote", "Quote"}, {"share", "Share"}};
+            selection.actionsChanged();
+            FakeItem quote = mode.menu.items.get(2);
+            share = mode.menu.items.get(3);
+            offered[0] = now;
+            selection.actionsChanged();
+            chosen.clear();
+            mode.callback.onActionItemClicked(mode, share);
+            check("an old button of an action gone", chosen, Arrays.asList());
+            check("the toolbar after it", mode.finished, false);
+            for (FakeItem item : mode.menu.items) {
+                if (item.group == quote.group && item.id == quote.id && !item.title.equals("Quote")) throw new AssertionError(item.title + " has the ID Quote had");
+            }
+            if (now.length < 3) continue;
+            check("two of one title", mode.menu.items.get(3).id == mode.menu.items.get(4).id, false);
+            mode.callback.onActionItemClicked(mode, quote);
+            check("an old button of an action in another place", chosen, Arrays.asList("quote"));
+            check("the toolbar after its choice", mode.finished, true);
+            selection.showToolbar();
+            mode = host.mode;
+        }
+        offered[0] = new String[][] {};
+        selection.actionsChanged();
+        check("toolbar without actions", titles(host), Arrays.asList("res:1", "res:2", "Translate", "Dictionary", "Own Action"));
+        selection.clear();
+        selection.actionsChanged();
+    }
+
     public static void main(String[] args) throws IOException {
         Locale.setDefault(Locale.ROOT);
         Context base = new Context();
@@ -138,7 +212,7 @@ public final class ProcessTextCheck {
         ToolbarHost host = new ToolbarHost(wrappedActivity);
         ViewGroup area = new ViewGroup(wrappedActivity);
         area.addView(new TextNode(wrappedActivity, "alpha beta", 0, 0, 100, 20));
-        Selection selection = new Selection(host, area, null, new WindowPlaces(host));
+        Selection selection = new Selection(host, area, null, new WindowPlaces(host), new TextMagnifier(host));
         selection.selectWordAt(15, 5); // "alpha"
         selection.showToolbar();
 
@@ -158,7 +232,7 @@ public final class ProcessTextCheck {
         ToolbarHost overlayHost = new ToolbarHost(base);
         ViewGroup overlayArea = new ViewGroup(base);
         overlayArea.addView(new TextNode(base, "gamma delta", 0, 0, 110, 20));
-        Selection overlaySel = new Selection(overlayHost, overlayArea, null, new WindowPlaces(overlayHost));
+        Selection overlaySel = new Selection(overlayHost, overlayArea, null, new WindowPlaces(overlayHost), new TextMagnifier(overlayHost));
         overlaySel.selectWordAt(15, 5); // "gamma"
         overlaySel.showToolbar();
         FakeItem ownItem = overlayHost.mode.menu.items.get(4);
@@ -170,6 +244,8 @@ public final class ProcessTextCheck {
         base.startFailure = new SecurityException("denied");
         boolean deniedOk = Selection.launchProcessText(base, new ActivityInfo("com.denied", "com.denied.A", true, null), "gamma");
         base.startFailure = null;
+
+        ownActions(base);
 
         try (DataOutputStream out = new DataOutputStream(new BufferedOutputStream(System.out))) {
             // Query intent checks.

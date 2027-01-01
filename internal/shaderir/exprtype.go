@@ -1,7 +1,5 @@
 package shaderir
 
-import "go/constant"
-
 // TypeEnv tells the types of what expressions refer to: local variables,
 // by their index in their function, uniform variables, and the results of
 // functions.
@@ -32,11 +30,11 @@ func TypeOf(e *Expr, env TypeEnv) Type {
 	switch e.Type {
 	case NumberExpr:
 		switch e.Const.Kind() {
-		case constant.Bool:
+		case ConstBool:
 			return Type{Main: Bool}
-		case constant.Float:
+		case ConstFloat:
 			return Type{Main: Float}
-		case constant.Int:
+		case ConstInt:
 			if e.Unsigned {
 				return Type{Main: Uint}
 			}

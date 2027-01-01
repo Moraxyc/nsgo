@@ -152,7 +152,7 @@ func (w *window) endBatchRedraw() {
 // were and where they are then.
 func (w *window) redrawView(v *view) {
 	d := &w.damage
-	if v == nil || d.whole {
+	if v == nil || d.whole || v.field != nil && v.field == w.alertField() {
 		w.redrawAll()
 		return
 	}

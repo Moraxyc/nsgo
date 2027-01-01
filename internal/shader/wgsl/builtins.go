@@ -379,7 +379,7 @@ func lowered(name string) builtinFunc {
 }
 
 func (c *checker) callHelper(name string, pos int, args ...shaderir.Expr) value {
-	sym := c.global.names[name]
+	sym := c.lookupGlobal(name)
 	if sym == nil || sym.kind != symFn {
 		fail(pos, "internal error: helper %s not found", name)
 	}
@@ -846,7 +846,7 @@ func modfFunc(c *checker, args []value, pos int, out *[]shaderir.Stmt) value {
 	if t.k == kVec {
 		suffix = [...]string{2: "vec2_f32", 3: "vec3_f32", 4: "vec4_f32"}[t.n]
 	}
-	resTy := c.global.names["__modf_result_"+suffix].t
+	resTy := c.lookupGlobal("__modf_result_" + suffix).t
 	if v.c != nil {
 		f, _ := constant.Float64Val(constant.ToFloat(v.c))
 		w := math.Trunc(f)
@@ -885,7 +885,7 @@ func frexpFunc(c *checker, args []value, pos int, out *[]shaderir.Stmt) value {
 		suffix = [...]string{2: "vec2_f32", 3: "vec3_f32", 4: "vec4_f32"}[t.n]
 		expTy = vec(kI32, t.n)
 	}
-	resTy := c.global.names["__frexp_result_"+suffix].t
+	resTy := c.lookupGlobal("__frexp_result_" + suffix).t
 	if v.c != nil {
 		f, _ := constant.Float64Val(constant.ToFloat(v.c))
 		fr, exp := math.Frexp(float64(float32(f)))

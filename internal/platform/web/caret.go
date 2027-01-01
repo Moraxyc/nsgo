@@ -21,6 +21,56 @@ func (s *surface) caretMoved(v *view) {
 	if !v.events.Has(driver.EventCaretMove) || !el.Equal(s.doc.Get("activeElement")) || el.Get("selectionEnd").IsNull() {
 		return
 	}
+	at := s.fieldCaret(v)
+	fr, vr := el.Call("getBoundingClientRect"), v.el.Call("getBoundingClientRect")
+	at.Origin.X += driver.Points(fr.Get("left").Float() - vr.Get("left").Float())
+	at.Origin.Y += driver.Points(fr.Get("top").Float() - vr.Get("top").Float())
+	s.send(v, driver.Event{Kind: driver.EventCaretMove, Point: at.Origin, Size: at.Size})
+}
+
+// revealInputCaret scrolls the field itself by only the caret's overflow.
+// Measuring through the same mirror as OnCaretMove keeps wrapping, padding,
+// font metrics and bidirectional text in agreement with caret reports.
+func (s *surface) revealInputCaret(v *view) {
+	el := v.inner
+	if !el.Equal(s.doc.Get("activeElement")) || el.Get("selectionEnd").IsNull() {
+		return
+	}
+	s.dropGlide(v) // the wheel's next frame would scroll the caret away again
+	at := s.fieldCaret(v)
+	if el.Get("localName").String() == "textarea" {
+		// The caret is as tall as its glyphs. Its whole line is revealed, or the first line would rest short of the field's top.
+		line := js.Global().Call("parseFloat", js.Global().Call("getComputedStyle", el).Get("lineHeight")).Float()
+		if lead := driver.Points(line) - at.Size.Height; lead > 0 { // not for "normal", which is NaN
+			at.Origin.Y -= lead / 2
+			at.Size.Height += lead
+		}
+	}
+	left, top := driver.Points(el.Get("clientLeft").Float()), driver.Points(el.Get("clientTop").Float())
+	right, bottom := left+driver.Points(el.Get("clientWidth").Float()), top+driver.Points(el.Get("clientHeight").Float())
+	dx, dy := driver.Points(0), driver.Points(0)
+	if at.Origin.X < left {
+		dx = at.Origin.X - left
+	} else if end := at.Origin.X + at.Size.Width; end > right {
+		dx = end - right
+	}
+	if at.Origin.Y < top {
+		dy = at.Origin.Y - top
+	} else if end := at.Origin.Y + at.Size.Height; end > bottom {
+		dy = end - bottom
+	}
+	if dx != 0 {
+		el.Set("scrollLeft", el.Get("scrollLeft").Float()+float64(dx))
+	}
+	if dy != 0 {
+		el.Set("scrollTop", el.Get("scrollTop").Float()+float64(dy))
+	}
+}
+
+// fieldCaret is the caret's box in the field's viewport, independent of its
+// focus and event subscriptions.
+func (s *surface) fieldCaret(v *view) driver.Bounds {
+	el := v.inner
 	cs := js.Global().Call("getComputedStyle", el)
 	mirror := s.doc.Call("createElement", "div")
 	style := map[string]string{"position": "absolute", "visibility": "hidden", "top": "0", "left": "0",
@@ -86,12 +136,8 @@ func (s *surface) caretMoved(v *view) {
 		// The browser centers a single line in its field.
 		y += (el.Get("offsetHeight").Float() - mirror.Get("offsetHeight").Float()) / 2
 	}
-	// In the input's view: the field sits at its content box.
-	fr, vr := el.Call("getBoundingClientRect"), v.el.Call("getBoundingClientRect")
-	x += fr.Get("left").Float() - vr.Get("left").Float()
-	y += fr.Get("top").Float() - vr.Get("top").Float()
-	s.send(v, driver.Event{Kind: driver.EventCaretMove, Point: driver.Point{X: driver.Points(x), Y: driver.Points(y)},
-		Size: driver.Size{Width: 2, Height: driver.Points(h)}})
+	return driver.Bounds{Origin: driver.Point{X: driver.Points(x), Y: driver.Points(y)},
+		Size: driver.Size{Width: 2, Height: driver.Points(h)}}
 }
 
 // pasted reports what the user pastes into v's field, and keeps its text

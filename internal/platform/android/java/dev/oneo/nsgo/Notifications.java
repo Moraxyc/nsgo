@@ -488,7 +488,7 @@ final class Notifications {
         return sample;
     }
 
-    private static Bitmap decodeBitmap(byte[] data, int maxSide) {
+    static Bitmap decodeBitmap(byte[] data, int maxSide) {
         if (data == null || data.length == 0) return null;
         try {
             BitmapFactory.Options bounds = new BitmapFactory.Options();
@@ -497,7 +497,7 @@ final class Notifications {
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
             BitmapFactory.Options opts = new BitmapFactory.Options();
             opts.inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight, maxSide);
-            return BitmapFactory.decodeByteArray(data, 0, data.length, opts);
+            return Upright.turn(BitmapFactory.decodeByteArray(data, 0, data.length, opts), data);
         } catch (RuntimeException e) {
             return null;
         }
@@ -514,7 +514,7 @@ final class Notifications {
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
             BitmapFactory.Options opts = new BitmapFactory.Options();
             opts.inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight, maxSide);
-            return BitmapFactory.decodeFile(path, opts);
+            return Upright.turn(BitmapFactory.decodeFile(path, opts), f);
         } catch (RuntimeException e) {
             return null;
         }

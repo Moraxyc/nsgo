@@ -1088,9 +1088,6 @@ func keyPressedCallback(controller uintptr, keyval, keycode, state uint32, data 
 		w.keyMatcher.Reset()
 		return 1
 	}
-	if w.inputMenuKey(keyval, state) {
-		return 1
-	}
 	if w.keyDown(keycode, keyval, state, repeat) {
 		// Alt released after a key it took does not toggle the menu bar.
 		w.chrome.altAlone = false
@@ -1098,6 +1095,10 @@ func keyPressedCallback(controller uintptr, keyval, keycode, state uint32, data 
 		return 1
 	}
 	if !composing && w.shortcut(keycode, keyval, state, repeat) || w.selectKey(keyval, state) || w.canvasPartKey(keyval, state, repeat) || w.controlKey(keyval, state, repeat) {
+		w.chrome.altAlone = false
+		return 1
+	}
+	if w.contextMenuKey(keyval, state, repeat) {
 		w.chrome.altAlone = false
 		return 1
 	}
@@ -1199,12 +1200,14 @@ func (w *window) setupInputs() {
 	// A window of its own hears every key; a host's widget those pressed
 	// while the focus is in it.
 	if w.embedded {
+		w.dropTokenOnPress(w.surface)
 		gtkWidgetAddController(w.surface, keys)
 		// The keys held go up elsewhere once the focus leaves the surface for the host's widgets, which leaves the host's window active (activityCallback).
 		focus := gtkEventControllerFocusNew()
 		gSignalConnect(focus, "leave", cbKeysLeave, w.handle)
 		gtkWidgetAddController(w.surface, focus)
 	} else {
+		w.dropTokenOnPress(w.win)
 		gtkWidgetAddController(w.win, keys)
 		// GTK's own title bar is in the window beside the surface.
 		frame := gtkGestureClickNew()
@@ -2198,6 +2201,8 @@ func keyName(keyval uint32, shifted bool) string {
 		return "insert"
 	case keyval == gdkPrint:
 		return "printscreen"
+	case keyval == gdkMenuKey:
+		return "contextmenu"
 	case keyval == gdkHome:
 		return "home"
 	case keyval == gdkEnd:
@@ -2361,6 +2366,7 @@ const (
 	gdkMotionNotify  = 1
 	gdkButtonPress   = 2
 	gdkButtonRelease = 3
+	gdkKeyPress      = 4
 	gdkScrollEvent   = 15
 	gdkGrabBroken    = 16
 	gdkTouchBegin    = 17
@@ -2523,7 +2529,7 @@ func (w *window) shieldEvent(event uintptr, fromPopup bool) bool {
 		}
 	}
 	if typ == gdkButtonPress && !fromPopup && gdkButtonEventGetButton(event) == 3 && !isTouch(gdkEventGetDevice(event)) &&
-		w.inputMenuAt(at, modifiers(gdkEventGetModifierState(event))) {
+		w.inputMenuAt(at, modifiers(gdkEventGetModifierState(event)), driver.PointerMouse) {
 		// An input that asks for its menu takes the click from GtkText's and GtkTextView's own.
 		return true
 	}

@@ -61,6 +61,7 @@ core.View{
 
 - Aplikasi lain menyalin file; `DragFilesMove` memungkinkannya memindahkan file.
 - `OnDragFilesEnd` melaporkan `core.DragCopied`, `DragMoved`, `DragLinked`, atau `DragCancelled`.
-- Ponsel dan web mengabaikannya.
+- Di iOS penyeretan dimulai setelah view ditahan lalu digerakkan; aplikasi lain selalu menyalin, dan `IOS.LoadDragFile` baru menulis file ketika aplikasi itu memintanya.
+- Android dan web mengabaikannya.
 
 Uji dengan `app.DragFilesOut("id:recording", core.DragCopied)`.

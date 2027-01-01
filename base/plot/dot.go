@@ -212,8 +212,8 @@ func dotAt(dots []dotPlaced, at core.Point, reach float32) (int, bool) {
 	atX, atY := float32(at.X), float32(at.Y)
 	found, best := -1, float32(math.Inf(1))
 	best2 := math.Inf(1)
-	for _, d := range slices.Backward(dots) {
-
+	for i := len(dots) - 1; i >= 0; i-- {
+		d := &dots[i]
 		limit := d.r + reach
 		dx := d.x - atX
 		if dx > limit || dx < -limit {

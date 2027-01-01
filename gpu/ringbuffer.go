@@ -156,6 +156,7 @@ type RingBuffer struct {
 	usage          BufferUsage
 	framesInFlight atomic.Int64
 	alignment      uint64
+	alignMask      uint64
 	slotSize       uint64
 	totalSize      atomic.Uint64
 	backing        []byte
@@ -240,6 +241,7 @@ func (d *Device) CreateRingBuffer(cx *core.Scope, desc RingBufferDesc) (*RingBuf
 		label:     desc.Label,
 		usage:     usage,
 		alignment: align,
+		alignMask: align - 1,
 		slotSize:  slotSize,
 		backing:   backing,
 		slotUsed:  make([]uint64, slots),
@@ -324,14 +326,15 @@ func (r *RingBuffer) Alloc(size uint64) (BufferSlice, uint32, error) {
 	if r == nil || r.closed.Load() {
 		return BufferSlice{}, 0, Error{Code: ErrInvalidDescriptor, Message: "ring buffer is nil or closed"}
 	}
-	if !r.dev.Load().alive() {
+	dev := r.dev.Load()
+	if !dev.alive() {
 		return BufferSlice{}, 0, Error{Code: ErrDeviceLost, Message: "device is lost or disposed"}
 	}
 	if size == 0 {
 		return BufferSlice{}, 0, Error{Code: ErrInvalidDescriptor, Message: "ring buffer allocation size must be greater than zero"}
 	}
-	slot := r.CurrentSlot()
-	localOff := alignUp64(r.slotUsed[slot], r.alignment)
+	slot := dev.FrameSlot()
+	localOff := r.slotUsed[slot]
 	end := localOff + size
 	if end > r.slotSize {
 		rem := uint64(0)
@@ -344,7 +347,7 @@ func (r *RingBuffer) Alloc(size uint64) (BufferSlice, uint32, error) {
 		}
 	}
 	absOff := uint64(slot)*r.slotSize + localOff
-	nextUsed := min(alignUp64(end, r.alignment), r.slotSize)
+	nextUsed := min((end+r.alignMask)&^r.alignMask, r.slotSize)
 	r.slotUsed[slot] = nextUsed
 	r.slotDirty[slot] = true
 	slice := BufferSlice{

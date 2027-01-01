@@ -96,6 +96,7 @@ android:
 }
 
 func TestAndroidPackagingSettingsValidation(t *testing.T) {
+	const vapid = "BInZOPTxkqsQg9OKAmIU2JWXmJC4lPNFcet0FsgmCKsVhocU96fkUgLtM4j66ceMoIBv8n0a96l8SmRJrbwPQAc"
 	load := func(t *testing.T, yaml string) (*Config, error) {
 		t.Helper()
 		dir := t.TempDir()
@@ -111,6 +112,12 @@ func TestAndroidPackagingSettingsValidation(t *testing.T) {
 	if cfg.Android.MinSDK != 30 || cfg.Android.ScreenOrientation != "sensorLandscape" {
 		t.Fatalf("android = %+v", cfg.Android)
 	}
+	if cfg, err := load(t, "name: App\nandroid:\n  push: unifiedpush\n"); err != nil || cfg.Android.Push != AndroidPushUnifiedPush {
+		t.Errorf("push: unifiedpush loaded %+v: %v", cfg, err)
+	}
+	if cfg, err := load(t, "name: App\nandroid:\n  push: unifiedpush\n  fcm:\n    vapid: "+vapid+"\n    endpoint: https://push.example/webpush/\n"); err != nil || cfg.Android.FCM != (AndroidFCMConfig{VAPID: vapid, Endpoint: "https://push.example/webpush/"}) {
+		t.Errorf("fcm loaded %+v: %v", cfg, err)
+	}
 	for _, orientation := range AndroidScreenOrientations {
 		if _, err := load(t, "name: App\nandroid:\n  screen_orientation: "+orientation+"\n"); err != nil {
 			t.Errorf("screen_orientation %s: %v", orientation, err)
@@ -121,6 +128,13 @@ func TestAndroidPackagingSettingsValidation(t *testing.T) {
 		{"min_sdk above the default target", "name: App\nandroid:\n  min_sdk: 37\n", "set android.target_sdk to 37"},
 		{"min_sdk above target_sdk", "name: App\nandroid:\n  min_sdk: 35\n  target_sdk: 34\n", "exceeds target_sdk 34"},
 		{"negative target_sdk", "name: App\nandroid:\n  target_sdk: -1\n", "android.target_sdk: must be positive"},
+		{"unknown push", "name: App\nandroid:\n  push: fcm\n", `android.push: "fcm" is not unifiedpush`},
+		{"fcm without push", "name: App\nandroid:\n  fcm:\n    vapid: " + vapid + "\n    endpoint: https://push.example/\n", "android.fcm: needs android.push: unifiedpush"},
+		{"fcm without vapid", "name: App\nandroid:\n  push: unifiedpush\n  fcm:\n    endpoint: https://push.example/\n", "android.fcm.vapid: expected"},
+		{"fcm invalid vapid", "name: App\nandroid:\n  push: unifiedpush\n  fcm:\n    vapid: invalid\n    endpoint: https://push.example/\n", "android.fcm.vapid: expected"},
+		{"fcm endpoint with query", "name: App\nandroid:\n  push: unifiedpush\n  fcm:\n    vapid: " + vapid + "\n    endpoint: https://push.example/?next=/\n", "is not an https URL ending in /"},
+		{"fcm over http", "name: App\nandroid:\n  push: unifiedpush\n  fcm:\n    vapid: " + vapid + "\n    endpoint: http://push.example/\n", `android.fcm.endpoint: "http://push.example/" is not an https URL ending in /`},
+		{"fcm endpoint without slash", "name: App\nandroid:\n  push: unifiedpush\n  fcm:\n    vapid: " + vapid + "\n    endpoint: https://push.example/webpush\n", "is not an https URL ending in /"},
 		{"unknown orientation", "name: App\nandroid:\n  screen_orientation: Landscape\n", `android.screen_orientation: "Landscape" is not one of`},
 		{"channel lowers min_sdk", "name: App\nandroid:\n  min_sdk: 30\n  channels:\n    xiaomi:\n      min_sdk: 29\n", "below android.min_sdk 30"},
 		{"channel target below min_sdk", "name: App\nandroid:\n  min_sdk: 33\n  channels:\n    xiaomi:\n      target_sdk: 32\n", "min_sdk 33 exceeds target_sdk 32"},

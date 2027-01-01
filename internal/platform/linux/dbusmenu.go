@@ -4,7 +4,6 @@ package linux
 
 import (
 	"slices"
-	"strings"
 	"unsafe"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
@@ -112,9 +111,6 @@ func itemProperty(entry *driver.MenuEntry, parent bool, name string) uintptr {
 	}
 	return 0
 }
-
-// menuLabel escapes a label's underscores, which GTK's menus and dbusmenu read as access keys.
-func menuLabel(label string) string { return strings.ReplaceAll(label, "_", "__") }
 
 // readMethod answers the read operations shared by tray menus and launcher quicklists.
 func (m *dbusMenu) readMethod(method string, params, invocation uintptr) bool {

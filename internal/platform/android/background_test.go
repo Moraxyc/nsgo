@@ -180,10 +180,23 @@ func TestBackgroundRefreshJavaRuntime(t *testing.T) {
 
 // TestBackgroundRefreshServiceRuntime runs the real BackgroundRefreshService against a stubbed JobScheduler and engines (testdata/backgroundrefresh): the answers to schedules, the job's namespace, and the engine it starts without a view, which a view takes over or ends, so that two processes of the app never write its data at once.
 func TestBackgroundRefreshServiceRuntime(t *testing.T) {
+	runBackgroundCheck(t, "BackgroundRefreshCheck")
+}
+
+// TestPushRuntime runs the real Push, PushReceiver, GmsPush, GmsPushReceiver and BackgroundRefreshService against the same stubs: a registration's life with its distributor, GMS included, and its events' way to the app.
+func TestPushRuntime(t *testing.T) {
+	runBackgroundCheck(t, "PushCheck")
+}
+
+func runBackgroundCheck(t *testing.T, check string) {
+	t.Helper()
 	testhost.RequireSource(t)
 	javac, java := androidJDK(t)
 	classes := t.TempDir()
-	args := []string{"-d", classes, "java/dev/oneo/nsgo/BackgroundRefreshService.java", "java/dev/oneo/nsgo/Protocol.java"}
+	args := []string{"-d", classes}
+	for _, name := range []string{"BackgroundRefreshService", "GmsPush", "GmsPushReceiver", "GmsRequest", "Protocol", "Push", "PushReceiver"} {
+		args = append(args, "java/dev/oneo/nsgo/"+name+".java")
+	}
 	if err := filepath.WalkDir("testdata/backgroundrefresh", func(path string, entry fs.DirEntry, err error) error {
 		if err == nil && !entry.IsDir() && strings.HasSuffix(path, ".java") {
 			args = append(args, path)
@@ -195,8 +208,8 @@ func TestBackgroundRefreshServiceRuntime(t *testing.T) {
 	if out, err := exec.CommandContext(t.Context(), javac, args...).CombinedOutput(); err != nil {
 		t.Fatalf("javac: %v\n%s", err, out)
 	}
-	if out, err := exec.CommandContext(t.Context(), java, "-Xmx32m", "-cp", classes, "dev.oneo.nsgo.BackgroundRefreshCheck").CombinedOutput(); err != nil {
-		t.Fatalf("BackgroundRefreshCheck: %v\n%s", err, out)
+	if out, err := exec.CommandContext(t.Context(), java, "-Xmx32m", "-cp", classes, "dev.oneo.nsgo."+check).CombinedOutput(); err != nil {
+		t.Fatalf("%s: %v\n%s", check, err, out)
 	}
 }
 

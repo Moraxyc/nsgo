@@ -503,13 +503,8 @@ func TestStartImagesRunsAfterStepMotions(t *testing.T) {
 		// must place vImg before startImages invokes Start.
 		batch := &driver.MountBatch{
 			Root: 1,
-			LayoutAnimation: &driver.LayoutAnimation{
-				Update: &driver.LayoutTransition{
-					Duration: 200 * time.Millisecond,
-				},
-			},
 			Items: []driver.MountItem{
-				{Kind: driver.ItemFrame, ID: 2, Frame: driver.Bounds{Size: driver.Size{Width: 48, Height: 48}}},
+				{Kind: driver.ItemFrame, ID: 2, Frame: driver.Bounds{Size: driver.Size{Width: 48, Height: 48}}, Payload: &driver.LayoutTransition{Duration: 200 * time.Millisecond}},
 				{Kind: driver.ItemImage, ID: 2, Payload: &driver.ImageConfig{Source: driver.ImageSource{Data: []byte{1, 2, 3}}}},
 			},
 		}

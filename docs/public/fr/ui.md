@@ -20,7 +20,7 @@ func Root(cx *core.Scope) core.Node {
 
 - `Touch` donne aux boutons 40, 44 et 48 points de haut, aux champs la hauteur d'un bouton par défaut et aux lignes de formulaire au moins 48 points. `ui.TouchAuto` l'applique sur les écrans tactiles, dans le navigateur d'un téléphone aussi.
 - `Compact` ouvre les dialogues, menus et sélecteurs dans des feuilles depuis le bas. `ui.CompactAuto` l'applique tant que la fenêtre fait moins de 600 points de large.
-- `System` affiche l'interrupteur propre à la plateforme. `ui.SystemAuto` l'applique sur macOS et iOS ; `ui.SystemOn` ajoute Android.
+- `System` affiche l'interrupteur propre à la plateforme. `ui.SystemAuto` l'applique sur macOS et iOS ; `ui.SystemOn` ajoute Android. Sur iOS, les boutons, menus, listes de choix, onglets segmentés, barres de progression, jauges et indicateurs de chargement sont aussi ceux d'UIKit, en Liquid Glass à partir d'iOS 26, une `ui.FormList` est son tableau ([une page de lignes](forms.md#une-page-de-lignes)), et les sections de formulaire placées ailleurs prennent les mesures du système ; un contrôle qui demande ce qu'UIKit n'a pas, comme une liste avec recherche, garde l'apparence d'ui. `Symbol`, à côté d'`Icon`, nomme le SF Symbol qu'ils y affichent à sa place, comme `ui.Button{Icon: lucide.Share, Symbol: "square.and.arrow.up"}`.
 - Chaque aspect est désactivé tant qu'il n'est pas défini ; `ui.TouchOn` et `ui.CompactOn` l'appliquent sur chaque appareil. Un `SetAdapt` plus profond vaut pour son sous-arbre ; pour changer un aspect, modifiez `ui.AdaptOf(cx)`.
 
 ## Actions

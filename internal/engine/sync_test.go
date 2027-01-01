@@ -224,3 +224,81 @@ func TestDispatchWheelAnswersWhetherOnWheelUsedTheEvent(t *testing.T) {
 		t.Fatal("an exited engine took a notch")
 	}
 }
+
+func TestDispatchViewDragProposal(t *testing.T) {
+	p := &recorder{}
+	var scope *core.Scope
+	var drops int
+	hold, release := make(chan struct{}), make(chan struct{})
+	e := Start(p, func(cx *core.Scope) core.Node {
+		scope = cx
+		return core.View{Children: []core.Node{
+			core.View{Style: core.Style{Height: core.Pt(40)}, DragValue: "film"},
+			core.View{Style: core.Style{Height: core.Pt(40)},
+				CanDrop: func(v any) bool { return v == "film" },
+				OnDrop:  func(core.DragEvent) { drops++ }},
+			core.View{Style: core.Style{Height: core.Pt(40)},
+				CanDrop: func(any) bool { return false },
+				OnDrop:  func(core.DragEvent) { t.Error("refusing view took drop") }},
+			core.View{Style: core.Style{Height: core.Pt(80)}},
+		}}
+	}, Options{Size: driver.Size{Width: 200, Height: 200}})
+	t.Cleanup(e.Close)
+	e.Sync()
+	var id driver.NodeID
+	p.mu.Lock()
+	for _, b := range p.batches {
+		for _, it := range b.Items {
+			if it.Kind == driver.ItemEvents && it.Events.Has(driver.EventViewDrag) {
+				id = it.ID
+			}
+		}
+	}
+	p.mu.Unlock()
+	if id == 0 {
+		t.Fatal("no view drag source mounted")
+	}
+	e.Dispatch(driver.Event{Kind: driver.EventViewDrag, ID: id, Phase: driver.GestureBegan, Point: driver.Point{X: 20, Y: 20}})
+	ask := func(phase driver.GesturePhase, y driver.Points) (driver.ViewDragProposal, bool) {
+		return e.DispatchViewDrag(driver.Event{Kind: driver.EventViewDrag, ID: id, Phase: phase, Point: driver.Point{X: 20, Y: y}}, 5*time.Second)
+	}
+	if got, ok := ask(driver.GestureChanged, 60); !ok || got != driver.ViewDragAccept {
+		t.Fatalf("over accepting view: got (%v, %t), want (accept, true)", got, ok)
+	}
+	if got, ok := ask(driver.GestureChanged, 100); !ok || got != driver.ViewDragForbidden {
+		t.Fatalf("over refusing view: got (%v, %t), want (forbidden, true)", got, ok)
+	}
+	if got, ok := ask(driver.GestureChanged, 160); !ok || got != driver.ViewDragCancel {
+		t.Fatalf("over blank view: got (%v, %t), want (cancel, true)", got, ok)
+	}
+	if got := <-e.DispatchViewDragAsync(driver.Event{Kind: driver.EventViewDrag, ID: id, Phase: driver.GestureChanged, Point: driver.Point{X: 20, Y: 60}}); got != driver.ViewDragAccept {
+		t.Fatalf("async over accepting view: got %v, want accept", got)
+	}
+
+	// Timeout returns (ViewDragCancel, false) without dropping the queued move.
+	scope.Post(func() {
+		close(hold)
+		<-release
+	})
+	<-hold
+	if got, ok := e.DispatchViewDrag(driver.Event{Kind: driver.EventViewDrag, ID: id, Phase: driver.GestureChanged, Point: driver.Point{X: 20, Y: 100}}, 10*time.Millisecond); ok || got != driver.ViewDragCancel {
+		close(release)
+		t.Fatalf("timed out query: got (%v, %t), want (cancel, false)", got, ok)
+	}
+	close(release)
+	if got, ok := ask(driver.GestureEnded, 60); !ok || got != driver.ViewDragAccept {
+		t.Fatalf("drop over accepting view: got (%v, %t), want (accept, true)", got, ok)
+	}
+	e.Sync()
+	if drops != 1 {
+		t.Fatalf("drops = %d, want 1", drops)
+	}
+
+	e.Close()
+	if got, ok := ask(driver.GestureChanged, 60); ok || got != driver.ViewDragCancel {
+		t.Fatalf("closed engine: got (%v, %t), want (cancel, false)", got, ok)
+	}
+	if got := <-e.DispatchViewDragAsync(driver.Event{Kind: driver.EventViewDrag, ID: id, Phase: driver.GestureChanged, Point: driver.Point{X: 20, Y: 60}}); got != driver.ViewDragCancel {
+		t.Fatalf("async on closed engine: got %v, want cancel", got)
+	}
+}

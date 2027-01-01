@@ -569,23 +569,12 @@ func transformDictionaryWord(dst []byte, word []byte, len int, trans *transforms
 	var prefix []byte = transformPrefix(trans, transform_idx)
 	var type_ byte = transformType(trans, transform_idx)
 	var suffix []byte = transformSuffix(trans, transform_idx)
-	{
-		var prefix_len int = int(prefix[0])
-		prefix = prefix[1:]
-		for {
-			tmp1 := prefix_len
-			prefix_len--
-			if tmp1 == 0 {
-				break
-			}
-			dst[idx] = prefix[0]
-			idx++
-			prefix = prefix[1:]
-		}
+	if prefix_len := int(prefix[0]); prefix_len > 0 {
+		copy(dst[idx:], prefix[1:1+prefix_len])
+		idx += prefix_len
 	}
 	{
 		var t int = int(type_)
-		var i int = 0
 		if t <= transformOmitLast9 {
 			len -= t
 		} else if t >= transformOmitFirst1 && t <= transformOmitFirst9 {
@@ -594,16 +583,14 @@ func transformDictionaryWord(dst []byte, word []byte, len int, trans *transforms
 			len -= skip
 		}
 
-		for i < len {
-			dst[idx] = word[i]
-			idx++
-			i++
+		if len > 0 {
+			copy(dst[idx:], word[:len])
+			idx += len
 		}
 		if t == transformUppercaseFirst {
 			toUpperCase(dst[idx-len:])
 		} else if t == transformUppercaseAll {
-			var uppercase []byte = dst
-			uppercase = uppercase[idx-len:]
+			var uppercase []byte = dst[idx-len:]
 			for len > 0 {
 				var step int = toUpperCase(uppercase)
 				uppercase = uppercase[step:]
@@ -614,8 +601,7 @@ func transformDictionaryWord(dst []byte, word []byte, len int, trans *transforms
 			shiftTransform(dst[idx-len:], int(len), param)
 		} else if t == transformShiftAll {
 			var param uint16 = uint16(trans.params[transform_idx*2]) + uint16(trans.params[transform_idx*2+1])<<8
-			var shift []byte = dst
-			shift = shift[idx-len:]
+			var shift []byte = dst[idx-len:]
 			for len > 0 {
 				var step int = shiftTransform(shift, int(len), param)
 				shift = shift[step:]
@@ -623,19 +609,9 @@ func transformDictionaryWord(dst []byte, word []byte, len int, trans *transforms
 			}
 		}
 	}
-	{
-		var suffix_len int = int(suffix[0])
-		suffix = suffix[1:]
-		for {
-			tmp2 := suffix_len
-			suffix_len--
-			if tmp2 == 0 {
-				break
-			}
-			dst[idx] = suffix[0]
-			idx++
-			suffix = suffix[1:]
-		}
-		return idx
+	if suffix_len := int(suffix[0]); suffix_len > 0 {
+		copy(dst[idx:], suffix[1:1+suffix_len])
+		idx += suffix_len
 	}
+	return idx
 }

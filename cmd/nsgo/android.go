@@ -285,9 +285,16 @@ func buildAndroidPackage(ctx context.Context, p *project, dir, ext string,
 		results[0] = archResult{app: app, abi: abi, ghostty: ghostty, required: required, notices: p.thirdPartyNotices}
 	}
 	var libraries []string
-	for _, r := range results {
+	for i, r := range results {
 		if r.err != nil {
 			return "", r.err
+		}
+		var bundled []string
+		if r.ghostty.Data != nil {
+			bundled = append(bundled, "libghostty-vt.so")
+		}
+		if err := p.checkBuiltAndroidCgoDeps("android_"+goArchName(goarches[i]), r.app, bundled); err != nil {
+			return "", err
 		}
 		if r.notices != "" && p.thirdPartyNotices == "" {
 			p.thirdPartyNotices = r.notices

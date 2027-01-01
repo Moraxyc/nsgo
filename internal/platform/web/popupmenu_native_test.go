@@ -28,7 +28,7 @@ func TestPopupMenuKeysPlaceAndFocus(t *testing.T) {
 		s := &surface{doc: doc, engine: e, host: host, rtl: rtl}
 		button.Call("focus")
 		open := func() *popup {
-			it := driver.NewPopupMenuItem(1, driver.Point{X: 1e5, Y: 1e5}, []driver.MenuEntry{
+			it := driver.NewPopupMenuItem(1, driver.Bounds{Origin: driver.Point{X: 1e5, Y: 1e5}}, []driver.MenuEntry{
 				{ID: 1, Label: "Open"}, {ID: 2, Label: "Paste", Disabled: true}, {Separator: true},
 				{Label: "Share", Items: []driver.MenuEntry{{ID: 3, Label: "Mail"}, {ID: 4, Label: "Print", Checked: true, Checkable: true}}}})
 			s.showPopup(&it)

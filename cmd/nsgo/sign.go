@@ -51,40 +51,29 @@ func (f *signFlags) bind(fs *flag.FlagSet) {
 
 func (f *signFlags) apply(p *project) {
 	f.identity.replace(&p.Sign.Identity)
-	if f.profile.set {
-		p.Sign.Profile = p.resolve(f.profile.value)
-	}
-	if f.watchProfile.set {
-		p.Sign.WatchProfile = p.resolve(f.watchProfile.value)
-	}
-	if f.widgetsProfile.set {
-		p.Sign.WidgetsProfile = p.resolve(f.widgetsProfile.value)
-	}
-	if f.shareProfile.set {
-		p.Sign.ShareProfile = p.resolve(f.shareProfile.value)
-	}
-	if f.clipProfile.set {
-		p.Sign.ClipProfile = p.resolve(f.clipProfile.value)
-	}
-	if f.quickLookProfile.set {
-		p.Sign.QuickLookProfile = p.resolve(f.quickLookProfile.value)
-	}
-	if f.quickLookThumbnailProfile.set {
-		p.Sign.QuickLookThumbnailProfile = p.resolve(f.quickLookThumbnailProfile.value)
-	}
-	if f.keyboardProfile.set {
-		p.Sign.KeyboardProfile = p.resolve(f.keyboardProfile.value)
-	}
-	if f.macOSProfile.set {
-		p.Sign.MacOSProfile = p.resolve(f.macOSProfile.value)
+	for _, path := range []struct {
+		flag  *override[string]
+		value *string
+	}{
+		{f.profile, &p.Sign.Profile},
+		{f.watchProfile, &p.Sign.WatchProfile},
+		{f.widgetsProfile, &p.Sign.WidgetsProfile},
+		{f.shareProfile, &p.Sign.ShareProfile},
+		{f.clipProfile, &p.Sign.ClipProfile},
+		{f.quickLookProfile, &p.Sign.QuickLookProfile},
+		{f.quickLookThumbnailProfile, &p.Sign.QuickLookThumbnailProfile},
+		{f.keyboardProfile, &p.Sign.KeyboardProfile},
+		{f.macOSProfile, &p.Sign.MacOSProfile},
+		{f.keystore, &p.Sign.Keystore},
+		{f.certificate, &p.Sign.Certificate},
+	} {
+		path.flag.replace(path.value)
+		// An empty flag clears nsgo.yaml's value; resolved, it would name the project's directory.
+		if path.flag.set && *path.value != "" {
+			*path.value = p.resolve(*path.value)
+		}
 	}
 	f.installer.replace(&p.Sign.Installer)
-	if f.keystore.set {
-		p.Sign.Keystore = p.resolve(f.keystore.value)
-	}
-	if f.certificate.set {
-		p.Sign.Certificate = p.resolve(f.certificate.value)
-	}
 	f.alias.replace(&p.Sign.KeyAlias)
 	f.notarize.replace(&p.Sign.Notarize)
 	f.signCommand.replace(&p.Sign.SignCommand)

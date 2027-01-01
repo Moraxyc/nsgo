@@ -17,20 +17,21 @@ import (
 	"time"
 )
 
-// desktopResourcesInputs fingerprints files under the project's resources/
-// directory so asset-only changes can be distinguished from Go or config edits.
+// desktopResourcesInputs fingerprints files under the project's resources
+// directories so asset-only changes can be distinguished from Go or config edits.
 func desktopResourcesInputs(p *project) string {
 	var b strings.Builder
-	root := filepath.Join(p.Dir, resourcesDir)
-	filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+	for _, root := range p.resourceRoots() {
+		filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return nil
+			}
+			if fi, err := os.Stat(p); err == nil {
+				fmt.Fprintf(&b, "%q %o %d %d\n", p, fi.Mode(), fi.Size(), fi.ModTime().UnixNano())
+			}
 			return nil
-		}
-		if fi, err := os.Stat(p); err == nil {
-			fmt.Fprintf(&b, "%q %o %d %d\n", p, fi.Mode(), fi.Size(), fi.ModTime().UnixNano())
-		}
-		return nil
-	})
+		})
+	}
 	return b.String()
 }
 

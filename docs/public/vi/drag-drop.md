@@ -61,6 +61,7 @@ core.View{
 
 - Ứng dụng kia sao chép tệp; `DragFilesMove` cho phép nó di chuyển tệp.
 - `OnDragFilesEnd` báo `core.DragCopied`, `DragMoved`, `DragLinked` hoặc `DragCancelled`.
-- Điện thoại và web bỏ qua nó.
+- Trên iOS, thao tác kéo bắt đầu khi giữ view rồi di chuyển; ứng dụng kia luôn sao chép, và `IOS.LoadDragFile` chỉ ghi tệp khi ứng dụng đó yêu cầu.
+- Android và web bỏ qua nó.
 
 Kiểm thử bằng `app.DragFilesOut("id:recording", core.DragCopied)`.

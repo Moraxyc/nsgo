@@ -311,3 +311,66 @@ func TestTrayViewAppearanceFollowsStatusBarNative(t *testing.T) {
 		}
 	})
 }
+
+// TestTrayViewKeepsItsLookForSnapshotsNative gives a status item's button another appearance and takes it back at once, as AppKit does to take a picture of it: the surface it draws must not follow, whose redrawing asks for the next picture. It follows an appearance that stays.
+func TestTrayViewKeepsItsLookForSnapshotsNative(t *testing.T) {
+	if os.Getenv("NSGO_TEST_TRAY_PROCESS") != t.Name() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v")
+		cmd.Env = append(os.Environ(), "NSGO_TEST_TRAY_PROCESS="+t.Name(), "HOME="+t.TempDir())
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		return
+	}
+	onMain(func() {
+		loadAppKit()
+		const accessory = 1
+		nsApp().Send(sel("setActivationPolicy:"), accessory)
+		nsApp().Send(sel("finishLaunching"))
+		pool := objc.ID(apple.Class("NSAutoreleasePool")).Send(selNew)
+		defer pool.Send(sel("drain"))
+
+		observeApp()
+		owner := &surface{}
+		owner.applyTray(driver.TrayConfig{ID: 7454, View: 1})
+		tr := trays[7454]
+		defer tr.remove()
+		view := newSurface(Options{Width: 22, Height: 22}, true)
+		view.id, view.kind, view.tray = 1, driver.SurfaceTrayIcon, 7454
+		view.engine = engine.Start(actionEngine{}, func(*core.Scope) core.Node { return core.View{} }, engine.Options{})
+		defer view.engine.Close()
+		tr.show(view)
+
+		button := tr.item.Send(sel("button"))
+		turn := func() {
+			until := objc.ID(apple.Class("NSDate")).Send(sel("dateWithTimeIntervalSinceNow:"), 0.05)
+			objc.ID(apple.Class("NSRunLoop")).Send(sel("mainRunLoop")).Send(sel("runUntilDate:"), until)
+		}
+		// The menu bar gives a new item the look its background calls for a moment after the item shows.
+		for still, last := 0, view.env.Dark; still < 10; still++ {
+			if turn(); view.env.Dark != last {
+				still, last = 0, view.env.Dark
+			}
+		}
+		own, dark := button.Send(sel("appearance")), view.env.Dark
+		name := "NSAppearanceNameDarkAqua"
+		if dark {
+			name = "NSAppearanceNameAqua"
+		}
+		other := objc.ID(apple.Class("NSAppearance")).Send(sel("appearanceNamed:"), apple.NSString(name))
+		button.Send(sel("setAppearance:"), other)
+		if view.env.Dark != dark {
+			t.Error("the surface followed the appearance of a snapshot")
+		}
+		button.Send(sel("setAppearance:"), own)
+		if turn(); view.env.Dark != dark {
+			t.Error("the surface kept the appearance of a snapshot")
+		}
+		button.Send(sel("setAppearance:"), other)
+		if turn(); view.env.Dark == dark {
+			t.Error("the surface did not follow an appearance that stayed")
+		}
+	})
+}

@@ -28,7 +28,7 @@ const (
 	UpdaterStore UpdaterManaged = UpdaterManaged(driver.UpdateManagedStore)
 )
 
-// UpdaterState is the core's part of updater.State. NativePreferences identifies a platform updater that owns its preferences and schedule, a browser's or a mini program's host, and Channel is the release channel it keeps. Legacy are the choices the updater of the app's earlier builds kept, Sparkle on macOS and WinSparkle on Windows, which package updater moves into its own partition once. ReadsManifest says a direct macOS build reads the release manifest and installs its package itself, as Linux and Android always do. CheckInterval is how long updater.CheckDaily leaves between its checks, nsgo.yaml's updates.interval, 0 for a day. Phase, Loaded and Total follow an in-app update's download, staging and install on Linux, macOS and Android (DownloadUpdateInBackground and InstallStagedUpdate), which the core tracks itself.
+// UpdaterState is the core's part of updater.State. NativePreferences identifies a platform updater that owns its preferences and schedule, a browser's or a mini program's host, and Channel is the release channel it keeps. Legacy are the choices the updater of the app's earlier builds kept, Sparkle on macOS and WinSparkle on Windows, which package updater moves into its own partition once. ReadsManifest says a direct macOS build reads the release manifest and installs its package itself, as Linux and Android always do. CheckInterval is how long updater.CheckDaily leaves between its checks, nsgo.yaml's updates.interval, 0 for a day. Phase, Loaded and Total follow an in-app update's download, staging and install on Linux, macOS and Android (DownloadUpdateInBackground and InstallStagedUpdate), which the core tracks itself, as it does Checking, true while a check of updater's runs (CheckForUpdates).
 type UpdaterState struct {
 	Managed                             UpdaterManaged
 	Store                               string
@@ -40,6 +40,7 @@ type UpdaterState struct {
 	Releases      []UpdateRelease
 	LastCheck     time.Time
 	CheckInterval time.Duration
+	Checking      bool
 	Phase         UpdatePhase
 	Loaded, Total int64
 	Origin        UpdaterOrigin
@@ -75,10 +76,10 @@ func updaterState(s driver.UpdaterState) UpdaterState {
 		Releases: updateReleasesOf(s.Releases), LastCheck: s.LastCheck, CheckInterval: s.CheckInterval, Origin: s.Origin, Legacy: (*UpdaterPreferences)(s.Legacy)}
 }
 
-// reportedUpdaterState is the state after the platform's report s, which leaves cur's download progress, which the core tracks itself, as it is, and the copy's origin and an earlier updater's choices, found as the app started, when it names none.
+// reportedUpdaterState is the state after the platform's report s, which leaves cur's running check and download progress, which the core tracks itself, as they are, and the copy's origin and an earlier updater's choices, found as the app started, when it names none.
 func reportedUpdaterState(s driver.UpdaterState, cur UpdaterState) UpdaterState {
 	next := updaterState(s)
-	next.Phase, next.Loaded, next.Total = cur.Phase, cur.Loaded, cur.Total
+	next.Checking, next.Phase, next.Loaded, next.Total = cur.Checking, cur.Phase, cur.Loaded, cur.Total
 	if next.Origin == (UpdaterOrigin{}) {
 		next.Origin = cur.Origin
 	}

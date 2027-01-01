@@ -7,13 +7,18 @@ func computeLeafLayout(in layoutInput, style *Style, n Node) layoutOutput {
 
 	// Both horizontal and vertical percentage padding and borders resolve
 	// against the containing block's inline size (width), as CSS specifies.
-	padding := rectResolveOrZero(style.Padding, parentSize.Width)
-	border := rectResolveOrZero(style.Border, parentSize.Width)
-	paddingBorder := rectAdd(padding, border)
-	pbSum := rectSumAxes(paddingBorder)
-	var boxSizingAdjustment Size[float32]
-	if style.BoxSizing == ContentBox {
-		boxSizingAdjustment = pbSum
+	var padding, border, paddingBorder Rect[float32]
+	var pbSum, boxSizingAdjustment Size[float32]
+	hasBoxAdj := false
+	if style.Padding != (Rect[Length]{}) || style.Border != (Rect[Length]{}) {
+		padding = rectResolveOrZero(style.Padding, parentSize.Width)
+		border = rectResolveOrZero(style.Border, parentSize.Width)
+		paddingBorder = rectAdd(padding, border)
+		pbSum = rectSumAxes(paddingBorder)
+		if style.BoxSizing == ContentBox && pbSum != (Size[float32]{}) {
+			boxSizingAdjustment = pbSum
+			hasBoxAdj = true
+		}
 	}
 
 	// Resolve the node's preferred, min and max sizes against the available
@@ -23,16 +28,59 @@ func computeLeafLayout(in layoutInput, style *Style, n Node) layoutOutput {
 	var nodeSize, nodeMinSize, nodeMaxSize Size[Opt]
 	var aspectRatio Opt
 	if in.sizingMode == contentSize {
-		nodeSize = known
+		ratio := style.AspectRatio
+		transferredMin, transferredMax := noneSize, noneSize
 		if !in.ignoreSizeConstraints {
-			nodeMinSize = optsAddF(sizeMaybeResolve(style.MinSize, parentSize), boxSizingAdjustment)
-			nodeMaxSize = optsAddF(sizeMaybeResolve(style.MaxSize, parentSize), boxSizingAdjustment)
+			if style.MinSize != (Size[Length]{}) {
+				minStyle := sizeMaybeResolve(style.MinSize, parentSize)
+				nodeMinSize = minStyle
+				transferredMin = minStyle
+				if ratio.Valid {
+					transferredMin = optsAspectRatio(minStyle, ratio)
+				}
+				if hasBoxAdj {
+					nodeMinSize = optsAddF(nodeMinSize, boxSizingAdjustment)
+					transferredMin = optsAddF(transferredMin, boxSizingAdjustment)
+				}
+			}
+			if style.MaxSize != (Size[Length]{}) {
+				maxStyle := sizeMaybeResolve(style.MaxSize, parentSize)
+				nodeMaxSize = maxStyle
+				transferredMax = maxStyle
+				if ratio.Valid {
+					transferredMax = optsAspectRatio(maxStyle, ratio)
+				}
+				if hasBoxAdj {
+					nodeMaxSize = optsAddF(nodeMaxSize, boxSizingAdjustment)
+					transferredMax = optsAddF(transferredMax, boxSizingAdjustment)
+				}
+			}
 		}
+		nodeSize = transferAspectRatio(known, in.knownDimensionsAreDefinite, ratio, transferredMin, transferredMax)
 	} else {
 		aspectRatio = style.AspectRatio
-		styleSize := optsAddF(resolveSize(style.Size, style.MinSize, style.MaxSize, parentSize, aspectRatio), boxSizingAdjustment)
-		nodeMinSize = optsAddF(optsAspectRatio(sizeMaybeResolve(style.MinSize, parentSize), aspectRatio), boxSizingAdjustment)
-		nodeMaxSize = optsAddF(sizeMaybeResolve(style.MaxSize, parentSize), boxSizingAdjustment)
+		var styleSize Size[Opt]
+		if style.Size != (Size[Length]{}) || aspectRatio.Valid {
+			styleSize = resolveSize(style.Size, style.MinSize, style.MaxSize, parentSize, aspectRatio)
+			if hasBoxAdj {
+				styleSize = optsAddF(styleSize, boxSizingAdjustment)
+			}
+		}
+		if style.MinSize != (Size[Length]{}) {
+			nodeMinSize = sizeMaybeResolve(style.MinSize, parentSize)
+			if aspectRatio.Valid {
+				nodeMinSize = optsAspectRatio(nodeMinSize, aspectRatio)
+			}
+			if hasBoxAdj {
+				nodeMinSize = optsAddF(nodeMinSize, boxSizingAdjustment)
+			}
+		}
+		if style.MaxSize != (Size[Length]{}) {
+			nodeMaxSize = sizeMaybeResolve(style.MaxSize, parentSize)
+			if hasBoxAdj {
+				nodeMaxSize = optsAddF(nodeMaxSize, boxSizingAdjustment)
+			}
+		}
 		nodeSize = optsOr(known, styleSize)
 	}
 
@@ -53,7 +101,7 @@ func computeLeafLayout(in layoutInput, style *Style, n Node) layoutOutput {
 
 	// Return early if both width and height are known.
 	if in.runMode == computeSize && preventsCollapseThrough && optsBoth(nodeSize) {
-		size := sizeMaxOpt(sizeClamp(optsUnwrapOr(nodeSize, Size[float32]{}), nodeMinSize, nodeMaxSize), sizeSome(pbSum))
+		size := sizeMax(sizeClamp(optsUnwrapOr(nodeSize, Size[float32]{}), nodeMinSize, nodeMaxSize), pbSum)
 		return layoutOutput{size: size}
 	}
 
@@ -82,7 +130,7 @@ func computeLeafLayout(in layoutInput, style *Style, n Node) layoutOutput {
 		Width:  clamped.Width,
 		Height: fmax(clamped.Height, aspectHeight(clamped.Width, aspectRatio)),
 	}
-	size = sizeMaxOpt(size, sizeSome(pbSum))
+	size = sizeMax(size, pbSum)
 
 	// A scroll container's own end padding is part of its scrollable
 	// overflow; other boxes don't extend their overflow by their padding.
@@ -100,8 +148,17 @@ func computeLeafLayout(in layoutInput, style *Style, n Node) layoutOutput {
 		overflow.Bottom += padding.Bottom
 	}
 
+	var first baselines
+	if in.baseline {
+		content := sizeMax(sizeSub(size, rectSumAxes(contentBoxInset)), Size[float32]{})
+		if b := n.FirstBaseline(content); b.Valid {
+			first.first = Some(paddingBorder.Top + b.Value)
+		}
+	}
+
 	return layoutOutput{
 		size:                      size,
+		baselines:                 first,
 		scrollableOverflow:        overflow,
 		marginsCanCollapseThrough: !preventsCollapseThrough && size.Height == 0 && measured.Height == 0,
 	}
@@ -111,8 +168,9 @@ func computeLeafLayout(in layoutInput, style *Style, n Node) layoutOutput {
 func leafAvailable(available AvailableSpace, known, nodeSize, min, max Opt, inset float32) AvailableSpace {
 	if known.Valid {
 		available = Definite(known.Value)
+	} else if nodeSize.Valid {
+		available = Definite(nodeSize.Value)
 	}
-	available = available.maybeSet(known).maybeSet(nodeSize)
 	if available.isDefinite() {
 		available.Value = fclamp(available.Value, min, max) - inset
 		if !known.Valid && !nodeSize.Valid {

@@ -33,7 +33,7 @@ public final class HandleCheck {
         TextNode text = new TextNode(context, "alpha beta gamma", 0, 0, 160, 20);
         area.addView(text);
         for (int h : new int[] {0, 1}) {
-            Selection s = new Selection(host, area, null, new WindowPlaces(host));
+            Selection s = new Selection(host, area, null, new WindowPlaces(host), new TextMagnifier(host));
             s.selectWordAt(62, 5); // "beta", 6 to 10, from 60 to 100
             check("start handle", handle(host, 0), "left at 53"); // its point three quarters of 10 across, rounded up
             check("end handle", handle(host, 1), "right at 98");
@@ -50,7 +50,7 @@ public final class HandleCheck {
 
         ViewGroup hebrew = new ViewGroup(context);
         hebrew.addView(new TextNode(context, "\u05d0\u05d1\u05d2\u05d3", 0, 0, 100, 20));
-        Selection s = new Selection(host, hebrew, null, new WindowPlaces(host));
+        Selection s = new Selection(host, hebrew, null, new WindowPlaces(host), new TextMagnifier(host));
         s.selectWordAt(95, 5);
         check("right-to-left start handle", handle(host, 0), "right at 98");
         check("right-to-left end handle", handle(host, 1), "left at 53");

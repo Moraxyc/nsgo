@@ -3,12 +3,19 @@
 package ios_test
 
 import (
+	"bytes"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/png"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/internal/driver"
 	"github.com/nsgo-dev/nsgo/internal/platform/ios"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
@@ -45,6 +52,41 @@ func TestMenuButtonOpensTheSystemMenuInOrder(t *testing.T) {
 	})
 	if want := []string{"Name", "Date", "Size"}; !slices.Equal(shown, want) {
 		t.Fatalf("the menu opening upward shows %q, want %q", shown, want)
+	}
+}
+
+// TestMenuButtonShowsItsIcons checks that a base.MenuButton's menu has its items' icons at one size, submenus' included, a vector or template tinted by the menu and any other in its own colors, and that a symbol iOS does not have falls back to the icon.
+func TestMenuButtonShowsItsIcons(t *testing.T) {
+	none := func() {}
+	img := image.NewNRGBA(image.Rect(0, 0, 200, 200))
+	draw.Draw(img, img.Rect, image.NewUniform(color.NRGBA{0xff, 0, 0, 0xff}), image.Point{}, draw.Src)
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	vector := core.MenuIcon{SVG: core.MustParseSVG([]byte(`<svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" fill="currentColor"/></svg>`))}
+	nsgotest.Start(t, func(*core.Scope) core.Node {
+		return core.View{Style: core.Style{Padding: core.All(80)}, Children: []core.Node{base.MenuButton{
+			TestID: "icons", Style: core.Style{Width: core.Pt(120), Height: core.Pt(44)},
+			Items: func() []core.MenuItem {
+				return []core.MenuItem{
+					{Label: "Vector", Icon: vector, OnSelect: none},
+					{Label: "Colored", Icon: core.MenuIcon{Data: buf.Bytes()}, OnSelect: none},
+					{Label: "Template", Icon: core.MenuIcon{Data: buf.Bytes(), Template: true}, OnSelect: none},
+					{Label: "Fallback", Symbol: "no.such.symbol", Icon: vector, OnSelect: none},
+					{Label: "None", OnSelect: none},
+					{Label: "More", Icon: vector, Items: []core.MenuItem{{Label: "Inside", Icon: vector, OnSelect: none}}},
+				}
+			},
+		}}}
+	})
+	const side = 22
+	want := []ios.MenuImage{
+		{"Vector", side, side, true}, {"Colored", side, side, false}, {"Template", side, side, true}, {"Fallback", side, side, true},
+		{Title: "None"}, {"More", side, side, true}, {"Inside", side, side, true},
+	}
+	if got := ios.MenuButtonImagesForTest("icons"); !slices.Equal(got, want) {
+		t.Errorf("the menu's images are\n%+v, want\n%+v", got, want)
 	}
 }
 
@@ -207,4 +249,215 @@ func TestMenuButtonStaysOverContentClippedLater(t *testing.T) {
 			t.Errorf("clipped %v: %+v, want a clear button in front taking the tap", on, g)
 		}
 	}
+}
+
+// TestMenuButtonOpensFromHardwareKeyboard checks that Space and Return on a focused base.MenuButton open its UIMenu rather than hitting PopupMenuBelow and immediately calling OnClose.
+func TestMenuButtonOpensFromHardwareKeyboard(t *testing.T) {
+	var (
+		mu  sync.Mutex
+		log []string
+		ref core.Ref
+	)
+	record := func(s string) {
+		mu.Lock()
+		log = append(log, s)
+		mu.Unlock()
+	}
+	readLog := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(log)
+	}
+	item := func(label string) core.MenuItem {
+		return core.MenuItem{Label: label, OnSelect: func() { record(label) }}
+	}
+	app := nsgotest.Start(t, func(*core.Scope) core.Node {
+		return core.View{Style: core.Style{FlexGrow: 1, Padding: core.All(80)}, Children: []core.Node{
+			base.MenuButton{
+				Ref: &ref, TestID: "sort", Label: "Sort",
+				Style: core.Style{Width: core.Pt(120), Height: core.Pt(44), Background: core.RGB(0xdddddd)},
+				Items: func() []core.MenuItem {
+					return []core.MenuItem{item("Name"), item("Date"), item("Size")}
+				},
+				OnClose:  func() { record("closed") },
+				Children: []core.Node{core.Text{Content: "Sort"}},
+			},
+		}}
+	})
+	app.Post(func() { ref.Focus() })
+	app.Settle()
+	if !app.Find("id:sort").Focused {
+		t.Fatal("MenuButton did not receive focus")
+	}
+
+	menuShown := func() bool { return slices.Contains(ios.ShownMenuLabelsForTest(), "Date") }
+
+	// Space opens the UIMenu without prematurely firing OnClose.
+	app.Key("space")
+	app.WaitUntil(10*time.Second, menuShown)
+	if got := readLog(); len(got) != 0 {
+		t.Fatalf("after opening with Space, log = %q, want empty", got)
+	}
+	app.ClosePopup()
+	app.WaitUntil(10*time.Second, func() bool {
+		return !menuShown() && slices.Equal(readLog(), []string{"closed"})
+	})
+
+	// Return also opens the UIMenu, and choosing an item reports OnSelect before OnClose.
+	app.Post(func() { ref.Focus() })
+	app.Settle()
+	app.Key("enter")
+	app.WaitUntil(10*time.Second, menuShown)
+	app.ChoosePopup("Date")
+	app.WaitUntil(10*time.Second, func() bool {
+		return !menuShown() && slices.Equal(readLog(), []string{"closed", "Date", "closed"})
+	})
+}
+
+// TestMenuButtonShowsActiveLookWhilePressed checks that the overlay UIButton forwards touch-down, touch-up, and touch-cancel control events (and real HID touches) to the view's press state so Style.Active renders and clears cleanly.
+func TestMenuButtonShowsActiveLookWhilePressed(t *testing.T) {
+	rest := core.RGB(0xeeeeee)
+	active := core.RGB(0x112233)
+	restDriver := driver.RGB(0xeeeeee)
+	activeDriver := driver.RGB(0x112233)
+	item := func(label string) core.MenuItem { return core.MenuItem{Label: label, OnSelect: func() {}} }
+	app := nsgotest.Start(t, func(*core.Scope) core.Node {
+		return core.View{Style: core.Style{FlexGrow: 1, Padding: core.All(80)}, Children: []core.Node{
+			base.MenuButton{
+				TestID: "sort", Label: "Sort",
+				Style: core.Style{
+					Width: core.Pt(120), Height: core.Pt(44),
+					Background: rest,
+					Active:     &core.Style{Background: active},
+				},
+				Items:    func() []core.MenuItem { return []core.MenuItem{item("Name"), item("Date")} },
+				Children: []core.Node{core.Text{Content: "Sort"}},
+			},
+		}}
+	})
+	waitBG := func(wantPressed bool, wantBG driver.Color) {
+		t.Helper()
+		app.WaitUntil(5*time.Second, func() bool {
+			pressed, bg, ok := ios.MenuButtonPressStateForTest("sort")
+			return ok && pressed == wantPressed && bg == wantBG
+		})
+	}
+	waitBG(false, restDriver)
+
+	// TouchDown sets Style.Active; TouchCancel, TouchUpInside, TouchUpOutside each clear it.
+	for _, end := range []struct {
+		name  string
+		event uint
+	}{
+		{"TouchCancel", ios.ControlTouchCancelForTest},
+		{"TouchUpInside", ios.ControlTouchUpInsideForTest},
+		{"TouchUpOutside", ios.ControlTouchUpOutsideForTest},
+	} {
+		if !ios.SendMenuButtonControlEventForTest("sort", ios.ControlTouchDownForTest) {
+			t.Fatalf("%s: failed to send TouchDown", end.name)
+		}
+		waitBG(true, activeDriver)
+		if !ios.SendMenuButtonControlEventForTest("sort", end.event) {
+			t.Fatalf("%s: failed to send %s", end.name, end.name)
+		}
+		waitBG(false, restDriver)
+	}
+
+	// Real HID touch down on the simulator applies Style.Active and clears it once released/menu dismissed.
+	var sawActiveDuringTouch bool
+	if !ios.TouchMenuButtonForTest("sort", func() {
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			_, bg, ok := ios.MenuButtonPressStateForTest("sort")
+			if ok && bg == activeDriver {
+				sawActiveDuringTouch = true
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}) {
+		t.Fatal("failed to send HID touch to MenuButton")
+	}
+	if !sawActiveDuringTouch {
+		t.Error("real HID touch on MenuButton did not show Style.Active background")
+	}
+	ios.CloseMenuForTest("sort")
+	waitBG(false, restDriver)
+}
+
+// TestMenuButtonReportsOnClose checks that dismissing a base.MenuButton's UIMenu without choosing, choosing an item, or disabling the button while open each report OnClose once (and after OnSelect when an item is chosen).
+func TestMenuButtonReportsOnClose(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		log      []string
+		disabled *core.Signal[bool]
+	)
+	record := func(s string) {
+		mu.Lock()
+		log = append(log, s)
+		mu.Unlock()
+	}
+	readLog := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(log)
+	}
+	item := func(label string) core.MenuItem {
+		return core.MenuItem{Label: label, OnSelect: func() { record(label) }}
+	}
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		disabled = core.NewSignal(cx, false)
+		return core.View{Style: core.Style{FlexGrow: 1, Padding: core.All(80)}, Children: []core.Node{
+			base.MenuButton{
+				TestID: "sort", Label: "Sort", Disabled: disabled.Get,
+				Style: core.Style{Width: core.Pt(120), Height: core.Pt(44), Background: core.RGB(0xdddddd)},
+				Items: func() []core.MenuItem {
+					return []core.MenuItem{item("Name"), item("Date")}
+				},
+				OnClose:  func() { record("closed") },
+				Children: []core.Node{core.Text{Content: "Sort"}},
+			},
+		}}
+	})
+	menuShown := func() bool { return slices.Contains(ios.ShownMenuLabelsForTest(), "Date") }
+
+	// Dismiss without choosing -> OnClose fires once.
+	app.Press("id:sort")
+	app.WaitUntil(10*time.Second, menuShown)
+	if got := readLog(); len(got) != 0 {
+		t.Fatalf("while open, log = %q, want empty", got)
+	}
+	app.ClosePopup()
+	app.WaitUntil(10*time.Second, func() bool {
+		return !menuShown() && slices.Equal(readLog(), []string{"closed"})
+	})
+
+	// Choose an item via real HID tap on UIKit's menu -> OnSelect runs before OnClose.
+	app.Press("id:sort")
+	app.WaitUntil(10*time.Second, menuShown)
+	if !ios.TapShownMenuItemForTest("Date") {
+		t.Fatal("failed to tap Date item in shown UIMenu")
+	}
+	app.WaitUntil(10*time.Second, func() bool {
+		return !menuShown() && len(readLog()) >= 3
+	})
+	if got := readLog(); !slices.Equal(got, []string{"closed", "Date", "closed"}) {
+		t.Fatalf("after tapping UIMenu item directly, log = %q, want [closed Date closed]", got)
+	}
+
+	// Choose an item via nsgotest ChoosePopup -> OnSelect runs before OnClose.
+	app.Press("id:sort")
+	app.WaitUntil(10*time.Second, menuShown)
+	app.ChoosePopup("Name")
+	app.WaitUntil(10*time.Second, func() bool {
+		return !menuShown() && slices.Equal(readLog(), []string{"closed", "Date", "closed", "Name", "closed"})
+	})
+
+	// Disable while open -> menu closes and OnClose fires once.
+	app.Press("id:sort")
+	app.WaitUntil(10*time.Second, menuShown)
+	app.Post(func() { disabled.Set(true) })
+	app.WaitUntil(10*time.Second, func() bool {
+		return !menuShown() && slices.Equal(readLog(), []string{"closed", "Date", "closed", "Name", "closed", "closed"})
+	})
 }

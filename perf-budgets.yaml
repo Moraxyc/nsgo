@@ -56,6 +56,15 @@ workloads:
     warmup_seconds: 2
     comparators: ["nsh"]
 
+  aurora:
+    description: "Gallery Animations page scrolled to the Aurora card (four blurred, blended, moving gradients) for 6 s."
+    test: "TestPerfAurora"
+    package: "./examples/gallery"
+    mark: "Aurora"
+    duration_seconds: 6
+    warmup_seconds: 2
+    comparators: ["nsh"]
+
 profiles:
   linux-gtk-60hz:
     os: linux
@@ -197,6 +206,21 @@ budgets:
     cpu_pct: { total: 45.0, engine: 2.0, ipc: 1.0, native_render: 30.0, gpu: 10.0, go_gc: 1.0 }
     stage_time_ms: { engine: 0.2, ipc: 0.1, native_render: 4.0, gpu: 2.0, go_gc: 0.2 }
     rss_mb: 400.0
+    gc: { pause_p95_ms: 0.5, pause_p99_ms: 1.0, cycles_per_sec: 0.5 }
+    commit: { items_mean: 2.0, items_p95: 20.0, bytes_mean: 4096 }
+
+  - profile: linux-gtk-60hz
+    workload: aurora
+    baseline_status: pending_hardware_capture
+    historical_note: "performance.md (2026-12-31, Ubuntu llvmpipe, headless sway, #5370): 60 fps, 9.0 ms p50 / 11.3 ms p95 / 11.8 ms p99, 0% dropped, 101% CPU (from 2-4 fps / 266 ms p50 before blur texture caching)."
+    frame_time_ms: { p50: 12.0, p95: 16.0, p99: 22.0 }
+    frame_interval_ms: { p50: 17.5, p95: 22.0, p99: 28.0, jitter_p95: 6.0 }
+    dropped_frames_pct: 3.0
+    jank_pct: 3.0
+    input_to_display_ms: { p50: 16.7, p95: 25.0, p99: 33.4 }
+    cpu_pct: { total: 125.0, engine: 2.0, ipc: 1.0, native_render: 100.0, gpu: 20.0, go_gc: 2.0 }
+    stage_time_ms: { engine: 0.2, ipc: 0.1, native_render: 12.0, gpu: 4.0, go_gc: 0.3 }
+    rss_mb: 600.0
     gc: { pause_p95_ms: 0.5, pause_p99_ms: 1.0, cycles_per_sec: 0.5 }
     commit: { items_mean: 2.0, items_p95: 20.0, bytes_mean: 4096 }
 

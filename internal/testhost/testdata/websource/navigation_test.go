@@ -12,11 +12,11 @@ import (
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
-func TestAppleWebViewTracksSameDocumentNavigation(t *testing.T) {
+func TestWebViewTracksSameDocumentNavigation(t *testing.T) {
 	switch nsgotest.Target() {
-	case "macos", "ios", "ios_simulator":
+	case "macos", "ios", "ios_simulator", "android":
 	default:
-		t.Skip("checks WKWebView navigation state")
+		t.Skip("checks WKWebView's and android.webkit's navigation state")
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
@@ -76,6 +76,10 @@ func TestAppleWebViewTracksSameDocumentNavigation(t *testing.T) {
 		{`document.title = 'New title'`, "/replaced", "New title", true, true},
 	} {
 		t.Log(step.script)
+		if nsgotest.Target() == "android" {
+			// Chromium counts no history a page made without the user touching it, so its own back button would skip it.
+			app.DragAt("id:page", core.Point{X: 20, Y: 20})
+		}
 		page.scope.Post(func() { page.ref.InjectJavaScript(step.script) })
 		want := core.WebNavigation{URL: server.URL + step.path, Title: step.title, CanGoBack: step.back, CanGoForward: step.forward}
 		wait(5*time.Second, func(e webEvent) bool { return e.kind == "navigation" && e.nav == want })
@@ -84,6 +88,10 @@ func TestAppleWebViewTracksSameDocumentNavigation(t *testing.T) {
 		page.events = nil
 		page.mu.Unlock()
 		for _, e := range events {
+			// android.webkit finishes a page again when only its fragment changes.
+			if e.kind == "load" && nsgotest.Target() == "android" {
+				continue
+			}
 			if e.kind != "navigation" || e.nav.Loading {
 				t.Fatalf("%s started a full load: %+v", step.script, events)
 			}

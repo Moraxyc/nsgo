@@ -2,6 +2,7 @@ package nsgotest
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -112,6 +113,9 @@ type target struct {
 	held map[string]string
 	// heldCodes are the physical positions KeyCodeDown holds, with the key name each was pressed with, so KeyCodeUp of a position not held fails and cleanup releases them.
 	heldCodes map[string]string
+	// fingers are those Touch put down on the surface, in the order they landed, and fingerAt when the last event of theirs came on the test's clock.
+	fingers  []*finger
+	fingerAt time.Time
 	// heldButtons are the mouse buttons MouseDown holds on the surface, with the last point pressed, so MouseUp of a button not held fails and cleanup releases them.
 	heldButtons map[driver.MouseButton]driver.Point
 	// answered are the permissions the test answers in the platform's place, as syncAnswers last read them from the model, and taken the requests take took for them, each with the dispatch of the surface asking, until the model applying it claims it; mu guards both. applying is the surface whose batch drain applies.
@@ -427,7 +431,7 @@ func (a *App) startTarget(view func(cx *core.Scope) core.Node, fn func(app *core
 	})
 	// The first batch can take longer than a step's quiet time to come,
 	// as on Windows, where the window opens first; with windows, the main window's first, which comes once the platform opened it, unless the app's own surface opened none.
-	for deadline := time.Now().Add(settleWait); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(t.a.realTime(settleWait)); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 		t.mu.Lock()
 		came := slices.ContainsFunc(t.updates, func(u targetUpdate) bool { return u.batch != nil && (!u.aside || t.main == 0) })
 		t.mu.Unlock()
@@ -459,41 +463,56 @@ func (a *App) targetOptions(t *target) testhost.Options {
 			done(files)
 		})
 	}
-	pickFiles := func(r driver.FilesRequest, done func([]driver.File)) {
+	pickFiles := func(r driver.FilesRequest, done func([]driver.File, error)) {
 		a.PostTest(func() {
+			if a.pickErr != nil {
+				done(nil, a.pickErr)
+				return
+			}
 			var files []driver.File
 			if a.PickFiles != nil {
 				files = a.PickFiles(filePick(r))
 			}
-			done(files)
+			done(files, nil)
 		})
 	}
-	pickMedia := func(r driver.MediaRequest, done func([]driver.File)) {
+	pickMedia := func(r driver.MediaRequest, done func([]driver.File, error)) {
 		a.PostTest(func() {
+			if a.pickErr != nil {
+				done(nil, a.pickErr)
+				return
+			}
 			var files []driver.File
 			if a.PickMedia != nil {
 				files = a.PickMedia(mediaPick(r))
 			}
-			done(files)
+			done(files, nil)
 		})
 	}
-	pickDirectories := func(r driver.DirectoriesRequest, done func([]driver.Directory)) {
+	pickDirectories := func(r driver.DirectoriesRequest, done func([]driver.Directory, error)) {
 		a.PostTest(func() {
+			if a.pickErr != nil {
+				done(nil, a.pickErr)
+				return
+			}
 			var dirs []driver.Directory
 			if a.PickDirectories != nil {
 				dirs = a.PickDirectories(directoryPick(r))
 			}
 			a.recordPersistedDirectories(r, dirs)
-			done(dirs)
+			done(dirs, nil)
 		})
 	}
-	saveFile := func(r driver.SaveRequest, done func(string)) {
+	saveFile := func(r driver.SaveRequest, done func(string, error)) {
 		a.PostTest(func() {
-			if a.SaveFile == nil {
-				done("")
-				return
+			switch {
+			case a.pickErr != nil:
+				done("", a.pickErr)
+			case a.SaveFile == nil:
+				done("", nil)
+			default:
+				done(a.SaveFile(fileSave(r)), nil)
 			}
-			done(a.SaveFile(fileSave(r)))
 		})
 	}
 	// The test sets TakePhoto after Start, so the answer reads it as each request comes, on the test's goroutine; without one the user cancels, as headless.
@@ -769,10 +788,11 @@ func (t *target) sync(deadline time.Time) bool {
 
 // settle waits for the engine to commit, then for no non-progress batch or finite animation for quietFor, settleWait at most, applying what came.
 func (t *target) settle() {
-	t.settleUntil(time.Now().Add(settleWait))
+	t.settleUntil(time.Now().Add(t.a.realTime(settleWait)))
 }
 
 func (t *target) settleUntil(deadline time.Time) {
+	defer t.placeTables()
 	defer t.placeHeaderViews()
 	defer t.coverColumns()
 	if t.owner != nil {
@@ -843,7 +863,7 @@ func (t *target) settleUntil(deadline time.Time) {
 	}
 }
 
-// placeHeaderViews reads where the platform's bars have the screens' header views, whose own frames start at 0, 0.
+// placeHeaderViews reads where the platform's bars have the screens' header views, and the system its sheets, whose own frames start at 0, 0.
 func (t *target) placeHeaderViews() {
 	s, ok := t.surface.(testhost.PlacedViewsSurface)
 	if !ok {
@@ -855,6 +875,9 @@ func (t *target) placeHeaderViews() {
 			if id != 0 && t.a.views[id] != nil {
 				ids = append(ids, id)
 			}
+		}
+		if v.Kind == KindModal && v.Modal.Presentation != core.ModalFullScreen {
+			ids = append(ids, v.ID)
 		}
 	}
 	if len(ids) == 0 {
@@ -870,16 +893,64 @@ func (t *target) placeHeaderViews() {
 // inBar fails the step when v is in a header view that the platform's bar does not show, where input meant for it would reach something else.
 func (a *App) inBar(v *View) {
 	a.t.Helper()
-	for v.Parent != nil {
-		v = v.Parent
+	root := v
+	for root.Parent != nil {
+		root = root.Parent
 	}
-	switch p := v.barPlace; {
+	switch p := root.barPlace; {
 	case p == nil || p.shown:
 	case p.err != nil:
 		a.failWithDumpf("nsgotest: %s: finding the view in the screen's header: %v", a.stepName, p.err)
 	default:
-		a.failWithDumpf("nsgotest: %s: the screen's header does not show the view", a.stepName)
+		if _, ok := a.target.headerButton(v); !ok {
+			a.failWithDumpf("nsgotest: %s: the screen's header does not show the view", a.stepName)
+		}
 	}
+}
+
+// headerButton is the middle of the system's button that a header shows in v's place.
+func (t *target) headerButton(v *View) (driver.Point, bool) {
+	if t == nil {
+		return driver.Point{}, false
+	}
+	s, ok := t.surface.(testhost.HeaderButtonSurface)
+	if !ok {
+		return driver.Point{}, false
+	}
+	return s.HeaderButton(v.ID)
+}
+
+// focusMoved waits, after a Tab, for the platform to report the focus on another view than before, and then for what the report set off to land: the commits of the app's handlers and of a list mounting the rows the stop scrolled to, and the focus moving on in one of them. It does not wait for the app to be quiet or for animations, such as a focus ring's. It reports false, for a settle to decide, when that takes longer than quietFor, as after a Tab that moves nothing or takes the focus off every view.
+func (t *target) focusMoved(before []driver.NodeID) bool {
+	root := t.root()
+	deadline := time.Now().Add(t.a.realTime(quietFor))
+	root.syncAnswers()
+	for {
+		posted := root.runPosts()
+		if !root.sync(deadline) || !t.applied(deadline) {
+			return false
+		}
+		if reported := root.drainEvents(); !reported && !posted && !root.pending() {
+			if now := t.a.focusedIDs(); len(now) > 0 && !slices.Equal(now, before) {
+				return true
+			}
+			time.Sleep(time.Millisecond)
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+	}
+}
+
+// applied waits until the platform has applied the surface's commits, where it reports that, and returns false when deadline comes first.
+func (t *target) applied(deadline time.Time) bool {
+	s, ok := t.surface.(testhost.BarrierSurface)
+	if !ok {
+		return true
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	return !errors.Is(s.WaitApplied(ctx), context.DeadlineExceeded)
 }
 
 func (t *target) animating() bool {
@@ -955,7 +1026,7 @@ func (t *target) pixelRatio() float32 {
 	select {
 	case r := <-ratio:
 		return r
-	case <-time.After(10 * time.Second):
+	case <-time.After(t.a.realTime(10 * time.Second)):
 		t.a.failf("nsgotest: the engine did not report its pixel ratio")
 		return 0
 	}
@@ -1095,12 +1166,15 @@ func (t *target) revealNamed(v *View, selector string) driver.Point {
 func (t *target) revealPoint(v *View, point func() driver.Point) driver.Point {
 	t.a.t.Helper()
 	t.a.inBar(v)
+	if at, ok := t.headerButton(v); ok {
+		return at
+	}
 	efforts := map[*View]*scrollEffort{}
 	for {
 		at := point()
 		var hider *View
 		var box driver.Bounds
-		var d driver.Point
+		var d, reach driver.Point
 		for p := v.Parent; p != nil && p.Kind != KindModal; p = p.Parent {
 			if p.Kind != KindScroll || p.Scroll.Behavior.NoScroll {
 				continue
@@ -1116,7 +1190,7 @@ func (t *target) revealPoint(v *View, point func() driver.Point) driver.Point {
 			if p.Scroll.Horizontal && !p.Scroll.Zooms() {
 				out.Y = 0
 			}
-			if out == (driver.Point{}) {
+			if out == (driver.Point{}) || p.showsDrawn(at) {
 				continue
 			}
 			toMid := driver.Point{X: at.X - (b.Origin.X + b.Size.Width/2), Y: at.Y - (b.Origin.Y + b.Size.Height/2)}
@@ -1129,7 +1203,10 @@ func (t *target) revealPoint(v *View, point func() driver.Point) driver.Point {
 			end := p.clamp(driver.Point{X: p.Offset.X + toMid.X, Y: p.Offset.Y + toMid.Y})
 			moves := math.Abs(float64(end.X-p.Offset.X)) >= 0.5 || math.Abs(float64(end.Y-p.Offset.Y)) >= 0.5
 			if hider == nil || moves {
-				hider, box, d = p, b, toMid
+				hider, box, d, reach = p, b, toMid, toMid
+				if moves {
+					reach = driver.Point{X: end.X - p.Offset.X, Y: end.Y - p.Offset.Y}
+				}
 			}
 			if moves {
 				break
@@ -1149,11 +1226,16 @@ func (t *target) revealPoint(v *View, point func() driver.Point) driver.Point {
 		limit := func(v, size driver.Points) driver.Points {
 			return min(max(v, -size*scrollGesture), size*scrollGesture)
 		}
-		mid := driver.Point{X: box.Origin.X + box.Size.Width/2, Y: box.Origin.Y + box.Size.Height/2}
+		// A drag past the end stretches the edge on Android, whose scroll view then takes the next press for itself, so a gesture asks for no more than is left, until the touch slop eats all of one.
+		if effort.stuck == 0 {
+			d = reach
+		}
+		step := driver.Point{X: limit(d.X, box.Size.Width), Y: limit(d.Y, box.Size.Height)}
+		start := t.a.scrollStart(hider, box, step, effort.tried)
 		before := hider.Offset
-		t.check(t.surface.Scroll(mid, driver.Point{X: limit(d.X, box.Size.Width), Y: limit(d.Y, box.Size.Height)}))
+		t.check(t.surface.Scroll(start, step))
 		t.settle()
-		effort.made(before, hider.Offset)
+		effort.made(start, before, hider.Offset)
 	}
 }
 
@@ -1177,7 +1259,10 @@ const (
 )
 
 // scrollEffort counts the gestures a step makes on one scroll view to bring a view into it.
-type scrollEffort struct{ gestures, limit, stuck int }
+type scrollEffort struct {
+	gestures, limit, stuck int
+	tried                  []driver.Point // where the gestures in a row that moved nothing started
+}
 
 // spent reports whether to give up with distance left in a viewport of size: when the scroll view stopped moving, or moves without getting there. The limit follows from the distance, four times the gestures it takes, as a touch loses its slop from each, and 30 more.
 func (e *scrollEffort) spent(distance driver.Point, size driver.Size) bool {
@@ -1186,14 +1271,15 @@ func (e *scrollEffort) spent(distance driver.Point, size driver.Size) bool {
 	return e.stuck >= stuckGestures || e.gestures >= e.limit
 }
 
-// made counts a gesture that took the scroll view from one offset to another, and reports whether it moved it.
-func (e *scrollEffort) made(from, to driver.Point) bool {
+// made counts a gesture that started at start and took the scroll view from one offset to another, and reports whether it moved it.
+func (e *scrollEffort) made(start, from, to driver.Point) bool {
 	e.gestures++
 	if math.Abs(float64(to.X-from.X)) < 0.25 && math.Abs(float64(to.Y-from.Y)) < 0.25 {
 		e.stuck++
+		e.tried = append(e.tried, start)
 		return false
 	}
-	e.stuck = 0
+	e.stuck, e.tried = 0, nil
 	return true
 }
 
@@ -1278,7 +1364,7 @@ func (t *target) endPending() {
 		return
 	}
 	t.runPosts()
-	if !t.sync(time.Now().Add(settleWait)) {
+	if !t.sync(time.Now().Add(t.a.realTime(settleWait))) {
 		return
 	}
 	t.drain()
@@ -1450,10 +1536,10 @@ func (t *target) rest(d time.Duration) {
 	t.settle()
 }
 
-// stepFrameAt drives the pending display frame at the clock's time and
-// waits for the engine's commit.
+// stepFrameAt drives the pending display frame at the clock's time and waits for the engine's commit. What the test posted runs after the frame, as in App.elapse.
 func (t *target) stepFrameAt() {
 	t.stepFrame()
+	t.runPosts()
 	t.syncSurface()
 	t.drain()
 	t.a.stepAllLayoutMotions()
@@ -1465,6 +1551,7 @@ func (a *App) environmentPin() testhost.EnvironmentPin {
 		VerticalBarEdge:      a.verticalBarEdge,
 		InterfaceOrientation: a.interfaceOrientation,
 		Locale:               a.locale,
+		RemovableStorage:     a.removableStorage,
 	}
 }
 
@@ -1567,6 +1654,10 @@ func (t *target) hover(at driver.Point)      { t.check(t.surface.Hover(at)) }
 func (t *target) back() {
 	t.a.t.Helper()
 	unhandled := t.a.BackUnhandled
+	if s, ok := t.surface.(testhost.LeaveFieldSurface); ok && s.LeaveField() {
+		// The app hears the blur and may move the focus on, and the window takes the shortcuts that follow. A key before then is lost when it is one that only the field had.
+		t.settle()
+	}
 	t.check(t.surface.Back())
 	s, ok := t.surface.(testhost.SplitSurface)
 	if !ok {
@@ -1682,6 +1773,10 @@ func (t *target) releaseHeld() {
 		}
 	}
 	t.heldButtons = nil
+	if len(t.fingers) > 0 {
+		_ = t.sendFinger(driver.GestureCancelled, nil)
+		released = true
+	}
 	names := slices.Sorted(maps.Keys(t.held))
 	codes := slices.Sorted(maps.Keys(t.heldCodes))
 	byName, _ := t.surface.(testhost.KeyHoldSurface)
@@ -1755,6 +1850,60 @@ func (t *target) mouseButton(at driver.Point, button driver.MouseButton, mods dr
 	}
 	t.heldButtons[button] = at
 	t.check(s.MouseDown(at, button, mods))
+}
+
+// touchDown puts a finger down on the surface and holds it there, where the surface holds fingers (testhost.FingerSurface); elsewhere the test skips.
+func (t *target) touchDown(f *finger) {
+	t.a.t.Helper()
+	if _, ok := t.surface.(testhost.FingerSurface); !ok {
+		t.a.t.Skipf("nsgotest: %s: the test cannot hold a finger down on this platform yet", t.a.stepName)
+	}
+	for slices.ContainsFunc(t.fingers, func(o *finger) bool { return o.id == f.id }) {
+		f.id++ // the lowest number free, as platforms give theirs
+	}
+	t.fingers = append(t.fingers, f)
+	t.check(t.sendFinger(driver.GestureBegan, f))
+	// The commit alone, as settling takes long enough for a tap to become a long press.
+	t.syncSurface()
+	t.drain()
+}
+
+// touched sends the event of a finger down on the surface, and settles.
+func (t *target) touched(phase driver.GesturePhase, f *finger) {
+	t.a.t.Helper()
+	if !slices.Contains(t.fingers, f) {
+		t.a.failf("nsgotest: %s: the finger is no longer down", t.a.stepName)
+	}
+	t.check(t.sendFinger(phase, f))
+	t.a.done()
+}
+
+func (t *target) sendFinger(phase driver.GesturePhase, f *finger) error {
+	fingers := make([]testhost.Finger, len(t.fingers))
+	for i, o := range t.fingers {
+		fingers[i] = testhost.Finger{ID: o.id, X: o.at.X, Y: o.at.Y}
+	}
+	i, now := slices.Index(t.fingers, f), t.a.Clock.Now()
+	after := now.Sub(t.fingerAt)
+	t.fingerAt = now
+	switch phase {
+	case driver.GestureEnded:
+		t.fingers = slices.Delete(t.fingers, i, i+1)
+	case driver.GestureCancelled:
+		t.fingers = nil // the system takes the whole touch
+	}
+	return t.surface.(testhost.FingerSurface).Finger(phase, i, fingers, after)
+}
+
+// holdFinger rests f where it is for d. One held for a long press rests a little longer, as LongPress does, for the platform's timer to come first.
+func (t *target) holdFinger(f *finger, d time.Duration) {
+	t.a.t.Helper()
+	if f.elapsed < defaultLongPress && f.elapsed+d >= defaultLongPress {
+		d += 200 * time.Millisecond
+	}
+	f.elapsed += d
+	t.rest(d)
+	t.a.done()
 }
 
 // blurWindow simulates window focus loss on the target where it implements testhost.BlurWindowSurface.
@@ -1840,7 +1989,7 @@ func (t *target) fling(v *View, d driver.Points) bool {
 	}
 	const flingStep driver.Points = 40 // ~2,500 pt/s at 16 ms touch cadence
 	t.check(s.Swipe([]driver.Point{from, to}, flingStep))
-	t.sync(time.Now().Add(settleWait))
+	t.sync(time.Now().Add(t.a.realTime(settleWait)))
 	t.drain()
 	return true
 }
@@ -1872,15 +2021,15 @@ func (t *target) scrollIntoView(match, scroll *View) {
 			}
 			t.failScroll(match, scroll, delta, effort)
 		}
-		mid := driver.Point{X: box.Origin.X + box.Size.Width/2, Y: box.Origin.Y + box.Size.Height/2}
 		step := driver.Point{
 			X: targetScrollStep(delta.X, box.Size.Width, slopX),
 			Y: targetScrollStep(delta.Y, box.Size.Height, slopY),
 		}
+		start := t.a.scrollStart(scroll, box, step, effort.tried)
 		before := scroll.Offset
-		t.check(t.surface.Scroll(mid, step))
+		t.check(t.surface.Scroll(start, step))
 		t.settle()
-		if effort.made(before, scroll.Offset) {
+		if effort.made(start, before, scroll.Offset) {
 			slopX = updateScrollSlop(step.X, scroll.Offset.X-before.X, slopX, maxSlop)
 			slopY = updateScrollSlop(step.Y, scroll.Offset.Y-before.Y, slopY, maxSlop)
 			continue

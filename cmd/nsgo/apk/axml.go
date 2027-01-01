@@ -83,6 +83,10 @@ type Manifest struct {
 	BackgroundRefresh bool
 	// BackgroundProcessing declares the runtime's BackgroundRefreshService for long constrained processing jobs (core.OnBackgroundProcessing) with RECEIVE_BOOT_COMPLETED.
 	BackgroundProcessing bool
+	// UnifiedPush declares what push messages come through (mobile.OnPush): the runtime's PushReceiver and PushRaiseService, which UnifiedPush distributors reach, its BackgroundRefreshService, whose jobs run the handler, and the query that finds the distributors.
+	UnifiedPush bool
+	// FCM, with UnifiedPush, declares what Google Play services or microG (GMS) reach as a distributor: the runtime's GmsPushReceiver, the permission GMS delivers to, the query that finds GMS and the meta-data GmsPush registers with.
+	FCM FCM
 	// Location declares the runtime's LocationService, the location foreground service a background location stream runs in (core.LocationOptions.Background), for an app whose Permissions name FOREGROUND_SERVICE_LOCATION; an app without it declares no such service, which Google Play would ask it to justify.
 	Location bool
 	// Libraries are the shared libraries of the device the app uses where it has them, by name, as uses-library elements that do not require them.
@@ -150,8 +154,9 @@ type attrSpec struct {
 	parse func(string) (uint32, error)
 }
 
-// androidAttrs are the attributes the runtime's manifest uses. An
-// attribute missing here fails the build instead of being dropped.
+// androidAttrs are the attributes the runtime's manifest uses, and those
+// a manifest without the runtime needs besides. An attribute missing here
+// fails the build instead of being dropped.
 var androidAttrs = map[string]attrSpec{
 	"includeFontPadding":  {16843103, typeBool, parseBool},
 	"appComponentFactory": {16844154, typeString, nil},
@@ -214,6 +219,7 @@ var androidAttrs = map[string]attrSpec{
 	"shortcutShortLabel":          {0x01010529, typeReference, parseResourceID},
 	"shortcutLongLabel":           {0x0101052a, typeReference, parseResourceID},
 	"action":                      {0x0101002d, typeString, nil},
+	"targetActivity":              {0x01010202, typeString, nil},
 	"targetPackage":               {0x01010021, typeString, nil},
 	"targetClass":                 {0x0101002f, typeString, nil},
 	"data":                        {0x0101002e, typeString, nil},
@@ -250,8 +256,42 @@ const (
 	// BackgroundRefreshService is the runtime's JobService for background refreshes (Manifest.BackgroundRefresh), and BootCompletedPermission what persists its job.
 	BackgroundRefreshService = "dev.oneo.nsgo.BackgroundRefreshService"
 	BootCompletedPermission  = "android.permission.RECEIVE_BOOT_COMPLETED"
-	OverlaySubtype           = "Keeps a window the user opened over other apps showing"
+	// PushReceiver hears UnifiedPush distributors, which bind to PushRaiseService as they send it a message (Manifest.UnifiedPush).
+	PushReceiver     = "dev.oneo.nsgo.PushReceiver"
+	PushRaiseService = "dev.oneo.nsgo.PushRaiseService"
+	// PushRegisterAction is what a UnifiedPush distributor's receiver takes registrations by, and PushRaiseAction what it finds PushRaiseService by.
+	PushRegisterAction = "org.unifiedpush.android.distributor.REGISTER"
+	PushRaiseAction    = "org.unifiedpush.android.connector.RAISE_TO_FOREGROUND"
+	OverlaySubtype     = "Keeps a window the user opened over other apps showing"
 )
+
+// FCM holds the Web Push gateway's public key and endpoint prefix.
+type FCM struct {
+	VAPID    string
+	Endpoint string
+}
+
+const (
+	// GmsPushReceiver hears GMS, which delivers to it with GmsSendPermission, and GmsPackage is what the query finds.
+	GmsPushReceiver      = "dev.oneo.nsgo.GmsPushReceiver"
+	GmsPackage           = "com.google.android.gms"
+	GmsSendPermission    = "com.google.android.c2dm.permission.SEND"
+	GmsReceivePermission = "com.google.android.c2dm.permission.RECEIVE"
+	// FCMVAPIDMeta and FCMEndpointMeta are the application meta-data GmsPush reads.
+	FCMVAPIDMeta    = "dev.oneo.nsgo.push.fcm_vapid"
+	FCMEndpointMeta = "dev.oneo.nsgo.push.fcm_endpoint"
+)
+
+// GmsActions are what GMS sends GmsPushReceiver: messages and new tokens.
+var GmsActions = []string{"com.google.android.c2dm.intent.RECEIVE", "com.google.android.c2dm.intent.REGISTRATION"}
+
+// PushActions are what UnifiedPush distributors send PushReceiver.
+var PushActions = []string{
+	"org.unifiedpush.android.connector.NEW_ENDPOINT",
+	"org.unifiedpush.android.connector.MESSAGE",
+	"org.unifiedpush.android.connector.UNREGISTERED",
+	"org.unifiedpush.android.connector.REGISTRATION_FAILED",
+}
 
 // styles are the framework styles a manifest may name. A reference needs
 // the framework's resource ID, which the SDK's aapt2 resolves; these stay
@@ -301,8 +341,11 @@ var softInputModes = map[string]uint32{
 	"adjustNothing":      0x30,
 }
 
-// EncodeManifest turns the runtime's readable manifest into the binary XML
-// an APK carries, with the app's package, version and label set.
+// EncodeManifest turns a readable manifest, the runtime's or that of an app
+// without NSGo's runtime, into the binary XML an APK carries, with the app's
+// package, version and label set. Only a manifest that declares the runtime's
+// NsgoActivity gains the runtime's SensorRegionReceiver, and a provider keeps
+// the authority it names: the first that names none gets <package>.nsgo.files.
 func EncodeManifest(template []byte, m Manifest) ([]byte, error) {
 	root, err := appManifest(template, m)
 	if err != nil {
@@ -351,7 +394,7 @@ func encodeXML(root *node, icon bool) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-// appManifest is the runtime's manifest with m filled in.
+// appManifest is template, the runtime's manifest or an app's own, with m filled in.
 func appManifest(template []byte, m Manifest) (*node, error) {
 	if err := validPackage(m.Package); err != nil {
 		return nil, err
@@ -413,9 +456,13 @@ func appManifest(template []byte, m Manifest) (*node, error) {
 		setAttr(meta, androidNS, "value", m.PlayGamesServerClientID)
 		app.kids = append(app.kids, meta)
 	}
-	if p := child(app, "provider"); p != nil {
-		// Each app's provider needs an authority of its own.
-		setAttr(p, androidNS, "authorities", m.Package+".nsgo.files")
+	for _, p := range app.kids {
+		if p.name.Local == "provider" && !hasAttr(p, androidNS, "authorities") {
+			// Each app's provider needs an authority of its own. It follows the provider's name, as an App Bundle keeps the attributes' order.
+			authority := xml.Attr{Name: xml.Name{Space: androidNS, Local: "authorities"}, Value: m.Package + ".nsgo.files"}
+			p.attrs = slices.Insert(p.attrs, min(1, len(p.attrs)), authority)
+			break
+		}
 	}
 	if m.Icon != nil {
 		setAttr(app, androidNS, "icon", iconResource)
@@ -506,6 +553,10 @@ func appManifest(template []byte, m Manifest) (*node, error) {
 	if m.BackgroundRefresh || m.BackgroundProcessing {
 		perms = append(slices.Clip(perms), BootCompletedPermission)
 	}
+	gms := m.UnifiedPush && m.FCM.VAPID != ""
+	if gms {
+		perms = append(slices.Clip(perms), GmsReceivePermission)
+	}
 	for _, perm := range perms {
 		if err := validPermission(perm); err != nil {
 			return nil, err
@@ -536,7 +587,42 @@ func appManifest(template []byte, m Manifest) (*node, error) {
 	if m.Motion {
 		app.kids = append(app.kids, foregroundService(MotionService, "shortService"))
 	}
-	if m.BackgroundRefresh || m.BackgroundProcessing {
+	if m.UnifiedPush {
+		queries := child(root, "queries")
+		if queries == nil {
+			return nil, errors.New("manifest: no queries element")
+		}
+		queries.kids = append(queries.kids, withActions("intent", PushRegisterAction))
+		for _, c := range []struct {
+			tag, name string
+			actions   []string
+		}{{"receiver", PushReceiver, PushActions}, {"service", PushRaiseService, []string{PushRaiseAction}}} {
+			component := &node{name: xml.Name{Local: c.tag}, kids: []*node{withActions("intent-filter", c.actions...)}}
+			setAttr(component, androidNS, "name", c.name)
+			// Distributors are other apps.
+			setAttr(component, androidNS, "exported", "true")
+			app.kids = append(app.kids, component)
+		}
+	}
+	if gms {
+		queries := child(root, "queries")
+		pkg := &node{name: xml.Name{Local: "package"}}
+		setAttr(pkg, androidNS, "name", GmsPackage)
+		queries.kids = append(queries.kids, pkg)
+		receiver := &node{name: xml.Name{Local: "receiver"}, kids: []*node{withActions("intent-filter", GmsActions...)}}
+		setAttr(receiver, androidNS, "name", GmsPushReceiver)
+		// GMS is another app, which alone holds the permission.
+		setAttr(receiver, androidNS, "exported", "true")
+		setAttr(receiver, androidNS, "permission", GmsSendPermission)
+		app.kids = append(app.kids, receiver)
+		for _, meta := range [][2]string{{FCMVAPIDMeta, m.FCM.VAPID}, {FCMEndpointMeta, m.FCM.Endpoint}} {
+			n := &node{name: xml.Name{Local: "meta-data"}}
+			setAttr(n, androidNS, "name", meta[0])
+			setAttr(n, androidNS, "value", meta[1])
+			app.kids = append(app.kids, n)
+		}
+	}
+	if m.BackgroundRefresh || m.BackgroundProcessing || m.UnifiedPush {
 		job := &node{name: xml.Name{Local: "service"}}
 		setAttr(job, androidNS, "name", BackgroundRefreshService)
 		setAttr(job, androidNS, "exported", "false")
@@ -553,12 +639,21 @@ func appManifest(template []byte, m Manifest) (*node, error) {
 			setAttr(meta, androidNS, "value", "true")
 			job.kids = append(job.kids, meta)
 		}
+		if m.UnifiedPush {
+			meta := &node{name: xml.Name{Local: "meta-data"}}
+			setAttr(meta, androidNS, "name", "dev.oneo.nsgo.background.push")
+			setAttr(meta, androidNS, "value", "true")
+			job.kids = append(job.kids, meta)
+		}
 		app.kids = append(app.kids, job)
 	}
-	receiver := &node{name: xml.Name{Local: "receiver"}}
-	setAttr(receiver, androidNS, "name", SensorRegionReceiver)
-	setAttr(receiver, androidNS, "exported", "false")
-	app.kids = append(app.kids, receiver)
+	if slices.ContainsFunc(app.kids, func(n *node) bool { return n.name.Local == "activity" && slices.Contains(n.attrs, launcher) }) {
+		// A manifest without NsgoActivity is of an app without the runtime, whose dex has no such class.
+		receiver := &node{name: xml.Name{Local: "receiver"}}
+		setAttr(receiver, androidNS, "name", SensorRegionReceiver)
+		setAttr(receiver, androidNS, "exported", "false")
+		app.kids = append(app.kids, receiver)
+	}
 	if m.Overlay {
 		service := foregroundService(OverlayService, "specialUse")
 		property := &node{name: xml.Name{Local: "property"}}
@@ -589,6 +684,17 @@ func appManifest(template []byte, m Manifest) (*node, error) {
 		}
 	}
 	return root, nil
+}
+
+// withActions is a tag element, such as an intent-filter, that names actions.
+func withActions(tag string, actions ...string) *node {
+	n := &node{name: xml.Name{Local: tag}}
+	for _, name := range actions {
+		action := &node{name: xml.Name{Local: "action"}}
+		setAttr(action, androidNS, "name", name)
+		n.kids = append(n.kids, action)
+	}
+	return n
 }
 
 func openLinkFilter(scheme string) *node {
@@ -1109,6 +1215,10 @@ func child(n *node, name string) *node {
 		}
 	}
 	return nil
+}
+
+func hasAttr(n *node, space, name string) bool {
+	return slices.ContainsFunc(n.attrs, func(a xml.Attr) bool { return a.Name.Space == space && a.Name.Local == name })
 }
 
 // setAttr replaces an attribute's value, or adds the attribute.

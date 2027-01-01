@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -226,21 +227,22 @@ func (p *project) callPlugin(ctx context.Context, pl *plugin, req toolplugin.Req
 	return &resp, nil
 }
 
-// pluginFiles writes files a plugin gave to .nsgo, adding each to into by its name in the package, zz_nsgo_<plugin>_<name>.
+// pluginFiles writes files a plugin gave to .nsgo, adding each to into by its name in the package, zz_nsgo_<plugin>-<hash>_<name>.
 func (p *project) pluginFiles(pl *plugin, files []toolplugin.File, into map[string]string) error {
+	given := map[string]bool{}
 	for _, f := range files {
 		if f.Name == "" || f.Name != filepath.Base(f.Name) || !strings.HasSuffix(f.Name, ".go") {
 			return fmt.Errorf("plugin %s: %q is not a Go file's name", pl.name, f.Name)
 		}
-		name := "zz_nsgo_" + pl.name + "_" + f.Name
-		if _, ok := into[name]; ok {
+		if given[f.Name] {
 			return fmt.Errorf("plugin %s: gave %s twice", pl.name, f.Name)
 		}
+		given[f.Name] = true
 		path, err := p.cacheFile(pl.name, "_"+f.Name, f.Content)
 		if err != nil {
 			return err
 		}
-		into[name] = path
+		into[overlayName(path)] = path
 	}
 	return nil
 }
@@ -364,11 +366,14 @@ func (p *project) checkPlugins(ctx context.Context) error {
 // watchedPlugin is a plugin nsgo dev reloads files for, with the files it reloads and their state at its last reload.
 type watchedPlugin struct {
 	*plugin
+	// inputs are the build's inputs it reloads; dirs the directories it names, searched for files with exts, but for the ignored ones.
+	inputs, dirs, exts, ignored []string
+	// files are inputs and those found in dirs, as list last saw them.
 	files  []string
 	stamps map[string]string
 }
 
-// pluginWatches asks the plugins which files of the build's inputs they reload, taking those out of inputs, which then lists what a Go build follows.
+// pluginWatches asks the plugins which files they reload: those of the build's inputs, which it takes out of inputs, leaving what a Go build follows, and those of the directories they name.
 func (p *project) pluginWatches(ctx context.Context, inputs []string) (rest []string, watched []*watchedPlugin) {
 	plugins, err := p.plugins(ctx)
 	if err != nil {
@@ -376,8 +381,10 @@ func (p *project) pluginWatches(ctx context.Context, inputs []string) (rest []st
 		return inputs, nil
 	}
 	taken := map[string]bool{}
+	ignored := ignoredWatchPaths(p.Dev.Ignore, p.Dir)
 	for _, pl := range plugins {
-		resp, err := p.callPlugin(ctx, pl, p.pluginRequest(pl, toolplugin.Watch))
+		req := p.pluginRequest(pl, toolplugin.Watch)
+		resp, err := p.callPlugin(ctx, pl, req)
 		if err != nil {
 			warnIn(ctx, "%v", err)
 			continue
@@ -385,16 +392,22 @@ func (p *project) pluginWatches(ctx context.Context, inputs []string) (rest []st
 		if len(resp.Watch) == 0 {
 			continue
 		}
-		w := &watchedPlugin{plugin: pl}
+		w := &watchedPlugin{plugin: pl, exts: resp.Watch, ignored: ignored}
+		for _, dir := range resp.WatchDirs {
+			if !filepath.IsAbs(dir) {
+				dir = filepath.Join(req.Dir, dir)
+			}
+			w.dirs = append(w.dirs, filepath.Clean(dir))
+		}
 		for _, in := range inputs {
 			if slices.Contains(resp.Watch, filepath.Ext(in)) {
 				if info, err := os.Stat(in); err == nil && !info.IsDir() {
-					w.files = append(w.files, in)
+					w.inputs = append(w.inputs, in)
 					taken[in] = true
 				}
 			}
 		}
-		w.stamps = fileStamps(w.files)
+		w.stamps = fileStamps(w.list())
 		watched = append(watched, w)
 	}
 	for _, in := range inputs {
@@ -403,6 +416,34 @@ func (p *project) pluginWatches(ctx context.Context, inputs []string) (rest []st
 		}
 	}
 	return rest, watched
+}
+
+// list finds w's files again, as those of its directories come and go.
+func (w *watchedPlugin) list() []string {
+	files := slices.Clone(w.inputs)
+	for _, root := range w.dirs {
+		// A directory that cannot be read, such as one not there yet, has no files.
+		_ = fs.WalkDir(os.DirFS(root), ".", func(name string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			path := filepath.Join(root, name)
+			skip := name != "." && d.IsDir() && (d.Name() == ".nsgo" || d.Name() == "node_modules")
+			if skip || isWatchPathIgnored(path, w.ignored) {
+				if d.IsDir() {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			if !d.IsDir() && slices.Contains(w.exts, filepath.Ext(path)) {
+				files = append(files, path)
+			}
+			return nil
+		})
+	}
+	slices.Sort(files)
+	w.files = slices.Compact(files)
+	return w.files
 }
 
 // fileStamps are files' sizes and modification times, by name.
@@ -418,15 +459,21 @@ func fileStamps(files []string) map[string]string {
 	return out
 }
 
-// changed are the files whose stamps differ from w's last, which it then keeps.
+// changed are the files added, removed or whose stamps differ since w's last, which it then keeps.
 func (w *watchedPlugin) changed() []string {
-	now := fileStamps(w.files)
+	now := fileStamps(w.list())
 	var out []string
 	for _, f := range w.files {
 		if now[f] != w.stamps[f] {
 			out = append(out, f)
 		}
 	}
+	for f, stamp := range w.stamps {
+		if _, ok := now[f]; !ok && stamp != "" {
+			out = append(out, f)
+		}
+	}
+	slices.Sort(out)
 	w.stamps = now
 	return out
 }

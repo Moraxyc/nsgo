@@ -12,7 +12,7 @@ import (
 // first. ElementProviderFromPoint and RangeValue's SetValue take doubles,
 // which callbacks receive only as words: their slots hold thunks that
 // move them (uiaFromPointThunk, uiaSetRangeThunk in uia_*.s).
-var uiaSimpleVtbl, uiaFragmentVtbl, uiaRootVtbl, uiaInvokeVtbl, uiaToggleVtbl, uiaRangeVtbl,
+var uiaSimpleVtbl, uiaSimple2Vtbl, uiaFragmentVtbl, uiaRootVtbl, uiaInvokeVtbl, uiaToggleVtbl, uiaRangeVtbl,
 	uiaExpandVtbl, uiaSelectionVtbl, uiaSelectionProviderVtbl, uiaValueVtbl [16]uintptr
 
 func init() {
@@ -26,6 +26,8 @@ func init() {
 		syscall.NewCallback(uiaGetPropertyValue),
 		syscall.NewCallback(uiaHostProvider),
 	}
+	uiaSimple2Vtbl = uiaSimpleVtbl
+	uiaSimple2Vtbl[7] = syscall.NewCallback(uiaShowContextMenu)
 	uiaFragmentVtbl = [16]uintptr{uiaQI, uiaAR, uiaRel,
 		syscall.NewCallback(uiaNavigate),
 		syscall.NewCallback(uiaRuntimeID),

@@ -23,6 +23,17 @@ final class Accessibility {
 
     private Accessibility() {}
 
+    /** Whether a view of role is a row or holds rows, one of which may have the context menu asked for on it (driver.Role's IsRow and HoldsRows). */
+    static boolean hasRows(int role) {
+        switch (role) {
+            case Protocol.ROLE_OPTION: case Protocol.ROLE_TREE_ITEM: case Protocol.ROLE_ROW: case Protocol.ROLE_CELL:
+            case Protocol.ROLE_LISTBOX: case Protocol.ROLE_TREE: case Protocol.ROLE_GRID: case Protocol.ROLE_TREE_GRID: case Protocol.ROLE_TABLE:
+                return true;
+            default:
+                return false;
+        }
+    }
+
     /**
      * A custom editor's document as its field reports it (core.Input.AccessibilityDocument):
      * its text, its selection in UTF-16 units of it, and runs placing parts of it on the

@@ -152,35 +152,40 @@ func PlanImage(d *driver.Drawing, op *driver.DrawOp, m Affine, clip image.Rectan
 
 func plan(d *driver.Drawing, op *driver.DrawOp, m Affine, clip image.Rectangle, img Image, shader *driver.Shader) (Pass, bool) {
 	p := Pass{Shader: shader}
-	n := 6
-	switch {
-	case op.Kind == driver.DrawAtlas:
-		n = 6 * len(d.AtlasSprites(op))
-	case op.Kind == driver.DrawVertices:
-		n = len(d.MeshVertices(op))
-	}
-	pts := make([]Vertex, 0, n) // X, Y in canvas points until mapped
-	quad := func(x0, y0, x1, y1 float64, at func(u, v float64) (x, y float64), dst, pos func(u, v float64) (float64, float64), c [4]float32) {
-		corners := [6][2]float64{{0, 0}, {1, 0}, {0, 1}, {1, 0}, {1, 1}, {0, 1}}
-		for _, k := range corners {
-			u, v := x0+(x1-x0)*k[0], y0+(y1-y0)*k[1]
-			x, y := at(u, v)
-			dx, dy := dst(u, v)
-			px, py := pos(u, v)
-			pts = append(pts, Vertex{X: float32(x), Y: float32(y), DstX: float32(dx), DstY: float32(dy),
-				PosX: float32(px), PosY: float32(py), R: c[0], G: c[1], B: c[2], A: c[3]})
-		}
+	var pts []Vertex // X, Y already mapped by m into target pixels
+	x0, y0 := math.Inf(1), math.Inf(1)
+	x1, y1 := math.Inf(-1), math.Inf(-1)
+	addQuad := func(
+		cx00, cy00, cx10, cy10, cx01, cy01, cx11, cy11 float64,
+		u0, v0, u1, v1 float64,
+		dx0, dy0, dx1, dy1 float64,
+		c [4]float32,
+	) {
+		mx00, my00 := m.Apply(cx00, cy00)
+		mx10, my10 := m.Apply(cx10, cy10)
+		mx01, my01 := m.Apply(cx01, cy01)
+		mx11, my11 := m.Apply(cx11, cy11)
+		x0 = min(x0, mx00, mx10, mx01, mx11)
+		y0 = min(y0, my00, my10, my01, my11)
+		x1 = max(x1, mx00, mx10, mx01, mx11)
+		y1 = max(y1, my00, my10, my01, my11)
+		fu0, fv0, fu1, fv1 := float32(u0), float32(v0), float32(u1), float32(v1)
+		fdx0, fdy0, fdx1, fdy1 := float32(dx0), float32(dy0), float32(dx1), float32(dy1)
+		v00 := Vertex{X: float32(mx00), Y: float32(my00), DstX: fdx0, DstY: fdy0, PosX: fu0, PosY: fv0, R: c[0], G: c[1], B: c[2], A: c[3]}
+		v10 := Vertex{X: float32(mx10), Y: float32(my10), DstX: fdx1, DstY: fdy0, PosX: fu1, PosY: fv0, R: c[0], G: c[1], B: c[2], A: c[3]}
+		v01 := Vertex{X: float32(mx01), Y: float32(my01), DstX: fdx0, DstY: fdy1, PosX: fu0, PosY: fv1, R: c[0], G: c[1], B: c[2], A: c[3]}
+		v11 := Vertex{X: float32(mx11), Y: float32(my11), DstX: fdx1, DstY: fdy1, PosX: fu1, PosY: fv1, R: c[0], G: c[1], B: c[2], A: c[3]}
+		pts = append(pts, v00, v10, v01, v10, v11, v01)
 	}
 	white := [4]float32{1, 1, 1, 1}
 	f := func(v float32) float64 { return float64(v) }
 	if op.Kind == driver.DrawShader {
 		p.Images = p.Shader.Images
-		p.Size, p.Scale = [2]float64{f(op.W), f(op.H)}, m.scale()
+		w, h := f(op.W), f(op.H)
+		p.Size, p.Scale = [2]float64{w, h}, m.scale()
 		x, y := f(op.X), f(op.Y)
-		at := func(u, v float64) (float64, float64) { return x + u, y + v }
-		pos := func(u, v float64) (float64, float64) { return u, v }
-		dst := func(u, v float64) (float64, float64) { return u * p.Scale, v * p.Scale }
-		quad(0, 0, f(op.W), f(op.H), at, dst, pos, white)
+		pts = make([]Vertex, 0, 6)
+		addQuad(x, y, x+w, y, x, y+h, x+w, y+h, 0, 0, w, h, 0, 0, w*p.Scale, h*p.Scale, white)
 	} else {
 		src := d.Image(op)
 		if src == nil || img.W <= 0 || img.H <= 0 || img.PixelsW <= 0 || img.PixelsH <= 0 {
@@ -193,8 +198,6 @@ func plan(d *driver.Drawing, op *driver.DrawOp, m Affine, clip image.Rectangle, 
 		}
 		p.Size, p.Scale = [2]float64{img.W, img.H}, img.PixelsW/img.W
 		kx, ky := img.PixelsW/img.W, img.PixelsH/img.H
-		pos := func(u, v float64) (float64, float64) { return u, v }
-		dst := func(u, v float64) (float64, float64) { return u * kx, v * ky }
 		switch op.Kind {
 		case driver.DrawImage:
 			sx, sy, sw, sh := f(op.X1), f(op.Y1), f(op.X2), f(op.Y2)
@@ -209,60 +212,65 @@ func plan(d *driver.Drawing, op *driver.DrawOp, m Affine, clip image.Rectangle, 
 				return Pass{}, false
 			}
 			x, y := f(op.X), f(op.Y)
-			at := func(u, v float64) (float64, float64) { return x + (u-sx)/sw*w, y + (v-sy)/sh*h }
 			c := white
 			if op.Tinted() {
 				c = premultiplied(op.Color)
 			}
-			quad(sx, sy, sx+sw, sy+sh, at, dst, pos, c)
+			pts = make([]Vertex, 0, 6)
+			u1, v1 := sx+sw, sy+sh
+			addQuad(x, y, x+w, y, x, y+h, x+w, y+h, sx, sy, u1, v1, sx*kx, sy*ky, u1*kx, v1*ky, c)
 		case driver.DrawAtlas:
 			sprites := d.AtlasSprites(op)
 			if len(sprites) == 0 {
 				return Pass{}, false
 			}
-			for _, s := range sprites {
+			pts = make([]Vertex, 0, 6*len(sprites))
+			for i := range sprites {
+				s := &sprites[i]
 				if s.Color != 0 && s.Color&0xff == 0 {
 					continue
 				}
 				r, t := s.Rect, s.Transform
 				ox, oy := float64(r.Origin.X), float64(r.Origin.Y)
+				sw, sh := float64(r.Size.Width), float64(r.Size.Height)
 				a, b, cc, dd, tx, ty := f(t.A), f(t.B), f(t.C), f(t.D), f(t.TX), f(t.TY)
-				at := func(u, v float64) (float64, float64) {
-					u, v = u-ox, v-oy
-					return a*u + cc*v + tx, b*u + dd*v + ty
-				}
 				c := white
 				if s.Color != 0 {
 					c = premultiplied(s.Color)
 				}
-				quad(ox, oy, ox+float64(r.Size.Width), oy+float64(r.Size.Height), at, dst, pos, c)
+				u1, v1 := ox+sw, oy+sh
+				addQuad(
+					tx, ty,
+					a*sw+tx, b*sw+ty,
+					cc*sh+tx, dd*sh+ty,
+					a*sw+cc*sh+tx, b*sw+dd*sh+ty,
+					ox, oy, u1, v1,
+					ox*kx, oy*ky, u1*kx, v1*ky,
+					c,
+				)
 			}
 		case driver.DrawVertices:
 			vertices := d.MeshVertices(op)
 			if len(vertices) == 0 {
 				return Pass{}, false
 			}
-			for _, v := range vertices {
+			pts = make([]Vertex, 0, len(vertices))
+			for i := range vertices {
+				v := &vertices[i]
 				u, w := float64(v.TexCoord.X), float64(v.TexCoord.Y)
-				dx, dy := dst(u, w)
 				c := white
 				if v.Color != 0 {
 					c = premultiplied(v.Color)
 				}
-				pts = append(pts, Vertex{X: float32(v.Position.X), Y: float32(v.Position.Y), DstX: float32(dx), DstY: float32(dy),
+				mx, my := m.Apply(float64(v.Position.X), float64(v.Position.Y))
+				x0, y0, x1, y1 = min(x0, mx), min(y0, my), max(x1, mx), max(y1, my)
+				pts = append(pts, Vertex{X: float32(mx), Y: float32(my), DstX: float32(u * kx), DstY: float32(w * ky),
 					PosX: float32(u), PosY: float32(w), R: c[0], G: c[1], B: c[2], A: c[3]})
 			}
 		}
 	}
 	if len(pts) < 3 {
 		return Pass{}, false
-	}
-	x0, y0 := math.Inf(1), math.Inf(1)
-	x1, y1 := math.Inf(-1), math.Inf(-1)
-	for i := range pts {
-		x, y := m.Apply(float64(pts[i].X), float64(pts[i].Y))
-		pts[i].X, pts[i].Y = float32(x), float32(y)
-		x0, y0, x1, y1 = min(x0, x), min(y0, y), max(x1, x), max(y1, y)
 	}
 	if math.IsNaN(x0+y0+x1+y1) || math.IsInf(x0+y0+x1+y1, 0) {
 		return Pass{}, false
@@ -282,9 +290,10 @@ func plan(d *driver.Drawing, op *driver.DrawOp, m Affine, clip image.Rectangle, 
 	if b.Dy() > maxSide {
 		b.Max.Y = b.Min.Y + maxSide
 	}
+	minX, minY := float32(b.Min.X), float32(b.Min.Y)
 	for i := range pts {
-		pts[i].X -= float32(b.Min.X)
-		pts[i].Y -= float32(b.Min.Y)
+		pts[i].X -= minX
+		pts[i].Y -= minY
 	}
 	p.Bounds, p.Vertices = b, pts
 	return p, true
@@ -298,12 +307,17 @@ func (p *Pass) Fade(op *driver.DrawOp, alpha float64) float64 {
 	if !op.Dither() || op.Kind != driver.DrawShader && op.Kind != driver.DrawImage {
 		return alpha
 	}
+	p.FadeEach(alpha)
+	return 1
+}
+
+// FadeEach fades each of the pass's sprites or triangles by alpha, which then show through each other.
+func (p *Pass) FadeEach(alpha float64) {
 	a := float32(alpha)
 	for i := range p.Vertices {
 		v := &p.Vertices[i]
 		v.R, v.G, v.B, v.A = v.R*a, v.G*a, v.B*a, v.A*a
 	}
-	return 1
 }
 
 // premultiplied returns c's components from 0 to 1, premultiplied.
@@ -317,14 +331,50 @@ func premultiplied(c driver.Color) [4]float32 {
 // down when flipY is set, for a texture OpenGL reads bottom row first;
 // then dst, pos and the color.
 func (p *Pass) Pack(buf []float32, flipY bool) []float32 {
-	buf = slices.Grow(buf, len(p.Vertices)*Floats)
-	w, h := float32(p.Bounds.Dx()), float32(p.Bounds.Dy())
-	for _, v := range p.Vertices {
-		y := 1 - v.Y/h*2
-		if flipY {
-			y = -y
+	n := len(p.Vertices)
+	if n == 0 {
+		return buf
+	}
+	start := len(buf)
+	buf = slices.Grow(buf, n*Floats)
+	buf = buf[:start+n*Floats]
+	dst := buf[start:]
+	invW := float32(2) / float32(p.Bounds.Dx())
+	invH := float32(2) / float32(p.Bounds.Dy())
+	if flipY {
+		for i := range p.Vertices {
+			v := &p.Vertices[i]
+			o := dst[:Floats]
+			_ = o[Floats-1]
+			o[0] = v.X*invW - 1
+			o[1] = v.Y*invH - 1
+			o[2] = v.DstX
+			o[3] = v.DstY
+			o[4] = v.PosX
+			o[5] = v.PosY
+			o[6] = v.R
+			o[7] = v.G
+			o[8] = v.B
+			o[9] = v.A
+			dst = dst[Floats:]
 		}
-		buf = append(buf, v.X/w*2-1, y, v.DstX, v.DstY, v.PosX, v.PosY, v.R, v.G, v.B, v.A)
+	} else {
+		for i := range p.Vertices {
+			v := &p.Vertices[i]
+			o := dst[:Floats]
+			_ = o[Floats-1]
+			o[0] = v.X*invW - 1
+			o[1] = 1 - v.Y*invH
+			o[2] = v.DstX
+			o[3] = v.DstY
+			o[4] = v.PosX
+			o[5] = v.PosY
+			o[6] = v.R
+			o[7] = v.G
+			o[8] = v.B
+			o[9] = v.A
+			dst = dst[Floats:]
+		}
 	}
 	return buf
 }

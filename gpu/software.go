@@ -20,41 +20,74 @@ type SoftwareRenderer struct {
 	errs  rendererErrors
 }
 
-// NewSoftwareRenderer creates a pure-Go software 3D GPU renderer with a swapchain of width x height pixels, an optional depthFormat (e.g. FormatDepth24Plus), and DefaultFramesInFlight (2) ring-buffer slots. Compute shaders, storage buffers, and storage textures are enabled by default.
+// SoftwareRendererConfig sets up the device NewSoftwareRendererFromConfig makes. Its zero value is NewSoftwareRenderer's device without a depth buffer.
+type SoftwareRendererConfig struct {
+	// ColorFormat is the swapchain's color format. FormatUndefined means FormatRGBA8Unorm.
+	ColorFormat TextureFormat
+	// DepthFormat is the swapchain's depth/stencil format, such as FormatDepth24Plus. FormatUndefined means none.
+	DepthFormat TextureFormat
+	// SampleCount is 1 (default) or 4 for swapchain MSAA. Any other value, or 4 with Features whose MSAA4x is false, gives 1 with no error, as on a View. Device.SurfaceSampleCount reports the result.
+	SampleCount int
+	// Features are the device's capabilities, for testing what code does without some of them. Nil means all the software renderer has, compute shaders, storage buffers and storage textures included.
+	Features *Features
+	// FramesInFlight is the number of ring-buffer slots. Zero means DefaultFramesInFlight (2); other values are clamped to [MinFramesInFlight, MaxFramesInFlight].
+	FramesInFlight int
+}
+
+// NewSoftwareRenderer creates a pure-Go software 3D GPU renderer with a swapchain of width x height FormatRGBA8Unorm pixels and an optional depthFormat (e.g. FormatDepth24Plus). It is short for NewSoftwareRendererFromConfig, which sets the rest.
 func NewSoftwareRenderer(width, height int, depthFormat TextureFormat) *SoftwareRenderer {
-	return newSoftwareRenderer(width, height, FormatRGBA8Unorm, depthFormat, 1, featuresFromDriver(driver.DefaultSoftwareGPUFeatures()), DefaultFramesInFlight)
+	return NewSoftwareRendererFromConfig(width, height, SoftwareRendererConfig{DepthFormat: depthFormat})
 }
 
-// NewSoftwareRendererWithFeatures creates a pure-Go software 3D GPU renderer with explicit device capability flags (useful for testing unsupported feature paths).
+// NewSoftwareRendererWithFeatures creates a software renderer with features.
+//
+// Deprecated: Use NewSoftwareRendererFromConfig with Features.
+//
+//go:fix inline
 func NewSoftwareRendererWithFeatures(width, height int, depthFormat TextureFormat, features Features) *SoftwareRenderer {
-	return newSoftwareRenderer(width, height, FormatRGBA8Unorm, depthFormat, 1, features, DefaultFramesInFlight)
+	return NewSoftwareRendererFromConfig(width, height, SoftwareRendererConfig{DepthFormat: depthFormat, Features: new(features)})
 }
 
-// NewSoftwareRendererWithFrames creates a pure-Go software 3D GPU renderer with framesInFlight ring-buffer slots, clamped to [MinFramesInFlight, MaxFramesInFlight].
+// NewSoftwareRendererWithFrames creates a software renderer with framesInFlight ring-buffer slots.
+//
+// Deprecated: Use NewSoftwareRendererFromConfig with FramesInFlight.
+//
+//go:fix inline
 func NewSoftwareRendererWithFrames(width, height int, depthFormat TextureFormat, framesInFlight int) *SoftwareRenderer {
-	return newSoftwareRenderer(width, height, FormatRGBA8Unorm, depthFormat, 1, featuresFromDriver(driver.DefaultSoftwareGPUFeatures()), framesInFlight)
+	return NewSoftwareRendererFromConfig(width, height, SoftwareRendererConfig{DepthFormat: depthFormat, FramesInFlight: framesInFlight})
 }
 
-// NewSoftwareRendererWithConfig creates a pure-Go software 3D GPU renderer with an explicit swapchain color format (FormatUndefined means FormatRGBA8Unorm), depth/stencil format, and MSAA sample count (1 or 4).
+// NewSoftwareRendererWithConfig creates a software renderer with a color format, a depth format and a sample count.
+//
+// Deprecated: Use NewSoftwareRendererFromConfig with ColorFormat, DepthFormat and SampleCount.
+//
+//go:fix inline
 func NewSoftwareRendererWithConfig(width, height int, colorFormat, depthFormat TextureFormat, sampleCount int) *SoftwareRenderer {
-	return newSoftwareRenderer(width, height, colorFormat, depthFormat, sampleCount, featuresFromDriver(driver.DefaultSoftwareGPUFeatures()), DefaultFramesInFlight)
+	return NewSoftwareRendererFromConfig(width, height, SoftwareRendererConfig{ColorFormat: colorFormat, DepthFormat: depthFormat, SampleCount: sampleCount})
 }
 
-func newSoftwareRenderer(width, height int, colorFormat, depthFormat TextureFormat, sampleCount int, features Features, framesInFlight int) *SoftwareRenderer {
+// NewSoftwareRendererFromConfig creates a pure-Go software 3D GPU renderer with a swapchain of width x height pixels set up as cfg says.
+func NewSoftwareRendererFromConfig(width, height int, cfg SoftwareRendererConfig) *SoftwareRenderer {
+	colorFormat, depthFormat, sampleCount := cfg.ColorFormat, cfg.DepthFormat, cfg.SampleCount
+	features := featuresFromDriver(driver.DefaultSoftwareGPUFeatures())
+	if cfg.Features != nil {
+		features = *cfg.Features
+	}
 	if colorFormat == FormatUndefined {
 		colorFormat = FormatRGBA8Unorm
 	}
 	if sampleCount != 4 || !features.MSAA4x {
 		sampleCount = 1
 	}
-	fif := driver.NormalizeFramesInFlight(framesInFlight)
-	cfg := driver.GPUViewConfig{
+	fif := driver.NormalizeFramesInFlight(cfg.FramesInFlight)
+	soft := driver.NewGPUSoftwareDevice(width, height, driver.GPUViewConfig{
 		ColorFormat:    driver.GPUTextureFormat(colorFormat),
 		DepthFormat:    driver.GPUTextureFormat(depthFormat),
 		SampleCount:    sampleCount,
 		FramesInFlight: fif,
-	}
-	soft := driver.NewGPUSoftwareDevice(width, height, cfg)
+	})
+	usages := driver.DefaultSoftwareGPUFeatures().FormatUsages
+	soft.Restrict(driver.GPUFeatures{ExtendedFormats: features.ExtendedFormats, FormatUsages: usages, IndirectFirstInstance: features.IndirectFirstInstance}, driver.DefaultSoftwareGPULimits())
 	r := &SoftwareRenderer{soft: soft}
 	dev := newDevice(
 		nil,
@@ -68,9 +101,10 @@ func newSoftwareRenderer(width, height int, colorFormat, depthFormat TextureForm
 		limitsFromDriver(driver.DefaultSoftwareGPULimits()),
 		features,
 		compressedFormatsFromFeatures(features),
-		AdapterInfo{API: APISoftware, Vendor: "nsgo", Architecture: "software", Description: "NSGo Software Renderer"},
+		AdapterInfo{API: APISoftware, Vendor: "nsgo", Architecture: "software", Description: "NSGo Software Renderer", Software: true},
 	)
 	dev.directMapped = true
+	dev.formatUsages = usages
 	dev.surfaceSamples = sampleCount
 	dev.surfaceDepth = depthFormat
 	soft.SetReadbackHandler(func(rbs []driver.GPUSoftReadback, err error) {

@@ -33,6 +33,9 @@ type NavState struct {
 	Drop, IndicatorGap float64
 	// Behind is the color behind the screens, 0xRRGGBBAA, 0 for clear.
 	Behind uint32
+	// HasContentPop reports whether the stack's UINavigationController exposes
+	// iOS 26+'s interactiveContentPopGestureRecognizer.
+	HasContentPop bool
 }
 
 // Nav reads the surface's stack.
@@ -47,7 +50,7 @@ func Nav() NavState {
 }
 
 func (st *navStack) state() NavState {
-	n := NavState{Bar: uintptr(st.bar), Hidden: objc.Send[bool](st.nav, sel("isNavigationBarHidden")), Moving: st.moving || st.fading, Gone: len(st.gone)}
+	n := NavState{Bar: uintptr(st.bar), Hidden: objc.Send[bool](st.nav, sel("isNavigationBarHidden")), Moving: st.moving || st.fading, Gone: len(st.gone), HasContentPop: st.contentPop != 0}
 	layer := st.bar.Send(selLayer)
 	if p := layer.Send(sel("presentationLayer")); p != 0 {
 		layer = p

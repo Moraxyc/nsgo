@@ -29,8 +29,10 @@ func TestSVGIconsRenderAcrossTargets(t *testing.T) {
 
 	const width, height = 240, 120
 	var scope *core.Scope
+	var ratio float64
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		scope = cx
+		ratio = float64(cx.Env().PixelRatio())
 		return core.View{
 			Style: core.Style{
 				Width:      core.Pt(width),
@@ -65,10 +67,9 @@ func TestSVGIconsRenderAcrossTargets(t *testing.T) {
 
 	app.Settle()
 	img := app.Capture()
-	sx := float64(img.Bounds().Dx()) / width
-	sy := float64(img.Bounds().Dy()) / height
+	// A phone's capture is its whole screen, larger than the size asked for, so the pixels are found by the density.
 	sample := func(x, y core.Points) (r, g, b uint8) {
-		p := image.Pt(img.Bounds().Min.X+int(float64(x)*sx+0.5), img.Bounds().Min.Y+int(float64(y)*sy+0.5))
+		p := image.Pt(img.Bounds().Min.X+int(float64(x)*ratio+0.5), img.Bounds().Min.Y+int(float64(y)*ratio+0.5))
 		cr, cg, cb, _ := img.At(p.X, p.Y).RGBA()
 		return uint8(cr >> 8), uint8(cg >> 8), uint8(cb >> 8)
 	}
@@ -103,6 +104,9 @@ func TestSVGIconsRenderAcrossTargets(t *testing.T) {
 	near("canvas currentColor half", cb.Origin.X+12, cb.Origin.Y+24, 0xf9, 0x73, 0x16, 12)
 	near("canvas fixed half", cb.Origin.X+36, cb.Origin.Y+24, 0x22, 0x44, 0xcc, 12)
 
+	if nsgotest.Target() == "android" {
+		return // It renders no drawings off the screen.
+	}
 	// Also verify Scope.RenderDrawing with DrawSVGIn works end-to-end.
 	done := make(chan image.Image, 1)
 	var renderErr error

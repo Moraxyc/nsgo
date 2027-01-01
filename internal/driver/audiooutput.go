@@ -68,6 +68,11 @@ type AudioDeviceQuery interface {
 	QueryAudioOutputDevices() ([]AudioOutputDevice, error)
 }
 
+// AudioOutputChooser is a platform that can lack what it takes to play sounds and players to a chosen output, as Linux can: CheckAudioOutputChoice returns why it cannot.
+type AudioOutputChooser interface {
+	CheckAudioOutputChoice() error
+}
+
 // AudioRouteController sets the preferred mobile voice-call audio output route where supported.
 type AudioRouteController interface {
 	SetAudioOutputRoute(AudioOutputRoute) error

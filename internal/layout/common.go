@@ -140,23 +140,23 @@ type sizingKeywordResolution struct {
 // stretch-fit size and the percentage basis. It reports false for sizes that
 // are not keywords, or that cannot resolve.
 func resolveSizingKeyword(style Length, stretchSize, percentBasis Opt) (sizingKeywordResolution, bool) {
-	measure := func(a AvailableSpace) (sizingKeywordResolution, bool) {
-		return sizingKeywordResolution{measure: true, available: a}, true
+	if style.Unit < UnitMinContent || style.Unit > UnitStretch {
+		return sizingKeywordResolution{}, false
 	}
 	switch style.Unit {
 	case UnitMinContent:
-		return measure(MinContentSpace)
+		return sizingKeywordResolution{measure: true, available: MinContentSpace}, true
 	case UnitMaxContent:
-		return measure(MaxContentSpace)
+		return sizingKeywordResolution{measure: true, available: MaxContentSpace}, true
 	case UnitFitContentPx:
-		return measure(Definite(style.Value))
+		return sizingKeywordResolution{measure: true, available: Definite(style.Value)}, true
 	case UnitFitContentPercent:
 		if percentBasis.Valid {
-			return measure(Definite(percentBasis.Value * style.Value))
+			return sizingKeywordResolution{measure: true, available: Definite(percentBasis.Value * style.Value)}, true
 		}
 	case UnitFitContent:
 		if stretchSize.Valid {
-			return measure(Definite(stretchSize.Value))
+			return sizingKeywordResolution{measure: true, available: Definite(stretchSize.Value)}, true
 		}
 	case UnitStretch:
 		if stretchSize.Valid {

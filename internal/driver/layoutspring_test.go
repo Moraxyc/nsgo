@@ -79,6 +79,51 @@ func TestLayoutSpringRegimes(t *testing.T) {
 	}
 }
 
+func TestLayoutSpringEndForIncludesTravel(t *testing.T) {
+	const travel = Points(3000)
+	for _, tc := range []struct {
+		name string
+		tr   LayoutTransition
+	}{
+		{"underdamped", LayoutTransition{Curve: LayoutSpring, Response: 180 * time.Millisecond, DampingRatio: 0.4}},
+		{"critical", LayoutTransition{Curve: LayoutSpring, Response: 180 * time.Millisecond, DampingRatio: 1}},
+		{"overdamped", LayoutTransition{Curve: LayoutSpring, Response: 180 * time.Millisecond, DampingRatio: 2}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			end := tc.tr.EndFor(travel)
+			if end <= tc.tr.End() {
+				t.Fatalf("EndFor(%v) = %v, want longer than End %v", travel, end, tc.tr.End())
+			}
+			from := Bounds{Size: Size{Width: 100}}
+			to := Bounds{Size: Size{Width: 100, Height: travel}}
+			m := StartLayoutMotion(from, to, tc.tr, 0)
+			if _, done := m.Step(end - time.Millisecond); done {
+				t.Fatalf("motion settled before EndFor(%v) = %v", travel, end)
+			}
+			m = StartLayoutMotion(from, to, tc.tr, 0)
+			if _, done := m.Step(end); !done {
+				t.Fatalf("motion not settled at EndFor(%v) = %v", travel, end)
+			}
+		})
+	}
+
+	crit := LayoutTransition{Curve: LayoutSpring, Response: 180 * time.Millisecond, DampingRatio: 1}
+	if got := crit.EndFor(1); got != crit.End() {
+		t.Fatalf("EndFor(1) = %v, want unit End %v", got, crit.End())
+	}
+	linear := LayoutTransition{Curve: LayoutLinear, Duration: 120 * time.Millisecond}
+	if got := linear.EndFor(travel); got != 120*time.Millisecond {
+		t.Fatalf("linear EndFor(%v) = %v, want 120ms", travel, got)
+	}
+	la := LayoutAnimation{
+		Create: &LayoutTransition{Curve: LayoutLinear, Delay: 20 * time.Millisecond, Duration: 50 * time.Millisecond},
+		Update: &crit,
+	}
+	if got, want := la.EndFor(travel), crit.EndFor(travel); got != want {
+		t.Fatalf("LayoutAnimation.EndFor(%v) = %v, want update spring %v", travel, got, want)
+	}
+}
+
 func TestLayoutSpringRunsUntilSettledIgnoringDuration(t *testing.T) {
 	// Even if Duration is short (50 ms), a physics spring with Response 400 ms and low damping ratio must keep running past 50 ms until it actually settles.
 	tr := LayoutTransition{

@@ -48,6 +48,8 @@ ui.ContextMenu{Trigger: fileRow, Children: []core.Node{
 }}
 ```
 
+[`ui.SetAdapt`](../ui.md) içinde `System` ayarlandığında iOS kendi bağlam menüsünü gösterir: tetikleyiciyi menünün `Style.CornerRadius` değerine göre yuvarlatılmış olarak kaldırır ve öğeleri alt menülerle birlikte yanında listeler. Sistem açılıp kapanmayı bildirmez; bu yüzden `Open`, `OnOpenChange`, `OnCancel` veya `NoLongPress` ayarlayan ya da iOS'un çizemediği bir öğe içeren menü ui görünümünü korur.
+
 ## Klavye
 
 Escape veya dışarıya basış bir menüyü kapatır. Ok tuşları öğeler arasında gezinir, Sağ bir alt menü açar ve Return seçer.

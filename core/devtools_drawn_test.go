@@ -173,13 +173,12 @@ func TestDevToolsElementsFollowStickyListAndScrollHeaders(t *testing.T) {
 func TestDevToolsElementsFollowLayoutTransitionsAndMatch(t *testing.T) {
 	var expanded *core.Signal[bool]
 	var flipped *core.Signal[bool]
-	var scope *core.Scope
+	all := &core.Ref{}
 	app, s := startDevSurface(t, func(cx *core.Scope) core.Node {
-		scope = cx
 		expanded = core.NewSignal(cx, false)
 		flipped = core.NewSignal(cx, false)
 		return core.Group{
-			core.View{Style: core.Style{FlexGrow: 1}, Children: []core.Node{
+			core.View{Ref: all, Style: core.Style{FlexGrow: 1}, Children: []core.Node{
 				core.View{TestID: "grow", StyleFunc: func() core.Style {
 					w := core.Points(40)
 					if expanded.Get() {
@@ -219,7 +218,7 @@ func TestDevToolsElementsFollowLayoutTransitionsAndMatch(t *testing.T) {
 
 	// Matched geometry transition from hero-a (20, 100, 40, 40) to hero-b (120, 100, 60, 40).
 	app.Post(func() {
-		scope.AnimateLayout(core.LayoutAnimation{
+		all.AnimateLayout(core.LayoutAnimation{
 			Update: &core.LayoutTransition{Curve: core.LayoutLinear, Duration: 200 * time.Millisecond},
 		})
 		flipped.Set(true)
@@ -235,12 +234,11 @@ func TestDevToolsElementsFollowLayoutTransitionsAndMatch(t *testing.T) {
 func TestDevToolsElementsSnapUnderReduceMotion(t *testing.T) {
 	var tx *core.Signal[core.Points]
 	var width *core.Signal[core.Points]
-	var scope *core.Scope
+	box := &core.Ref{}
 	app, s := startDevSurface(t, func(cx *core.Scope) core.Node {
-		scope = cx
 		tx = core.NewSignal[core.Points](cx, 0)
 		width = core.NewSignal[core.Points](cx, 40)
-		return core.View{TestID: "box", StyleFunc: func() core.Style {
+		return core.View{Ref: box, TestID: "box", StyleFunc: func() core.Style {
 			return core.Style{
 				Width: core.Pt(width.Get()), Height: core.Pt(20),
 				Transform:  core.Transform{TranslateX: tx.Get()},
@@ -250,7 +248,7 @@ func TestDevToolsElementsSnapUnderReduceMotion(t *testing.T) {
 	}, nsgotest.Size(300, 200), nsgotest.ManualFrames(), nsgotest.Environment(core.Environment{ReduceMotion: true}))
 
 	app.Post(func() {
-		scope.AnimateLayout(core.LayoutLinearPreset)
+		box.AnimateLayout(core.LayoutLinearPreset)
 		tx.Set(80)
 		width.Set(120)
 	})

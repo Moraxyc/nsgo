@@ -3,6 +3,7 @@
 package windows
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
@@ -69,6 +70,38 @@ func TestD3D11FloatTexturesKeepTheirBits(t *testing.T) {
 	}
 	ctrl.Submit(testhost.FloatCopyFrame(ready.Generation, ready.Features, driver.GPUShaderStage{IR: prog.IR}))
 	if err := testhost.CheckFloatCopies(ready.Features, events); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestD3D11SamplesTexels(t *testing.T) {
+	if !gpuAvailable() {
+		t.Skip("Direct3D 11 or D3DCompile unavailable")
+	}
+	prog, err := wgsl.CompilePipeline(testhost.GPUTexelsWGSL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var events []*driver.GPUEvent
+	ctrl := newD3DGPUController(&d3d11NativeOps{scaleFn: func() float32 { return 1 }}, func(ev *driver.GPUEvent) { events = append(events, ev) })
+	defer ctrl.Release()
+	ctrl.Configure(driver.GPUViewConfig{ColorFormat: driver.GPUFormatBGRA8Unorm, SampleCount: 1})
+	if !ctrl.MountOrResize(4, 4) {
+		t.Fatal("MountOrResize failed")
+	}
+	var ready *driver.GPUEvent
+	for _, ev := range events {
+		if ev.Kind == driver.GPUEventDeviceReady {
+			ready = ev
+		}
+	}
+	if ready == nil {
+		t.Fatal("no GPUEventDeviceReady")
+	}
+	cases := testhost.SupportedGPUTexels(t.Logf, ready.Features, slices.Concat(testhost.GPUChannelBlocks(), testhost.GPU16BitTexels()))
+	t.Logf("%s, %d formats", ready.Adapter.Description, len(cases))
+	ctrl.Submit(testhost.GPUTexelsFrame(ready.Generation, cases, driver.GPUShaderStage{IR: prog.IR}))
+	if err := testhost.CheckGPUTexels(cases, events); err != nil {
 		t.Error(err)
 	}
 }

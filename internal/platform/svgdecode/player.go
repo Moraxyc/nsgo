@@ -66,6 +66,12 @@ type paintState struct {
 	clip                 *clipMask // nil clips nothing
 }
 
+type subRange struct {
+	start, end int
+	closed     bool
+	segments   int
+}
+
 // player plays a core.Drawing into premultiplied RGBA pixels, as the
 // platforms' canvases play it. It draws no text.
 type player struct {
@@ -82,6 +88,12 @@ type player struct {
 	over    bool // whether the work went over budget
 	// clipPixels counts the pixels of the clip masks made.
 	clipPixels int
+	// Reusable scratch buffers to avoid per-fill/stroke allocations.
+	subRanges []subRange
+	subsBuf   []subpath
+	ptsBuf    []point
+	src       source
+	lut       [][4]float32
 }
 
 // rasterize plays d into a w by h raster of premultiplied RGBA.
@@ -275,31 +287,39 @@ func (p *player) arc(op *driver.DrawOp) {
 }
 
 // flatten returns the path's subpaths as polylines. Curves wholly outside
-// the raster by more than margin become lines.
+// the raster by more than margin become lines. The returned slice and its point
+// slices are backed by p's scratch buffers and remain valid until the next
+// flatten call.
 func (p *player) flatten(margin float64) []subpath {
-	var subs []subpath
+	ranges := p.subRanges[:0]
+	pts := p.ptsBuf[:0]
 	var cur point
 	minX, minY := -margin, -margin
 	maxX, maxY := float64(p.w)+margin, float64(p.h)+margin
 	for _, s := range p.path {
 		switch s.kind {
 		case segMove:
-			subs = append(subs, subpath{pts: []point{s.pts[0]}})
+			start := len(pts)
+			pts = append(pts, s.pts[0])
+			ranges = append(ranges, subRange{start: start, end: len(pts)})
 			cur = s.pts[0]
 			continue
 		case segClose:
-			if len(subs) > 0 {
-				subs[len(subs)-1].closed = true
+			if len(ranges) > 0 {
+				ranges[len(ranges)-1].closed = true
 			}
 			continue
 		}
-		if len(subs) == 0 {
-			subs = append(subs, subpath{pts: []point{cur}})
+		if len(ranges) == 0 {
+			start := len(pts)
+			pts = append(pts, cur)
+			ranges = append(ranges, subRange{start: start, end: len(pts)})
 		}
-		sub := &subs[len(subs)-1]
-		sub.segments++
+		sr := &ranges[len(ranges)-1]
+		sr.segments++
 		if s.kind == segLine {
-			sub.pts = append(sub.pts, s.pts[0])
+			pts = append(pts, s.pts[0])
+			sr.end = len(pts)
 			cur = s.pts[0]
 			continue
 		}
@@ -320,13 +340,25 @@ func (p *player) flatten(margin float64) []subpath {
 		for i := 1; i <= n; i++ {
 			t := float64(i) / float64(n)
 			u := 1 - t
-			sub.pts = append(sub.pts, point{
+			pts = append(pts, point{
 				float64(u*u*u*cur.x) + float64(3*u*u*t*c1.x) + float64(3*u*t*t*c2.x) + float64(t*t*t*e.x),
 				float64(u*u*u*cur.y) + float64(3*u*u*t*c1.y) + float64(3*u*t*t*c2.y) + float64(t*t*t*e.y),
 			})
 		}
+		sr.end = len(pts)
 		cur = e
 	}
+	p.subRanges = ranges
+	p.ptsBuf = pts
+	subs := p.subsBuf[:0]
+	for _, r := range ranges {
+		subs = append(subs, subpath{
+			pts:      pts[r.start:r.end],
+			closed:   r.closed,
+			segments: r.segments,
+		})
+	}
+	p.subsBuf = subs
 	return subs
 }
 
@@ -369,20 +401,55 @@ func (p *player) cover(evenOdd bool, src *source) {
 	clip := p.st.clip
 	// What an opaque solid color writes where it covers a pixel whole.
 	var opaque [4]byte
-	solid := src.grad == nil && src.color[3] >= 1
+	isSolidColor := src.grad == nil
+	solid := isSolidColor && src.color[3] >= 1
 	if solid {
 		for ch := range 4 {
 			opaque[ch] = uint8(float32(src.color[ch]*255) + 0.5)
 		}
 	}
+	solidCol := src.color
 	ok := p.r.fill(evenOdd, func(y, x0 int, cov []float32) {
 		row := p.pix[(y*p.w+x0)*4:]
+		if isSolidColor {
+			c0, c1, c2, c3 := solidCol[0], solidCol[1], solidCol[2], solidCol[3]
+			for i, c := range cov {
+				if c <= 0 {
+					continue
+				}
+				if solid && c >= 1 && clip == nil {
+					px := row[i*4 : i*4+4 : i*4+4]
+					px[0], px[1], px[2], px[3] = opaque[0], opaque[1], opaque[2], opaque[3]
+					continue
+				}
+				if clip != nil {
+					c = float32(c * clip.at(x0+i, y))
+					if c <= 0 {
+						continue
+					}
+				}
+				sa := float32(c3 * c)
+				if sa <= 0 {
+					continue
+				}
+				px := row[i*4 : i*4+4 : i*4+4]
+				if px[0]|px[1]|px[2]|px[3] == 0 {
+					px[0] = uint8(min(max(float32(c0*c*255)+0.5, 0), 255))
+					px[1] = uint8(min(max(float32(c1*c*255)+0.5, 0), 255))
+					px[2] = uint8(min(max(float32(c2*c*255)+0.5, 0), 255))
+					px[3] = uint8(min(max(float32(c3*c*255)+0.5, 0), 255))
+					continue
+				}
+				invA := 1 - sa
+				px[0] = uint8(min(max(float32(c0*c*255)+float32(float32(px[0])*invA)+0.5, 0), 255))
+				px[1] = uint8(min(max(float32(c1*c*255)+float32(float32(px[1])*invA)+0.5, 0), 255))
+				px[2] = uint8(min(max(float32(c2*c*255)+float32(float32(px[2])*invA)+0.5, 0), 255))
+				px[3] = uint8(min(max(float32(c3*c*255)+float32(float32(px[3])*invA)+0.5, 0), 255))
+			}
+			return
+		}
 		for i, c := range cov {
 			if c <= 0 {
-				continue
-			}
-			if solid && c >= 1 && clip == nil {
-				copy(row[i*4:i*4+4], opaque[:])
 				continue
 			}
 			if clip != nil {
@@ -400,10 +467,18 @@ func (p *player) cover(evenOdd bool, src *source) {
 				continue
 			}
 			px := row[i*4 : i*4+4 : i*4+4]
-			for ch := range 4 {
-				v := float32(col[ch]*c*255) + float32(float32(px[ch])*(1-sa))
-				px[ch] = uint8(min(max(v+0.5, 0), 255))
+			if px[0]|px[1]|px[2]|px[3] == 0 {
+				px[0] = uint8(min(max(float32(col[0]*c*255)+0.5, 0), 255))
+				px[1] = uint8(min(max(float32(col[1]*c*255)+0.5, 0), 255))
+				px[2] = uint8(min(max(float32(col[2]*c*255)+0.5, 0), 255))
+				px[3] = uint8(min(max(float32(col[3]*c*255)+0.5, 0), 255))
+				continue
 			}
+			invA := 1 - sa
+			px[0] = uint8(min(max(float32(col[0]*c*255)+float32(float32(px[0])*invA)+0.5, 0), 255))
+			px[1] = uint8(min(max(float32(col[1]*c*255)+float32(float32(px[1])*invA)+0.5, 0), 255))
+			px[2] = uint8(min(max(float32(col[2]*c*255)+float32(float32(px[2])*invA)+0.5, 0), 255))
+			px[3] = uint8(min(max(float32(col[3]*c*255)+float32(float32(px[3])*invA)+0.5, 0), 255))
 		}
 	})
 	if !ok {
@@ -477,7 +552,8 @@ func (p *player) clip(evenOdd bool) {
 // clear makes a rectangle transparent, within the clip.
 func (p *player) clear(x, y, w, h float64) {
 	m := p.st.ctm
-	p.r.polygon([]point{m.apply(x, y), m.apply(x+w, y), m.apply(x+w, y+h), m.apply(x, y+h)})
+	pts := [4]point{m.apply(x, y), m.apply(x+w, y), m.apply(x+w, y+h), m.apply(x, y+h)}
+	p.r.polygon(pts[:])
 	clip := p.st.clip
 	if !p.r.fill(false, func(row, x0 int, cov []float32) {
 		for i, c := range cov {
@@ -504,6 +580,14 @@ type source struct {
 	grad  *driver.CanvasGradient
 	inv   affine // from pixels to gradient space
 	lut   []([4]float32)
+	// Precomputed gradient invariants (matching exact float64 rounding order).
+	x1, y1   float64
+	dx, dy   float64
+	linDenom float64
+	r0, dr   float64
+	radA     float64
+	radR0DR  float64
+	radR0Sq  float64
 }
 
 // source returns the paint of color or g, or nil when it paints nothing.
@@ -514,7 +598,8 @@ func (p *player) source(color driver.Color, g *driver.CanvasGradient) *source {
 		if c[3] <= 0 {
 			return nil
 		}
-		return &source{color: c}
+		p.src = source{color: c}
+		return &p.src
 	}
 	last := premultiply(g.Stops[len(g.Stops)-1].Color, alpha)
 	m := affine{float64(g.Transform[0]), float64(g.Transform[1]), float64(g.Transform[2]),
@@ -528,20 +613,49 @@ func (p *player) source(color driver.Color, g *driver.CanvasGradient) *source {
 		degenerate = g.R2 <= 0 && g.R1 <= 0
 	}
 	if !ok || degenerate || len(g.Stops) == 1 {
-		return &source{color: last}
+		p.src = source{color: last}
+		return &p.src
 	}
-	s := &source{grad: g, inv: inv, lut: make([][4]float32, lutSize)}
+	if p.lut == nil {
+		p.lut = make([][4]float32, lutSize)
+	}
+	dx, dy := float64(g.X2-g.X1), float64(g.Y2-g.Y1)
+	r0, dr := float64(g.R1), float64(g.R2-g.R1)
+	p.src = source{
+		grad:     g,
+		inv:      inv,
+		lut:      p.lut,
+		x1:       float64(g.X1),
+		y1:       float64(g.Y1),
+		dx:       dx,
+		dy:       dy,
+		linDenom: float64(dx*dx) + float64(dy*dy),
+		r0:       r0,
+		dr:       dr,
+		radA:     float64(dx*dx) + float64(dy*dy) - float64(dr*dr),
+		radR0DR:  float64(r0 * dr),
+		radR0Sq:  float64(r0 * r0),
+	}
 	stops := g.Stops
+	firstCol := premultiply(stops[0].Color, alpha)
 	j := 0
-	for i := range s.lut {
+	ca := firstCol
+	cb := premultiply(stops[1].Color, alpha)
+	for i := range p.lut {
 		t := float32(i) / (lutSize - 1)
+		advanced := false
 		for j < len(stops)-1 && stops[j+1].Offset < t {
 			j++
+			advanced = true
+		}
+		if advanced && j < len(stops)-1 {
+			ca = premultiply(stops[j].Color, alpha)
+			cb = premultiply(stops[j+1].Color, alpha)
 		}
 		var c [4]float32
 		switch {
 		case t <= stops[0].Offset:
-			c = premultiply(stops[0].Color, alpha)
+			c = firstCol
 		case j >= len(stops)-1:
 			c = last
 		default:
@@ -550,14 +664,13 @@ func (p *player) source(color driver.Color, g *driver.CanvasGradient) *source {
 			if b.Offset > a.Offset {
 				f = (t - a.Offset) / (b.Offset - a.Offset)
 			}
-			ca, cb := premultiply(a.Color, alpha), premultiply(b.Color, alpha)
 			for ch := range 4 {
 				c[ch] = ca[ch] + float32((cb[ch]-ca[ch])*f)
 			}
 		}
-		s.lut[i] = c
+		p.lut[i] = c
 	}
-	return s
+	return &p.src
 }
 
 // at returns the color of pixel (x, y); false where the paint shows
@@ -570,11 +683,10 @@ func (s *source) at(x, y int) ([4]float32, bool) {
 	q := s.inv.apply(float64(x)+0.5, float64(y)+0.5)
 	var t float64
 	if !g.Radial {
-		dx, dy := float64(g.X2-g.X1), float64(g.Y2-g.Y1)
-		t = (float64((q.x-float64(g.X1))*dx) + float64((q.y-float64(g.Y1))*dy)) / (float64(dx*dx) + float64(dy*dy))
+		t = (float64((q.x-s.x1)*s.dx) + float64((q.y-s.y1)*s.dy)) / s.linDenom
 	} else {
 		var ok bool
-		if t, ok = radialOffset(g, q); !ok {
+		if t, ok = radialOffset(s, q); !ok {
 			return [4]float32{}, false
 		}
 	}
@@ -596,13 +708,12 @@ func (s *source) at(x, y int) ([4]float32, bool) {
 // radialOffset solves for the largest t whose circle, interpolated from
 // the focal circle to the outer one, passes through q, as the web's
 // two-circle radial gradients do.
-func radialOffset(g *driver.CanvasGradient, q point) (float64, bool) {
-	cdx, cdy := float64(g.X2-g.X1), float64(g.Y2-g.Y1)
-	r0, dr := float64(g.R1), float64(g.R2-g.R1)
-	px, py := q.x-float64(g.X1), q.y-float64(g.Y1)
-	a := float64(cdx*cdx) + float64(cdy*cdy) - float64(dr*dr)
-	b := float64(px*cdx) + float64(py*cdy) + float64(r0*dr)
-	c := float64(px*px) + float64(py*py) - float64(r0*r0)
+func radialOffset(s *source, q point) (float64, bool) {
+	px, py := q.x-s.x1, q.y-s.y1
+	a := s.radA
+	b := float64(px*s.dx) + float64(py*s.dy) + s.radR0DR
+	c := float64(px*px) + float64(py*py) - s.radR0Sq
+	r0, dr := s.r0, s.dr
 	if math.Abs(a) < 1e-9 {
 		if b == 0 {
 			return 0, false
@@ -616,7 +727,7 @@ func radialOffset(g *driver.CanvasGradient, q point) (float64, bool) {
 	}
 	sq := math.Sqrt(disc)
 	t1, t2 := (b+sq)/a, (b-sq)/a
-	if t1 < t2 {
+	if a < 0 {
 		t1, t2 = t2, t1
 	}
 	if r0+float64(t1*dr) >= 0 {

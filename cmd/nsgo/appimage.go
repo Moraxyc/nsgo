@@ -60,6 +60,9 @@ func buildAppImage(ctx context.Context, p *project, dir, arch string) (string, s
 		return "", "", fmt.Errorf("AppImage's runtime: %w", err)
 	}
 	stage(ctx, "writing the AppImage")
+	if keys := p.busActivationKeys(); len(keys) > 0 {
+		detailIn(ctx, "the AppImage's desktop entry leaves out linux.desktop's %s: nothing installs a D-Bus service for an AppImage, so menus start it with Exec", strings.Join(keys, " and "))
+	}
 	entries, err := appDirEntries(p, dir)
 	if err != nil {
 		return "", "", err
@@ -99,11 +102,19 @@ func buildAppImage(ctx context.Context, p *project, dir, arch string) (string, s
 // AppRun starting the app, .DirIcon its icon, and usr/share holding the
 // desktop entry, linked to the one at the top, the AppStream metadata,
 // whose launchable names it there, and linux.share's files, as the Linux
-// packages' /usr/share does.
+// packages' /usr/share does. The desktop entry asks for no D-Bus activation
+// (busActivationKeys).
 func appDirEntries(p *project, dir string) ([]linuxPackageEntry, error) {
 	entries, err := linuxDirEntries(p, dir)
 	if err != nil {
 		return nil, err
+	}
+	if keys := p.busActivationKeys(); len(keys) > 0 {
+		for i, e := range entries {
+			if e.name == p.ID+".desktop" {
+				entries[i].data = withoutDesktopKeys(e.data, keys)
+			}
+		}
 	}
 	entries = append(entries, linuxPackageEntry{name: "AppRun", link: p.outputStem(), mode: 0o777})
 	_, definitions, err := p.linuxFileTypes()

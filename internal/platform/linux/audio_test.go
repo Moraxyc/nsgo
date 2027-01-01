@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -1849,4 +1850,190 @@ func TestLinuxAudioSoundStartsAtItsOffset(t *testing.T) {
 	if _, ok := queued[3]; ok {
 		t.Error("the playback at the end of its sound was queued")
 	}
+}
+
+// A file that changed on disk is heard after Replace, over a loop of the old one that plays on until it is stopped.
+func TestLinuxAudioReplaceIsHeard(t *testing.T) {
+	w, cx := audioTestWindow(t)
+	level := func(v float64) []byte {
+		return levelTestWAV(struct {
+			d     time.Duration
+			level float64
+		}{time.Second, v})
+	}
+	file := filepath.Join(t.TempDir(), "cue.wav")
+	write := func(data []byte) {
+		t.Helper()
+		if err := os.WriteFile(file, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var sink uintptr
+	w.onLoop(t, func() {
+		mixer := soundMixerTo("appsink name=output max-buffers=4 drop=true")
+		if mixer == nil {
+			return
+		}
+		sink = gstBinGetByName(mixer.pipeline, cstr("output"))
+		w.audio = &linuxAudio{root: w, sounds: map[uint32]*linuxSound{}, players: map[uint32]*linuxPlayer{}, mixer: mixer}
+	})
+	if sink == 0 {
+		t.Fatal("the native mixer did not open its test output")
+	}
+	defer w.onLoop(t, func() {
+		gstObjectUnref(sink)
+		if w.audio.mixer != nil {
+			w.audio.mixer.close()
+			w.audio.mixer = nil
+		}
+	})
+	hear := func(when string, want float64) {
+		t.Helper()
+		heard := float32(math.NaN())
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+			sample := gstAppSinkTryPullSample(sink, uint64(20*time.Millisecond))
+			if sample == 0 {
+				continue
+			}
+			var data [4]byte
+			copied := gstBufferExtract(gstSampleGetBuffer(sample), 0, unsafe.Pointer(&data[0]), 4)
+			gstMiniObjectUnref(sample)
+			if copied == 4 {
+				heard = math.Float32frombits(binary.LittleEndian.Uint32(data[:]))
+				if math.Abs(float64(heard)-want) < 0.01 {
+					return
+				}
+			}
+		}
+		t.Fatalf("%s: heard %v, want %v", when, heard, want)
+	}
+
+	write(level(0.25))
+	loaded := make(chan *core.Sound, 1)
+	cx.Post(func() {
+		cx.LoadSound(core.AudioSource{URI: file}, func(s *core.Sound, err error) {
+			if err != nil {
+				t.Error(err)
+			}
+			loaded <- s
+		})
+	})
+	sound := awaitAudio(t, loaded)
+	if sound == nil {
+		return
+	}
+	var old, fresh *core.Playback
+	cx.Post(func() { old = sound.Play(core.SoundVoice{Loop: true}) })
+	hear("the first file", 0.25)
+
+	replaced := make(chan error, 1)
+	replace := func() error {
+		cx.Post(func() { sound.Replace(core.AudioSource{URI: file}, func(err error) { replaced <- err }) })
+		return awaitAudio(t, replaced)
+	}
+	write([]byte("not audio"))
+	if err := replace(); !errors.Is(err, core.AudioDecode) {
+		t.Fatalf("replacing with a broken file: %v, want %v", err, core.AudioDecode)
+	}
+	hear("after a broken file", 0.25)
+	write(level(0.125))
+	if err := replace(); err != nil {
+		t.Fatal(err)
+	}
+	hear("the old loop after the swap", 0.25)
+	cx.Post(func() { fresh = sound.Play(core.SoundVoice{Loop: true}) })
+	hear("both", 0.375)
+	cx.Post(func() { old.Stop() })
+	hear("the new file alone", 0.125)
+	w.engine.Sync()
+	w.onLoop(t, func() {
+		if n := len(w.audio.sounds); n != 1 {
+			t.Errorf("%d sounds decoded after the old loop stopped, want the new one alone", n)
+		}
+	})
+	cx.Post(func() { fresh.Stop() })
+	hear("silence", 0)
+}
+
+// A hundred replacements under a playing sound leave the platform one decoded sound.
+func TestLinuxAudioReplaceFreesWhatItReplaced(t *testing.T) {
+	w, cx := audioTestWindow(t)
+	type held struct {
+		sounds, voices int
+		pcm            int
+	}
+	measure := func() (h held) {
+		w.engine.Sync()
+		w.onLoop(t, func() {
+			h.sounds = len(w.audio.sounds)
+			for _, s := range w.audio.sounds {
+				h.pcm += len(s.pcm)
+			}
+			if w.audio.mixer != nil {
+				h.voices = len(w.audio.mixer.voicesSnapshot())
+			}
+		})
+		return h
+	}
+	file := filepath.Join(t.TempDir(), "cue.wav")
+	write := func() {
+		t.Helper()
+		if err := os.WriteFile(file, audioTestWAV(4*time.Second), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write()
+	loaded := make(chan *core.Sound, 1)
+	cx.Post(func() { cx.LoadSound(core.AudioSource{URI: file}, func(s *core.Sound, _ error) { loaded <- s }) })
+	sound := awaitAudio(t, loaded)
+	if sound == nil {
+		t.Fatal("the sound did not load")
+	}
+	before := measure()
+	rss := residentBytes(t)
+	var during held
+	var peak int64
+	var loop *core.Playback
+	replaced := make(chan error, 1)
+	for i := range 100 {
+		write()
+		cx.Post(func() {
+			previous := loop
+			loop = sound.Play(core.SoundVoice{Loop: true, Muted: true})
+			if previous != nil {
+				previous.Stop()
+			}
+			sound.Replace(core.AudioSource{URI: file}, func(err error) { replaced <- err })
+		})
+		if err := awaitAudio(t, replaced); err != nil {
+			t.Fatalf("replacement %d: %v", i, err)
+		}
+		h := measure()
+		during.sounds, during.pcm, during.voices = max(during.sounds, h.sounds), max(during.pcm, h.pcm), max(during.voices, h.voices)
+		peak = max(peak, residentBytes(t))
+	}
+	cx.Post(func() { loop.Stop() })
+	after := measure()
+	runtime.GC()
+	t.Logf("decoded before %+v, during %+v, after %+v; resident %d MiB before, %d peak, %d after", before, during, after, rss>>20, peak>>20, residentBytes(t)>>20)
+	if before.sounds != 1 || after != before {
+		t.Fatalf("after 100 replacements the platform holds %+v, want %+v", after, before)
+	}
+	if during.sounds > 2 || during.pcm > 2*before.pcm {
+		t.Fatalf("during the replacements the platform held %+v, want at most the old sound and the new", during)
+	}
+}
+
+// residentBytes is the memory the process has resident.
+func residentBytes(t *testing.T) int64 {
+	t.Helper()
+	b, err := os.ReadFile("/proc/self/statm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var size, resident int64
+	if _, err := fmt.Sscan(string(b), &size, &resident); err != nil {
+		t.Fatal(err)
+	}
+	return resident * int64(os.Getpagesize())
 }

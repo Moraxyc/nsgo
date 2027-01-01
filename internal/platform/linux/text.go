@@ -54,6 +54,10 @@ type textSource struct {
 	// around each, which places it.
 	atts  []driver.TextAttachment
 	fonts []driver.FontExtent
+	// advances are what lineAdvances read, nil before it did, and tab how
+	// far apart the tab stops are, for addLineBreaks.
+	advances []driver.Points
+	tab      driver.Points
 }
 
 // textLayout is a prepared text laid out at its final width. In windowed mode
@@ -462,9 +466,7 @@ func applyLayout(l uintptr, s *textSource, width driver.Points, drawn bool) {
 	if text == "" {
 		text = " "
 	}
-	attrs := textAttributes(text, s)
-	pangoLayoutSetAttributes(l, attrs)
-	pangoAttrListUnref(attrs)
+	setAttributes(l, text, s, width)
 	pangoLayoutSetTextStr(l, text)
 	pangoLayoutSetWidth(l, s.pangoWidth(width))
 	// The text's own base direction, not its first letter's; start and
@@ -499,7 +501,11 @@ func applyLayout(l uintptr, s *textSource, width driver.Points, drawn bool) {
 	}
 	if s.maxLines != 1 {
 		// A word wider than the box breaks between its characters.
-		pangoLayoutSetWrap(l, pangoWrapWordChar)
+		wrap := int32(pangoWrapWordChar)
+		if s.breaksLines() {
+			wrap = pangoWrapChar
+		}
+		pangoLayoutSetWrap(l, wrap)
 	}
 	if s.ellipsizes() {
 		mode := int32(pangoEllipsizeEnd)
@@ -514,8 +520,28 @@ func applyLayout(l uintptr, s *textSource, width driver.Points, drawn bool) {
 	}
 }
 
+// setAttributes gives l the attributes of text, s's own or the space an empty one is laid out as, wrapped at width.
+func setAttributes(l uintptr, text string, s *textSource, width driver.Points) {
+	attrs := textAttributes(text, s)
+	s.addLineBreaks(l, attrs, width)
+	pangoLayoutSetAttributes(l, attrs)
+	pangoAttrListUnref(attrs)
+}
+
 // setTabStops puts l's tab stops every eight spaces of the text's own font, letter spacing included, as CSS does: Pango's default takes the font of the first span and leaves the spacing out. Pango repeats a lone stop.
 func setTabStops(l uintptr, s *textSource) {
+	stop := tabStop(l, s)
+	if stop <= 0 {
+		return
+	}
+	tabs := pangoTabArrayNew(1, 0)
+	pangoTabArraySetTab(tabs, 0, 0 /* PANGO_TAB_LEFT */, stop)
+	pangoLayoutSetTabs(l, tabs)
+	pangoTabArrayFree(tabs)
+}
+
+// tabStop is how far apart setTabStops puts s's tab stops.
+func tabStop(l uintptr, s *textSource) int32 {
 	space := pangoLayoutNew(pangoLayoutGetContext(l))
 	attrs := pangoAttrListNew()
 	addStyle(attrs, " ", 0, 1, driver.TextStyle{Font: s.style.Font}, s.ui, nil, false, false)
@@ -525,14 +551,7 @@ func setTabStops(l uintptr, s *textSource) {
 	var width, height int32
 	pangoLayoutGetSize(space, &width, &height)
 	gObjectUnref(space)
-	stop := 8 * (width + toPango(s.style.LetterSpacing))
-	if stop <= 0 {
-		return
-	}
-	tabs := pangoTabArrayNew(1, 0)
-	pangoTabArraySetTab(tabs, 0, 0 /* PANGO_TAB_LEFT */, stop)
-	pangoLayoutSetTabs(l, tabs)
-	pangoTabArrayFree(tabs)
+	return 8 * (width + toPango(s.style.LetterSpacing))
 }
 
 // limitLines caps l at s.maxLines lines in all. Pango counts a negative
@@ -768,6 +787,9 @@ func (p *preparedText) measureLocked(width driver.Points) driver.Size {
 	if p.layout == 0 {
 		p.layout = newLayout(p.w.measureContext(p.style.RTL), &p.textSource, width)
 	} else {
+		if p.breaksLines() {
+			setAttributes(p.layout, p.text, &p.textSource, width)
+		}
 		pangoLayoutSetWidth(p.layout, p.pangoWidth(width))
 		if p.ellipsizes() {
 			limitLines(p.layout, &p.textSource)
@@ -1756,9 +1778,15 @@ func (p *preparedText) placeAttachments(l *textLayout) {
 			}
 		}
 		if run := pangoLayoutIterGetRun(iter); run != 0 {
-			item := *(*uintptr)(cPointer(run))
-			offset := int(*(*int32)(cPointer(item)))
-			length := int(*(*int32)(unsafe.Add(cPointer(item), 4)))
+			item := *(**pangoItem)(cPointer(run))
+			if item.analysis.flags&pangoAnalysisIsEllipsis != 0 {
+				if pangoLayoutIterNextRun(iter) == 0 {
+					break
+				}
+				continue
+			}
+			offset := int(item.offset)
+			length := int(item.length)
 			for i, at := range p.atts {
 				if at.Offset != offset || length != placeholderLen {
 					continue

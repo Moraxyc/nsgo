@@ -342,8 +342,11 @@ func (t *Tree) paintsFill(n *node) bool {
 	return false
 }
 
-// restingFill reports whether n's style without its states' paints a background or glass.
+// restingFill reports whether n's style without its states' paints a background or glass, or n is one of the system's buttons that does.
 func (n *node) restingFill() bool {
+	if n.native != nil && n.native.paintsButton() {
+		return true
+	}
 	var background Color
 	var gradients, clipped, glass bool
 	add := func(s *Style) {
@@ -1015,10 +1018,12 @@ func (t *Tree) pop(n *node) bool {
 	}
 	top := screens[len(screens)-1]
 	s := top.screen.screen
+	// Decide with the value at the press: OnBackPress may close the level that NoPopOnBackFunc reports.
+	noPop := s.NoPopOnBack
 	if s.OnBackPress != nil {
 		t.within(top.owner, s.OnBackPress)
 	}
-	if s.NoPopOnBack {
+	if noPop {
 		return true
 	}
 	top.screen.popped = true

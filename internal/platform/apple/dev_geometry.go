@@ -88,7 +88,8 @@ func animationEndless(animation objc.ID) bool {
 }
 
 func animationRunning(layer, animation objc.ID, finite bool) bool {
-	if layer == 0 || animation == 0 {
+	// A layer whose time stands still plays nothing: UIRefreshControl keeps its spokes' animations on one and moves them by the pull.
+	if layer == 0 || animation == 0 || objc.Send[float32](layer, Sel("speed")) == 0 {
 		return false
 	}
 	repeat := objc.Send[float32](animation, Sel("repeatCount"))

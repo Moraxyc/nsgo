@@ -240,7 +240,7 @@ func winMenuCommandDisabled(items []winMenuItem, commandID uint32) bool {
 	return false
 }
 
-// syncWinMenu updates menu in place from old to next, keeping the items and submenu handles of the same kind and setting only the fields that changed. It reports whether an item of menu itself changed, which for the menu bar says DrawMenuBar is needed.
+// syncWinMenu updates menu in place from old to next, keeping the items and submenu handles of the same kind and setting only the fields that changed. It reports whether an item of menu itself changed, other than in its id, which for the menu bar says DrawMenuBar is needed.
 func syncWinMenu(ops winMenuOps, menu uintptr, old, next []winMenuItem) bool {
 	changed := false
 	common := min(len(old), len(next))
@@ -266,7 +266,7 @@ func syncWinMenu(ops winMenuOps, menu uintptr, old, next []winMenuItem) bool {
 		}
 		if d.any() {
 			ops.updateItem(menu, pos, n, d)
-			changed = true
+			changed = changed || d != winMenuDiff{idChanged: true} // an id shows nowhere
 		}
 		if d.iconChanged && o.bitmap != 0 {
 			ops.freeBitmap(o.bitmap)

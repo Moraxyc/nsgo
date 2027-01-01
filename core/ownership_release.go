@@ -7,3 +7,4 @@ type graphOwner struct{}
 
 func newGraphOwner(bool) graphOwner { return graphOwner{} }
 func (*runtime) check()             {}
+func (*runtime) checkOwner()        {}

@@ -74,6 +74,26 @@ func TestAccessibilityPropsFollowTheirSignals(t *testing.T) {
 	}
 }
 
+func TestTextAccessibilityImportance(t *testing.T) {
+	h := newHost(t, Size{Width: 100, Height: 100}, func(cx *Scope) Node {
+		return View{Children: []Node{
+			Text{TestID: "no", Content: "drawn", ImportantForAccessibility: ImportantNo},
+			Text{TestID: "nohide", Content: "gone", ImportantForAccessibility: ImportantNoHideDescendants},
+			Text{TestID: "yes", Content: "one", ImportantForAccessibility: ImportantYes},
+		}}
+	})
+	props := propsOf(h.commit())
+	if p := props[h.find("no").id]; p.ElementsHidden || p.Accessible != driver.AccessibleNo {
+		t.Errorf("important no props = %+v", p)
+	}
+	if p := props[h.find("nohide").id]; !p.ElementsHidden || p.Accessible != driver.AccessibleNo {
+		t.Errorf("important no-hide-descendants props = %+v", p)
+	}
+	if p := props[h.find("yes").id]; p.ElementsHidden || p.Accessible != driver.AccessibleYes {
+		t.Errorf("important yes props = %+v", p)
+	}
+}
+
 func TestALabelChangingAloneGoesAlone(t *testing.T) {
 	var count *Signal[int]
 	var off *Signal[bool]

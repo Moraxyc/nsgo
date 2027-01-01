@@ -48,8 +48,8 @@ Secara bawaan nonaktif. Yang di-dither bergantung pada platform; sisanya digamba
 | --- | --- | --- | --- |
 | Linux | Ya | Ya | Ya |
 | Platform Apple | Ya | Sudah dilakukan sistem | Ya |
-| Windows | Tidak | Tidak | Ya |
-| Web | Tidak | Tergantung browser | Ya |
+| Windows | Ya | Ya | Ya |
+| Web | Ya | Tembus pandang (buram tergantung browser) | Ya |
 | Android, HarmonyOS, mini program | Tidak | Tidak | Tidak |
 
 - Warna solid tetap tepat. Warna tembus pandang yang dijaga tetap oleh gradien atau shader bisa berselang-seling di antara dua tingkat terdekatnya.
@@ -79,16 +79,17 @@ d.DrawSVGIn(badge, 12, 12, 180, 60)
 
 ```go
 d.Node(core.CanvasNode{
-	ID:        "volume",
-	Bounds:    core.Bounds{Origin: core.Point{X: x, Y: y}, Size: core.Size{Width: w, Height: h}},
-	Role:      core.RoleAdjustable,
-	Label:     "Volume",
-	Hint:      "Swipe up or down to adjust",
-	Value:     level,
-	Min:       0,
-	Max:       100,
-	Step:      10,
-	ValueText: fmt.Sprintf("%.0f%%", level),
+	ID:          "volume",
+	Bounds:      core.Bounds{Origin: core.Point{X: x, Y: y}, Size: core.Size{Width: w, Height: h}},
+	Role:        core.RoleAdjustable,
+	Label:       "Volume",
+	Hint:        "Swipe up or down to adjust",
+	Value:       level,
+	Min:         0,
+	Max:         100,
+	Step:        10,
+	ValueText:   fmt.Sprintf("%.0f%%", level),
+	Orientation: core.AccessibilityVertical,
 })
 ```
 
@@ -162,6 +163,7 @@ core.Shader{
 ```
 
 - `RenderScale` menggambar frame dengan sebagian piksel tampilan per sisi, dari di atas 0 sampai 1, yang direntangkan di atas kotaknya: latar lembut, seperti gradien atau awan, terlihat sama dengan separuh piksel untuk seperempat kerja GPU.
+- `FrameRate` membatasi berapa kali per detik `nsh.time` milik program WGSL maju, sehingga latar yang bergerak lambat digambar ulang lebih jarang: animasi tetap secepat semula, dan perubahan ukuran, uniform, atau gambar tetap langsung digambar. Waktu maju pada frame layar, jadi 24 menggambar 20 kali per detik di layar 60 Hz.
 - Kanvas juga bisa memakai shader: `d.DrawShader` mewarnai persegi panjang, dan `d.SetShader` mewarnai gambar yang digambar setelahnya, seperti glyph dari atlas distance field:
 
 ```go

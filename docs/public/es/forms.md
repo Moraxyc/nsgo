@@ -91,7 +91,43 @@ ui.NumberInput{Value: gravity.Get, OnChange: gravity.Set, Min: 0, Max: 100, Step
 
 - `CardStyle` cambia la tarjeta; `DividerInset` ajusta los divisores.
 - `LeadingWidth`, `TileSize` y `MinHeight` dimensionan una fila.
-- Para una elección única, envuelve la sección en `base.RadioGroup` y da a las filas `Role: core.RoleRadio`.
+- `TileColor` e `IconColor` colorean un icono y su recuadro, `SymbolFunc` e `IconColorFunc` hacen que siga un estado, `TitleMaxLines` y `DetailMaxLines` limitan las líneas, `ValueStyle` da estilo al valor y `Accessory: ui.FormRowAccessoryExternal` termina con una flecha una fila que sale de la app.
+- `IconVariant: ui.FormRowIconPlain` muestra el icono en su color y sin recuadro, como el de un estado.
+- `Menu` es el menú contextual de la fila; `SwipeLeading` y `SwipeTrailing` son las acciones que revela un deslizamiento, que los lectores de pantalla también ofrecen. Un deslizamiento completo ejecuta la primera cuando es `ui.SwipeActionDanger`.
+- Para una elección única, envuelve la sección en `base.RadioGroup` y da a las filas `Role: core.RoleRadio` y `Accessory: ui.FormRowAccessoryCheck`, una marca en la fila que está `Checked`. En una `ui.FormList`, omite el grupo.
+
+## Una página de filas
+
+`ui.FormList` es una página de secciones que se desplaza: ajustes, un formulario o miles de filas agrupadas por día. Con `ui.Adapt{System: ui.SystemAuto}`, en iOS es la tabla propia del sistema, una `UITableView`, con sus celdas, deslizamientos, menús y texto grande. En otros sitios tiene la apariencia de `ui` y construye las filas de un `core.Each` largo a medida que entran en pantalla.
+
+```go
+ui.FormList{
+	OnRefresh: reload, Refreshing: refreshing.Get,
+	OnLoadMore: nextPage, LoadingMore: loading.Get,
+	Children: []core.Node{
+		core.Each(days.Get, func(d Day) string { return d.Name }, func(cx *core.Scope, day func() Day, _ func() int) core.Node {
+			return ui.FormSection{TitleFunc: func() string { return day().Name }, Children: []core.Node{
+				core.Each(func() []Build { return day().Builds }, func(b Build) int { return b.ID }, func(cx *core.Scope, build func() Build, _ func() int) core.Node {
+					return ui.FormRow{
+						Icon: lucide.CircleCheck, Symbol: "checkmark.circle.fill", IconVariant: ui.FormRowIconPlain, IconColor: core.ColorSuccess,
+						TitleFunc: func() string { return build().Title }, DetailFunc: func() string { return build().Branch },
+						Value:         func() string { return build().Took },
+						OnPress:       func() { open(build().ID) },
+						Menu:          []core.Node{ui.MenuItem{Text: "Copy link", Symbol: "link", OnSelect: func() { copyLink(build()) }}},
+						SwipeTrailing: []ui.SwipeAction{{Label: "Delete", Symbol: "trash", Variant: ui.SwipeActionDanger, OnPress: func() { remove(build().ID) }}},
+					}
+				}),
+			}}
+		}),
+	},
+}
+```
+
+- Sus hijos son `ui.FormSection`, `ui.FormRow`, cualquier otra vista y las regiones que los añaden y quitan, como `core.Each` y `core.Show`. Una vista que no es `ui.FormRow`, como un `ui.FormField` o un extracto de un registro, se muestra en iOS dentro de una celda, tan ancha como la tarjeta y con su propia altura. Usa `ui.FormRowMargin(cx)` como relleno lateral de una fila propia para que sus textos empiecen y terminen donde los de las demás filas.
+- Pasa `Ref` al `Scroll` de un `ui.NavHeader` para tener un título grande. `Ref.RevealKey(id, core.RevealOptions{})` desplaza hasta la fila de un `core.Each` por su clave.
+- `OnLoadMore` se ejecuta cerca del final, y no mientras `LoadingMore` devuelve true, cuando aparece allí un indicador de carga.
+- Mantiene su final libre del área segura, de la barra flotante de un `ui.TabShell` y del teclado: no añadas padding para ellos.
+- Una fila que pide algo que la celda del sistema no tiene, como `Leading`, `Below` o un `Style`, conserva la apariencia de `ui` dentro de su celda.
 
 ## Validación
 
@@ -120,4 +156,4 @@ core.VStack(core.Style{Gap: 4},
 )
 ```
 
-`cx.AnimateLayout` hace aparecer el mensaje con animación.
+`AnimateLayout` en el `Ref` de la vista que lo contiene hace aparecer el mensaje con animación.

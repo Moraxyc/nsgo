@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
+	"github.com/nsgo-dev/nsgo/internal/platform/webstyle"
 )
 
 // TestStyleSendsClip checks that a view whose only style is clipping, as a plain Overflow: Hidden container is, still writes its style operation, with the clip where Index.ets reads it: o[7] hidden, o[8] clip, then the transform.
@@ -116,5 +117,120 @@ func TestStyleTransitionMovesBlurAndClipPath(t *testing.T) {
 	}
 	if ops := styleOps(t, m); len(ops) != 1 || ops[0][14] != float64(0) {
 		t.Fatalf("style operations after a change to grayscale %v, want no blur at once", ops)
+	}
+}
+
+// TestStyleSendsPerCornerRadiiAndPerSideBorders checks that (*mounter).style
+// serializes distinct per-corner radii and per-side border widths/colors on
+// regular views and text inputs, keeps uniform styles compact, and resets
+// cleanly back to uniform/zero values.
+func TestStyleSendsPerCornerRadiiAndPerSideBorders(t *testing.T) {
+	m := &mounter{views: map[driver.NodeID]*view{
+		3: {id: 3, kind: driver.KindView},
+		4: {id: 4, kind: driver.KindInput},
+	}}
+	red := driver.RGB(0xff0000)
+	green := driver.RGB(0x00ff00)
+	blue := driver.RGB(0x0000ff)
+	yellow := driver.RGB(0xffff00)
+	clear := webstyle.Color(0)
+
+	// Top-rounded clipped sheet with bottom-only border.
+	sheet := driver.DefaultViewStyle
+	sheet.Clip = true
+	sheet.Corners = driver.Corners{TopLeft: 16, TopRight: 16}
+	sheet.Borders = driver.Edges{Bottom: 1}
+	sheet.BorderColors = driver.EdgeColors{Bottom: blue}
+	m.style(3, &sheet)
+
+	ops := styleOps(t, m)
+	if len(ops) != 1 {
+		t.Fatalf("sheet style ops = %v, want 1", ops)
+	}
+	got, _ := json.Marshal(ops[0][3:9])
+	want := `[[16,16,0,0],[0,0,1,0],["` + clear + `","` + clear + `","` + webstyle.Color(blue) + `","` + clear + `"],1,false,true]`
+	if string(got) != want {
+		t.Fatalf("sheet style = %s, want %s", got, want)
+	}
+
+	// Text field with four distinct corner radii, widths and colors.
+	field := driver.DefaultViewStyle
+	field.Corners = driver.Corners{TopLeft: 2, TopRight: 6, BottomRight: 10, BottomLeft: 14}
+	field.Borders = driver.Edges{Top: 1, Right: 2, Bottom: 3, Left: 4}
+	field.BorderColors = driver.EdgeColors{Top: red, Right: green, Bottom: blue, Left: yellow}
+	m.style(4, &field)
+
+	ops = styleOps(t, m)
+	if len(ops) != 1 {
+		t.Fatalf("field style ops = %v, want 1", ops)
+	}
+	got, _ = json.Marshal(ops[0][3:6])
+	want = `[[2,6,10,14],[1,2,3,4],["` + webstyle.Color(red) + `","` + webstyle.Color(green) + `","` + webstyle.Color(blue) + `","` + webstyle.Color(yellow) + `"]]`
+	if string(got) != want {
+		t.Fatalf("field style = %s, want %s", got, want)
+	}
+
+	// Reset both views back to uniform/zero: compact scalars.
+	reset := driver.DefaultViewStyle
+	m.style(3, &reset)
+	m.style(4, &reset)
+	ops = styleOps(t, m)
+	if len(ops) != 2 {
+		t.Fatalf("reset style ops = %v, want 2", ops)
+	}
+	for i, o := range ops {
+		got, _ = json.Marshal(o[3:6])
+		if wantReset := `[0,0,"` + clear + `"]`; string(got) != wantReset {
+			t.Errorf("reset op %d = %s, want %s", i, got, wantReset)
+		}
+	}
+}
+
+// TestStyleTransitionMovesPerCornerRadiiAndPerSideBorders checks that style
+// transitions interpolate per-corner radii and per-side border colors, and that
+// resetting back to uniform collapses to scalars.
+func TestStyleTransitionMovesPerCornerRadiiAndPerSideBorders(t *testing.T) {
+	var now time.Duration
+	m := &mounter{views: map[driver.NodeID]*view{}, clock: func() time.Duration { return now }}
+	m.views[3] = &view{id: 3, style: &driver.DefaultViewStyle, frame: driver.Bounds{Size: driver.Size{Width: 100, Height: 40}}}
+
+	from := driver.DefaultViewStyle
+	from.Corners = driver.Corners{TopLeft: 20, TopRight: 20}
+	from.Borders = driver.Edges{Bottom: 2}
+	from.BorderColors = driver.EdgeColors{Bottom: driver.RGB(0xff0000)}
+	m.item(&driver.MountBatch{}, &driver.MountItem{Kind: driver.ItemViewStyle, ID: 3, ViewStyle: &from})
+
+	to := driver.DefaultViewStyle
+	to.Transition = driver.Transition{Duration: time.Second, Easing: driver.Linear}
+	to.Corners = driver.Corners{TopLeft: 4, TopRight: 12, BottomRight: 8, BottomLeft: 0}
+	to.Borders = driver.Edges{Bottom: 2}
+	to.BorderColors = driver.EdgeColors{Bottom: driver.RGB(0x0000ff)}
+	m.item(&driver.MountBatch{}, &driver.MountItem{Kind: driver.ItemViewStyle, ID: 3, ViewStyle: &to})
+	if !m.animating() {
+		t.Fatal("per-corner/per-side transition did not request frames")
+	}
+	m.o.reset()
+
+	now = 500 * time.Millisecond
+	m.anim = driver.NewAnimator(func(driver.Event) {})
+	m.applyAnimated()
+	ops := styleOps(t, m)
+	if len(ops) != 1 {
+		t.Fatalf("halfway ops = %v, want 1", ops)
+	}
+	gotRadii, _ := json.Marshal(ops[0][3])
+	if wantRadii := `[12,16,4,0]`; string(gotRadii) != wantRadii {
+		t.Fatalf("halfway corners = %s, want %s", gotRadii, wantRadii)
+	}
+	gotWidths, _ := json.Marshal(ops[0][4])
+	if wantWidths := `[0,0,2,0]`; string(gotWidths) != wantWidths {
+		t.Fatalf("halfway border widths = %s, want %s", gotWidths, wantWidths)
+	}
+	gotColors, _ := json.Marshal(ops[0][5])
+	clear := webstyle.Color(0)
+	mid := webstyle.Color(driver.RGB(0x800080))
+	wantColors := `["` + clear + `","` + clear + `","` + mid + `","` + clear + `"]`
+	if string(gotColors) != wantColors {
+		t.Fatalf("halfway border colors = %s, want %s", gotColors, wantColors)
 	}
 }

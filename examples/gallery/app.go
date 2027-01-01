@@ -76,8 +76,9 @@ type tab struct {
 // because demos list them.
 var tabs []tab
 
-// settingsTab is the narrow layout's tab after the demos'.
-func settingsTab() int { return len(tabs) }
+// The phone appends history and settings after the available demo tabs.
+func settingsTab() int { return len(tabs) + 1 }
+func recentTab() int   { return len(tabs) }
 
 func init() {
 	type m = locales.Messages
@@ -93,7 +94,7 @@ func init() {
 			}},
 			{"Inputs", m.GroupInputs, []demo{
 				{"Input", m.DemoInput, m.DemoInputDetail, lucide.TextCursorInput, inputDemo},
-				{"Form", m.DemoForm, m.DemoFormDetail, lucide.ClipboardList, cardsDemo(formFieldCard, formSectionCard)},
+				{"Form", m.DemoForm, m.DemoFormDetail, lucide.ClipboardList, cardsDemo(formFieldCard, formSectionCard, formListCard)},
 				{"Checkbox", m.DemoCheckbox, m.DemoCheckboxDetail, lucide.SquareCheck, cardsDemo(checkboxCard, radioCard, switchCard)},
 				{"Select", m.DemoSelect, m.DemoSelectDetail, lucide.ChevronsUpDown, cardsDemo(selectPlayground, comboboxPlayground)},
 				{"DatePicker", m.DemoDatePicker, m.DemoDatePickerDetail, lucide.Calendar, cardsDemo(datePickerPlayground, calendarPlayground, timeFieldPlayground)},
@@ -140,6 +141,7 @@ func init() {
 			}},
 			{"Documents", m.GroupDocuments, []demo{
 				{"Conversation", m.DemoConversation, m.DemoConversationDetail, lucide.MessagesSquare, conversationDemo},
+				{"Composer", m.DemoComposer, m.DemoComposerDetail, lucide.MessageSquareText, cardsDemo(composerPlayground)},
 				{"Editor", m.DemoEditor, m.DemoEditorDetail, lucide.Code, editorDemo},
 				{"RichEditor", m.DemoRichEditor, m.DemoRichEditorDetail, lucide.PencilLine, richEditorDemo},
 				{"DiffView", m.DemoDiffView, m.DemoDiffViewDetail, lucide.FileDiff, diffDemo},
@@ -269,9 +271,9 @@ type gallery struct {
 	// root is the scope whose theme the settings change.
 	root *core.Scope
 	nav  *base.Nav[route]
-	// tab is the index of the tab shown: of tabs, or settingsTab in the
-	// narrow layout.
-	tab *core.Signal[int]
+	// tab is the index of the tab shown: a demo tab, recentTab or settingsTab.
+	tab    *core.Signal[int]
+	recent *core.Signal[string]
 	// selected is the demo the desktop layout shows, and picked the one
 	// each tab shows when selected again.
 	selected *core.Signal[string]
@@ -373,7 +375,9 @@ func Root(cx *core.Scope) core.Node {
 			picked = append(picked, t.groups[0].demos[0].name)
 		}
 	}
+	recent, _ := cx.Storage().GetItem(recentKey)
 	g := &gallery{
+		recent:           core.NewSignal(cx, recent),
 		root:             cx,
 		nav:              base.NewNav(cx, route{}),
 		tab:              core.NewSignal(cx, 0),
@@ -413,7 +417,7 @@ func Root(cx *core.Scope) core.Node {
 	rememberDemo(cx, g)
 	rememberLanguage(cx, g)
 	rememberAppearance(cx)
-	reportUsage(cx, g)
+	configureUsage(cx, g)
 	cx.Effect(func() { desktop.SetApplicationMenu(cx, g.menu(locales.For(cx))) })
 	// The application menu's Settings… takes the key where there is a
 	// menu bar.
@@ -477,6 +481,9 @@ func rememberDemo(cx *core.Scope, g *gallery) {
 		core.Untracked(cx, func() bool {
 			if open != "" {
 				store.SetItem(lastDemo, open)
+				if !g.desktop() {
+					g.rememberRecent(open)
+				}
 			} else {
 				store.RemoveItem(lastDemo)
 			}
@@ -542,10 +549,13 @@ func (g *gallery) phone(cx *core.Scope) core.Node {
 	for i, t := range tabs {
 		sections = append(sections, shellTab(i, t.id, t.title(tr), t.icon, t.ios, t.android))
 	}
+	sections = append(sections, shellTab(recentTab(), "recent", tr.ListsRecent(), lucide.Clock3, "clock", "android:ic_menu_recent_history"))
 	sections = append(sections, shellTab(settingsTab(), "settings", tr.Settings(), lucide.Settings, "gearshape", "android:ic_menu_preferences"))
 	title := func() string {
 		if t := g.tab.Get(); t < len(tabs) {
 			return tabs[t].title(tr)
+		} else if t == recentTab() {
+			return tr.ListsRecent()
 		}
 		return tr.Settings()
 	}
@@ -581,9 +591,15 @@ func demoScreen(cx *core.Scope, name string) base.NavPage {
 	return largeTitle(cx, p)
 }
 
-// section is tab i's page: its index, or the settings.
+// section shows a catalog, history or settings.
 func (g *gallery) section(cx *core.Scope, i int) base.NavPage {
 	tr := locales.For(cx)
+	if i == recentTab() {
+		title := tr.ListsRecent()
+		return largeTitle(cx, clearPageSides(base.NavPage{Title: title, TestID: "recent-page", HeaderStyle: headerStyle,
+			Header: pageHeader(cx, pageHeaderProps{title: title, root: true}), Style: pageStyle,
+			Children: []core.Node{g.recentPage(cx)}}))
+	}
 	if i == settingsTab() {
 		return largeTitle(cx, clearPageSides(base.NavPage{Title: tr.Settings(), TestID: "settings-page", HeaderStyle: headerStyle,
 			Header:   pageHeader(cx, pageHeaderProps{title: tr.Settings(), root: true}),
@@ -613,59 +629,39 @@ func largeTitle(cx *core.Scope, p base.NavPage) base.NavPage {
 	return p
 }
 
-// home is tab i's index of the demos by group.
+// home offers search immediately, with a compact index for browsing by group.
 func (g *gallery) home(cx *core.Scope, i int) core.Node {
 	tr := locales.For(cx)
-	var nodes []core.Node
-	for n, grp := range tabs[i].groups {
-		var rows []core.Node
-		for j, d := range grp.demos {
-			rows = append(rows, demoRow(cx, d, j == 0, func() { g.nav.Push(route{demo: d.name}) }))
+	t := tabs[i]
+	nodes := []core.Node{g.catalogSearch(tr, t.id)}
+	for _, grp := range t.groups {
+		if grp.name == "Welcome" {
+			nodes = append(nodes, g.introduction(tr, grp.demos[0]))
+			continue
 		}
-		var parts []core.Node
-		if title := grp.title(tr); title != "" {
-			parts = append(parts, core.HStack(
-				core.Style{AlignItems: core.AlignBaseline, Padding: core.Symmetric(0, 4)},
-				core.Text{Content: title, Role: core.RoleHeader, Style: core.Style{FlexGrow: 1, FontSize: 13, FontWeight: core.FontWeightSemibold, LetterSpacing: 0.4, TextTransform: core.TextTransformUppercase, Color: core.ColorTextMuted}},
-				core.Text{Content: itoa(len(grp.demos)), Style: core.Style{FontSize: 12, FontFamily: ui.Mono, Color: ui.ColorFaint}},
-			))
-		}
-		parts = append(parts, core.VStack(
-			core.Style{CornerRadius: ui.RadiusCard, BorderCurve: core.BorderCurveContinuous, Overflow: core.Hidden, BorderWidth: 1, BorderColor: core.ColorBorder, Background: core.ColorSurface},
-			rows...,
-		))
-		nodes = append(nodes, Appear{Index: n + 1, Children: []core.Node{
-			core.View{TestID: "group-" + grp.name, Style: core.Style{Gap: 8}, Children: parts},
-		}})
+		expanded := core.NewSignal(cx, true)
+		title := grp.title(tr)
+		heading := core.View{TestID: "toggle-" + grp.name, Role: core.RoleButton, Label: title, Expanded: expanded.Get,
+			OnPress: func(core.PressEvent) { expanded.Set(!expanded.GetUntracked()) },
+			Style:   core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Height: core.Pt(44), Gap: 9, Padding: core.Symmetric(0, 3)},
+			Children: []core.Node{
+				core.Text{Content: title, Style: core.Style{FontSize: 20, FontWeight: core.FontWeightBold, LetterSpacing: -0.4, Color: core.ColorText}},
+				core.Text{Content: itoa(len(grp.demos)), Style: core.Style{FontSize: 13, Color: catalogSecondary}},
+				core.Spacer(),
+				core.Dynamic(func(*core.Scope) core.Node {
+					icon := lucide.ChevronRight
+					if expanded.Get() {
+						icon = lucide.ChevronDown
+					}
+					return core.Icon{SVGFunc: icon, Style: core.Style{Width: core.Pt(17), Height: core.Pt(17), Color: catalogSecondary}}
+				}),
+			}}
+		body := core.Show{When: expanded.Get, Then: func(*core.Scope) core.Node {
+			return g.catalogRows(tr, grp.demos, "nav-")
+		}}
+		nodes = append(nodes, core.View{TestID: "group-" + grp.name, Children: []core.Node{heading, body}})
 	}
-	return core.Scroll{TestID: "home", Style: fillPage.Merge(pageStyle), Children: []core.Node{
-		core.View{
-			Style: core.Style{Gap: 20},
-			StyleFunc: func() core.Style {
-				return core.Style{Padding: core.Edges{Top: 16, Right: 16, Bottom: 16 + ui.TabBarInset(cx), Left: 16}}
-			},
-			Children: nodes,
-		},
-	}}
-}
-
-// demoRow is a demo in the phone layout's index.
-func demoRow(cx *core.Scope, d demo, first bool, open func()) core.Node {
-	tr := locales.For(cx)
-	row := core.HStack(
-		core.Style{Gap: 14, Padding: core.All(12)},
-		IconTile{Icon: d.icon, Size: 38},
-		core.VStack(
-			core.Style{FlexGrow: 1, Gap: 2},
-			core.Text{Content: d.title(tr), Style: core.Style{FontSize: 16, FontWeight: core.FontWeightMedium, Color: core.ColorText}},
-			core.Text{Content: d.detail(tr), MaxLines: 2, Style: core.Style{FontSize: 13, LineHeight: 18, Color: core.ColorTextMuted}},
-		),
-		core.Icon{SVGFunc: lucide.ChevronRight, Style: core.Style{Width: core.Pt(16), Height: core.Pt(16), Color: ui.ColorFaint}},
-	)
-	if !first {
-		row.Style.Borders.Top, row.Style.BorderColors.Top = 1, ui.ColorLine
-	}
-	return core.View{OnPress: func(core.PressEvent) { open() }, Role: core.RoleButton, Label: d.title(tr), TestID: "nav-" + d.name, Children: []core.Node{row}}
+	return catalogScroll(cx, "home", nodes)
 }
 
 // desktopLayout is a sidebar of the demos and the selected one beside it,
@@ -678,7 +674,10 @@ func (g *gallery) desktopLayout(cx *core.Scope) core.Node {
 		g.settingsOpen.Set(true)
 		g.selectDemo(g.selected.GetUntracked())
 	} else {
-		name := g.picked[t]
+		name := g.selected.GetUntracked()
+		if t < len(tabs) {
+			name = g.picked[t]
+		}
 		for _, r := range core.Untracked(cx, g.nav.Routes) {
 			if r.demo != "" {
 				name = r.demo

@@ -10,11 +10,24 @@ import (
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 )
 
+var intTreeKeyIDs [1024]string
+
+func init() {
+	var buf [16]byte
+	for i := range intTreeKeyIDs {
+		b := append(buf[:0], "int:"...)
+		intTreeKeyIDs[i] = string(strconv.AppendInt(b, int64(i), 10))
+	}
+}
+
 func treeKeyID(key any) string {
 	switch k := key.(type) {
 	case string:
 		return "string:" + k
 	case int:
+		if uint(k) < uint(len(intTreeKeyIDs)) {
+			return intTreeKeyIDs[k]
+		}
 		var buf [32]byte
 		b := append(buf[:0], "int:"...)
 		return string(strconv.AppendInt(b, int64(k), 10))
@@ -103,13 +116,29 @@ func (tr Tree) Render(cx *core.Scope) core.Node {
 	id := treeKeyID
 	byID := map[string]any{}
 	var ids []string
+	var slab []base.TreeItem
+	allocItems := func(n int) []base.TreeItem {
+		if n == 0 {
+			return nil
+		}
+		if cap(slab)-len(slab) < n {
+			slab = make([]base.TreeItem, 0, max(n, 256))
+		}
+		start := len(slab)
+		slab = slab[:start+n]
+		return slab[start : start+n : start+n]
+	}
 	// standIn is a child no row shows: it makes a collapsed branch a
 	// folder without reading its children's children.
-	standIn := func(id string) []base.TreeItem { return []base.TreeItem{{ID: id + "\x00"}} }
+	standIn := func(id string) []base.TreeItem {
+		s := allocItems(1)
+		s[0] = base.TreeItem{ID: id + "\x00"}
+		return s
+	}
 	var items func(keys []any) []base.TreeItem
 	items = func(keys []any) []base.TreeItem {
-		out := make([]base.TreeItem, 0, len(keys))
-		for _, key := range keys {
+		out := allocItems(len(keys))
+		for i, key := range keys {
 			item := base.TreeItem{ID: id(key)}
 			byID[item.ID] = key
 			if tr.RowLabel != nil {
@@ -123,17 +152,22 @@ func (tr Tree) Render(cx *core.Scope) core.Node {
 					item.Children = standIn(item.ID)
 				}
 			}
-			out = append(out, item)
+			out[i] = item
 		}
 		return out
 	}
 	// One walk of what shows gives the items and what is expanded.
 	walked := core.NewMemoFunc(cx, func() []base.TreeItem {
-		ids = nil
+		ids = ids[:0]
+		slab = nil
 		if tr.Roots == nil {
 			return nil
 		}
-		return items(tr.Roots())
+		roots := tr.Roots()
+		if len(byID) == 0 && len(roots) > 0 {
+			byID = make(map[string]any, max(len(roots)*4, 64))
+		}
+		return items(roots)
 	}, func(a, b []base.TreeItem) bool { return false })
 	selection := tr.Selection
 	if selection == nil {

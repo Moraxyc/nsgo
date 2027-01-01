@@ -1,7 +1,6 @@
 package widget
 
 import (
-	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -173,7 +172,7 @@ func StartActivity(kind string, c ActivityContent, opts ...ActivityOptions) (*Ac
 		o = opts[0]
 	}
 	var b [8]byte
-	rand.Read(b[:])
+	fillActivityID(&b)
 	a := &Activity{id: hex.EncodeToString(b[:]), kind: kind}
 	if host := testHost(); host != nil && host.StartActivity != nil {
 		if err := checkActivity(c); err != nil {

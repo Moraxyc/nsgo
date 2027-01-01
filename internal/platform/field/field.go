@@ -1,6 +1,6 @@
 // Package field keeps what a backend reports about one text field the way
 // NSH's platforms do, whatever control edits it: the user's edits and
-// their count, a composition and the value the app sets during one,
+// their count, a composition and the value and selection the app sets during one,
 // the selection, keys and maxLength.
 package field
 
@@ -25,6 +25,10 @@ type State struct {
 	Config   driver.InputConfig
 	Dispatch func(driver.Event)
 
+	// CompositionReplacement is the range the backend says the composition
+	// replaces in the original field text. Set it before the first Compose.
+	CompositionReplacement driver.TextRange
+
 	// Count is the user's edits reported.
 	Count       uint32
 	composing   bool
@@ -35,14 +39,26 @@ type State struct {
 	composition string
 	compSel     driver.TextRange
 	clauses     []driver.CompositionClause
-	held        *held  // a value the app set during a composition
+	held        *held  // what the app set during a composition
 	inText      string // Inline: the composition known holds, as Edited last reported it
 	selection   driver.TextRange
 }
 
+// held is the value and the selection the app set last during a composition, each with its item's count.
 type held struct {
-	text  string
-	count uint32
+	value          string
+	valueCount     uint32
+	hasValue       bool
+	selection      driver.TextRange
+	selectionCount uint32 // 0 for no selection
+}
+
+// hold is s.held to set a part of.
+func (s *State) hold() *held {
+	if s.held == nil {
+		s.held = &held{}
+	}
+	return s.held
 }
 
 func (s *State) send(ev driver.Event) {
@@ -73,11 +89,12 @@ func (s *State) Edited(text string) bool {
 	if s.Inline && s.composing && strings.Contains(text, s.composition) {
 		s.inText = s.composition
 	}
+	shown := s.known
 	s.known = text
 	s.Count++
 	if s.Dispatch != nil {
 		// Always reported: the engine keeps the text.
-		s.Dispatch(driver.Event{Kind: driver.EventChangeText, ID: s.ID, Text: text, Count: s.Count})
+		s.Dispatch(driver.Event{Kind: driver.EventChangeText, ID: s.ID, Text: text, Count: s.Count, Shown: &shown})
 	}
 	return true
 }
@@ -102,13 +119,19 @@ func (s *State) uncomposed(text string) bool {
 // Value is ItemInputValue: it reports whether the backend sets the text
 // now. A value older than the user's last edit is dropped, and one that
 // comes during a composition is held until it ends, since setting the
-// text would end the composition and commit what it composes.
+// text would end the composition and commit what it composes. It drops a
+// selection held from before it, which was one in the text it replaces: core
+// sends a selection after the value set with it.
 func (s *State) Value(text string, count uint32) bool {
 	if count < s.Count {
 		return false
 	}
+	if s.held != nil {
+		s.held.selectionCount = 0
+	}
 	if s.composing {
-		s.held = &held{text, count}
+		h := s.hold()
+		h.value, h.valueCount, h.hasValue = text, count, true
 		return false
 	}
 	s.known = text
@@ -121,12 +144,14 @@ func (s *State) Value(text string, count uint32) bool {
 // (nil where the platform does not say), and reports a change. When it
 // ends, it returns a value the app set meanwhile for the backend to set,
 // provided no edit came since and current, the field's text, is what the
-// engine knows, or that without the composition.
+// engine knows, or that without the composition. The selection the app set
+// comes after it (TakeSelection).
 func (s *State) Compose(composing bool, text string, sel *driver.TextRange, clauses []driver.CompositionClause, current string) (value string, apply bool) {
 	var compSel driver.TextRange
 	hasSel := false
 	if !composing {
 		text, clauses = "", nil
+		s.CompositionReplacement = driver.TextRange{}
 	} else if sel != nil {
 		n := driver.UTF16Len(text)
 		start := min(max(sel.Start, 0), n)
@@ -141,13 +166,22 @@ func (s *State) Compose(composing bool, text string, sel *driver.TextRange, clau
 		slices.Equal(clauses, s.clauses) {
 		return "", false
 	}
+	var shown *string
+	if !s.composing && s.CompositionReplacement.End != 0 {
+		value := s.known
+		shown = &value
+	}
 	s.composing, s.composition, s.compSel, s.hasCompSel, s.clauses = composing, text, compSel, hasSel, slices.Clone(clauses)
-	if !composing && s.held != nil {
-		h := s.held
-		s.held = nil
-		if h.count >= s.Count && (current == s.known || s.uncomposed(current)) {
-			s.known = h.text
-			value, apply = h.text, true
+	if h := s.held; !composing && h != nil {
+		known := current == s.known
+		if h.hasValue && h.valueCount >= s.Count && (known || s.uncomposed(current)) {
+			s.known = h.value
+			value, apply = h.value, true
+		}
+		h.hasValue = false
+		if !known && !apply {
+			// An edit is on its way: the selection was in the text before it.
+			h.selectionCount = 0
 		}
 	}
 	if !composing {
@@ -157,9 +191,10 @@ func (s *State) Compose(composing bool, text string, sel *driver.TextRange, clau
 		s.inText = text
 	}
 	s.send(driver.Event{
-		Kind:                    driver.EventCompositionChange,
-		Text:                    text,
-		Finished:                !composing,
+		Kind:     driver.EventCompositionChange,
+		Text:     text,
+		Finished: !composing,
+		Shown:    shown, CompositionReplacement: s.CompositionReplacement,
 		CompositionSelection:    compSel,
 		HasCompositionSelection: hasSel,
 		Clauses:                 s.clauses,
@@ -168,9 +203,11 @@ func (s *State) Compose(composing bool, text string, sel *driver.TextRange, clau
 }
 
 // Holds reports whether a value the app set during the composition waits for its end, and is not stale.
-func (s *State) Holds() bool { return s.held != nil && s.held.count >= s.Count }
+func (s *State) Holds() bool {
+	return s.held != nil && s.held.hasValue && s.held.valueCount >= s.Count
+}
 
-// Replace ends the composition with the value the app set during it, for a backend that keeps the composition out of the text: end has the input method end it, and what the input method commits meanwhile, as TSF's termination and some GTK input methods' reset do whatever was asked, is neither reported nor counted, nor are the keys and selection it leaves, since the value replaces it. It returns the value for the backend to set, or false without calling end when no value waits or it is stale (Holds).
+// Replace ends the composition with the value the app set during it, for a backend that keeps the composition out of the text: end has the input method end it, and what the input method commits meanwhile, as TSF's termination and some GTK input methods' reset do whatever was asked, is neither reported nor counted, nor are the keys and selection it leaves, since the value replaces it. It returns the value for the backend to set, before a selection (TakeSelection), or false without calling end when no value waits or it is stale (Holds).
 func (s *State) Replace(end func()) (value string, ok bool) {
 	if !s.Holds() {
 		return "", false
@@ -181,25 +218,56 @@ func (s *State) Replace(end func()) (value string, ok bool) {
 	end()
 	s.replacing = false
 	s.Compose(false, "", nil, nil, "")
-	s.known = h.text
-	return h.text, true
+	h.hasValue, s.held = false, h
+	s.known = h.value
+	return h.value, true
 }
 
 // Composing reports whether an input method composes in the field.
 func (s *State) Composing() bool { return s.composing }
 
 // Selected reports the selection the user left, in UTF-16 units, if it
-// moved. One in text a held value is about to replace is not reported.
+// moved. One a held value or selection is about to replace is not reported.
 func (s *State) Selected(r driver.TextRange) {
-	if r == s.selection || s.replacing || s.cancelled {
+	if r == s.selection || s.replacing || s.cancelled || !s.composing && s.HoldsSelection() {
 		return
 	}
 	s.selection = r
-	s.send(driver.Event{Kind: driver.EventSelectionChange, Index: r.Start, Count: uint32(r.End)})
+	shown := s.known
+	s.send(driver.Event{Kind: driver.EventSelectionChange, Index: r.Start, Count: uint32(r.End), Shown: &shown})
 }
 
 // Selection is the selection last reported or set.
 func (s *State) Selection() driver.TextRange { return s.selection }
+
+// Select is ItemSelection: it reports whether the backend selects r now. A selection in a text the user edited since is dropped, as a value is (count is the item's), and one that comes during a composition is held until it ends, since moving the caret would end it.
+func (s *State) Select(r driver.TextRange, count uint32) bool {
+	if count == 0 {
+		count = s.Count + 1
+	}
+	if count <= s.Count {
+		return false
+	}
+	if s.composing || s.HoldsSelection() {
+		h := s.hold()
+		h.selection, h.selectionCount = r, count
+		return false
+	}
+	return true
+}
+
+// HoldsSelection reports whether a selection the app set during the composition waits, and is not stale.
+func (s *State) HoldsSelection() bool { return s.held != nil && s.held.selectionCount > s.Count }
+
+// TakeSelection returns the selection the app set during a composition that has ended, for the backend to select once it has set the value that waited with it. ok is false when none waits, or the user edited the text since.
+func (s *State) TakeSelection() (r driver.TextRange, ok bool) {
+	if s.composing || s.held == nil {
+		return driver.TextRange{}, false
+	}
+	r, ok = s.held.selection, s.HoldsSelection()
+	s.held = nil
+	return r, ok
+}
 
 // SetSelection records a selection the app set, which is not reported.
 func (s *State) SetSelection(r driver.TextRange) { s.selection = r }

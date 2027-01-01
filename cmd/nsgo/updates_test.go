@@ -46,9 +46,10 @@ func TestUpdatesConfig(t *testing.T) {
 		{"updates: {automatic: false}", "key holds no public key"},
 		{"updates: {key: updates.pub}", "updates: key"},
 		{"updates: {channel: brew}", "is not direct, store, steam or none"},
-		{"updates: {interval: 30m, channel: store}", "at least an hour"},
-		{"updates: {interval: daily, channel: store}", "at least an hour"},
+		{"updates: {interval: 4m, channel: store}", "at least 5m"},
+		{"updates: {interval: daily, channel: store}", "at least 5m"},
 		{"updates: {interval: 6h}", "key holds no public key"},
+		{"updates: {interval: 5m}", "key holds no public key"},
 	} {
 		dir := t.TempDir()
 		writeFiles(t, dir, map[string]string{"nsgo.yaml": "name: app\nid: dev.example.app\n" + c.yaml + "\n"})

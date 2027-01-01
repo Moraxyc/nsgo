@@ -140,6 +140,12 @@ type TouchClaim struct {
 	// LetNative lets the scroll views around go on taking the touches;
 	// by default a responder stops them.
 	LetNative bool
+	// KeepPress leaves the press under the finger, and presses on and
+	// inside the view, alone. By default a grant cancels them, so a drag
+	// does not also fire OnPress. A claim that only holds the page still,
+	// such as an on-screen stick, sets it so a tap and a second finger's
+	// press still arrive.
+	KeepPress bool
 	// OnPan claims as the platform activates the view's pan by its
 	// PanActivation, deciding on the main thread so the scroll views
 	// around share the touch until then. A view with such a claim is the
@@ -519,15 +525,15 @@ func (t *Tree) negotiate(move bool, path []*node, about Touch, e *TouchEvent) {
 		asked = path[from:]
 	}
 	var wanting *node
-	block := false
+	block, keepPress := false, false
 	for i := len(asked) - 1; i >= 0 && wanting == nil; i-- {
-		if b, ok := t.claims(asked[i], move, true, about, e); ok {
-			wanting, block = asked[i], b
+		if b, kp, ok := t.claims(asked[i], move, true, about, e); ok {
+			wanting, block, keepPress = asked[i], b, kp
 		}
 	}
 	for i := 0; i < len(asked) && wanting == nil; i++ {
-		if b, ok := t.claims(asked[i], move, false, about, e); ok {
-			wanting, block = asked[i], b
+		if b, kp, ok := t.claims(asked[i], move, false, about, e); ok {
+			wanting, block, keepPress = asked[i], b, kp
 		}
 	}
 	if wanting == nil || wanting == r {
@@ -547,7 +553,7 @@ func (t *Tree) negotiate(move bool, path []*node, about Touch, e *TouchEvent) {
 	if !wanting.alive() || wanting.responder == nil {
 		return
 	}
-	t.grant(wanting, block, about, e)
+	t.grant(wanting, block, keepPress, about, e)
 }
 
 // panActivated makes n, whose pan the platform activated, the responder
@@ -576,7 +582,7 @@ func (t *Tree) panActivated(n *node) {
 	if !n.alive() || n.responder == nil {
 		return
 	}
-	t.grant(n, !c.LetNative, s.about, &s.last)
+	t.grant(n, !c.LetNative, c.KeepPress, s.about, &s.last)
 }
 
 // panFinished releases a pan-claim responder when its pan ends or cancels
@@ -613,14 +619,14 @@ func (n *node) within(anc *node) bool {
 }
 
 // claims reports whether n claims the touches as they start or move,
-// asking its claims of that kind in order, and whether it stops the
-// scroll views around.
-func (t *Tree) claims(n *node, move, capture bool, about Touch, e *TouchEvent) (block, ok bool) {
+// asking its claims of that kind in order, whether it stops the scroll
+// views around, and whether the press under the finger stays.
+func (t *Tree) claims(n *node, move, capture bool, about Touch, e *TouchEvent) (block, keepPress, ok bool) {
 	if n.responder == nil || !n.alive() || n.props.Disabled {
-		return false, false
+		return false, false, false
 	}
 	if _, gated := n.responder.panClaim(); gated {
-		return false, false
+		return false, false, false
 	}
 	for _, c := range n.responder.Claims {
 		if c.OnMove != move || c.Capture != capture {
@@ -632,17 +638,17 @@ func (t *Tree) claims(n *node, move, capture bool, about Touch, e *TouchEvent) (
 			t.within(n.owner, func() { claimed = c.Ask(ev) })
 		}
 		if claimed {
-			return !c.LetNative, true
+			return !c.LetNative, c.KeepPress, true
 		}
 	}
-	return false, false
+	return false, false, false
 }
 
-// grant makes n the responder; the gesture starts again there. Any pending
-// press on, inside, or enclosing n is cancelled so a drag or touch claim does
-// not also fire OnPress on release, while n itself stays pressed for its
-// Active style until the touches end.
-func (t *Tree) grant(n *node, block bool, about Touch, e *TouchEvent) {
+// grant makes n the responder; the gesture starts again there. Unless the
+// winning claim keeps presses, any pending press on, inside, or enclosing n
+// is cancelled so a drag does not also fire OnPress on release, while n
+// itself stays pressed for its Active style until the touches end.
+func (t *Tree) grant(n *node, block, keepPress bool, about Touch, e *TouchEvent) {
 	if !n.alive() || n.responder == nil {
 		return
 	}
@@ -650,7 +656,9 @@ func (t *Tree) grant(n *node, block bool, about Touch, e *TouchEvent) {
 	if s.responder.alive() {
 		t.setState(s.responder, statePressed, false)
 	}
-	t.cancelPress(n)
+	if !keepPress {
+		t.cancelPress(n)
+	}
 	s.responder = n
 	s.gesture = beginGesture(e)
 	t.setState(n, statePressed, true)
@@ -768,7 +776,8 @@ func (t *Tree) pressCancelled(n *node) bool {
 
 // dropCancelledPress drops the release and long-press events of a press
 // cancelled by cancelPress, and clears the cancellation once a new touch
-// sequence, press, or keyboard input begins, or the cancelled press ends.
+// sequence, press, or keyboard input begins, or the cancelled press ends
+// after the responder has let go.
 func (t *Tree) dropCancelledPress(ev driver.Event) bool {
 	if t.touches.cancelled == nil {
 		return false
@@ -799,7 +808,7 @@ func (t *Tree) dropCancelledPress(ev driver.Event) bool {
 		if n.states&statePressed != 0 {
 			t.setState(n, statePressed, false)
 		}
-		if ev.Kind == driver.EventPress {
+		if ev.Kind == driver.EventPress && t.touches.responder == nil {
 			t.touches.cancelled = nil
 		}
 		return true

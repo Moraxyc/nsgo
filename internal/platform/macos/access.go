@@ -35,6 +35,9 @@ import (
 //   accessibilityAttributeValue:, posting AXInvalidStatusChanged as it
 //   changes; views marking a current item expose AXARIACurrent and post
 //   AXCurrentStateChanged as it changes.
+// - Views with KeyShortcuts expose AXKeyShortcutsValue, which WebKit gives
+//   aria-keyshortcuts, with the names Apple's keyboards have; AppKit has no
+//   attribute of its own for a control's shortcut.
 // - An input's editor is its element and answers for the input (editorAccessMethods); one with RoleCombobox is an editable combobox, AXComboBox, where a view with RoleCombobox is a select's pop-up button, and one with RoleSpinButton an editable AXIncrementor with the input's actions, where a view with RoleSpinButton is an incrementor of its own.
 
 const (
@@ -43,6 +46,7 @@ const (
 	axAttrChildrenInNavigationOrder = "AXChildrenInNavigationOrder"
 	axAttrInvalid                   = "AXInvalid"
 	axAttrARIACurrent               = "AXARIACurrent"
+	axAttrKeyShortcuts              = "AXKeyShortcutsValue"
 	axAttrActiveElement             = "AXActiveElement"
 	axAttrLinkedUIElements          = "AXLinkedUIElements"
 	axInvalidStatusChanged          = "AXInvalidStatusChanged"
@@ -60,6 +64,7 @@ var (
 	selAccessibilityDisclosureLevel           = sel("accessibilityDisclosureLevel")
 	selAccessibilityIndex                     = sel("accessibilityIndex")
 	selAccessibilityRowCount                  = sel("accessibilityRowCount")
+	selAccessibilityShowMenu                  = sel("accessibilityPerformShowMenu")
 	selCustomAction                           = sel("nsgoAccessibilityAction:")
 
 	axPerform = map[objc.SEL]string{
@@ -145,6 +150,7 @@ func accessOnMainVoid(fn func()) {
 func accessMethods() []objc.MethodDef {
 	defs := []objc.MethodDef{
 		{Cmd: sel("accessibilityPerformPress"), Fn: accessibilityPress},
+		{Cmd: selAccessibilityShowMenu, Fn: accessibilityShowMenu},
 		{Cmd: sel("isAccessibilitySelectorAllowed:"), Fn: accessibilityAllowed},
 		{Cmd: selCustomAction, Fn: accessibilityCustom},
 		{Cmd: sel("accessibilityLabel"), Fn: accessibilityLabel},
@@ -160,6 +166,9 @@ func accessMethods() []objc.MethodDef {
 				names = axAddAttr(names, axAttrInvalid)
 				if v.viewProps().Current.String() != "" {
 					names = axAddAttr(names, axAttrARIACurrent)
+				}
+				if v.viewProps().KeyShortcuts != "" {
+					names = axAddAttr(names, axAttrKeyShortcuts)
 				}
 				if v.activeDescendantElement() != 0 {
 					names = axAddAttr(names, axAttrActiveElement)
@@ -183,6 +192,8 @@ func accessMethods() []objc.MethodDef {
 						return axInvalidValue(v.viewProps().Invalid)
 					case axAttrARIACurrent:
 						return axCurrentValue(v.viewProps().Current)
+					case axAttrKeyShortcuts:
+						return nsOrNil(driver.SpellKeyShortcuts(v.viewProps().KeyShortcuts, axKeyNames))
 					case axAttrActiveElement:
 						return v.activeDescendantElement()
 					case axAttrLinkedUIElements:
@@ -196,7 +207,7 @@ func accessMethods() []objc.MethodDef {
 			return accessOnMain(func() bool {
 				if v := views[self]; v != nil && v.axElement {
 					switch apple.GoString(name) {
-					case axAttrInvalid, axAttrARIACurrent, axAttrActiveElement, axAttrLinkedUIElements:
+					case axAttrInvalid, axAttrARIACurrent, axAttrKeyShortcuts, axAttrActiveElement, axAttrLinkedUIElements:
 						return false
 					}
 				}
@@ -339,6 +350,9 @@ func (v *view) axRole() [2]string {
 		// A canvas with named parts holds them.
 		return [2]string{"AXGroup", ""}
 	}
+	if p.Accessible == driver.AccessibleNo {
+		return [2]string{}
+	}
 	if p.Role == driver.RoleButton && p.Pressed {
 		// A button that stays on, as browsers make ARIA's aria-pressed.
 		return [2]string{"AXCheckBox", "AXToggle"}
@@ -356,7 +370,7 @@ func (v *view) axRole() [2]string {
 	switch {
 	case v.kind == driver.KindText:
 		return roles[driver.RoleText]
-	case p.Accessible == driver.AccessibleNo || p.Role == driver.RoleTextField:
+	case p.Role == driver.RoleTextField:
 		return [2]string{}
 	case !p.LabelPress && (v.events.Has(driver.EventPress) || v.events.Has(driver.EventLongPress)):
 		return roles[driver.RoleButton]
@@ -385,6 +399,9 @@ func axCurrentValue(current driver.AccessibilityCurrent) objc.ID {
 	}
 	return apple.NSString("false")
 }
+
+// axKeyNames are the names of keys in AXKeyShortcutsValue over ARIA's, as WebKit writes them.
+var axKeyNames = map[string]string{"meta": "Command", "alt": "Option"}
 
 func axAddAttr(names objc.ID, name string) objc.ID {
 	if ns := apple.NSString(name); !objc.Send[bool](names, sel("containsObject:"), ns) {
@@ -1132,6 +1149,9 @@ func (v *view) shownChildren() []*view {
 	return out
 }
 
+// axOrientations are the NSAccessibilityOrientation of each orientation, unknown without one.
+var axOrientations = [...]uintptr{driver.AccessibilityHorizontal: 2, driver.AccessibilityVertical: 1}
+
 // updateAccessibility sets v's attributes from its props, events and text,
 // sending AppKit only those that changed since the last call (axSet).
 func (v *view) updateAccessibility() {
@@ -1191,9 +1211,7 @@ func (v *view) updateAccessibility() {
 		v.axExpandedSet, v.axExpanded = true, p.Expanded
 	}
 	if !v.axSet || p.Orientation != v.axOrientation {
-		// NSAccessibilityOrientation: unknown 0, vertical 1, horizontal 2.
-		orientation := [...]uintptr{driver.AccessibilityHorizontal: 2, driver.AccessibilityVertical: 1}[p.Orientation]
-		apple.Msg(native, sel("setAccessibilityOrientation:"), orientation)
+		apple.Msg(native, sel("setAccessibilityOrientation:"), axOrientations[p.Orientation])
 		v.axOrientation = p.Orientation
 	}
 	val := p.Value
@@ -1286,6 +1304,23 @@ func accessibilityPress(self objc.ID, _ objc.SEL) bool {
 	})
 }
 
+// accessibilityShowMenu opens the context menu of a view, or the nearest around it that has one, for VoiceOver's VO-Shift-M (AXShowMenu); AppKit's own answer looks for an NSMenu.
+func accessibilityShowMenu(self objc.ID, cmd objc.SEL) bool {
+	return accessOnMain(func() bool {
+		v := views[self]
+		if !v.menuFromAccess() {
+			return apple.SendSuper[bool](self, cmd)
+		}
+		v.surface.engine.Dispatch(driver.Event{Kind: driver.EventContextMenu, ID: v.id, Keyboard: true})
+		return true
+	})
+}
+
+// menuFromAccess reports whether assistive technology can ask v for a context menu. An input's field answers for itself (contextMenuMethods).
+func (v *view) menuFromAccess() bool {
+	return v != nil && v.surface != nil && v.surface.engine != nil && v.input == nil && !v.isDisabledInTree() && v.offersContextMenu()
+}
+
 // accessibilityAllowed offers VoiceOver only the actions and level attributes a view has.
 func accessibilityAllowed(self objc.ID, cmd objc.SEL, selector objc.SEL) bool {
 	return accessOnMain(func() bool {
@@ -1300,6 +1335,9 @@ func accessibilityAllowed(self objc.ID, cmd objc.SEL, selector objc.SEL) bool {
 		case selAccessibilityRowCount:
 			v := views[self]
 			return v != nil && v.viewProps().Position.RowCount > 0
+		}
+		if selector == selAccessibilityShowMenu && views[self].menuFromAccess() {
+			return true
 		}
 		if name, ok := axPerform[selector]; ok {
 			v := views[self]

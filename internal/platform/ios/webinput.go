@@ -3,6 +3,7 @@
 package ios
 
 import (
+	"structs"
 	"sync"
 
 	"github.com/ebitengine/purego/objc"
@@ -34,6 +35,12 @@ var (
 	webPresses     = map[objc.ID]*webPressState{}
 	webPressEvents = map[objc.ID]*webPressEventState{}
 )
+
+// webDouble is what a method that answers a double returns: purego's callbacks return no floats, only structs, and Apple's targets return a struct of one double in the register a double comes back in.
+type webDouble struct {
+	_     structs.HostLayout
+	Value float64
+}
 
 type webTouchState struct {
 	window    objc.ID
@@ -105,13 +112,13 @@ func registerWebInputClasses() {
 					delete(webTouches, self)
 					webInputMu.Unlock()
 				}),
-				{Cmd: sel("timestamp"), Fn: func(self objc.ID, _ objc.SEL) float64 {
+				{Cmd: sel("timestamp"), Fn: func(self objc.ID, _ objc.SEL) webDouble {
 					webInputMu.Lock()
 					defer webInputMu.Unlock()
 					if st := webTouches[self]; st != nil {
-						return st.timestamp
+						return webDouble{Value: st.timestamp}
 					}
-					return 0
+					return webDouble{}
 				}},
 				{Cmd: sel("phase"), Fn: func(self objc.ID, _ objc.SEL) int {
 					webInputMu.Lock()
@@ -140,17 +147,17 @@ func registerWebInputClasses() {
 					return 0
 				}},
 				{Cmd: sel("gestureRecognizers"), Fn: emptyArray},
-				{Cmd: sel("force"), Fn: func(self objc.ID, _ objc.SEL) float64 {
+				{Cmd: sel("force"), Fn: func(self objc.ID, _ objc.SEL) webDouble {
 					webInputMu.Lock()
 					defer webInputMu.Unlock()
 					if st := webTouches[self]; st != nil {
-						return st.force
+						return webDouble{Value: st.force}
 					}
-					return 0
+					return webDouble{}
 				}},
-				{Cmd: sel("maximumPossibleForce"), Fn: func(objc.ID, objc.SEL) float64 { return 1 }},
-				{Cmd: sel("majorRadius"), Fn: func(objc.ID, objc.SEL) float64 { return 5 }},
-				{Cmd: sel("majorRadiusTolerance"), Fn: func(objc.ID, objc.SEL) float64 { return 1 }},
+				{Cmd: sel("maximumPossibleForce"), Fn: func(objc.ID, objc.SEL) webDouble { return webDouble{Value: 1} }},
+				{Cmd: sel("majorRadius"), Fn: func(objc.ID, objc.SEL) webDouble { return webDouble{Value: 5} }},
+				{Cmd: sel("majorRadiusTolerance"), Fn: func(objc.ID, objc.SEL) webDouble { return webDouble{Value: 1} }},
 				{Cmd: sel("locationInView:"), Fn: touchLoc},
 				{Cmd: sel("previousLocationInView:"), Fn: touchLoc},
 				{Cmd: sel("preciseLocationInView:"), Fn: touchLoc},
@@ -179,13 +186,13 @@ func registerWebInputClasses() {
 				}),
 				{Cmd: sel("type"), Fn: func(objc.ID, objc.SEL) int { return 0 }},
 				{Cmd: sel("subtype"), Fn: func(objc.ID, objc.SEL) int { return 0 }},
-				{Cmd: sel("timestamp"), Fn: func(self objc.ID, _ objc.SEL) float64 {
+				{Cmd: sel("timestamp"), Fn: func(self objc.ID, _ objc.SEL) webDouble {
 					webInputMu.Lock()
 					defer webInputMu.Unlock()
 					if st := webTouchEvents[self]; st != nil {
-						return st.timestamp
+						return webDouble{Value: st.timestamp}
 					}
-					return 0
+					return webDouble{}
 				}},
 				{Cmd: sel("allTouches"), Fn: func(self objc.ID, _ objc.SEL) objc.ID {
 					webInputMu.Lock()
@@ -258,13 +265,13 @@ func registerWebInputClasses() {
 						st.key.Send(selRelease)
 					}
 				}),
-				{Cmd: sel("timestamp"), Fn: func(self objc.ID, _ objc.SEL) float64 {
+				{Cmd: sel("timestamp"), Fn: func(self objc.ID, _ objc.SEL) webDouble {
 					webInputMu.Lock()
 					defer webInputMu.Unlock()
 					if st := webPresses[self]; st != nil {
-						return st.timestamp
+						return webDouble{Value: st.timestamp}
 					}
-					return 0
+					return webDouble{}
 				}},
 				{Cmd: sel("phase"), Fn: func(self objc.ID, _ objc.SEL) int {
 					webInputMu.Lock()
@@ -299,13 +306,13 @@ func registerWebInputClasses() {
 					return 0
 				}},
 				{Cmd: sel("gestureRecognizers"), Fn: emptyArray},
-				{Cmd: sel("force"), Fn: func(self objc.ID, _ objc.SEL) float64 {
+				{Cmd: sel("force"), Fn: func(self objc.ID, _ objc.SEL) webDouble {
 					webInputMu.Lock()
 					defer webInputMu.Unlock()
 					if st := webPresses[self]; st != nil {
-						return st.force
+						return webDouble{Value: st.force}
 					}
-					return 0
+					return webDouble{}
 				}},
 				{Cmd: sel("key"), Fn: func(self objc.ID, _ objc.SEL) objc.ID {
 					webInputMu.Lock()
@@ -330,13 +337,13 @@ func registerWebInputClasses() {
 				}),
 				{Cmd: sel("type"), Fn: func(objc.ID, objc.SEL) int { return 3 }},
 				{Cmd: sel("subtype"), Fn: func(objc.ID, objc.SEL) int { return 0 }},
-				{Cmd: sel("timestamp"), Fn: func(self objc.ID, _ objc.SEL) float64 {
+				{Cmd: sel("timestamp"), Fn: func(self objc.ID, _ objc.SEL) webDouble {
 					webInputMu.Lock()
 					defer webInputMu.Unlock()
 					if st := webPressEvents[self]; st != nil {
-						return st.timestamp
+						return webDouble{Value: st.timestamp}
 					}
-					return 0
+					return webDouble{}
 				}},
 				{Cmd: sel("modifierFlags"), Fn: func(self objc.ID, _ objc.SEL) int {
 					webInputMu.Lock()

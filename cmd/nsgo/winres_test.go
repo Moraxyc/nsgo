@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"debug/pe"
 	"encoding/binary"
 	"fmt"
@@ -485,6 +486,36 @@ func TestWindowsResourceConcurrentArchBuilds(t *testing.T) {
 }
 
 // The command companion links the app's resource object, so it shows the same version.
+// Two architectures' imports have one size and, built at once, often one modification time.
+func TestWindowsResourceImportsStayApart(t *testing.T) {
+	t.Setenv("GOWORK", "off")
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"go.mod":    "module example.org/apart\n\ngo 1.27\n",
+		"main.go":   "package main\nfunc main() {}\n",
+		"nsgo.yaml": "name: Apart\nid: org.example.apart\nversion: 1.2.3\n",
+	})
+	p, err := load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var overlays []map[string]string
+	var want []string
+	for _, arch := range []string{"amd64", "arm64"} {
+		syso, err := windowsAppObject(t.Context(), p, arch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files, err := windowsResourceOverlay(t.Context(), p, "windows_"+goArchName(arch), syso)
+		if err != nil {
+			t.Fatal(err)
+		}
+		overlays = append(overlays, files)
+		want = append(want, fmt.Sprintf("[example.org/apart/.nsgo/_winres/%x]", sha256.Sum256(syso)))
+	}
+	checkOverlayImports(t, p, overlays, want)
+}
+
 func TestBuildWindowsCommandResources(t *testing.T) {
 	fullmatrix.Needs(t, "windows/amd64")
 	dir := t.TempDir()

@@ -20,7 +20,7 @@ import (
 //go:embed frametimeline.sql
 var frameTimelineSQLTemplate string
 
-const defaultAndroidGalleryTestPkg = "dev.oneo.nsgo.gallery.nsgotest"
+const defaultAndroidGalleryTestPkg = "dev.nsgo.gallery.nsgotest"
 
 // cmdRunner executes external host commands (adb, go, trace_processor_shell)
 // and is injected so Android capture orchestration is unit-tested deterministically.

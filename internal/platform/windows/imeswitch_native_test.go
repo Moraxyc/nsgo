@@ -3,7 +3,6 @@
 package windows
 
 import (
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -28,49 +27,39 @@ func waitForIME(t *testing.T, hwnd uintptr) {
 	}
 }
 
-// TestKeysWaitForTheInputMethod checks that keys stay in the queue, and other messages do not, while an input method switches on, until it tells that it is on or the limit passes.
+// TestKeysWaitForTheInputMethod checks that keys stay in the queue, and other messages do not, while an input method opens.
 func TestKeysWaitForTheInputMethod(t *testing.T) {
 	const other = 0x0400 + 77 // WM_USER
-	for _, settled := range []bool{true, false} {
-		t.Run(fmt.Sprintf("settled=%v", settled), func(t *testing.T) {
-			hwnd := startApp(t, "nsgo-ime-queue", func(*core.Scope) core.Node { return core.View{} }, 200, 80)
-			onMain(t, hwnd, func(w *window) {
-				var m msg
-				own := func(*window) bool { return true }
-				// next is the next of the messages posted below.
-				next := func() uint32 {
-					for nextMessage(&m, own) > 0 {
-						if m.Hwnd == hwnd && (m.Message == wmKeyDown || m.Message == other) {
-							return m.Message
-						}
-						dispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
-					}
-					return 0
+	hwnd := startApp(t, "nsgo-ime-queue", func(*core.Scope) core.Node { return core.View{} }, 200, 80)
+	onMain(t, hwnd, func(w *window) {
+		var m msg
+		own := func(*window) bool { return true }
+		// next is the next of the messages posted below.
+		next := func() uint32 {
+			for nextMessage(&m, own) > 0 {
+				if m.Hwnd == hwnd && (m.Message == wmKeyDown || m.Message == other) {
+					return m.Message
 				}
-				limit := 100 * time.Millisecond
-				if settled {
-					limit = time.Minute
-				}
-				start := time.Now()
-				imeSwitch.w, imeSwitch.until = w, start.Add(limit)
-				defer w.imeSettled()
-				postMessageW.Call(hwnd, wmKeyDown, 'N', 0x00310001)
-				postMessageW.Call(hwnd, other, 0, 0)
-				if got := next(); got != other {
-					t.Fatalf("first message = %#x, want the one that is no key", got)
-				}
-				if settled {
-					user32.NewProc("SendMessageW").Call(hwnd, uintptr(wmImeNotify), imnSetOpenStatus, 0)
-				}
-				if got := next(); got != wmKeyDown {
-					t.Fatalf("second message = %#x, want the key", got)
-				}
-				if waited := time.Since(start); !settled && waited < limit {
-					t.Errorf("the key waited %v, want %v", waited, limit)
-				}
-			})
-		})
-	}
+				dispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
+			}
+			return 0
+		}
+		const wait = 100 * time.Millisecond
+		start := time.Now()
+		imeSwitch.w, imeSwitch.until = w, start.Add(wait)
+		defer w.imeSettled()
+		postMessageW.Call(hwnd, wmKeyDown, 'N', 0x00310001)
+		postMessageW.Call(hwnd, other, 0, 0)
+		if got := next(); got != other {
+			t.Fatalf("first message = %#x, want the one that is no key", got)
+		}
+		if got := next(); got != wmKeyDown {
+			t.Fatalf("second message = %#x, want the key", got)
+		}
+		if waited := time.Since(start); waited < wait {
+			t.Errorf("the key waited %v, want %v", waited, wait)
+		}
+	})
 }
 
 // TestInputMethodComposesFromTheFirstKey types two letters right after a field took the focus from nothing, and with nothing focused into FocusOnTyping's field, with the input method the desktop has on, and checks that it composes both rather than leave the first a letter.
@@ -109,12 +98,9 @@ func TestInputMethodComposesFromTheFirstKey(t *testing.T) {
 			if front, _, _ := getForegroundWindow.Call(); front != hwnd {
 				t.Skip("the window is not in front")
 			}
-			var ime uintptr
-			onMain(t, hwnd, func(*window) {
-				layout, _, _ := activeKeyboardLayout.Call(0)
-				ime, _, _ = immIsIME.Call(layout)
-			})
-			if ime == 0 {
+			var active bool
+			onMain(t, hwnd, func(*window) { active = inputMethodActive() })
+			if !active {
 				t.Skip("no input method")
 			}
 			if by == "focus" {
@@ -130,20 +116,79 @@ func TestInputMethodComposesFromTheFirstKey(t *testing.T) {
 			time.Sleep(300 * time.Millisecond)
 			got := strings.TrimPrefix(windowText(hwnd), title)
 			var native bool
-			onMain(t, hwnd, func(w *window) {
-				w.withContext(func(himc uintptr) {
-					var conversion, sentence uint32
-					imm32.NewProc("ImmGetConversionStatus").Call(himc, uintptr(unsafe.Pointer(&conversion)), uintptr(unsafe.Pointer(&sentence)))
-					open, _, _ := imm32.NewProc("ImmGetOpenStatus").Call(himc)
-					native = open != 0 && conversion&1 != 0 // IME_CMODE_NATIVE
-				})
-			})
+			onMain(t, hwnd, func(w *window) { native = typesNative(w) })
 			tapKeys(0, vkEscape) // drops what is composed
 			if !native {
 				t.Skip("the input method types Latin letters")
 			}
 			if !strings.HasPrefix(got, "|compose") || strings.Contains(got, "change") {
 				t.Fatalf("typing two letters gave %q, want one composition still open", got)
+			}
+		})
+	}
+}
+
+// typesNative reports whether w's input method is open and types its language, not Latin letters.
+func typesNative(w *window) (native bool) {
+	w.withContext(func(himc uintptr) {
+		var conversion, sentence uint32
+		imm32.NewProc("ImmGetConversionStatus").Call(himc, uintptr(unsafe.Pointer(&conversion)), uintptr(unsafe.Pointer(&sentence)))
+		open, _, _ := immGetOpenStatus.Call(himc)
+		native = open != 0 && conversion&1 != 0 // IME_CMODE_NATIVE
+	})
+	return native
+}
+
+// TestKeysWaitOnlyForAnInputMethod focuses a field with each kind of answer Windows gives about what the thread types with, and checks that the keys wait for an input method and not for a plain keyboard layout. The answers are made up, as a real layout would have to be loaded into the user's session.
+func TestKeysWaitOnlyForAnInputMethod(t *testing.T) {
+	if !richEditAvailable() {
+		t.Skip("no RichEdit")
+	}
+	for _, test := range []struct {
+		name    string
+		layout  uintptr
+		profile uint32
+		waits   bool
+	}{
+		{"US layout", 0x04090409, 2, false}, // TF_PROFILETYPE_KEYBOARDLAYOUT
+		{"no answer", 0x04090409, 0, false},
+		{"text service", 0x08040804, profileTextService, true},
+		{"IMM32 input method", 0xe0010804, 0, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			hwnd := startApp(t, "nsgo-ime-kind", func(cx *core.Scope) core.Node {
+				return core.Input{Style: core.Style{Width: driver.Pt(300), Height: driver.Pt(30)}}
+			}, 320, 80)
+			skip := false
+			onMain(t, hwnd, func(w *window) {
+				real := activeInput
+				activeInput = func() (uintptr, uint32) { return test.layout, test.profile }
+				defer func() { activeInput = real }()
+				setFocus.Call(hwnd)
+				if focus, _, _ := getFocus.Call(); focus != hwnd {
+					skip = true
+					return
+				}
+				// The field takes the focus for the first time, with the input method closed.
+				w.setFocus(nil)
+				w.imeSettled()
+				w.imeWaited = false
+				w.withContext(func(himc uintptr) { imm32.NewProc("ImmSetOpenStatus").Call(himc, 0) })
+				for _, v := range w.views {
+					if v != nil && v.field != nil {
+						w.setFocus(v.field)
+					}
+				}
+				if w.focusedField() == nil || !w.imeState.enabled {
+					t.Error("the field did not take the focus")
+				}
+				if waits := imeSwitch.w == w; waits != test.waits {
+					t.Errorf("the keys wait: %v, want %v", waits, test.waits)
+				}
+				w.imeSettled()
+			})
+			if skip {
+				t.Skip("the window has no keyboard")
 			}
 		})
 	}

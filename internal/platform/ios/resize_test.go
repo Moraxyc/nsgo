@@ -3,6 +3,7 @@
 package ios_test
 
 import (
+	"math"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -61,35 +62,73 @@ func TestResizeRelayoutsTheNativeWindow(t *testing.T) {
 	}
 }
 
-func TestKeyboardInsetFollowsViewportWithoutAnotherNotification(t *testing.T) {
-	var keyboard atomic.Int32
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		cx.Effect(func() { keyboard.Store(int32(cx.Env().KeyboardHeight())) })
-		return core.View{TestID: "root", Style: core.Style{FlexGrow: 1}}
+// keyboardHeights starts a page with a field and returns a check of the keyboard height it hears.
+func keyboardHeights(t *testing.T) (app *nsgotest.App, height func() core.Points, check func(what string, want core.Points)) {
+	t.Helper()
+	var bits atomic.Uint32
+	height = func() core.Points { return core.Points(math.Float32frombits(bits.Load())) }
+	app = nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.Effect(func() { bits.Store(math.Float32bits(float32(cx.Env().KeyboardHeight()))) })
+		return core.View{TestID: "root", Style: core.Style{FlexGrow: 1, Padding: core.Edges{Top: 80}}, Children: []core.Node{
+			core.Input{TestID: "field", Style: core.Style{Height: core.Pt(40)}},
+		}}
 	})
-	app.WaitFor("id:root", 5*time.Second)
+	app.WaitFor("id:field", 5*time.Second)
+	return app, height, func(what string, want core.Points) {
+		t.Helper()
+		var got core.Points
+		for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+			app.Settle()
+			if got = height(); math.Abs(float64(got-want)) <= 1 {
+				return
+			}
+		}
+		t.Fatalf("%s: keyboard inset = %v, want %v", what, got, want)
+	}
+}
+
+// UIKit posts no frame for a keyboard as the window changes around it, and its layout guide keeps the keyboard's height in a window shorter than that: the inset follows each layout, to no more than the window. Only a real keyboard moves the guide.
+func TestKeyboardInsetFollowsViewportWithoutAnotherNotification(t *testing.T) {
+	app, height, check := keyboardHeights(t)
+	original, _ := ios.WindowGeometryForTest()
+	defer app.Resize(original.Width, original.Height)
+	app.Press("id:field")
+	for end := time.Now().Add(5 * time.Second); height() == 0; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			noSoftwareKeyboard(t)
+		}
+	}
+	// Past the keyboard's own animation, which holds its height.
+	time.Sleep(time.Second)
+	app.Settle()
+	open := height()
+	app.Resize(original.Width, open-60)
+	check("a window shorter than the keyboard", open-60)
+	app.Resize(original.Width, open-100)
+	check("a shorter one still", open-100)
+	app.Resize(original.Width, original.Height)
+	check("the window at its size again", open)
+}
+
+// A frame beside the surface covers none of it, and one larger than the surface no more than all of it.
+func TestKeyboardInsetStaysWithinTheSurface(t *testing.T) {
+	app, _, check := keyboardHeights(t)
 	original, _ := ios.WindowGeometryForTest()
 	defer app.Resize(original.Width, original.Height)
 	defer ios.NotifyKeyboardFrameForTest(core.Bounds{})
-	app.Resize(600, 700)
-	ios.NotifyKeyboardFrameForTest(core.Bounds{Origin: core.Point{Y: 500}, Size: core.Size{Width: 600, Height: 200}})
-	check := func(want int32) {
-		t.Helper()
-		app.Settle()
-		if got := keyboard.Load(); got != want {
-			t.Fatalf("keyboard inset = %d, want %d", got, want)
-		}
+	app.Resize(360, 700)
+	for _, step := range []struct {
+		what  string
+		frame core.Bounds
+		inset core.Points
+	}{
+		{"a docked frame", core.Bounds{Origin: core.Point{Y: 500}, Size: core.Size{Width: 360, Height: 200}}, 200},
+		// Within the narrowest screen, 375 points: one past the edge is the next turn's, which the height waits for.
+		{"a frame beside the surface", core.Bounds{Origin: core.Point{X: 362, Y: 500}, Size: core.Size{Width: 12, Height: 200}}, 0},
+		{"a frame larger than the surface", core.Bounds{Origin: core.Point{Y: -100}, Size: core.Size{Width: 360, Height: 900}}, 700},
+		{"no frame", core.Bounds{}, 0},
+	} {
+		ios.NotifyKeyboardFrameForTest(step.frame)
+		check(step.what, step.inset)
 	}
-	check(200)
-	// Keep the notified screen rectangle still as the window changes.
-	for _, step := range []struct{ height, inset int32 }{{550, 50}, {450, 0}, {700, 200}} {
-		app.Resize(600, core.Points(step.height))
-		check(step.inset)
-	}
-	ios.NotifyKeyboardFrameForTest(core.Bounds{Origin: core.Point{X: 650, Y: 500}, Size: core.Size{Width: 200, Height: 200}})
-	check(0)
-	ios.NotifyKeyboardFrameForTest(core.Bounds{Origin: core.Point{Y: -100}, Size: core.Size{Width: 600, Height: 900}})
-	check(700)
-	ios.NotifyKeyboardFrameForTest(core.Bounds{})
-	check(0)
 }

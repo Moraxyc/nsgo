@@ -180,7 +180,7 @@ func TestMCPTools(t *testing.T) {
 		}
 	}
 	slices.Sort(names)
-	want := []string{"alert", "drag", "export", "find", "hover", "key", "logs", "menu", "press", "record", "reload", "screenshot", "scroll", "snapshot", "status", "type", "wait", "windows"}
+	want := []string{"alert", "drag", "export", "find", "hover", "key", "logs", "menu", "press", "record", "reload", "screenshot", "scroll", "select_tab", "snapshot", "status", "type", "wait", "windows"}
 	if !slices.Equal(names, want) {
 		t.Errorf("tools %v, want %v", names, want)
 	}

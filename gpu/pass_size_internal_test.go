@@ -56,3 +56,57 @@ func TestPassSizesStayBounded(t *testing.T) {
 		t.Errorf("the latest pass reserves %d commands, want 5", got)
 	}
 }
+
+func TestRenderPassDynamicOffsetsArena(t *testing.T) {
+	dev := NewSoftwareRenderer(8, 8, FormatUndefined).Device()
+	tex, err := dev.CreateTexture(nil, TextureDesc{Width: 8, Height: 8, Format: FormatRGBA8Unorm, Usage: TextureRenderAttachment})
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf, err := dev.CreateBuffer(nil, BufferDesc{Usage: UsageUniform, Size: 1024})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bgl, err := dev.CreateBindGroupLayout(nil, []BindGroupLayoutEntry{{
+		Binding:          0,
+		Visibility:       StageVertex,
+		Type:             BindingUniform,
+		HasDynamicOffset: true,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bg, err := dev.CreateBindGroup(nil, bgl, []BindGroupEntry{{
+		Binding: 0,
+		Buffer:  buf,
+		Size:    256,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := func() *RenderPass {
+		e := dev.BeginEncoder()
+		p := e.BeginRenderPass(RenderPassDesc{ColorAttachments: []ColorAttachment{{Texture: tex}}})
+		for i := range uint32(64) {
+			p.SetBindGroup(0, bg, i*256)
+		}
+		p.End()
+		return p
+	}
+	p1 := record()
+	p2 := record()
+	if got := cap(p2.dynOffsets); got != 72 {
+		t.Errorf("second frame dynOffsets cap = %d, want 72 (64 + 64/8)", got)
+	}
+	if &p1.dynOffsets[0] == &p2.dynOffsets[0] {
+		t.Error("two frames share a dynamic-offset slice")
+	}
+	for i, cmd := range p2.pass.Commands {
+		if len(cmd.DynamicOffsets) != 1 || cmd.DynamicOffsets[0] != uint32(i)*256 {
+			t.Fatalf("cmd %d DynamicOffsets = %v, want [%d]", i, cmd.DynamicOffsets, uint32(i)*256)
+		}
+		if cap(cmd.DynamicOffsets) != 1 {
+			t.Fatalf("cmd %d DynamicOffsets cap = %d, want 1", i, cap(cmd.DynamicOffsets))
+		}
+	}
+}

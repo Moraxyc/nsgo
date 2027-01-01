@@ -722,6 +722,54 @@ func TestToastLongActionWrapsBelow(t *testing.T) {
 	}
 }
 
+// TestToastTrailingWrapsBelow moves trailing content that needs more than the rest of the row, such as two buttons, onto a line of its own at the trailing edge, keeping the title and description as wide as without it, and keeps a small one beside them, also when the toast is replaced under its ID.
+func TestToastTrailingWrapsBelow(t *testing.T) {
+	for _, rtl := range []bool{false, true} {
+		e := desktopEnv
+		e.RTL = rtl
+		var toaster *Toaster
+		app, _ := start(t, e, func(cx *core.Scope) core.Node {
+			toaster = NewToaster(cx)
+			return Toasts{Toaster: toaster, CloseLabel: "Close"}
+		})
+		const title, description = "Session needs permission", "Bash - git status --short"
+		show := func(trailing core.Node) {
+			toaster.Show(ToastContent{ID: "ask", Title: title, Description: description, Trailing: trailing, Duration: -1})
+			app.Advance(time.Second)
+		}
+		show(nil)
+		bareTitle, bareDescription := textView(t, app, "ask", title).Frame.Size, textView(t, app, "ask", description).Frame.Size
+
+		show(core.View{TestID: "wide", Style: core.Style{Width: core.Pt(130), Height: core.Pt(28)}})
+		wide := app.Find("wide").WindowFrame()
+		text := textView(t, app, "ask", title)
+		if got := text.Frame.Size; got != bareTitle {
+			t.Errorf("rtl %v: wide trailing content squeezes the title to %v, want %v as without it", rtl, got, bareTitle)
+		}
+		if got := textView(t, app, "ask", description).Frame.Size; got != bareDescription {
+			t.Errorf("rtl %v: wide trailing content squeezes the description to %v, want %v as without it", rtl, got, bareDescription)
+		}
+		column, body := text.Parent.WindowFrame(), text.Parent.Parent.WindowFrame()
+		if wide.Origin.Y < column.Origin.Y+column.Size.Height {
+			t.Errorf("rtl %v: wide trailing content at y %v sits beside the text, which ends at %v", rtl, wide.Origin.Y, column.Origin.Y+column.Size.Height)
+		}
+		gap := body.Origin.X + body.Size.Width - wide.Origin.X - wide.Size.Width
+		if rtl {
+			gap = wide.Origin.X - body.Origin.X
+		}
+		if gap > 0.5 || gap < -0.5 {
+			t.Errorf("rtl %v: wide trailing content is %v from the trailing edge, want 0", rtl, gap)
+		}
+
+		show(core.View{TestID: "small", Style: core.Style{Width: core.Pt(40), Height: core.Pt(20)}})
+		small := app.Find("small").WindowFrame()
+		column = textView(t, app, "ask", title).Parent.WindowFrame()
+		if app.Exists("wide") || small.Origin.Y >= column.Origin.Y+column.Size.Height {
+			t.Errorf("rtl %v: small trailing content at y %v is not beside the text, which ends at %v", rtl, small.Origin.Y, column.Origin.Y+column.Size.Height)
+		}
+	}
+}
+
 // textView is the text view showing s in the toast id.
 func textView(t *testing.T, app *nsgotest.App, id, s string) *nsgotest.View {
 	t.Helper()

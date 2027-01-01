@@ -32,11 +32,8 @@ type devDrawn struct {
 
 	// Per-commit sync state so multi-round commits (e.g. audit redraws) apply
 	// each emitted MountItem once.
-	synced         int
-	insertedSynced int
-	batchCreated   map[NodeID]bool
-	batchInserted  []NodeID
-	batchMatched   map[NodeID]bool
+	synced       int
+	batchCreated map[NodeID]bool
 }
 
 type drawnView struct {
@@ -46,17 +43,10 @@ type drawnView struct {
 	style  driver.ViewStyle
 	styled bool
 
-	moving        *drawnMove
+	moving        *driver.LayoutMotion
 	fading        *drawnFade
 	transition    *drawnTransition
 	keyframeStart time.Time
-}
-
-type drawnMove struct {
-	from, to Bounds
-	start    time.Time
-	tr       driver.LayoutTransition
-	shown    Bounds
 }
 
 type drawnFade struct {
@@ -76,7 +66,7 @@ type drawnTransition struct {
 
 func (v *drawnView) shownLaid() Bounds {
 	if v.moving != nil {
-		return v.moving.shown
+		return v.moving.Shown()
 	}
 	return v.laid
 }
@@ -103,7 +93,6 @@ func (t *Tree) ensureDevDrawn() *devDrawn {
 		now:          now,
 		views:        map[NodeID]*drawnView{},
 		batchCreated: map[NodeID]bool{},
-		batchMatched: map[NodeID]bool{},
 	}
 	for _, n := range t.nodes {
 		if n == nil || n.deleted || !n.created {
@@ -132,10 +121,7 @@ func (t *Tree) ensureDevDrawn() *devDrawn {
 
 func (d *devDrawn) beginCommit() {
 	d.synced = 0
-	d.insertedSynced = 0
 	clear(d.batchCreated)
-	d.batchInserted = d.batchInserted[:0]
-	clear(d.batchMatched)
 }
 
 func (d *devDrawn) elapsed(now time.Time) time.Duration {
@@ -203,10 +189,6 @@ func (t *Tree) syncDevDrawn(now time.Time) {
 	d.step(t, now)
 
 	reduce := t.root.Env().reduce.GetUntracked()
-	la := t.layoutAnim
-	if reduce {
-		la = nil
-	}
 	moved := false
 
 	for i := d.synced; i < len(t.items); i++ {
@@ -217,11 +199,16 @@ func (t *Tree) syncDevDrawn(now time.Time) {
 			d.batchCreated[it.ID] = true
 
 		case driver.ItemInsert:
-			if v := d.views[it.ID]; v != nil {
-				v.parent = it.Parent
+			v := d.views[it.ID]
+			if v == nil {
+				continue
 			}
-			if d.batchCreated[it.ID] {
-				d.batchInserted = append(d.batchInserted, it.ID)
+			v.parent = it.Parent
+			if tr := it.Transition(); tr != nil && tr.Property == driver.LayoutScale {
+				v.fading = &drawnFade{start: now, tr: *tr}
+				if !t.isDevNode(it.ID) {
+					moved = true
+				}
 			}
 
 		case driver.ItemRemove:
@@ -237,20 +224,23 @@ func (t *Tree) syncDevDrawn(now time.Time) {
 			old := v.shownLaid()
 			v.laid = it.Frame
 			tr := it.Transition()
-			if la != nil && la.Update != nil && !d.batchCreated[it.ID] && v.kind != driver.KindModal {
-				tr = la.Update
-			}
-			if reduce || tr == nil || old == (Bounds{}) || old == it.Frame {
+			if v.moving != nil && it.Continues() {
+				v.moving.Redirect(it.Frame)
+				if !t.isDevNode(it.ID) {
+					moved = true
+				}
+			} else if tr == nil || old == (Bounds{}) || old == it.Frame {
 				v.moving = nil
 			} else {
-				v.moving = &drawnMove{from: old, to: it.Frame, start: now, tr: *tr, shown: old}
+				m := driver.StartLayoutMotion(old, it.Frame, *tr, d.elapsed(now))
+				v.moving = &m
 				if !t.isDevNode(it.ID) {
 					moved = true
 				}
 			}
 
 		case driver.ItemMatch:
-			if la != nil && la.Update != nil {
+			if tr := it.Transition(); tr != nil {
 				v, old := d.views[it.ID], d.views[it.Before]
 				if v != nil && old != nil && v.parent != 0 {
 					was := t.drawnViewSurfaceBounds(old)
@@ -259,9 +249,9 @@ func (t *Tree) syncDevDrawn(now time.Time) {
 						Origin: Point{X: was.Origin.X - in.X, Y: was.Origin.Y - in.Y},
 						Size:   was.Size,
 					}
-					d.batchMatched[it.ID] = true
 					v.fading = nil
-					v.moving = &drawnMove{from: from, to: v.laid, start: now, tr: *la.Update, shown: from}
+					m := driver.StartLayoutMotion(from, v.laid, *tr, d.elapsed(now))
+					v.moving = &m
 					if !t.isDevNode(it.ID) {
 						moved = true
 					}
@@ -328,21 +318,7 @@ func (t *Tree) syncDevDrawn(now time.Time) {
 		}
 	}
 
-	if la != nil && la.Create != nil && la.Create.Property == driver.LayoutScale {
-		for i := d.insertedSynced; i < len(d.batchInserted); i++ {
-			id := d.batchInserted[i]
-			v := d.views[id]
-			if v == nil || v.parent == 0 || d.batchCreated[v.parent] || d.batchMatched[id] || v.kind == driver.KindModal {
-				continue
-			}
-			v.fading = &drawnFade{start: now, tr: *la.Create, shown: 0}
-			if !t.isDevNode(id) {
-				moved = true
-			}
-		}
-	}
 	d.synced = len(t.items)
-	d.insertedSynced = len(d.batchInserted)
 
 	if moved {
 		t.framesMoved = true
@@ -413,17 +389,13 @@ func (d *devDrawn) step(t *Tree, now time.Time) bool {
 	reduce := t.root.Env().reduce.GetUntracked()
 	for _, v := range d.views {
 		if m := v.moving; m != nil {
-			p, done := m.tr.At(now.Sub(m.start))
-			next := lerpBounds(m.from, m.to, p)
-			if next != m.shown {
-				m.shown = next
+			was := m.Shown()
+			next, done := m.Step(d.elapsed(now))
+			if next != was {
 				changed = true
 			}
 			if done {
 				v.moving = nil
-				if next != m.to {
-					changed = true
-				}
 			}
 		}
 		if f := v.fading; f != nil {
@@ -565,20 +537,6 @@ func (t *Tree) devDrawnScrollEnd(n *node) {
 	}
 }
 
-func lerpBounds(a, b Bounds, p float64) Bounds {
-	f := Points(p)
-	return Bounds{
-		Origin: Point{
-			X: a.Origin.X + (b.Origin.X-a.Origin.X)*f,
-			Y: a.Origin.Y + (b.Origin.Y-a.Origin.Y)*f,
-		},
-		Size: Size{
-			Width:  max(a.Size.Width+(b.Size.Width-a.Size.Width)*f, 0),
-			Height: max(a.Size.Height+(b.Size.Height-a.Size.Height)*f, 0),
-		},
-	}
-}
-
 // stickyShift returns the main-axis sticky translation applied to n by its
 // enclosing scroll view, or zero when n is not sticky.
 func (t *Tree) stickyShift(n *node) Point {
@@ -614,7 +572,7 @@ func (t *Tree) drawnFrame(n *node) Bounds {
 	f := n.frame
 	if d := t.devDrawn; d != nil {
 		if v := d.views[n.id]; v != nil && v.moving != nil {
-			f = v.moving.shown
+			f = v.moving.Shown()
 		}
 	}
 	if shift := t.stickyShift(n); shift != (Point{}) {

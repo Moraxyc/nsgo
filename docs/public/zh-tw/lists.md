@@ -19,8 +19,9 @@ core.Scroll{Style: core.Style{FlexGrow: 1}, Children: []core.Node{
 
 - `Behavior` 設定分頁、吸附、回彈，以及何時收起鍵盤。
 - `OnRefresh` 和 `Refreshing` 實現下拉重新整理。
+- `OnLoadMore` 在接近末尾時執行，用於載入下一頁；`LoadingMore` 返回 true 期間不執行。
 - `MinZoomScale` 和 `MaxZoomScale` 允許雙指縮放。
-- `OnScroll` 報告偏移；`Ref` 用 `ScrollTo`、`ScrollToEnd` 和 `ScrollBy` 在程式碼中捲動。
+- `OnScroll` 報告偏移；`Ref` 用 `ScrollTo`、`ScrollToEnd` 和 `ScrollBy` 在程式碼中捲動，用 `RevealKey` 捲動到 `core.Each` 的某一行。
 
 ```go
 page := core.Scroll{
@@ -64,6 +65,10 @@ core.List{
 core.List{Ref: list, Count: count, EstimatedSize: 64, Row: row, OnLoadMore: loadMore,
 	StickyHeaderIndices: headers(cx), Footer: core.View{Style: core.Style{Height: core.Pt(24)}}}
 ```
+
+## 分組清單
+
+`ui.FormList` 把行顯示在卡片上，分成帶標題的分組，例如設定或按天分組的條目；開啟 `ui.Adapt.System` 後，在 iOS 上就是系統自己的表格：[整頁的行](forms.md#整頁的行)。
 
 ## 表格
 

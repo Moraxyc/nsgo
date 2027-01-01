@@ -9,6 +9,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/internal/driver"
 	"github.com/nsgo-dev/nsgo/internal/engine"
+	"github.com/nsgo-dev/nsgo/internal/platform/scrollbar"
 )
 
 func wheelRig(t *testing.T) (*window, *view) {
@@ -76,8 +77,14 @@ func TestFingersRestingOnTheTouchpadHoldAPage(t *testing.T) {
 	w.wheel(driver.Point{X: 150, Y: 200}, 0, 60, false)
 	w.animating = nil
 	later := time.Now().Add(200 * time.Millisecond) // long enough to rest, too short to settle
-	if w.step(v, later, true) || v.scrolling != nil {
+	w.step(v, later, true)
+	if v.scrolling != nil {
 		t.Fatal("the page settled under the resting fingers")
+	}
+	// Once the overlay scroll indicator fades out, resting fingers leave the view idle.
+	faded := v.barShown.Add(scrollbar.IndicatorHold + scrollbar.IndicatorFade)
+	if w.step(v, faded, true) || v.scrolling != nil {
+		t.Fatal("the page settled or kept ticking after the indicator faded under resting fingers")
 	}
 	w.wheelEnd()
 	if len(w.animating) != 1 {

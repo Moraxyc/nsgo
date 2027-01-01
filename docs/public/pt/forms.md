@@ -91,7 +91,43 @@ ui.NumberInput{Value: gravity.Get, OnChange: gravity.Set, Min: 0, Max: 100, Step
 
 - `CardStyle` muda o cartão; `DividerInset` ajusta os divisores.
 - `LeadingWidth`, `TileSize` e `MinHeight` dimensionam uma linha.
-- Para uma escolha única, envolva a seção em `base.RadioGroup` e dê às linhas `Role: core.RoleRadio`.
+- `TileColor` e `IconColor` colorem um ícone e seu bloco, `SymbolFunc` e `IconColorFunc` fazem com que ele siga um estado, `TitleMaxLines` e `DetailMaxLines` limitam as linhas de texto, `ValueStyle` estiliza o valor, e `Accessory: ui.FormRowAccessoryExternal` termina com uma seta uma linha que sai do app.
+- `IconVariant: ui.FormRowIconPlain` mostra o ícone em sua cor, sem bloco, como o de um estado.
+- `Menu` é o menu de contexto da linha; `SwipeLeading` e `SwipeTrailing` são as ações que um deslize revela, que os leitores de tela também oferecem. Um deslize completo executa a primeira quando ela é um `ui.SwipeActionDanger`.
+- Para uma escolha única, envolva a seção em `base.RadioGroup` e dê às linhas `Role: core.RoleRadio` e `Accessory: ui.FormRowAccessoryCheck`, uma marca na linha que está `Checked`. Em uma `ui.FormList`, omita o grupo.
+
+## Uma página de linhas
+
+`ui.FormList` é uma página de seções que rola: configurações, um formulário ou milhares de linhas agrupadas por dia. Com `ui.Adapt{System: ui.SystemAuto}`, no iOS ela é a tabela do próprio sistema, uma `UITableView`, com suas células, deslizes, menus e texto grande. Nos demais, ela tem a aparência do `ui` e constrói as linhas de um `core.Each` longo conforme elas entram na tela.
+
+```go
+ui.FormList{
+	OnRefresh: reload, Refreshing: refreshing.Get,
+	OnLoadMore: nextPage, LoadingMore: loading.Get,
+	Children: []core.Node{
+		core.Each(days.Get, func(d Day) string { return d.Name }, func(cx *core.Scope, day func() Day, _ func() int) core.Node {
+			return ui.FormSection{TitleFunc: func() string { return day().Name }, Children: []core.Node{
+				core.Each(func() []Build { return day().Builds }, func(b Build) int { return b.ID }, func(cx *core.Scope, build func() Build, _ func() int) core.Node {
+					return ui.FormRow{
+						Icon: lucide.CircleCheck, Symbol: "checkmark.circle.fill", IconVariant: ui.FormRowIconPlain, IconColor: core.ColorSuccess,
+						TitleFunc: func() string { return build().Title }, DetailFunc: func() string { return build().Branch },
+						Value:         func() string { return build().Took },
+						OnPress:       func() { open(build().ID) },
+						Menu:          []core.Node{ui.MenuItem{Text: "Copy link", Symbol: "link", OnSelect: func() { copyLink(build()) }}},
+						SwipeTrailing: []ui.SwipeAction{{Label: "Delete", Symbol: "trash", Variant: ui.SwipeActionDanger, OnPress: func() { remove(build().ID) }}},
+					}
+				}),
+			}}
+		}),
+	},
+}
+```
+
+- Seus filhos são `ui.FormSection`s, `ui.FormRow`s, quaisquer outras views e as regiões que os adicionam e removem, como `core.Each` e `core.Show`. Uma view que não é uma `ui.FormRow`, como um `ui.FormField` ou um trecho de um log, aparece no iOS dentro de uma célula, com a largura do cartão e a própria altura. Use `ui.FormRowMargin(cx)` como preenchimento lateral de uma linha sua para que os textos dela comecem e terminem onde os das outras linhas.
+- Passe `Ref` ao `Scroll` de um `ui.NavHeader` para ter um título grande. `Ref.RevealKey(id, core.RevealOptions{})` rola até a linha de um `core.Each` pela chave dela.
+- `OnLoadMore` roda perto do fim, mas não enquanto `LoadingMore` retorna true, quando um indicador aparece ali.
+- Ela mantém seu fim livre da área segura, da barra flutuante de um `ui.TabShell` e do teclado: não adicione espaçamento interno para eles.
+- Uma linha que pede o que a célula do sistema não tem, como `Leading`, `Below` ou um `Style`, mantém a aparência do `ui` dentro de sua célula.
 
 ## Validação
 
@@ -120,4 +156,4 @@ core.VStack(core.Style{Gap: 4},
 )
 ```
 
-`cx.AnimateLayout` anima a entrada da mensagem.
+`AnimateLayout` no `Ref` da view que a contém anima a entrada da mensagem.

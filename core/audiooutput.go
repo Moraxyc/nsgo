@@ -278,6 +278,15 @@ func (cx *Scope) SetAudioOutputDevice(deviceID string) error {
 		if !slices.ContainsFunc(devices, func(d AudioOutputDevice) bool { return d.ID == deviceID }) {
 			return ErrAudioNoDevice
 		}
+		chooser, ok := t.text.(driver.AudioOutputChooser)
+		if !ok {
+			chooser, ok = unwrapPlatform(t.text).(driver.AudioOutputChooser)
+		}
+		if ok {
+			if err := chooser.CheckAudioOutputChoice(); err != nil {
+				return err
+			}
+		}
 	}
 	st.outputDevice = deviceID
 	st.sendOutputDevice(t, deviceID)

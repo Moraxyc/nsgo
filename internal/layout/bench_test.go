@@ -20,6 +20,8 @@ func (n *benchNode) LayoutState() *State {
 }
 func (n *benchNode) LayoutStats() *Stats { return nil }
 
+func (n *benchNode) FirstBaseline(Size[float32]) Opt { return None }
+
 func (n *benchNode) Measure(known Size[Opt], available Size[AvailableSpace]) Size[float32] {
 	if n.textLen == 0 {
 		return Size[float32]{

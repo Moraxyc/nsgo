@@ -18,8 +18,7 @@ type Adapt struct {
 	// context menus and dropdowns as sheets from the bottom, and a
 	// CommandDialog of no fixed width.
 	Compact CompactMode
-	// System gives controls the platform's own look: a Switch is macOS's,
-	// iOS's or Android's (core.SystemSwitch).
+	// System gives controls the platform's own: a Switch is macOS's, iOS's or Android's (core.SystemSwitch), and on iOS a Button, an IconButton, a Menu, a ContextMenu, a Select, segmented Tabs, a Progress, a Meter and a Spinner are UIKit's, of Liquid Glass from iOS 26, a FormList with its FormSections and FormRows is UIKit's table, and a FormSection elsewhere has the measures and type of the system's inset grouped lists. One that asks for what UIKit's lacks, as each says, keeps ui's look.
 	System SystemMode
 }
 

@@ -9,6 +9,10 @@ public class View {
     public static final int SYSTEM_UI_FLAG_HIDE_NAVIGATION = 0x00000002;
     public static final int SYSTEM_UI_FLAG_IMMERSIVE_STICKY = 0x00001000;
 
+    public static final int VISIBLE = 0;
+    public static final int INVISIBLE = 4;
+    public static final int GONE = 8;
+
     public interface OnTouchListener {
         boolean onTouch(View v, MotionEvent event);
     }
@@ -55,6 +59,31 @@ public class View {
 
     public void setClickable(boolean clickable) {
         this.clickable = clickable;
+    }
+
+    private int visibility;
+
+    public int getVisibility() {
+        return visibility;
+    }
+
+    public void setVisibility(int visibility) {
+        this.visibility = visibility;
+        visibilityChanged(this, visibility);
+    }
+
+    void visibilityChanged(View changed, int visibility) {
+        onVisibilityChanged(changed, visibility);
+    }
+
+    protected void onVisibilityChanged(View changed, int visibility) {}
+
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        return false;
+    }
+
+    public boolean hasFocus() {
+        return focused;
     }
 
     public boolean requestFocus() {

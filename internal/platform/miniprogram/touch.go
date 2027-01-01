@@ -212,6 +212,10 @@ func (m *mounter) touch(id driver.NodeID, seq int, phase driver.GesturePhase, ch
 		t.pointers = kept
 		if len(t.pointers) == 0 {
 			t.touching = false
+			if m.blockNative(nil) {
+				// No responder outlives its touches, nor does what a long press kept for one that never claimed.
+				m.flush()
+			}
 		}
 	}
 }
@@ -319,10 +323,18 @@ func (m *mounter) shownFrame(v *view) driver.Bounds {
 }
 
 func (m *mounter) shownStyle(v *view) driver.ViewStyle {
-	if v.animated.Set != 0 {
-		return v.animated.Apply(*v.viewStyle())
+	st := *v.viewStyle()
+	if v.trans != nil {
+		var done bool
+		st, done = v.trans.At(m.currentTime())
+		if done {
+			v.trans = nil
+		}
 	}
-	return *v.viewStyle()
+	if v.animated.Set != 0 {
+		return v.animated.Apply(st)
+	}
+	return st
 }
 
 func scaleAroundCenter(size driver.Size, s float64) driver.Matrix3D {

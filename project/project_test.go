@@ -52,7 +52,7 @@ func TestLoadMissingFile(t *testing.T) {
 
 func TestWindowsRemoveOnUninstall(t *testing.T) {
 	dir := t.TempDir()
-	writeYAML(t, dir, "name: App\nwindows:\n  remove_on_uninstall: [engine, cache/pages]\n")
+	writeYAML(t, dir, "name: App\nwindows:\n  remove_on_uninstall: [engine, cache/pages]\n  remove_cache_on_uninstall: [games, WebView2]\n")
 	cfg, err := project.Load(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -60,10 +60,15 @@ func TestWindowsRemoveOnUninstall(t *testing.T) {
 	if got := cfg.Windows.RemoveOnUninstall; !slices.Equal(got, []string{"engine", "cache/pages"}) {
 		t.Fatalf("remove_on_uninstall = %q", got)
 	}
-	for _, name := range []string{"", ".", "..", "../other", "/other", "a/../b", "a//b", "a/", "a/./b", `a\b`, "C:/other", "a:b", "*.db", "a?", "foo./bar", "foo /bar", "NUL.txt", "a/com1", "CONIN$", "CONOUT$.log", "COM¹", "a/lpt³.dat"} {
-		writeYAML(t, dir, "name: App\nwindows:\n  remove_on_uninstall: ['"+name+"']\n")
-		if _, err := project.Load(dir); err == nil || !strings.Contains(err.Error(), "windows.remove_on_uninstall") {
-			t.Errorf("remove_on_uninstall %q returned %v", name, err)
+	if got := cfg.Windows.RemoveCacheOnUninstall; !slices.Equal(got, []string{"games", "WebView2"}) {
+		t.Fatalf("remove_cache_on_uninstall = %q", got)
+	}
+	for _, field := range []string{"remove_on_uninstall", "remove_cache_on_uninstall"} {
+		for _, name := range []string{"", ".", "..", "../other", "/other", "a/../b", "a//b", "a/", "a/./b", `a\b`, "C:/other", "a:b", "*.db", "a?", "foo./bar", "foo /bar", "NUL.txt", "a/com1", "CONIN$", "CONOUT$.log", "COM¹", "a/lpt³.dat"} {
+			writeYAML(t, dir, "name: App\nwindows:\n  "+field+": ['"+name+"']\n")
+			if _, err := project.Load(dir); err == nil || !strings.Contains(err.Error(), "windows."+field) {
+				t.Errorf("%s %q returned %v", field, name, err)
+			}
 		}
 	}
 }
@@ -241,6 +246,9 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if want := []string{"macos_" + arch}; !slices.Equal(cfg.Build.Targets, want) {
 		t.Errorf("Build.Targets = %v, want %v", cfg.Build.Targets, want)
+	}
+	if got := cfg.DeclaredTargets(); got != nil {
+		t.Errorf("DeclaredTargets() = %v, want none without build.targets", got)
 	}
 }
 
@@ -843,6 +851,11 @@ launch_screen:
 	}
 	if !slices.Contains(cfg.Build.Targets, "web") || !slices.Contains(cfg.Build.Targets, "macos_arm64") {
 		t.Errorf("expanded all targets missing expected entries: %v", cfg.Build.Targets)
+	}
+	expanded := cfg.Build.Targets
+	cfg.Build.Targets = []string{"web"}
+	if got := cfg.DeclaredTargets(); !slices.Equal(got, expanded) {
+		t.Errorf("DeclaredTargets() = %v after replacing Build.Targets, want %v", got, expanded)
 	}
 	if cfg.LaunchScreen == nil || cfg.LaunchScreen.Color() != 0xff14a7cd || cfg.LaunchScreen.Dark.Color() != 0xff000000 {
 		t.Errorf("LaunchScreen colors = %#x / %#x", cfg.LaunchScreen.Color(), cfg.LaunchScreen.Dark.Color())
@@ -1710,5 +1723,49 @@ func TestLoadDevIgnore(t *testing.T) {
 	writeYAML(t, appDir, "name: Demo\ndev:\n  ignore:\n    - \"  \"\n")
 	if _, err := project.Load(appDir); err == nil || !strings.Contains(err.Error(), "dev.ignore entry 1 is empty") {
 		t.Fatalf("empty dev.ignore error = %v", err)
+	}
+}
+
+func TestLoadResources(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "app")
+	for _, name := range []string{"app/resources", "shared/resources"} {
+		if err := os.MkdirAll(filepath.Join(root, filepath.FromSlash(name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "file.txt"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeYAML(t, dir, "name: App\nresources: [resources, ../shared/resources/]\n")
+	cfg, err := project.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{filepath.Join(dir, "resources"), filepath.Join(root, "shared", "resources")}; !slices.Equal(cfg.Resources, want) {
+		t.Fatalf("resources = %q, want %q", cfg.Resources, want)
+	}
+	writeYAML(t, dir, "name: App\n")
+	if cfg, err := project.Load(dir); err != nil || cfg.Resources != nil {
+		t.Fatalf("resources left out = %q, %v; want nil", cfg.Resources, err)
+	}
+
+	refused := map[string]string{
+		"[]":            "resources is empty",
+		"['']":          "blank entry",
+		"[.]":           "holds the project itself",
+		"[..]":          "holds the project itself",
+		"[../missing]":  `"../missing"`,
+		"[../file.txt]": "must be a directory",
+		"[../shared/resources, ../shared/x/../resources]": "twice",
+	}
+	if err := os.Symlink(filepath.Join(root, "shared"), filepath.Join(root, "linked")); err == nil {
+		refused["[../linked]"] = "symbolic link"
+	}
+	for list, want := range refused {
+		writeYAML(t, dir, "name: App\nresources: "+list+"\n")
+		if _, err := project.Load(dir); err == nil || !strings.HasPrefix(err.Error(), "nsgo.yaml: resources ") || !strings.Contains(err.Error(), want) {
+			t.Errorf("Load with resources: %s = %v, want %s", list, err, want)
+		}
 	}
 }

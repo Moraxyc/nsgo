@@ -685,7 +685,6 @@ func (s *surface) layoutHost() apple.LayoutHost[*view] {
 	if !s.layoutHostReady {
 		s.cachedLayoutHost = apple.LayoutHost[*view]{
 			Motions: s.motions, Ghosts: &s.ghosts,
-			ID:     func(v *view) driver.NodeID { return v.id },
 			Native: func(v *view) objc.ID { return v.native },
 			Framed: func(v *view) bool { return v.framed },
 			Frame:  func(v *view) driver.Bounds { return v.frame },
@@ -701,12 +700,9 @@ func (s *surface) layoutHost() apple.LayoutHost[*view] {
 	return s.cachedLayoutHost
 }
 
-// layoutBatch is what a batch with a layout animation tracks.
-type layoutBatch = apple.LayoutBatch
-
-// setFrame moves v to the item's frame, animating from where it shows now when the batch animates layout or the item carries a transition.
-func (s *surface) setFrame(v *view, it *driver.MountItem, lb *layoutBatch) {
-	s.layoutHost().SetFrame(v, it, lb)
+// setFrame moves v to the item's frame, animating from where it shows now when the item carries a transition.
+func (s *surface) setFrame(v *view, it *driver.MountItem) {
+	s.layoutHost().SetFrame(v, it)
 }
 
 // place sets v's frame and what follows it.
@@ -752,19 +748,19 @@ func (v *view) place(f driver.Bounds) {
 	}
 }
 
-// appear starts v appearing, as the batch that created it animates.
-func (s *surface) appear(v *view, lb *layoutBatch, parent driver.NodeID) {
-	s.layoutHost().Appear(v, lb, parent)
+// appear starts v, inserted, appearing on tr, unless nil.
+func (s *surface) appear(v *view, tr *driver.LayoutTransition) {
+	s.layoutHost().Appear(v, tr)
 }
 
-// match moves v, which the batch created, from where old, which it deletes, shows in v's parent, on the batch's Update rather than appearing, and hides old at once (driver.ItemMatch).
-func (s *surface) match(v, old *view, lb *layoutBatch) {
-	s.layoutHost().Match(v, old, lb)
+// match moves v, which the batch created, from where old, which it deletes, shows in v's parent, on tr rather than appearing, and hides old at once (driver.ItemMatch).
+func (s *surface) match(v, old *view, tr *driver.LayoutTransition) {
+	s.layoutHost().Match(v, old, tr)
 }
 
-// vanish keeps a deleted view's native in place, fading or shrinking it away, unless an ancestor the batch deleted already does. It reports whether it kept the view.
-func (s *surface) vanish(v *view, lb *layoutBatch) bool {
-	return s.layoutHost().Vanish(v, lb)
+// vanish keeps a deleted view's native in place, fading or shrinking it away on tr, unless nil. It reports whether it kept the view.
+func (s *surface) vanish(v *view, tr *driver.LayoutTransition) bool {
+	return s.layoutHost().Vanish(v, tr)
 }
 
 // inGhost reports whether native is inside a view going away, which keeps its subviews until it goes.

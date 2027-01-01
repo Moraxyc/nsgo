@@ -20,7 +20,7 @@ func Root(cx *core.Scope) core.Node {
 
 - `Touch` makes buttons 40, 44 and 48 points tall, fields as tall as a default button and form rows at least 48 points. `ui.TouchAuto` applies it on touch screens, in a phone's browser too.
 - `Compact` opens dialogs, menus and pickers as sheets from the bottom. `ui.CompactAuto` applies it while the window is narrower than 600 points.
-- `System` shows the platform's own switch. `ui.SystemAuto` applies it on macOS and iOS; `ui.SystemOn` adds Android.
+- `System` shows the platform's own switch. `ui.SystemAuto` applies it on macOS and iOS; `ui.SystemOn` adds Android. On iOS, buttons, menus, selects, segmented tabs, progress bars, meters and spinners are UIKit's own too, of Liquid Glass from iOS 26, a `ui.FormList` is its table ([a page of rows](forms.md#a-page-of-rows)), and form sections elsewhere have its measures; a control that asks for what UIKit's lacks, such as a searchable select, keeps ui's look. `Symbol` beside an `Icon` names the SF Symbol they show in its place, such as `ui.Button{Icon: lucide.Share, Symbol: "square.and.arrow.up"}`.
 - Each way is off unless set; `ui.TouchOn` and `ui.CompactOn` apply it on every device. A deeper `SetAdapt` sets its own subtree's; change `ui.AdaptOf(cx)` to change one way.
 
 ## Actions

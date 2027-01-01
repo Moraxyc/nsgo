@@ -22,6 +22,8 @@ type BackgroundRefreshHost struct {
 	Cancel func() error
 	// Notify shows n, or schedules it for its At, outside any surface, and reports whether the system took it; it waits no longer than ctx.
 	Notify func(ctx context.Context, n Notification) (bool, error)
+	// CloseNotification removes the notification called id outside any surface; nil where the platform has no way to.
+	CloseNotification func(id string) error
 	// DataDir returns the app's data directory, the same one core.Scope.DataDir returns; "" when none.
 	DataDir func() string
 	// Store returns the app's *core.Store, the same one core.Scope.Storage uses; nil leaves core.BackgroundRefresh.Storage with an in-memory store.

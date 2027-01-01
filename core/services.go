@@ -3,6 +3,7 @@ package core
 import (
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -187,7 +188,7 @@ func (cx *Scope) ClearTextSelection() {
 
 // ClipboardOptions say how SetClipboard puts its text on the clipboard.
 type ClipboardOptions struct {
-	// HTML is the same content with its formatting, which goes on the clipboard beside the text, for the apps pasted into to take the one they can: a rich text editor the HTML and a plain field the text. HarmonyOS, mini programs and the terminal put the text alone.
+	// HTML is the same content with its formatting, which goes on the clipboard beside the text, for the apps pasted into to take the one they can: a rich text editor the HTML and a plain field the text. Mini programs and the terminal put the text alone.
 	HTML string
 	// Sensitive marks the text a secret, such as a password or a token: clipboard history, clipboard managers, other devices and the system's previews of it leave it out where the platform has a way to say so. iOS keeps it on the device (UIPasteboard's local-only option); macOS marks it concealed and transient (nspasteboard.org's types) and keeps it off other devices (Universal Clipboard); Android marks it sensitive (ClipDescription.EXTRA_IS_SENSITIVE, which Android 13 and later honor); Windows keeps it out of the clipboard's history, its cloud sync and clipboard monitors; Linux sets x-kde-passwordManagerHint, which KDE's Klipper and other managers honor. The web, HarmonyOS and mini programs put it on the clipboard unmarked.
 	Sensitive bool
@@ -957,7 +958,7 @@ type PickFilesOptions struct {
 	// MaxPicked).
 	Multiple bool
 	Limit    int
-	// Types are the files offered: media types (application/pdf), families (image/*) and extensions (.zip); none offers every file.
+	// Types are the files offered: media types (application/pdf), families (image/*) and extensions (.zip); none offers every file, but no packages. On macOS an extension offers packages too (.app), whose Path is a folder.
 	Types []string
 	// TypesName names Types in the type menu of the pickers that have one, Windows' and Linux's; "" shows the English "Files", or on Windows "All files" where every file is offered.
 	TypesName string
@@ -1217,7 +1218,8 @@ func (cx *Scope) ReleaseDirectory(token string, done func(err error)) {
 	})
 }
 
-// SaveOptions say what SaveFile saves: the file at Path, or else Data.
+// SaveOptions say what SaveFile saves: SourceURI, Path, Open, or Data (in that
+// order of precedence).
 type SaveOptions struct {
 	// Name is the file name the dialog suggests; Path's when empty.
 	Name string
@@ -1240,8 +1242,23 @@ type SaveOptions struct {
 	// dialog on macOS, Windows, Linux and iOS. An empty or unusable path
 	// leaves the choice to the system.
 	Start string
-	Path  string
-	Data  []byte
+	// SourceURI names an existing readable file URI to stream directly to the
+	// chosen destination without staging a full copy. On Android it accepts a
+	// content:// URI (such as from Directory.MediaURI) that the runtime copies
+	// directly from ContentResolver to the destination stream. On macOS, iOS,
+	// Windows, Linux and Android it also accepts a local file:// URL (such as
+	// from Directory.MediaURI on desktops and iOS). Other schemes and content
+	// URIs off Android fail with an error.
+	SourceURI string
+	Path      string
+	// Open opens a streaming source on demand off the engine goroutine and
+	// SaveFile closes the returned reader once writing finishes. On macOS,
+	// Windows, Linux and browsers supporting showSaveFilePicker, Open is called
+	// only after the user picks a destination (and Accept approves it), so
+	// cancelling leaves the source unopened. On Android, prefer SourceURI for
+	// files inside a picked Directory to avoid staging through cache.
+	Open func() (io.ReadCloser, error)
+	Data []byte
 	// Preflight asks the platform to check the chosen destination before saving.
 	// Setting Accept also requests this check.
 	Preflight bool
@@ -1261,19 +1278,19 @@ type SaveOptions struct {
 // was saved, false with no error when they cancelled, and on desktops
 // the path it was saved at, which an app saves to directly next time. A
 // save that fails leaves nothing where the user chose, or the file that
-// was there. The web has no files on disk, so it saves Data: a save
+// was there. The web has no files on disk, so it saves Data or Open: a save
 // picker where the browser has one, else a download, which counts as
 // saved. An iOS or HarmonyOS save requiring preflight reports an error.
 func (cx *Scope) SaveFile(o SaveOptions, done func(saved bool, path string, err error)) {
-	cx.saveFile(o, done, false, false)
+	cx.saveFile(o, done, saveTargetFile)
 }
 
 // ChooseSaveDestination shows the system's save dialog as SaveFile does
 // but writes nothing, for an app that writes the file itself, such as a
 // download that shows its own progress. done gets the path the user chose,
 // having confirmed replacing any file there, or "" when they cancelled.
-// It ignores o.Path and o.Data. Only macOS, Windows and Linux answer a
-// path; elsewhere done gets an Unavailable error.
+// It ignores o.SourceURI, o.Path, o.Open and o.Data. Only macOS, Windows
+// and Linux answer a path; elsewhere done gets an Unavailable error.
 func (cx *Scope) ChooseSaveDestination(o SaveOptions, done func(path string, err error)) {
 	cx.saveFile(o, func(chosen bool, path string, err error) {
 		if done == nil {
@@ -1283,7 +1300,7 @@ func (cx *Scope) ChooseSaveDestination(o SaveOptions, done func(path string, err
 			path = ""
 		}
 		done(path, err)
-	}, false, true)
+	}, saveTargetChoose)
 }
 
 // PhotoSaveOptions implements mobile.PhotoSaveOptions.
@@ -1298,10 +1315,36 @@ type PhotoSaveOptions struct {
 // WRITE_EXTERNAL_STORAGE manifest permission; later Android needs none.
 // The callback runs on the engine goroutine after the library finishes.
 func (cx *Scope) SavePhoto(o PhotoSaveOptions, done func(saved bool, path string, err error)) {
-	cx.saveFile(SaveOptions{Name: o.Name, MIME: o.MIME, Path: o.Path, Data: o.Data}, done, true, false)
+	cx.saveFile(SaveOptions{Name: o.Name, MIME: o.MIME, Path: o.Path, Data: o.Data}, done, saveTargetPhoto)
 }
 
-func (cx *Scope) saveFile(o SaveOptions, done func(saved bool, path string, err error), photo, chooseOnly bool) {
+// VideoSaveOptions implements mobile.VideoSaveOptions.
+// SourceURI supplies an Android content:// URI (such as from Directory.MediaURI)
+// to stream directly without copying to disk; otherwise Path supplies a local
+// video file, or Data supplies its encoded bytes.
+type VideoSaveOptions struct {
+	Name, MIME, Path, SourceURI string
+	Data                        []byte
+}
+
+// SaveVideo implements mobile.SaveVideo for Photos on iOS and MediaStore.Video on Android.
+// iOS needs NSPhotoLibraryAddUsageDescription. Android 28 needs the
+// WRITE_EXTERNAL_STORAGE manifest permission; later Android needs none.
+// The callback runs on the engine goroutine after the library finishes.
+func (cx *Scope) SaveVideo(o VideoSaveOptions, done func(saved bool, path string, err error)) {
+	cx.saveFile(SaveOptions{Name: o.Name, MIME: o.MIME, Path: o.Path, SourceURI: o.SourceURI, Data: o.Data}, done, saveTargetVideo)
+}
+
+type saveTarget uint8
+
+const (
+	saveTargetFile saveTarget = iota
+	saveTargetChoose
+	saveTargetPhoto
+	saveTargetVideo
+)
+
+func (cx *Scope) saveFile(o SaveOptions, done func(saved bool, path string, err error), target saveTarget) {
 	answer := func(saved bool, path string, err error) {
 		if done != nil {
 			done(saved, path, err)
@@ -1311,6 +1354,9 @@ func (cx *Scope) saveFile(o SaveOptions, done func(saved bool, path string, err 
 	if t == nil || cx.denied(servicePicker, "") {
 		return
 	}
+	photo := target == saveTargetPhoto
+	video := target == saveTargetVideo
+	chooseOnly := target == saveTargetChoose
 	if chooseOnly {
 		switch cx.Env().hostUntracked() {
 		case OSMacOS, OSWindows, OSLinux:
@@ -1318,22 +1364,59 @@ func (cx *Scope) saveFile(o SaveOptions, done func(saved bool, path string, err 
 			answer(false, "", Unavailable(driver.NoSaveDestination))
 			return
 		}
-		o.Path, o.Data = "", nil
+		o.SourceURI, o.Path, o.Open, o.Data = "", "", nil, nil
 	}
-	if photo {
+	if photo || video {
 		host := cx.Env().hostUntracked()
 		idiom := cx.Env().idiom.GetUntracked()
 		if (host != OSIOS && host != OSAndroid) || idiom == IdiomWatch || idiom == IdiomTV {
-			answer(false, "", errors.New("photo library saving is available on iOS and Android"))
+			if video {
+				answer(false, "", errors.New("video library saving is available on iOS and Android"))
+			} else {
+				answer(false, "", errors.New("photo library saving is available on iOS and Android"))
+			}
 			return
 		}
-		if o.Path == "" && len(o.Data) == 0 {
-			answer(false, "", errors.New("the photo has no image data"))
+		if video && o.SourceURI != "" {
+			if host != OSAndroid {
+				answer(false, "", errors.New("video source URIs are supported on Android only"))
+				return
+			}
+			if !strings.HasPrefix(o.SourceURI, "content://") || len(o.SourceURI) <= len("content://") {
+				answer(false, "", errors.New("the video source URI must be a content URI"))
+				return
+			}
+			o.Path, o.Open, o.Data = "", nil, nil
+		} else if o.Path == "" && len(o.Data) == 0 {
+			if video {
+				answer(false, "", errors.New("the video has no video data"))
+			} else {
+				answer(false, "", errors.New("the photo has no image data"))
+			}
 			return
 		}
 	}
-	r := driver.SaveRequest{Photo: photo, ChooseOnly: chooseOnly, Name: o.Name, MIME: o.MIME, Path: o.Path, Data: o.Data, Preflight: o.Preflight || o.Accept != nil}
-	if !photo {
+	r := driver.SaveRequest{Photo: photo, Video: video, ChooseOnly: chooseOnly, Name: o.Name, MIME: o.MIME, Preflight: o.Preflight || o.Accept != nil}
+	switch {
+	case o.SourceURI != "":
+		srcURI, srcPath, err := parseSaveSourceURI(o.SourceURI, cx.Env().hostUntracked())
+		if err != nil {
+			answer(false, "", err)
+			return
+		}
+		r.SourceURI, r.Path = srcURI, srcPath
+	case o.Path != "":
+		if _, err := os.Stat(o.Path); err != nil {
+			answer(false, "", err)
+			return
+		}
+		r.Path = o.Path
+	case o.Open != nil:
+		r.Opener = o.Open
+	default:
+		r.Data = o.Data
+	}
+	if !photo && !video {
 		r.Types = normalizeFileTypes(o.Types)
 		r.TypesName = o.TypesName
 		r.Title, r.Button = o.Title, o.Button
@@ -1349,12 +1432,6 @@ func (cx *Scope) saveFile(o SaveOptions, done func(saved bool, path string, err 
 	if filepath.IsAbs(o.Start) {
 		r.Start = o.Start
 	}
-	if r.Path != "" {
-		if _, err := os.Stat(r.Path); err != nil {
-			answer(false, "", err)
-			return
-		}
-	}
 	if i := strings.LastIndexAny(r.Name, `/\`); i >= 0 {
 		r.Name = r.Name[i+1:]
 	}
@@ -1367,11 +1444,15 @@ func (cx *Scope) saveFile(o SaveOptions, done func(saved bool, path string, err 
 	if r.MIME == "" {
 		r.MIME = driver.MIMEForFile(r.Name)
 	}
-	if photo {
+	if photo || video {
 		mime, _, _ := strings.Cut(r.MIME, ";")
 		r.MIME = strings.ToLower(strings.TrimSpace(mime))
-		if !strings.HasPrefix(r.MIME, "image/") {
+		if photo && !strings.HasPrefix(r.MIME, "image/") {
 			answer(false, "", errors.New("the photo must have an image media type"))
+			return
+		}
+		if video && !strings.HasPrefix(r.MIME, "video/") {
+			answer(false, "", errors.New("the video must have a video media type"))
 			return
 		}
 	}
@@ -1418,6 +1499,41 @@ func (cx *Scope) saveFile(o SaveOptions, done func(saved bool, path string, err 
 		}
 		t.waits[id] = w
 	}
+}
+
+func parseSaveSourceURI(raw string, host OS) (sourceURI, path string, err error) {
+	if strings.HasPrefix(raw, "content://") {
+		if host != OSAndroid {
+			return "", "", errors.New("core: content URIs are supported on Android only")
+		}
+		u, err := parseFileURL(raw)
+		if err != nil || u.Scheme != "content" || u.Host == "" {
+			return "", "", errors.New("core: a save SourceURI must be a valid content URI")
+		}
+		return raw, "", nil
+	}
+	if strings.HasPrefix(raw, "file:") {
+		if host == OSWeb {
+			return "", "", errors.New("core: file URLs are not supported on the web")
+		}
+		u, err := parseFileURL(raw)
+		if err != nil {
+			return "", "", err
+		}
+		p, err := localPath(u)
+		if err != nil {
+			return "", "", err
+		}
+		info, err := os.Stat(p)
+		if err != nil {
+			return "", "", err
+		}
+		if info.IsDir() {
+			return "", "", fmt.Errorf("core: %q is a folder", p)
+		}
+		return "", p, nil
+	}
+	return "", "", errors.New("core: a save SourceURI must be a content URI or local file URL")
 }
 
 // resolveShared returns f as the platform hands it on, with an absolute

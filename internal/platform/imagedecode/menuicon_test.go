@@ -73,3 +73,27 @@ func TestFitPremultipliedPreservesAspectAndCenters(t *testing.T) {
 		t.Fatalf("center = %v, want [200 10 20 255]", dst[mid:mid+4])
 	}
 }
+
+func TestUnpremulLUTAndTintExactParity(t *testing.T) {
+	for a := 1; a < 255; a++ {
+		e := unpremulLUT[a]
+		au := uint32(a)
+		for c := range 256 {
+			got := uint8(min((uint64(c)*e.mul+e.bias)>>24, 255))
+			want := uint8(min((uint32(c)*255+au/2)/au, 255))
+			if got != want {
+				t.Fatalf("unpremul(c=%d, a=%d) = %d, want %d", c, a, got, want)
+			}
+		}
+	}
+	for c := range uint32(256) {
+		for a := range uint32(256) {
+			x := c*a + 127
+			got := byte((x + 1 + (x >> 8)) >> 8)
+			want := byte((c*a + 127) / 255)
+			if got != want {
+				t.Fatalf("premul(c=%d, a=%d) = %d, want %d", c, a, got, want)
+			}
+		}
+	}
+}

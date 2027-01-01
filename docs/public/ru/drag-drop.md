@@ -61,6 +61,7 @@ core.View{
 
 - Другое приложение копирует файлы; `DragFilesMove` позволяет ему их перемещать.
 - `OnDragFilesEnd` сообщает `core.DragCopied`, `DragMoved`, `DragLinked` или `DragCancelled`.
-- Телефоны и веб это игнорируют.
+- На iOS перетаскивание начинается, когда представление удерживают и затем двигают; другое приложение всегда копирует, а `IOS.LoadDragFile` записывает файл, лишь когда оно его запросит.
+- Android и веб это игнорируют.
 
 Тестируйте через `app.DragFilesOut("id:recording", core.DragCopied)`.

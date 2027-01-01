@@ -3,6 +3,7 @@
 package macos
 
 import (
+	"math"
 	"testing"
 
 	"github.com/ebitengine/purego/objc"
@@ -41,6 +42,11 @@ func TestHitTestsFollowLayerTransforms(t *testing.T) {
 		}
 		if got := hitView(root, root.native, apple.CGPoint{X: 115, Y: 115}, false); got == child.native {
 			t.Error("old layout position still hits child")
+		}
+		for _, p := range []apple.CGPoint{{}, {X: 20}, {X: 7, Y: 13}} {
+			if got := child.windowPoint(child.outOfView(p)); math.Hypot(got.X-p.X, got.Y-p.Y) > 1e-3 {
+				t.Errorf("%v went out of the view and back to %v", p, got)
+			}
 		}
 		// A clip, or children never transformed, keep the search to the bounds.
 		parent.transformedKids = false

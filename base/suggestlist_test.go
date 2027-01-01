@@ -282,3 +282,42 @@ func TestSuggestListTriggers(t *testing.T) {
 		t.Fatalf("accepted %v, want %v", got, want)
 	}
 }
+
+// TestSuggestListTakesSeveral accepts rows with the command key down, by Return and by a press: each goes before the trigger, and the query stays open until a row is accepted without it.
+func TestSuggestListTakesSeveral(t *testing.T) {
+	for _, tc := range []struct {
+		env core.Environment
+		mod core.Modifiers
+	}{{suggestDesktop, core.Modifiers{Platform: true}}, {core.Environment{OS: core.OSLinux, Idiom: core.IdiomDesktop}, core.Modifiers{Control: true}}} {
+		asked := 0
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			s := core.NewSuggest(cx, core.SuggestOptions{})
+			value := core.NewSignal(cx, "")
+			return core.View{Children: []core.Node{
+				core.Input{TestID: "f", Label: "To", Suggest: s, Value: value.Get, OnChange: value.Set},
+				base.SuggestList{Suggest: s, Several: true, TestID: "people", PopupStyle: core.Style{Width: core.Pt(200)}, ItemStyle: core.Style{Height: core.Pt(30)}, Items: func(string) []base.SuggestItem {
+					asked++
+					return []base.SuggestItem{{ID: "al", Label: "alice", Insert: "@alice "}, {ID: "bo", Label: "bob", Insert: "@bob "}, {ID: "co", Label: "cora", Insert: "@cora "}}
+				}},
+			}}
+		}, nsgotest.Environment(tc.env))
+		app.Type("id:f", "é @")
+		check := func(step, text string, caret int, open bool) {
+			t.Helper()
+			if v := app.Find("id:f"); v.Text != text || v.Selection.Start != caret || v.Selection.End != caret || app.Exists("id:people") != open {
+				t.Fatalf("%s: text %q, selection %v, list shown %v", step, v.Text, v.Selection, app.Exists("id:people"))
+			}
+		}
+		app.Key("mod+enter")
+		check("the first row", "é @alice @", 10, true)
+		app.PressWith("role:option bob", tc.mod)
+		check("the pressed row", "é @alice @bob @", 15, true)
+		if asked != 1 {
+			t.Fatalf("the rows of one query were asked for %d times", asked)
+		}
+		app.Type("id:f", "c")
+		check("typing on", "é @alice @bob @c", 16, true)
+		app.Key("enter")
+		check("Return alone", "é @alice @bob @alice ", 21, false)
+	}
+}

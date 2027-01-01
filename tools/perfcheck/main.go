@@ -201,7 +201,7 @@ func run(root string, args []string, out io.Writer) error {
 		device := fs.String("device", "", "adb device serial (defaults to the sole online device)")
 		profile := fs.String("profile", "android-device-120hz", "Android profile ID from perf-budgets.yaml")
 		workload := fs.String("workload", "list-variable-fling", "workload ID from perf-budgets.yaml")
-		pkg := fs.String("package", "", "Android package ID (defaults to dev.oneo.nsgo.gallery.nsgotest)")
+		pkg := fs.String("package", "", "Android package ID (defaults to dev.nsgo.gallery.nsgotest)")
 		outDir := fs.String("out-dir", "", "output directory for raw traces, JSON reports, and summary.md")
 		comparator := fs.String("comparator", "", "optional comparator name (nsh or recyclerview) driven via adb input swipe")
 		durationSec := fs.Int("duration", 0, "override workload capture duration in seconds")

@@ -257,6 +257,48 @@ func TestScrollGivesTheKeyboardsRoomBack(t *testing.T) {
 	})
 }
 
+// A scroll view that starts zoomed out shows its content at that scale, in the middle, as large as the scale makes it: with a larger content size a drag would move it rather than the pages around it.
+func TestScrollStartsAtItsZoomScale(t *testing.T) {
+	onMainSync(func() {
+		window := objc.ID(apple.Class("UIWindow")).Send(selAlloc).Send(sel("initWithFrame:"), apple.Rect(0, 0, 400, 800))
+		defer window.Send(selRelease)
+		s := &surface{native: window, animator: driver.NewAnimator(nil), accessories: map[driver.NodeID]*view{}}
+		v := s.create(driver.KindScroll, 1)
+		s.views, s.root = []*view{nil, v}, 1
+		defer s.delete(v, false)
+		window.Send(selAddSubview, v.native)
+
+		v.configureScroll(&driver.ScrollConfig{MinZoomScale: 0.25, MaxZoomScale: 3, ZoomScale: 0.25, CenterContent: true})
+		v.setContent(driver.Size{Width: 1600, Height: 2400})
+		v.frame.Size = driver.Size{Width: 400, Height: 800}
+		v.native.Send(selSetFrame, apple.Rect(0, 0, 400, 800))
+		s.pullBackResizedScrolls()
+
+		if z := objc.Send[float64](v.native, selZoomScale); z != 0.25 {
+			t.Fatalf("zoom scale = %v, want 0.25", z)
+		}
+		if size := objc.Send[apple.CGSize](v.native, sel("contentSize")); size != (apple.CGSize{Width: 400, Height: 600}) {
+			t.Errorf("content size = %+v, want 400 by 600", size)
+		}
+		if at := objc.Send[apple.CGPoint](v.sc.zoom, sel("center")); at != (apple.CGPoint{X: 200, Y: 400}) {
+			t.Errorf("content is centered on %+v, want the middle of the view", at)
+		}
+
+		// The turned screen fits the content at another scale, with other limits.
+		v.configureScroll(&driver.ScrollConfig{MinZoomScale: 0.125, MaxZoomScale: 3, ZoomScale: 0.125, CenterContent: true})
+		v.frame.Size = driver.Size{Width: 800, Height: 300}
+		v.native.Send(selSetFrame, apple.Rect(0, 0, 800, 300))
+		s.resizedScrolls = append(s.resizedScrolls, v)
+		s.pullBackResizedScrolls()
+		if size := objc.Send[apple.CGSize](v.native, sel("contentSize")); size != (apple.CGSize{Width: 200, Height: 300}) {
+			t.Errorf("content size after a rotation = %+v, want 200 by 300", size)
+		}
+		if at := objc.Send[apple.CGPoint](v.sc.zoom, sel("center")); at != (apple.CGPoint{X: 400, Y: 150}) {
+			t.Errorf("content is centered on %+v after a rotation, want the middle of the view", at)
+		}
+	})
+}
+
 func TestZoomableScrollKeepsOffscreenCanvasBackingStore(t *testing.T) {
 	onMainSync(func() {
 		host := objc.ID(apple.Class("UIView")).Send(selNew)

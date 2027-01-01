@@ -767,3 +767,120 @@ func BenchmarkSentPropsWithTooltip(b *testing.B) {
 	}
 	_ = sink
 }
+
+func BenchmarkTooltipDescriptionsIncrementalDirty(b *testing.B) {
+	var anchors [20]*node
+	tree := benchTree(b, Size{Width: 800, Height: 600}, func(cx *Scope) Node {
+		children := make([]Node, 100)
+		for i := range 100 {
+			children[i] = View{
+				TestID:  fmt.Sprintf("tip-%d", i),
+				Tooltip: Text{Content: fmt.Sprintf("Perform action %d", i)},
+				Children: []Node{
+					View{
+						Children: []Node{
+							View{Label: fmt.Sprintf("Action %d", i), Role: RoleButton, OnPress: func(PressEvent) {}},
+						},
+					},
+				},
+			}
+		}
+		return View{Children: children}
+	})
+	tree.Commit()
+	for i := range anchors {
+		anchors[i] = findNodeByTestID(tree.view, fmt.Sprintf("tip-%d", i))
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		for _, a := range anchors {
+			tree.queueDirtyTooltip(a)
+		}
+		tree.updateTooltipDescriptions()
+	}
+}
+
+func BenchmarkTooltipTargetsAndText(b *testing.B) {
+	tree := benchTree(b, Size{Width: 800, Height: 600}, func(cx *Scope) Node {
+		return View{
+			TestID:  "anchor",
+			Tooltip: Text{Content: "Copy message to clipboard"},
+			Children: []Node{
+				View{Children: []Node{
+					View{Label: "Copy", Role: RoleButton, OnPress: func(PressEvent) {}},
+				}},
+			},
+		}
+	})
+	tree.Commit()
+	anchor := findNodeByTestID(tree.view, "anchor")
+	content := anchor.tip.content
+
+	b.Run("TooltipTargets", func(b *testing.B) {
+		var sink []*node
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			sink = tooltipTargets(anchor)
+		}
+		_ = sink
+	})
+
+	b.Run("TooltipText", func(b *testing.B) {
+		var sink string
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			sink = tooltipText(content)
+		}
+		_ = sink
+	})
+}
+
+func TestTooltipUpdateSteadyStateZeroAllocs(t *testing.T) {
+	h := newHost(t, Size{Width: 600, Height: 400}, func(cx *Scope) Node {
+		children := make([]Node, 16)
+		for i := range children {
+			children[i] = View{
+				TestID:  fmt.Sprintf("tip-%d", i),
+				Tooltip: Text{Content: fmt.Sprintf("Perform action %d", i)},
+				Children: []Node{
+					View{Children: []Node{
+						View{Label: fmt.Sprintf("Action %d", i), Role: RoleButton, OnPress: func(PressEvent) {}},
+					}},
+				},
+			}
+		}
+		return View{Children: children}
+	})
+	h.tree.rt.checkCommits = false
+	h.commit()
+	anchor := findNodeByTestID(h.tree.view, "tip-0")
+	if anchor == nil || anchor.tip == nil {
+		t.Fatal("missing tooltip anchor")
+	}
+
+	incAllocs := testing.AllocsPerRun(100, func() {
+		h.tree.queueDirtyTooltip(anchor)
+		h.tree.updateTooltipDescriptions()
+	})
+	if incAllocs != 0 {
+		t.Fatalf("incremental updateTooltipDescriptions allocated %.1f allocs/run, want 0", incAllocs)
+	}
+
+	fullAllocs := testing.AllocsPerRun(100, func() {
+		h.tree.tooltipsDirty = true
+		h.tree.updateTooltipDescriptions()
+	})
+	if fullAllocs != 0 {
+		t.Fatalf("full-sweep updateTooltipDescriptions allocated %.1f allocs/run, want 0", fullAllocs)
+	}
+
+	textAllocs := testing.AllocsPerRun(100, func() {
+		_ = tooltipText(anchor.tip.content)
+	})
+	if textAllocs != 0 {
+		t.Fatalf("tooltipText allocated %.1f allocs/run, want 0", textAllocs)
+	}
+}

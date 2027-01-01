@@ -101,7 +101,7 @@ public final class WebMissingCheck {
                 Protocol.WEB_POST_MESSAGE, Protocol.WEB_INJECT_JAVASCRIPT, Protocol.WEB_LOAD};
         for (int command : commands) node.command(command, "https://app.example/", "", "");
         node.decideDownload("1", "/tmp/file");
-        node.leaveFullScreen();
+        node.leaveFullScreen(false);
         node.appearance(false, false);
         check(node.checkpoint(true) == null, "a placeholder has a checkpoint");
         String[] error = {null};

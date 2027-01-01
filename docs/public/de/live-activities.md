@@ -13,6 +13,7 @@ Eine Live Activity verfolgt etwas, während es geschieht, etwa eine Lieferung od
 live_activities:
   enabled: true
   # frequent_updates: true   # iOS: more updates than the system's budget, as the user allows
+  # push: false              # iOS: only the app updates its activities, no server does, so nsgo sign leaves the push capability out
 ```
 
 ## Starten, aktualisieren und beenden

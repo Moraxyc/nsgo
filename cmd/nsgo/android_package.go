@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -49,6 +50,13 @@ func packageAndroid(ctx context.Context, p *project, from, arch, exe, out string
 	app, native, err := readAndroidPayload(p, from, target, abi, exe, out)
 	if err != nil {
 		return "", err
+	}
+	bundled := make([]string, len(native))
+	for i, f := range native {
+		bundled[i] = path.Base(f.Name)
+	}
+	if err := checkPackageAndroidCgoDeps(app, exe, target, bundled); err != nil {
+		return "", fmt.Errorf("package: %w", err)
 	}
 	files = append(append(files, apk.File{Name: "lib/" + abi + "/libnsgo.so", Data: app}), native...)
 	if files, err = appendAndroidResources(p, files, ""); err != nil {

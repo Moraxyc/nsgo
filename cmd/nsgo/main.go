@@ -14,8 +14,8 @@
 //	                                                      run the packages' or app's tests or benchmarks, or a
 //	                                                      plugin's entry with the steps of standard input,
 //	                                                      headless or on a platform
-//	nsgo check [-target T] [-jobs N] [-format human|json] [dir]
-//	                                                      vet the app, warn on unknown classes and run its plugins' checks
+//	nsgo check [-target T] [-jobs N] [-format human|json] [dir | dir/... ...]
+//	                                                      vet the app or package trees, warn on unknown classes and platform capability gaps, and run their plugins' checks
 //	nsgo i18n  [-source L] [dir]                         check catalogs and write their Go code
 //	nsgo licenses [-target T] [-o FILE] [-overlay DIR] [dir]
 //	                                                     write the app's third-party license notices, with -o FILE (or standard output)
@@ -111,7 +111,9 @@
 // dir is the app's directory, holding nsgo.yaml and its main package; it
 // defaults to the current directory, and may end in /..., as go's
 // patterns do. check also takes a directory without nsgo.yaml, such as a
-// library or a module's root, and vets every package under it. Headless,
+// library or a module's root, and vets every package under it; several
+// paths before its flags are checked together when they share a module,
+// and in turn otherwise. Headless,
 // test takes Go package patterns relative to the working directory (a
 // directory names its own package, /... its tree, none tests ./...); a
 // single app directory (with nsgo.yaml), a directory in another Go
@@ -358,7 +360,12 @@ func runCheckCommand(ctx context.Context, args []string) error {
 	target := fs.String("target", "", "vet for these comma-separated `targets` instead of the host (all for available Go/Xcode targets; a bare OS such as windows vets both its architectures)")
 	jobs := fs.Int("jobs", 0, "vet up to `n` targets at once, splitting the CPUs' compile workers among them (default: half the CPUs)")
 	format := fs.String("format", "human", "output format: `human` (default) or `json` (one JSON document on stdout)")
-	if err := parseCommand(fs, args, 1); err != nil {
+	fs.Usage = func() {
+		fmt.Fprintf(fs.Output(), "usage: %s check [flags] [dir | dir/... ...]\n\nChecks each path's directory tree, or dir/... tree, vetting all its packages (default the current directory). Several paths in one module are checked together; paths in different modules in turn.\n\n", nsgoCommand())
+		fs.PrintDefaults()
+	}
+	paths, err := parseCheckPaths(fs, args)
+	if err != nil {
 		return err
 	}
 	fmtMode, err := parseCheckFormat(*format)
@@ -369,20 +376,14 @@ func runCheckCommand(ctx context.Context, args []string) error {
 		col := newCheckCollector()
 		stopCapture := beginWarningCapture()
 		ctx = withCheckCollector(ctx, col)
-		dir := treeOf(fs.Arg(0))
-		if dir != "" {
-			col.setRoot(dir)
+		if len(paths) == 1 {
+			if dir := treeOf(paths[0]); dir != "" {
+				col.setRoot(dir)
+			}
 		} else if wd, wdErr := os.Getwd(); wdErr == nil {
 			col.setRoot(wd)
 		}
-		p, loadErr := loadOrDir(dir)
-		var checkErr error
-		if loadErr != nil {
-			checkErr = loadErr
-		} else {
-			col.setRoot(p.Dir)
-			checkErr = check(ctx, p, *target, *jobs)
-		}
+		checkErr := checkPaths(ctx, paths, *target, *jobs)
 		warnings := stopCapture()
 		rep, writeErr := col.writeJSON(os.Stdout, warnings, checkErr)
 		if writeErr != nil {
@@ -393,11 +394,7 @@ func runCheckCommand(ctx context.Context, args []string) error {
 		}
 		return nil
 	}
-	p, err := loadOrDir(treeOf(fs.Arg(0)))
-	if err != nil {
-		return err
-	}
-	return check(ctx, p, *target, *jobs)
+	return checkPaths(ctx, paths, *target, *jobs)
 }
 
 func runI18nCommand(ctx context.Context, args []string) error {
@@ -613,7 +610,7 @@ func usage() {
   nsgo fetch -target all|T,...
   nsgo serve [-addr host:port] [-header 'Name: value' ...] [-open] dir
   nsgo test  [-v] [-run REGEXP] [-bench REGEXP] [-failfast] [-race] [-count N] [-cover] [-junit FILE] [-trace] [-target macos|windows|linux|web|ios_simulator|tvos_simulator|android [-fps]] [packages... | dir | entry < steps] [-- go test flags]
-  nsgo check [-target all|macos_arm64,windows_x64,linux_x64,ios,web,...] [dir]
+  nsgo check [-target all|macos_arm64,windows_x64,linux_x64,ios,web,...] [dir | dir/... ...]
   nsgo i18n  [-source L] [dir]
   nsgo licenses [-target T] [-o FILE] [-overlay DIR] [dir]
   nsgo package [-target T] -from DIR [-o FILE] [-exe NAME] [dir]

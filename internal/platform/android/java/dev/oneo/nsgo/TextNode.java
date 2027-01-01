@@ -363,7 +363,8 @@ class TextNode extends BoundedLayout {
 
     private void drawContent(Canvas canvas, boolean linearText) {
         TextPaint paint = layout.getPaint();
-        int origFlags = paint.getFlags();
+        int origFlags = paint.getFlags(), origColor = paint.getColor();
+        boolean wasOpaque = Text.opaque;
         if (linearText) {
             paint.setFlags(origFlags | Paint.LINEAR_TEXT_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
         }
@@ -375,6 +376,9 @@ class TextNode extends BoundedLayout {
                 tintBounds = ink();
                 inkBounds(tintBounds);
                 tinted = canvas.saveLayer(tintBounds.left, tintBounds.top, tintBounds.right, tintBounds.bottom, null);
+                // The tint keeps the alpha it finds, so the text's own must not thin it.
+                Text.opaque = true;
+                paint.setColor(origColor | 0xff000000);
             }
             canvas.save();
             canvas.translate(x, y);
@@ -384,7 +388,8 @@ class TextNode extends BoundedLayout {
                 canvas.save();
                 clipShown(canvas, shownHeight);
             }
-            if (getBackground() instanceof BackgroundClipText) {
+            // Every Box is a BackgroundClipText: only one with a clipped fill covers the opaque glyphs that shape it.
+            if (getBackground() instanceof BackgroundClipText && ((BackgroundClipText) getBackground()).clipsToText()) {
                 drawClippedBackground(canvas);
             }
             drawBackgrounds(canvas);
@@ -422,6 +427,8 @@ class TextNode extends BoundedLayout {
                 canvas.restoreToCount(tinted);
             }
         } finally {
+            Text.opaque = wasOpaque;
+            if (tint != 0) paint.setColor(origColor);
             if (linearText) paint.setFlags(origFlags);
         }
     }
@@ -663,7 +670,7 @@ class TextNode extends BoundedLayout {
         }
         for (Text.Decoration d : decorations) {
             int start = spanned.getSpanStart(d), end = spanned.getSpanEnd(d);
-            linePaint.setColor(d.color);
+            linePaint.setColor(Text.opaque ? d.color | 0xff000000 : d.color);
             for (int line = layout.getLineForOffset(start); line < lines; line++) {
                 int lineStart = layout.getLineStart(line), lineEnd = layout.getLineEnd(line);
                 if (lineStart >= end) break;

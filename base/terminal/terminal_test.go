@@ -29,7 +29,7 @@ func newTerminal(t *testing.T, opts Options) *Terminal {
 	if runtime.GOOS == "js" && opts.Conn == nil {
 		t.Skip("the browser runs remote sessions only")
 	}
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == "windows" && opts.Conn == nil {
 		t.Skip("runs /bin/sh")
 	}
 	term, err := New(opts)

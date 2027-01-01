@@ -183,3 +183,127 @@ func TestTokenInputClassStylesTheEditor(t *testing.T) {
 		t.Errorf("the text's color is %#x, want its class's", c)
 	}
 }
+
+func tokenLines(n int) TokenDraft {
+	if n == 0 {
+		return TokenDraft{}
+	}
+	return TokenDraft{Runs: []TokenRun{{Text: strings.Repeat("line\n", n-1) + "line"}}}
+}
+
+func tokenInputScroll(v *nsgotest.View) *nsgotest.View {
+	for _, c := range v.Children {
+		if c.Kind == nsgotest.KindScroll {
+			return c
+		}
+		if found := tokenInputScroll(c); found != nil {
+			return found
+		}
+	}
+	return nil
+}
+
+func TestTokenInputGrowsBetweenMinAndMaxHeight(t *testing.T) {
+	var draft *core.Signal[TokenDraft]
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		draft = core.NewSignalFunc(cx, TokenDraft{}, TokenDraft.Equal)
+		return core.View{Style: core.Style{Width: core.Pt(200)}, Children: []core.Node{
+			TokenInput{Value: draft.Get, OnChange: draft.Set, Label: "Message", TestID: "tok",
+				Style: core.Style{MinHeight: core.Pt(40), MaxHeight: core.Pt(100), LineHeight: 20}},
+		}}
+	})
+	root := func() *nsgotest.View { return app.FindMounted("id:tok").Parent }
+	check := func(name string, want, wantContent core.Points) {
+		t.Helper()
+		if got := root().Frame.Size.Height; got != want {
+			t.Fatalf("%s: root height = %v, want %v", name, got, want)
+		}
+		scroll := tokenInputScroll(root())
+		if scroll == nil {
+			t.Fatalf("%s: no scroll view", name)
+		}
+		if got := scroll.Frame.Size.Height; got != want {
+			t.Fatalf("%s: scroll height = %v, want %v", name, got, want)
+		}
+		if got := scroll.Content.Height; got != wantContent {
+			t.Fatalf("%s: scroll content height = %v, want %v", name, got, wantContent)
+		}
+	}
+	for _, tc := range []struct {
+		name          string
+		lines         int
+		want, content core.Points
+	}{
+		{"empty", 0, 40, 40},
+		{"two lines", 2, 40, 40},
+		{"three lines", 3, 60, 60},
+		{"at max", 5, 100, 100},
+		{"past max", 8, 100, 160},
+		{"empty again", 0, 40, 40},
+	} {
+		draft.Set(tokenLines(tc.lines))
+		app.Settle()
+		check(tc.name, tc.want, tc.content)
+	}
+
+	var runs []TokenRun
+	for i := range 12 {
+		if i > 0 {
+			runs = append(runs, TokenRun{Text: " "})
+		}
+		runs = append(runs, TokenRun{Token: &InlineToken{ID: "file", Label: "main.go"}})
+	}
+	draft.Set(TokenDraft{Runs: runs})
+	app.Settle()
+	h := root().Frame.Size.Height
+	if h <= 40 || h > 100 {
+		t.Fatalf("wrapped tokens: root height = %v, want between MinHeight 40 and MaxHeight 100", h)
+	}
+	if got := tokenInputScroll(root()).Content.Height; got != h {
+		t.Fatalf("wrapped tokens: scroll content height = %v, want root height %v", got, h)
+	}
+}
+
+func TestTokenInputKeepsFixedHeightAndFlexGrow(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		flex bool
+	}{
+		{"height", false},
+		{"flex grow", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var draft *core.Signal[TokenDraft]
+			app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+				draft = core.NewSignalFunc(cx, TokenDraft{}, TokenDraft.Equal)
+				style := core.Style{MinHeight: core.Pt(40), LineHeight: 20}
+				parent := core.Style{Width: core.Pt(200)}
+				if tc.flex {
+					style.FlexGrow = 1
+					parent.Height = core.Pt(150)
+				} else {
+					style.Height = core.Pt(80)
+				}
+				return core.View{Style: parent, Children: []core.Node{
+					TokenInput{Value: draft.Get, OnChange: draft.Set, Label: "Message", TestID: "tok", Style: style},
+				}}
+			})
+			root := func() *nsgotest.View { return app.FindMounted("id:tok").Parent }
+			want := core.Points(80)
+			if tc.flex {
+				want = 150
+			}
+			for _, n := range []int{0, 3, 8} {
+				draft.Set(tokenLines(n))
+				app.Settle()
+				if got := root().Frame.Size.Height; got != want {
+					t.Fatalf("%d lines: root height = %v, want %v", n, got, want)
+				}
+				scroll := tokenInputScroll(root())
+				if scroll == nil || scroll.Frame.Size.Height != want {
+					t.Fatalf("%d lines: scroll = %+v, want a %v high viewport", n, scroll, want)
+				}
+			}
+		})
+	}
+}

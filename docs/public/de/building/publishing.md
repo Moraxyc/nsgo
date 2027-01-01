@@ -23,7 +23,7 @@ curl -fsSL https://github.com/me/hello/releases/latest/download/install.sh | sh 
 irm https://github.com/me/hello/releases/latest/download/install.ps1 | iex         # Windows
 ```
 
-Die Skripte prüfen Prüfsummen und nutzen dann das Disk-Image, den Linux-Paketmanager oder den stillen Windows-Installer. `HELLO_VERSION=1.1.0` (der Name deiner App in Großbuchstaben) wählt ein Release.
+Die Skripte prüfen Prüfsummen und nutzen dann das Disk-Image, den Linux-Paketmanager oder den stillen Windows-Installer. `HELLO_VERSION=1.1.0` (der Name deiner App in Großbuchstaben) wählt ein Release. Die Skripte decken jedes Desktop-System in `build.targets` ab; bauen mehrere Rechner jeweils einen Teil davon mit `-target`, genügen die Skripte von einem davon.
 
 ## Auf itch.io veröffentlichen
 

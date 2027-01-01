@@ -1524,10 +1524,7 @@ func TestUIASiblingWalkReusesFlattenedOrder(t *testing.T) {
 	}
 }
 
-// TestLayoutAnimationKeepsRemovedViewsDrawnApartFromTheirIDs applies
-// batches without a window: a Delete animation keeps a removed subtree
-// drawn under its parent while its IDs serve new views, an Update moves
-// a frame from the one shown, and the end destroys what went.
+// TestLayoutAnimationKeepsRemovedViewsDrawnApartFromTheirIDs applies batches without a window: a delete's transition keeps a removed subtree drawn under its parent while its IDs serve new views, a frame's moves it from the one shown, and the end destroys what went.
 func TestLayoutAnimationKeepsRemovedViewsDrawnApartFromTheirIDs(t *testing.T) {
 	w := &window{animator: driver.NewAnimator(func(driver.Event) {}), drops: map[*view]bool{}, hosts: map[*component]bool{}}
 	frame := func(id driver.NodeID, x, y, width, height driver.Points) driver.MountItem {
@@ -1546,13 +1543,15 @@ func TestLayoutAnimationKeepsRemovedViewsDrawnApartFromTheirIDs(t *testing.T) {
 	}})
 	root, old, child, mover := w.views[1], w.views[2], w.views[3], w.views[4]
 	tr := &driver.LayoutTransition{Duration: time.Second}
-	w.apply(&driver.MountBatch{Root: 1, LayoutAnimation: &driver.LayoutAnimation{Update: tr, Delete: tr, Create: tr},
+	moved := frame(4, 0, 40, 50, 50)
+	moved.Payload = tr
+	w.apply(&driver.MountBatch{Root: 1,
 		Items: []driver.MountItem{
-			{Kind: driver.ItemDelete, ID: 2},
+			{Kind: driver.ItemDelete, ID: 2, Payload: tr},
 			{Kind: driver.ItemDelete, ID: 3},
 			{Kind: driver.ItemCreate, ID: 2, View: driver.KindView},
-			{Kind: driver.ItemInsert, ID: 2, Parent: 1, Before: 4},
-			frame(2, 0, 0, 100, 40), frame(4, 0, 40, 50, 50),
+			{Kind: driver.ItemInsert, ID: 2, Parent: 1, Before: 4, Payload: tr},
+			frame(2, 0, 0, 100, 40), moved,
 		}})
 	fresh := w.views[2]
 	switch {
@@ -1581,7 +1580,7 @@ func TestLayoutAnimationKeepsRemovedViewsDrawnApartFromTheirIDs(t *testing.T) {
 }
 
 // TestFrameTransitionMovesOnlyItsView moves a view by its frame item's
-// own transition, and lets a batch's Update win over it.
+// transition, which the next one's replaces.
 func TestFrameTransitionMovesOnlyItsView(t *testing.T) {
 	w := &window{animator: driver.NewAnimator(func(driver.Event) {}), drops: map[*view]bool{}, hosts: map[*component]bool{}}
 	frame := func(id driver.NodeID, width driver.Points, tr *driver.LayoutTransition) driver.MountItem {
@@ -1606,10 +1605,26 @@ func TestFrameTransitionMovesOnlyItsView(t *testing.T) {
 		t.Fatal("a frame without a transition animated")
 	}
 	update := &driver.LayoutTransition{Duration: 2 * time.Second}
-	w.apply(&driver.MountBatch{Root: 1, LayoutAnimation: &driver.LayoutAnimation{Update: update},
-		Items: []driver.MountItem{frame(2, 100, own)}})
+	w.apply(&driver.MountBatch{Root: 1, Items: []driver.MountItem{frame(2, 100, update)}})
 	if bar.moving == nil || bar.moving.motion.Transition() != *update {
-		t.Fatalf("the batch's Update did not win: %+v", bar.moving)
+		t.Fatalf("the next frame's transition did not take over: %+v", bar.moving)
+	}
+	// A frame that continues a motion turns it, places a view at rest, and one that says nothing ends it.
+	goesOn := func(id driver.NodeID, width driver.Points) driver.MountItem {
+		it := frame(id, width, nil)
+		it.Payload = driver.LayoutContinue{}
+		return it
+	}
+	w.apply(&driver.MountBatch{Root: 1, Items: []driver.MountItem{goesOn(2, 150), goesOn(3, 150)}})
+	switch {
+	case bar.moving == nil || bar.moving.motion.Transition() != *update || bar.moving.motion.Target().Size.Width != 150 || frameOf(bar).Size.Width == 150:
+		t.Fatalf("the bar does not go on to its new frame: %+v", bar.moving)
+	case other.moving != nil || frameOf(other).Size.Width != 150:
+		t.Fatal("a view at rest was not placed")
+	}
+	w.apply(&driver.MountBatch{Root: 1, Items: []driver.MountItem{frame(2, 160, nil)}})
+	if bar.moving != nil || frameOf(bar).Size.Width != 160 {
+		t.Fatal("a plain frame did not end the motion")
 	}
 }
 
@@ -3593,6 +3608,25 @@ func TestAccessibilityOrientation(t *testing.T) {
 	}
 }
 
+// TestCanvasNodeOrientation reports a canvas node's orientation as a view's.
+func TestCanvasNodeOrientation(t *testing.T) {
+	canvas := &view{id: 1, kind: driver.KindCanvas, drawing: &driver.Drawing{Nodes: []driver.CanvasNode{
+		{ID: "gain", Role: driver.RoleAdjustable, Orientation: driver.AccessibilityVertical},
+		{ID: "pan", Role: driver.RoleAdjustable, Orientation: driver.AccessibilityHorizontal},
+		{ID: "speed", Role: driver.RoleAdjustable},
+	}}}
+	w := &window{views: []*view{nil, canvas}}
+	for i, want := range []int32{2, 1, 0} {
+		var out variant
+		if code := uiaGetPropertyValue(&w.element(1, i+1).simple, propOrientation, &out); code != sOK {
+			t.Fatalf("part %d: %x", i+1, code)
+		}
+		if out.vt != vtI4 || int32(out.val) != want {
+			t.Errorf("part %d Orientation = %+v, want %d", i+1, out, want)
+		}
+	}
+}
+
 func TestApplyCoalescesInvalidateRect(t *testing.T) {
 	origInvalidate := invalidateRectFn
 	t.Cleanup(func() { invalidateRectFn = origInvalidate })
@@ -3811,5 +3845,102 @@ func TestTimerElement(t *testing.T) {
 		if s := e.spec(v); s.control != ctText || s.name != "0:10" || s.live != driver.LiveRegionNone {
 			t.Errorf("a timer is control %d named %q, live %d", s.control, s.name, s.live)
 		}
+	}
+}
+
+func TestRichEditTextBackgrounds(t *testing.T) {
+	white := driver.RGB(0xffffff)
+	parent := &view{style: &driver.ViewStyle{Background: white}}
+	field := &view{parent: parent, style: &driver.ViewStyle{Background: 0xff000080}}
+	if got := richEditBackground(field, driver.RGB(0x000000)); got != 0xff7f7fff {
+		t.Errorf("translucent field over opaque ancestor = %08x, want ff7f7fff", got)
+	}
+	field.style.Effects = &driver.Effects{BackgroundClipText: true}
+	if got := richEditBackground(field, driver.RGB(0x000000)); got != white {
+		t.Errorf("text-clipped background = %08x, want ancestor white", got)
+	}
+	field.style.Background = 0
+	parent.style.Background = 0
+	in := &textInput{v: field, config: driver.InputConfig{Style: driver.TextStyle{Color: 0xffffff80}}}
+	h := &richEditHost{in: in}
+	if got := h.textColor(); got != 0xffffff {
+		t.Errorf("white over light window = %06x, want white", got)
+	}
+	in.w = &window{appearance: driver.AppearanceDark}
+	if got := h.textColor(); got != 0x8f8f8f {
+		t.Errorf("white over dark window = %06x, want 8f8f8f", got)
+	}
+	in.config.Style.Color = 0x123456ff
+	if got := h.textColor(); got != 0x563412 {
+		t.Errorf("opaque text = %06x, want 563412", got)
+	}
+}
+
+// TestFieldAtSkipsPointerEventsNoneInput verifies that a pointer-transparent
+// hidden input sink (as in base/editor and base/terminal) never intercepts
+// fieldAt, pick, countClicks viewAt, or pressTarget hits even when stacked
+// above a pressable editor surface, while remaining programmatically focusable.
+func TestFieldAtSkipsPointerEventsNoneInput(t *testing.T) {
+	visible := driver.ViewStyle{Opacity: 1}
+	area := driver.Bounds{Size: driver.Size{Width: 400, Height: 200}}
+	sinkFrame := driver.Bounds{Origin: driver.Point{X: 40, Y: 0}, Size: driver.Size{Width: 1, Height: 20}}
+	at := driver.Point{X: 40.5, Y: 10}
+
+	w := &window{root: 1}
+	mk := func(id driver.NodeID, kind driver.ViewKind, parent *view, frame driver.Bounds) *view {
+		v := &view{window: w, id: id, kind: kind, style: new(visible), parent: parent, frame: frame}
+		if kind == driver.KindInput {
+			v.field = newTextInput(w, v)
+		}
+		if parent != nil {
+			parent.children = append(parent.children, v)
+		}
+		for len(w.views) <= int(id) {
+			w.views = append(w.views, nil)
+		}
+		w.views[id] = v
+		return v
+	}
+	root := mk(1, driver.KindView, nil, area)
+	scroll := mk(2, driver.KindScroll, root, area)
+	editorText := mk(3, driver.KindView, scroll, area)
+	editorText.events = driver.EventMask(1<<driver.EventPressDown | 1<<driver.EventPress)
+	sink := mk(4, driver.KindInput, root, sinkFrame)
+
+	clickTarget := func() *view {
+		return viewAt(root, at, func(v *view) bool {
+			return v.field != nil || v.kind == driver.KindInput ||
+				v.events.Has(driver.EventPress) || v.events.Has(driver.EventLongPress) ||
+				v.events.Has(driver.EventPressDown) || v.events.Has(driver.EventPressUp)
+		})
+	}
+
+	// Without PointerEventsNone, a sink stacked after editor-scroll intercepts clicks at the caret.
+	if got := w.fieldAt(at); got != sink.field {
+		t.Fatalf("fieldAt without PointerEventsNone = %v, want sink.field", got)
+	}
+	if got := clickTarget(); got != sink {
+		t.Fatalf("countClicks target without PointerEventsNone = %v, want sink", got)
+	}
+
+	// With PointerEventsNone, every hit-test path skips the sink and lands on editor-text.
+	sink.ownProps().PointerEvents = driver.PointerEventsNone
+	if got := w.fieldAt(at); got != nil {
+		t.Fatalf("fieldAt with PointerEventsNone = %v, want nil", got)
+	}
+	if got := pick(root, at); got != editorText {
+		t.Fatalf("pick with PointerEventsNone = %v, want editorText", got)
+	}
+	if got := clickTarget(); got != editorText {
+		t.Fatalf("countClicks target with PointerEventsNone = %v, want editorText", got)
+	}
+	if got := w.pressTarget(at); got != editorText {
+		t.Fatalf("pressTarget with PointerEventsNone = %v, want editorText", got)
+	}
+
+	// Programmatic focus (e.g. e.sinkRef.Focus()) must still succeed for keyboard/IME input.
+	w.focusView(sink)
+	if w.focus != sink.field {
+		t.Fatalf("focusView on PointerEventsNone sink gave w.focus = %v, want sink.field", w.focus)
 	}
 }

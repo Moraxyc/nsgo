@@ -13,7 +13,6 @@ import (
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
 	"github.com/nsgo-dev/nsgo/internal/platform/pcmoutput"
-	"github.com/nsgo-dev/nsgo/internal/syswait"
 )
 
 // ALSA PCM constants from <alsa/pcm.h>. Linux targets are little-endian
@@ -94,15 +93,12 @@ func loadALSA() bool {
 	return alsa.ok
 }
 
-// audioOutputWait bounds how long OpenAudioOutput waits for a device. Its slowest healthy case is a sleeping Bluetooth output through PulseAudio, which opens the stream once BlueZ has started the headset: BlueZ gives the headset 6 seconds to answer (REQ_TIMEOUT in its avdtp.c). The 2 seconds beyond are for the sound server, whose first open of a USB output took 2.2 seconds where the others took some 10 milliseconds.
-const audioOutputWait = 8 * time.Second
-
 func (w *window) OpenAudioOutput(c driver.AudioOutputConfig) (driver.AudioOutput, error) {
 	open := openALSAOutput
 	if c.Device != "" {
 		open = openPulseAudioOutput
 	}
-	return openOutputWithin(audioOutputWait, w.quitting(), func() (driver.AudioOutput, error) { return open(c) })
+	return pcmoutput.Open(pcmoutput.OpenWait, w.quitting(), func() (driver.AudioOutput, error) { return open(c) })
 }
 
 // quitting is closed once the window's app is to end.
@@ -111,17 +107,6 @@ func (w *window) quitting() <-chan struct{} {
 		return eng.Stopping()
 	}
 	return nil
-}
-
-// openOutputWithin returns what open does, or an error once limit has passed or quitting closes. An output that opens after that is closed at once.
-//
-// The system libraries can hang in open for good: PipeWire's ALSA plugin does before 1.6.12 without a server to reach (pipewire#5581), and with a server that never connects the stream to an output.
-func openOutputWithin(limit time.Duration, quitting <-chan struct{}, open func() (driver.AudioOutput, error)) (driver.AudioOutput, error) {
-	return syswait.Within("nsgo: audio: the output", limit, quitting, open, func(output driver.AudioOutput, err error) {
-		if err == nil {
-			output.Close()
-		}
-	})
 }
 
 func openALSAOutput(c driver.AudioOutputConfig) (driver.AudioOutput, error) {

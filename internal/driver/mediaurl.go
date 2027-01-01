@@ -26,6 +26,14 @@ func ImageSourceCheck(src ImageSource) func(url string) error {
 	return src.sourceCheck
 }
 
+// SetImageSourceReread sets whether src's URI is to be read again: a loader
+// then asks the server for an http(s) URL whatever its caches hold, and fails
+// rather than serve a copy the server did not confirm.
+func SetImageSourceReread(src *ImageSource, on bool) { src.reread = on }
+
+// ImageSourceReread reports what SetImageSourceReread set.
+func ImageSourceReread(src ImageSource) bool { return src.reread }
+
 // CanonicalHTTPURL parses and canonicalizes an http or https URL so the exact
 // string validated against grants is the string backends load: rejects spaces,
 // control characters, backslashes before the query/fragment, opaque forms,

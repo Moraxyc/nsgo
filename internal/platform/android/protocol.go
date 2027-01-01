@@ -113,6 +113,30 @@ func shaderPixels(images []driver.ImageSource, sent []*image.RGBA, budget int) (
 // prop and command too, and may implement core.AndroidPropMapper and
 // core.AndroidEventMapper to translate them.
 
+// batchAnimation returns the layout animation of a batch for a runtime without featItemMotion, which reads it for the whole batch: what the first view to appear and the first to leave do, and an Update only where such a runtime needs one, to move a match or to follow the keyboard, as its frames carry their own transitions but it moves every frame on an Update.
+func batchAnimation(items []driver.MountItem) *driver.LayoutAnimation {
+	var a driver.LayoutAnimation
+	for i := range items {
+		it := &items[i]
+		tr := it.Transition()
+		if tr == nil {
+			continue
+		}
+		switch {
+		case it.Kind == driver.ItemInsert && a.Create == nil:
+			a.Create = tr
+		case it.Kind == driver.ItemDelete && a.Delete == nil:
+			a.Delete = tr
+		case it.Kind == driver.ItemMatch, it.Kind == driver.ItemFrame && tr.Curve == driver.LayoutKeyboard && a.Update == nil:
+			a.Update = tr
+		}
+	}
+	if a.Create == nil && a.Update == nil && a.Delete == nil {
+		return nil
+	}
+	return &a
+}
+
 // writeLayoutAnimation writes a batch's layout animation: whether there
 // is one, then each phase as LayoutTransition.read reads it.
 func writeLayoutAnimation(w *writer, a *driver.LayoutAnimation) {
@@ -126,7 +150,10 @@ func writeLayoutAnimation(w *writer, a *driver.LayoutAnimation) {
 	}
 }
 
-// writeLayoutTransition writes a layout animation's phase or a frame's
+// frameContinues stands for a frame's transition when the frame goes on with the motion its view is in (driver.LayoutContinue).
+const frameContinues = 2
+
+// writeLayoutTransition writes a layout animation's phase or an item's
 // transition: whether there is one, then what LayoutTransition.read reads.
 func writeLayoutTransition(w *writer, tr *driver.LayoutTransition) {
 	if tr == nil {
@@ -535,6 +562,22 @@ func writeViewPropsWithCurrent(w *writer, p *driver.ViewProps, sendScrollTarget,
 	if sendAccessibilityCurrent {
 		w.byte(byte(p.Current))
 	}
+	if w.selectionActions {
+		// Those a menu shows: with a name and a label.
+		var actions []driver.SelectionAction
+		if p.SelectionArea {
+			for _, a := range p.SelectionActionList() {
+				if a.Name != "" && a.Label != "" {
+					actions = append(actions, a)
+				}
+			}
+		}
+		w.u32(uint32(len(actions)))
+		for _, a := range actions {
+			w.str(a.Name)
+			w.str(a.Label)
+		}
+	}
 }
 
 // writeDocument writes a custom editor's document after ActiveDescendant and Controls, for a runtime with capAccessibilityDocument: 0 for none, else 1, its text, its selection and its runs, each its document range, its view and its range of that view's text, all in UTF-16 units.
@@ -612,15 +655,15 @@ func writeAlert(w *writer, a *driver.AlertConfig, lang string) {
 	if in != nil {
 		w.str(in.Value)
 		w.str(in.Placeholder)
-		w.flags(in.SelectAll, in.Required)
+		w.flags(in.SelectAll, in.Required, in.Secure)
 	}
 }
 
-// withoutAlertInputs is b with its alerts' text fields left out, for a runtime without capAlertInput; b itself when it has none.
-func withoutAlertInputs(b *driver.MountBatch) *driver.MountBatch {
+// withoutAlertInputs is b without its alerts' text fields that the runtime cannot show: all of them unless it shows fields (capAlertInput), and the secure ones, whose text it would show, unless it hides it (featSecureAlertInput). It is b itself when it leaves none out.
+func withoutAlertInputs(b *driver.MountBatch, shows, showsSecure bool) *driver.MountBatch {
 	var out *driver.MountBatch
 	for i, it := range b.Items {
-		if it.Kind != driver.ItemAlert || it.Alert() == nil || it.Alert().Input == nil {
+		if it.Kind != driver.ItemAlert || it.Alert() == nil || it.Alert().Input == nil || shows && (showsSecure || !it.Alert().Input.Secure) {
 			continue
 		}
 		if out == nil {
@@ -638,13 +681,18 @@ func withoutAlertInputs(b *driver.MountBatch) *driver.MountBatch {
 	return out
 }
 
-// writeMenuEntries writes a menu as NsgoView.readMenu reads it: the count, then each entry's ID, label, flags (disabled, checkable, checked, radio, separator) and its own entries.
+// writeMenuEntries writes a menu as NsgoView.readMenu reads it: the count, then each entry's ID, label, flags (disabled, checkable, checked, radio, separator), for a runtime with featMenuIcons its icon, whether the menu's text color tints it and its encoded image, empty for none, and its own entries.
 func writeMenuEntries(w *writer, entries []driver.MenuEntry) {
 	w.u32(uint32(len(entries)))
 	for _, e := range entries {
 		w.u32(e.ID)
 		w.str(e.Label)
 		w.flags(e.Disabled, e.Checkable, e.Checked, e.Radio, e.Separator)
+		if w.menuIcon != nil {
+			icon := w.menuIcon(e.Icon)
+			w.flags(e.Icon.IsTemplate())
+			w.str(string(icon))
+		}
 		writeMenuEntries(w, e.Items)
 	}
 }
@@ -663,6 +711,20 @@ type writer struct {
 	buf []byte
 	// audioMicros is set for a runtime that negotiated featAudioMicros (writeAudioTime).
 	audioMicros bool
+	// popupAnchor is set for a runtime that negotiated featPopupAnchor (ItemPopupMenu).
+	popupAnchor bool
+	// layoutContinue is set for a runtime that negotiated featLayoutContinue (ItemFrame).
+	layoutContinue bool
+	// itemMotion is set for a runtime that negotiated featItemMotion (ItemInsert, ItemDelete and ItemMatch).
+	itemMotion bool
+	// selectionActions is set for a runtime that negotiated featSelectionActions (ViewProps).
+	selectionActions bool
+	// menuIcon encodes a menu entry's icon for a runtime that negotiated featMenuIcons, else nil (writeMenuEntries).
+	menuIcon func(driver.MenuIcon) []byte
+	// selectionCount is set for a runtime that negotiated featShownText (ItemSelection).
+	selectionCount bool
+	// imageSize is set for a runtime that negotiated featImageSize (writeDrawImageFlags).
+	imageSize bool
 }
 
 func (w *writer) byte(b byte)            { w.buf = append(w.buf, b) }
@@ -1164,6 +1226,7 @@ func readEnvironmentCapabilities(r *reader) (driver.Environment, byte, byte) {
 		DoubleClickInterval: 300 * time.Millisecond,
 		SafeArea:            driver.Edges{Top: r.points(), Right: r.points(), Bottom: r.points(), Left: r.points()},
 		KeyboardHeight:      r.points(),
+		KeyboardScrollRoom:  true,
 		FontScale:           r.float(),
 		PixelRatio:          r.float(),
 
@@ -1320,6 +1383,9 @@ func cookiesOfHeader(rawURL, header string) []driver.WebCookie {
 	return cookies
 }
 
+// menuFromAccess is the text of an EventContextMenu assistive technology asked for (Protocol.MENU_FROM_ACCESS), whose point and size are the canvas node it is on.
+const menuFromAccess = "access"
+
 // readEvent reads a msgEvent as NsgoView.event writes it: the target surface,
 // the event, its payload string and the optional v2 attachment generation.
 func readEvent(r *reader, ids *eventIDs) (uint32, driver.Event, string, uint64) {
@@ -1374,6 +1440,10 @@ func readEvent(r *reader, ids *eventIDs) (uint32, driver.Event, string, uint64) 
 		ev.Insets = driver.Edges{Top: ev.Point.X, Right: ev.Point.Y, Bottom: ev.Size.Width, Left: ev.Size.Height}
 		ev.Point, ev.Size = driver.Point{}, driver.Size{}
 	}
+	if ev.Kind == driver.EventContextMenu && ev.Text == menuFromAccess {
+		ev.Keyboard, ev.Bounds = true, driver.Bounds{Origin: ev.Point, Size: ev.Size}
+		ev.Text, ev.Point, ev.Size = "", driver.Point{}, driver.Size{}
+	}
 	mods := r.byte()
 	ev.Modifiers = driver.Modifiers{Control: mods&1 != 0, Alt: mods&2 != 0, Shift: mods&4 != 0, Platform: mods&8 != 0}
 	ev.Button = driver.MouseButton(r.byte())
@@ -1398,11 +1468,85 @@ func readEvent(r *reader, ids *eventIDs) (uint32, driver.Event, string, uint64) 
 		// A canvas node action carries its node ID in data and optional progress flag in finished.
 		ev.CanvasNode, ev.HasValue, ev.Finished, data = data, ev.Finished, false, ""
 	}
+	if ev.Kind == driver.EventCompositionChange && data != "" {
+		readComposition(&ev, data)
+		data = ""
+	}
+	if ev.Kind == driver.EventSelectionChange {
+		// A selection area's numbers are a space apart. A field's one number, and its text after a colon, are for shownTexts.
+		if number, _, _ := strings.Cut(data, ":"); strings.Contains(number, " ") {
+			readSelection(&ev, data)
+			data = ""
+		}
+	}
 	var gen uint64
 	if len(r.buf) >= 8 {
 		gen = r.u64()
 	}
 	return from, ev, data, gen
+}
+
+// readComposition reads the selection and clauses of a composition as ComposingSpans.describe writes them: numbers a space apart, the selection's start and end, -1 for none, then six for each clause.
+func readComposition(ev *driver.Event, detail string) {
+	var n []int
+	for f := range strings.FieldsSeq(detail) {
+		v, err := strconv.Atoi(f)
+		if err != nil {
+			return
+		}
+		n = append(n, v)
+	}
+	if len(n) < 2 {
+		return
+	}
+	if n[0] >= 0 {
+		ev.CompositionSelection, ev.HasCompositionSelection = driver.TextRange{Start: n[0], End: n[1]}, true
+	}
+	color := func(argb int) driver.Color {
+		c := uint32(int32(argb))
+		return driver.Color(c<<8 | c>>24)
+	}
+	for c := range slices.Chunk(n[2:], 6) {
+		if len(c) < 6 {
+			return
+		}
+		clause := driver.CompositionClause{Range: driver.TextRange{Start: c[0], End: c[1]}, Color: color(c[3]), Background: color(c[4]), LineColor: color(c[5])}
+		if c[2] == 0 {
+			clause.Underline = driver.CompositionUnderlineNone
+		}
+		ev.Clauses = append(ev.Clauses, clause)
+	}
+}
+
+// readSelection reads what a selection area's texts have selected as Selection.Report.detail writes it: numbers a space apart, the box of the selected lines and the caret at the focus, x, y, width and height each, then the ID, start and end of each text.
+func readSelection(ev *driver.Event, detail string) {
+	f := strings.Fields(detail)
+	if len(f) < 11 || (len(f)-8)%3 != 0 {
+		return
+	}
+	var box [8]driver.Points
+	for i := range box {
+		v, err := strconv.ParseFloat(f[i], 32)
+		if err != nil {
+			return
+		}
+		box[i] = driver.Points(v)
+	}
+	ranges := make([]driver.SelectedRange, 0, (len(f)-8)/3)
+	for r := range slices.Chunk(f[8:], 3) {
+		id, err := strconv.ParseUint(r[0], 10, 32)
+		start, err2 := strconv.Atoi(r[1])
+		end, err3 := strconv.Atoi(r[2])
+		if err != nil || err2 != nil || err3 != nil {
+			return
+		}
+		ranges = append(ranges, driver.SelectedRange{ID: driver.NodeID(id), Start: start, End: end})
+	}
+	ev.Ranges = ranges
+	ev.SelectionGeometry = &driver.SelectionGeometry{
+		Range: driver.Bounds{Origin: driver.Point{X: box[0], Y: box[1]}, Size: driver.Size{Width: box[2], Height: box[3]}},
+		Focus: driver.Bounds{Origin: driver.Point{X: box[4], Y: box[5]}, Size: driver.Size{Width: box[6], Height: box[7]}},
+	}
 }
 
 // notificationActionsJSON is a notification's actions as Notifications.show reads and a scheduled one keeps them, "" for none.
@@ -1634,9 +1778,28 @@ func readPicked(data, cacheDir string, maxFiles int) []driver.PickedFile {
 	return files
 }
 
+// readDropped reads the file: URLs of what an EventFileDrop drops from the
+// paths of the copies Java made, one per line. A path outside
+// <cacheDir>/nsgo-files/drop* is dropped.
+func readDropped(data, cacheDir string) []string {
+	var uris []string
+	for line := range strings.SplitSeq(data, "\n") {
+		if p, ok := copiedPath(cacheDir, "drop", line); ok {
+			uris = append(uris, (&url.URL{Scheme: "file", Path: p}).String())
+		}
+	}
+	return uris
+}
+
 // pickedCachePath verifies that p names a file directly inside Java's pick
 // cache (<cacheDir>/nsgo-files/pick*/*) and returns its cleaned POSIX path.
 func pickedCachePath(cacheDir, p string) (string, bool) {
+	return copiedPath(cacheDir, "pick", p)
+}
+
+// copiedPath is p's cleaned path where it names a file directly inside a
+// directory Java made for copies (<cacheDir>/nsgo-files/<prefix>*/*).
+func copiedPath(cacheDir, prefix, p string) (string, bool) {
 	if cacheDir == "" || p == "" || strings.ContainsAny(p, "\x00\r\n\t") || strings.ContainsAny(cacheDir, "\x00\r\n\t") {
 		return "", false
 	}
@@ -1645,13 +1808,12 @@ func pickedCachePath(cacheDir, p string) (string, bool) {
 	}
 	base := path.Join(path.Clean(cacheDir), "nsgo-files")
 	clean := path.Clean(p)
-	prefix := base + "/"
-	if !strings.HasPrefix(clean, prefix) {
+	rel, ok := strings.CutPrefix(clean, base+"/")
+	if !ok {
 		return "", false
 	}
-	rel := strings.TrimPrefix(clean, prefix)
 	sub, name, ok := strings.Cut(rel, "/")
-	if !ok || !strings.HasPrefix(sub, "pick") || name == "" || name == "." || name == ".." || strings.Contains(name, "/") {
+	if !ok || !strings.HasPrefix(sub, prefix) || name == "" || name == "." || name == ".." || strings.Contains(name, "/") {
 		return "", false
 	}
 	return clean, true
@@ -1769,13 +1931,17 @@ func writeTextPrepare(w *writer, t *driver.AttributedText, surface uint32) {
 	for _, sp := range t.Spans {
 		writeDecoration(w, &sp.Style)
 	}
-	// Last, one byte per span saying whether it is hidden or a link: the payload is length-framed, so a runtime that predates them stops before these and draws every span.
-	for _, sp := range t.Spans {
-		w.flags(sp.Hidden, sp.Link)
+	// Last, one byte per span saying whether it is hidden or a link-only press target: the payload is length-framed, so a runtime that predates them stops before these and draws every span.
+	for i := range t.Spans {
+		sp := &t.Spans[i]
+		w.flags(sp.Hidden, sp.LinkOnly())
 	}
-	// A first-line indent follows them only when there is one, so a runtime that predates it reads every other text unchanged.
-	if t.Style.Indent > 0 {
-		w.points(t.Style.Indent)
+	// A first-line indent and then where lines break follow them only when the text has either, so a runtime that predates them reads every other text unchanged.
+	if t.Style.Indent > 0 || t.Style.LineBreak != 0 {
+		w.points(max(t.Style.Indent, 0))
+	}
+	if t.Style.LineBreak != 0 {
+		w.byte(byte(t.Style.LineBreak))
 	}
 	// The surface ID comes after everything else, which a runtime that predates it never reads; the base style's flag says it is there.
 	w.u32(surface)

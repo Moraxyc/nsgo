@@ -296,7 +296,7 @@ func (p valuePose) lerp(to valuePose, t float32) valuePose {
 				for j := range stride {
 					a, b := p.data[srcOff+j], to.data[dstOff+j]
 					if isFinite(a) && isFinite(b) {
-						data[dstOff+j] = a + (b-a)*f
+						data[dstOff+j] = a + float64((b-a)*f)
 					}
 				}
 			}

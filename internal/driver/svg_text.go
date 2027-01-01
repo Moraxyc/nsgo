@@ -119,14 +119,14 @@ func (p *svgParser) collectTextRuns(el *svgNode, style svgStyle, pos *pendingTex
 			return errSVGTooComplex
 		}
 		a := c.attrs
-		if strings.TrimSpace(a["display"]) == "none" {
+		if strings.TrimSpace(a.get("display")) == "none" {
 			continue
 		}
 		childStyle := style
 		if err := childStyle.apply(a); err != nil {
 			return err
 		}
-		if v, ok := a["opacity"]; ok {
+		if v, ok := a.lookup("opacity"); ok {
 			childStyle.opacity *= svgOpacity(v)
 		}
 		if x, ok, err := p.textCoord(a, "x", childStyle.fontSize); err != nil {
@@ -544,8 +544,8 @@ func emitTextPaint(d *Drawing, paint svgResolvedPaint, box svgBox, color Color, 
 
 // textCoord reads the first coordinate in a text element's x, y, dx or dy
 // attribute, resolving percentages against the viewBox and em/ex against em.
-func (p *svgParser) textCoord(a map[string]string, name string, em float32) (float32, bool, error) {
-	v, ok := a[name]
+func (p *svgParser) textCoord(a svgAttrList, name string, em float32) (float32, bool, error) {
+	v, ok := a.lookup(name)
 	if !ok {
 		return 0, false, nil
 	}

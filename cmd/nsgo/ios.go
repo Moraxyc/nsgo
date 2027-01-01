@@ -314,8 +314,13 @@ func buildIOSApp(ctx context.Context, p *project, sys *appleOS, dir string, simu
 	if err := addIOSAgeRange(ctx, p, sys, app, simulator); err != nil {
 		return "", err
 	}
-	if widgets {
+	if widgets || sys == iOS && len(p.Intents) > 0 {
 		if err := addIOSWidgets(ctx, p, app, simulator); err != nil {
+			return "", err
+		}
+	}
+	if sys == iOS {
+		if err := addIOSIntents(ctx, p, app); err != nil {
 			return "", err
 		}
 	}
@@ -341,6 +346,9 @@ func buildIOSApp(ctx context.Context, p *project, sys *appleOS, dir string, simu
 	}
 	// Last, so that a package's framework cannot take the place of one of NSGo's.
 	if err := addPackageFrameworks(ctx, p, sys, app, simulator); err != nil {
+		return "", err
+	}
+	if err := p.checkBuiltIOSCgoDeps(target, app); err != nil {
 		return "", err
 	}
 	if !simulator {

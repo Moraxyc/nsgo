@@ -10,8 +10,10 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
+	"github.com/nsgo-dev/nsgo/internal/platform/canvasmesh"
 	"github.com/nsgo-dev/nsgo/internal/platform/canvastest"
 )
 
@@ -66,6 +68,109 @@ func TestCanvasVerticesMatchAnImageAtAnyOffset(t *testing.T) {
 				if got.RGBAAt(x, y) != want.RGBAAt(x, y) {
 					t.Fatalf("flipped=%v: pixel %d,%d = %v, want %v", flipped, x, y, got.RGBAAt(x, y), want.RGBAAt(x, y))
 				}
+			}
+		}
+	}
+}
+
+// playMesh plays d at scale pixels a point into a bitmap, right side up or upside down, with vertices for its meshes.
+func playMesh(d *driver.Drawing, w, h, scale int, baseUp bool, vertices func(*player, *driver.DrawOp)) *image.RGBA {
+	ctx := meshContext(w, h, scale, baseUp)
+	defer Release(ctx)
+	drawMesh(ctx, d, scale, baseUp, vertices)
+	data := cgBitmapContextGetData(ctx)
+	return driver.BGRAtoRGBA(unsafe.Slice(*(**byte)(unsafe.Pointer(&data)), w*h*scale*scale*4), w*scale, h*scale, w*scale*4)
+}
+
+// meshContext returns a BGRA bitmap, as a layer's backing store is.
+func meshContext(w, h, scale int, baseUp bool) uintptr {
+	bitmapsLoaded.Do(loadBitmaps)
+	const premultipliedFirst, byteOrder32Little = 2, 2 << 12
+	ctx := cgBitmapContextCreate(0, uintptr(w*scale), uintptr(h*scale), 8, uintptr(w*scale*4), srgb, premultipliedFirst|byteOrder32Little)
+	cgContextScaleCTM(ctx, float64(scale), float64(scale))
+	if baseUp {
+		cgContextTranslateCTM(ctx, 0, float64(h))
+		cgContextScaleCTM(ctx, 1, -1)
+	}
+	return ctx
+}
+
+func drawMesh(ctx uintptr, d *driver.Drawing, scale int, baseUp bool, vertices func(*player, *driver.DrawOp)) {
+	canvasVerticesOp = driver.Service[func(*player, *driver.DrawOp)]{}
+	canvasVerticesOp.Enable(vertices)
+	Play(ctx, d, d.Ops, CanvasHost{Ratio: float64(scale), BaseUp: baseUp, shadowScale: float64(scale)})
+}
+
+// restoreVertices undoes drawMesh's change of the service.
+func restoreVertices() {
+	canvasVerticesOp = driver.Service[func(*player, *driver.DrawOp)]{}
+	canvasVerticesOp.Enable((*player).vertices)
+}
+
+// wholeMesh draws op with a raster of its whole bounds.
+func wholeMesh(p *player, op *driver.DrawOp) {
+	m := cgContextGetCTM(p.ctx)
+	src := *p.drawing.Image(op)
+	texture := canvasmesh.RGBA(src.Pixels, src.Size)
+	dst, aligned := canvasmesh.Bounds(p.drawing, op, texture, max(math.Hypot(m.A, m.B), math.Hypot(m.C, m.D))), false
+	if m.B == 0 && m.C == 0 {
+		dst, aligned = canvasmesh.Device(p.drawing, op, texture, m.A, m.D, m.X, m.Y)
+	}
+	sampling := op.Sampling()
+	if aligned {
+		sampling = driver.ImageSamplingNearest
+	}
+	dst.Stride, dst.BGRA = dst.Width*4, true
+	dst.Pix = make([]byte, dst.Stride*dst.Height)
+	canvasmesh.Draw(dst, p.drawing, op, texture)
+	img := bgraImage(dst.Pix, dst.Width, dst.Height)
+	defer Release(img)
+	p.drawImage(img, dst.X, dst.Y, float64(dst.Width)/dst.ScaleX, float64(dst.Height)/dst.ScaleY, sampling)
+}
+
+// TestCutMeshesMatchWholeOnes compares meshes cut to what shows with whole ones.
+func TestCutMeshesMatchWholeOnes(t *testing.T) {
+	ensureCanvas()
+	defer restoreVertices()
+	for _, scale := range []int{1, canvastest.Scale} {
+		for _, baseUp := range []bool{false, true} {
+			for _, p := range canvastest.MeshPictures(nil) {
+				t.Run(fmt.Sprintf("%s at %dx, base up %v", p.Name, scale, baseUp), func(t *testing.T) {
+					want := playMesh(p.Drawing, canvastest.MeshWidth, canvastest.MeshHeight, scale, baseUp, wholeMesh)
+					got := playMesh(p.Drawing, canvastest.MeshWidth, canvastest.MeshHeight, scale, baseUp, (*player).vertices)
+					if msg := p.Compare(want, got, 0); msg != "" {
+						t.Error(msg)
+					}
+				})
+			}
+		}
+	}
+	for i, d := range canvastest.FineMeshes(nil) {
+		img := playMesh(d, canvastest.FineMeshSize, canvastest.FineMeshSize, canvastest.Scale, true, (*player).vertices)
+		if msg := canvastest.CheckFineMesh(img); msg != "" {
+			t.Errorf("fine mesh %d: %s", i, msg)
+		}
+	}
+}
+
+// BenchmarkMeshes plays the shared mesh frames with whole rasters and with ones cut to what shows.
+func BenchmarkMeshes(b *testing.B) {
+	ensureCanvas()
+	defer restoreVertices()
+	const w, h = canvastest.MeshFrameWidth, canvastest.MeshFrameHeight
+	for _, f := range canvastest.MeshFrames(nil) {
+		for _, scale := range []int{1, canvastest.Scale} {
+			for _, v := range []struct {
+				name string
+				draw func(*player, *driver.DrawOp)
+			}{{"whole", wholeMesh}, {"cut", (*player).vertices}} {
+				b.Run(fmt.Sprintf("%s/%dx/%s", f.Name, scale, v.name), func(b *testing.B) {
+					ctx := meshContext(w, h, scale, true)
+					defer Release(ctx)
+					for frame := 0; b.Loop(); frame++ {
+						drawMesh(ctx, f.Draw(frame), scale, true, v.draw)
+					}
+				})
 			}
 		}
 	}

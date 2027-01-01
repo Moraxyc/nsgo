@@ -31,6 +31,10 @@ type ScrollEvent struct {
 	// the app asked for (Ref.ScrollTo, ScrollToEnd): the content is on
 	// its way elsewhere, and Offset is not where the user moved it.
 	Stale bool
+	// Programmatic reports whether this scroll event was caused by a
+	// programmatic scroll command (Ref.ScrollTo, ScrollToEnd, ScrollBy,
+	// ListAlignEnd follow, or measurement anchoring) rather than user input.
+	Programmatic bool
 }
 
 // ScrollRange maps a scroll view's scroll bar onto a larger logical content
@@ -57,6 +61,8 @@ type scrollSpec struct {
 	onMomentum      func(ScrollEvent)
 	onMomentumEnd   func(ScrollEvent)
 	onScrollEnd     func(ScrollEvent)
+	onLoadMore      func()
+	loadingMore     func() bool
 	virtualRange    func() ScrollRange
 	onVirtualScroll func(float64)
 	// Zooming, for Scroll only.
@@ -108,6 +114,7 @@ func (t *Tree) visibleScrollOffset(n *node) Point {
 			}
 			in := c.Behavior.ContentInset
 			content := n.fittedContent(&c)
+			in.Bottom += t.keyboardRoom(n)
 			if c.Horizontal {
 				current.X = min(max(target.X, -in.Left), max(-in.Left, content.Width+in.Right-n.frame.Size.Width))
 			} else {
@@ -117,6 +124,18 @@ func (t *Tree) visibleScrollOffset(n *node) Point {
 		}
 	}
 	return sc.ReplayVisible(clamp)
+}
+
+// cullOffset is the offset culling looks at scroll view n's content from: where the core expects the platform to be, kept within the content. A scroll to past either end stops there, and until the platform says so, or where it is already there, the offset asked for would show nothing. Insets need no room here: past the content they show none of it.
+func (n *node) cullOffset() Point {
+	sc := n.scroll
+	off := sc.CullOffset()
+	if sc.config.Horizontal {
+		off.X = min(max(off.X, 0), max(sc.content.Width-n.frame.Size.Width, 0))
+	} else {
+		off.Y = min(max(off.Y, 0), max(sc.content.Height-n.frame.Size.Height, 0))
+	}
+	return off
 }
 
 // bindScrollSpec configures scroll view n from s: its ScrollConfig, kept
@@ -149,6 +168,14 @@ func (t *Tree) bindScrollSpec(cx *Scope, n *node, s scrollSpec) {
 			}
 		})
 	}
+	if f := s.loadingMore; f != nil && s.onLoadMore != nil {
+		cx.renderEffect(func() {
+			if on := f(); on != sc.loadingMore {
+				sc.loadingMore = on
+				t.touch(n)
+			}
+		})
+	}
 	if f := s.zoomFunc; f != nil {
 		cx.renderEffect(func() {
 			if z := sc.config.ClampZoom(zoomOr(f(), 1)); z != sc.config.ZoomScale {
@@ -177,6 +204,25 @@ func (t *Tree) bindScrollSpec(cx *Scope, n *node, s scrollSpec) {
 	}
 }
 
+// scrollNearsEnd runs scroll view n's OnLoadMore as the end of its content comes within a viewport of what shows, once for each length of the content until it scrolls away, and not while LoadingMore.
+func (t *Tree) scrollNearsEnd(n *node) {
+	sc := n.scroll
+	if sc.on.onLoadMore == nil || sc.loadingMore || n.hidden || n.table != nil && n.table.laid != n.table.rev {
+		return
+	}
+	at, seen, length := sc.Offset.Y, n.frame.Size.Height, sc.content.Height*Points(sc.zoom)
+	if sc.config.Horizontal {
+		at, seen, length = sc.Offset.X, n.frame.Size.Width, sc.content.Width*Points(sc.zoom)
+	}
+	switch {
+	case seen <= 0 || length <= 0 || at+seen < length-seen:
+		sc.loadedAt = 0
+	case sc.loadedAt != length:
+		sc.loadedAt = length
+		t.after(n, sc.on.onLoadMore)
+	}
+}
+
 func zoomOr(z, or float32) float32 {
 	if z > 0 && z == z {
 		return z
@@ -195,12 +241,13 @@ func scrollAxisRange(content, viewport, lead, trail Points, zoom float32) (Point
 }
 
 // scrollInsets returns n's effective content insets, adding any navigation
-// header inset on top.
+// header inset on top and the keyboard's room at the bottom.
 func (t *Tree) scrollInsets(n *node) Edges {
 	in := n.scroll.config.Behavior.ContentInset
 	if t.nav != nil {
 		in.Top += t.nav.headerInset(t, n)
 	}
+	in.Bottom += t.keyboardRoom(n)
 	return in
 }
 
@@ -271,6 +318,7 @@ func (t *Tree) reportScroll(n *node, p Point) {
 	}
 	d := sc.on.throttle
 	if d <= 0 {
+		sc.reportHandOn = false
 		t.within(n.owner, func() { n.h.scroll(p) })
 		return
 	}
@@ -282,13 +330,16 @@ func (t *Tree) reportScroll(n *node, p Point) {
 	now := clock.Now()
 	if wait := sc.reported.Add(d).Sub(now); !sc.reported.IsZero() && wait > 0 {
 		sc.waiting = true
+		// The clock calls on its own goroutine, by when the view may be gone and n.owner cleared.
+		owner := n.owner
 		sc.waitStop = clock.AfterFunc(wait, func() {
-			n.owner.Post(func() {
+			owner.Post(func() {
 				if n.deleted || !sc.waiting {
 					return
 				}
 				sc.waiting = false
 				sc.waitStop = nil
+				sc.reportHandOn = false
 				sc.reported = clock.Now()
 				if n.h.scroll != nil && sc.on.onScroll != nil {
 					n.h.scroll(sc.latest)
@@ -297,8 +348,18 @@ func (t *Tree) reportScroll(n *node, p Point) {
 		})
 		return
 	}
+	sc.reportHandOn = false
 	sc.reported = now
 	t.within(n.owner, func() { n.h.scroll(p) })
+}
+
+// stopWaiting cancels the throttled report that waits, if one does.
+func (sc *scrollNode) stopWaiting() {
+	if sc.waitStop != nil {
+		sc.waitStop()
+		sc.waitStop = nil
+	}
+	sc.waiting = false
 }
 
 // listensPhase reports whether the app subscribed to scroll phase-boundary
@@ -329,11 +390,8 @@ func (t *Tree) flushPendingScrollForPhase(n *node, kind driver.EventKind) {
 	if !sc.waiting || !sc.listensPhase(kind) || sc.on.onScroll == nil || n.h.scroll == nil {
 		return
 	}
-	if sc.waitStop != nil {
-		sc.waitStop()
-		sc.waitStop = nil
-	}
-	sc.waiting = false
+	sc.stopWaiting()
+	sc.reportHandOn = false
 	sc.reported = n.owner.rt.clock.Now()
 	p := sc.latest
 	t.within(n.owner, func() { n.h.scroll(p) })
@@ -342,7 +400,7 @@ func (t *Tree) flushPendingScrollForPhase(n *node, kind driver.EventKind) {
 // scrollEvent is where scroll view n is, with its offset at p.
 func (n *node) scrollEvent(p Point) ScrollEvent {
 	sc := n.scroll
-	return ScrollEvent{Offset: p, ZoomScale: sc.zoom, Size: n.frame.Size, Stale: !sc.settled(),
+	return ScrollEvent{Offset: p, ZoomScale: sc.zoom, Size: n.frame.Size, Stale: !sc.settled(), Programmatic: sc.programmatic,
 		ContentSize: Size{Width: sc.content.Width * Points(sc.zoom), Height: sc.content.Height * Points(sc.zoom)}}
 }
 
@@ -363,21 +421,32 @@ func (t *Tree) dispatchScroll(n *node, ev driver.Event) {
 	}
 	switch ev.Kind {
 	case driver.EventScrollDragStart:
+		sc.dragging = true
+		sc.animating = false
+		sc.programmatic = false
 		if ln := n.list; ln != nil && !ln.st.parent {
 			ln.st.cancelFollowAnim()
 		}
 		call(sc.on.onDragStart)
 	case driver.EventScrollDragEnd:
+		sc.dragging = false
 		call(sc.on.onDragEnd)
 	case driver.EventMomentumStart:
+		sc.animating = false
+		sc.programmatic = false
 		call(sc.on.onMomentum)
 	case driver.EventMomentumEnd:
+		sc.animating = false
+		sc.programmatic = false
 		call(sc.on.onMomentumEnd)
 	case driver.EventScrollEnd:
+		sc.dragging = false
 		if ln := n.list; ln != nil && !ln.st.parent && sc.settled() && ln.st.ownership != ownershipDragging {
 			ln.st.endFollowAnim()
 		}
 		call(sc.on.onScrollEnd)
+		sc.animating = false
+		sc.programmatic = false
 	case driver.EventVirtualScroll:
 		if fn := sc.on.onVirtualScroll; fn != nil {
 			t.within(n.owner, func() { fn(ev.VirtualOffset) })

@@ -41,8 +41,10 @@ type testOptions struct {
 	ldflags     []string      // app linker flags -ldflags adds to nsgo.yaml's build.ldflags
 	// env are the tests' KEY=VALUE variables, on every target: a
 	// phone's tests see no others of this machine's.
-	env  []string
-	args []string
+	env []string
+	// server is the command line of a server that runs beside a browser's tests.
+	server string
+	args   []string
 	// goFlags are the go test flags written before the packages, such as -race, which run ahead of args.
 	goFlags []string
 	// patterns are the Go package patterns the run tests, relative to p.Dir;
@@ -194,6 +196,7 @@ func testFlagSet(o *testOptions) *flag.FlagSet {
 		o.env = append(o.env, kv)
 		return nil
 	})
+	fs.StringVar(&o.server, "server", "", "run `command` beside the tests, as a server listening on $NSGO_TEST_SERVER_ADDR that may check for the page's origin, $NSGO_TEST_PAGE_ORIGIN, which the tests get too (with -target web)")
 	fs.BoolVar(&o.verbose, "v", false, "print each test's log output under its line")
 	fs.BoolVar(&o.jsonOutput, "json", false, "write go test's -json event stream to stdout, for tools such as benchstat")
 	// The go test flags people reach for most also go before the packages, handed on as if written after them (#5915).
@@ -233,6 +236,9 @@ func runTests(ctx context.Context, p *project, opts testOptions) error {
 		if opts.fps {
 			return errors.New("test: -offscreen and -fps cannot be combined")
 		}
+	}
+	if opts.server != "" && target != "web" {
+		return errors.New("test: -server goes with -target web")
 	}
 	opts.target = target
 	if p != nil {
@@ -311,6 +317,9 @@ func runTests(ctx context.Context, p *project, opts testOptions) error {
 	}
 	if opts.target != "" {
 		return runTargetTests(ctx, p, opts)
+	}
+	if err := p.checkResources(); err != nil {
+		return err
 	}
 	// The parent owns go test's work directory, which stays the same from run to run so the test cache holds (testWorkDir).
 	var goEnv map[string]string
@@ -397,7 +406,7 @@ func runTests(ctx context.Context, p *project, opts testOptions) error {
 		cmd := exec.Command("go", a...)
 		cmd.Dir = p.Dir
 		cmd.Env = append(append(os.Environ(), opts.env...), execEnv...)
-		cmd.Env = append(cmd.Env, "NSGO_TEST_RESOURCES="+filepath.Join(p.Dir, resourcesDir))
+		cmd.Env = append(cmd.Env, "NSGO_TEST_RESOURCES="+strings.Join(p.resourceRoots(), "\n"))
 		if opts.trace {
 			cmd.Env = append(cmd.Env, "NSGO_TEST_TRACE=1")
 		}

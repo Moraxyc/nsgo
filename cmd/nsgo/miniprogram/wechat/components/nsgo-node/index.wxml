@@ -155,85 +155,87 @@
   bindtouchcancel="{{node.tf ? 'onTouch' : ''}}"
 >
   <view wx:if="{{node.hs}}" class="slop" style="{{node.hs}}" />
-  <view wx:if="{{node.px}}" class="fill pixel-clip">
-    <canvas id="pixels" class="pixel-canvas" type="2d" style="{{node.px}}" />
-  </view>
-  <image
-    wx:if="{{node.k === 'image' && node.im}}"
-    class="{{node.im.t ? 'fill tint-source' : 'fill'}}"
-    style="{{node.im.s}}"
-    src="{{node.im.src}}"
-    mode="{{node.im.mode}}"
-    bindload="onLoad"
-    binderror="onError"
-  />
-  <view
-    wx:if="{{node.k === 'image' && node.im && node.im.t}}"
-    class="fill tint-mask"
-    style="{{node.im.t}}"
-  />
-  <video
-    wx:if="{{node.k === 'video' && node.vd}}"
-    id="nsgo-vd-{{node.id}}"
-    class="fill"
-    src="{{node.vd.src}}"
-    autoplay="{{node.vd.ap}}"
-    loop="{{node.vd.loop}}"
-    muted="{{node.vd.muted}}"
-    controls="{{node.vd.ctrl}}"
-    object-fit="{{node.vd.fit}}"
-    show-center-play-btn="{{node.vd.ctrl}}"
-    show-play-btn="{{node.vd.ctrl}}"
-    show-progress="{{node.vd.ctrl}}"
-    show-fullscreen-btn="{{node.vd.ctrl}}"
-    enable-progress-gesture="{{node.vd.ctrl}}"
-    bindloadedmetadata="onVideoMeta"
-    bindplay="onVideoPlay"
-    bindpause="onVideoPause"
-    bindended="onVideoEnd"
-    bindtimeupdate="onVideoTime"
-    bindwaiting="onVideoWait"
-    binderror="onVideoError"
-  />
-  <image wx:if="{{node.cv}}" class="fill" src="{{node.cv}}" mode="scaleToFill" data-src="{{node.cv}}" bindload="onCanvasLoad" />
-  <view wx:if="{{node.cn}}" class="fill pixel-clip">
-    <canvas id="drawing" class="fill" type="2d" />
-  </view>
-  <view wx:for="{{node.t ? node.t.b : []}}" wx:for-item="b" class="span-background" style="{{m.background(node.t, b)}}" />
-  <view wx:for="{{node.hl ? node.hl.r : []}}" wx:for-item="h" class="sel-rect" style="{{m.selRect(node.hl, h)}}" />
-  <text
-    wx:for="{{node.t ? node.t.r : []}}"
-    wx:for-item="r"
-    class="line"
-    lang="{{node.t.l ? node.t.l[r[4]] : ''}}"
-    style="{{m.run(node.t, r)}}"
-    aria-hidden="{{node.ax && (node.ax.l || node.ax.hd) ? 'true' : ''}}"
-  >{{r[0]}}</text>
-  <nsgo-node wx:for="{{node.c}}" wx:key="id" node="{{item}}" />
-  <block wx:if="{{node.sh}}">
-    <view
-      class="sel-handle sel-start"
-      data-h="0"
-      style="{{m.selHandle(node.sh.s)}}"
-      catchtouchstart="onSelHandle"
-      catchtouchmove="onSelHandle"
-      catchtouchend="onSelHandle"
-      catchtouchcancel="onSelHandle"
-    >
-      <view class="sel-knob sel-knob-top" style="{{m.selKnob(node.sh)}}" />
-      <view class="sel-bar" style="{{m.selBar(node.sh, node.sh.s)}}" />
+  <view class="clip" style="{{node.cl}}">
+    <view wx:if="{{node.px}}" class="fill pixel-clip">
+      <canvas id="pixels" class="pixel-canvas" type="2d" style="{{node.px}}" />
     </view>
+    <image
+      wx:if="{{node.k === 'image' && node.im}}"
+      class="{{node.im.t ? 'fill tint-source' : 'fill'}}"
+      style="{{node.im.s}}"
+      src="{{node.im.src}}"
+      mode="{{node.im.mode}}"
+      bindload="onLoad"
+      binderror="onError"
+    />
     <view
-      class="sel-handle sel-end"
-      data-h="1"
-      style="{{m.selHandle(node.sh.e)}}"
-      catchtouchstart="onSelHandle"
-      catchtouchmove="onSelHandle"
-      catchtouchend="onSelHandle"
-      catchtouchcancel="onSelHandle"
-    >
-      <view class="sel-bar" style="{{m.selBar(node.sh, node.sh.e)}}" />
-      <view class="sel-knob sel-knob-bottom" style="{{m.selKnob(node.sh)}}" />
+      wx:if="{{node.k === 'image' && node.im && node.im.t}}"
+      class="fill tint-mask"
+      style="{{node.im.t}}"
+    />
+    <video
+      wx:if="{{node.k === 'video' && node.vd}}"
+      id="nsgo-vd-{{node.id}}"
+      class="fill"
+      src="{{node.vd.src}}"
+      autoplay="{{node.vd.ap}}"
+      loop="{{node.vd.loop}}"
+      muted="{{node.vd.muted}}"
+      controls="{{node.vd.ctrl}}"
+      object-fit="{{node.vd.fit}}"
+      show-center-play-btn="{{node.vd.ctrl}}"
+      show-play-btn="{{node.vd.ctrl}}"
+      show-progress="{{node.vd.ctrl}}"
+      show-fullscreen-btn="{{node.vd.ctrl}}"
+      enable-progress-gesture="{{node.vd.ctrl}}"
+      bindloadedmetadata="onVideoMeta"
+      bindplay="onVideoPlay"
+      bindpause="onVideoPause"
+      bindended="onVideoEnd"
+      bindtimeupdate="onVideoTime"
+      bindwaiting="onVideoWait"
+      binderror="onVideoError"
+    />
+    <image wx:if="{{node.cv}}" class="fill" src="{{node.cv}}" mode="scaleToFill" data-src="{{node.cv}}" bindload="onCanvasLoad" />
+    <view wx:if="{{node.cn}}" class="fill pixel-clip">
+      <canvas id="drawing" class="fill" type="2d" />
     </view>
-  </block>
+    <view wx:for="{{node.t ? node.t.b : []}}" wx:for-item="b" class="span-background" style="{{m.background(node.t, b)}}" />
+    <view wx:for="{{node.hl ? node.hl.r : []}}" wx:for-item="h" class="sel-rect" style="{{m.selRect(node.hl, h)}}" />
+    <text
+      wx:for="{{node.t ? node.t.r : []}}"
+      wx:for-item="r"
+      class="line"
+      lang="{{node.t.l ? node.t.l[r[4]] : ''}}"
+      style="{{m.run(node.t, r)}}"
+      aria-hidden="{{node.ax && (node.ax.l || node.ax.hd || node.ax.nt) ? 'true' : ''}}"
+    >{{r[0]}}</text>
+    <nsgo-node wx:for="{{node.c}}" wx:key="id" node="{{item}}" />
+    <block wx:if="{{node.sh}}">
+      <view
+        class="sel-handle sel-start"
+        data-h="0"
+        style="{{m.selHandle(node.sh.s)}}"
+        catchtouchstart="onSelHandle"
+        catchtouchmove="onSelHandle"
+        catchtouchend="onSelHandle"
+        catchtouchcancel="onSelHandle"
+      >
+        <view class="sel-knob sel-knob-top" style="{{m.selKnob(node.sh)}}" />
+        <view class="sel-bar" style="{{m.selBar(node.sh, node.sh.s)}}" />
+      </view>
+      <view
+        class="sel-handle sel-end"
+        data-h="1"
+        style="{{m.selHandle(node.sh.e)}}"
+        catchtouchstart="onSelHandle"
+        catchtouchmove="onSelHandle"
+        catchtouchend="onSelHandle"
+        catchtouchcancel="onSelHandle"
+      >
+        <view class="sel-bar" style="{{m.selBar(node.sh, node.sh.e)}}" />
+        <view class="sel-knob sel-knob-bottom" style="{{m.selKnob(node.sh)}}" />
+      </view>
+    </block>
+  </view>
 </view>

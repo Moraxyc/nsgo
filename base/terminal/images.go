@@ -89,10 +89,16 @@ type graphicsSnapshot struct {
 func (v *view) captureGraphicsLocked() graphicsSnapshot {
 	t := v.t
 	var snap graphicsSnapshot
+	hidden := false
 	for _, p := range t.rs.Placements(t.term) {
 		if p.Virtual || p.Visible {
 			snap.placements = append(snap.placements, p)
+		} else {
+			hidden = true
 		}
+	}
+	if hidden && v.layer.hasNext {
+		snap.placements = t.nextPlacements(snap.placements)
 	}
 	if len(snap.placements) == 0 {
 		return snap
@@ -238,8 +244,7 @@ func (v *view) appendVirtual(virtual []vt.Placement, rs *vt.RenderState, source 
 	var areas []virtualArea
 	// above is where the areas that reach down to the row before start.
 	above, line := 0, 0
-	rs.Rows()
-	for y := 0; rs.NextRow(); y++ {
+	row := func(y int, rs rowCells) {
 		var prev placeholder
 		previous := false
 		line = len(areas)
@@ -300,6 +305,14 @@ func (v *view) appendVirtual(virtual []vt.Placement, rs *vt.RenderState, source 
 			}
 		}
 		above = line
+	}
+	rs.Rows()
+	y := 0
+	for ; rs.NextRow(); y++ {
+		row(y, rs)
+	}
+	if v.layer.hasNext {
+		row(y, &v.layer.nextCells)
 	}
 	for _, a := range areas {
 		if a.rows == 0 {
@@ -391,28 +404,4 @@ func graphicID(c vt.Color) uint32 {
 
 func (p placeholder) follows(prev placeholder) bool {
 	return p.low == prev.low && p.placement == prev.placement && (p.row < 0 || p.row == prev.row) && (p.col < 0 || p.col == prev.col+1) && (p.high < 0 || p.high == prev.high)
-}
-
-// paintGraphics draws one of the protocol's three stacking layers. Negative images above backgrounds are clipped to each row so later row backgrounds cannot cover a preceding row's image.
-func (f *frame) paintGraphics(layer, row int) {
-	v := f.v
-	x, y, w, h := v.padX, v.padY, float32(v.cols)*v.cellW, float32(v.rows)*v.cellH
-	if layer == 1 {
-		y += float32(row) * v.cellH
-		h = v.cellH
-	}
-	for _, g := range v.graphics {
-		l := 2
-		if g.z < -1<<30 {
-			l = 0
-		} else if g.z < 0 {
-			l = 1
-		}
-		if l != layer {
-			continue
-		}
-		if g, ok := g.crop(x, y, w, h); ok {
-			f.d.DrawImageFrom(g.source, g.sx, g.sy, g.sw, g.sh, g.x, g.y, g.w, g.h)
-		}
-	}
 }

@@ -404,6 +404,12 @@ type prepared struct {
 	paragraphs [][]piece
 	// starts are the paragraphs' byte offsets.
 	starts []int
+	// advances are how wide each character is, by its first byte, and
+	// styleAt and attachmentAt each byte's style and attachment, for
+	// brokenLines; nil when lines break automatically.
+	advances     []driver.Points
+	styleAt      func(int) int
+	attachmentAt map[int]int
 }
 
 // Prepare implements driver.TextEngine.
@@ -478,6 +484,10 @@ func (e *TextEngine) Prepare(t *driver.AttributedText) driver.PreparedText {
 		p.paragraphs = append(p.paragraphs, pieces)
 		start += len(para) + 1
 	}
+	if t.Style.LineBreak != 0 {
+		p.styleAt, p.attachmentAt = styleAt, attachmentAt
+		p.measureCharacters()
+	}
 	return p
 }
 
@@ -530,6 +540,9 @@ type line struct {
 // lines breaks the text at maxWidth (Auto: only at line breaks), with
 // the line limit applied; cut marks a last line that lost what followed.
 func (p *prepared) lines(maxWidth driver.Points) []line {
+	if p.advances != nil {
+		return p.limitLines(p.brokenLines(maxWidth))
+	}
 	limit := !maxWidth.IsAuto()
 	indent := max(p.t.Style.Indent, 0)
 	var out []line
@@ -557,6 +570,11 @@ func (p *prepared) lines(maxWidth driver.Points) []line {
 		}
 		out = append(out, ln)
 	}
+	return p.limitLines(out)
+}
+
+// limitLines cuts out at the line limit.
+func (p *prepared) limitLines(out []line) []line {
 	if n := p.t.MaxLines; n > 0 && len(out) > n {
 		out = out[:n]
 		out[n-1].cut = true

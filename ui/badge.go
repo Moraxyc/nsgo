@@ -111,18 +111,18 @@ func (b Badge) Render(_ *core.Scope) core.Node {
 			}},
 		}
 	}
+	variantFn := b.VariantFunc
 	base := badgeBaseBoxStyle
-	if hasStyle {
-		base = base.Merge(b.Style)
-	}
 	var boxStyleFunc func() core.Style
 	if hasStyle {
+		style := b.Style
+		base = base.Merge(style)
 		boxStyleFunc = func() core.Style {
-			return badgeBoxColorStyles[b.VariantFunc().idx()].Merge(b.Style)
+			return badgeBoxColorStyles[variantFn().idx()].Merge(style)
 		}
 	} else {
 		boxStyleFunc = func() core.Style {
-			return badgeBoxColorStyles[b.VariantFunc().idx()]
+			return badgeBoxColorStyles[variantFn().idx()]
 		}
 	}
 	return core.View{
@@ -133,7 +133,7 @@ func (b Badge) Render(_ *core.Scope) core.Node {
 			Content:     txt,
 			ContentFunc: txtFn,
 			Style:       badgeBaseTextStyle,
-			StyleFunc:   func() core.Style { return badgeTextColorStyles[b.VariantFunc().idx()] },
+			StyleFunc:   func() core.Style { return badgeTextColorStyles[variantFn().idx()] },
 		}},
 	}
 }

@@ -26,6 +26,10 @@ func (w *window) snapshotWeb(v *view, req *webSnapshotRequest) {
 		fail(errors.New("linux: the view shows no web page"))
 		return
 	}
+	if req.opts.PDF {
+		w.pdfWeb(v, req.count)
+		return
+	}
 	const regionVisible, regionFullDocument = 0, 1 // WebKitSnapshotRegion
 	region := int32(regionVisible)
 	if req.opts.FullPage {

@@ -10,8 +10,10 @@ import (
 
 const (
 	wmRawInput    = 0x00ff
-	rawMousePage  = 1
+	rawInputPage  = 1
 	rawMouseUsage = 2
+	ridevRemove   = 1          // RIDEV_REMOVE
+	ridInput      = 0x10000003 // RID_INPUT
 )
 
 var (
@@ -76,7 +78,7 @@ func (w *window) setPointerLock(it *driver.MountItem) {
 		old.releasePointer(true)
 	}
 
-	registration, ok := previousMouseRegistration()
+	registration, ok := rawInputRegistration(rawMouseUsage)
 	if !ok {
 		w.engine.Dispatch(token.Unlocked())
 		return
@@ -89,14 +91,14 @@ func (w *window) setPointerLock(it *driver.MountItem) {
 		w.engine.Dispatch(token.Unlocked())
 		return
 	}
-	lock := rawInputDevice{UsagePage: rawMousePage, Usage: rawMouseUsage, Target: w.hwnd}
-	if !setRawMouse(lock) {
+	lock := rawInputDevice{UsagePage: rawInputPage, Usage: rawMouseUsage, Target: w.hwnd}
+	if !setRawInput(lock) {
 		w.engine.Dispatch(token.Unlocked())
 		return
 	}
 	box := rect{Left: start.X, Top: start.Y, Right: start.X + 1, Bottom: start.Y + 1}
 	if ok, _, _ := clipCursor.Call(uintptr(unsafe.Pointer(&box))); ok == 0 {
-		setRawMouse(registration)
+		setRawInput(registration)
 		w.engine.Dispatch(token.Unlocked())
 		return
 	}
@@ -112,9 +114,9 @@ func (w *window) setPointerLock(it *driver.MountItem) {
 	}
 }
 
-func previousMouseRegistration() (rawInputDevice, bool) {
-	const remove = 1 // RIDEV_REMOVE
-	missing := rawInputDevice{UsagePage: rawMousePage, Usage: rawMouseUsage, Flags: remove}
+// rawInputRegistration returns the process's raw input registration for a usage of the generic desktop page, one that removes it when there is none.
+func rawInputRegistration(usage uint16) (rawInputDevice, bool) {
+	missing := rawInputDevice{UsagePage: rawInputPage, Usage: usage, Flags: ridevRemove}
 	var count uint32
 	const size = unsafe.Sizeof(rawInputDevice{})
 	// Windows reports ERROR_INSUFFICIENT_BUFFER for this size probe.
@@ -130,14 +132,14 @@ func previousMouseRegistration() (rawInputDevice, bool) {
 		return missing, false
 	}
 	for _, device := range devices[:result] {
-		if device.UsagePage == rawMousePage && device.Usage == rawMouseUsage {
+		if device.UsagePage == rawInputPage && device.Usage == usage {
 			return device, true
 		}
 	}
 	return missing, true
 }
 
-func setRawMouse(registration rawInputDevice) bool {
+func setRawInput(registration rawInputDevice) bool {
 	ok, _, _ := registerRawInput.Call(uintptr(unsafe.Pointer(&registration)), 1, unsafe.Sizeof(registration))
 	return ok != 0
 }
@@ -154,7 +156,7 @@ func (w *window) releasePointer(report bool) {
 		clipCursor.Call(uintptr(unsafe.Pointer(&lock.clip)))
 	}
 	warpCursor.Call(uintptr(lock.start.X), uintptr(lock.start.Y))
-	setRawMouse(lock.registration)
+	setRawInput(lock.registration)
 	for range lock.hides {
 		showCursor.Call(1)
 	}
@@ -185,11 +187,10 @@ func (w *window) rawPointerMotion(handle uintptr) {
 	if lockedPointer.owner != w {
 		return
 	}
-	const input = 0x10000003 // RID_INPUT
-	const absolute = 1       // MOUSE_MOVE_ABSOLUTE
+	const absolute = 1 // MOUSE_MOVE_ABSOLUTE
 	var raw rawMouseInput
 	size := uint32(unsafe.Sizeof(raw))
-	n, _, _ := getRawInput.Call(handle, input, uintptr(unsafe.Pointer(&raw)), uintptr(unsafe.Pointer(&size)), unsafe.Sizeof(raw.Header))
+	n, _, _ := getRawInput.Call(handle, ridInput, uintptr(unsafe.Pointer(&raw)), uintptr(unsafe.Pointer(&size)), unsafe.Sizeof(raw.Header))
 	if n >= unsafe.Sizeof(raw) && n != 0xffffffff && raw.Header.Type == 0 && raw.Flags&absolute == 0 {
 		w.pointerMotion(float64(raw.X), float64(raw.Y))
 	}

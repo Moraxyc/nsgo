@@ -15,6 +15,7 @@ import (
 	"github.com/ebitengine/purego"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
+	"github.com/nsgo-dev/nsgo/internal/platform/pcmoutput"
 )
 
 const (
@@ -217,7 +218,11 @@ type audioOutput struct {
 }
 
 // OpenAudioOutput opens a unit without activating the device or holding the process's audio session.
-func OpenAudioOutput(conf driver.AudioOutputConfig) (driver.AudioOutput, error) {
+func OpenAudioOutput(conf driver.AudioOutputConfig, quitting <-chan struct{}) (driver.AudioOutput, error) {
+	return pcmoutput.Open(pcmoutput.OpenWait, quitting, func() (driver.AudioOutput, error) { return openPCMOutput(conf) })
+}
+
+func openPCMOutput(conf driver.AudioOutputConfig) (driver.AudioOutput, error) {
 	if !loadPCMUnit() {
 		return nil, driver.ErrAudioOutputUnsupported
 	}

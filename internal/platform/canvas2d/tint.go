@@ -91,8 +91,12 @@ func ReleaseTints(source js.Value) {
 	}
 }
 
-// ClearTints frees every tinted copy, as when the browser may have discarded the pixels of detached canvases.
+// ClearTints frees every tinted copy and the layer of quads, as when the browser may have discarded the pixels of detached canvases.
 func ClearTints() {
+	if layer.Truthy() {
+		layer.Set("width", 0)
+		layer.Set("height", 0)
+	}
 	for i := range slices.Backward(tints.copies) {
 		tints.drop(i, true)
 	}

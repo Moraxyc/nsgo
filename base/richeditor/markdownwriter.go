@@ -1,6 +1,7 @@
 package richeditor
 
 import (
+	"bytes"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,14 +18,24 @@ import (
 // attributes of its own, and marks on the white space at their edges, which
 // delimiters cannot touch. n may also be a textblock, or hold inline content
 // as a copied slice does, which is written as a paragraph's.
+type mdWriteState struct {
+	inline mdInline
+}
+
 func WriteMarkdown(n *Node) string {
-	out := ""
-	if first := n.FirstChild(); n.IsTextblock() || first != nil && first.IsInline() {
-		out = inlineMarkdown(n, mdParagraph)
-	} else {
-		out = blocksMarkdown(n.Content.Content, mdOutside)
+	var st mdWriteState
+	est := 64
+	if n.Content != nil {
+		est = n.Content.Size + n.Content.Size/4 + 64
 	}
-	return out + "\n"
+	buf := make([]byte, 0, est)
+	if first := n.FirstChild(); n.IsTextblock() || first != nil && first.IsInline() {
+		buf = st.inline.appendInline(buf, n, mdParagraph)
+	} else {
+		buf = st.appendBlocks(buf, n.Content.Content, mdOutside)
+	}
+	buf = append(buf, '\n')
+	return string(buf)
 }
 
 // mdNesting is where blocks stand to list items.
@@ -37,36 +48,43 @@ const (
 	mdDirect
 )
 
-// blocksMarkdown is blocks a blank line apart, those with nothing to write
-// skipped. In an item, a list may follow its paragraph with none.
 func blocksMarkdown(blocks []*Node, in mdNesting) string {
-	var b strings.Builder
+	var st mdWriteState
+	return string(st.appendBlocks(nil, blocks, in))
+}
+
+// appendBlocks appends blocks a blank line apart, those with nothing to write
+// skipped. In an item, a list may follow its paragraph with none.
+func (st *mdWriteState) appendBlocks(dst []byte, blocks []*Node, in mdNesting) []byte {
 	var prev *Node
-	var above string
+	aboveIsBR := false
 	alternate := false
 	for _, n := range blocks {
 		// Only another marker ends a list before one of its own type.
 		alternate = prev != nil && prev.Type == n.Type && !alternate
-		text := blockMarkdown(n, alternate, in, prev == nil)
-		if text == "" {
-			continue
-		}
+		sepStart := len(dst)
 		if prev != nil {
 			if in != mdOutside && endsInEmptyItem(prev) {
 				// goldmark ends the outer lists too where a blank line
 				// follows an empty item, so it holds a comment.
-				b.WriteString(" <!-- -->")
+				dst = append(dst, " <!-- -->"...)
 			}
-			b.WriteString("\n")
+			dst = append(dst, '\n')
 			// A break alone reads as HTML, up to a blank line.
-			if in != mdDirect || prev.Type.Name != "paragraph" || above == "<br>" || !interruptsParagraph(n) {
-				b.WriteString("\n")
+			if in != mdDirect || prev.Type.Name != "paragraph" || aboveIsBR || !interruptsParagraph(n) {
+				dst = append(dst, '\n')
 			}
 		}
-		b.WriteString(text)
-		prev, above = n, text
+		blockStart := len(dst)
+		dst = st.appendBlock(dst, n, alternate, in, prev == nil)
+		if len(dst) == blockStart {
+			dst = dst[:sepStart]
+			continue
+		}
+		prev = n
+		aboveIsBR = len(dst)-blockStart == 4 && string(dst[blockStart:]) == "<br>"
 	}
-	return b.String()
+	return dst
 }
 
 func endsInEmptyItem(n *Node) bool {
@@ -103,72 +121,87 @@ func interruptsParagraph(n *Node) bool {
 	return item != nil && item.FirstChild() != nil && item.FirstChild().Type.Name == "paragraph" && !isEmptyParagraph(item.FirstChild())
 }
 
-// blockMarkdown is a block's lines, "" for one Markdown has nothing for.
-func blockMarkdown(n *Node, alternate bool, in mdNesting, first bool) string {
+var headingMarkers = [...]string{"", "# ", "## ", "### ", "#### ", "##### ", "###### "}
+
+// appendBlock appends a block's lines to dst, leaving dst unchanged for one
+// Markdown has nothing for.
+func (st *mdWriteState) appendBlock(dst []byte, n *Node, alternate bool, in mdNesting, first bool) []byte {
 	switch n.Type.Name {
 	case "heading":
-		marker := strings.Repeat("#", min(max(int(n.AttrNum("level")), 1), 6))
-		return strings.TrimRight(marker+" "+inlineMarkdown(n, mdHeading), " ")
+		lvl := min(max(int(n.AttrNum("level")), 1), 6)
+		start := len(dst)
+		dst = append(dst, headingMarkers[lvl]...)
+		dst = st.inline.appendInline(dst, n, mdHeading)
+		for len(dst) > start && dst[len(dst)-1] == ' ' {
+			dst = dst[:len(dst)-1]
+		}
+		return dst
 	case "blockquote":
-		return prefixLines(blocksMarkdown(n.Content.Content, min(in, mdWithin)), "> ", "> ")
+		var qBuf [128]byte
+		body := st.appendBlocks(qBuf[:0], n.Content.Content, min(in, mdWithin))
+		return appendPrefixLines(dst, body, "> ", "> ")
 	case "codeBlock":
 		body := n.TextContent()
 		fence := codeFence(body, 3)
-		return fence + infoMarkdown(n.AttrStr("language")) + "\n" + body + "\n" + fence
+		dst = append(dst, fence...)
+		dst = append(dst, infoMarkdown(n.AttrStr("language"))...)
+		dst = append(dst, '\n')
+		dst = append(dst, body...)
+		dst = append(dst, '\n')
+		return append(dst, fence...)
 	case "horizontalRule":
-		return "---"
+		return append(dst, "---"...)
 	case "image":
-		return imageMarkdown(n)
+		return append(dst, imageMarkdown(n)...)
 	case "bulletList", "orderedList", "taskList":
-		return listMarkdown(n, alternate)
+		return st.appendList(dst, n, alternate)
 	case "table":
-		return tableMarkdown(n)
+		return st.appendTable(dst, n)
 	case "details":
 		// Half of one, as a copied slice holds, is its blocks.
 		if n.ChildCount() == 2 {
-			return detailsMarkdown(n, min(in, mdWithin))
+			return append(dst, detailsMarkdownWith(st, n, min(in, mdWithin))...)
 		}
 	}
 	switch {
 	case n.IsTextblock() && in == mdDirect && first:
-		return inlineMarkdown(n, mdItem)
+		return st.inline.appendInline(dst, n, mdItem)
 	case n.IsTextblock():
-		return inlineMarkdown(n, mdParagraph)
+		return st.inline.appendInline(dst, n, mdParagraph)
 	}
-	return blocksMarkdown(n.Content.Content, min(in, mdWithin))
+	return st.appendBlocks(dst, n.Content.Content, min(in, mdWithin))
 }
 
-// prefixLines puts first before the first line of text and rest before the
-// others, without trailing spaces on empty ones.
-func prefixLines(text, first, rest string) string {
-	var b strings.Builder
-	b.Grow(len(text) + len(first) + 16)
+// appendPrefixLines appends text to dst with first before the first line and
+// rest before the others, without trailing spaces on empty ones.
+func appendPrefixLines(dst, text []byte, first, rest string) []byte {
+	dst = slices.Grow(dst, len(text)+len(first)+16)
 	prefix := first
 	firstLine := true
 	for {
 		if !firstLine {
-			b.WriteByte('\n')
+			dst = append(dst, '\n')
 		}
 		firstLine = false
-		nl := strings.IndexByte(text, '\n')
-		var line string
+		nl := bytes.IndexByte(text, '\n')
+		var line []byte
 		if nl < 0 {
 			line = text
 		} else {
 			line = text[:nl]
 		}
-		if line == "" {
+		if len(line) == 0 {
 			prefix = strings.TrimRight(prefix, " ")
 		}
-		b.WriteString(prefix)
-		b.WriteString(line)
+		dst = append(dst, prefix...)
+		dst = append(dst, line...)
 		prefix = rest
 		if nl < 0 {
 			break
 		}
 		text = text[nl+1:]
 	}
-	return b.String()
+	return dst
 }
 
 // maxListNumber is the largest number CommonMark reads as an item's.
@@ -189,66 +222,111 @@ func listMarker(n *Node) string {
 	return "-"
 }
 
-func listMarkdown(n *Node, alternate bool) string {
+const mdSpaces = "                "
+
+func mdIndent(n int) string {
+	if n <= len(mdSpaces) {
+		return mdSpaces[:n]
+	}
+	return strings.Repeat(" ", n)
+}
+
+func (st *mdWriteState) appendList(dst []byte, n *Node, alternate bool) []byte {
 	end := listMarker(n)
 	if alternate {
-		end = map[string]string{"-": "+", ".": ")"}[end]
-	}
-	items := make([]string, n.ChildCount())
-	for i, item := range n.Content.Content {
-		marker := end
-		if n.Type.Name == "orderedList" {
-			marker = strconv.Itoa(min(listStart(n)+i, maxListNumber)) + end
+		if end == "-" {
+			end = "+"
+		} else {
+			end = ")"
 		}
-		indent := strings.Repeat(" ", len(marker)+1)
-		body := blocksMarkdown(item.Content.Content, mdDirect)
+	}
+	isOrdered := n.Type.Name == "orderedList"
+	isTask := n.Type.Name == "taskList"
+	startNum := 1
+	if isOrdered {
+		startNum = listStart(n)
+	}
+	var itemBody []byte
+	var numBuf [24]byte
+	for i, item := range n.Content.Content {
+		if i > 0 {
+			dst = append(dst, '\n')
+		}
+		marker := end
+		if isOrdered {
+			b := strconv.AppendInt(numBuf[:0], int64(min(startNum+i, maxListNumber)), 10)
+			b = append(b, end...)
+			marker = string(b)
+		}
+		indent := mdIndent(len(marker) + 1)
+		itemBody = st.appendBlocks(itemBody[:0], item.Content.Content, mdDirect)
 		var first *Node
 		if k := slices.IndexFunc(item.Content.Content, func(c *Node) bool { return !isEmptyParagraph(c) }); k >= 0 {
 			first = item.Child(k)
 		}
 		inline := first != nil && first.Type.Name == "paragraph"
+		leadNewlines := 0
 		switch {
-		case n.Type.Name == "taskList":
-			marker += " [ ]"
+		case isTask:
 			if c, _ := item.Attrs["checked"].(bool); c {
-				marker = strings.TrimSuffix(marker, "[ ]") + "[x]"
+				marker += " [x]"
+			} else {
+				marker += " [ ]"
 			}
-			if body != "" && !inline {
+			if len(itemBody) > 0 && !inline {
 				// A box's own line, as the text after it is a paragraph's.
-				body = "\n\n" + body
+				leadNewlines = 2
 			}
-		case body != "" && !inline && (!isListType(first.Type) || strings.HasSuffix(marker, listMarker(first))):
+		case len(itemBody) > 0 && !inline && (!isListType(first.Type) || strings.HasSuffix(marker, listMarker(first))):
 			// A block starts on the line below its marker, where a rule or
 			// a list of the same marker cannot run into it. goldmark ends
 			// an empty item at another marker, so such a list stays on it.
-			body = "\n" + body
+			leadNewlines = 1
 		}
-		sep := " "
-		if body == "" || body[0] == '\n' {
-			sep = ""
+		if leadNewlines > 0 {
+			origLen := len(itemBody)
+			for range leadNewlines {
+				itemBody = append(itemBody, '\n')
+			}
+			copy(itemBody[leadNewlines:], itemBody[:origLen])
+			for j := range leadNewlines {
+				itemBody[j] = '\n'
+			}
 		}
-		items[i] = prefixLines(body, marker+sep, indent)
+		firstPrefix := marker
+		if len(itemBody) > 0 && itemBody[0] != '\n' {
+			firstPrefix = marker + " "
+		}
+		dst = appendPrefixLines(dst, itemBody, firstPrefix, indent)
 	}
-	return strings.Join(items, "\n")
+	return dst
 }
 
-func tableMarkdown(n *Node) string {
+func (st *mdWriteState) appendTable(dst []byte, n *Node) []byte {
 	if !isPipeTable(n) {
 		// One line, so that it stays one HTML block.
-		return strings.ReplaceAll(WriteHTML(n), "\n", "&#10;")
+		return append(dst, strings.ReplaceAll(WriteHTML(n), "\n", "&#10;")...)
 	}
-	var lines []string
 	for r, row := range n.Content.Content {
-		cells := make([]string, row.ChildCount())
-		for i, cell := range row.Content.Content {
-			cells[i] = inlineMarkdown(cell.FirstChild(), mdCell)
+		if r > 0 {
+			dst = append(dst, '\n')
 		}
-		lines = append(lines, "| "+strings.Join(cells, " | ")+" |")
+		dst = append(dst, "| "...)
+		for i, cell := range row.Content.Content {
+			if i > 0 {
+				dst = append(dst, " | "...)
+			}
+			dst = st.inline.appendInline(dst, cell.FirstChild(), mdCell)
+		}
+		dst = append(dst, " |"...)
 		if r == 0 {
-			lines = append(lines, "|"+strings.Repeat(" --- |", len(cells)))
+			dst = append(dst, "\n|"...)
+			for range row.ChildCount() {
+				dst = append(dst, " --- |"...)
+			}
 		}
 	}
-	return strings.Join(lines, "\n")
+	return dst
 }
 
 // isPipeTable says GFM can hold a table: a row of header cells over rows as
@@ -282,6 +360,8 @@ func hasMark(n *Node, name string) bool {
 	return slices.ContainsFunc(n.Marks, func(m *Mark) bool { return m.Type.Name == name })
 }
 
+const backtickRun = "````````````````"
+
 // codeFence is a run of backticks longer than any in text, and at least
 // width.
 func codeFence(text string, width int) string {
@@ -294,23 +374,22 @@ func codeFence(text string, width int) string {
 			run = 0
 		}
 	}
+	if width <= len(backtickRun) {
+		return backtickRun[:width]
+	}
 	return strings.Repeat("`", width)
 }
 
-func codeSpan(text string) string {
-	// Code has no escapes, and a line ending in it reads as a space.
-	text = strings.ReplaceAll(lineEndings.Replace(text), "\n", " ")
-	fence := codeFence(text, 1)
-	// Separate edge backticks from the fence. CommonMark strips one space
-	// from each end if both are spaces and the span isn't entirely spaces.
-	if strings.HasPrefix(text, "`") || strings.HasSuffix(text, "`") ||
-		strings.HasPrefix(text, " ") && strings.HasSuffix(text, " ") && strings.Trim(text, " ") != "" {
-		text = " " + text + " "
-	}
-	return fence + text + fence
+func appendReference(dst []byte, r rune) []byte {
+	dst = append(dst, '&', '#')
+	dst = strconv.AppendInt(dst, int64(r), 10)
+	return append(dst, ';')
 }
 
-func reference(r rune) string { return "&#" + strconv.Itoa(int(r)) + ";" }
+func reference(r rune) string {
+	var buf [16]byte
+	return string(appendReference(buf[:0], r))
+}
 
 // infoMarkdown is a code block's language as its fence's first word.
 func infoMarkdown(lang string) string {
@@ -353,23 +432,42 @@ func destinationMarkdown(url, title string) string {
 // special characters with a backslash, those encode picks as references.
 func escapeAttr(s string, encode func(rune) bool, special string) string {
 	var b strings.Builder
-	b.Grow(len(s))
+	started := false
 	for i, r := range s {
+		esc := byte(0)
+		ref := false
 		switch {
 		case encode(r):
-			b.WriteString(reference(r))
-			continue
+			ref = true
 		case r == '\\':
 			// One before anything but punctuation is itself, and the end's
 			// may stand before a delimiter.
 			next, n := utf8.DecodeRuneInString(s[i+1:])
 			if n == 0 || isASCIIPunct(next) || encode(next) {
-				b.WriteByte('\\')
+				esc = '\\'
 			}
-		case strings.ContainsRune(special, r), r == '&' && startsReference(s[i:]):
-			b.WriteByte('\\')
+		case special != "" && strings.ContainsRune(special, r), r == '&' && startsReference(s[i:]):
+			esc = '\\'
 		}
-		b.WriteRune(r)
+		if ref || esc != 0 {
+			if !started {
+				b.Grow(len(s) + 8)
+				b.WriteString(s[:i])
+				started = true
+			}
+			if ref {
+				var rbuf [16]byte
+				b.Write(appendReference(rbuf[:0], r))
+				continue
+			}
+			b.WriteByte(esc)
+		}
+		if started {
+			b.WriteRune(r)
+		}
+	}
+	if !started {
+		return s
 	}
 	return b.String()
 }

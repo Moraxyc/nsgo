@@ -131,7 +131,10 @@ channel.HandleOpenURL(func(url string, answer func(bool)) {
 	answer(strings.HasPrefix(url, "https://example.com/orders/"))
 })
 
-view := nsgo.NewView(app.Root, nsgo.HostChannel(channel), nsgo.DataDir(dataDir))
+var view *nsgo.View
+view = nsgo.NewView(app.Root, nsgo.HostChannel(channel), nsgo.DataDir(dataDir),
+	nsgo.OnError(func(err error) { log.Print(err) }),
+	nsgo.OnStopped(func(reason error) { replace(view) })) // 见“应用停止时”
 defer view.Close()
 
 view.SetTokens(core.Tokens{Values: map[string]string{"accent": "#cf222e"}})
@@ -208,10 +211,10 @@ core.Native{
 
 ## 应用停止时
 
-在 iOS、tvOS 和 Android 上，视图会在主线程告诉宿主两件事：
+在 iOS、tvOS 和 Android 上，视图会在主线程告诉宿主两件事，`nsgo.NewView` 也为桌面宿主提供同样的两个回调：
 
-- `onError` / `setErrorListener` 接收应用没有捕获的每个错误。大多数错误之后应用仍在运行，比如事件处理函数里的 panic，所以要保留视图。
-- `onStopped` / `setStoppedListener` 只调用一次，表示应用已自行停止，这个视图不会再绘制：应用启动失败、引擎出错，或者它的 Android 进程结束了，比如系统回收了内存。没有已知原因时，参数为 null。
+- `onError` / `setErrorListener` / `nsgo.OnError` 接收应用没有捕获的每个错误。大多数错误之后应用仍在运行，比如事件处理函数里的 panic，所以要保留视图。
+- `onStopped` / `setStoppedListener` / `nsgo.OnStopped` 只调用一次，表示应用已自行停止，这个视图不会再绘制：应用启动失败、引擎出错，或者它的 Android 进程结束了，比如系统回收了内存。没有已知原因时，参数为 null。
 
 用新视图替换已停止的视图：
 

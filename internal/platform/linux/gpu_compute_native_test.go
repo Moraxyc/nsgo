@@ -8,7 +8,6 @@ import (
 	"math"
 	"math/rand/v2"
 	"slices"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,19 +16,27 @@ import (
 	"github.com/nsgo-dev/nsgo/internal/driver"
 )
 
-type testLinuxGLHost struct {
-	opts headlessOptions
+// testLinuxGLHost is headlessHost, on OpenGL ES alone with forceES.
+type testLinuxGLHost struct{ forceES bool }
+
+func (h testLinuxGLHost) NewGPUHeadless(cfg driver.GPUViewConfig, width, height int, software bool, emit func(*driver.GPUEvent)) (driver.GPUHeadless, error) {
+	return newGPUHeadless(cfg, width, height, emit, headlessOptions{software: software, forceES: h.forceES})
 }
 
-func (h testLinuxGLHost) NewGPUHeadless(cfg driver.GPUViewConfig, width, height int, emit func(*driver.GPUEvent)) (driver.GPUHeadless, error) {
-	return newGPUHeadlessWithOptions(cfg, width, height, emit, h.opts)
+// newAnyGPUHeadless makes a device on the machine's GPU, or on Mesa's software rasterizer where it has none.
+func newAnyGPUHeadless(cfg driver.GPUViewConfig, width, height int, emit func(*driver.GPUEvent), forceES bool) (*headlessGPU, error) {
+	h, err := newGPUHeadless(cfg, width, height, emit, headlessOptions{forceES: forceES})
+	if err != nil {
+		return newGPUHeadless(cfg, width, height, emit, headlessOptions{software: true, forceES: forceES})
+	}
+	return h, nil
 }
 
 func newTestGLRenderer(t *testing.T, width, height int, forceES bool) *gpu.HardwareRenderer {
 	t.Helper()
 	prev := driver.GPUHeadlessHost
-	driver.GPUHeadlessHost = testLinuxGLHost{opts: headlessOptions{allowSoftware: true, forceES: forceES}}
-	r, err := gpu.NewHardwareRenderer(width, height, gpu.FormatUndefined)
+	driver.GPUHeadlessHost = testLinuxGLHost{forceES}
+	r, err := gpu.NewHardwareRendererFromConfig(width, height, gpu.HardwareRendererConfig{Adapter: gpu.AdapterHardwareFirst})
 	driver.GPUHeadlessHost = prev
 	if err != nil {
 		t.Skipf("EGL context unavailable (forceES=%v): %v", forceES, err)
@@ -1151,8 +1158,7 @@ fn fill(@builtin(global_invocation_id) gid: vec3<u32>) {
 	var (
 		gpuSupported = make(chan bool, 1)
 		compReady    = make(chan bool, 1)
-		readOK       atomic.Bool
-		readFailed   atomic.Bool
+		readback     = make(chan bool, 1)
 	)
 	title := "nsgo-native-gpu-compute"
 	app := func(cx *core.Scope) core.Node {
@@ -1255,15 +1261,15 @@ fn fill(@builtin(global_invocation_id) gid: vec3<u32>) {
 							readSent = true
 							frame.Device().ReadBuffer(vb, 0, 48, func(data []byte, err error) {
 								if err != nil || len(data) != 48 {
-									readFailed.Store(true)
+									readback <- false
 									return
 								}
 								v1x := math.Float32frombits(binary.LittleEndian.Uint32(data[16:20]))
 								if math.Abs(float64(v1x-3.0)) > 1e-5 {
-									readFailed.Store(true)
+									readback <- false
 									return
 								}
-								readOK.Store(true)
+								readback <- true
 							})
 						}
 					},
@@ -1281,16 +1287,17 @@ fn fill(@builtin(global_invocation_id) gid: vec3<u32>) {
 		t.Skip("GtkGLArea context lacks OpenGL 4.3 / ES 3.1 compute")
 	}
 
+	select {
+	case ok := <-readback:
+		if !ok {
+			t.Fatal("GtkGLArea ReadBuffer did not return the computed vertex")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no first compute frame readback")
+	}
+
 	waitPixels(t, w, "green compute-generated fullscreen triangle in GtkGLArea", func(p pixels) bool {
 		c := p.at(60, 60)
 		return c[1] > 0xe0 && c[0] < 0x20 && c[2] < 0x20
 	})
-
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) && !readOK.Load() && !readFailed.Load() {
-		time.Sleep(20 * time.Millisecond)
-	}
-	if readFailed.Load() || !readOK.Load() {
-		t.Fatalf("GtkGLArea ReadBuffer failed (ok=%v failed=%v)", readOK.Load(), readFailed.Load())
-	}
 }

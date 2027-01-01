@@ -116,7 +116,8 @@ final class IncomingShare {
         if (items.length() != 0) view.post(() -> view.receiveShare(items.toString()));
     }
 
-    private static boolean granted(Context context, Uri uri) {
+    /** Whether another app granted reading its URI. */
+    static boolean granted(Context context, Uri uri) {
         String authority = uri.getAuthority();
         if (authority == null || authority.isEmpty()) return false;
         // A provider authority can start with a user ID when shared across profiles.

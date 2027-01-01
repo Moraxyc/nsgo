@@ -24,7 +24,7 @@ func (in *textInput) uiaSelectionMoved() {
 	if in.w == nil || in.v == nil || in.v.viewProps().Document != nil || in.masked() || in.w.uia == nil {
 		return
 	}
-	if e := in.w.uia[uiaKey(in.v.id, 0)]; e != nil && uiaListening() {
+	if e := in.w.fieldElement(in); e != nil && uiaListening() {
 		if sel := in.selectionUnits(); sel != in.uiaSelection {
 			in.uiaSelection = sel
 			uiaRaiseAutomationEvent.Call(uintptr(unsafe.Pointer(&e.simple)), eventTextSelectionChanged)
@@ -129,11 +129,11 @@ func uiaTextQuery(r *uiaTextRange, iid *guid, out *unsafe.Pointer) uintptr {
 }
 
 func (e *uiaElement) textField() *textInput {
-	v, ok := e.alive()
-	if !ok || v == nil || v.field == nil || v.field.masked() {
+	in := e.field()
+	if in == nil || in.masked() {
 		return nil
 	}
-	return v.field
+	return in
 }
 
 func uiaTextSelection(i *uiaIface, out *uintptr) uintptr {

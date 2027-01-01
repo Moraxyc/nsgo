@@ -1,8 +1,8 @@
 package driver
 
 import (
+	"cmp"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 )
@@ -35,16 +35,17 @@ func (p *svgParser) checkAsset(n *svgNode) error {
 			return fmt.Errorf("svg: unsupported element <%s>", n.name)
 		}
 	}
-	if value, ok := n.attrs["style"]; ok && !p.assetAttribute(n, "style", strings.TrimSpace(value)) {
+	if value, ok := n.attrs.lookup("style"); ok && !p.assetAttribute(n, "style", strings.TrimSpace(value)) {
 		return fmt.Errorf("svg: unsupported or invalid style=%.100q on <%s>", value, n.name)
 	}
-	for _, name := range slices.Sorted(maps.Keys(n.attrs)) {
-		if name == "style" {
+	sortedAttrs := slices.Clone(n.attrs)
+	slices.SortFunc(sortedAttrs, func(a, b svgAttr) int { return cmp.Compare(a.name, b.name) })
+	for _, attr := range sortedAttrs {
+		if attr.name == "style" {
 			continue
 		}
-		value := n.attrs[name]
-		if !p.assetAttribute(n, name, strings.TrimSpace(value)) {
-			return fmt.Errorf("svg: unsupported or invalid %s=%.100q on <%s>", name, value, n.name)
+		if !p.assetAttribute(n, attr.name, strings.TrimSpace(attr.value)) {
+			return fmt.Errorf("svg: unsupported or invalid %s=%.100q on <%s>", attr.name, attr.value, n.name)
 		}
 	}
 	for _, c := range n.children {

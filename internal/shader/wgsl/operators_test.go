@@ -2,10 +2,17 @@ package wgsl_test
 
 import (
 	"fmt"
+	"math"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/internal/shader/wgsl"
+	"github.com/nsgo-dev/nsgo/internal/shaderir/glsl"
+	"github.com/nsgo-dev/nsgo/internal/shaderir/hlsl"
+	"github.com/nsgo-dev/nsgo/internal/shaderir/msl"
+	irwgsl "github.com/nsgo-dev/nsgo/internal/shaderir/wgsl"
 )
 
 // operatorSource returns a compute shader whose line 3 is stmt, with numbers i, j and k and bools x, y and z.
@@ -91,6 +98,104 @@ func TestOperatorErrorsSayWhereAndWhat(t *testing.T) {
 	} {
 		if _, err := wgsl.CompilePipeline(operatorSource(stmt)); err != nil {
 			t.Errorf("%s: %v", stmt, err)
+		}
+	}
+}
+
+// A loop's start, end and step fit its counter's type, or are errors at their own place.
+func TestLoopConstantRange(t *testing.T) {
+	for _, c := range []struct {
+		loop string
+		// at is the constant the error is at, and err what it says: none for a loop that compiles.
+		at, err string
+	}{
+		{"for (var i: i32 = 0; i < 4; i += 5000000000)", "5000000000", "does not fit a i32"},
+		{"for (var i = 0; i < 4; i += 99999999999999999999)", "99999999999999999999", "does not fit a i32"},
+		{"for (var i: i32 = 0; i < 4; i += 2147483648)", "2147483648", "does not fit a i32"},
+		{"for (var i: i32 = 0; i > -4; i -= 2147483648)", "2147483648", "does not fit a i32"},
+		{"for (var i: i32 = 2147483648; i < 4; i++)", "2147483648", "does not fit a i32"},
+		{"for (var i = 2147483648; i < 4; i++)", "2147483648", "does not fit a i32"},
+		{"for (var i: i32 = 0; i < 2147483648; i++)", "2147483648", "does not fit a i32"},
+		{"for (var i: u32 = 0; i < 4; i += 4294967296)", "4294967296", "does not fit a u32"},
+		{"for (var i: u32 = 4; i > 0; i -= 4294967296)", "4294967296", "does not fit a u32"},
+		{"for (var i: u32 = 4; i > 0; i += -1)", "-1", "does not fit a u32"},
+		{"for (var i: u32 = 4294967296; i < 4; i++)", "4294967296", "does not fit a u32"},
+		{"for (var i: u32 = 0; i < 4294967296; i++)", "4294967296", "does not fit a u32"},
+		{"for (var i: i32 = 0; i < 4; i += 1u)", "1u", "cannot use a u32 as a i32"},
+
+		{loop: "for (var i: i32 = -2147483648; i < 2147483647; i += 2147483647)"},
+		{loop: "for (var i: i32 = 2147483647; i > -2147483648; i += -2147483648)"},
+		{loop: "for (var i: i32 = 2147483647; i > -2147483648; i -= 2147483647)"},
+		{loop: "for (var i: i32 = -1; i < 0; i -= -2147483648)"},
+		{loop: "for (var i: u32 = 0; i < 4294967295; i += 4294967295)"},
+		{loop: "for (var i: u32 = 4294967295; i > 0; i -= 4294967295)"},
+		{loop: "for (var i: f32 = 0; i < 4; i += 1)"},
+	} {
+		_, err := wgsl.Compile("fn shade(uv: vec2f) -> vec4f {\n\tvar s = 0u;\n\t" + c.loop + " { s += u32(i); }\n\treturn vec4f(f32(s));\n}")
+		if c.err == "" {
+			if err != nil {
+				t.Errorf("%s: %v", c.loop, err)
+			}
+			continue
+		}
+		at := fmt.Sprintf("3:%d: ", strings.Index(c.loop, c.at)+2)
+		if err == nil || !strings.Contains(err.Error(), at) || !strings.Contains(err.Error(), c.err) {
+			t.Errorf("%s: %v, want an error at %sit %s", c.loop, err, at, c.err)
+		}
+	}
+}
+
+// Every language's pipeline gets a loop's constants as literals its counter's type holds: a u32 steps down by the u32 that wraps to it, and the least i32, whose digits alone no i32 holds, still compiles as WGSL.
+func TestPipelineLoopLiterals(t *testing.T) {
+	prog, err := wgsl.CompilePipeline(`@group(0) @binding(0) var<storage, read_write> out: array<u32>;
+@compute @workgroup_size(1)
+fn cs_main() {
+	for (var i = 4u; i > 0u; i--) { out[i] = i; }
+	for (var i = 4u; i > 0u; i -= 4294967295u) { out[i] = i; }
+	for (var i: i32 = -2147483648; i < 2147483647; i += 2147483647) { out[0] = u32(i); }
+	for (var i: i32 = 2147483647; i > 0; i += -2147483648) { out[0] = u32(i); }
+	for (var i: i32 = -1; i < 0; i -= -2147483648) { out[0] = u32(i); }
+}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	written := map[string]string{}
+	mslOut, err := msl.CompilePipeline(prog.IR)
+	if err != nil {
+		t.Fatal(err)
+	}
+	written["MSL"] = mslOut.Source
+	hlslOut, err := hlsl.CompilePipeline(prog.IR)
+	if err != nil {
+		t.Fatal(err)
+	}
+	written["HLSL"] = hlslOut.ComputeSource
+	glslOut, err := glsl.CompilePipeline(prog.IR, glsl.GLSLVersionES310)
+	if err != nil {
+		t.Fatal(err)
+	}
+	written["GLSL"] = glslOut.ComputeSource
+	wgslOut, err := irwgsl.CompilePipeline(prog.IR)
+	if err != nil {
+		t.Fatal(err)
+	}
+	written["WGSL"] = wgslOut
+	if _, err := wgsl.CompilePipeline(wgslOut); err != nil {
+		t.Errorf("the WGSL written does not compile: %v\n%s", err, wgslOut)
+	}
+	for language, source := range written {
+		for _, want := range []string{" + 4294967295u) {", " + 1u) {"} {
+			if language != "WGSL" {
+				want = strings.Replace(want, "+", "+=", 1)
+			}
+			if !strings.Contains(source, want) {
+				t.Errorf("%s has no %q:\n%s", language, want, source)
+			}
+		}
+		for _, number := range regexp.MustCompile(`\b\d+`).FindAllString(source, -1) {
+			if v, err := strconv.ParseUint(number, 10, 64); err != nil || v > math.MaxUint32 {
+				t.Errorf("%s holds %s, which no 32-bit integer does:\n%s", language, number, source)
+			}
 		}
 	}
 }

@@ -103,7 +103,7 @@ Elige vistas previas, un idioma, claro u oscuro, un tamaño y una dirección. Gu
 
 Un error de compilación o un pánico al renderizar aparece sobre la app, con botones para copiarlo y recompilar. Comando+R (Control+R en otros sitios) recompila en cualquier momento. La salida de `log.Print` aparece en la terminal.
 
-`nsgo check` revisa la app; `-target all` revisa todas las plataformas desde un Mac.
+`nsgo check` revisa la app, comprueba los catálogos, avisa sobre clases estáticas de Tailwind desconocidas y advierte cuando el código usa una API de NSGo sin proteger marcada como no compatible o parcialmente compatible en un destino declarado en `nsgo.yaml` (o pasado con `-target`); protege los usos intencionados con etiquetas de compilación de Go, comprobaciones en tiempo de ejecución (como `cx.Env().HasWebView()`, `desktop.IsAvailable(cx)`, `cx.Env().OS()`, `runtime.GOOS` o `core.Show`) o un comentario `// nsgo:allow-capability`. Varias rutas antes de sus indicadores (cada una un directorio o un árbol `dir/...`) se revisan juntas cuando comparten un módulo y por turnos en caso contrario. `-target all` revisa todas las plataformas desde un Mac, y `-format json` imprime todos los errores y advertencias como un único documento JSON en stdout (`version`, `ok`, `root`, `errors`, `warnings`, `diagnostics`) manteniendo las líneas de progreso en stderr.
 
 ### Registros de apps empaquetadas de Apple
 

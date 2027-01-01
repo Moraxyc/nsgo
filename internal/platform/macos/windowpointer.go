@@ -97,7 +97,7 @@ func (s *surface) stopPassTimer() {
 func (s *surface) passUnpainted() {
 	loc := objc.Send[apple.CGPoint](s.window, sel("mouseLocationOutsideOfEventStream"))
 	if s.kind == driver.SurfacePanel && s.testPointer != nil {
-		loc = *s.testPointer
+		loc = s.windowMouseLocation()
 	}
 	s.passUnpaintedAt(loc)
 }

@@ -205,7 +205,7 @@ func TestMultilineInputPlaceholderFitsTheBoxLines(t *testing.T) {
 		defer s.delete(v, false)
 		const lineHeight = 25
 		style := driver.TextStyle{Font: driver.Font{Size: 16, Weight: 400}, Color: driver.RGB(0), LineHeight: lineHeight}
-		long := strings.Repeat("placeholder wraps over many lines ", 4)
+		long := strings.Repeat("placeholder text wraps over many lines ", 4)
 		for _, tc := range []struct {
 			name   string
 			height float64
@@ -222,7 +222,7 @@ func TestMultilineInputPlaceholderFitsTheBoxLines(t *testing.T) {
 					Content:          driver.Bounds{Size: driver.Size{Width: 140, Height: driver.Points(tc.height)}}}
 				v.configure(&cfg)
 				v.native.Send(sel("layoutSubtreeIfNeeded"))
-				if got := objc.Send[int](v.input.label, sel("maximumNumberOfLines")); got != tc.lines {
+				if got := objc.Send[int](v.input.label.Send(sel("textContainer")), sel("maximumNumberOfLines")); got != tc.lines {
 					t.Fatalf("maximumNumberOfLines = %d, want %d", got, tc.lines)
 				}
 				// The placeholder draws no ink past the last whole line, where a partial line would peek into the box's remainder.
@@ -232,8 +232,16 @@ func TestMultilineInputPlaceholderFitsTheBoxLines(t *testing.T) {
 				if got := baselines(v.native, 140, tc.height); len(got) != tc.lines {
 					t.Errorf("placeholder baselines = %v, want %d lines", got, tc.lines)
 				}
-				if cell := v.input.label.Send(sel("cell")); !objc.Send[bool](cell, sel("truncatesLastVisibleLine")) {
-					t.Error("placeholder cell does not truncate its last visible line")
+				// The last line ends in an ellipsis, which reaches further right than its words alone.
+				if lines := inkLines(v.native, 140, tc.height); len(lines) == tc.lines {
+					v.configure(&driver.InputConfig{Multiline: true, Style: style, Placeholder: long, PlaceholderColor: driver.RGB(0),
+						Content: driver.Bounds{Size: driver.Size{Width: 140, Height: lineHeight * driver.Points(tc.lines+1)}}})
+					v.native.Send(selSetFrame, apple.Rect(0, 0, 140, float64(lineHeight*(tc.lines+1))))
+					v.native.Send(sel("layoutSubtreeIfNeeded"))
+					whole := inkLines(v.native, 140, float64(lineHeight*(tc.lines+1)))
+					if len(whole) != tc.lines+1 || whole[tc.lines-1].Size.Width == lines[tc.lines-1].Size.Width {
+						t.Errorf("last line drawn at %v, and at %v with a line below it; want an ellipsis", lines, whole)
+					}
 				}
 			})
 		}
@@ -482,6 +490,80 @@ func inkBelow(v objc.ID, w, h, y float64) bool {
 	return false
 }
 
+// inkLines returns the bounds of each line of dark ink v draws in a w by h box, to half a point: a band of rows with ink.
+func inkLines(v objc.ID, w, h float64) []apple.CGRect {
+	const scale = 2
+	pw, ph := int(w*scale), int(h*scale)
+	rep := objc.ID(apple.Class("NSBitmapImageRep")).Send(selAlloc).Send(
+		sel("initWithBitmapDataPlanes:pixelsWide:pixelsHigh:bitsPerSample:samplesPerPixel:hasAlpha:isPlanar:colorSpaceName:bytesPerRow:bitsPerPixel:"),
+		uintptr(0), pw, ph, 8, 4, true, false, apple.NSString("NSDeviceRGBColorSpace"), 0, 0)
+	defer rep.Send(selRelease)
+	rep.Send(sel("setSize:"), apple.CGSize{Width: w, Height: h})
+	v.Send(sel("cacheDisplayInRect:toBitmapImageRep:"), apple.Rect(0, 0, w, h), rep)
+	bpr := objc.Send[int](rep, sel("bytesPerRow"))
+	data := unsafe.Slice(objc.Send[*byte](rep, sel("bitmapData")), bpr*ph)
+	var out []apple.CGRect
+	top, left, right := -1, pw, 0
+	for y := range ph + 1 {
+		inked := false
+		for x := range pw {
+			if y < ph && data[y*bpr+x*4+3] > 128 && data[y*bpr+x*4] < 100 {
+				inked, left, right = true, min(left, x), max(right, x+1)
+			}
+		}
+		if inked && top < 0 {
+			top = y
+		}
+		if !inked && top >= 0 {
+			out = append(out, apple.Rect(float64(left)/scale, float64(top)/scale, float64(right-left)/scale, float64(y-top)/scale))
+			top, left, right = -1, pw, 0
+		}
+	}
+	return out
+}
+
+// TestInputPlaceholderStandsWhereItsTextWould checks that a multiline input draws its placeholder where it draws the same words as its text, wrapped at the same places, whatever the direction, alignment, font size, line height, width and padding.
+func TestInputPlaceholderStandsWhereItsTextWould(t *testing.T) {
+	onMain(func() {
+		loadAppKit()
+		s := &surface{views: make([]*view, 2), animator: driver.NewAnimator(func(driver.Event) {})}
+		v := s.create(driver.KindInput, 1)
+		s.views[v.id] = v
+		defer s.delete(v, false)
+		const w, h = 200, 220
+		v.native.Send(selSetFrame, apple.Rect(0, 0, w, h))
+		padding := driver.Edges{Top: 9, Right: 21, Bottom: 5, Left: 12}
+		for _, dir := range []struct {
+			name, text string
+			rtl        bool
+		}{
+			{"LTR", "HEN HH HIDE HILL HH HEM", false},
+			{"RTL", "אבחה חח האת חהאת אח חהא", true},
+		} {
+			for _, align := range []driver.TextAlign{0, driver.TextAlignStart, driver.TextAlignCenter, driver.TextAlignEnd, driver.TextAlignJustify} {
+				for _, metrics := range [][2]driver.Points{{13, 0}, {16, 0}, {15, 24}, {16, 28}, {20, 21}} {
+					size, lineHeight := metrics[0], metrics[1]
+					for width := driver.Points(90); width <= 130; width += 2 {
+						style := driver.TextStyle{Font: driver.Font{Size: size, Weight: 400}, Color: driver.RGB(0), LineHeight: lineHeight, Align: align, RTL: dir.rtl}
+						content := driver.Bounds{Origin: driver.Point{X: 12, Y: 9}, Size: driver.Size{Width: width, Height: 200}}
+						draw := func(text string) []apple.CGRect {
+							v.configure(&driver.InputConfig{Multiline: true, Style: style, Placeholder: dir.text, PlaceholderColor: driver.RGB(0), Padding: padding, Content: content})
+							v.input.replaceText(text)
+							v.native.Send(sel("setNeedsLayout:"), true)
+							v.native.Send(sel("layoutSubtreeIfNeeded"))
+							return inkLines(v.native, w, h)
+						}
+						text, placeholder := draw(dir.text), draw("")
+						if len(text) < 2 || !slices.Equal(text, placeholder) {
+							t.Errorf("%s, align %v, %v pt in %v pt lines, %v wide: placeholder drawn at %v, its text at %v", dir.name, align, size, lineHeight, width, placeholder, text)
+						}
+					}
+				}
+			}
+		}
+	})
+}
+
 // TestReadonlyInputSelects checks that an input turning read-only while it is edited stops taking edits at once, its field editor included, and that its text still selects, single-line and multiline.
 func TestReadonlyInputSelects(t *testing.T) {
 	onMain(func() {
@@ -522,7 +604,7 @@ func TestReadonlyInputSelects(t *testing.T) {
 	})
 }
 
-// TestNoAutoCorrectKeepsWhatIsTyped has a field with NoAutoCorrect replace neither quotes, dashes nor shortcuts, and one without it follow the user's settings, also in the editor the two share.
+// TestNoAutoCorrectKeepsWhatIsTyped has a field with NoAutoCorrect correct no spelling and replace neither quotes, dashes nor shortcuts, and one without it follow the user's settings, also in the editor the two share.
 func TestNoAutoCorrectKeepsWhatIsTyped(t *testing.T) {
 	onMain(func() {
 		loadAppKit()
@@ -547,7 +629,7 @@ func TestNoAutoCorrectKeepsWhatIsTyped(t *testing.T) {
 					t.Fatalf("multiline %v, %s: no editor while focused", multiline, when)
 				}
 				for _, name := range substitutions {
-					want := v == plain && (multiline || name == textReplacement) && objc.Send[bool](checker, sel("isAutomatic"+name+"Enabled"))
+					want := v == plain && (multiline || name == spellingCorrection || name == textReplacement) && objc.Send[bool](checker, sel("isAutomatic"+name+"Enabled"))
 					if got := objc.Send[bool](e, sel("isAutomatic"+name+"Enabled")); got != want {
 						t.Errorf("multiline %v, %s: %s = %v, want %v", multiline, when, name, got, want)
 					}
@@ -1101,7 +1183,7 @@ func TestInputLetterSpacing(t *testing.T) {
 		multi.native.Send(selSetFrame, apple.Rect(0, 50, 300, 100))
 		mc := driver.InputConfig{Multiline: true, Placeholder: "000000", Style: style, Content: driver.Bounds{Size: driver.Size{Width: 300, Height: 100}}}
 		multi.configure(&mc)
-		if got := kernAt(multi.input.label.Send(sel("attributedStringValue"))); got != 10 {
+		if got := kernAt(multi.input.label.Send(selTextStorage)); got != 10 {
 			t.Errorf("multiline placeholder kern = %v, want 10", got)
 		}
 		multi.input.replaceText("12")

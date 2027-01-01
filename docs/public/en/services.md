@@ -24,7 +24,7 @@ cx.ShowAlert(core.AlertConfig{
 })
 ```
 
-`Input` adds a text field to an alert, never an action sheet: macOS, iOS, tvOS, Android and the web show the system's own, focused, and elsewhere the alert shows without it. Before `done` runs, `Input.Value` holds the text the user left there, or the text it started with where no field showed. `SelectAll` selects the starting text, and `Required` disables every action but the cancel ones while the field is empty. A test types into it with `App.AnswerInput`:
+`Input` adds a text field to an alert, never an action sheet: it shows focused on macOS, iOS, tvOS, Android, Windows, Linux, the web and in the terminal, and elsewhere the alert shows without it. Before `done` runs, `Input.Value` holds the text the user left there, or the text it started with where no field showed. `SelectAll` selects the starting text, and `Required` disables every action but the cancel ones while the field is empty. Set `Secure` to ask for a password: the field shows bullets, its text cannot be copied or cut, and screen readers do not read it. An app whose Android runtime cannot hide the text shows the alert without the field. A test types into it with `App.AnswerInput`:
 
 ```go
 name := &core.AlertInput{Value: "Trip", SelectAll: true, Required: true}
@@ -53,7 +53,7 @@ cx.SetClipboard(token, core.ClipboardOptions{Sensitive: true, Expire: time.Minut
 ```
 
   iOS expires it itself, even once the app is suspended; elsewhere the engine empties it while the app runs, whichever of the app's windows copied it. Android lets an app check the clipboard only while it has the input focus, so an expiry that falls while the app is in the background empties it when the app returns to the foreground. Copying again, the same text included, cancels the earlier expiry. The web has no mark and expires it only where the page may already read the clipboard; HarmonyOS and mini programs do neither yet. A test reads the mark in `App.ClipboardSensitive` and sees the clipboard empty once `Advance` passes the expiry.
-- `ClipboardOptions.HTML` puts the same content with its formatting beside the text, so a rich text editor pastes the one and a plain field the other. HarmonyOS, mini programs and the terminal take the text alone:
+- `ClipboardOptions.HTML` puts the same content with its formatting beside the text, so a rich text editor pastes the one and a plain field the other. Mini programs and the terminal take the text alone:
 
 ```go
 cx.SetClipboard("Hello", core.ClipboardOptions{HTML: "<b>Hello</b>"})
@@ -127,7 +127,7 @@ if desktop.CanLookUp(cx) {
 
 ## Native menu icons
 
-`desktop.MenuItem.Icon` shows an icon in application, Dock, tray and popup menus. A one-color SVG follows the menu's text color. `desktop.MenuItem.Symbol` names an SF Symbol on macOS and iOS (falling back to `Icon` if the symbol name is unavailable or on other targets).
+`desktop.MenuItem.Icon` shows an icon in application, Dock, tray and popup menus, and in the menus phones open from a view, such as `base.MenuButton`'s, on iOS and Android 10 and later. A one-color SVG follows the menu's text color. `desktop.MenuItem.Symbol` names an SF Symbol on macOS and iOS (falling back to `Icon` if the symbol name is unavailable or on other targets).
 
 ```go
 desktop.SetApplicationMenu(cx, []desktop.MenuItem{{
@@ -141,6 +141,8 @@ desktop.SetApplicationMenu(cx, []desktop.MenuItem{{
 
 Package `desktop/locales` provides localized titles for standard menus (`File`, `Edit`, `View`, `Window`, `Help`, `Services`, `Speech`) in the app's language.
 
+On Windows and Linux each window shows only the menu set in it, but a shortcut its own menu lacks runs the item of the app's menu, set in `nsgo.Run`'s scope. Items such as Close act on the window in front.
+
 ## Lifecycle and the device
 
 - `cx.Env().Lifecycle()` says whether the app is active, inactive or in the background.
@@ -151,7 +153,7 @@ Package `desktop/locales` provides localized titles for standard menus (`File`, 
 cx.OnQuit(func(ctx context.Context) { saveDraft(ctx) })
 ```
 
-- `desktop.OnQuitRequest` can cancel or delay a quit, such as to ask about unsaved changes. `Forced()` is true at logout and when a Windows setup or uninstaller closes the app, when it cannot wait.
+- `desktop.OnQuitRequest` can cancel or delay a quit, such as to ask about unsaved changes. `Forced()` is true at logout and when a Windows setup or uninstaller closes the app, when it cannot wait. `Restart()` is true when the app restarts afterwards, as `desktop.RequestRestart` and an update do.
 - `cx.OnKey` binds a keyboard shortcut; `core.KeyOptions` sets where it works.
 - `cx.OnOpenFiles` receives documents opened with the app.
 - `desktop.FrontmostApp` says which app is in front, for desktop pets and time trackers.
@@ -276,3 +278,38 @@ if cx.Env().CanSetShortcuts() {
 ```
 
 Calling `core.SetShortcuts()` with no arguments clears dynamic shortcuts while keeping static `nsgo.yaml` shortcuts (and coexisting with `desktop.SetDockMenu` and `desktop.AddRecentFile` on desktops). Opening any static or dynamic shortcut delivers its `Link` through `cx.OnOpenLinks`. Unsupported targets (web, tvOS, watchOS, HarmonyOS, mini programs, TUI, embedded views, and Linux sessions without an app ID or session D-Bus) report `Env.CanSetShortcuts()` false and return `core.ErrShortcutsUnavailable`. In headless tests, pass `nsgotest.SearchIndex()` and `nsgotest.AppShortcuts(static...)` and drive launches with `app.OpenIndexedItem` and `app.OpenShortcut`.
+
+## Siri and the Shortcuts app
+
+Declare what Siri, the Shortcuts app, Spotlight and the Action button can ask of the app in `nsgo.yaml` under `intents:`, on iOS 16 and later:
+
+```yaml
+url_schemes: [myapp]
+intents:
+  - id: add
+    title: Add a note
+    icon: square.and.pencil
+    phrases: ["Add a note in {app}"]
+    parameters:
+      - {name: text, title: What should it say?}
+    link: myapp://notes/new?text={text}
+  - id: count
+    title: Count my notes
+    phrases: ["How many notes are in {app}"]
+```
+
+An intent with a `link` opens the app and delivers the link through `cx.OnOpenLinks`, with each `{name}` replaced by that parameter's text, percent-encoded. The link uses one of the app's `url_schemes`. An intent without one is answered in the background: register `widget.OnIntent` in `main`, before `nsgo.Run`, as the system may start the app for it without its views:
+
+```go
+widget.OnIntent(func(ctx context.Context, in widget.Intent) (string, error) {
+	n, err := countNotes(ctx)
+	return fmt.Sprintf("You have %d notes.", n), err
+})
+```
+
+The system shows and says the text, and hands it to the shortcut's next action. It gives up after about half a minute, so `ctx` ends before that.
+
+- An intent with `phrases` works without a shortcut the user makes, at most ten of them. Each phrase names the app once, as `{app}`, and Siri asks for the parameters.
+- `title`, `description`, `phrases` and the parameters' `title` are text or keys of the app's [catalogs](localization.md). A phrase's message takes the argument `{app}`.
+- Keep an intent's `id` and its parameters' names once it is published: shortcuts that users made refer to them.
+- An intent runs without asking the user first, on a locked device too. Set `unlocked: true` for one whose answer is not for everyone, and leave out what the user should confirm in the app.

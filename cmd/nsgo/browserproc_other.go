@@ -27,9 +27,12 @@ func startBrowserProcess(path string, args []string, log *os.File, pipes browser
 	return browserProcess{wait: cmd.Wait, terminate: kill, kill: kill}, nil
 }
 
-func startWatchedServiceProcess(run, dir string, stdout, stderr io.Writer) (watchedProcess, error) {
+func startWatchedServiceProcess(run, dir string, env []string, stdout, stderr io.Writer) (watchedProcess, error) {
 	cmd := serviceCommand(run)
 	cmd.Dir = dir
+	if len(env) > 0 {
+		cmd.Env = append(os.Environ(), env...)
+	}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	if err := cmd.Start(); err != nil {
 		return watchedProcess{}, err

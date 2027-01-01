@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"math/rand"
 	goruntime "runtime"
 	"strings"
 	"testing"
@@ -187,7 +188,7 @@ func TestGridMeasuresTextAtItsContentWidth(t *testing.T) {
 	}
 }
 
-// TestGridBaselineRowsOfWrappingTexts is a history list's case (#280): rows of a title, a smaller status and a message in a baseline-aligned grid. Texts report no baseline of their own, so a row aligns its texts' one-line boxes by their bottoms; a text that wraps at its min-content width must not push its row's other cells down by its wrapped height.
+// TestGridBaselineRowsOfWrappingTexts is a history list's case (#280): rows of a title, a smaller status and a message in a baseline-aligned grid. A row aligns its texts by their first baselines; a text that wraps at its min-content width must not push its row's other cells down by its wrapped height.
 func TestGridBaselineRowsOfWrappingTexts(t *testing.T) {
 	for name, rows := range map[string][][3]string{
 		"latin":    {{"Optimize app data", "skipped", "Safari is running"}, {"Flush DNS cache", "done", "Flushed"}, {"Reset QuickLook", "done", "Reset"}},
@@ -209,7 +210,8 @@ func TestGridBaselineRowsOfWrappingTexts(t *testing.T) {
 				return View{Style: Style{Display: DisplayGrid, GridTemplateColumns: "max-content max-content 1fr",
 					ColumnGap: 12, RowGap: 8, AlignItems: AlignBaseline}, Children: cells}
 			})
-			h.commit()
+			drawn := drawnBaselines{}
+			drawn.take(h.commit())
 			var prevBottom Points
 			for r := range rows {
 				top, bottom := Points(math.MaxFloat32), Points(0)
@@ -217,8 +219,8 @@ func TestGridBaselineRowsOfWrappingTexts(t *testing.T) {
 					f := h.find(fmt.Sprintf("r%dc%d", r, c)).frame
 					top, bottom = min(top, f.Origin.Y), max(bottom, f.Origin.Y+f.Size.Height)
 					if c > 0 {
-						if prev := h.find(fmt.Sprintf("r%dc0", r)).frame; f.Origin.Y+f.Size.Height != prev.Origin.Y+prev.Size.Height {
-							t.Errorf("row %d: cell %d = %v, cell 0 = %v: their bottoms differ", r, c, f, prev)
+						if a, b := drawn.of(h, fmt.Sprintf("r%dc0", r)), drawn.of(h, fmt.Sprintf("r%dc%d", r, c)); math.Abs(float64(a-b)) > 1.01 {
+							t.Errorf("row %d: the baseline of cell %d is at %v, that of cell 0 at %v", r, c, b, a)
 						}
 					}
 				}
@@ -556,6 +558,47 @@ func TestFramesMovedByWholePixelsAreNotSentAgain(t *testing.T) {
 	}
 }
 
+// A parent moved by less than a 64th of a pixel must still re-round a
+// child whose own fractional offset lands on another pixel.
+func TestFractionalChildOffsetRoundsAgainWhenParentMoves(t *testing.T) {
+	var gap *Signal[Points]
+	h := newHost(t, Size{Width: 100, Height: 100}, func(cx *Scope) Node {
+		gap = NewSignal(cx, Points(0.001))
+		return View{Style: Style{Direction: Row, Width: Pt(100)}, Children: []Node{
+			View{StyleFunc: func() Style { return Style{Width: Pt(gap.Get())} }},
+			View{Children: []Node{
+				View{Style: Style{Margin: Edges{Left: 0.487}, Width: Pt(10), Height: Pt(10)}},
+			}},
+		}}
+	})
+	h.commit()
+	gap.Set(Points(0.007))
+	h.commit()
+}
+
+// Incremental rounding must match a full layout for fractional moves of
+// a parent and fractional offsets of its child.
+func TestIncrementalRoundingMatchesFullOverFractionalOffsets(t *testing.T) {
+	rng := rand.New(rand.NewSource(1))
+	for range 100 {
+		inset := 0.48 + rng.Float32()*0.03
+		var gap *Signal[Points]
+		h := newHost(t, Size{Width: 100, Height: 20}, func(cx *Scope) Node {
+			gap = NewSignal(cx, Points(0))
+			return View{Style: Style{Direction: Row, Width: Pt(100)}, Children: []Node{
+				View{StyleFunc: func() Style { return Style{Width: Pt(gap.Get())} }},
+				View{Children: []Node{
+					View{Style: Style{Margin: Edges{Left: Points(inset)}, Width: Pt(10), Height: Pt(10)}},
+				}},
+			}}
+		})
+		for range 10 {
+			gap.Set(Points(rng.Float32() * 0.007))
+			h.commit()
+		}
+	}
+}
+
 // TestFarEdgesRoundAgainWhenMovedByWholePixels is #809: a box 3,000,000 points tall, a DataTable's scroll extent, keeps its far edge on float32's quarter points, so moved by whole pixels from a half pixel at 3.5 pixels a point it rounds to another pixel count, and its frame must follow, as a full layout (CheckCommits) finds it.
 func TestFarEdgesRoundAgainWhenMovedByWholePixels(t *testing.T) {
 	const ratio = 3.5
@@ -636,6 +679,37 @@ func TestAspectRatioFollowsTheClampedSize(t *testing.T) {
 				wantFrames(t, h, map[string]Bounds{"child": {Size: c.want}, "next": next})
 			})
 		}
+	}
+}
+
+// TestAspectRatioOnAFlexedItemTransfersMainToCrossSize checks that an item whose main size comes from flexing takes its auto cross size from its aspect ratio (#5827).
+func TestAspectRatioOnAFlexedItemTransfersMainToCrossSize(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		root  Style
+		board Style
+		want  Bounds
+	}{
+		{
+			"column",
+			Style{Width: Pt(500), Height: Pt(400), AlignItems: AlignCenter},
+			Style{FlexGrow: 1, FlexShrink: Shrink(1), MinHeight: Pt(0), MaxWidth: Pct(100), AspectRatio: 1},
+			Bounds{Origin: Point{X: 50}, Size: Size{Width: 400, Height: 400}},
+		},
+		{
+			"row",
+			Style{Width: Pt(500), Height: Pt(400), Direction: Row, AlignItems: AlignCenter},
+			Style{FlexGrow: 1, FlexShrink: Shrink(1), MinWidth: Pt(0), MaxHeight: Pct(100), AspectRatio: 1},
+			Bounds{Size: Size{Width: 500, Height: 400}},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHost(t, Size{Width: 500, Height: 400}, func(*Scope) Node {
+				return View{Style: c.root, Children: []Node{View{TestID: "board", Style: c.board}}}
+			})
+			h.commit()
+			wantFrames(t, h, map[string]Bounds{"board": c.want})
+		})
 	}
 }
 

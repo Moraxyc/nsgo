@@ -654,7 +654,7 @@ func (s *Surface) Screenshot(name string) {
 func (s *Surface) Post(fn func()) {
 	s.app.postFromCaller(func() {
 		if t := s.app.target; t != nil && !t.live {
-			deadline := time.Now().Add(settleWait)
+			deadline := time.Now().Add(s.app.realTime(settleWait))
 			// Finish a previous step's barrier before starting one ordered after the graph callbacks already dispatched by this queue.
 			if t.syncing != nil && !t.sync(deadline) || !t.sync(deadline) {
 				s.app.failf("nsgotest: surface %q: timed out waiting to post", s.title())

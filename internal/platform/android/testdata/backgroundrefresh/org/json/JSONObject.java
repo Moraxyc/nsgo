@@ -174,6 +174,29 @@ public class JSONObject {
             if (eof()) throw new JSONException("unexpected EOF");
             char c = s.charAt(i);
             if (c == '"') return readString();
+            if (c == '{') {
+                int depth = 0, start = i;
+                boolean quoted = false;
+                for (; i < s.length(); i++) {
+                    char d = s.charAt(i);
+                    if (quoted && d == '\\') i++;
+                    else if (d == '"') quoted = !quoted;
+                    else if (!quoted && d == '{') depth++;
+                    else if (!quoted && d == '}' && --depth == 0) return new JSONObject(s.substring(start, ++i));
+                }
+                throw new JSONException("unterminated object");
+            }
+            if (consume('[')) {
+                JSONArray array = new JSONArray();
+                skipWS();
+                while (!consume(']')) {
+                    array.put(readValue());
+                    skipWS();
+                    consume(',');
+                    skipWS();
+                }
+                return array;
+            }
             if (s.startsWith("true", i)) { i += 4; return Boolean.TRUE; }
             if (s.startsWith("false", i)) { i += 5; return Boolean.FALSE; }
             if (s.startsWith("null", i)) { i += 4; return NULL; }

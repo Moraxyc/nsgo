@@ -124,6 +124,8 @@ type MeasureCache struct {
 
 	seed     maphash.Seed
 	now, old map[measureKey]driver.Size
+	// baselines are the first baselines of the texts that views align by, made with the first of them.
+	baselines map[measureKey]Baseline
 
 	// Map values stay <= 2 bytes (indices into dense slice slabs) so Go's
 	// map runtime never heap-allocates >128-byte AttributedText entries.
@@ -168,6 +170,35 @@ type measureKey struct {
 	auto  bool
 }
 
+func keyOf(text uint64, width driver.Points) measureKey {
+	if width.IsAuto() {
+		return measureKey{text: text, auto: true}
+	}
+	return measureKey{text: text, width: float32(width)}
+}
+
+// Baseline is how far a text's first baseline is below its top, where OK: not every engine tells.
+type Baseline struct {
+	Y  driver.Points
+	OK bool
+}
+
+// Baseline returns the first baseline of the text of layout hash text laid out width points wide, calling measure when the cache has none.
+func (c *MeasureCache) Baseline(text uint64, width driver.Points, measure func() Baseline) Baseline {
+	k := keyOf(text, width)
+	b, ok := c.baselines[k]
+	if !ok {
+		b = measure()
+		if c.baselines == nil {
+			c.baselines = map[measureKey]Baseline{}
+		} else if len(c.baselines) >= MeasureCacheSize {
+			clear(c.baselines)
+		}
+		c.baselines[k] = b
+	}
+	return b
+}
+
 // NewMeasureCache returns an empty MeasureCache with a fresh hash seed.
 func NewMeasureCache() MeasureCache {
 	return MeasureCache{
@@ -201,6 +232,7 @@ func (c *MeasureCache) LaidLen() int {
 func (c *MeasureCache) Clear() {
 	clear(c.now)
 	clear(c.old)
+	clear(c.baselines)
 	c.ClearSharedPrepared()
 	c.ClearLaid()
 }

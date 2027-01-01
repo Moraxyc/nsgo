@@ -981,3 +981,22 @@ func TestRestyleRestoresLayerColorsAfterDecorSublayerDropped(t *testing.T) {
 		assertColor(t, "flat layer.borderColor", layer.Send(sel("borderColor")), border)
 	})
 }
+
+func TestLayerOpacityCountsFiltersDrawnAsIt(t *testing.T) {
+	fade, gray, blur := driver.Filter{Kind: driver.FilterOpacity, Amount: 0.5}, driver.Filter{Kind: driver.FilterGrayscale, Amount: 1}, driver.Filter{Kind: driver.FilterBlur, Amount: 4}
+	for _, c := range []struct {
+		name    string
+		filters []driver.Filter
+		want    float32
+	}{
+		{"no filters", nil, 0.5},
+		{"opacity", []driver.Filter{fade}, 0.25},
+		{"opacity and blur", []driver.Filter{fade, blur}, 0.25},
+		{"opacity in a color matrix", []driver.Filter{gray, fade}, 0.5},
+		{"blur", []driver.Filter{blur}, 0.5},
+	} {
+		if got := LayerOpacity(&driver.ViewStyle{Opacity: 0.5, Effects: &driver.Effects{Filters: c.filters}}); got != c.want {
+			t.Errorf("%s: layer opacity = %v, want %v", c.name, got, c.want)
+		}
+	}
+}

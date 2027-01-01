@@ -23,6 +23,7 @@ func TestWebBatchesUnderStrictCSP(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
 	defer cancel()
+	keyOnNSGo(t, "js/wasm", "cmd/nsgo/testdata/web-batches")
 	p, err := load("testdata/web-batches")
 	if err != nil {
 		t.Fatal(err)

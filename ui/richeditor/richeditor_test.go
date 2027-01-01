@@ -89,6 +89,9 @@ func TestViewShowsAnInlineImage(t *testing.T) {
 
 // TestViewTouchSelectionHandlesUseThemeAccent checks that ui/richeditor styles touch selection handles with the theme accent and lets apps override them.
 func TestViewTouchSelectionHandlesUseThemeAccent(t *testing.T) {
+	if target := nsgotest.Target(); target != "" && target != "android" && !strings.HasPrefix(target, "ios") {
+		t.Skipf("touch selection and its handles are a phone's: %s has none", target)
+	}
 	s, err := richeditor.NewSession(richeditor.SessionConfig{
 		Extensions: richeditor.StarterKit(richeditor.StarterOptions{}),
 		Markdown:   "touch selection test\n"})
@@ -103,7 +106,7 @@ func TestViewTouchSelectionHandlesUseThemeAccent(t *testing.T) {
 			Style:  core.Style{Width: core.Pt(360), Height: core.Pt(200)}}
 	}, nsgotest.Environment(core.Environment{OS: core.OSIOS, Idiom: core.IdiomPhone}))
 	app.Settle()
-	r, ok := s.PageCoordsAtPos(3, 1)
+	r, ok := coordsIn(app, s.PageCoordsAtPos, 3, 1)
 	if !ok {
 		t.Fatal("no page coords")
 	}
@@ -195,8 +198,8 @@ func TestViewDrawsFolds(t *testing.T) {
 		return uirich.View{Editor: s, Label: "Doc", Style: core.Style{Width: core.Pt(360), Height: core.Pt(400)}}
 	})
 	app.Settle()
-	line, ok := s.CoordsAtPos(2, 1)
-	body, ok2 := s.CoordsAtPos(9, 1)
+	line, ok := coordsIn(app, s.CoordsAtPos, 2, 1)
+	body, ok2 := coordsIn(app, s.CoordsAtPos, 9, 1)
 	if !ok || !ok2 || line.X != body.X || body.Y <= line.Y {
 		t.Fatalf("the summary's text is at %+v, the content's at %+v", line, body)
 	}
@@ -229,7 +232,7 @@ func TestViewLinkHintIsTheAppsToTurnOff(t *testing.T) {
 				return uirich.View{Editor: s, LinkHint: tc.hint, Style: core.Style{Width: core.Pt(400), Height: core.Pt(200)}}
 			}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
 			app.Settle()
-			r, ok := s.CoordsAtPos(2, 1)
+			r, ok := coordsIn(app, s.CoordsAtPos, 2, 1)
 			if !ok {
 				t.Fatal("no coordinates in the link")
 			}
@@ -240,4 +243,11 @@ func TestViewLinkHintIsTheAppsToTurnOff(t *testing.T) {
 			}
 		})
 	}
+}
+
+// coordsIn is at(pos, side), a session's CoordsAtPos or PageCoordsAtPos, on app's goroutine, which on a target is the platform's engine's.
+func coordsIn(app *nsgotest.App, at func(pos, side int) (richeditor.Rect2, bool), pos, side int) (r richeditor.Rect2, ok bool) {
+	app.Post(func() { r, ok = at(pos, side) })
+	app.Settle()
+	return r, ok
 }

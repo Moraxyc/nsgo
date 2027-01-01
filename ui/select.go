@@ -17,6 +17,10 @@ import (
 // shows the chosen option's label, or Placeholder while Value matches none,
 // and the list marks it with its row's selected face. The rows are made as
 // they scroll in, so a list may be long. Options' Icon and Content go unused.
+// As Adapt.System says, on iOS it is the system's pop-up button, plain at the
+// end of a FormRow, where it ends with the row's values, and in a NavPage's
+// header, and glass elsewhere, unless it is Searchable, sets OnClear
+// or an option in Options has a Group, Leading or Trailing.
 type Select[T comparable] struct {
 	// Ref is the field's; LabelledBy and Invalid are a core.View's.
 	Ref        *core.Ref
@@ -108,7 +112,13 @@ func optionRow[T comparable](_ *core.Scope, o Option[T], id string) core.Node {
 }
 
 // Render implements core.Node.
-func (s Select[T]) Render(cx *core.Scope) core.Node { return compactForms(cx, s.render) }
+func (s Select[T]) Render(cx *core.Scope) core.Node {
+	own := func(cx *core.Scope) core.Node { return compactForms(cx, s.render) }
+	if s.Searchable || s.OnClear != nil || s.Style.Background != 0 || slices.ContainsFunc(s.Options, func(o Option[T]) bool { return o.Group != "" || o.Leading != nil || o.Trailing != nil }) {
+		return own(cx)
+	}
+	return systemForm(cx, core.SystemButtonAvailable, own, s.system)
+}
 
 // render is the select in a small window's forms (Adapt.Compact) or not.
 func (s Select[T]) render(cx *core.Scope, compact bool) core.Node {
@@ -150,7 +160,17 @@ func (s Select[T]) render(cx *core.Scope, compact bool) core.Node {
 		return ""
 	}
 	root, field := pickerStyle(s.Style)
-	face := pickerField(cx, field, leading, pickerText(cx, field, title, s.Placeholder, s.PlaceholderFunc), lucide.ChevronDown, shown)
+	text := pickerText(cx, field, title, s.Placeholder, s.PlaceholderFunc)
+	if tint := barKey.Use(cx); tint != nil {
+		look := text.StyleFunc
+		text.StyleFunc = func() core.Style {
+			if title() == "" {
+				return look()
+			}
+			return core.Style{Color: tint()}
+		}
+	}
+	face := pickerField(cx, field, leading, text, lucide.ChevronDown, shown)
 	present := presentation(compact)
 	row := listRowStyle(present)
 	group := listGroupStyle()

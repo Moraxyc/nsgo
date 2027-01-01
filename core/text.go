@@ -34,7 +34,7 @@ type LineLayout interface {
 
 // ApproxTextEngine measures text without a platform: every character is
 // 0.6 of the font size wide, lines are 1.2 of it tall, and lines wrap at
-// spaces. Its font's ascent is the line, its descent 0 and its x height
+// spaces unless the style's LineBreak says otherwise. Its font's ascent is the line, its descent 0 and its x height
 // half the font size. Headless tests use it.
 type ApproxTextEngine struct{}
 
@@ -411,7 +411,72 @@ func (a approxText) wordWidth(word string, at int) Points {
 	return w
 }
 
+// brokenLines appends the lines of a text whose style says where they break (driver.LineBreak), which maxWidth wraps.
+func (a approxText) brokenLines(out []approxLine, maxWidth Points) []approxLine {
+	cw, indent := a.charWidth(), a.indent()
+	font, baseAscent, baseDescent := a.fontMetrics()
+	lead := func(first bool) Points {
+		if first {
+			return indent
+		}
+		return 0
+	}
+	// walk calls f with the width and attachment, or -1, of each character of a line, its spaces collapsed into one as buildApproxCarets collapses them.
+	walk := func(start, end int, f func(w Points, att int) bool) {
+		space := false
+		for i, r := range a.t.Text[start:end] {
+			w, k := cw, -1
+			switch {
+			case r == '\u2060', r == ' ' && space:
+				w = 0
+			case r == driver.AttachmentRune:
+				if k = a.attachmentAt(start + i); k >= 0 {
+					w = a.t.Attachments[k].Size.Width
+				}
+			}
+			space = r == ' '
+			if !f(w, k) {
+				return
+			}
+		}
+	}
+	lines := driver.WrapLines(a.t.Style.LineBreak, a.t.Text, func(start, end int, first bool) bool {
+		if maxWidth.IsAuto() || cw <= 0 {
+			return true
+		}
+		x := lead(first)
+		walk(start, end, func(w Points, _ int) bool {
+			x += w
+			return x <= maxWidth+0.01
+		})
+		return x <= maxWidth+0.01
+	})
+	for _, l := range lines {
+		line := approxLine{text: a.t.Text[l.Start:l.Content], start: l.Start, end: l.Content, indent: lead(l.First), ascent: baseAscent}
+		line.width = line.indent
+		below := baseDescent
+		walk(l.Start, l.Content, func(w Points, k int) bool {
+			if k >= 0 {
+				line.atts = append(line.atts, approxAtt{index: k, x: line.width})
+				above, b := a.t.Attachments[k].Extent(font)
+				line.ascent, below = max(line.ascent, above), max(below, b)
+			}
+			line.width += w
+			return true
+		})
+		line.height = line.ascent + below
+		out = append(out, line)
+		if n := a.t.MaxLines; n > 0 && len(out) == n {
+			break
+		}
+	}
+	return out
+}
+
 func (a approxText) appendLines(out []approxLine, maxWidth Points) []approxLine {
+	if a.t.Style.LineBreak != 0 {
+		return a.brokenLines(out, maxWidth)
+	}
 	cw := a.charWidth()
 	font, baseAscent, baseDescent := a.fontMetrics()
 	noAtts := len(a.t.Attachments) == 0
@@ -420,7 +485,8 @@ func (a approxText) appendLines(out []approxLine, maxWidth Points) []approxLine 
 	contiguous := false
 	start := 0 // the paragraph's byte offset
 	indent := a.indent()
-	flush := func() {
+	maxLines := a.t.MaxLines
+	flush := func() bool {
 		line.ascent = baseAscent
 		below := baseDescent
 		if !started {
@@ -434,6 +500,7 @@ func (a approxText) appendLines(out []approxLine, maxWidth Points) []approxLine 
 		line.height = line.ascent + below
 		out = append(out, line)
 		line, started, contiguous = approxLine{}, false, false
+		return maxLines > 0 && len(out) >= maxLines
 	}
 	place := func(word string, at int, knownW Points) {
 		if started {
@@ -474,7 +541,16 @@ func (a approxText) appendLines(out []approxLine, maxWidth Points) []approxLine 
 		}
 		started = true
 	}
-	for para := range strings.SplitSeq(a.t.Text, "\n") {
+	text := a.t.Text
+	unbounded := maxWidth.IsAuto() || cw <= 0
+	for {
+		var para string
+		nl := strings.IndexByte(text[start:], '\n')
+		if nl < 0 {
+			para = text[start:]
+		} else {
+			para = text[start : start+nl]
+		}
 		line.width, line.indent = indent, indent
 		for i := 0; i < len(para); {
 			if para[i] == ' ' {
@@ -482,24 +558,57 @@ func (a approxText) appendLines(out []approxLine, maxWidth Points) []approxLine 
 				continue
 			}
 			j := i
-			for j < len(para) && para[j] != ' ' {
-				j++
+			runes := 0
+			if noAtts {
+				for j < len(para) {
+					b := para[j]
+					if b == ' ' {
+						break
+					}
+					if b < utf8.RuneSelf {
+						runes++
+						j++
+						continue
+					}
+					r, sz := utf8.DecodeRuneInString(para[j:])
+					if r != '\u2060' {
+						runes++
+					}
+					j += sz
+				}
+			} else {
+				for j < len(para) && para[j] != ' ' {
+					j++
+				}
 			}
 			word, at := para[i:j], start+i
 			i = j
-			if maxWidth.IsAuto() || cw <= 0 {
-				place(word, at, -1)
+			if unbounded {
+				if noAtts {
+					place(word, at, Points(runes)*cw)
+				} else {
+					place(word, at, -1)
+				}
 				continue
 			}
-			ww := a.wordWidth(word, at)
+			var ww Points
+			if noAtts {
+				ww = Points(runes) * cw
+			} else {
+				ww = a.wordWidth(word, at)
+			}
 			if started && line.width+cw+ww > maxWidth+0.01 {
-				flush()
+				if flush() {
+					return out
+				}
 			}
 			// A word that does not fit after the indent breaks as one wider than the line does.
 			limit := maxWidth - line.width
 			// A word wider than the line breaks between its characters.
 			if ww > limit+0.01 {
-				runes := utf8.RuneCountInString(word)
+				if !noAtts {
+					runes = utf8.RuneCountInString(word)
+				}
 				broke := false
 				for runes > 1 && a.wordExceedsWidth(word, at, limit+0.01) {
 					fit, chunk := a.chunk(word, at, limit+0.01)
@@ -507,7 +616,9 @@ func (a approxText) appendLines(out []approxLine, maxWidth Points) []approxLine 
 						break
 					}
 					place(word[:fit], at, -1)
-					flush()
+					if flush() {
+						return out
+					}
 					word, at = word[fit:], at+fit
 					runes -= chunk
 					limit = maxWidth
@@ -519,13 +630,11 @@ func (a approxText) appendLines(out []approxLine, maxWidth Points) []approxLine 
 			}
 			place(word, at, ww)
 		}
-		flush()
-		start += len(para) + 1
+		if flush() || nl < 0 {
+			return out
+		}
+		start += nl + 1
 	}
-	if n := a.t.MaxLines; n > 0 && len(out) > n {
-		out = out[:n]
-	}
-	return out
 }
 
 func (a approxText) size(lines []approxLine) Size {
@@ -551,6 +660,21 @@ func (a *approxText) singleLine(maxWidth Points) (approxLine, bool) {
 	if s[0] == ' ' || s[len(s)-1] == ' ' {
 		return approxLine{}, false
 	}
+	cw := a.charWidth()
+	indent := a.indent()
+	bounded := !maxWidth.IsAuto() && cw > 0
+	maxRunes := 0
+	if bounded {
+		avail := maxWidth + 0.01 - indent
+		if avail < 0 {
+			return approxLine{}, false
+		}
+		// Add 1 rune slack so the exact float check below decides the boundary.
+		maxRunes = int(avail/cw) + 1
+		if len(s) > maxRunes*4 {
+			return approxLine{}, false
+		}
+	}
 	var runes int
 	prevSpace := false
 	for i := 0; i < len(s); {
@@ -558,6 +682,9 @@ func (a *approxText) singleLine(maxWidth Points) (approxLine, bool) {
 		if b > ' ' && b < utf8.RuneSelf {
 			prevSpace = false
 			runes++
+			if bounded && runes > maxRunes {
+				return approxLine{}, false
+			}
 			i++
 			continue
 		}
@@ -574,18 +701,22 @@ func (a *approxText) singleLine(maxWidth Points) (approxLine, bool) {
 				prevSpace = false
 			}
 			runes++
+			if bounded && runes > maxRunes {
+				return approxLine{}, false
+			}
 			i++
 		} else {
 			prevSpace = false
 			_, sz := utf8.DecodeRuneInString(s[i:])
 			runes++
+			if bounded && runes > maxRunes {
+				return approxLine{}, false
+			}
 			i += sz
 		}
 	}
-	cw := a.charWidth()
-	indent := a.indent()
 	w := indent + Points(runes)*cw
-	if !maxWidth.IsAuto() && cw > 0 && w > maxWidth+0.01 {
+	if bounded && w > maxWidth+0.01 {
 		return approxLine{}, false
 	}
 	_, baseAscent, baseDescent := a.fontMetrics()
@@ -593,6 +724,9 @@ func (a *approxText) singleLine(maxWidth Points) (approxLine, bool) {
 }
 
 func (a *approxText) measureLines(maxWidth Points) Size {
+	if a.t.Style.LineBreak != 0 {
+		return a.size(a.brokenLines(nil, maxWidth))
+	}
 	var total Size
 	cw := a.charWidth()
 	font, baseAscent, baseDescent := a.fontMetrics()
@@ -643,7 +777,16 @@ func (a *approxText) measureLines(maxWidth Points) Size {
 		}
 		started = true
 	}
-	for para := range strings.SplitSeq(a.t.Text, "\n") {
+	text := a.t.Text
+	unbounded := maxWidth.IsAuto() || cw <= 0
+	for {
+		var para string
+		nl := strings.IndexByte(text[start:], '\n')
+		if nl < 0 {
+			para = text[start:]
+		} else {
+			para = text[start : start+nl]
+		}
 		lineW = indent
 		for i := 0; i < len(para); {
 			if para[i] == ' ' {
@@ -651,16 +794,45 @@ func (a *approxText) measureLines(maxWidth Points) Size {
 				continue
 			}
 			j := i
-			for j < len(para) && para[j] != ' ' {
-				j++
+			runes := 0
+			if noAtts {
+				for j < len(para) {
+					b := para[j]
+					if b == ' ' {
+						break
+					}
+					if b < utf8.RuneSelf {
+						runes++
+						j++
+						continue
+					}
+					r, sz := utf8.DecodeRuneInString(para[j:])
+					if r != '\u2060' {
+						runes++
+					}
+					j += sz
+				}
+			} else {
+				for j < len(para) && para[j] != ' ' {
+					j++
+				}
 			}
 			word, at := para[i:j], start+i
 			i = j
-			if maxWidth.IsAuto() || cw <= 0 {
-				place(word, at, -1)
+			if unbounded {
+				if noAtts {
+					place(word, at, Points(runes)*cw)
+				} else {
+					place(word, at, -1)
+				}
 				continue
 			}
-			ww := a.wordWidth(word, at)
+			var ww Points
+			if noAtts {
+				ww = Points(runes) * cw
+			} else {
+				ww = a.wordWidth(word, at)
+			}
 			if started && lineW+cw+ww > maxWidth+0.01 {
 				if flush() {
 					return total
@@ -668,7 +840,9 @@ func (a *approxText) measureLines(maxWidth Points) Size {
 			}
 			limit := maxWidth - lineW
 			if ww > limit+0.01 {
-				runes := utf8.RuneCountInString(word)
+				if !noAtts {
+					runes = utf8.RuneCountInString(word)
+				}
 				broke := false
 				for runes > 1 && a.wordExceedsWidth(word, at, limit+0.01) {
 					fit, chunk := a.chunk(word, at, limit+0.01)
@@ -690,12 +864,11 @@ func (a *approxText) measureLines(maxWidth Points) Size {
 			}
 			place(word, at, ww)
 		}
-		if flush() {
+		if flush() || nl < 0 {
 			return total
 		}
-		start += len(para) + 1
+		start += nl + 1
 	}
-	return total
 }
 
 func (a *approxText) Measure(maxWidth Points) Size {

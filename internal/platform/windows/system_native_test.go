@@ -188,7 +188,7 @@ func TestServicesReachTheSystem(t *testing.T) {
 		})
 	})
 	answerFileDialog(t, hwnd, notes)
-	if s := <-status; s != "notes.txt text/plain 5 true <nil>" {
+	if s := dialogAnswer(t, hwnd, status); s != "notes.txt text/plain 5 true <nil>" {
 		t.Errorf("picked %q", s)
 	}
 	folder := filepath.Join(filepath.Dir(shot), "photos")
@@ -202,14 +202,14 @@ func TestServicesReachTheSystem(t *testing.T) {
 			status <- fmt.Sprint(strings.Join(parts, ","), " ", err)
 		})
 	})
-	answerFolderDialog(t, hwnd, folder)
-	if s := <-status; s != "photos true <nil>" {
+	answerFolderDialog(t, hwnd, folder, folder)
+	if s := dialogAnswer(t, hwnd, status); s != "photos true <nil>" {
 		t.Errorf("picked %q", s)
 	}
-	// Windows 11's Home is not on the file system: it opens the profile.
+	// Windows 11's Home is not on the file system: it opens the profile, where the dialog must not be already.
 	home, _ := os.UserHomeDir()
 	cx.Post(func() {
-		cx.PickDirectories(core.PickDirectoriesOptions{}, func(dirs []core.Directory, err error) {
+		cx.PickDirectories(core.PickDirectoriesOptions{Start: folder}, func(dirs []core.Directory, err error) {
 			var parts []string
 			for _, d := range dirs {
 				parts = append(parts, fmt.Sprint(strings.EqualFold(d.Path, home)))
@@ -217,16 +217,19 @@ func TestServicesReachTheSystem(t *testing.T) {
 			status <- fmt.Sprint(strings.Join(parts, ","), " ", err)
 		})
 	})
-	answerFolderDialog(t, hwnd, "shell:::"+homeFolder)
-	if s := <-status; s != "true <nil>" {
-		t.Errorf("picked Home as %q", s)
+	want := "true <nil>"
+	if !answerFolderDialog(t, hwnd, "shell:::"+homeFolder, home) {
+		want = " <nil>" // cancelled, as Windows 10 has no Home
+	}
+	if s := dialogAnswer(t, hwnd, status); s != want {
+		t.Errorf("picked Home as %q, want %q", s, want)
 	}
 	copied := filepath.Join(filepath.Dir(shot), "copy.txt")
 	cx.Post(func() {
 		cx.SaveFile(core.SaveOptions{Path: notes}, func(saved bool, path string, err error) { status <- fmt.Sprintf("%v %q %v", saved, path, err) })
 	})
 	answerFileDialog(t, hwnd, copied)
-	if s := <-status; s != fmt.Sprintf("true %q <nil>", copied) {
+	if s := dialogAnswer(t, hwnd, status); s != fmt.Sprintf("true %q <nil>", copied) {
 		t.Errorf("saved %q", s)
 	}
 	if b, _ := os.ReadFile(copied); string(b) != "notes" {
@@ -236,7 +239,7 @@ func TestServicesReachTheSystem(t *testing.T) {
 		cx.SaveFile(core.SaveOptions{Name: "cancelled.txt", Data: []byte("x")}, func(saved bool, path string, err error) { status <- fmt.Sprintf("%v %q %v", saved, path, err) })
 	})
 	cancelFileDialog(t, hwnd)
-	if s := <-status; s != `false "" <nil>` {
+	if s := dialogAnswer(t, hwnd, status); s != `false "" <nil>` {
 		t.Errorf("a cancelled save answered %q", s)
 	}
 
@@ -801,21 +804,66 @@ func answerFileDialog(t *testing.T, hwnd uintptr, path string) {
 	postMessageW.Call(dlg, wmCommand, idOK, 0)
 }
 
-// answerFolderDialog types path into the folder dialog hwnd shows and
-// presses Select Folder until it closes: a press may first open the
-// folder typed, and the next picks the folder open.
-func answerFolderDialog(t *testing.T, hwnd uintptr, path string) {
+// answerFolderDialog opens item, a path or a shell name, in the folder dialog hwnd shows, as a click in its side bar does, waits until the dialog has settled on the folder at path and presses Select Folder. Typing the name instead depends on the Windows version: some refuse a shell name with a message box. It reports false when Windows has no such item.
+func answerFolderDialog(t *testing.T, hwnd uintptr, item, path string) bool {
 	t.Helper()
 	const idOK = 1
-	isWindow := user32.NewProc("IsWindow")
-	dlg, _ := fileDialog(t, hwnd)
-	answerFileDialog(t, hwnd, path)
-	for range 5 {
-		time.Sleep(time.Second)
-		if open, _, _ := isWindow.Call(dlg); open == 0 {
+	dlg, field := fileDialog(t, hwnd)
+	known := true
+	onMain(t, hwnd, func(w *window) {
+		var folder *comObject
+		if hr, _, _ := shCreateItemFromParsingName.Call(uintptr(unsafe.Pointer(wide(item))), 0,
+			uintptr(unsafe.Pointer(&iidShellItem)), uintptr(unsafe.Pointer(&folder))); failed(hr) || folder == nil {
+			known = false
 			return
 		}
-		postMessageW.Call(dlg, wmCommand, idOK, 0)
+		defer folder.release()
+		if hr := w.folderPick.call(fileDialogSetFolder, folder.ptr()); failed(hr) {
+			t.Error(hresultError("open "+item, hr))
+		}
+	})
+	if !known {
+		cancelFileDialog(t, hwnd)
+		return false
+	}
+	// The dialog names the folder in its field a moment after opening it, and Home opens another folder in turn: a press before that gets a message box.
+	const still = 300 * time.Millisecond
+	var was string
+	since, deadline := time.Now(), time.Now().Add(dialogTimeout)
+	for {
+		var open string
+		onMain(t, hwnd, func(w *window) {
+			var folder *comObject
+			if failed(w.folderPick.call(fileDialogGetFolder, uintptr(unsafe.Pointer(&folder)))) || folder == nil {
+				return
+			}
+			defer folder.release()
+			open, _ = shellItemPath(folder)
+		})
+		if now := open + "|" + windowText(field); now != was {
+			was, since = now, time.Now()
+		}
+		if strings.EqualFold(open, path) && time.Since(since) >= still {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the folder dialog shows %q, want %q\n%s", was, path, dialogDiagnostics(hwnd))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	postMessageW.Call(dlg, wmCommand, idOK, 0)
+	return true
+}
+
+// dialogAnswer is what the app heard from the dialog hwnd showed.
+func dialogAnswer(t *testing.T, hwnd uintptr, status <-chan string) string {
+	t.Helper()
+	select {
+	case s := <-status:
+		return s
+	case <-time.After(dialogTimeout):
+		t.Fatalf("the dialog did not answer\n%s", dialogDiagnostics(hwnd))
+		return ""
 	}
 }
 

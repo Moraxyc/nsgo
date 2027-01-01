@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -133,7 +134,11 @@ linux:
 			appDesktopLink = e.link
 		}
 	}
-	checkDesktop("appimage", appDesktop, `Exec="TermApp" %U`)
+	// An AppImage, and a Flatpak of an app that ships none, has no D-Bus service, so its entry is the staged one without the keys that ask for one.
+	withoutBus := strings.NewReplacer("DBusActivatable=true\n", "", "Implements=org.freedesktop.Terminal1\n", "").Replace(staged)
+	if appDesktop != withoutBus {
+		t.Errorf("appimage desktop entry:\n%s\nwant:\n%s", appDesktop, withoutBus)
+	}
 	if appDesktopLink != "../../../"+p.ID+".desktop" {
 		t.Errorf("appimage desktop symlink = %q, want ../../../%s.desktop", appDesktopLink, p.ID)
 	}
@@ -148,7 +153,9 @@ linux:
 		t.Fatal(err)
 	}
 	archiveFiles := tarFiles(t, archiveBytes)
-	checkDesktop("flatpak archive", archiveFiles["termapp/"+p.ID+".desktop"], `Exec="TermApp" %U`)
+	if got := archiveFiles["termapp/"+p.ID+".desktop"]; got != withoutBus {
+		t.Errorf("flatpak archive desktop entry:\n%s\nwant:\n%s", got, withoutBus)
+	}
 
 	bundle, err := buildFlatpakBundle(t.Context(), p, stage, "amd64")
 	if err != nil {
@@ -158,14 +165,8 @@ linux:
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The bundle contains both the unexported staged desktop entry and the exported entry with flatpak run and X-Flatpak.
-	exported := string(flatpakExportedDesktop(stagedBytes, p.ID, flatpakArch["x64"], p.Name))
-	checkDesktop("flatpak exported", exported, `Exec=/usr/bin/flatpak run --branch=stable --arch=x86_64 "--command=TermApp" --file-forwarding dev.example.termapp @@u %U @@`)
-	if !strings.Contains(exported, "\nX-Flatpak=dev.example.termapp\n") {
-		t.Errorf("flatpak exported entry missing X-Flatpak:\n%s", exported)
-	}
-	if !strings.Contains(string(bundleBytes), wantExtraBlock) {
-		t.Errorf("flatpak bundle payload missing extra desktop entry keys")
+	if !strings.Contains(string(bundleBytes), withoutBus) || strings.Contains(string(bundleBytes), "DBusActivatable") {
+		t.Errorf("flatpak bundle does not hold the archive's desktop entry")
 	}
 
 	// Validate with desktop-file-validate when installed on the host.
@@ -176,7 +177,7 @@ linux:
 		}{
 			{"staged", staged},
 			{"deb", debDesktop},
-			{"flatpak-exported", exported},
+			{"without-bus-activation", withoutBus},
 		} {
 			path := filepath.Join(t.TempDir(), p.ID+".desktop")
 			if err := os.WriteFile(path, []byte(tc.content), 0o644); err != nil {
@@ -198,7 +199,8 @@ version: 1.0.0
 linux:
   desktop:
     X-TerminalArgExec: "-e"
-    DBusActivatable: true
+shortcuts:
+  - { id: new, title: New, link: "plain://new" }
 `,
 	})
 	p, err := load(dir)
@@ -218,11 +220,11 @@ linux:
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"DBusActivatable=true\n",
 		"X-TerminalArgExec=-e\n",
 		"Categories=Utility;\n",
 	} {
-		if !strings.Contains(string(got), want) {
+		// In the entry's own group, before the shortcut's.
+		if entry, _, _ := strings.Cut(string(got), "\n[Desktop Action "); !strings.Contains(entry, want) {
 			t.Errorf("Flatpak desktop entry missing %q:\n%s", want, got)
 		}
 	}
@@ -243,5 +245,95 @@ func TestLinuxDesktopWriteRefusesInvalidConfigWithoutWritingFile(t *testing.T) {
 	writeFiles(t, stage, map[string]string{p.Name: "binary"})
 	if _, err := linuxPackageFiles(p, stage); err == nil || !strings.Contains(err.Error(), "managed by NSGo") {
 		t.Fatalf("linuxPackageFiles() = %v, want managed by NSGo", err)
+	}
+}
+
+// busActivatedProject is an app that its Debian and Arch packages let the session bus start.
+func busActivatedProject(dir string) *project {
+	p := &project{Dir: dir, Name: "TermApp", ID: "dev.example.termapp", Version: "1.0.0"}
+	p.Linux.Desktop = map[string]string{
+		"DBusActivatable":  "true",
+		"Implements":       "org.freedesktop.Terminal1;",
+		"X-TerminalArgDir": "--working-directory=",
+	}
+	return p
+}
+
+// appImageDesktop is the desktop entry of the AppImage of the Linux package in dir.
+func appImageDesktop(t *testing.T, p *project, dir string) string {
+	t.Helper()
+	entries, err := appDirEntries(p, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.name == p.ID+".desktop" {
+			return string(e.data)
+		}
+	}
+	t.Fatal("the AppImage has no desktop entry")
+	return ""
+}
+
+// TestAppImageLeavesOutBusActivation checks that an AppImage, for which no desktop installs a D-Bus service, asks for no activation, while the packages that install one keep linux.desktop whole.
+func TestAppImageLeavesOutBusActivation(t *testing.T) {
+	for _, tt := range []struct {
+		name, activatable string
+		leftOut           []string
+	}{
+		{"activatable", "true", []string{"DBusActivatable", "Implements"}},
+		{"activatable as GLib also reads it", "1", []string{"DBusActivatable", "Implements"}},
+		{"not activatable", "false", nil},
+		{"unset", "", nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			p := busActivatedProject(dir)
+			p.Linux.Desktop["DBusActivatable"] = tt.activatable
+			if tt.activatable == "" {
+				delete(p.Linux.Desktop, "DBusActivatable")
+			}
+			writeFiles(t, dir, map[string]string{p.Name: "binary"})
+			if err := writeLinuxIcon(p, dir); err != nil {
+				t.Fatal(err)
+			}
+			staged, err := os.ReadFile(filepath.Join(dir, p.ID+".desktop"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := string(staged)
+			for _, key := range tt.leftOut {
+				want = strings.Replace(want, key+"="+p.Linux.Desktop[key]+"\n", "", 1)
+			}
+			if got := appImageDesktop(t, p, dir); got != want {
+				t.Errorf("the AppImage's entry is:\n%s\nwant:\n%s", got, want)
+			}
+			if got := p.busActivationKeys(); !slices.Equal(got, tt.leftOut) {
+				t.Errorf("the build names %q as left out, want %q", got, tt.leftOut)
+			}
+
+			files, err := linuxPackageFiles(p, dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			deb, err := debPackage(p, files, "amd64")
+			if err != nil {
+				t.Fatal(err)
+			}
+			arch, err := archPackage(p, files, "amd64")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for name, entry := range map[string]string{
+				"deb":  tarFiles(t, arMembers(t, deb)["data.tar.gz"])["./usr/share/applications/"+p.ID+".desktop"],
+				"Arch": tarFiles(t, arch)["usr/share/applications/"+p.ID+".desktop"],
+			} {
+				for key, value := range p.Linux.Desktop {
+					if !strings.Contains(entry, "\n"+key+"="+value+"\n") {
+						t.Errorf("the %s package's entry lacks %s:\n%s", name, key, entry)
+					}
+				}
+			}
+		})
 	}
 }

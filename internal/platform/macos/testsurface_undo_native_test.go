@@ -483,3 +483,26 @@ func checkTestSurfaceUndoKind(kind string, multiline bool) error {
 	}
 	return expectText("shifted ASCII letters", "AB")
 }
+
+func TestMenuItemIgnoresForeignTag(t *testing.T) {
+	onMain(func() {
+		loadAppKit()
+		menu := objc.ID(apple.Class("NSMenu")).Send(selNew)
+		defer menu.Send(selRelease)
+
+		// AppKit can add a Writing Tools command with the same tag as an application action.
+		const id = 11
+		foreign := menu.Send(sel("addItemWithTitle:action:keyEquivalent:"), apple.NSString("System command"), sel("copy:"), apple.NSString(""))
+		foreign.Send(sel("setTag:"), id)
+		if got, parent := menuItem(menu, id); got != 0 || parent != 0 {
+			t.Errorf("a system command matched action %d", id)
+		}
+
+		command := (&surface{}).item(driver.MenuEntry{ID: id, Label: "Command Center"})
+		defer command.Send(selRelease)
+		menu.Send(sel("addItem:"), command)
+		if got, parent := menuItem(menu, id); got != command || parent != menu {
+			t.Errorf("lookup returned (%#x, %#x), want (%#x, %#x)", got, parent, command, menu)
+		}
+	})
+}

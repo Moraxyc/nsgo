@@ -139,12 +139,13 @@ func harmonySigningStatus(ctx context.Context, dir string) verdict {
 
 // goBuilds is whether the Go found builds NSGo apps: minGo or later, or an older one that switches to minGo when a module asks for it. A GOTOOLCHAIN naming one toolchain, as go1.27.5, is the Go found, as go env runs it.
 func (m *machine) goBuilds() bool {
-	return m.goVersion != "" && (version.Compare(m.goVersion, minGo) >= 0 || m.goDownloads() || m.goFromPath())
+	return m.goVersion != "" && (version.Compare(goVersionBase(m.goVersion), minGo) >= 0 || m.goDownloads() || m.goFromPath())
 }
 
 // goSwitches is whether the Go found is older than minGo but can switch to the toolchain a module needs.
 func (m *machine) goSwitches() bool {
-	return version.Compare(m.goVersion, minGo) < 0 && version.Compare(m.goVersion, switchGo) >= 0
+	v := goVersionBase(m.goVersion)
+	return version.Compare(v, minGo) < 0 && version.Compare(v, switchGo) >= 0
 }
 
 // goDownloads is whether the Go found switches to minGo, downloading it: GOTOOLCHAIN is auto, the default, or ends in +auto.
@@ -170,7 +171,7 @@ func (m *machine) tools() []verdict {
 		out = append(out, yes().with(fmt.Sprintf("Go %s: apps build with %s on PATH", strings.TrimPrefix(m.goVersion, "go"), minGo)))
 	case m.goSwitches() && (m.goToolchain == "path" || strings.HasSuffix(m.goToolchain, "+path")):
 		out = append(out, no(fmt.Sprintf("Go %s is too old and GOTOOLCHAIN=%s downloads no other: put %s on PATH or install Go %s", strings.TrimPrefix(m.goVersion, "go"), m.goToolchain, minGo, strings.TrimPrefix(minGo, "go"))))
-	case version.Compare(m.goVersion, minGo) < 0:
+	case version.Compare(goVersionBase(m.goVersion), minGo) < 0:
 		out = append(out, no(fmt.Sprintf("Go %s is too old: NSGo needs %s or later", strings.TrimPrefix(m.goVersion, "go"), strings.TrimPrefix(minGo, "go"))))
 	default:
 		out = append(out, yes().with("Go "+strings.TrimPrefix(m.goVersion, "go")))
@@ -260,7 +261,20 @@ func (m *machine) build(target string) verdict {
 	if target == "android_x64" {
 		return when(m.ndk != "", "needs an Android NDK")
 	}
+	if target == "web" {
+		return webVerdict(m.goVersion)
+	}
 	return yes()
+}
+
+// webVerdict is the web target's verdict, carrying the warning for a Go
+// with a vendor suffix.
+func webVerdict(goVersion string) verdict {
+	v := yes()
+	if warning := webGoVersionWarning(goVersion); warning != "" {
+		return v.with(warning)
+	}
+	return v
 }
 
 // run says whether this machine runs target's apps, with what is missing.
@@ -301,7 +315,7 @@ func (m *machine) run(target string) verdict {
 			"connect a "+want+" device or start an emulator")
 	}
 	if target == "web" {
-		return yes()
+		return webVerdict(m.goVersion)
 	}
 	mp, ok := miniProgramPlatformOf(target)
 	if mg, game := miniGamePlatformOf(target); game {

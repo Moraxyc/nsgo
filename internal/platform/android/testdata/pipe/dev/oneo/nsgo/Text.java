@@ -65,7 +65,7 @@ final class Text {
         final int[] linkRanges;
 
         Prepared(String text, Style style, int maxLines, int ellipsize, Shadow shadow,
-                List<Span> spans, List<Attachment> attachments, float indent) {
+                List<Span> spans, List<Attachment> attachments, float indent, int lineBreak) {
             this.text = text;
             this.style = style;
             this.maxLines = maxLines;

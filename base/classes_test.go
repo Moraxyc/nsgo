@@ -77,7 +77,7 @@ func checkClasses(t *testing.T, pkgName string, files []*ast.File) {
 				case strings.HasSuffix(name, "Styles") && !strings.HasPrefix(typ, "func"):
 					class, want = strings.TrimSuffix(name, "Styles")+"Classes", strings.ReplaceAll(typ, "Styles", "Classes")
 				case strings.HasSuffix(name, "Style") && strings.Contains(typ, "core.Style"):
-					class, want = strings.TrimSuffix(name, "Style")+"Class", strings.ReplaceAll(typ, "core.Style", "string")
+					class, want = strings.TrimSuffix(name, "Style")+"Class", strings.NewReplacer("*core.Style", "string", "core.Style", "string").Replace(typ) // A pointer keeps a rarely set style small, a class is.
 				default:
 					continue
 				}

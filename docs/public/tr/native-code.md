@@ -38,7 +38,7 @@ core.Native{
 }
 ```
 
-Metin alanı gibi kendi denetimleri klavye odağını alan bir bileşen `core.NativeFocuser` uygular. `Focusable` ayarlandığında Tab öğeye ulaşır; `Focus`, `core.NativeFocusForward`, `NativeFocusBackward` veya `NativeFocusProgrammatic` alır ve kendi denetimlerinden birine odak verip vermediğini bildirir. Odak bileşenin görünümlerinden çıkana kadar öğe `OnFocus` durumunu korur, çıkınca `Blur` çalışır; ilk ve son denetimler odağı `NativeContext.FocusNext` ve `FocusPrevious` ile devreder. Şimdilik macOS, Windows, Linux, iOS ve Android yönlendirir.
+Metin alanı gibi kendi denetimleri klavye odağını alan bir bileşen `core.NativeFocuser` uygular. `Focusable` ayarlandığında Tab öğeye ulaşır; `Focus`, `core.NativeFocusForward`, `NativeFocusBackward` veya `NativeFocusProgrammatic` alır ve kendi denetimlerinden birine odak verip vermediğini bildirir. Odak bileşenin görünümlerinden çıkana kadar öğe `OnFocus` durumunu korur, çıkınca `Blur` çalışır; ilk ve son denetimler odağı `NativeContext.FocusNext` ve `FocusPrevious` ile devreder. Şimdilik macOS, Windows, Linux, iOS, Android ve web yönlendirir.
 
 ### Bir pencerenin tanıtıcısı
 

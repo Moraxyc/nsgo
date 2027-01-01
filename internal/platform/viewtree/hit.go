@@ -76,12 +76,36 @@ func ViewsAt[V Node[V]](v V, p driver.Point, match func(V) bool, out []V) ([]V, 
 // at p. Unlike Hit, an unmatched frontmost view that takes the pointer stops
 // the search instead of letting events punch through to siblings behind it.
 func ViewAt[V Node[V]](v V, p driver.Point, match func(V) bool) V {
-	under, _ := ViewsAt(v, p, match, nil)
-	if len(under) == 0 {
-		var none V
-		return none
+	hit, _, _ := viewAtIn(v, p, match)
+	return hit
+}
+
+func viewAtIn[V Node[V]](v V, p driver.Point, match func(V) bool) (V, bool, bool) {
+	var none V
+	hidden, transparent := v.PointerVisibility()
+	if hidden || transparent {
+		return none, false, false
 	}
-	return under[len(under)-1]
+	local, self, children := v.PointerReach(p)
+	if children {
+		content, kids := v.PointerChildren(local)
+		for _, child := range slices.Backward(kids) {
+			hit, found, took := viewAtIn(child, content, match)
+			if took {
+				if found {
+					return hit, true, true
+				}
+				if self && match(v) {
+					return v, true, true
+				}
+				return none, false, true
+			}
+		}
+	}
+	if self && match(v) {
+		return v, true, true
+	}
+	return none, false, self
 }
 
 // BarAt returns the innermost reachable scrollbar and the point in its view's
@@ -133,61 +157,104 @@ func Find[V Node[V]](v V, match func(V) bool) (V, bool) {
 	return none, false
 }
 
+func scrollViewsAt[V Node[V]](v V, p driver.Point, isScroll func(V) bool, target func(V) (V, bool), out []V) ([]V, bool, bool) {
+	hidden, transparent := v.PointerVisibility()
+	if hidden || transparent {
+		return out, false, false
+	}
+	local, self, children := v.PointerReach(p)
+	hasTarget := false
+	if self {
+		if isScroll(v) {
+			out = append(out, v)
+		} else if _, ok := target(v); ok {
+			out = append(out, v)
+			hasTarget = true
+		}
+	}
+	if children {
+		content, kids := v.PointerChildren(local)
+		for _, child := range slices.Backward(kids) {
+			var took, childTarget bool
+			out, took, childTarget = scrollViewsAt(child, content, isScroll, target, out)
+			if took {
+				return out, true, hasTarget || childTarget
+			}
+		}
+	}
+	return out, self, hasTarget
+}
+
 // ScrollsAt appends the scroll views along the frontmost pointer path,
 // outermost first. When a view on the path names a scroll target through
 // target, the ancestor walk redirects to that target, keeping inner scroll
 // views ahead of the redirected target.
 func ScrollsAt[V Node[V]](v V, p driver.Point, isScroll func(V) bool, target func(V) (V, bool), parent func(V) (V, bool), out []V) []V {
-	hit, _ := ViewsAt(v, p, func(n V) bool {
-		if isScroll(n) {
-			return true
-		}
-		_, ok := target(n)
-		return ok
-	}, nil)
-	if len(hit) == 0 {
+	base := len(out)
+	var hasTarget bool
+	out, _, hasTarget = scrollViewsAt(v, p, isScroll, target, out)
+	if !hasTarget {
 		return out
 	}
-	hasTarget := false
-	for _, n := range hit {
-		if !isScroll(n) {
-			hasTarget = true
-			break
+	hit := out[base:]
+	var revBuf [8]V
+	rev := revBuf[:0]
+	if len(hit) > len(revBuf) {
+		rev = make([]V, 0, len(hit))
+	}
+	var seenBuf [16]V
+	seenSlice := seenBuf[:0]
+	var seenMap map[V]bool
+	hasSeen := func(x V) bool {
+		if seenMap != nil {
+			return seenMap[x]
 		}
+		return slices.Contains(seenSlice, x)
 	}
-	if !hasTarget {
-		return append(out, hit...)
+	markSeen := func(x V) {
+		if seenMap != nil {
+			seenMap[x] = true
+			return
+		}
+		if len(seenSlice) < len(seenBuf) {
+			seenSlice = append(seenSlice, x)
+			return
+		}
+		seenMap = make(map[V]bool, len(seenSlice)+4)
+		for _, s := range seenSlice {
+			seenMap[s] = true
+		}
+		seenMap[x] = true
 	}
-	var rev []V
-	seen := map[V]bool{}
 	for _, n := range slices.Backward(hit) {
-		if seen[n] {
+		if hasSeen(n) {
 			continue
 		}
-		seen[n] = true
+		markSeen(n)
 		if isScroll(n) {
 			rev = append(rev, n)
 			continue
 		}
-		if next, ok := target(n); ok && !seen[next] {
+		if next, ok := target(n); ok && !hasSeen(next) {
 			cur := next
-			for !seen[cur] {
-				seen[cur] = true
+			for !hasSeen(cur) {
+				markSeen(cur)
 				if isScroll(cur) {
 					rev = append(rev, cur)
-				} else if chained, ok := target(cur); ok && !seen[chained] {
+				} else if chained, ok := target(cur); ok && !hasSeen(chained) {
 					cur = chained
 					continue
 				}
-				p, hasParent := parent(cur)
+				par, hasParent := parent(cur)
 				if !hasParent {
 					break
 				}
-				cur = p
+				cur = par
 			}
 			break
 		}
 	}
+	out = out[:base]
 	for _, r := range slices.Backward(rev) {
 		out = append(out, r)
 	}

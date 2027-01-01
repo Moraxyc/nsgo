@@ -7,7 +7,7 @@ order: 59
 
 通过 purego 加载原生库的 Go 包，在自己的目录里放一个 `nsgo-natives.yaml` 来附带它。应用导入这个包时，NSGo 会校验、签名并打包这些文件，应用作者无需任何额外步骤。
 
-macOS、Windows、Linux 和 Android arm64 的构建默认禁用 cgo。对仍禁用 cgo 的目标，`nsgo build` 和 `nsgo check` 会拒绝应用包（含应用模块内导入的包）中的 cgo 文件，在依赖包跳过 cgo 文件构建时发出警告，并拒绝已知无法运行的桩实现；`nsgo add` 也会对计划添加的包及其依赖执行同样检查。无 cgo 场景下 SQLite 请用 `github.com/ncruces/go-sqlite3`，GORM 用它的 `gormlite` 方言，取代 `github.com/mattn/go-sqlite3`。若应用确实需要 cgo（例如 SQLCipher 或 C/Objective-C 绑定），可在 `nsgo.yaml` 中通过 [`build.cgo`](building/configuration.md#参数标签与链接器参数) 按目标启用。NSGo 不会自动打包 cgo 构建链接的 C 共享库：请静态链接，或在 `nsgo-natives.yaml` 中声明，Linux 软件包写在 `linux` 下。
+macOS、Windows、Linux 和 Android arm64 的构建默认禁用 cgo。对仍禁用 cgo 的目标，`nsgo build` 和 `nsgo check` 会拒绝应用包（含应用模块内导入的包）中的 cgo 文件，在依赖包跳过 cgo 文件构建时发出警告，并拒绝已知无法运行的桩实现；`nsgo add` 也会对计划添加的包及其依赖执行同样检查。无 cgo 场景下 SQLite 请用 `github.com/ncruces/go-sqlite3`，GORM 用它的 `gormlite` 方言，取代 `github.com/mattn/go-sqlite3`。若应用确实需要 cgo（例如 SQLCipher 或 C/Objective-C 绑定），可在 `nsgo.yaml` 中通过 [`build.cgo`](building/configuration.md#参数标签与链接器参数) 按目标启用。NSGo 不会自动打包 cgo 构建链接的 C 共享库，且当二进制文件动态链接了未声明的非系统共享库时，`nsgo build` 与 `nsgo package` 会报错中止：请静态链接，或在 `nsgo-natives.yaml` 中声明，Linux 软件包写在 `linux` 下。
 
 ## 声明库
 

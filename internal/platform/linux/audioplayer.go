@@ -22,15 +22,17 @@ import (
 // on the GTK thread, or a looping one's decoded track through the sound mixer
 // (audiotrack.go).
 type linuxPlayer struct {
-	owner      *window
-	audio      *linuxAudio
-	id         uint32
-	source     driver.ImageSource
-	stream     uintptr       // GStreamer playbin pipeline
-	bus        uintptr       // playbin's GstBus
-	monoFilter uintptr       // capsfilter inside playbin's audio-filter bin
-	began      chan struct{} // closed once stream was asked to load
-	file       audioPlayerFile
+	owner  *window
+	audio  *linuxAudio
+	id     uint32
+	source driver.ImageSource
+	stream uintptr // GStreamer playbin pipeline
+	// streamSource is the path or URI stream plays, and streamDevice the output it was opened on, "" for the default one.
+	streamSource, streamDevice string
+	bus                        uintptr       // playbin's GstBus
+	monoFilter                 uintptr       // capsfilter inside playbin's audio-filter bin
+	began                      chan struct{} // closed once stream was asked to load
+	file                       audioPlayerFile
 
 	streamPlaying  bool
 	streamSeekable bool
@@ -50,10 +52,13 @@ type linuxPlayer struct {
 	interval           time.Duration
 
 	loading, loaded, wanted, playing, ended, buffering, closed bool
-	loadDeadline, lastProgress                                 time.Time
-	position, duration                                         time.Duration
-	pendingSeek, seeking                                       bool
-	seeks, seekingNumber, appliedSeeks, laps                   uint32
+	// reopening says the stream loads again on another output. judging is the began of a stream that failed to load, until it is known whether its output is to blame.
+	reopening                                bool
+	judging                                  chan struct{}
+	loadDeadline, lastProgress               time.Time
+	position, duration                       time.Duration
+	pendingSeek, seeking                     bool
+	seeks, seekingNumber, appliedSeeks, laps uint32
 }
 
 // audioPlayerFile owns bytes staged on a worker for GStreamer playbin, which
@@ -279,7 +284,10 @@ func stageAudioPlayer(source driver.ImageSource) (path, code, message string) {
 	return f.Name(), "", ""
 }
 
-func (p *linuxPlayer) openFile(source string) {
+func (p *linuxPlayer) openFile(source string) { p.openFileOn(source, p.audio.device) }
+
+func (p *linuxPlayer) openFileOn(source, device string) {
+	p.streamSource, p.streamDevice = source, device
 	pipeline, message := soundPipeline("playbin flags=audio+soft-volume")
 	if pipeline == 0 {
 		p.fail(driver.AudioUnavailable, message)
@@ -298,6 +306,7 @@ func (p *linuxPlayer) openFile(source string) {
 	gValueUnset(&value)
 	if remoteAudio(source) {
 		patchMP3Stream(pipeline)
+		honorNoProxy(pipeline)
 	}
 
 	var gerr uintptr
@@ -309,6 +318,17 @@ func (p *linuxPlayer) openFile(source string) {
 		gstObjectUnref(filter)
 	} else if gerr != 0 {
 		gErrorFree(gerr)
+	}
+
+	if device != "" {
+		var gerr uintptr
+		if sink := gstParseBin(cstr(deviceSink(device)), 1, &gerr); sink != 0 {
+			gObjectRefSink(sink)
+			gObjectSetPtr(pipeline, cstr("audio-sink"), sink, 0)
+			gstObjectUnref(sink)
+		} else if gerr != 0 {
+			gErrorFree(gerr)
+		}
 	}
 
 	began := make(chan struct{})
@@ -339,7 +359,7 @@ func (p *linuxPlayer) openFailed() {
 	if remoteAudio(p.source.URI) {
 		code = driver.AudioNetwork
 	}
-	p.fail(code, msg)
+	p.failLoading(code, msg)
 }
 
 func (p *linuxPlayer) queryDuration() time.Duration {
@@ -378,6 +398,9 @@ func (p *linuxPlayer) tick(now time.Time) bool {
 	if p.stream == 0 {
 		return p.loading
 	}
+	if p.judging != nil && p.judging == p.began {
+		return true
+	}
 	var asyncDone bool
 	for p.bus != 0 {
 		msg := gstBusPopFiltered(p.bus, gstMessageAny)
@@ -395,8 +418,7 @@ func (p *linuxPlayer) tick(now time.Time) bool {
 			} else if p.loaded {
 				code = driver.AudioFailed
 			}
-			p.fail(code, text)
-			return false
+			return p.failLoading(code, text)
 		case gstMessageAsyncDone:
 			asyncDone = true
 		case gstMessageEOS:
@@ -421,7 +443,10 @@ func (p *linuxPlayer) tick(now time.Time) bool {
 			p.streamSeekable = p.querySeekable()
 			p.buffer(false)
 			p.opened = true
-			p.report(driver.AudioOpened)
+			if !p.reopening {
+				p.report(driver.AudioOpened)
+			}
+			p.reopening = false
 			// A loop turned on while the stream loaded decodes its track now, as AudioSet does on a loaded stream.
 			if p.loop {
 				p.decodeTrack()
@@ -604,7 +629,7 @@ func (p *linuxPlayer) cancelDecoding() {
 
 func (p *linuxPlayer) resetStream() {
 	p.dropStream()
-	p.loading, p.loaded, p.wanted, p.playing, p.ended, p.seeking = false, false, false, false, false, false
+	p.loading, p.loaded, p.wanted, p.playing, p.ended, p.seeking, p.reopening = false, false, false, false, false, false, false
 }
 
 // seekSettleWait bounds how long a freed stream's seek may hold it: torn down during a flushing seek, a pipeline can contend with GStreamer's streaming thread.

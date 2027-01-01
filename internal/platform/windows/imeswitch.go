@@ -7,26 +7,35 @@ import (
 	"unsafe"
 )
 
-// The keys right after a focus. The first time a window with the input method detached gets it back (updateIME), Windows opens the input method some time after ImmAssociateContextEx, on messages it posts to the thread, and until then loses what is typed: it ends a composition a key has started, keeping its letter, and lets a key that types into a field through as a plain letter. So the message loop (nextMessage) leaves the keys in the queue until the input method is open. FocusOnTyping's key too stays there until its field has the focus, as Windows' own input methods take a key only as it leaves the queue, never one offered later (#6737).
+// The keys right after a focus. The first time a window with the input method detached gets it back (updateIME), Windows opens the input method some time after ImmAssociateContextEx, on messages it posts to the thread, and until then loses what is typed: it ends a composition a key has started, keeping its letter, and lets a key that types into a field through as a plain letter. So the message loop (nextMessage) leaves the keys in the queue for that long. FocusOnTyping's key too stays there until its field has the focus, as Windows' own input methods take a key only as it leaves the queue, never one offered later (#6737).
 
 const (
-	imnSetOpenStatus = 8 // IMN_SETOPENSTATUS
-
 	pmRemove   = 0x0001
 	wmKeyFirst = 0x0100
 	wmKeyLast  = 0x0109
 
-	// imeSwitchLimit bounds how long the keys wait, as an input method the user keeps closed never tells. Microsoft Pinyin took 23 to 76 ms.
-	imeSwitchLimit = 150 * time.Millisecond
+	// imeSwitchTime is how long the keys wait. Microsoft Pinyin opens within 23 to 76 ms, but the wait does not end there: some 70 ms after opening it at times commits what is composed by then (14 of 852 tries in embedded views, against none of 1,260 after the whole wait).
+	imeSwitchTime = 150 * time.Millisecond
 
 	qsAllButKeys = 0x04ff &^ 0x0001 // QS_ALLINPUT without QS_KEY
+	qsPosted     = 0x0008           // QS_POSTMESSAGE
+	qsTimer      = 0x0010           // QS_TIMER
+	qsSent       = 0x0040           // QS_SENDMESSAGE
+
+	profileMgrGetActiveProfile = 10 // ITfInputProcessorProfileMgr
+	profileTextService         = 1  // TF_PROFILETYPE_INPUTPROCESSOR
 )
 
 var (
+	clsidTFInputProcessorProfiles = parseGUID("33c53a50-f456-4884-b049-85fd643ecfed")
+	iidTfInputProcessorProfileMgr = parseGUID("71c6e74c-0f28-11d8-a82a-00065b84435c")
+	guidTFCatTipKeyboard          = parseGUID("34745c63-b2f0-4784-8b67-5e12c8701a31")
+
+	immGetDefaultIMEWnd         = imm32.NewProc("ImmGetDefaultIMEWnd")
 	immGetOpenStatus            = imm32.NewProc("ImmGetOpenStatus")
-	immIsIME                    = imm32.NewProc("ImmIsIME")
 	msgWaitForMultipleObjectsEx = user32.NewProc("MsgWaitForMultipleObjectsEx")
 	waitMessage                 = user32.NewProc("WaitMessage")
+	findWindowExW               = user32.NewProc("FindWindowExW")
 )
 
 // imeSwitch is the window whose input method Windows is opening.
@@ -35,23 +44,74 @@ var imeSwitch struct {
 	until time.Time
 }
 
-// awaitIME makes the keys wait until Windows has opened w's input method, if w has the keyboard and its layout is an input method's, not open yet. One that stayed closed the last time is not waited for again.
+// tfInputProcessorProfile is TF_INPUTPROCESSORPROFILE.
+type tfInputProcessorProfile struct {
+	Type                     uint32
+	Language                 uint16
+	Class, Profile, Category guid
+	Substitute               uintptr
+	Caps                     uint32
+	Layout                   uintptr
+	Flags                    uint32
+}
+
+// inputMethodActive reports whether the thread types with an input method, not a plain keyboard layout, for which ImmIsIME says yes as well.
+func inputMethodActive() bool {
+	layout, profile := activeInput()
+	return layout>>28&0xf == 0xe || profile == profileTextService // IMM32's own, or a text service
+}
+
+// activeInput returns the thread's keyboard layout and the type of its active input profile, 0 when Windows does not say. Tests replace it.
+var activeInput = func() (layout uintptr, profile uint32) {
+	layout, _, _ = activeKeyboardLayout.Call(0)
+	var profiles *comObject
+	if hr, _, _ := coCreateInstance.Call(uintptr(unsafe.Pointer(&clsidTFInputProcessorProfiles)), 0, clsctxInprocServer,
+		uintptr(unsafe.Pointer(&iidTfInputProcessorProfileMgr)), uintptr(unsafe.Pointer(&profiles))); failed(hr) || profiles == nil {
+		return layout, 0
+	}
+	defer profiles.release()
+	var active tfInputProcessorProfile
+	if hr := profiles.call(profileMgrGetActiveProfile, uintptr(unsafe.Pointer(&guidTFCatTipKeyboard)), uintptr(unsafe.Pointer(&active))); hr != sOK {
+		return layout, 0
+	}
+	return layout, active.Type
+}
+
+// awaitIME makes the keys wait until Windows has opened w's input method, if w has the keyboard and types with one that is not open yet, once for each window: Windows opens it then, or the user keeps it closed.
 func (w *window) awaitIME() {
-	layout, _, _ := activeKeyboardLayout.Call(0)
-	if is, _, _ := immIsIME.Call(layout); is == 0 || w.imeClosed {
+	if focus, _, _ := getFocus.Call(); w.imeWaited || focus != w.hwnd {
 		return
 	}
 	var open uintptr
 	w.withContext(func(himc uintptr) { open, _, _ = immGetOpenStatus.Call(himc) })
-	if focus, _, _ := getFocus.Call(); open == 0 && focus == w.hwnd {
-		imeSwitch.w, imeSwitch.until = w, time.Now().Add(imeSwitchLimit)
+	if open != 0 || !inputMethodActive() {
+		return
+	}
+	imeSwitch.w, imeSwitch.until = w, time.Now().Add(imeSwitchTime)
+	if w.embedded {
+		// No loop of NSGo's ends the wait if no key comes.
+		setTimer.Call(w.hwnd, imeSwitchTimer, uintptr(imeSwitchTime/time.Millisecond), 0)
 	}
 }
 
-// imeSettled lets the keys go on, as w's input method is open, or w has none now.
+// imeReady lets the keys go on after the wait.
+func (w *window) imeReady() {
+	w.imeWaited = true
+	w.imeSettled()
+}
+
+// imeSettled lets the keys go on, as the wait is over, or w has no input method or keyboard any more.
 func (w *window) imeSettled() {
-	if imeSwitch.w == w {
-		imeSwitch.w = nil
+	if imeSwitch.w != w {
+		return
+	}
+	imeSwitch.w = nil
+	if w.embedded {
+		if w.imeAhead && !w.imeState.enabled {
+			immAssociateContextEx.Call(w.hwnd, 0, 0)
+		}
+		killTimer.Call(w.hwnd, imeSwitchTimer)
+		w.followRawKeys()
 	}
 }
 
@@ -65,7 +125,7 @@ func nextMessage(m *msg, own func(t *window) bool) int32 {
 				}
 				return 1
 			}
-			// Those peeks may have brought the notice that it is open.
+			// What those peeks sent may have ended the wait.
 			if imeSwitch.w == nil {
 				continue
 			}
@@ -73,8 +133,7 @@ func nextMessage(m *msg, own func(t *window) bool) int32 {
 				msgWaitForMultipleObjectsEx.Call(0, 0, uintptr(left/time.Millisecond)+1, qsAllButKeys, 0)
 				continue
 			}
-			imeSwitch.w.imeClosed = true
-			imeSwitch.w = nil
+			imeSwitch.w.imeReady()
 		}
 		if !anyTyping() {
 			break

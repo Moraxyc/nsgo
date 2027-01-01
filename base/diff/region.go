@@ -190,8 +190,17 @@ func (v *dv) textSelected(s core.TextSelection) {
 	}
 	v.cleared = false
 	v.setSelection(nil, true)
+	in := v.rowsIn(box)
+	v.rowSel.Set([2]int{in[0], in[1] - 1})
+}
+
+// rowsIn is the rows [first, last) that box, in the rows' coordinates, touches.
+func (v *dv) rowsIn(box core.Bounds) [2]int {
+	if box.Size.Height <= 0 || len(v.rows) == 0 {
+		return [2]int{}
+	}
 	top := float32(box.Origin.Y)
-	v.rowSel.Set([2]int{v.rowAt(top), v.rowAt(top + float32(box.Size.Height) - 1)})
+	return [2]int{v.rowAt(top), v.rowAt(top+float32(box.Size.Height)-1) + 1}
 }
 
 // RevertRegion puts r's lines back as they are in the old text and reports

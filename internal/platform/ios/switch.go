@@ -50,6 +50,8 @@ func newSwitch(cx *driver.NativeContext) driver.NativeComponent {
 
 func (s *uiSwitch) View() any { return s.view }
 
+func (s *uiSwitch) control() objc.ID { return s.view }
+
 func (s *uiSwitch) SetProp(name string, value any) {
 	switch name {
 	case "checked":

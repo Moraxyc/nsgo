@@ -92,6 +92,7 @@ type App struct {
 type Installer struct {
 	update driver.Update
 	kind   string
+	build  string
 }
 
 // ErrNoInstaller is what App.Newest fails with when a verified manifest lists no installer the caller can open, as before the other app's first release for a target.
@@ -120,7 +121,7 @@ func (a App) Newest(data []byte, keys ...updatekey.PublicKey) (Installer, error)
 		return Installer{}, fmt.Errorf("%w of %s for %s", ErrNoInstaller, a.ID, a.Target)
 	}
 	u, err := download(a.ID, newest, pkg, base)
-	return Installer{update: u, kind: string(pkg.Kind)}, err
+	return Installer{update: u, kind: string(pkg.Kind), build: newest.Build}, err
 }
 
 // installer is the package of the first of a.Kinds that packages has.
@@ -138,6 +139,9 @@ func (a App) installer(packages []updatemanifest.Package) (updatemanifest.Packag
 
 // Version returns the version of the release the installer belongs to.
 func (i Installer) Version() string { return i.update.Version }
+
+// Build returns the build number of the release the installer belongs to, which orders releases: a caller that already has the app installed compares it with the installed build, as two releases can share a version.
+func (i Installer) Build() string { return i.build }
 
 // Kind returns the kind of the installer, one of App.Kinds.
 func (i Installer) Kind() string { return i.kind }

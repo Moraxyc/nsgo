@@ -30,7 +30,9 @@ var (
 // action, for rows of images alone; Attachment keeps mixed rows at one
 // height. Label names the image for assistive technology and its tooltip,
 // and an empty RemoveLabel makes it read-only. Without Image it shows a
-// placeholder: loading and decoding are the app's.
+// placeholder: loading and decoding are the app's. List removable previews
+// with core.Each, or wrap each in a core.View with a per-item TestID, so
+// removing one with the keyboard does not hand focus on to the next.
 type AttachmentPreview struct {
 	Label, RemoveLabel string
 	Image              core.ImageSource
@@ -61,7 +63,10 @@ func (a AttachmentPreview) Render(_ *core.Scope) core.Node {
 // the composer's Attachments or a prompt. Detail is short trailing text,
 // such as a size. Image is a thumbnail the app prepared; without one, Icon
 // replaces the file icon, such as lucide.Image for an image still on its way.
-// An empty RemoveLabel makes it read-only. It reads no files.
+// An empty RemoveLabel makes it read-only. It reads no files. List removable
+// attachments with core.Each, or wrap each in a core.View with a per-item
+// TestID, so removing one with the keyboard does not hand focus on to the
+// next.
 type Attachment struct {
 	Label, Detail, RemoveLabel string
 	Image                      core.ImageSource

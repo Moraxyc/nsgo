@@ -20,7 +20,10 @@ type AtlasTransform struct {
 // Color multiplies the sprite's sRGB and alpha channels before compositing,
 // matching DrawTintedImageFrom. Its zero value is opaque white (0xffffffff),
 // matching CanvasVertex.Color; RGB(0xffffff) is also white, RGBA(0xffffff, a)
-// fades without tinting, and RGBA(0xffffff, 0) draws nothing.
+// fades without tinting, and RGBA(0xffffff, 0) draws nothing. Transparent
+// black (RGBA(0x000000, 0), ParseColor("transparent") or
+// ParseColor("#00000000")) is that zero value too and so draws opaque white:
+// use RGBA(0xffffff, 0) instead.
 type AtlasSprite struct {
 	Rect      Bounds
 	Transform AtlasTransform
@@ -36,6 +39,7 @@ type AtlasSprites []AtlasSprite
 // Invalid rectangles and non-finite or singular transforms are skipped. The
 // drawing copies the sprite data into its Sprites buffer so callers may reuse
 // their slice on the next frame.
+// Under an operator that clears around what is drawn, such as CompositeCopy, the sprites are drawn over each other first, and what they make meets the canvas once.
 func (d *Drawing) DrawAtlas(img ImageSource, sprites []AtlasSprite) *Drawing {
 	if len(sprites) == 0 || img.Empty() {
 		return d

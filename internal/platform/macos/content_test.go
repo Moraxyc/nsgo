@@ -62,6 +62,52 @@ func TestTextContentLayerUsesRGBA8Format(t *testing.T) {
 	})
 }
 
+// A canvas in color keeps 8 bits a channel, whatever Core Animation would choose for its screen, and leaves the choice to it again once an image, which may have more, is drawn. One color alone is left to it from the start: it keeps only the coverage.
+func TestCanvasInColorUsesRGBA8Format(t *testing.T) {
+	onMain(func() {
+		loadAppKit()
+		pool := objc.ID(apple.Class("NSAutoreleasePool")).Send(selNew)
+		defer pool.Send(sel("drain"))
+		const qc = "/System/Library/Frameworks/QuartzCore.framework/QuartzCore"
+		eight, automatic := apple.Global(qc, "kCAContentsFormatRGBA8Uint"), apple.Global(qc, "kCAContentsFormatAutomatic")
+		if automatic == 0 {
+			t.Skip("this system has no kCAContentsFormatAutomatic")
+		}
+		s := &surface{native: objc.ID(classView).Send(selNew), animator: driver.NewAnimator(nil)}
+		defer s.native.Send(selRelease)
+		s.env.PixelRatio = 2
+		s.EnableCanvas()
+		v := s.create(driver.KindCanvas, 1)
+		s.views, s.root = []*view{nil, v}, 1
+		defer s.delete(v, false)
+		v.frame.Size = driver.Size{Width: 20, Height: 20}
+		play := func(d *driver.Drawing) string {
+			canvases.Load().apply(s, v, d)
+			v.contentLayer.Send(sel("displayIfNeeded"))
+			if v.contentLayer.Send(sel("contents")) == 0 {
+				t.Error("the canvas did not draw")
+			}
+			return apple.GoString(v.contentLayer.Send(sel("contentsFormat")))
+		}
+		one := func() *driver.Drawing {
+			return driver.NewDrawing(nil).SetFillColor(driver.RGB(0xff0000)).FillRect(0, 0, 20, 20)
+		}
+		two := func() *driver.Drawing { return one().SetFillColor(driver.RGB(0x00ff00)).FillRect(5, 5, 5, 5) }
+		play(one())
+		// As AppKit sets it on a layer in a window.
+		v.contentLayer.Send(sel("setContentsFormat:"), automatic)
+		if got := play(one()); got != apple.GoString(automatic) {
+			t.Errorf("one color: %q, want %q", got, apple.GoString(automatic))
+		}
+		if got := play(two()); got != apple.GoString(eight) {
+			t.Errorf("two colors: %q, want %q", got, apple.GoString(eight))
+		}
+		if got := play(two().DrawImage(driver.ImageSource{Data: []byte("p")}, 0, 0)); got != apple.GoString(automatic) {
+			t.Errorf("an image: %q, want %q", got, apple.GoString(automatic))
+		}
+	})
+}
+
 func TestScrolledOutCanvasReleasesItsContentsAndDrawsAgain(t *testing.T) {
 	onMain(func() {
 		loadAppKit()

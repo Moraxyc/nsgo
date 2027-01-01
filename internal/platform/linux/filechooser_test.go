@@ -47,6 +47,7 @@ func TestPortalFileResult(t *testing.T) {
 		{"several", 0, []string{"file:///a", "file:///b"}, []string{"/a", "/b"}, ""},
 		{"cancelled", 1, nil, nil, ""},
 		{"failed", 2, nil, nil, driver.NoFileChooser},
+		{"on another host", 0, []string{"file://server/a"}, nil, "the chosen file has no path"},
 		{"not local", 0, []string{"sftp://host/a"}, nil, "the chosen file has no path"},
 	} {
 		paths, why := portalFileResult(c.code, c.uris)

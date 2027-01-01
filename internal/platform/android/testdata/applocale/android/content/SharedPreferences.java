@@ -11,10 +11,21 @@ public interface SharedPreferences {
         Editor putString(String key, String value);
         Editor remove(String key);
         void apply();
+        boolean commit();
     }
 
     final class InMemory implements SharedPreferences {
         private final Map<String, String> values = new HashMap<>();
+        /** What a process that ends now leaves: committed values, as applied ones may not be written yet. */
+        private final Map<String, String> disk = new HashMap<>();
+
+        /** The preferences as the next process reads them. */
+        InMemory reopened() {
+            InMemory next = new InMemory();
+            next.values.putAll(disk);
+            next.disk.putAll(disk);
+            return next;
+        }
 
         @Override
         public String getString(String key, String defValue) {
@@ -44,6 +55,14 @@ public interface SharedPreferences {
                         if (e.getValue() == null) values.remove(e.getKey());
                         else values.put(e.getKey(), e.getValue());
                     }
+                }
+
+                @Override
+                public boolean commit() {
+                    apply();
+                    disk.clear();
+                    disk.putAll(values);
+                    return true;
                 }
             };
         }

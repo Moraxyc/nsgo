@@ -31,6 +31,14 @@ func ceil(p Points, ratio float32) Points {
 	return Points(up)
 }
 
+// floor rounds a width down to a device pixel of ratio pixels per point. One that is a whole pixel but for float32 stays that pixel, as in ceil.
+func floor(p Points, ratio float32) Points {
+	if ratio <= 0 {
+		ratio = 1
+	}
+	return Points(float32(math.Floor(float64(float32(p)*ratio+1e-3))) / ratio)
+}
+
 // borders returns the border widths layout uses.
 func (s *Style) borders() Edges {
 	if s.BorderStyle == BorderNone || s.BorderStyle == BorderHidden {
@@ -158,7 +166,10 @@ func (n *node) Measure(known layout.Size[layout.Opt], available layout.Size[layo
 		box := em.boxAt(width, fs)
 		m = Size{Width: Points(max(box.Width, 0)) * fs, Height: Points(max(box.Ascent, 0)+max(box.Descent, 0)) * fs}
 	case n.native != nil:
-		m = fitNatural(n.native.size, known)
+		m = n.native.size
+		if !n.native.control {
+			m = fitNatural(m, known)
+		}
 	default:
 		return layout.Size[float32]{}
 	}
@@ -166,6 +177,22 @@ func (n *node) Measure(known layout.Size[layout.Opt], available layout.Size[layo
 		Width:  known.Width.Or(float32(m.Width)),
 		Height: known.Height.Or(float32(m.Height)),
 	}
+}
+
+// FirstBaseline returns the first baseline of a text laid out in content, on the device pixel its glyphs are drawn on, so that texts of other sizes beside it are on the same one. Other leaves have none and align by their bottom edge.
+func (n *node) FirstBaseline(content layout.Size[float32]) layout.Opt {
+	if n.text == nil {
+		return layout.None
+	}
+	y, ok := n.text.firstBaseline(Size{Width: Points(content.Width), Height: Points(content.Height)})
+	if !ok {
+		return layout.None
+	}
+	ratio := n.text.ratio
+	if ratio <= 0 {
+		ratio = 1
+	}
+	return layout.Some(float32(math.Round(float64(y)*float64(ratio)) / float64(ratio)))
 }
 
 // fitNatural fits a leaf's natural size to the sizes layout already knows.
@@ -395,6 +422,10 @@ func (n *node) layoutStyle() layout.Style {
 	if sc := n.screen; sc != nil && sc.pad > 0 {
 		// The content goes below the system header.
 		l.Padding.Top = layout.Px(float32(validEdge(s.Padding.Top, false) + sc.pad))
+	}
+	if tb := n.table; tb != nil {
+		// The views in its rows are as wide as its cards, one under the other until it reports where they are.
+		l.Padding = layout.Rect[layout.Length]{Left: layout.Px(float32(tb.left)), Right: layout.Px(float32(tb.right)), Top: layout.Px(0), Bottom: layout.Px(0)}
 	}
 	l.Border = edgesLayout(s.borders(), 0, false)
 	rowGap, colGap := s.Gap, s.Gap
@@ -748,10 +779,11 @@ func (j Justify) layout() layout.AlignContent {
 // layout lays the root view out at the surface size, then the overlays
 // and modals it hosts, then those its frames host.
 func (t *Tree) layout() {
-	if relaid := t.relayoutBoundaries(); relaid {
+	relaid := t.relayoutBoundaries()
+	if relaid {
 		t.layoutRuns++
 		t.cull.dirty = true
-		clear(t.cull.cols)
+		t.cull.clearCols()
 		if !t.view.layoutDirty {
 			if t.hoistedDirty || anchored(t.view) {
 				t.hoistedDirty = false
@@ -763,7 +795,7 @@ func (t *Tree) layout() {
 		}
 	}
 	if !t.view.layoutDirty {
-		t.placeFollowers(false)
+		t.placeFollowers(relaid)
 		t.layoutPictureInPictures()
 		t.layoutAccessories()
 		if t.nav != nil {
@@ -774,7 +806,7 @@ func (t *Tree) layout() {
 	}
 	t.layoutRuns++
 	t.cull.dirty = true
-	clear(t.cull.cols)
+	t.cull.clearCols()
 	if t.fit != (Size{}) {
 		t.fitted()
 	} else {
@@ -866,6 +898,10 @@ func (t *Tree) syncFramesWalk(n *node, ancestorMoved bool) {
 		ancestorMoved = false
 	}
 	mirror := n.mirrorsContent()
+	if n.table != nil {
+		// Its rows hold these views at their sizes.
+		t.mark(n)
+	}
 	for _, c := range n.flatChildren() {
 		l := c.roundedLayout()
 		f := Bounds{
@@ -874,6 +910,9 @@ func (t *Tree) syncFramesWalk(n *node, ancestorMoved bool) {
 		}
 		if mirror {
 			f.Origin.X = n.scroll.content.Width - f.Origin.X - f.Size.Width
+		}
+		if n.table != nil {
+			f = n.table.tableFrame(c, f)
 		}
 		if c.style.Position == Absolute {
 			// Layout placed it in its containing block, past the static
@@ -977,6 +1016,8 @@ func (t *Tree) syncContent(n *node) bool {
 	case n.scroll != nil:
 		var c Size
 		switch {
+		case n.table != nil:
+			c = Size{Width: Points(l.Size.Width), Height: n.table.content.Height}
 		case n.scroll.config.Zooms():
 			c = Size{Width: Points(l.Size.Width + l.ScrollWidth()), Height: Points(l.Size.Height + l.ScrollHeight())}
 			if n.scroll.config.CenterContent && !n.hidden {
@@ -987,7 +1028,11 @@ func (t *Tree) syncContent(n *node) bool {
 		default:
 			c = Size{Width: Points(l.Size.Width), Height: Points(l.Size.Height + l.ScrollHeight())}
 		}
-		if end := Points(l.ScrollableOverflow.Bottom + l.Border.Top + l.Border.Bottom); c != n.scroll.content || end != n.scroll.contentEnd {
+		end := Points(l.ScrollableOverflow.Bottom + l.Border.Top + l.Border.Bottom)
+		if n.table != nil {
+			end = c.Height
+		}
+		if c != n.scroll.content || end != n.scroll.contentEnd {
 			n.scroll.content, n.scroll.contentEnd = c, end
 			t.invalidatePageOrigins()
 			t.mark(n)

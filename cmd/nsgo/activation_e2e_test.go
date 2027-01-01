@@ -14,6 +14,7 @@ func TestMacOSActivationEndToEnd(t *testing.T) {
 	if runtime.GOOS != "darwin" || os.Getenv("NSGO_TARGET_E2E") == "" {
 		t.Skip("set NSGO_TARGET_E2E=1 on an unlocked Mac: the test activates its app")
 	}
+	keyOnNSGo(t, "", "testdata/activation")
 	p, err := loadForTest(filepath.Join("..", "..", "testdata", "activation"), nil)
 	if err != nil {
 		t.Fatal(err)

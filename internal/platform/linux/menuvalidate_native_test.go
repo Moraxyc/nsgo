@@ -210,7 +210,7 @@ func TestMenuBarValidatesEditingRoles(t *testing.T) {
 	waitForTitle(t, w, title+"|2|1|1")
 }
 
-// TestPopupMenuValidatesEditingRoles shows a context menu of editing roles over a selected field, whose Copy alone is enabled in a read-only one.
+// TestPopupMenuValidatesEditingRoles shows a context menu of editing roles over a selected field, whose Copy alone is enabled in a read-only one, also while the window is inactive (#6936).
 func TestPopupMenuValidatesEditingRoles(t *testing.T) {
 	if testing.Short() {
 		t.Skip("opens a window")
@@ -219,10 +219,18 @@ func TestPopupMenuValidatesEditingRoles(t *testing.T) {
 		return core.Input{DefaultValue: "locked", Readonly: true, Style: core.Style{Width: core.Pt(180), Height: core.Pt(30)}}
 	}, Options{Title: "nsgo-popup-validate", Width: 240, Height: 120})
 	entries := []driver.MenuEntry{{Role: driver.MenuCopy}, {Role: driver.MenuCut}, {Role: driver.MenuCut, ID: 7}}
-	enabled := func() map[menuRef]bool {
+	var input *view
+	enabled := func(inactive bool) map[menuRef]bool {
 		got := map[menuRef]bool{}
 		w.onLoop(t, func() {
-			w.popupMenu(entries, driver.Point{X: 10, Y: 10}, 3)
+			if inactive {
+				// The server moving the focus away leaves the input the window's focus widget.
+				entryFocusLeaveCallback(input.entry, w.handle)
+				if w.focus != nil {
+					t.Error("the input kept the focus")
+				}
+			}
+			w.popupMenu(entries, driver.Point{X: 10, Y: 10}, driver.Bounds{}, 3)
 			for action, ref := range w.popupRefs {
 				got[ref] = gActionGetEnabled(action) != 0
 			}
@@ -231,19 +239,30 @@ func TestPopupMenuValidatesEditingRoles(t *testing.T) {
 		return got
 	}
 	copyRole, cutRole, ownCut := menuRef{role: driver.MenuCopy}, menuRef{role: driver.MenuCut}, menuRef{role: driver.MenuCut, id: 7}
-	if got := enabled(); got[copyRole] || got[cutRole] || !got[ownCut] {
+	if got := enabled(false); got[copyRole] || got[cutRole] || !got[ownCut] {
 		t.Errorf("with nothing focused: %v, want the item with an ID alone", got)
 	}
-	w.onLoop(t, func() {
-		for _, v := range w.entries {
-			w.focusEntry(v)
-			gtkEditableSelectRegion(v.entry, 0, 3)
-			break
+	// The window may open before its first frame mounts the input.
+	for deadline := time.Now().Add(10 * time.Second); input == nil; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the input was not mounted")
 		}
+		w.onLoop(t, func() {
+			for _, v := range w.entries {
+				input = v
+			}
+		})
+	}
+	w.onLoop(t, func() {
+		w.focusEntry(input)
+		gtkEditableSelectRegion(input.entry, 0, 3)
 	})
 	waitForFocusOrSkip(t, w, "the input focused", func() bool { return w.focus != nil })
-	if got := enabled(); !got[copyRole] || got[cutRole] || got[ownCut] {
+	if got := enabled(false); !got[copyRole] || got[cutRole] || got[ownCut] {
 		t.Errorf("over a read-only selection: %v, want Copy alone", got)
+	}
+	if got := enabled(true); !got[copyRole] || got[cutRole] || got[ownCut] {
+		t.Errorf("over a read-only selection in an inactive window: %v, want Copy alone", got)
 	}
 	waitForFocusOrSkip(t, w, "the input focused again after the menu", func() bool { return w.focus != nil })
 }

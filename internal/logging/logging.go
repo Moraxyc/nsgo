@@ -30,11 +30,10 @@ const (
 type Sink func(Level, string)
 
 var (
-	minimum      atomic.Int32
-	sink         atomic.Pointer[Sink]
-	obsMu        sync.Mutex
-	observers    []*Sink
-	hasObservers atomic.Bool
+	minimum   atomic.Int32
+	sink      atomic.Pointer[Sink]
+	obsMu     sync.Mutex
+	observers atomic.Pointer[[]*Sink]
 )
 
 func init() {
@@ -82,14 +81,35 @@ func AddObserver(s Sink) func() {
 	}
 	p := &s
 	obsMu.Lock()
-	observers = append(observers, p)
-	hasObservers.Store(true)
+	var next []*Sink
+	if cur := observers.Load(); cur != nil {
+		next = make([]*Sink, len(*cur)+1)
+		copy(next, *cur)
+		next[len(*cur)] = p
+	} else {
+		next = []*Sink{p}
+	}
+	observers.Store(&next)
 	obsMu.Unlock()
 	return func() {
 		obsMu.Lock()
-		observers = slices.DeleteFunc(observers, func(x *Sink) bool { return x == p })
-		hasObservers.Store(len(observers) > 0)
-		obsMu.Unlock()
+		defer obsMu.Unlock()
+		cur := observers.Load()
+		if cur == nil {
+			return
+		}
+		idx := slices.Index(*cur, p)
+		if idx < 0 {
+			return
+		}
+		if len(*cur) == 1 {
+			observers.Store(nil)
+			return
+		}
+		next := make([]*Sink, 0, len(*cur)-1)
+		next = append(next, (*cur)[:idx]...)
+		next = append(next, (*cur)[idx+1:]...)
+		observers.Store(&next)
 	}
 }
 
@@ -116,12 +136,14 @@ func output(level Level, format string, args ...any) {
 	if !Enabled(level) {
 		return
 	}
-	message := fmt.Sprintf(format, args...)
-	if hasObservers.Load() {
-		obsMu.Lock()
-		obs := slices.Clone(observers)
-		obsMu.Unlock()
-		for _, p := range obs {
+	var message string
+	if len(args) == 0 && strings.IndexByte(format, '%') < 0 {
+		message = format
+	} else {
+		message = fmt.Sprintf(format, args...)
+	}
+	if obs := observers.Load(); obs != nil {
+		for _, p := range *obs {
 			(*p)(level, message)
 		}
 	}

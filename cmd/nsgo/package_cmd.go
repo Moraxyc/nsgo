@@ -96,6 +96,9 @@ func packageCommand(ctx context.Context, dir string, o *packageOptions) (string,
 		}
 		d.Exe = o.exe
 	}
+	if err := checkPackageWindowsCgoDeps(fromDir, target, d.Exe, p.commandFiles(fromDir, target)); err != nil {
+		return "", fmt.Errorf("package: %w", err)
+	}
 	outPath := o.out
 	if outPath == "" {
 		outPath = windowsSetupName(p, arch)
@@ -166,6 +169,9 @@ func packageMacDMG(ctx context.Context, dir, fromDir, arch string, o *packageOpt
 		if err := o.app.apply(p); err != nil {
 			return "", err
 		}
+	}
+	if err := checkPackageMacCgoDeps(fromDir, "macos_"+arch); err != nil {
+		return "", fmt.Errorf("package: %w", err)
 	}
 	outPath := o.out
 	if outPath == "" {

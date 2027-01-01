@@ -79,7 +79,7 @@ func SheetQueueBusyForTest() bool {
 	return busy
 }
 
-// WindowPointForTest converts a local point in view id into window coordinates.
+// WindowPointForTest converts a local point in view id into window coordinates. A scroll view's are those of what it shows, not of its content.
 func WindowPointForTest(id driver.NodeID, local driver.Point) (driver.Point, bool) {
 	var out driver.Point
 	var ok bool
@@ -91,8 +91,9 @@ func WindowPointForTest(id driver.NodeID, local driver.Point) (driver.Point, boo
 		if native == 0 || native.Send(sel("window")) == 0 {
 			return
 		}
+		seen := objc.Send[apple.CGRect](native, selBounds).Origin
 		p := objc.Send[apple.CGPoint](native, sel("convertPoint:toView:"),
-			apple.CGPoint{X: float64(local.X), Y: float64(local.Y)}, objc.ID(0))
+			apple.CGPoint{X: seen.X + float64(local.X), Y: seen.Y + float64(local.Y)}, objc.ID(0))
 		out = driver.Point{X: driver.Points(p.X), Y: driver.Points(p.Y)}
 		ok = true
 	})

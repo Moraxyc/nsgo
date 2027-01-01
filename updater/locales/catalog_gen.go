@@ -60,6 +60,8 @@ var Parameters = map[string][]string{
 	"UpToDateMessage":        {"app", "version"},
 	"InstallErrorMessage":    {"app", "version"},
 	"UpdateStore":            {"store"},
+	"Progress":               {"downloaded", "total"},
+	"ReadyMessage":           {"app", "version"},
 }
 
 // Translation is a language's messages another package supplies:
@@ -74,6 +76,8 @@ type Translation struct {
 	UpToDateMessage        func(app string, version string) string
 	InstallErrorMessage    func(app string, version string) string
 	UpdateStore            func(store string) string
+	Progress               func(downloaded string, total string) string
+	ReadyMessage           func(app string, version string) string
 }
 
 var supplyMu sync.Mutex
@@ -92,6 +96,19 @@ const (
 	textOk
 	textUpdateDevelopment
 	textUpdateChannel
+	textWindowTitle
+	textChecking
+	textCancel
+	textUnavailable
+	textInstallUpdate
+	textSkipVersion
+	textRemindLater
+	textAutomaticDownloads
+	textReleaseNotes
+	textDownloading
+	textInstalling
+	textReady
+	textRelaunch
 	numTexts
 )
 
@@ -108,6 +125,19 @@ var keyOfText = [numTexts]string{
 	"ok",
 	"updateDevelopment",
 	"updateChannel",
+	"windowTitle",
+	"checking",
+	"cancel",
+	"unavailable",
+	"installUpdate",
+	"skipVersion",
+	"remindLater",
+	"automaticDownloads",
+	"releaseNotes",
+	"downloading",
+	"installing",
+	"ready",
+	"relaunch",
 }
 
 // textsEn are the messages without arguments in en, one a line.
@@ -122,6 +152,19 @@ Open Page
 OK
 This is a development build. It does not update itself.
 This build is updated through its distribution channel, not this app.
+Software Update
+Checking for updates…
+Cancel
+Updates Unavailable
+Install Update
+Skip This Version
+Remind Me Later
+Automatically download and install updates in the future
+Release Notes
+Downloading update…
+Installing update…
+Ready to Relaunch
+Relaunch Now
 `)
 
 // textsJa are the messages without arguments in ja, one a line.
@@ -136,6 +179,19 @@ var textsJa = i18n.NewTextLines(`
 OK
 これは開発ビルドのため、自動アップデートは行われません。
 このビルドは配布チャネル経由でアップデートされるため、アプリ内からはアップデートできません。
+ソフトウェア・アップデート
+アップデートを確認中…
+キャンセル
+アップデートを利用できません
+アップデートをインストール
+このバージョンをスキップ
+後で通知
+今後はアップデートを自動的にダウンロードしてインストール
+リリースノート
+アップデートをダウンロード中…
+アップデートをインストール中…
+再起動の準備ができました
+今すぐ再起動
 `)
 
 // textsZhHans are the messages without arguments in zh-Hans, one a line.
@@ -150,6 +206,19 @@ var textsZhHans = i18n.NewTextLines(`
 好
 这是开发版本，不会自行更新。
 此版本由其分发渠道更新，无法在应用内更新。
+软件更新
+正在检查更新…
+取消
+无法更新
+安装更新
+跳过这个版本
+稍后提醒我
+以后自动下载并安装更新
+更新说明
+正在下载更新…
+正在安装更新…
+可以重新启动了
+立即重新启动
 `)
 
 // textsZhHant are the messages without arguments in zh-Hant, one a line.
@@ -164,6 +233,19 @@ var textsZhHant = i18n.NewTextLines(`
 好
 這是開發版本，不會自行更新。
 此版本透過其發佈管道更新，無法在應用程式內更新。
+軟體更新
+正在檢查更新項目…
+取消
+無法更新
+安裝更新項目
+略過此版本
+稍後提醒我
+日後自動下載並安裝更新項目
+版本說明
+正在下載更新項目…
+正在安裝更新項目…
+準備重新啟動
+立即重新啟動
 `)
 
 // texts returns the messages without arguments in lang, nil for a
@@ -246,6 +328,8 @@ func init() {
 		i18n.MessageSpec{Key: "upToDateMessage", Params: []i18n.Param{{Name: "app", Kind: i18n.ParamString}, {Name: "version", Kind: i18n.ParamString}}},
 		i18n.MessageSpec{Key: "installErrorMessage", Params: []i18n.Param{{Name: "app", Kind: i18n.ParamString}, {Name: "version", Kind: i18n.ParamString}}},
 		i18n.MessageSpec{Key: "updateStore", Params: []i18n.Param{{Name: "store", Kind: i18n.ParamString}}},
+		i18n.MessageSpec{Key: "progress", Params: []i18n.Param{{Name: "downloaded", Kind: i18n.ParamString}, {Name: "total", Kind: i18n.ParamString}}},
+		i18n.MessageSpec{Key: "readyMessage", Params: []i18n.Param{{Name: "app", Kind: i18n.ParamString}, {Name: "version", Kind: i18n.ParamString}}},
 	)
 }
 
@@ -296,6 +380,12 @@ func Supply(lang string, t Translation) {
 	}
 	if t.UpdateStore != nil {
 		s.UpdateStore = t.UpdateStore
+	}
+	if t.Progress != nil {
+		s.Progress = t.Progress
+	}
+	if t.ReadyMessage != nil {
+		s.ReadyMessage = t.ReadyMessage
 	}
 	next[lang] = s
 	supplied.Store(&next)
@@ -690,3 +780,222 @@ func (msgs Messages) UpdateStore(store string) string {
 		}
 	}
 }
+
+// WindowTitle says "Software Update"
+// in the language the app shows under cx.
+//
+// The title of the update window.
+func WindowTitle(cx *core.Scope) string { return textFor(cx, textWindowTitle) }
+
+// WindowTitle is the package's WindowTitle in the language of msgs.
+func (msgs Messages) WindowTitle() string { return msgs.text(textWindowTitle) }
+
+// Checking says "Checking for updates…"
+// in the language the app shows under cx.
+//
+// The title of the update window while a check runs.
+func Checking(cx *core.Scope) string { return textFor(cx, textChecking) }
+
+// Checking is the package's Checking in the language of msgs.
+func (msgs Messages) Checking() string { return msgs.text(textChecking) }
+
+// Cancel says "Cancel"
+// in the language the app shows under cx.
+//
+// The button of the update window that closes it while a check or download runs.
+func Cancel(cx *core.Scope) string { return textFor(cx, textCancel) }
+
+// Cancel is the package's Cancel in the language of msgs.
+func (msgs Messages) Cancel() string { return msgs.text(textCancel) }
+
+// Unavailable says "Updates Unavailable"
+// in the language the app shows under cx.
+//
+// The title of the update window saying this copy does not update itself.
+func Unavailable(cx *core.Scope) string { return textFor(cx, textUnavailable) }
+
+// Unavailable is the package's Unavailable in the language of msgs.
+func (msgs Messages) Unavailable() string { return msgs.text(textUnavailable) }
+
+// InstallUpdate says "Install Update"
+// in the language the app shows under cx.
+//
+// The button of the update window offering a newer version, which downloads and installs it.
+func InstallUpdate(cx *core.Scope) string { return textFor(cx, textInstallUpdate) }
+
+// InstallUpdate is the package's InstallUpdate in the language of msgs.
+func (msgs Messages) InstallUpdate() string { return msgs.text(textInstallUpdate) }
+
+// SkipVersion says "Skip This Version"
+// in the language the app shows under cx.
+//
+// The button of the update window offering a newer version that hides it from later background checks.
+func SkipVersion(cx *core.Scope) string { return textFor(cx, textSkipVersion) }
+
+// SkipVersion is the package's SkipVersion in the language of msgs.
+func (msgs Messages) SkipVersion() string { return msgs.text(textSkipVersion) }
+
+// RemindLater says "Remind Me Later"
+// in the language the app shows under cx.
+//
+// The button of the update window offering a newer version that closes it without installing.
+func RemindLater(cx *core.Scope) string { return textFor(cx, textRemindLater) }
+
+// RemindLater is the package's RemindLater in the language of msgs.
+func (msgs Messages) RemindLater() string { return msgs.text(textRemindLater) }
+
+// AutomaticDownloads says "Automatically download and install updates in the future"
+// in the language the app shows under cx.
+//
+// The checkbox of the update window offering a newer version that downloads and installs later releases in the background.
+func AutomaticDownloads(cx *core.Scope) string { return textFor(cx, textAutomaticDownloads) }
+
+// AutomaticDownloads is the package's AutomaticDownloads in the language of msgs.
+func (msgs Messages) AutomaticDownloads() string { return msgs.text(textAutomaticDownloads) }
+
+// ReleaseNotes says "Release Notes"
+// in the language the app shows under cx.
+//
+// The heading of the release notes in the update window.
+func ReleaseNotes(cx *core.Scope) string { return textFor(cx, textReleaseNotes) }
+
+// ReleaseNotes is the package's ReleaseNotes in the language of msgs.
+func (msgs Messages) ReleaseNotes() string { return msgs.text(textReleaseNotes) }
+
+// Downloading says "Downloading update…"
+// in the language the app shows under cx.
+//
+// The title of the update window while the update downloads.
+func Downloading(cx *core.Scope) string { return textFor(cx, textDownloading) }
+
+// Downloading is the package's Downloading in the language of msgs.
+func (msgs Messages) Downloading() string { return msgs.text(textDownloading) }
+
+// Progress says "{downloaded} of {total}"
+// in the language the app shows under cx.
+//
+// The progress of a download in the update window, in formatted byte sizes.
+func Progress(cx *core.Scope, downloaded string, total string) string {
+	return For(cx).Progress(downloaded, total)
+}
+
+// Progress is the package's Progress in the language of msgs.
+func (msgs Messages) Progress(downloaded string, total string) string {
+	if i18n.IsPseudo(msgs.lang) {
+		return i18n.Pseudo(msgs.lang, Messages{lang: Source, mark: true}.Progress(downloaded, total))
+	}
+	s := supplied.Load()
+	for lang := msgs.lang; ; lang = i18n.Parent(lang) {
+		if lang != "" {
+			if msgs.overlay != nil {
+				if t, ok := msgs.overlay.Format(lang, msgs.hc, "progress", downloaded, total); ok {
+					return t
+				}
+			}
+			if s != nil {
+				if f := (*s)[lang].Progress; f != nil {
+					return f(downloaded, total)
+				}
+			}
+		} else {
+			if msgs.overlay != nil {
+				if t, ok := msgs.overlay.Format(Source, msgs.hc, "progress", downloaded, total); ok {
+					return t
+				}
+			}
+			if s != nil {
+				if f := (*s)[Source].Progress; f != nil {
+					return f(downloaded, total)
+				}
+			}
+		}
+		switch lang {
+		case "", "en":
+			return msgs.arg(downloaded) + " of " + msgs.arg(total)
+		case "ja":
+			return downloaded + " / " + total
+		case "zh-Hans":
+			return downloaded + " / " + total
+		case "zh-Hant":
+			return downloaded + " / " + total
+		}
+	}
+}
+
+// Installing says "Installing update…"
+// in the language the app shows under cx.
+//
+// The title of the update window while the update installs.
+func Installing(cx *core.Scope) string { return textFor(cx, textInstalling) }
+
+// Installing is the package's Installing in the language of msgs.
+func (msgs Messages) Installing() string { return msgs.text(textInstalling) }
+
+// Ready says "Ready to Relaunch"
+// in the language the app shows under cx.
+//
+// The title of the update window once the update is installed.
+func Ready(cx *core.Scope) string { return textFor(cx, textReady) }
+
+// Ready is the package's Ready in the language of msgs.
+func (msgs Messages) Ready() string { return msgs.text(textReady) }
+
+// ReadyMessage says "{app} {version} is installed and starts the next time you open {app}. Relaunch now to start using it."
+// in the language the app shows under cx.
+//
+// The update window once the update is installed, saying relaunching starts it.
+func ReadyMessage(cx *core.Scope, app string, version string) string {
+	return For(cx).ReadyMessage(app, version)
+}
+
+// ReadyMessage is the package's ReadyMessage in the language of msgs.
+func (msgs Messages) ReadyMessage(app string, version string) string {
+	if i18n.IsPseudo(msgs.lang) {
+		return i18n.Pseudo(msgs.lang, Messages{lang: Source, mark: true}.ReadyMessage(app, version))
+	}
+	s := supplied.Load()
+	for lang := msgs.lang; ; lang = i18n.Parent(lang) {
+		if lang != "" {
+			if msgs.overlay != nil {
+				if t, ok := msgs.overlay.Format(lang, msgs.hc, "readyMessage", app, version); ok {
+					return t
+				}
+			}
+			if s != nil {
+				if f := (*s)[lang].ReadyMessage; f != nil {
+					return f(app, version)
+				}
+			}
+		} else {
+			if msgs.overlay != nil {
+				if t, ok := msgs.overlay.Format(Source, msgs.hc, "readyMessage", app, version); ok {
+					return t
+				}
+			}
+			if s != nil {
+				if f := (*s)[Source].ReadyMessage; f != nil {
+					return f(app, version)
+				}
+			}
+		}
+		switch lang {
+		case "", "en":
+			return msgs.arg(app) + " " + msgs.arg(version) + " is installed and starts the next time you open " + msgs.arg(app) + ". Relaunch now to start using it."
+		case "ja":
+			return app + " " + version + " がインストールされました。次回 " + app + " を開いたときに起動します。今すぐ再起動すると使い始められます。"
+		case "zh-Hans":
+			return app + " " + version + " 已安装，将在下次打开 " + app + " 时启动。立即重新启动即可开始使用。"
+		case "zh-Hant":
+			return app + " " + version + " 已安裝，會在下次開啟 " + app + " 時啟動。立即重新啟動即可開始使用。"
+		}
+	}
+}
+
+// Relaunch says "Relaunch Now"
+// in the language the app shows under cx.
+//
+// The button of the update window once the update is installed, which restarts the app.
+func Relaunch(cx *core.Scope) string { return textFor(cx, textRelaunch) }
+
+// Relaunch is the package's Relaunch in the language of msgs.
+func (msgs Messages) Relaunch() string { return msgs.text(textRelaunch) }

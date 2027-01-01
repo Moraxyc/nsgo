@@ -187,3 +187,20 @@ func TestScrollTargetFollowsTheDrawnEdges(t *testing.T) {
 		t.Errorf("the window's edge moves %v", down)
 	}
 }
+
+// TestScrollTreeTakesABackendsSpeed scrolls by the backend's own speed, along both axes of a view that zooms.
+func TestScrollTreeTakesABackendsSpeed(t *testing.T) {
+	root := &fakeScrollNode{frame: driver.Bounds{Size: driver.Size{Width: 400, Height: 300}}}
+	sc := &fakeScrollNode{
+		parent: root, isSc: true, scroll: driver.ScrollConfig{MinZoomScale: 1, MaxZoomScale: 2},
+		frame: driver.Bounds{Size: driver.Size{Width: 200, Height: 100}}, size: driver.Size{Width: 800, Height: 800},
+	}
+	tree := fakeScrollTree(root)
+	tree.Speed = func(at, length float32) float32 { return max(at-length, 0) * 10 }
+	if v, _ := tree.ScrollTarget(sc, driver.Point{X: 199, Y: 99}, time.Second); v != nil {
+		t.Error("scrolled inside the edge")
+	}
+	if v, to := tree.ScrollTarget(sc, driver.Point{X: 203, Y: 105}, time.Second); v != sc || to != (driver.Point{X: 30, Y: 50}) {
+		t.Errorf("scrolled %v to %v, want 30, 50", v, to)
+	}
+}

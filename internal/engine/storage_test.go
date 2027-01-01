@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/internal/driver"
@@ -74,9 +76,12 @@ func TestAppDirs(t *testing.T) {
 	}
 }
 
-// graphOn returns storage for a graph over store.
-func graphOn(store *core.Store) core.Storage {
-	return core.NewRoot(core.RootOptions{Post: func(func()) {}, Storage: store}).Storage()
+// graphOn returns storage for a graph over store, disposing the root when t ends.
+func graphOn(t testing.TB, store *core.Store) core.Storage {
+	t.Helper()
+	root := core.NewRoot(core.RootOptions{Post: func(func()) {}, Storage: store})
+	t.Cleanup(root.Dispose)
+	return root.Storage()
 }
 
 func TestFileStorage(t *testing.T) {
@@ -85,7 +90,7 @@ func TestFileStorage(t *testing.T) {
 	if OpenFileStorage(dir) != store {
 		t.Fatal("a second open made another store")
 	}
-	s := graphOn(store)
+	s := graphOn(t, store)
 	s.SetItem("a", "1")
 	s.SetItem("b", "2")
 	s.RemoveItem("a")
@@ -102,7 +107,7 @@ func TestFileStorage(t *testing.T) {
 	other := filepath.Join(t.TempDir(), "app")
 	os.MkdirAll(other, 0o755)
 	os.WriteFile(filepath.Join(other, "storage.json"), []byte("{oops"), 0o644)
-	s = graphOn(OpenFileStorage(other))
+	s = graphOn(t, OpenFileStorage(other))
 	if keys := s.Keys(); len(keys) != 0 {
 		t.Fatalf("keys = %v", keys)
 	}
@@ -122,7 +127,7 @@ func TestFileStorageReadFailureBlocksWrites(t *testing.T) {
 	if err := os.Mkdir(path, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	s := graphOn(OpenFileStorage(dir))
+	s := graphOn(t, OpenFileStorage(dir))
 	readErr := s.Err()
 	if readErr == nil {
 		t.Fatal("reading a directory as storage succeeded")
@@ -146,7 +151,7 @@ func TestAppGroupStorageHandoff(t *testing.T) {
 	if want := filepath.Join(container, "Library", "Application Support", "NSGo"); app != want {
 		t.Fatalf("shared data = %q, want %q", app, want)
 	}
-	storage := graphOn(OpenFileStorage(clip))
+	storage := graphOn(t, OpenFileStorage(clip))
 	if err := storage.SetItem("order", "table 12: two coffees"); err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +164,7 @@ func TestAppGroupStorageHandoff(t *testing.T) {
 	SyncStorage()
 	// A fresh backend loads the on-disk file, bypassing the process's
 	// open-store cache, as the full app does after the clip has exited.
-	loaded := graphOn(NewStorage(&fileStorage{path: filepath.Join(app, "storage.json")}))
+	loaded := graphOn(t, NewStorage(&fileStorage{path: filepath.Join(app, "storage.json")}))
 	if got, ok := loaded.GetItem("order"); !ok || got != "table 12: two coffees" {
 		t.Fatalf("full app's stored order = %q, %v", got, ok)
 	}
@@ -249,7 +254,7 @@ func (b *platformStorageRecorder) Write(c driver.StorageChange) {
 
 func TestStorageBackendAdaptsHostChanges(t *testing.T) {
 	backend := &platformStorageRecorder{}
-	s := graphOn(NewStorage(backend))
+	s := graphOn(t, NewStorage(backend))
 	if v, ok := s.GetItem("kept"); !ok || v != "old" {
 		t.Fatalf("loaded value = %q, %v", v, ok)
 	}
@@ -268,7 +273,7 @@ func TestStorageBackendAdaptsHostChanges(t *testing.T) {
 	}
 
 	// No adapter is installed for an in-memory store.
-	memory := graphOn(NewStorage(nil))
+	memory := graphOn(t, NewStorage(nil))
 	if err := memory.SetItem("key", "value"); err != nil {
 		t.Fatal(err)
 	}
@@ -374,7 +379,7 @@ func TestFileStorageMultiProcessHelper(t *testing.T) {
 		t.Fatalf("invalid NSGO_STORAGE_HELPER_COUNT: %v", err)
 	}
 	store := NewStorage(&fileStorage{path: filepath.Join(dir, "storage.json")})
-	s := graphOn(store)
+	s := graphOn(t, store)
 	scratchKey := prefix + "_scratch"
 	for i := range count {
 		key := fmt.Sprintf("%s_k%02d", prefix, i)
@@ -442,7 +447,7 @@ func TestFileStorageMultiProcessConcurrency(t *testing.T) {
 		t.Fatalf("unexpected legacy temp file: %v", err)
 	}
 
-	loaded := graphOn(NewStorage(&fileStorage{path: filepath.Join(dir, "storage.json")}))
+	loaded := graphOn(t, NewStorage(&fileStorage{path: filepath.Join(dir, "storage.json")}))
 	if err := loaded.Err(); err != nil {
 		t.Fatalf("reload Err = %v", err)
 	}
@@ -474,7 +479,7 @@ func TestFileStorageWriteErrorKeepsState(t *testing.T) {
 			t.Skip("root bypasses POSIX directory read-only permissions")
 		}
 		dir := filepath.Join(t.TempDir(), "app")
-		s := graphOn(NewStorage(&fileStorage{path: filepath.Join(dir, "storage.json")}))
+		s := graphOn(t, NewStorage(&fileStorage{path: filepath.Join(dir, "storage.json")}))
 		if err := s.SetItem("a", "old"); err != nil {
 			t.Fatalf("initial SetItem: %v", err)
 		}
@@ -546,7 +551,7 @@ func TestFileStorageWriteErrorKeepsState(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 
-		s := graphOn(NewStorage(&fileStorage{path: filepath.Join(dir, "storage.json")}))
+		s := graphOn(t, NewStorage(&fileStorage{path: filepath.Join(dir, "storage.json")}))
 		if err := s.SetItem("k", "v"); err == nil {
 			t.Fatal("SetItem on read-only empty directory returned nil error")
 		}
@@ -573,7 +578,7 @@ func TestFileStorageWriteErrorKeepsState(t *testing.T) {
 		if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		s := graphOn(NewStorage(&fileStorage{path: filepath.Join(blocker, "sub", "storage.json")}))
+		s := graphOn(t, NewStorage(&fileStorage{path: filepath.Join(blocker, "sub", "storage.json")}))
 		if err := s.SetItem("k", "v"); err == nil {
 			t.Fatal("SetItem under file parent returned nil error")
 		}
@@ -590,7 +595,7 @@ func TestFileStorageWriteErrorKeepsState(t *testing.T) {
 			t.Skip("js/wasm does not open lock files")
 		}
 		dir := filepath.Join(t.TempDir(), "app")
-		s := graphOn(NewStorage(&fileStorage{path: filepath.Join(dir, "storage.json")}))
+		s := graphOn(t, NewStorage(&fileStorage{path: filepath.Join(dir, "storage.json")}))
 		if err := s.SetItem("a", "old"); err != nil {
 			t.Fatalf("initial SetItem: %v", err)
 		}
@@ -620,7 +625,7 @@ func TestFileStorageUnixPermissions(t *testing.T) {
 
 	t.Run("fresh_dir", func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "nested", "app")
-		s := graphOn(NewStorage(&fileStorage{path: filepath.Join(dir, "storage.json")}))
+		s := graphOn(t, NewStorage(&fileStorage{path: filepath.Join(dir, "storage.json")}))
 		if err := s.SetItem("secret", "token"); err != nil {
 			t.Fatalf("SetItem: %v", err)
 		}
@@ -658,7 +663,7 @@ func TestFileStorageUnixPermissions(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		s := graphOn(NewStorage(&fileStorage{path: storagePath}))
+		s := graphOn(t, NewStorage(&fileStorage{path: storagePath}))
 		if err := s.SetItem("new", "2"); err != nil {
 			t.Fatalf("SetItem: %v", err)
 		}
@@ -754,7 +759,7 @@ func loadFile(t *testing.T, dir string) map[string]string {
 func TestFileStorageAppendsChangesToALog(t *testing.T) {
 	dir := t.TempDir()
 	path, logPath := filepath.Join(dir, "storage.json"), filepath.Join(dir, "storage.log")
-	s := graphOn(NewStorage(&fileStorage{path: path}))
+	s := graphOn(t, NewStorage(&fileStorage{path: path}))
 	large := strings.Repeat("x", 100<<10)
 	if err := s.SetItem("large", large); err != nil {
 		t.Fatal(err)
@@ -845,20 +850,28 @@ func TestFileStorageLogReplaysWholeChanges(t *testing.T) {
 	whole := `["set","a","3"]` + "\n" + `["clear"]` + "\n" + `["set","c","4"]` + "\n"
 	os.WriteFile(logPath, []byte(whole+`["set","d","5`), 0o600)
 	f := &fileStorage{path: path}
-	s := graphOn(NewStorage(f))
+	root := core.NewRoot(core.RootOptions{Post: func(func()) {}, Storage: NewStorage(f)})
+	s := root.Storage()
 	if keys := s.Keys(); !slices.Equal(keys, []string{"c"}) {
+		root.Dispose()
 		t.Fatalf("keys = %v, want [c]", keys)
 	}
 	if err := s.SetItem("e", "6"); err != nil {
+		root.Dispose()
 		t.Fatal(err)
 	}
 	if log, _ := os.ReadFile(logPath); string(log) != whole+`["set","e","6"]`+"\n" {
+		root.Dispose()
 		t.Fatalf("storage.log = %q", log)
 	}
+	// Stop the first store before overwriting files directly on disk for the
+	// cold-load checks below.
+	root.Dispose()
+	f.Close()
 
-	// A line that is no change ends the replay.
+	// A damaged complete line is skipped, and whole changes after it apply.
 	os.WriteFile(logPath, []byte(`["set","a","3"]`+"\n"+`["set","a"]`+"\n"+`["remove","b"]`+"\n"), 0o600)
-	if got := loadFile(t, dir); len(got) != 2 || got["a"] != "3" || got["b"] != "2" {
+	if got := loadFile(t, dir); len(got) != 1 || got["a"] != "3" {
 		t.Fatalf("entries = %v", got)
 	}
 
@@ -901,12 +914,136 @@ func TestFileStorageKeepsAnotherProcessesAppends(t *testing.T) {
 	}
 }
 
+func TestFileStorageKeepsEachDamagedCopy(t *testing.T) {
+	dir := t.TempDir()
+	path, logPath := filepath.Join(dir, "storage.json"), filepath.Join(dir, "storage.log")
+	const first, second = "{first", "{second"
+	for i, content := range []string{first, second} {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(logPath, []byte(`["set","k","`+strconv.Itoa(i)+`"]`+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f := &fileStorage{path: path}
+		root := core.NewRoot(core.RootOptions{Post: func(func()) {}, Storage: NewStorage(f)})
+		keys := root.Storage().Keys()
+		root.Dispose()
+		f.Close()
+		if len(keys) != 0 {
+			t.Fatalf("run %d: keys = %v", i, keys)
+		}
+	}
+	for _, c := range []struct{ path, want string }{
+		{path + ".corrupt", first},
+		{path + ".corrupt.2", second},
+		{logPath + ".corrupt", `["set","k","0"]` + "\n"},
+		{logPath + ".corrupt.2", `["set","k","1"]` + "\n"},
+	} {
+		if data, err := os.ReadFile(c.path); err != nil || string(data) != c.want {
+			t.Fatalf("%s = %q, %v; want %q", c.path, data, err, c.want)
+		}
+	}
+}
+
+func TestFileStorageDamagedMiddleLogLineKeepsLaterChanges(t *testing.T) {
+	dir := t.TempDir()
+	path, logPath := filepath.Join(dir, "storage.json"), filepath.Join(dir, "storage.log")
+	whole := `["set","a","one"]` + "\n" +
+		`["set","b","two"]` + "\n" +
+		`["set","c","three"]` + "\n" +
+		`["set","d","four"]` + "\n"
+	damaged := []byte(whole)
+	line2 := len(`["set","a","one"]` + "\n")
+	for i := line2; i < line2+16; i++ {
+		damaged[i] = 0
+	}
+	if err := os.WriteFile(logPath, damaged, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := NewStorage(&fileStorage{path: path})
+	s := graphOn(t, store)
+	got := map[string]string{}
+	for _, k := range s.Keys() {
+		v, _ := s.GetItem(k)
+		got[k] = v
+	}
+	want := map[string]string{"a": "one", "c": "three", "d": "four"}
+	if !maps.Equal(got, want) {
+		t.Fatalf("entries = %v, want %v", got, want)
+	}
+	var damagedErr *core.StorageDamagedError
+	if !errors.As(s.Damaged(), &damagedErr) {
+		t.Fatalf("Damaged() = %v, want *core.StorageDamagedError", s.Damaged())
+	}
+	if damagedErr.Path != logPath {
+		t.Fatalf("Path = %q, want %q", damagedErr.Path, logPath)
+	}
+	if data, err := os.ReadFile(damagedErr.Copy); err != nil || string(data) != string(damaged) {
+		t.Fatalf("copy at %s = %q, %v", damagedErr.Copy, data, err)
+	}
+	if err := s.SetItem("e", "five"); err != nil {
+		t.Fatal(err)
+	}
+	want["e"] = "five"
+	if reloaded := loadFile(t, dir); !maps.Equal(reloaded, want) {
+		t.Fatalf("reloaded entries = %v, want %v", reloaded, want)
+	}
+}
+
+func TestFileStorageReportsDamagedCopies(t *testing.T) {
+	dir := t.TempDir()
+	path, logPath := filepath.Join(dir, "storage.json"), filepath.Join(dir, "storage.log")
+	if err := os.WriteFile(path, []byte("{oops"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(logPath, []byte(`["set","a","1"]`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := NewStorage(&fileStorage{path: path})
+	s := graphOn(t, store)
+	if err := s.Err(); err != nil {
+		t.Fatalf("Err() = %v after damaged storage was set aside, want nil", err)
+	}
+	var damagedErr *core.StorageDamagedError
+	if !errors.As(s.Damaged(), &damagedErr) {
+		t.Fatalf("Damaged() = %v, want *core.StorageDamagedError", s.Damaged())
+	}
+	if damagedErr.Path != path || damagedErr.Copy != path+".corrupt" {
+		t.Fatalf("damage = %+v, want path %s and copy %s", damagedErr, path, path+".corrupt")
+	}
+	if data, err := os.ReadFile(damagedErr.Copy); err != nil || string(data) != "{oops" {
+		t.Fatalf("copy at %s = %q, %v", damagedErr.Copy, data, err)
+	}
+	if !strings.Contains(s.Damaged().Error(), logPath+".corrupt") {
+		t.Fatalf("Damaged() = %v, want the log copy path too", s.Damaged())
+	}
+	if !errors.As(store.Damaged(), &damagedErr) {
+		t.Fatalf("Store.Damaged() = %v, want *core.StorageDamagedError", store.Damaged())
+	}
+}
+
+func TestFileStorageCleansStaleTempFiles(t *testing.T) {
+	dir := t.TempDir()
+	stale := filepath.Join(dir, ".storage-123.tmp")
+	if err := os.WriteFile(stale, []byte("stale"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := graphOn(t, NewStorage(&fileStorage{path: filepath.Join(dir, "storage.json")}))
+	if err := s.SetItem("a", "1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("stale temp file still exists: %v", err)
+	}
+}
+
 func TestFileStorageSetsADamagedFileAsideWithItsLog(t *testing.T) {
 	dir := t.TempDir()
 	path, logPath := filepath.Join(dir, "storage.json"), filepath.Join(dir, "storage.log")
 	os.WriteFile(path, []byte("{oops"), 0o600)
 	os.WriteFile(logPath, []byte(`["set","a","1"]`+"\n"), 0o600)
-	s := graphOn(NewStorage(&fileStorage{path: path}))
+	s := graphOn(t, NewStorage(&fileStorage{path: path}))
 	if keys := s.Keys(); len(keys) != 0 {
 		t.Fatalf("keys = %v", keys)
 	}
@@ -921,5 +1058,452 @@ func TestFileStorageSetsADamagedFileAsideWithItsLog(t *testing.T) {
 	}
 	if got := loadFile(t, dir); !maps.Equal(got, map[string]string{"b": "2"}) {
 		t.Fatalf("entries = %v", got)
+	}
+}
+
+// sharedPlatformStorage reports changes made elsewhere.
+type sharedPlatformStorage struct {
+	platformStorageRecorder
+	changed func(keys ...string)
+}
+
+func (b *sharedPlatformStorage) Watch(changed func(keys ...string)) { b.changed = changed }
+
+func (b *sharedPlatformStorage) Read(key string) (string, bool, error) { return "elsewhere", true, nil }
+
+func TestStorageBackendAdaptsReports(t *testing.T) {
+	backend := &sharedPlatformStorage{}
+	s := graphOn(t, NewStorage(backend))
+	if v, _ := s.GetItem("kept"); v != "old" || backend.changed == nil {
+		t.Fatalf("loaded value = %q, watched = %v", v, backend.changed != nil)
+	}
+	backend.changed("kept")
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		if v, _ := s.GetItem("kept"); v == "elsewhere" {
+			break
+		} else if time.Now().After(deadline) {
+			t.Fatalf("kept = %q after the report", v)
+		}
+	}
+
+	// A platform without reports gets no hook.
+	if _, ok := any(storageBackend{&platformStorageRecorder{}}).(core.StorageBackendWithChanges); ok {
+		t.Fatal("a platform that reports nothing is watched")
+	}
+}
+
+// reactiveStoreGraph runs a single-threaded reactive graph on store with an
+// engine-like post queue so tests can wait for cross-process updates and
+// reactive effect reruns cleanly.
+type reactiveStoreGraph struct {
+	root    *core.Scope
+	storage core.Storage
+	backend *fileStorage
+	mu      sync.Mutex
+	queue   []func()
+	signal  chan struct{}
+}
+
+func newReactiveStoreGraph(t *testing.T, path string) *reactiveStoreGraph {
+	t.Helper()
+	f := &fileStorage{path: path}
+	g := &reactiveStoreGraph{
+		backend: f,
+		signal:  make(chan struct{}, 64),
+	}
+	g.root = core.NewRoot(core.RootOptions{
+		Storage: NewStorage(f),
+		Post: func(fn func()) {
+			g.mu.Lock()
+			g.queue = append(g.queue, fn)
+			g.mu.Unlock()
+			select {
+			case g.signal <- struct{}{}:
+			default:
+			}
+		},
+	})
+	g.storage = g.root.Storage()
+	t.Cleanup(func() {
+		g.root.Dispose()
+		f.Close()
+	})
+	return g
+}
+
+func (g *reactiveStoreGraph) drain() {
+	for {
+		g.mu.Lock()
+		if len(g.queue) == 0 {
+			g.mu.Unlock()
+			return
+		}
+		fn := g.queue[0]
+		g.queue = g.queue[1:]
+		g.mu.Unlock()
+		fn()
+	}
+}
+
+func waitUntil(t *testing.T, timeout time.Duration, step func(), cond func() bool, desc string) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		if step != nil {
+			step()
+		}
+		if cond() {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", desc)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestFileStorageCrossStoreSyncAndReactiveComputations(t *testing.T) {
+	if runtime.GOOS == "js" || runtime.GOOS == "wasip1" {
+		t.Skip("OS file watching is unavailable on wasm")
+	}
+	dir := filepath.Join(t.TempDir(), "shared")
+	path := filepath.Join(dir, "storage.json")
+
+	procA := newReactiveStoreGraph(t, path)
+	procB := newReactiveStoreGraph(t, path)
+
+	// Both stores start on an empty missing directory and track reactive reads.
+	var seenB []string
+	otherRunsB := 0
+	keysRunsB := 0
+	procB.root.Effect(func() {
+		v, _ := procB.storage.GetItem("k")
+		seenB = append(seenB, v)
+	})
+	procB.root.Effect(func() {
+		procB.storage.GetItem("other")
+		otherRunsB++
+	})
+	procB.root.Effect(func() {
+		procB.storage.Keys()
+		keysRunsB++
+	})
+	var seenA []string
+	procA.root.Effect(func() {
+		v, _ := procA.storage.GetItem("k")
+		seenA = append(seenA, v)
+	})
+
+	// Process A sets "k" = "1": Process B observes "1" and reruns its computation.
+	if err := procA.storage.SetItem("k", "1"); err != nil {
+		t.Fatalf("procA SetItem: %v", err)
+	}
+	waitUntil(t, 5*time.Second, procB.drain, func() bool {
+		v, ok := procB.storage.GetItem("k")
+		return ok && v == "1" && len(seenB) >= 2 && seenB[len(seenB)-1] == "1"
+	}, `procB to observe k="1"`)
+
+	if otherRunsB != 1 {
+		t.Fatalf("unrelated key reader ran %d times, want 1", otherRunsB)
+	}
+
+	// Read-merge-write in Process B preserves Process A's write and propagates back to A.
+	cur, ok := procB.storage.GetItem("k")
+	if !ok || cur != "1" {
+		t.Fatalf("procB GetItem(k) = (%q, %v), want (1, true)", cur, ok)
+	}
+	if err := procB.storage.SetItem("k", cur+"+b"); err != nil {
+		t.Fatalf("procB merged SetItem: %v", err)
+	}
+	waitUntil(t, 5*time.Second, procA.drain, func() bool {
+		v, ok := procA.storage.GetItem("k")
+		return ok && v == "1+b" && len(seenA) >= 3 && seenA[len(seenA)-1] == "1+b"
+	}, `procA to observe merged k="1+b"`)
+
+	// Removal in Process A propagates to Process B.
+	procA.storage.RemoveItem("k")
+	if err := procA.storage.Err(); err != nil {
+		t.Fatalf("procA RemoveItem: %v", err)
+	}
+	waitUntil(t, 5*time.Second, procB.drain, func() bool {
+		_, ok := procB.storage.GetItem("k")
+		return !ok && seenB[len(seenB)-1] == ""
+	}, `procB to observe removal of k`)
+
+	// Clear in Process A propagates to Process B.
+	if err := procA.storage.SetItem("x", "10"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 5*time.Second, procB.drain, func() bool {
+		v, ok := procB.storage.GetItem("x")
+		return ok && v == "10"
+	}, `procB to observe x="10"`)
+	procA.storage.Clear()
+	if err := procA.storage.Err(); err != nil {
+		t.Fatalf("procA Clear: %v", err)
+	}
+	waitUntil(t, 5*time.Second, procB.drain, func() bool {
+		return len(procB.storage.Keys()) == 0
+	}, `procB to observe Clear`)
+	if keysRunsB < 4 {
+		t.Fatalf("keys reader ran %d times, want >= 4", keysRunsB)
+	}
+}
+
+func TestFileStorageSyncPreservesLocalLaterWrite(t *testing.T) {
+	if runtime.GOOS == "js" || runtime.GOOS == "wasip1" {
+		t.Skip("OS file watching is unavailable on wasm")
+	}
+	dir := filepath.Join(t.TempDir(), "preserve")
+	path := filepath.Join(dir, "storage.json")
+
+	procA := newReactiveStoreGraph(t, path)
+	procB := newReactiveStoreGraph(t, path)
+
+	// Load both stores so both are initialized.
+	procA.storage.Keys()
+	procB.storage.Keys()
+
+	// Process A writes "a" and "shared".
+	if err := procA.storage.SetItem("a", "fromA"); err != nil {
+		t.Fatal(err)
+	}
+	if err := procA.storage.SetItem("shared", "fromA"); err != nil {
+		t.Fatal(err)
+	}
+	// Immediately write "shared" and "b" in Process B without waiting for the watch event first.
+	if err := procB.storage.SetItem("shared", "fromB"); err != nil {
+		t.Fatal(err)
+	}
+	if err := procB.storage.SetItem("b", "fromB"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Process B must keep its own later write for "shared" and "b", while picking up "a".
+	waitUntil(t, 5*time.Second, procB.drain, func() bool {
+		a, okA := procB.storage.GetItem("a")
+		b, okB := procB.storage.GetItem("b")
+		sh, okS := procB.storage.GetItem("shared")
+		return okA && a == "fromA" && okB && b == "fromB" && okS && sh == "fromB"
+	}, "procB to keep local writes and pick up procA's disjoint key")
+
+	// Process A must converge to the exact same state.
+	waitUntil(t, 5*time.Second, procA.drain, func() bool {
+		a, okA := procA.storage.GetItem("a")
+		b, okB := procA.storage.GetItem("b")
+		sh, okS := procA.storage.GetItem("shared")
+		return okA && a == "fromA" && okB && b == "fromB" && okS && sh == "fromB"
+	}, "procA to converge to merged state")
+}
+
+func TestFileStorageSyncAcrossCompaction(t *testing.T) {
+	if runtime.GOOS == "js" || runtime.GOOS == "wasip1" {
+		t.Skip("OS file watching is unavailable on wasm")
+	}
+	dir := filepath.Join(t.TempDir(), "compact")
+	path := filepath.Join(dir, "storage.json")
+
+	procA := newReactiveStoreGraph(t, path)
+	procB := newReactiveStoreGraph(t, path)
+
+	// Seed a large entry so subsequent writes append to storage.log and then trigger compaction.
+	large := strings.Repeat("L", 70<<10)
+	if err := procA.storage.SetItem("large", large); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 5*time.Second, procB.drain, func() bool {
+		v, ok := procB.storage.GetItem("large")
+		return ok && v == large
+	}, "procB to observe initial large snapshot")
+
+	// Small append into storage.log.
+	if err := procA.storage.SetItem("small", "v1"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 5*time.Second, procB.drain, func() bool {
+		v, ok := procB.storage.GetItem("small")
+		return ok && v == "v1"
+	}, "procB to observe log append")
+
+	// Trigger storage.json compaction by writing enough data to exceed logMin / snapshot size.
+	chunk := strings.Repeat("c", 12<<10)
+	for i := range 10 {
+		if err := procA.storage.SetItem("seq", fmt.Sprintf("%s-%d", chunk, i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wantSeq := fmt.Sprintf("%s-9", chunk)
+	waitUntil(t, 5*time.Second, procB.drain, func() bool {
+		v, ok := procB.storage.GetItem("seq")
+		return ok && v == wantSeq
+	}, "procB to observe compacted storage.json rewrite")
+
+	// Explicit compact (as SyncStorage does) followed by another append still propagates.
+	if err := procA.backend.compact(); err != nil {
+		t.Fatalf("compact: %v", err)
+	}
+	if err := procA.storage.SetItem("after_compact", "ok"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 5*time.Second, procB.drain, func() bool {
+		v, ok := procB.storage.GetItem("after_compact")
+		return ok && v == "ok"
+	}, "procB to observe post-compaction write")
+}
+
+func TestFileStorageSyncConcurrentInterleavedWrites(t *testing.T) {
+	if runtime.GOOS == "js" || runtime.GOOS == "wasip1" {
+		t.Skip("OS file watching is unavailable on wasm")
+	}
+	dir := filepath.Join(t.TempDir(), "interleaved")
+	path := filepath.Join(dir, "storage.json")
+
+	procA := newReactiveStoreGraph(t, path)
+	procB := newReactiveStoreGraph(t, path)
+	procA.storage.Keys()
+	procB.storage.Keys()
+
+	const n = 25
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	wg.Go(func() {
+		for i := range n {
+			val := fmt.Sprintf("a-%d-%s", i, strings.Repeat("x", 4096))
+			if err := procA.storage.SetItem(fmt.Sprintf("a_%02d", i), val); err != nil {
+				errs <- err
+				return
+			}
+		}
+	})
+	wg.Go(func() {
+		for i := range n {
+			val := fmt.Sprintf("b-%d-%s", i, strings.Repeat("y", 4096))
+			if err := procB.storage.SetItem(fmt.Sprintf("b_%02d", i), val); err != nil {
+				errs <- err
+				return
+			}
+		}
+	})
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent write error: %v", err)
+	}
+
+	wantTotal := 2 * n
+	waitUntil(t, 5*time.Second, func() {
+		procA.drain()
+		procB.drain()
+	}, func() bool {
+		return len(procA.storage.Keys()) == wantTotal && len(procB.storage.Keys()) == wantTotal
+	}, "both stores to converge on all interleaved keys")
+
+	disk := loadFile(t, dir)
+	if len(disk) != wantTotal {
+		t.Fatalf("on-disk keys = %d, want %d", len(disk), wantTotal)
+	}
+	for k, want := range disk {
+		if got, ok := procA.storage.GetItem(k); !ok || got != want {
+			t.Fatalf("procA[%q] = (%q, %v), want %q", k, got, ok, want)
+		}
+		if got, ok := procB.storage.GetItem(k); !ok || got != want {
+			t.Fatalf("procB[%q] = (%q, %v), want %q", k, got, ok, want)
+		}
+	}
+}
+
+func TestFileStorageSyncRealProcessHelper(t *testing.T) {
+	dir := os.Getenv("NSGO_STORAGE_SYNC_HELPER_DIR")
+	if dir == "" {
+		return
+	}
+	f := &fileStorage{path: filepath.Join(dir, "storage.json")}
+	defer f.Close()
+	s := graphOn(t, NewStorage(f))
+	if err := s.SetItem("k", "1"); err != nil {
+		t.Fatalf("SetItem k=1: %v", err)
+	}
+	if err := s.SetItem("k", "2"); err != nil {
+		t.Fatalf("SetItem k=2: %v", err)
+	}
+	s.RemoveItem("gone")
+	if err := s.Err(); err != nil {
+		t.Fatalf("RemoveItem gone: %v", err)
+	}
+	if err := f.compact(); err != nil {
+		t.Fatalf("compact: %v", err)
+	}
+}
+
+func TestFileStorageSyncAcrossRealProcesses(t *testing.T) {
+	if runtime.GOOS == "js" || runtime.GOOS == "wasip1" {
+		t.Skip("wasm cannot spawn child processes")
+	}
+	dir := filepath.Join(t.TempDir(), "realproc")
+	path := filepath.Join(dir, "storage.json")
+
+	parent := newReactiveStoreGraph(t, path)
+	if err := parent.storage.SetItem("gone", "initial"); err != nil {
+		t.Fatal(err)
+	}
+	var seen []string
+	parent.root.Effect(func() {
+		v, _ := parent.storage.GetItem("k")
+		seen = append(seen, v)
+	})
+
+	cmd := exec.Command(os.Args[0], "-test.run=^TestFileStorageSyncRealProcessHelper$")
+	cmd.Env = append(os.Environ(), "NSGO_STORAGE_SYNC_HELPER_DIR="+dir)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("child process failed: %v\n%s", err, out)
+	}
+
+	waitUntil(t, 5*time.Second, parent.drain, func() bool {
+		v, ok := parent.storage.GetItem("k")
+		_, hasGone := parent.storage.GetItem("gone")
+		return ok && v == "2" && !hasGone && len(seen) >= 2 && seen[len(seen)-1] == "2"
+	}, "parent process to observe child process writes and removal")
+}
+
+func TestFileStorageCloseStopsWatcherCleanly(t *testing.T) {
+	if runtime.GOOS == "js" || runtime.GOOS == "wasip1" {
+		t.Skip("OS file watching is unavailable on wasm")
+	}
+	dir := filepath.Join(t.TempDir(), "close")
+	path := filepath.Join(dir, "storage.json")
+
+	f := &fileStorage{path: path}
+	store := NewStorage(f)
+	root := core.NewRoot(core.RootOptions{Post: func(func()) {}, Storage: store})
+	s := root.Storage()
+	if err := s.SetItem("a", "1"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Disposing the root unwatches cleanly without closing the backend permanently.
+	root.Dispose()
+	f.mu.Lock()
+	stoppedAfterDispose := f.stopWatch == nil
+	f.mu.Unlock()
+	if !stoppedAfterDispose {
+		t.Fatal("watcher remained active after last root disposed")
+	}
+
+	// Close is idempotent and prevents further watching.
+	f.Close()
+	f.Close()
+	f.Watch(func(...string) { t.Error("closed fileStorage invoked Watch callback") })
+	f.mu.Lock()
+	stoppedAfterClose := f.stopWatch == nil && f.closed
+	f.mu.Unlock()
+	if !stoppedAfterClose {
+		t.Fatal("closed fileStorage restarted watcher")
+	}
+
+	// External disk changes after Close do not panic or wake callbacks.
+	other := &fileStorage{path: path}
+	defer other.Close()
+	if err := other.WriteErr(driver.StorageChange{Op: driver.StorageSet, Key: "a", Value: "2"}); err != nil {
+		t.Fatal(err)
 	}
 }

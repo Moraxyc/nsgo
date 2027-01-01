@@ -39,7 +39,7 @@ err := widget.Update("counter", widget.Entry{
 ```
 
 - A zero `Date` means now.
-- `Entry.Families` gives a family its own view; `Entry.URL` opens the app on a tap.
+- `Entry.Families` gives a family its own view, `Entry.FamilyBackgrounds` gives a family its own background in place of `Entry.Background`, and `Entry.URL` opens the app on a tap.
 - In the background, iOS allows a few dozen updates a day.
 - `widget.Available` says whether widgets work; it can run before `nsgo.Run`.
 
@@ -88,7 +88,7 @@ widget.Entry{
 }
 ```
 
-`widget.Primary`, `Secondary` and `Accent` follow the appearance.
+`widget.Primary`, `Secondary` and `Accent` follow the appearance. Give `Image` a `DarkData` or `DarkFile` for a second picture in dark mode, switched automatically without the app running. On iOS 18 and macOS 15 and later, set `Image.AccentedRendering` to `widget.Accented`, `widget.Desaturated`, `widget.AccentedDesaturated` or `widget.FullColor` to control how it renders on tinted and clear Home Screens; Android and earlier Apple systems ignore it.
 
 On iOS 17 and macOS 14 and later, set `Symbol.Effect` to `widget.Pulse`, `widget.VariableColor`, `widget.Bounce` or `widget.Replace`. Bounce and Replace act when the symbol name changes. The system decides when to animate.
 

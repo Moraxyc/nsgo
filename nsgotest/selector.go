@@ -532,6 +532,15 @@ func (v *View) showsText(m textMatch) bool {
 	switch {
 	case v.Node != nil:
 		return m.matches(v.Node.Label)
+	case v.Kind == KindNative:
+		switch v.Component {
+		case driver.ButtonComponent:
+			title, _ := v.NativeProps["title"].(string)
+			return title != "" && m.matches(title)
+		case driver.SegmentedComponent:
+			items, _ := v.NativeProps["items"].([]driver.SegmentItem)
+			return slices.ContainsFunc(items, func(s driver.SegmentItem) bool { return s.Title != "" && m.matches(s.Title) })
+		}
 	case v.Kind == KindText:
 		return m.matches(driver.VisibleText(v.Text, v.Spans)) || v.spanAt(m) >= 0
 	case v.Kind == KindInput:
@@ -626,29 +635,35 @@ func (v *View) downTo(ok func(*View) bool) *View {
 // pick resolves selector to the one view its matches lead to through
 // target (several matches leading to one view are one), failing the test
 // when none or several do; what names the view in the message, and a
-// target that reports disabled fails as well. A match no touch reaches
-// counts only when it is all there is.
+// target that reports disabled fails as well. A view no touch reaches
+// counts only when no match leads to another: a text of the same name does
+// not hide the inert field a terminal types into.
 func (a *App) pick(selector, what string, target func(*View) (*View, bool)) *View {
 	a.t.Helper()
 	sel, err := parseSelector(selector)
 	if err != nil {
 		a.t.Fatalf("nsgotest: %v", err)
 	}
-	found := a.resolve(sel)
-	if live := slices.DeleteFunc(slices.Clone(found), (*View).inert); len(live) > 0 {
-		found = live
-	}
-	var out []*View
-	off := 0
-	for _, v := range found {
+	var out, inert []*View
+	off, inertOff := 0, 0
+	for _, v := range a.resolve(sel) {
 		t, ok := target(v)
-		switch {
-		case t == nil:
-		case !ok:
-			off++
-		case !containsView(out, t):
-			out = append(out, t)
+		if t == nil {
+			continue
 		}
+		to, disabled := &out, &off
+		if t.inert() {
+			to, disabled = &inert, &inertOff
+		}
+		switch {
+		case !ok:
+			*disabled++
+		case !containsView(*to, t):
+			*to = append(*to, t)
+		}
+	}
+	if len(out) == 0 && off == 0 {
+		out, off = inert, inertOff
 	}
 	switch {
 	case len(out) == 1:

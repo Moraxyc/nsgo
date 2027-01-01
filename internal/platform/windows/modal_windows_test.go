@@ -307,7 +307,7 @@ func TestWindowsDestroySecondaryDuringPopupMenuEndsMenuAndSkipsUnwind(t *testing
 			windows[secondary.hwnd] = secondary
 
 			choice := uint32(42)
-			trackPopupMenuExFn = func(menu, flags, x, y, owner, params uintptr) uintptr {
+			trackPopupMenuExFn = func(menu, flags, x, y, owner uintptr, params *tpmParams) uintptr {
 				if !secondary.popupTracking {
 					t.Error("expected popupTracking == true inside TrackPopupMenuEx")
 				}
@@ -319,7 +319,7 @@ func TestWindowsDestroySecondaryDuringPopupMenuEndsMenuAndSkipsUnwind(t *testing
 				return 1
 			}
 
-			secondary.popupMenu([]driver.MenuEntry{{Label: "Action", ID: 42}}, driver.Point{X: 10, Y: 20}, 1)
+			secondary.popupMenu([]driver.MenuEntry{{Label: "Action", ID: 42}}, driver.Point{X: 10, Y: 20}, driver.Bounds{}, 1)
 			if len(h.posted) != 1 || h.posted[0].hwnd != secondary.hwnd || h.posted[0].msg != wmPopup {
 				t.Fatalf("initial popup post = %+v, want single wmPopup to secondary", h.posted)
 			}
@@ -365,7 +365,7 @@ func TestWindowsDestroyDuringTrayScreenPopupSkipsWMNullPost(t *testing.T) {
 	}
 	windows[primary.hwnd] = primary
 
-	trackPopupMenuExFn = func(menu, flags, x, y, owner, params uintptr) uintptr {
+	trackPopupMenuExFn = func(menu, flags, x, y, owner uintptr, params *tpmParams) uintptr {
 		primary.onDestroy(primary.hwnd)
 		return 0
 	}
@@ -449,7 +449,7 @@ func TestWindowsOpenTrayMenuUpdatesInPlaceAndClosesOnShapeChangeOrRemoval(t *tes
 		var chosenIDs []uint32
 		// Capture refs updated mid-tracking before TrackPopupMenuEx returns.
 		var refsDuringTrack []menuRef
-		trackPopupMenuExFn = func(menu, flags, x, y, owner, params uintptr) uintptr {
+		trackPopupMenuExFn = func(menu, flags, x, y, owner uintptr, params *tpmParams) uintptr {
 			primary.trayMenu(1, []driver.MenuEntry{
 				{ID: 21, Label: "Tick 2", Checked: true},
 				{Separator: true},
@@ -515,7 +515,7 @@ func TestWindowsOpenTrayMenuUpdatesInPlaceAndClosesOnShapeChangeOrRemoval(t *tes
 		}
 		windows[primary.hwnd] = primary
 
-		trackPopupMenuExFn = func(menu, flags, x, y, owner, params uintptr) uintptr {
+		trackPopupMenuExFn = func(menu, flags, x, y, owner uintptr, params *tpmParams) uintptr {
 			primary.trayMenu(1, []driver.MenuEntry{
 				{ID: 21, Label: "Tick 2"},
 				{ID: 22, Label: "Settings"},
@@ -570,7 +570,7 @@ func TestWindowsOpenTrayMenuUpdatesInPlaceAndClosesOnShapeChangeOrRemoval(t *tes
 		}
 
 		// Removing the tray while its menu is tracking closes it via EndMenu.
-		trackPopupMenuExFn = func(menu, flags, x, y, owner, params uintptr) uintptr {
+		trackPopupMenuExFn = func(menu, flags, x, y, owner uintptr, params *tpmParams) uintptr {
 			primary.trayRemoved(1)
 			return 0
 		}

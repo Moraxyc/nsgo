@@ -185,6 +185,7 @@ func (w *window) showSelection() {
 		if _, ok := ranges[v.id]; !ok && !v.deleted {
 			v.selStart, v.selEnd = 0, 0
 			if v.widget != 0 {
+				w.invalidateBlurCache(v)
 				gtkWidgetQueueDraw(v.widget)
 			}
 		}
@@ -195,6 +196,7 @@ func (w *window) showSelection() {
 			if v.selStart != r.Start || v.selEnd != r.End {
 				v.selStart, v.selEnd = r.Start, r.End
 				if v.widget != 0 {
+					w.invalidateBlurCache(v)
 					gtkWidgetQueueDraw(v.widget)
 				}
 			}

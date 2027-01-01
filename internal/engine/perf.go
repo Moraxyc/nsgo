@@ -187,15 +187,35 @@ func statOf(samples []time.Duration) Stat {
 
 // statOfInPlace sorts samples in place and returns its statistics without allocating.
 func statOfInPlace(sorted []time.Duration) Stat {
-	if len(sorted) == 0 {
+	n := len(sorted)
+	if n == 0 {
 		return Stat{}
 	}
-	slices.Sort(sorted)
-	var sum time.Duration
-	for _, d := range sorted {
-		sum += d
+	first := sorted[0]
+	if n == 1 {
+		return Stat{Mean: first, P50: first, P95: first, P99: first, Max: first}
 	}
-	n := len(sorted)
+	sum := first
+	prev := first
+	isSorted := true
+	allEqual := true
+	for i := 1; i < n; i++ {
+		d := sorted[i]
+		sum += d
+		if d < prev {
+			isSorted = false
+		}
+		if d != first {
+			allEqual = false
+		}
+		prev = d
+	}
+	if allEqual {
+		return Stat{Mean: first, P50: first, P95: first, P99: first, Max: first}
+	}
+	if !isSorted {
+		slices.Sort(sorted)
+	}
 	at := func(q float64) int {
 		i := max(int(math.Ceil(float64(n)*q))-1, 0)
 		if i >= n {

@@ -195,6 +195,42 @@ func TestFieldReportsKeys(t *testing.T) {
 	}
 }
 
+// The input method's own caret or selection comes with what it composes, also as it moves alone.
+func TestFieldReportsTheCompositionsSelection(t *testing.T) {
+	for _, multiline := range []bool{false, true} {
+		t.Run(fmt.Sprint("multiline=", multiline), func(t *testing.T) {
+			f := openField(t, func(_ *core.Scope, f *fieldTest, in *core.Input) {
+				in.Multiline = multiline
+				in.OnCompositionChange = func(c core.Composition) {
+					if !c.Composing {
+						f.add("end")
+					} else if c.HasSelection {
+						f.add("%q %d-%d", c.Text, c.Selection.Start, c.Selection.End)
+					}
+				}
+			})
+			f.do(map[string]any{"op": "type", "text": "xx"})
+			f.do(map[string]any{"op": "key", "key": "left"})
+			f.heard()
+			compose := func(text string, start, end int) {
+				f.do(map[string]any{"op": "compose", "text": text, "selection": []any{start, end}})
+			}
+			compose("日😀本", 3, 3)
+			f.want("composing", `"日😀本" 3-3`)
+			compose("日😀本", 1, 1)
+			f.want("the caret alone", `"日😀本" 1-1`)
+			compose("日😀本", 1, 3)
+			f.want("a clause selected", `"日😀本" 1-3`)
+			compose("日", 0, 0)
+			f.want("a shorter text", `"日" 0-0`)
+			f.do(map[string]any{"op": "commit", "text": "日"})
+			if got := f.heard(); len(got) == 0 || got[len(got)-1] != "end" {
+				t.Errorf("the commit reported %q, want the end", got)
+			}
+		})
+	}
+}
+
 // Escape goes back, not into the field: OnKeyPress does not hear it.
 func TestFieldEscapeReportsNoKey(t *testing.T) {
 	f := openField(t, func(_ *core.Scope, f *fieldTest, in *core.Input) { hearKeys(f, in) })

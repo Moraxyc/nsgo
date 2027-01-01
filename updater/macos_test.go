@@ -50,7 +50,13 @@ func TestUpdateStagesAndRestartsOnMacOS(t *testing.T) {
 	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS}), nsgotest.UpdaterState(macManifest))
 	app.Update = func(bool) core.UpdateCheck { return signedNewerDMG }
 	app.Press("text:Check")
-	app.Answer(0)
+	win := app.Surface("title:Software Update")
+	win.Press("id:updater.button.install")
+	app.WaitUntil(5*time.Second, func() bool { return win.Exists("id:updater.button.relaunch") })
+	if app.Restarts != 0 {
+		t.Fatalf("installing restarted %d times before Relaunch", app.Restarts)
+	}
+	win.Press("id:updater.button.relaunch")
 	app.WaitUntil(5*time.Second, func() bool { return app.Restarts == 1 })
 	if len(in.downloaded) != 1 || len(app.Installs) != 1 || app.Installs[0].Path != in.downloaded[0] {
 		t.Fatalf("downloaded %v, installed %+v", in.downloaded, app.Installs)
@@ -71,7 +77,8 @@ func TestUpdateOpensThePageOnMacOSWithoutTheManifest(t *testing.T) {
 	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS}), nsgotest.UpdaterState(core.UpdaterState{Managed: core.UpdaterPage}))
 	app.Update = func(bool) core.UpdateCheck { return signedNewerDMG }
 	app.Press("text:Check")
-	app.Answer(0)
+	app.Surface("title:Software Update").Press("id:updater.button.install")
+	app.WaitUntil(5*time.Second, func() bool { return len(app.OpenedURLs) == 1 })
 	if !slices.Equal(app.OpenedURLs, []string{signedNewerDMG.URL}) || len(in.downloaded) != 0 || len(app.Installs) != 0 {
 		t.Fatalf("opened %v, downloaded %v, installed %+v", app.OpenedURLs, in.downloaded, app.Installs)
 	}
@@ -88,9 +95,11 @@ func TestUpdateStagingFailureOffersThePageOnMacOS(t *testing.T) {
 	}
 	app.Update = func(bool) core.UpdateCheck { return signedNewerDMG }
 	app.Press("text:Check")
-	app.Answer(0)
-	app.WaitUntil(5*time.Second, func() bool { return len(app.Alerts()) == 1 })
-	app.Answer(0)
+	win := app.Surface("title:Software Update")
+	win.Press("id:updater.button.install")
+	app.WaitUntil(5*time.Second, func() bool { return win.Exists("id:updater.button.open") })
+	win.Press("id:updater.button.open")
+	app.WaitUntil(5*time.Second, func() bool { return len(app.OpenedURLs) == 1 })
 	if app.Restarts != 0 || !slices.Equal(app.OpenedURLs, []string{signedNewerDMG.URL}) {
 		t.Fatalf("restarts %d, opened %v", app.Restarts, app.OpenedURLs)
 	}

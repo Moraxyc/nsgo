@@ -467,6 +467,7 @@ func (s *surface) playOffscreen(id driver.NodeID, d *driver.Drawing, ops []drive
 	ctx.Call("scale", ratio, ratio)
 	waiting := false
 	p := s.player(ctx, id, d, ratio, math.Hypot(w, h), &waiting)
+	p.Within(0, 0, c.Get("width").Float(), c.Get("height").Float())
 	for i := range ops {
 		p.Play(&ops[i])
 	}
@@ -507,6 +508,7 @@ func (s *surface) drawOnNode(node js.Value, id driver.NodeID, d *driver.Drawing,
 	ctx.Call("setTransform", ratio, 0, 0, ratio, 0, 0)
 	waiting := false
 	p := s.player(ctx, id, d, ratio, math.Hypot(w, h), &waiting)
+	p.Within(0, 0, float64(pw), float64(ph))
 	for i := range ops {
 		p.Play(&ops[i])
 	}
@@ -601,7 +603,11 @@ func (s *surface) canvasTextureResolver(id driver.NodeID, waiting *bool) func(dr
 			im.readTexture = true
 			s.images.grow(src.Key(), int64(len(im.texture.Pix)))
 		}
-		return im.texture
+		tex := im.texture // kept for every source of the image
+		if driver.ValidImageSize(src.Size) {
+			tex.Points = src.Size
+		}
+		return tex
 	}
 }
 

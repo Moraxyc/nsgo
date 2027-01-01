@@ -1,6 +1,6 @@
 # Remote push notifications
 
-This is the design for issue [#59](https://github.com/nsgo-dev/nsgo/issues/59) (tracked for implementation in [#5787](https://github.com/nsgo-dev/nsgo/issues/5787)). It is not an implemented API. Remote push must be designed as one service across APNs and FCM without making the core depend on either vendor's SDK.
+This is the design for issue [#59](https://github.com/nsgo-dev/nsgo/issues/59) (tracked for implementation in [#5787](https://github.com/nsgo-dev/nsgo/issues/5787)). It is not an implemented API; what Android receives through UnifiedPush, which needs no vendor's SDK, is built apart from it ([push messages](services.md#push-messages)). Remote push must be designed as one service across APNs and FCM without making the core depend on either vendor's SDK.
 
 ## Scope
 

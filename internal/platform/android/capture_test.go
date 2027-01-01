@@ -133,8 +133,20 @@ func TestWebSnapshotCapabilityGate(t *testing.T) {
 	if len(answers) != 1 || answers[0].Kind != driver.EventFiles || answers[0].Count != 9 || answers[0].Text != driver.NoWebSnapshot {
 		t.Fatalf("answers %+v, want EventFiles 9 with driver.NoWebSnapshot", answers)
 	}
+	find := driver.NewWebFindItem(3, 10, &driver.WebFind{Text: "word"})
+	answers = nil
+	out = filterWebSnapshots(true, &driver.MountBatch{Items: []driver.MountItem{snapshot, find}}, func(ev driver.Event) { answers = append(answers, ev) })
+	if len(out.Items) != 1 || out.Items[0].WebCommand != driver.WebSnapshotPage || len(answers) != 1 || answers[0].Count != 10 || answers[0].Text != driver.NoWebFind {
+		t.Fatalf("a find reached the runtime or went unanswered: %+v, answers %+v", out.Items, answers)
+	}
 	if filterWebSnapshots(true, batch, func(driver.Event) { t.Fatal("a capable runtime's snapshot was answered in Go") }) != batch {
 		t.Fatal("a capable runtime's batch was copied")
+	}
+	pdf := &driver.MountBatch{Items: []driver.MountItem{driver.NewWebSnapshotItem(3, 10, &driver.WebSnapshot{PDF: true}), snapshot}}
+	answers = nil
+	out = filterWebSnapshots(true, pdf, func(ev driver.Event) { answers = append(answers, ev) })
+	if len(out.Items) != 1 || out.Items[0].Count != 9 || len(answers) != 1 || answers[0].Count != 10 || answers[0].Text != driver.NoWebSnapshot {
+		t.Fatalf("a PDF asked of a capable runtime left %+v and answered %+v, want only the PDF answered unavailable", out.Items, answers)
 	}
 
 	for _, c := range []struct {

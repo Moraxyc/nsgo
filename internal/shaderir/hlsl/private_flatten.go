@@ -56,6 +56,9 @@ type flatPrivRef struct {
 }
 
 func resolveFlatPriv(p *shaderir.Program, e shaderir.Expr) (flatPrivRef, bool) {
+	if len(p.Privates) == 0 {
+		return flatPrivRef{}, false
+	}
 	switch e.Type {
 	case shaderir.PrivateVariable:
 		if e.Index >= 0 && e.Index < len(p.Privates) && structContainsArray(p.Privates[e.Index]) {

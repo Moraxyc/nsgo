@@ -301,18 +301,100 @@ func TestSurfaceEndWebProcess(t *testing.T) {
 	}
 }
 
-// Each window's keys look in its own application menu on Windows and Linux, where a window without an item for the key asks the app's own surface on Linux; macOS has one menu bar for every window. A role item acts on the window the key was pressed in.
+// A YieldsToMenu binding in a window the app opened leaves its key to the menu item that takes it there: on Windows and Linux one of the window's own menu, then one of the app's own surface's, and on macOS one of the menu any surface sent last. It takes the key back as that item is disabled or its menu goes.
+func TestYieldingBindingInASecondWindow(t *testing.T) {
+	if Target() != "" {
+		t.Skip("checks the headless menu model")
+	}
+	for _, os := range []core.OS{core.OSWindows, core.OSLinux, core.OSMacOS} {
+		t.Run(string(os), func(t *testing.T) {
+			var got []string
+			var appScope, notesScope *core.Scope
+			var window *desktop.Window
+			menu := func(name string, change func(*desktop.MenuItem)) []desktop.MenuItem {
+				item := desktop.MenuItem{Label: name, Shortcut: "mod+r", OnSelect: func() { got = append(got, name) }}
+				if change != nil {
+					change(&item)
+				}
+				return []desktop.MenuItem{{Label: "File", Items: []desktop.MenuItem{item}}}
+			}
+			disabled := func(item *desktop.MenuItem) { item.Disabled = true }
+			app := StartApp(t, func(cx *core.Scope) {
+				appScope = cx
+				cx.SetMainView(func(*core.Scope) core.Node { return core.Text{Content: "main"} })
+				window = desktop.OpenWindow(cx, desktop.WindowOptions{Title: "Notes", Width: 200, Height: 100}, func(cx *core.Scope) core.Node {
+					notesScope = cx
+					cx.OnKeyWith("mod+r", core.KeyOptions{When: core.KeyAlways, YieldsToMenu: true}, func() { got = append(got, "binding") })
+					return core.Input{TestID: "field"}
+				})
+			}, Environment(core.Environment{OS: os, Idiom: core.IdiomDesktop}))
+			notes := app.Surface("title:Notes")
+			step := func(name, want string, do func()) {
+				t.Helper()
+				if do != nil {
+					app.Post(do)
+					app.Settle()
+				}
+				got = nil
+				notes.Key("mod+r")
+				if s := strings.Join(got, " "); s != want {
+					t.Fatalf("%s: mod+r ran %q, want %q", name, s, want)
+				}
+			}
+			set := func(scope **core.Scope, items []desktop.MenuItem) func() {
+				return func() { desktop.SetApplicationMenu(*scope, items) }
+			}
+			step("no menu", "binding", nil)
+			step("the app's item", "app", set(&appScope, menu("app", nil)))
+			step("the app's item disabled", "binding", set(&appScope, menu("app", disabled)))
+			step("the app's item enabled again", "app", set(&appScope, menu("app", nil)))
+			// What an item of the app's takes under one of the window's that does not: the Mac's menu bar shows the window's alone.
+			under := "app"
+			if os == core.OSMacOS {
+				under = "binding"
+			}
+			step("the window's own item", "own", set(&notesScope, menu("own", nil)))
+			step("the window's own item disabled", under, set(&notesScope, menu("own", disabled)))
+			notes.Focus("id:field")
+			step("the window's own item leaving the key to the field", "binding", set(&notesScope, menu("own", func(item *desktop.MenuItem) { item.When = core.MenuNotEditing })))
+			step("the window's own menu gone", under, set(&notesScope, nil))
+			step("the app's menu gone", "binding", set(&appScope, nil))
+
+			// In the main window, the menu bar's item runs on the Mac, and the app's comes back as the window whose menu it was closes.
+			main := func(name, want string) {
+				t.Helper()
+				got = nil
+				app.Key("mod+r")
+				if s := strings.Join(got, " "); s != want {
+					t.Fatalf("%s: mod+r in the main window ran %q, want %q", name, s, want)
+				}
+			}
+			step("the app's item again", "app", set(&appScope, menu("app", nil)))
+			step("the window's own item again", "own", set(&notesScope, menu("own", nil)))
+			if os == core.OSMacOS {
+				main("the second window's menu last", "own")
+			} else {
+				main("the second window's menu last", "app")
+			}
+			app.Post(window.Close)
+			app.Settle()
+			main("the second window closed", "app")
+		})
+	}
+}
+
+// Each window's keys look in its own application menu on Windows and Linux, where a window without an item for the key asks the app's own surface; macOS has one menu bar for every window. A role item acts on the window the key was pressed in.
 func TestMenuShortcutsInASecondWindow(t *testing.T) {
 	if Target() != "" {
 		t.Skip("checks the headless menu model")
 	}
 	for _, c := range []struct {
-		os         core.OS
-		notes, app string // what the shortcut both windows have, and the app's own surface's, run in the second window
+		os        core.OS
+		main, app string // what the shortcut both windows have runs in the main window, and the app's own surface's in the second
 	}{
-		{core.OSWindows, "notes", ""},
-		{core.OSLinux, "notes", "app"},
-		{core.OSMacOS, "main", ""},
+		{core.OSWindows, "main", "app"},
+		{core.OSLinux, "main", "app"},
+		{core.OSMacOS, "notes", ""}, // the menu sent last
 	} {
 		t.Run(string(c.os), func(t *testing.T) {
 			var got []string
@@ -349,14 +431,14 @@ func TestMenuShortcutsInASecondWindow(t *testing.T) {
 				got = nil
 			}
 			app.Key("mod+n")
-			check("mod+n in the main window", "main")
+			check("mod+n in the main window", c.main)
 			notes.Key("mod+n")
-			check("mod+n in the second window", c.notes)
+			check("mod+n in the second window", "notes")
 			notes.Key("mod+j")
 			check("mod+j in the second window", c.app)
 			if c.os == core.OSMacOS {
-				notes.ChooseMenu("File", "main")
-				check("choosing from the menu bar", "main")
+				app.ChooseMenu("File", "notes")
+				check("choosing from the menu bar", "notes")
 				return
 			}
 			notes.Key("mod+shift+n")

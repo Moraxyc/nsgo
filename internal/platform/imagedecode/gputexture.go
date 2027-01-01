@@ -228,6 +228,25 @@ func downsample4x2x(src []byte, sw, sh int) ([]byte, int, int) {
 	dw := max(sw/2, 1)
 	dh := max(sh/2, 1)
 	dst := make([]byte, dw*dh*4)
+	if sw >= 2 && sh >= 2 {
+		srcStride := sw * 4
+		dstStride := dw * 4
+		for dy := range dh {
+			row0 := src[dy*2*srcStride : dy*2*srcStride+dw*8]
+			row1 := src[(dy*2+1)*srcStride : (dy*2+1)*srcStride+dw*8]
+			dstRow := dst[dy*dstStride : dy*dstStride+dstStride]
+			for dx := range dw {
+				r0 := row0[dx*8 : dx*8+8 : dx*8+8]
+				r1 := row1[dx*8 : dx*8+8 : dx*8+8]
+				d := dstRow[dx*4 : dx*4+4 : dx*4+4]
+				d[0] = byte((uint32(r0[0]) + uint32(r0[4]) + uint32(r1[0]) + uint32(r1[4]) + 2) >> 2)
+				d[1] = byte((uint32(r0[1]) + uint32(r0[5]) + uint32(r1[1]) + uint32(r1[5]) + 2) >> 2)
+				d[2] = byte((uint32(r0[2]) + uint32(r0[6]) + uint32(r1[2]) + uint32(r1[6]) + 2) >> 2)
+				d[3] = byte((uint32(r0[3]) + uint32(r0[7]) + uint32(r1[3]) + uint32(r1[7]) + 2) >> 2)
+			}
+		}
+		return dst, dw, dh
+	}
 	for dy := range dh {
 		sy0 := min(dy*2, sh-1)
 		sy1 := min(sy0+1, sh-1)

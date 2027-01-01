@@ -77,9 +77,12 @@ func Label(lang string, e *driver.MenuEntry, app string) string {
 // Mnemonic returns the first letter or digit in label, lowercased, or zero when it has neither. Labels have no access-key marker: '&' shows as itself.
 func Mnemonic(label string) rune {
 	for _, r := range label {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+		if IsMnemonic(r) {
 			return unicode.ToLower(r)
 		}
 	}
 	return 0
 }
+
+// IsMnemonic reports whether r can be a label's mnemonic, being a letter or a digit.
+func IsMnemonic(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }

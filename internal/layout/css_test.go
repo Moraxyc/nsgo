@@ -281,7 +281,7 @@ func parseLengthPercentageAuto(s string) (Length, error) {
 
 // parseDimension parses sizes and flex-basis.
 func parseDimension(s string) (Length, error) {
-	tok, err := cssSingle(s)
+	tok, arena, err := cssSingleArena(s)
 	if err != nil {
 		return Length{}, err
 	}
@@ -305,7 +305,7 @@ func parseDimension(s string) (Length, error) {
 			return Content, nil
 		}
 	case cssFunction:
-		if l, ok := fitContentFrom(tok); ok {
+		if l, ok := fitContentFrom(tok, arena); ok {
 			return l, nil
 		}
 	}

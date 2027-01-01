@@ -86,7 +86,7 @@ cx.RequestPermission(core.PermissionLocalNetwork, func(s core.PermissionStatus) 
 
 ## 引導使用者
 
-在 macOS 上，`desktop.GuidePermission` 開啟系統設定，並在旁邊顯示一個小面板，裡面放著應用程式，供使用者拖進清單；從 macOS 27.3 起，面板改為說明清單的 + App 選擇器，並拷貝應用程式路徑供其使用。授權完成或使用者關閉時結束：
+在 macOS 上，`desktop.GuidePermission` 開啟系統設定，並在旁邊顯示一個小面板，裡面放著應用程式，供使用者拖進清單；從 macOS 27.3 起，面板改為說明如何按清單的 + 加入應用程式。授權完成或使用者關閉時結束：
 
 ```go
 stop := desktop.GuidePermission(cx, core.PermissionAccessibility, desktop.GuideOptions{}, func(s core.PermissionStatus) {

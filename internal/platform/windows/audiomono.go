@@ -9,12 +9,13 @@ import (
 	"unsafe"
 )
 
-// A player's Media Engine has no mono output of its own, so each player
-// inserts a monoTransform, a Media Foundation transform that passes PCM
-// through and, while mono output is on, gives every channel of a frame
-// their average, as XAudio2's output matrix does for sounds. It processes
-// in place and stays inserted for the engine's life, so switching mono
-// takes effect on the next buffer without reloading the source.
+// A player's Media Engine has no mono output of its own, so a player
+// inserts a monoTransform once mono output is on, a Media Foundation
+// transform that gives every channel of a frame their average, as XAudio2's
+// output matrix does for sounds. It processes in place and then stays
+// inserted for the engine's life, passing PCM through while mono is off. A
+// player that never plays in mono has no transform, as a source does not
+// open where the engine rejects one, optional or not.
 
 var (
 	iidMFTransform    = parseGUID("bf94c121-5b05-4e6f-8000-ba598961414d")
@@ -40,6 +41,7 @@ const (
 	mfInvalidStreamNumber        = 0xc00d36b3
 	mfNotAccepting               = 0xc00d36b5
 	mfNoMoreTypes                = 0xc00d36b9
+	mfNoPlaybackDevice           = 0xc00d36fa
 	mfTransformTypeNotSet        = 0xc00d6d60
 	mfTransformNeedMoreInput     = 0xc00d6d72
 	mfTransformCannotChangeTypes = 0xc00d6d74
@@ -290,14 +292,40 @@ func (t *monoTransform) availableType(id, index uint32, out **comObject, output 
 		if output {
 			return mfTransformTypeNotSet
 		}
-		// Any PCM input will do, so the upstream's types are tried.
-		return eNotImpl
+		return offeredPCM(index, out)
 	}
 	if index > 0 {
 		return mfNoMoreTypes
 	}
 	other.addRef()
 	*out = other
+	return sOK
+}
+
+// offeredPCM creates the type at index of those the transform takes before either side is set: floats, then 16-bit integers, of any rate and channels. IMFTransform lets a transform answer E_NOTIMPL here instead, but the Media Engine then fails the source with that error.
+func offeredPCM(index uint32, out **comObject) uintptr {
+	formats := [...]struct {
+		sub  *guid
+		bits uintptr
+	}{{&mfFloatFormat, 32}, {&mfPCMFormat, 16}}
+	if index >= uint32(len(formats)) {
+		return mfNoMoreTypes
+	}
+	var mt *comObject
+	if hr, _, _ := mfCreateMediaType.Call(uintptr(unsafe.Pointer(&mt))); failed(hr) {
+		return hr
+	}
+	for _, hr := range []uintptr{
+		mt.call(mfSetGUID, uintptr(unsafe.Pointer(&mfMajorType)), uintptr(unsafe.Pointer(&mfAudioType))),
+		mt.call(mfSetGUID, uintptr(unsafe.Pointer(&mfSubtype)), uintptr(unsafe.Pointer(formats[index].sub))),
+		mt.call(mfSetUINT32, uintptr(unsafe.Pointer(&mfAudioBits)), formats[index].bits),
+	} {
+		if failed(hr) {
+			mt.release()
+			return hr
+		}
+	}
+	*out = mt
 	return sOK
 }
 

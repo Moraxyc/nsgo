@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
+	"github.com/nsgo-dev/nsgo/internal/exif"
 )
 
 // withOrientation returns a JPEG of m carrying EXIF orientation turn.
@@ -92,7 +93,7 @@ func TestPhotoEncodesTheFrame(t *testing.T) {
 
 func TestPrepare(t *testing.T) {
 	photo := withOrientation(t, picture(40, 20), 6)
-	if got := orientation(photo); got != 6 {
+	if got := exif.Orientation(bytes.NewReader(photo)); got != 6 {
 		t.Fatalf("orientation = %d", got)
 	}
 	var shot bytes.Buffer
@@ -152,56 +153,6 @@ func TestPrepareKeepsLossyWebPColors(t *testing.T) {
 				break
 			}
 		}
-	}
-}
-
-func TestExifOrientationLargeOffsets(t *testing.T) {
-	// Truncated TIFF headers must return 1 without panicking.
-	for _, short := range [][]byte{nil, {}, []byte("MM"), []byte("II\x2a\x00\x00\x00")} {
-		if got := exifOrientation(short); got != 1 {
-			t.Fatalf("exifOrientation(%x) = %d, want 1", short, got)
-		}
-	}
-
-	// Offsets at or above 0x80000000 become negative ints on 32-bit builds if
-	// converted before bounds checking; both byte orders must return 1 safely.
-	offsets := []uint32{0x80000000, 0x80000001, 0xFFFFFFF0, 0xFFFFFFFF}
-	for _, endian := range []struct {
-		magic string
-		order binary.ByteOrder
-	}{
-		{"II", binary.LittleEndian},
-		{"MM", binary.BigEndian},
-	} {
-		for _, off := range offsets {
-			tiff := make([]byte, 24)
-			copy(tiff[:2], endian.magic)
-			endian.order.PutUint16(tiff[2:4], 0x002a)
-			endian.order.PutUint32(tiff[4:8], off)
-			if got := exifOrientation(tiff); got != 1 {
-				t.Fatalf("%s offset %#x: exifOrientation = %d, want 1", endian.magic, off, got)
-			}
-
-			// Also exercise via JPEG APP1 parsing.
-			seg := append([]byte("Exif\x00\x00"), tiff...)
-			app1 := []byte{0xFF, 0xE1, 0, 0}
-			binary.BigEndian.PutUint16(app1[2:], uint16(len(seg)+2))
-			jpegBytes := append([]byte{0xFF, 0xD8}, append(app1, seg...)...)
-			jpegBytes = append(jpegBytes, 0xFF, 0xD9)
-			if got := orientation(jpegBytes); got != 1 {
-				t.Fatalf("%s offset %#x via JPEG: orientation = %d, want 1", endian.magic, off, got)
-			}
-		}
-	}
-
-	// Valid IFD0 offset with an entry count whose entry offset runs past len(t).
-	tiff := make([]byte, 20)
-	copy(tiff[:2], "MM")
-	binary.BigEndian.PutUint16(tiff[2:4], 0x002a)
-	binary.BigEndian.PutUint32(tiff[4:8], 8)
-	binary.BigEndian.PutUint16(tiff[8:10], 0xFFFF)
-	if got := exifOrientation(tiff); got != 1 {
-		t.Fatalf("huge IFD entry count: exifOrientation = %d, want 1", got)
 	}
 }
 

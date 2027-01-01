@@ -1,4 +1,4 @@
-appName: 画廊
+appName: NSGo 画廊
 commitGraphActivated: "已激活"
 commitGraphHistory: "历史"
 languageName: 简体中文
@@ -48,6 +48,8 @@ welcomeTagline: "用 Go 编写各平台的原生界面"
 welcomeSummary: "所有组件都在这一个应用里，由原生视图绘制。\n打开看看，改改属性，试试手感。"
 demoConversation: "对话"
 demoConversationDetail: "对话内容、消息输入框和底部工具栏"
+demoComposer: "消息输入框"
+demoComposerDetail: "带发送和停止按钮的消息输入框，可分两行或排成一行"
 demoText: "文本"
 demoTextDetail: "字体、文本片段、内联视图、装饰线、截断、多语言"
 demoScroll: "滚动"
@@ -2031,6 +2033,8 @@ libPages: "页面"
 libPreviousPage: "上一页"
 libNextPage: "下一页"
 libOneTimeCode: "验证码"
+libShortcut: "快捷键"
+libRecordShortcut: "录制快捷键"
 libStarred: "已加星标"
 libHold: "按住确认"
 libDeleted: "已删除"

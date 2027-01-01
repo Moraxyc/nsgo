@@ -14,6 +14,7 @@ import (
 	"github.com/ebitengine/purego"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
+	"github.com/nsgo-dev/nsgo/internal/exif"
 	"github.com/nsgo-dev/nsgo/internal/platform/imagedecode"
 )
 
@@ -607,6 +608,7 @@ func trayIcon(data []byte) (pix []byte, w, h int) {
 	if err != nil || img.Bounds().Empty() {
 		return nil, 0, 0
 	}
+	img = exif.Upright(img, data)
 	b := img.Bounds()
 	w, h = b.Dx(), b.Dy()
 	if long := max(w, h); long > trayIconSize {

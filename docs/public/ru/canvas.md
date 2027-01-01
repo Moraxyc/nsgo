@@ -48,8 +48,8 @@ d.Save().SetDither(true).SetShadow(core.RGBA(0x1e1b4b, 0.1), 0, 20, 60).
 | --- | --- | --- | --- |
 | Linux | Да | Да | Да |
 | Платформы Apple | Да | Уже делает система | Да |
-| Windows | Нет | Нет | Да |
-| Веб | Нет | Зависит от браузера | Да |
+| Windows | Да | Да | Да |
+| Веб | Да | Полупрозрачные (непрозрачные зависят от браузера) | Да |
 | Android, HarmonyOS, мини-программы | Нет | Нет | Нет |
 
 - Сплошные цвета остаются точными. Полупрозрачный цвет, который градиент или шейдер держит постоянным, может чередоваться между двумя ближайшими уровнями.
@@ -79,16 +79,17 @@ d.DrawSVGIn(badge, 12, 12, 180, 60)
 
 ```go
 d.Node(core.CanvasNode{
-	ID:        "volume",
-	Bounds:    core.Bounds{Origin: core.Point{X: x, Y: y}, Size: core.Size{Width: w, Height: h}},
-	Role:      core.RoleAdjustable,
-	Label:     "Volume",
-	Hint:      "Swipe up or down to adjust",
-	Value:     level,
-	Min:       0,
-	Max:       100,
-	Step:      10,
-	ValueText: fmt.Sprintf("%.0f%%", level),
+	ID:          "volume",
+	Bounds:      core.Bounds{Origin: core.Point{X: x, Y: y}, Size: core.Size{Width: w, Height: h}},
+	Role:        core.RoleAdjustable,
+	Label:       "Volume",
+	Hint:        "Swipe up or down to adjust",
+	Value:       level,
+	Min:         0,
+	Max:         100,
+	Step:        10,
+	ValueText:   fmt.Sprintf("%.0f%%", level),
+	Orientation: core.AccessibilityVertical,
 })
 ```
 
@@ -162,6 +163,7 @@ core.Shader{
 ```
 
 - `RenderScale` рисует кадры с долей пикселей представления по каждой стороне, от больше 0 до 1, растянутые по рамке: мягкий фон, например градиент или облака, выглядит так же при половине пикселей за четверть работы GPU.
+- `FrameRate` ограничивает, сколько раз в секунду продвигается `nsh.time` WGSL-программы, чтобы медленный фон перерисовывался реже: анимация сохраняет скорость, а изменение размера, uniform-переменных или изображений по-прежнему отрисовывается сразу. Время продвигается по кадрам дисплея, поэтому при значении 24 на экране 60 Гц получается 20 отрисовок в секунду.
 - Холст тоже умеет затенять: `d.DrawShader` затеняет прямоугольник, а `d.SetShader` — изображения, нарисованные после него, например глифы из атласа поля расстояний:
 
 ```go

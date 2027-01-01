@@ -25,14 +25,14 @@ var windowEnv = func() core.Environment {
 
 // shell runs content under ui's theme alone, filling the
 // window, as an app's root does, and returns the colors it shows.
-func shell(t *testing.T, e core.Environment, content func(cx *core.Scope) core.Node) (*nsgotest.App, Palette) {
+func shell(t *testing.T, e core.Environment, content func(cx *core.Scope) core.Node, opts ...nsgotest.Option) (*nsgotest.App, Palette) {
 	t.Helper()
 	var shown Palette
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		cx.SetTheme(core.DefaultTheme())
 		shown = core.Untracked(cx, ColorsOf(cx).Now)
 		return core.Func(content)
-	}, size(e), nsgotest.Environment(e))
+	}, append([]nsgotest.Option{size(e), nsgotest.Environment(e)}, opts...)...)
 	return app, shown
 }
 
@@ -1787,5 +1787,38 @@ func TestTabShellIconColor(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestSidebarShellAndAccordionKeepTheirMotion opens a section in the sidebar as the right panel closes: the panel slides and the section springs as each does alone.
+func TestSidebarShellAndAccordionKeepTheirMotion(t *testing.T) {
+	run := func(slide, spring bool) (panel, section []core.Points) {
+		var right, open *core.Signal[bool]
+		app, _ := shell(t, windowEnv, func(cx *core.Scope) core.Node {
+			right, open = core.NewSignal(cx, true), core.NewSignal(cx, false)
+			items := []AccordionItem{{Text: "One", Content: core.View{Style: core.Style{Height: core.Pt(80)}}}, {Text: "Two", TestID: "two"}}
+			return SidebarShell{Sidebar: []core.Node{Accordion{Items: items, Open: func(i int) bool { return i == 0 && open.Get() }}, core.View{TestID: "end", Style: core.Style{Height: core.Pt(1)}}},
+				Content: []core.Node{core.View{Style: FillRest}}, Right: []core.Node{core.View{Style: FillRest}},
+				RightOpen: right.Get, RightWidth: func() core.Points { return 300 }, TestID: "shell"}
+		}, nsgotest.ManualFrames())
+		app.Settle()
+		app.Post(func() {
+			right.Set(!slide)
+			open.Set(spring)
+		})
+		app.Advance(0)
+		for range 20 {
+			app.Advance(16 * time.Millisecond)
+			panel = append(panel, app.FindMounted("id:right-slot").ShownFrame.Size.Width)
+			section = append(section, app.Find("id:end").ShownFrame.Origin.Y)
+		}
+		return panel, section
+	}
+	panel, section := run(true, true)
+	if want, _ := run(true, false); !slices.Equal(panel, want) {
+		t.Errorf("the panel closes with the section opening over %v, want %v", panel, want)
+	}
+	if _, want := run(false, true); !slices.Equal(section, want) {
+		t.Errorf("the section opens with the panel closing over %v, want %v", section, want)
 	}
 }

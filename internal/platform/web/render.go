@@ -262,6 +262,7 @@ func (r *webDrawingRenderer) playCanvas(d *driver.Drawing, size driver.Size, sca
 	p.Texture = func(src driver.ImageSource) canvasmesh.Texture {
 		return r.resolveTexture(src)
 	}
+	r.s.attachCanvasDither(p)
 	for i := range d.Ops {
 		p.Play(&d.Ops[i])
 		if r.err != nil {
