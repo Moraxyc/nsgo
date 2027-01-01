@@ -68,6 +68,15 @@ type Event struct {
 	// Finished is whether an animation ran to its end, or the platform
 	// closed a modal.
 	Finished bool
+	// Clauses are how the input method styles EventCompositionChange's text.
+	Clauses []core.CompositionClause
+	// CompositionSelection is the caret or selected range within
+	// EventCompositionChange's text when HasCompositionSelection is true.
+	CompositionSelection    core.TextRange
+	HasCompositionSelection bool
+	// CompositionReplacement is the nonempty UTF-16 range replaced at
+	// composition start in the field's original text, or zero if unspecified.
+	CompositionReplacement core.TextRange
 	// Insets are what system UI covers of a modal (EventModalSize).
 	Insets core.Edges
 	// Touches are EventTouch's fingers.
@@ -110,45 +119,49 @@ func (e Event) driverEvent() driver.Event {
 		navigation = &copy
 	}
 	return driver.Event{
-		Kind:           e.Kind,
-		ID:             e.ID,
-		Text:           e.Text,
-		Count:          e.Count,
-		Point:          e.Point,
-		Page:           e.Page,
-		Modifiers:      e.Modifiers,
-		Button:         e.Button,
-		Size:           e.Size,
-		Loaded:         e.Loaded,
-		Total:          e.Total,
-		Index:          e.Index,
-		Phase:          e.Phase,
-		Velocity:       e.Velocity,
-		Value:          e.Value,
-		PointerState:   e.PointerState,
-		Coalesced:      slices.Clone(e.Coalesced),
-		Position:       e.Position,
-		PagePosition:   e.PagePosition,
-		ScreenPosition: e.ScreenPosition,
-		Navigation:     navigation,
-		Origin:         e.Origin,
-		URL:            e.URL,
-		MainFrame:      e.MainFrame,
-		Time:           e.Time,
-		Duration:       e.Duration,
-		Buffering:      e.Buffering,
-		RateChangeable: e.RateChangeable,
-		URIs:           slices.Clone(e.URIs),
-		Data:           e.Data,
-		Ranges:         slices.Clone(e.Ranges),
-		Repeat:         e.Repeat,
-		Forced:         e.Forced,
-		Finished:       e.Finished,
-		Insets:         e.Insets,
-		Touches:        slices.Clone(e.Touches),
-		TouchGeometry:  e.TouchGeometry.driverGeometry(),
-		Values:         e.Values,
-		Delta:          e.Delta,
-		Precise:        e.Precise,
+		Kind:                    e.Kind,
+		ID:                      e.ID,
+		Text:                    e.Text,
+		Count:                   e.Count,
+		Point:                   e.Point,
+		Page:                    e.Page,
+		Modifiers:               e.Modifiers,
+		Button:                  e.Button,
+		Size:                    e.Size,
+		Loaded:                  e.Loaded,
+		Total:                   e.Total,
+		Index:                   e.Index,
+		Phase:                   e.Phase,
+		Velocity:                e.Velocity,
+		Value:                   e.Value,
+		PointerState:            e.PointerState,
+		Coalesced:               slices.Clone(e.Coalesced),
+		Position:                e.Position,
+		PagePosition:            e.PagePosition,
+		ScreenPosition:          e.ScreenPosition,
+		Navigation:              navigation,
+		Origin:                  e.Origin,
+		URL:                     e.URL,
+		MainFrame:               e.MainFrame,
+		Time:                    e.Time,
+		Duration:                e.Duration,
+		Buffering:               e.Buffering,
+		RateChangeable:          e.RateChangeable,
+		URIs:                    slices.Clone(e.URIs),
+		Data:                    e.Data,
+		Ranges:                  slices.Clone(e.Ranges),
+		Repeat:                  e.Repeat,
+		Forced:                  e.Forced,
+		Finished:                e.Finished,
+		Clauses:                 slices.Clone(e.Clauses),
+		CompositionSelection:    e.CompositionSelection,
+		HasCompositionSelection: e.HasCompositionSelection,
+		CompositionReplacement:  e.CompositionReplacement,
+		Insets:                  e.Insets,
+		Touches:                 slices.Clone(e.Touches),
+		TouchGeometry:           e.TouchGeometry.driverGeometry(),
+		Values:                  e.Values,
+		Delta:                   e.Delta,
+		Precise:                 e.Precise,
 	}
 }

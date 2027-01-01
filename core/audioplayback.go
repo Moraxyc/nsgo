@@ -4,7 +4,9 @@ import "github.com/nsgo-dev/nsgo/internal/driver"
 
 // Playback is the core's part of audio.Playback, which apps use to control one play of a Sound. Call its methods on the engine's goroutine.
 type Playback struct {
-	sound             *soundBuffer
+	sound *soundBuffer
+	// by is the Sound that started it.
+	by                *Sound
 	id                uint32
 	ended, paused     *Signal[bool]
 	volume, rate, pan float32
@@ -92,10 +94,12 @@ func (p *Playback) Stop() {
 }
 
 func (p *Playback) finish() {
-	delete(p.sound.playbacks, p.id)
-	p.sound = nil
+	b := p.sound
+	delete(b.playbacks, p.id)
+	p.sound, p.by = nil, nil
 	if p.paused != nil {
 		p.paused.Set(false)
 	}
 	p.ended.Set(true)
+	b.settle()
 }

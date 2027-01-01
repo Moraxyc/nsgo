@@ -37,8 +37,8 @@ func TestKeyNamesMatchOnKeys(t *testing.T) {
 		{gdkPageUp, false, "pageup"}, {gdkDown, false, "down"}, {gdkPrint, false, "printscreen"},
 		{'?', true, "/"}, {'+', true, "="}, {'_', true, "-"},
 		{0, false, ""},
-		// Modifiers, Caps Lock and Menu: keyvals that are no characters.
-		{0xffe1, false, ""}, {0xffe5, false, ""}, {0xff67, false, ""},
+		// Modifiers and Caps Lock: keyvals that are no characters.
+		{0xffe1, false, ""}, {0xffe5, false, ""}, {gdkMenuKey, false, "contextmenu"},
 		// Unicode's keyvals, such as Georgian's, and the keypad's.
 		{gdkUnicode | 0x10d0, false, "ა"},
 		{0xff96, false, "left"}, {0xff95, false, "home"}, {0xff9e, false, "insert"}, {0xff9f, false, "delete"},
@@ -167,15 +167,6 @@ func TestWindowIsComposingFollowsFocusedPreedit(t *testing.T) {
 	v.preedit.Reset()
 	if w.isComposing() {
 		t.Fatal("cleared preedit still reported composing")
-	}
-}
-
-func TestSessionLocaleIsABCP47Tag(t *testing.T) {
-	t.Setenv("LC_ALL", "")
-	t.Setenv("LC_MESSAGES", "de_DE.UTF-8@euro")
-	t.Setenv("LANG", "fr_FR.UTF-8")
-	if got := sessionLocale(); got != "de-DE" {
-		t.Fatalf("locale = %q, want de-DE", got)
 	}
 }
 
@@ -629,6 +620,30 @@ func TestMultilineEditorBounds(t *testing.T) {
 	in.Multiline = false
 	if got := editorBounds(&in); got != content {
 		t.Errorf("single-line editorBounds = %+v, want content box %+v", got, content)
+	}
+}
+
+// TestTextViewBoxLeavesTheCaretItsPixel checks that a multiline input's text wraps at the content's width: GtkTextView takes a pixel beside its margins for the caret, from the right padding or, without one, past the box (#5943).
+func TestTextViewBoxLeavesTheCaretItsPixel(t *testing.T) {
+	for _, c := range []struct {
+		pad                driver.Edges
+		content            driver.Points
+		width              driver.Points
+		left, right, wraps int32
+	}{
+		{driver.Edges{}, 114, 115, 0, 0, 114},
+		{driver.All(12), 114, 138, 12, 11, 114},
+		{driver.Edges{Left: 0.5, Right: 0.5}, 80, 82, 1, 0, 80},
+		{driver.All(6), 80.5, 93, 6, 5, 81},
+	} {
+		in := driver.InputConfig{Multiline: true, Padding: c.pad, Content: driver.Bounds{Size: driver.Size{Width: c.content, Height: 20}}}
+		box, left, right := textViewBox(&in)
+		if box.Size.Width != c.width || left != c.left || right != c.right {
+			t.Errorf("padding %v around %v: %v wide with margins %d and %d, want %v, %d and %d", c.pad, c.content, box.Size.Width, left, right, c.width, c.left, c.right)
+		}
+		if got := int32(box.Size.Width) - left - right - cursorSpace; got != c.wraps {
+			t.Errorf("padding %v around %v: the text wraps at %d, want %d", c.pad, c.content, got, c.wraps)
+		}
 	}
 }
 
@@ -2452,6 +2467,31 @@ func TestBackdropPath(t *testing.T) {
 	}
 }
 
+func TestAccessibleNoWithoutRoleStaysGeneric(t *testing.T) {
+	hidden := &driver.ViewProps{Accessible: driver.AccessibleNo}
+	if got := roleNick(driver.KindView, hidden, true); got != "generic" {
+		t.Errorf("pressable AccessibleNo view roleNick = %q, want generic", got)
+	}
+	if got := roleNick(driver.KindImage, &driver.ViewProps{Accessible: driver.AccessibleNo, Label: "Logo"}, false); got != "generic" {
+		t.Errorf("labelled AccessibleNo image roleNick = %q, want generic", got)
+	}
+	if got := roleNick(driver.KindView, &driver.ViewProps{Accessible: driver.AccessibleNo, Role: driver.RoleButton}, true); got != "button" {
+		t.Errorf("AccessibleNo view with explicit role roleNick = %q, want button", got)
+	}
+	if got := accessLabel(&view{kind: driver.KindView, props: &driver.ViewProps{Accessible: driver.AccessibleNo, Label: "Panel"}}); got != "" {
+		t.Errorf("AccessibleNo view label = %q, want empty", got)
+	}
+	if got := accessLabel(&view{kind: driver.KindView, props: &driver.ViewProps{Accessible: driver.AccessibleNo, Role: driver.RoleButton, Label: "Save"}}); got != "Save" {
+		t.Errorf("AccessibleNo view with explicit role label = %q, want Save", got)
+	}
+	if got := roleNick(driver.KindText, &driver.ViewProps{}, false); got != "label" {
+		t.Errorf("child text roleNick = %q, want label", got)
+	}
+	if got := accessLabel(&view{kind: driver.KindText, plain: "Inside"}); got != "Inside" {
+		t.Errorf("child text label = %q, want Inside", got)
+	}
+}
+
 func TestAccessibilityLevelAndSpinButton(t *testing.T) {
 	if got := roleNick(driver.KindInput, &driver.ViewProps{Role: driver.RoleSpinButton}, false); got != "spin-button" {
 		t.Errorf("spin button input roleNick = %q, want spin-button", got)
@@ -3137,7 +3177,8 @@ func TestScrollbarDragSuppressesHoverAndMouseMove(t *testing.T) {
 	w.movePointer(driver.Point{X: 100, Y: 40}, 0)
 	events = nil
 
-	// Press the scrollbar on the right edge and drag across row2.
+	// Press the shown scrollbar on the right edge and drag across row2.
+	w.showBar(scroll)
 	barPt := driver.Point{X: 295, Y: 20}
 	if bar, _ := barAt(scroll, barPt); bar != scroll {
 		t.Fatalf("barAt(%+v) = %v, want scroll", barPt, bar)

@@ -5,6 +5,7 @@ package web
 import (
 	_ "embed"
 	"encoding/binary"
+	"errors"
 	"math"
 	"slices"
 	"syscall/js"
@@ -1325,4 +1326,109 @@ func TestWebAudioSoundStartsAtItsOffset(t *testing.T) {
 		t.Fatalf("voices %+v, want playback 1 alone, 0.25 s in", a.voices)
 	}
 	a.handle(1, &driver.AudioRequest{Command: driver.AudioStop})
+}
+
+// A URL whose file changed plays its new audio after Replace, past the browser's HTTP cache, while a loop of the old one plays on; a hundred replacements leave one decoded sound.
+func TestWebAudioReplace(t *testing.T) {
+	global, doc := js.Global(), js.Global().Get("document")
+	mount := doc.Call("createElement", "div")
+	mount.Set("id", "nsgo-audio-replace-test")
+	setStyle(mount, map[string]string{"width": "200px", "height": "200px"})
+	doc.Get("body").Call("appendChild", mount)
+	defer mount.Call("remove")
+
+	file, status := audioWAV(time.Second), 200
+	var modes []string
+	fetch := global.Get("fetch")
+	mock := js.FuncOf(func(_ js.Value, args []js.Value) any {
+		mode := "default"
+		if cache := args[1].Get("cache"); cache.Type() == js.TypeString {
+			mode = cache.String()
+		}
+		modes = append(modes, mode)
+		return global.Get("Promise").Call("resolve", global.Get("Response").New(audioBytes(file), map[string]any{"status": status}))
+	})
+	global.Set("fetch", mock)
+	defer func() { global.Set("fetch", fetch); mock.Release() }()
+
+	source := core.AudioSource{URI: "https://example.com/cue.wav"}
+	var scope *core.Scope
+	var sound *core.Sound
+	var old, fresh *core.Playback
+	s := open(func(cx *core.Scope) core.Node {
+		scope = cx
+		cx.LoadSound(source, func(loaded *core.Sound, err error) {
+			if err != nil {
+				t.Errorf("load: %v", err)
+			}
+			sound = loaded
+		})
+		return core.View{
+			Style:   core.Style{Width: core.Pt(100), Height: core.Pt(100)},
+			OnPress: func(core.PressEvent) { old = sound.Play(core.SoundVoice{Loop: true, Muted: true}) },
+		}
+	}, Options{Mount: "#nsgo-audio-replace-test"}, nil)
+	defer s.engine.Close()
+	audioWait(t, "the sound to load", func() bool { return sound != nil })
+	if err := (&testSurface{s: s}).Press(driver.Point{X: 20, Y: 20}, 0, driver.Modifiers{}); err != nil {
+		t.Fatal(err)
+	}
+	audioWait(t, "the old loop", func() bool { return len(s.audio.voices) == 1 })
+	replace := func() (err error) {
+		t.Helper()
+		answered := false
+		scope.Post(func() { sound.Replace(source, func(e error) { answered, err = true, e }) })
+		audioWait(t, "Replace to answer", func() bool { return answered })
+		return err
+	}
+
+	status = 404
+	if err := replace(); !errors.Is(err, core.AudioNetwork) {
+		t.Fatalf("replacing with a missing file: %v", err)
+	}
+	status = 200
+	good := file
+	file = []byte("not audio")
+	if err := replace(); !errors.Is(err, core.AudioDecode) {
+		t.Fatalf("replacing with a broken file: %v", err)
+	}
+	if len(s.audio.sounds) != 1 || sound.Duration() != time.Second || old.Ended() {
+		t.Fatalf("a failed replacement changed the sound: %d decoded, %v long", len(s.audio.sounds), sound.Duration())
+	}
+	file = audioWAV(2 * time.Second)
+	if err := replace(); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"default", "no-cache", "no-cache", "no-cache"}; !slices.Equal(modes, want) {
+		t.Fatalf("cache modes %v, want %v", modes, want)
+	}
+	scope.Post(func() { fresh = sound.Play(core.SoundVoice{Loop: true, Muted: true}) })
+	audioWait(t, "both loops", func() bool { return len(s.audio.voices) == 2 })
+	length := func(i int) time.Duration { return mediaTime(s.audio.voices[i].buffer.Get("duration")) }
+	if length(0) != time.Second || length(1) != 2*time.Second || len(s.audio.sounds) != 2 || old.Ended() {
+		t.Fatalf("the loops play %v and %v of %d sounds", length(0), length(1), len(s.audio.sounds))
+	}
+	scope.Post(old.Stop)
+	audioWait(t, "the old audio to go", func() bool { return len(s.audio.sounds) == 1 && len(s.audio.voices) == 1 })
+	if fresh.Ended() {
+		t.Fatal("the old loop took the new one with it")
+	}
+
+	file = good
+	most := 0
+	for i := range 100 {
+		if err := replace(); err != nil {
+			t.Fatalf("replacement %d: %v", i, err)
+		}
+		most = max(most, len(s.audio.sounds))
+		scope.Post(func() {
+			fresh.Stop()
+			fresh = sound.Play(core.SoundVoice{Loop: true, Muted: true})
+		})
+		audioWait(t, "the old audio to go", func() bool { return len(s.audio.sounds) == 1 && len(s.audio.voices) == 1 })
+	}
+	t.Logf("at most %d sounds decoded over 100 replacements", most)
+	if most > 2 {
+		t.Fatalf("%d sounds were decoded at once, want the old and the new", most)
+	}
 }

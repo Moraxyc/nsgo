@@ -23,7 +23,7 @@ curl -fsSL https://github.com/me/hello/releases/latest/download/install.sh | sh 
 irm https://github.com/me/hello/releases/latest/download/install.ps1 | iex         # Windows
 ```
 
-Skrip memeriksa checksum, lalu memakai disk image, pengelola paket Linux, atau installer Windows senyap. `HELLO_VERSION=1.1.0` (nama aplikasi Anda dalam huruf kapital) memilih rilis.
+Skrip memeriksa checksum, lalu memakai disk image, pengelola paket Linux, atau installer Windows senyap. `HELLO_VERSION=1.1.0` (nama aplikasi Anda dalam huruf kapital) memilih rilis. Skrip ini mencakup setiap sistem desktop di `build.targets`, jadi bila beberapa mesin masing-masing membangun sebagian dengan `-target`, unggah skrip dari salah satunya saja.
 
 ## Menerbitkan di itch.io
 

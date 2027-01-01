@@ -62,7 +62,7 @@ row.Reveal(core.RevealOptions{Vertical: core.ScrollAlignCenter, Animated: true})
 
 A control the app draws to scroll the view, such as its own scroll bar, brackets the user's drag with `BeginScrollDrag` and `EndScrollDrag`, so `OnScrollDragStart`, `OnScrollDragEnd` and `OnScrollEnd` run as they do for the platform's scroll bar. `base.Scrollbar` does this.
 
-`AnchorContent` keeps the reader's place when content is added above, as when older chat messages load. Set `NoScrollAnchor` on a `View` to keep it and its subtree out of that anchor choice.
+`AnchorContent` keeps the reader's place when content is added above, as when older chat messages load. Set `AnchorContentPastStart` to leave a scroll view resting at its start alone, so content added there shows instead. Set `NoScrollAnchor` on a `View` to keep it and its subtree out of that anchor choice.
 
 For virtualized views whose content exceeds safe 32-bit float or browser DOM heights, set `VirtualRange` to map the scroll bar across `[0, Total]` from `Origin + Offset` while keeping the scroll view's own scrolling 1:1 over a bounded sliding window, and handle scroll bar drags in `OnVirtualScroll`. Supported on macOS, Windows, Linux, the web and custom `ScrollbarMaker` bars.
 

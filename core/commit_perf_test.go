@@ -377,3 +377,217 @@ func TestIsDefaultViewStyleCoversEveryStyleField(t *testing.T) {
 		}
 	}
 }
+
+// TestBindStyleZeroDynamicAndEffectsReuse verifies that StyleFunc returning
+// Style{} leaves n.dyn nil until non-zero, and sibling views with identical
+// resolved gradients/shadows share cached *driver.Effects and *driver.ViewStyle
+// cleanly under CheckCommits.
+func TestBindStyleZeroDynamicAndEffectsReuse(t *testing.T) {
+	var selected *Signal[int]
+	var cardRefs [4]Ref
+	grad := LinearGradient(135, ColorAccent.WithAlpha(0.14), Transparent)
+	shadow := []BoxShadow{{Offset: Point{Y: 2}, Blur: 8, Color: RGBA(0, 0.12)}}
+
+	_, tree := newPerfTestTree(t, Size{Width: 400, Height: 400}, true, func(cx *Scope) Node {
+		selected = NewSignal(cx, 0)
+		kids := make([]Node, len(cardRefs))
+		for i := range kids {
+			idx := i
+			kids[i] = View{
+				Ref: &cardRefs[idx],
+				Style: Style{
+					Height:       Pt(40),
+					CornerRadius: 8,
+					Gradients:    []Gradient{grad},
+					Shadows:      shadow,
+				},
+				StyleFunc: func() Style {
+					if selected.Get() == idx {
+						return Style{BorderWidth: 1, BorderColor: ColorAccent}
+					}
+					return Style{}
+				},
+			}
+		}
+		return View{Style: Style{Width: Pt(400)}, Children: kids}
+	})
+
+	if cardRefs[0].n.dyn == nil {
+		t.Fatal("selected card 0 should have non-nil dyn")
+	}
+	for i := 1; i < len(cardRefs); i++ {
+		if cardRefs[i].n.dyn != nil {
+			t.Fatalf("unselected card %d with zero StyleFunc allocated dyn", i)
+		}
+	}
+	if cardRefs[1].n.sent.viewStyle.Effects == nil {
+		t.Fatal("expected resolved Effects on card 1")
+	}
+	if cardRefs[1].n.sent.viewStyle.Effects != cardRefs[2].n.sent.viewStyle.Effects {
+		t.Fatal("sibling cards with identical gradient/shadow did not share cached Effects")
+	}
+	if cardRefs[1].n.sent.viewStyle != cardRefs[2].n.sent.viewStyle {
+		t.Fatal("sibling cards with identical ViewStyle did not share cached ViewStyle")
+	}
+
+	// Toggle selection across cards and verify CheckCommits stays clean.
+	for step := 1; step <= 6; step++ {
+		selected.Set(step % len(cardRefs))
+		if b := tree.Commit(); b == nil {
+			t.Fatalf("step %d: expected non-nil MountBatch", step)
+		}
+	}
+	if b := tree.Commit(); b != nil {
+		t.Fatalf("idle commit returned %d items, want nil", len(b.Items))
+	}
+}
+
+// TestRefBeforeParityAndZeroAllocs verifies LCA-based Ref.Before matches
+// root-path ordering across siblings, nested subtrees, ancestor/descendant
+// pairs, same-node, unmounted refs, and allocates 0 B in steady state.
+func TestRefBeforeParityAndZeroAllocs(t *testing.T) {
+	var rootRef, aRef, a1Ref, a2Ref, bRef, b1Ref, unmounted Ref
+	_, _ = newPerfTestTree(t, Size{Width: 400, Height: 300}, true, func(*Scope) Node {
+		return View{
+			Ref: &rootRef,
+			Children: []Node{
+				View{
+					Ref: &aRef,
+					Children: []Node{
+						View{Ref: &a1Ref},
+						View{Ref: &a2Ref},
+					},
+				},
+				View{
+					Ref: &bRef,
+					Children: []Node{
+						View{Ref: &b1Ref},
+					},
+				},
+			},
+		}
+	})
+
+	ordered := []*Ref{&aRef, &a1Ref, &a2Ref, &bRef, &b1Ref}
+	for i := range ordered {
+		for j := range ordered {
+			want := i < j
+			if got := ordered[i].Before(ordered[j]); got != want {
+				t.Fatalf("ordered[%d].Before(ordered[%d]) = %v, want %v", i, j, got, want)
+			}
+		}
+		if ordered[i].Before(&unmounted) || unmounted.Before(ordered[i]) {
+			t.Fatalf("unmounted ref comparison with ordered[%d] should be false", i)
+		}
+		if !rootRef.Before(ordered[i]) || ordered[i].Before(&rootRef) {
+			t.Fatalf("ancestor ref comparison with ordered[%d] mismatch", i)
+		}
+	}
+	if allocs := testing.AllocsPerRun(50, func() {
+		if !a1Ref.Before(&b1Ref) || b1Ref.Before(&a1Ref) || !aRef.Before(&a2Ref) {
+			t.Fatal("unexpected Before result")
+		}
+	}); allocs != 0 {
+		t.Fatalf("Ref.Before allocated %.1f allocs/run, want 0", allocs)
+	}
+}
+
+// TestRestyleStateStyleFastPath verifies views with state styles share their
+// interned base Style at rest and transition cleanly when states activate.
+func TestRestyleStateStyleFastPath(t *testing.T) {
+	var selected, disabled *Signal[bool]
+	var btnRef, childRef Ref
+	hoverStyle := Style{Background: RGB(0x224466)}
+	selectedStyle := Style{Background: RGB(0x115599)}
+	disabledStyle := Style{Opacity: Alpha(0.4)}
+	groupHover := GroupStyle{Name: "card", Hover: &hoverStyle}
+
+	_, tree := newPerfTestTree(t, Size{Width: 400, Height: 200}, true, func(cx *Scope) Node {
+		selected = NewSignal(cx, false)
+		disabled = NewSignal(cx, false)
+		return View{
+			Ref:      &btnRef,
+			Selected: selected.Get,
+			Disabled: disabled.Get,
+			Style: Style{
+				Group:      "card",
+				Width:      Pt(120),
+				Height:     Pt(32),
+				Background: RGB(0x112233),
+				Hover:      &hoverStyle,
+				Selected:   &selectedStyle,
+				Disabled:   &disabledStyle,
+			},
+			Children: []Node{
+				View{
+					Ref: &childRef,
+					Style: Style{
+						Width:      Pt(20),
+						Height:     Pt(20),
+						GroupStyle: &groupHover,
+					},
+				},
+			},
+		}
+	})
+
+	if btnRef.n.style != btnRef.n.base {
+		t.Fatal("resting view with state styles should share n.base directly")
+	}
+	if childRef.n.style != childRef.n.base {
+		t.Fatal("resting group-styled child should share n.base directly")
+	}
+
+	selected.Set(true)
+	tree.Commit()
+	if btnRef.n.style.Background != selectedStyle.Background {
+		t.Fatalf("selected background = %#x, want %#x", btnRef.n.style.Background, selectedStyle.Background)
+	}
+
+	disabled.Set(true)
+	tree.Commit()
+	if btnRef.n.style.Opacity != disabledStyle.Opacity || btnRef.n.style.Background != RGB(0x112233) {
+		t.Fatalf("disabled view should drop Selected background and apply Disabled opacity")
+	}
+
+	selected.Set(false)
+	disabled.Set(false)
+	tree.Commit()
+	if btnRef.n.style != btnRef.n.base {
+		t.Fatal("view returned to rest should share n.base again")
+	}
+}
+
+func TestListKeptIntoSingleElementFastPath(t *testing.T) {
+	cases := []struct {
+		name             string
+		oldKeys, newKeys []any
+		at, rem, ins     int
+		wantKept         map[int]int
+	}{
+		{"single_removed_kept", []any{"a", "b", "c"}, []any{"a", "x", "b", "y", "c"}, 1, 1, 3, map[int]int{1: 2}},
+		{"single_removed_gone", []any{"a", "b", "c"}, []any{"a", "x", "y", "c"}, 1, 1, 2, nil},
+		{"single_inserted_kept", []any{"a", "x", "b", "y", "c"}, []any{"a", "b", "c"}, 1, 3, 1, map[int]int{2: 1}},
+		{"single_inserted_new", []any{"a", "x", "y", "c"}, []any{"a", "z", "c"}, 1, 2, 1, nil},
+	}
+	var in map[any]int
+	var buf []int32
+	for _, tc := range cases {
+		var kept keptIndex
+		kept, in, buf = listKeptInto(tc.oldKeys, tc.newKeys, tc.at, tc.rem, tc.ins, in, buf)
+		want := listKept(tc.oldKeys, tc.newKeys, tc.at, tc.rem, tc.ins)
+		if !reflect.DeepEqual(want, tc.wantKept) {
+			t.Fatalf("%s: reference listKept=%v, want %v", tc.name, want, tc.wantKept)
+		}
+		if kept.count != len(want) {
+			t.Fatalf("%s: kept.count=%d, want %d", tc.name, kept.count, len(want))
+		}
+		for i := tc.at; i < tc.at+tc.rem; i++ {
+			gotTo, gotOK := kept.get(i)
+			wantTo, wantOK := want[i]
+			if gotOK != wantOK || gotTo != wantTo {
+				t.Fatalf("%s: kept.get(%d) = (%d,%v), want (%d,%v)", tc.name, i, gotTo, gotOK, wantTo, wantOK)
+			}
+		}
+	}
+}

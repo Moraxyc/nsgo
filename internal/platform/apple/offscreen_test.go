@@ -6,6 +6,8 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"os"
+	"os/exec"
 	"runtime"
 	"testing"
 	"unsafe"
@@ -107,6 +109,16 @@ func readCGImageRGBA(img uintptr) *image.RGBA {
 	Release(ctx)
 	runtime.KeepAlive(out)
 	return out
+}
+
+// TestRasterizeDrawingFirst draws a menu's icon in a process that has drawn nothing yet, where Core Graphics' functions were not loaded.
+func TestRasterizeDrawingFirst(t *testing.T) {
+	if runtime.GOOS == "ios" {
+		t.Skip("an app cannot start a second process of itself")
+	}
+	if out, err := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestRasterizeDrawing$").CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
 }
 
 func TestRasterizeDrawing(t *testing.T) {

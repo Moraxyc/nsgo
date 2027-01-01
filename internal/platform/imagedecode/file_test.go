@@ -158,8 +158,8 @@ func buildFileTestAPNG(t *testing.T, frames, plays uint32) []byte {
 		byte(plays >> 24), byte(plays >> 16), byte(plays >> 8), byte(plays),
 	}
 	for _, c := range chunks {
-		writePNGChunk(&out, c.typ, c.data)
-		if c.typ == "IHDR" {
+		writePNGChunk(&out, c.Type, c.Data)
+		if c.Type == "IHDR" {
 			writePNGChunk(&out, "acTL", actl)
 		}
 	}

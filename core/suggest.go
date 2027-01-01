@@ -4,8 +4,6 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
-
-	"github.com/nsgo-dev/nsgo/internal/driver"
 )
 
 // SuggestTrigger is a text that starts a query, such as "@" for mentions or "/" for commands.
@@ -135,6 +133,31 @@ func (s *Suggest) Accept(text string) {
 	s.value, s.selection = value, TextRange{Start: caret, End: caret}
 	s.dismissed = s.from
 	s.close()
+	s.edit(value)
+}
+
+// Insert puts text before the trigger and leaves the query open, the caret where it is in it, so that a list can take several rows for one query. The query goes on while text ends in what may precede the trigger, such as a space. It changes the field as Accept does, and is Accept when SuggestOptions.OnAccept is set, as that editor places the caret itself.
+func (s *Suggest) Insert(text string) {
+	if !s.Open() || text == "" {
+		return
+	}
+	if s.opts.OnAccept != nil {
+		s.Accept(text)
+		return
+	}
+	start := UTF16Offset(s.value, s.from)
+	if start < 0 || start > len(s.value) {
+		return
+	}
+	value, by := s.value[:start]+text+s.value[start:], UTF16Len(text)
+	s.selection = TextRange{Start: s.selection.Start + by, End: s.selection.End + by}
+	s.edit(value)
+	s.update()
+}
+
+// edit gives the field value and the selection the Suggest has for it.
+func (s *Suggest) edit(value string) {
+	s.value = value
 	t, n := s.t, s.n
 	if n == nil || n.deleted || n.input == nil {
 		return
@@ -148,7 +171,7 @@ func (s *Suggest) Accept(text string) {
 		n.h.change(value)
 	}
 	// After the value, which the commit sends before its commands.
-	t.commands = append(t.commands, driver.MountItem{Kind: driver.ItemSelection, ID: n.id, Selection: s.selection})
+	t.selectText(n, s.selection)
 	t.changed = true
 }
 

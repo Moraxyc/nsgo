@@ -2,7 +2,7 @@ package hlsl
 
 import (
 	"fmt"
-	"go/constant"
+	"strconv"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/internal/shaderir"
@@ -19,17 +19,40 @@ type storageRef struct {
 	offset  int
 }
 
+func (r storageRef) writeAddress(out *strings.Builder) {
+	if r.dynamic == "" {
+		writeInt(out, r.offset)
+		out.WriteByte('u')
+		return
+	}
+	if r.offset == 0 {
+		out.WriteString(r.dynamic)
+		return
+	}
+	out.WriteByte('(')
+	out.WriteString(r.dynamic)
+	out.WriteString(" + ")
+	writeInt(out, r.offset)
+	out.WriteString("u)")
+}
+
 func (r storageRef) address() string {
 	if r.dynamic == "" {
-		return fmt.Sprintf("%du", r.offset)
+		return strconv.Itoa(r.offset) + "u"
 	}
 	if r.offset == 0 {
 		return r.dynamic
 	}
-	return fmt.Sprintf("(%s + %du)", r.dynamic, r.offset)
+	var sb strings.Builder
+	sb.Grow(len(r.dynamic) + 12)
+	r.writeAddress(&sb)
+	return sb.String()
 }
 
 func (w *pipeWriter) storageRef(e shaderir.Expr, env *blockEnv) (storageRef, bool) {
+	if !w.hasRawBindings {
+		return storageRef{}, false
+	}
 	switch e.Type {
 	case shaderir.BindingVariable:
 		if e.Index >= 0 && e.Index < len(w.p.Bindings) && e.Index < len(w.rawBindings) && w.rawBindings[e.Index] {
@@ -60,12 +83,18 @@ func (w *pipeWriter) storageRef(e shaderir.Expr, env *blockEnv) (storageRef, boo
 		stride := r.typ.StorageStride()
 		idx := e.Exprs[1]
 		if idx.Type == shaderir.NumberExpr {
-			if i, exact := constant.Int64Val(idx.Const); exact {
+			if i, exact := idx.Const.Int64(); exact {
 				r.offset += int(i) * stride
 				return r, true
 			}
 		}
-		term := fmt.Sprintf("uint(%s) * %du", w.emitExpr(idx, env), stride)
+		var termBuf strings.Builder
+		termBuf.WriteString("uint(")
+		w.writeExpr(&termBuf, &idx, env)
+		termBuf.WriteString(") * ")
+		writeInt(&termBuf, stride)
+		termBuf.WriteByte('u')
+		term := termBuf.String()
 		if r.dynamic == "" {
 			r.dynamic = term
 		} else {
@@ -80,30 +109,59 @@ func storageMatrixColumn(t shaderir.Type) shaderir.Type {
 	return shaderir.Type{Main: shaderir.VectorOf(shaderir.Float, t.MatrixRows())}
 }
 
-func (w *pipeWriter) storageLoad(r storageRef) string {
+func (w *pipeWriter) writeStorageLoad(out *strings.Builder, r storageRef) {
 	t := r.typ
 	if t.Main == shaderir.Struct || t.Main == shaderir.Array || t.IsMatrix() {
-		call := fmt.Sprintf("%s(%s)", w.storageHelper(r.binding, t), r.address())
+		helper := w.storageHelper(r.binding, t)
 		if t.Main == shaderir.Array {
-			return fmt.Sprintf("(%s).v", call)
+			out.WriteByte('(')
+			out.WriteString(helper)
+			out.WriteByte('(')
+			r.writeAddress(out)
+			out.WriteString(")).v")
+			return
 		}
-		return call
+		out.WriteString(helper)
+		out.WriteByte('(')
+		r.writeAddress(out)
+		out.WriteByte(')')
+		return
 	}
 	suffix := [...]string{"", "", "2", "3", "4"}[max(t.VectorElementCount(), 1)]
-	load := fmt.Sprintf("B%d.Load%s(%s)", r.binding, suffix, r.address())
+	writeLoad := func() {
+		out.WriteByte('B')
+		writeInt(out, r.binding)
+		out.WriteString(".Load")
+		out.WriteString(suffix)
+		out.WriteByte('(')
+		r.writeAddress(out)
+		out.WriteByte(')')
+	}
 	switch t.Scalar() {
 	case shaderir.Float:
-		return "asfloat(" + load + ")"
+		out.WriteString("asfloat(")
+		writeLoad()
+		out.WriteByte(')')
 	case shaderir.Int:
-		return "asint(" + load + ")"
+		out.WriteString("asint(")
+		writeLoad()
+		out.WriteByte(')')
 	case shaderir.Uint:
-		return load
+		writeLoad()
 	case shaderir.Bool:
-		return "(" + load + " != 0u)"
+		out.WriteByte('(')
+		writeLoad()
+		out.WriteString(" != 0u)")
 	default:
 		w.storageErr = fmt.Errorf("hlsl: cannot load %s from a read-only storage buffer", t.String())
-		return ""
 	}
+}
+
+func (w *pipeWriter) storageLoad(r storageRef) string {
+	var sb strings.Builder
+	sb.Grow(32)
+	w.writeStorageLoad(&sb, r)
+	return sb.String()
 }
 
 type storageHelperKey struct {
@@ -123,38 +181,68 @@ func (w *pipeWriter) storageHelper(binding int, t shaderir.Type) string {
 	if name, ok := w.storageHelpers[key]; ok {
 		return name
 	}
-	name := fmt.Sprintf("__load_B%d_%d", binding, len(w.storageHelpers))
+	name := "__load_B" + strconv.Itoa(binding) + "_" + strconv.Itoa(len(w.storageHelpers))
+	if w.storageHelpers == nil {
+		w.storageHelpers = map[storageHelperKey]string{}
+	}
 	w.storageHelpers[key] = name
 	typ := w.typeStr(t)
 	retTyp := typ
 	if t.Main == shaderir.Array {
 		retTyp = w.arrayReturnStruct(t)
 	}
-	lines := []string{fmt.Sprintf("%s %s(uint at) {", retTyp, name)}
+	// Buffer this helper separately so nested helpers emit into w.storageFuncsBuf first.
+	var sb strings.Builder
+	sb.Grow(128)
+	sb.WriteString(retTyp)
+	sb.WriteByte(' ')
+	sb.WriteString(name)
+	sb.WriteString("(uint at) {\n")
 	switch {
 	case t.Main == shaderir.Struct:
-		lines = append(lines, fmt.Sprintf("\t%s value = (%s)0;", typ, typ))
+		sb.WriteByte('\t')
+		sb.WriteString(typ)
+		sb.WriteString(" value = (")
+		sb.WriteString(typ)
+		sb.WriteString(")0;\n")
 		for i, field := range t.Sub {
 			r := storageRef{binding: binding, typ: field, dynamic: "at", offset: t.StorageStructFieldOffset(i)}
-			lines = append(lines, fmt.Sprintf("\tvalue.M%d = %s;", i, w.storageLoad(r)))
+			sb.WriteString("\tvalue.M")
+			writeInt(&sb, i)
+			sb.WriteString(" = ")
+			w.writeStorageLoad(&sb, r)
+			sb.WriteString(";\n")
 		}
-		lines = append(lines, "\treturn value;")
+		sb.WriteString("\treturn value;\n")
 	case t.Main == shaderir.Array:
 		elem := t.Sub[0]
-		r := storageRef{binding: binding, typ: elem, dynamic: fmt.Sprintf("at + i * %du", elem.StorageStride())}
-		lines = append(lines, fmt.Sprintf("\t%s value = (%s)0;", retTyp, retTyp),
-			fmt.Sprintf("\tfor (uint i = 0u; i < %du; ++i) {", t.Length),
-			"\t\tvalue.v[i] = "+w.storageLoad(r)+";", "\t}", "\treturn value;")
+		r := storageRef{binding: binding, typ: elem, dynamic: "at + i * " + strconv.Itoa(elem.StorageStride()) + "u"}
+		sb.WriteByte('\t')
+		sb.WriteString(retTyp)
+		sb.WriteString(" value = (")
+		sb.WriteString(retTyp)
+		sb.WriteString(")0;\n\tfor (uint i = 0u; i < ")
+		writeInt(&sb, t.Length)
+		sb.WriteString("u; ++i) {\n\t\tvalue.v[i] = ")
+		w.writeStorageLoad(&sb, r)
+		sb.WriteString(";\n\t}\n\treturn value;\n")
 	case t.IsMatrix():
 		col := storageMatrixColumn(t)
-		parts := make([]string, t.MatrixCols())
-		for i := range parts {
-			parts[i] = w.storageLoad(storageRef{binding: binding, typ: col, dynamic: "at", offset: i * col.StorageStride()})
+		sb.WriteString("\treturn transpose(float")
+		writeInt(&sb, t.MatrixCols())
+		sb.WriteByte('x')
+		writeInt(&sb, t.MatrixRows())
+		sb.WriteByte('(')
+		for i := range t.MatrixCols() {
+			if i > 0 {
+				sb.WriteString(", ")
+			}
+			w.writeStorageLoad(&sb, storageRef{binding: binding, typ: col, dynamic: "at", offset: i * col.StorageStride()})
 		}
-		// HLSL constructors take rows, WGSL stores columns.
-		lines = append(lines, fmt.Sprintf("\treturn transpose(float%dx%d(%s));", t.MatrixCols(), t.MatrixRows(), strings.Join(parts, ", ")))
+		sb.WriteString("));\n")
 	}
-	w.storageFuncs = append(w.storageFuncs, append(lines, "}", "")...)
+	sb.WriteString("}\n\n")
+	w.storageFuncsBuf.WriteString(sb.String())
 	return name
 }
 
@@ -234,7 +322,7 @@ func (w *pipeWriter) emitStorageAssignExpr(indent string, lhs shaderir.Expr, rhs
 		elemRef.typ = shaderir.Type{Main: baseRef.typ.Scalar()}
 		idx := lhs.Exprs[1]
 		if idx.Type == shaderir.NumberExpr {
-			if i, exact := constant.Int64Val(idx.Const); exact {
+			if i, exact := idx.Const.Int64(); exact {
 				elemRef.offset += int(i) * 4
 				return []string{fmt.Sprintf("%s%s;", indent, w.storageStoreExpr(elemRef, rhsExpr))}, true
 			}
@@ -295,6 +383,9 @@ func (w *pipeWriter) storageStoreHelper(binding int, t shaderir.Type) string {
 		return name
 	}
 	name := fmt.Sprintf("__store_B%d_%d", binding, len(w.storageHelpers))
+	if w.storageHelpers == nil {
+		w.storageHelpers = map[storageHelperKey]string{}
+	}
 	w.storageHelpers[key] = name
 	typ := w.typeStr(t)
 	lines := []string{fmt.Sprintf("void %s(uint at, %s value) {", name, typ)}
@@ -318,6 +409,10 @@ func (w *pipeWriter) storageStoreHelper(binding int, t shaderir.Type) string {
 			lines = append(lines, fmt.Sprintf("\t%s;", w.storageStoreExpr(r, fmt.Sprintf("transpose(value)[%d]", i))))
 		}
 	}
-	w.storageFuncs = append(w.storageFuncs, append(lines, "}", "")...)
+	for _, l := range lines {
+		w.storageFuncsBuf.WriteString(l)
+		w.storageFuncsBuf.WriteByte('\n')
+	}
+	w.storageFuncsBuf.WriteString("}\n\n")
 	return name
 }

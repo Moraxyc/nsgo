@@ -5,12 +5,17 @@ import java.util.Deque;
 
 public class Handler {
     private static final Deque<Runnable> queue = new ArrayDeque<>();
+    public static boolean runImmediately;
 
     public Handler(Looper looper) {}
 
     private static final Deque<Runnable> delayed = new ArrayDeque<>();
 
     public boolean post(Runnable r) {
+        if (runImmediately) {
+            r.run();
+            return true;
+        }
         queue.addLast(r);
         return true;
     }

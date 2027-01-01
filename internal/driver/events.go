@@ -62,7 +62,10 @@ const (
 	// opens; Count is then the EditAction bits the field can run as it
 	// reports it (Cut and Copy with a selection, Paste with text on the
 	// clipboard, Undo and Redo as its history has them, Select All with
-	// text).
+	// text). With Keyboard, the platform's menu key or shortcut asked for
+	// it on the focused view ID, whatever its mask, once nothing took the
+	// key: a field gives Point and Page at its caret, and the engine finds
+	// the place, and the view around it that listens, for any other.
 	EventContextMenu
 	// EventPan follows an active pan: its phase (Phase), translation
 	// (Point), velocity (Velocity) and initiating device (PointerKind).
@@ -243,7 +246,7 @@ const (
 	// EventPick answers ItemPickImages or ItemTakePhoto Count with the files picked or the photo taken (Data, a []PickedFile), none when the user cancelled, and ItemScanCode Count with the code read (Data, a *ScannedCode), none when the user closed the scanner; a photo or a scan that failed says why in Text.
 	EventPick
 	// EventMenuClosed answers ItemPopupMenu Count once its menu closed,
-	// after the EventMenu of an item chosen.
+	// or view ID's ItemViewMenu (with Count == 0), after the EventMenu of an item chosen.
 	EventMenuClosed
 	// EventFiles answers ItemPickFiles Count with the files picked (Data,
 	// a []File), ItemPickDirectories Count with the folders picked (a
@@ -574,7 +577,7 @@ type Event struct {
 	Size   Size
 	// Bounds carries a surface-coordinate rectangle when an event reports one
 	// alongside Point/Page (for example an input's selection bounds on
-	// EventContextMenu).
+	// EventContextMenu, or with Keyboard the canvas node it is asked on).
 	Bounds Bounds
 	// Loaded and Total are an image's bytes loaded and expected.
 	Loaded, Total int64
@@ -621,8 +624,12 @@ type Event struct {
 	// SelectionFocus.
 	SelectionGeometry *SelectionGeometry
 
+	// Shown is the text a text field showed as the user edited it (EventChangeText), moved its selection (EventSelectionChange) or started composing (EventCompositionChange), nil on a platform that does not say. It is not the app's value while one the app set is on its way.
+	Shown *string
 	// Repeat is whether EventKeyDown's key is a held key's auto-repeat.
 	Repeat bool
+	// Keyboard is whether a key or assistive technology, on ID's element, asked for EventContextMenu.
+	Keyboard bool
 	// Composing is whether an input method is actively composing during an EventKeyDown or EventKeyUp.
 	Composing bool
 	// KeyCode is the physical position of an EventKeyDown or EventKeyUp, named as KeyboardEvent.code. It is empty when the position is unknown.
@@ -640,6 +647,9 @@ type Event struct {
 	// HasCompositionSelection is true.
 	CompositionSelection    TextRange
 	HasCompositionSelection bool
+	// CompositionReplacement is the nonempty UTF-16 range replaced at
+	// composition start in the field's original text, or zero if unspecified.
+	CompositionReplacement TextRange
 	// Insets are what system UI covers of a modal (EventModalSize).
 	Insets Edges
 	// Touches are EventTouch's fingers.
@@ -787,6 +797,20 @@ func Reach(frame Bounds, props *ViewProps, area Bounds, p Point) (self, children
 
 // ViewDragExit in EventViewDrag.Index marks a GestureChanged outside the source surface. A later change inside resumes the same session.
 const ViewDragExit = 1
+
+// ViewDragProposal is what the tree proposes for a native view drag at its
+// current point, answered by engine.Engine.DispatchViewDrag and
+// DispatchViewDragAsync.
+type ViewDragProposal uint8
+
+const (
+	// ViewDragCancel proposes cancelling the drop because no target under the pointer takes the value.
+	ViewDragCancel ViewDragProposal = iota
+	// ViewDragForbidden proposes forbidding the drop because a target under the pointer refused the value.
+	ViewDragForbidden
+	// ViewDragAccept proposes accepting the drop because a target under the pointer takes the value.
+	ViewDragAccept
+)
 
 // GesturePhase is where a gesture is in its course.
 type GesturePhase uint8

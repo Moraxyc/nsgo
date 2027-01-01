@@ -8,6 +8,8 @@ import (
 // ContextMenu opens its items about Trigger, as a secondary click or a
 // finger resting on it asks: at the pointer, or as a sheet in the touch
 // form (SetAdapt).
+//
+// As Adapt.System says, on iOS it is the system's context menu, which lifts the trigger, rounded as Style's CornerRadius, and shows the items beside it, unless the menu sets NoLongPress, Open or what hears of its opening, or holds more than the system's Menu does. A text input in the trigger opens ui's own.
 type ContextMenu struct {
 	Open                  func() bool
 	OnOpenChange          func(open bool, reason base.Reason)
@@ -36,8 +38,17 @@ func (m ContextMenu) render(cx *core.Scope, compact bool) core.Node {
 	if !sheet {
 		end = popupFaded
 	}
-	return base.ContextMenu{Open: m.Open, OnOpenChange: m.OnOpenChange, OnCancel: m.OnCancel, Disabled: m.Disabled, NoLongPress: m.NoLongPress, AnchorAt: m.AnchorAt, NoCloseOnPressOutside: m.NoCloseOnPressOutside, ConsumeOutsidePress: m.ConsumeOutsidePress, Presentation: present,
+	var ios core.IOSViewProps
+	if systemControls(cx) && m.fitsSystem() {
+		ios.ContextMenu = func() []core.MenuItem { return systemMenuItems(m.Children) }
+	}
+	return base.ContextMenu{IOS: ios, Open: m.Open, OnOpenChange: m.OnOpenChange, OnCancel: m.OnCancel, Disabled: m.Disabled, NoLongPress: m.NoLongPress, AnchorAt: m.AnchorAt, NoCloseOnPressOutside: m.NoCloseOnPressOutside, ConsumeOutsidePress: m.ConsumeOutsidePress, Presentation: present,
 		Offset: 2, Margin: 8,
 		Style: m.Style, PopupStyleFunc: popup, BackdropStyle: backdrop, EndingStyle: end,
-		Trigger: m.Trigger, Children: m.Children, TestID: m.TestID}
+		Trigger: m.Trigger, Children: checkColumn(m.Children), TestID: m.TestID}
+}
+
+// fitsSystem reports whether the system's context menu does all m asks.
+func (m ContextMenu) fitsSystem() bool {
+	return m.Open == nil && m.OnOpenChange == nil && m.OnCancel == nil && !m.NoLongPress && systemMenuFits(m.Children)
 }

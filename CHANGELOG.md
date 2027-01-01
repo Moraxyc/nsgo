@@ -34,6 +34,7 @@ NSGo 0.8.0 unifies semantic theme colors into `core.Color`, adds three-column `S
 - GPU: Refuse WGSL operators that need parentheses, such as `a && b || c`, as browsers do. (#6799, #6802 by @oneo-me)
 - GPU: Report copies between textures of different sample counts, or past their bounds, instead of clipping them. (#6699 by @oneo-me)
 - CLI: Reject `apple.info` keys NSGo writes itself, naming the setting to use instead. (#6394 by @oneo-me)
+- nsgotest: Limit `NoGPUCompute` to what WebGL 2 and GLES 3.0 share, with `EditGPUFeatures` to turn features on. (#5340 by @oneo-me)
 
 ### Added
 
@@ -83,6 +84,15 @@ NSGo 0.8.0 unifies semantic theme colors into `core.Color`, adds three-column `S
 - Targets: Add `harmonyos.orientation`/`min_sdk` and `web.brotli_quality`, and draw zigzag decorations on more targets. (#5347, #5431, #6624, #6629, #6650 by @oneo-me, @houko)
 - nsgotest: Record haptics in `App.Haptics` and show the crashed thread of a simulator app that ends in a test. (#6741, #6753 by @houko, @oneo-me)
 - nsgotest: Add `App.SetPickError`, `NSGO_TEST_TIMEOUT_SCALE`, and `nsgo test -target web -server`. (#5464, #5635, #6760, #6893, #6926 by @houko, @oneo-me)
+- Editor: Add `OnLinePress` to `DiffView` for presses on a line's text by pointer, keyboard, or screen reader. (#5530)
+- GPU: Add `NewSoftwareRendererFromConfig`, and hardware and compute renderers that can run on software adapters. (#5360, #5535 by @oneo-me)
+- GPU: Add BC4, BC5, EAC R11/RG11, 16-bit unorm, and one- and two-channel half-float textures. (#5460, #5534)
+- Android: Take files dragged in from other apps with `OnFileDrop`, and magnify text as selection handles move. (#5512, #6307 by @oneo-me)
+- Components: Add a one-row look, `Variant: chat.ComposerInline`, and `MaxLines` to `chat.Composer`. (#6095 by @oneo-me)
+- Accessibility: Tell screen readers a control's keys with `View.KeyShortcuts` and the `Shortcut` of `ui` controls. (#5828 by @oneo-me)
+- Terminal: Add `Ref.Viewport` and `View.OnViewportChange` to align content with a terminal's rows. (#6284 by @oneo-me)
+- Linux: Open a menu bar's menu with Alt and the first letter of its title. (#5953 by @oneo-me)
+- Media: Read bundled files in parts with `Scope.OpenAsset`, a seekable reader for long media. (#5538 by @oneo-me)
 
 ### Changed
 
@@ -103,6 +113,13 @@ NSGo 0.8.0 unifies semantic theme colors into `core.Color`, adds three-column `S
 - Rendering: Slide and cross-fade popped stack pages out over the page below outside iOS. (#5143, #6582 by @oneo-me)
 - Web: Leave the WOFF decoder out of releases that never use it. (#6652 by @houko)
 - Rendering: Reduce allocations in interaction looks, tooltip target scans, and streaming text fades. (#6805 by @houko)
+- Web: Draw `DrawVertices` quads as native images, and raster only the visible part of a mesh. (#5829 by @oneo-me)
+- Terminal: Scroll by pixels with touchpads, touch, and the scroll bar, which may rest between two rows. (#6563 by @oneo-me)
+- Android: Package sound and video resources uncompressed in APKs, so players read them in place. (#5538 by @oneo-me)
+
+### Deprecated
+
+- GPU: Deprecate the `NewSoftwareRendererWith…` functions in favor of `NewSoftwareRendererFromConfig`. (#5535 by @oneo-me)
 
 ### Fixed
 
@@ -166,6 +183,23 @@ NSGo 0.8.0 unifies semantic theme colors into `core.Color`, adds three-column `S
 - nsgotest: Reach far views, pass over untouchable ones, end transitions between steps, and release finished subtests. (#5173, #5174, #6491, #6806, #6818, #6838, #6853, #6868 by @oneo-me, @houko)
 - CLI: Show panics of Examples and `TestMain` in `nsgo test`, and align its web key and composition steps. (#6568, #6676 by @houko, @oneo-me)
 - Apple: Fix macOS selection of transformed text, its scrolling while dragging, and multiline placeholders. (#6834, #6862, #6921 by @oneo-me)
+- Android: Keep translucent text colors, and pack apps without NSGo's runtime with their activity aliases. (#6186, #6906, #6940 by @oneo-me)
+- iOS: Let VoiceOver reach the options of a select, combobox, or date picker shown as a sheet. (#6882 by @houko)
+- Linux: Play to the output `audio.SetOutputDevice` chooses, and launch AppImages with `DBusActivatable` set. (#5524, #6844, #6905 by @oneo-me)
+- Linux: Launch Flatpaks from menus and through D-Bus activation, and install those with URL schemes or file types. (#6916, #6927 by @oneo-me)
+- Web: Let a mouse drag select the selectable text of a pressable view. (#5530)
+- Windows & Linux: Size growing multiline inputs to their lines, and on Windows follow `LineHeight` and stay fast. (#5943, #6810, #6856 by @oneo-me)
+- Media: Keep apps on Apple and Windows responsive when an audio output does not answer. (#6843 by @oneo-me)
+- GPU & Media: Load `file:` URLs with a drive or share on the software GPU, and refuse those naming another host. (#6879 by @oneo-me)
+- GPU: Refuse formats and indirect draws on the software GPU that its features rule out. (#5340 by @oneo-me)
+- macOS & Linux: Enable a context menu's editing and window items by the window it opened in, not the key window. (#6936, #6950, #6994 by @oneo-me)
+- Windows: Keep translucent drag images' colors, and run the app menu's shortcuts in windows without a menu. (#6024, #6908 by @oneo-me)
+- Web: Follow what other tabs write to an app's storage, in `localStorage` and IndexedDB. (#6291 by @oneo-me)
+- nsgotest: Press a view at the end of a scroll view on Android, whose stretched edge took the press.
+- Linux: Hide an auto-hiding menu bar once its menu closes, and keep focus as `NoActivate` panels show under sway. (#5621, #5953 by @oneo-me)
+- Windows & Linux: Leave `YieldsToMenu` keys to the app menu's items in windows the app opened. (#6931 by @oneo-me)
+- CLI: Build targets other than macOS with a notary key and no signing identity. (#6883, #6944 by @oneo-me)
+- nsgotest: Follow a menu a second window sets in the headless macOS menu bar. (#6955 by @oneo-me)
 
 ### Security
 
@@ -189,6 +223,7 @@ NSGo 0.8.0 unifies semantic theme colors into `core.Color`, adds three-column `S
 - `gpu`: use `gpu.NewComputeRenderer` for headless Vulkan compute/ray queries, and pass an unaliased slice to `Device.WriteTexture` (which takes ownership without copying).
 - `gpu` copies: use `ResolveTexture` between textures of different sample counts, and keep copies within their texture or buffer.
 - WGSL: add parentheses where operators mix, such as `(a && b) || c` or `a << (b + c)`.
+- `nsgotest`: turn on what a test of `NoGPUCompute` needs beyond WebGL 2 and GLES 3.0 with `nsgotest.EditGPUFeatures`.
 - `apple.info`: move keys NSGo writes itself to the setting the error names, such as `apple.devices`.
 - `nsgo build` on macOS: pass `-sign -` explicitly for ad-hoc signing when no signing identity is configured.
 - `nsgotest`: read `ev.Pointer` from `PointerState`, use `[]HeaderSymbol` on `RightSymbols`, use `nsgotest.DrawingRenderer` instead of `RenderDrawing`, drop `ScrollHandle`, and set `Env{PopupMaterials: true}` for material popups.

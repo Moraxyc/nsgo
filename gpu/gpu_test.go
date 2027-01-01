@@ -1919,7 +1919,7 @@ func TestComputeCapabilityQueryAndUnsupportedRejection(t *testing.T) {
 	computeMod := gpu.MustCompileWGSL(computeParticlesWGSL)
 
 	// 1. Standalone SoftwareRenderer simulating WebGL 2 / GLES 3.0 (Compute: false).
-	sr := gpu.NewSoftwareRendererWithFeatures(16, 16, gpu.FormatUndefined, gpu.Features{Depth32Float: true})
+	sr := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{Features: &gpu.Features{Depth32Float: true}})
 	dev := sr.Device()
 
 	if dev.Capabilities().Features.Compute {
@@ -2297,8 +2297,8 @@ func TestMSAA4xResolveAntiAliasing(t *testing.T) {
 		}
 	}
 
-	// Also verify swapchain 4x MSAA automatic resolve via NewSoftwareRendererWithConfig.
-	srSwap4 := gpu.NewSoftwareRendererWithConfig(32, 32, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 4)
+	// Also verify swapchain 4x MSAA automatic resolve via SoftwareRendererConfig.SampleCount.
+	srSwap4 := gpu.NewSoftwareRendererFromConfig(32, 32, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, SampleCount: 4})
 	dSwap := srSwap4.Device()
 	vbSwap, _ := dSwap.CreateBuffer(nil, gpu.BufferDesc{Usage: gpu.UsageVertex, Data: diagVerts})
 	pSwap, _ := dSwap.CreatePipeline(nil, gpu.PipelineDesc{
@@ -3278,7 +3278,7 @@ func TestHDRFloatTargetsToneMapAndSRGBRoundtrip(t *testing.T) {
 
 // TestNativeLikeDeviceRejectsUngatedFeatures checks that a device reporting the capabilities of the native backends (no extended formats, no stencil testing) rejects those features with ErrUnsupported instead of handing them to a backend that cannot honour them.
 func TestNativeLikeDeviceRejectsUngatedFeatures(t *testing.T) {
-	sr := gpu.NewSoftwareRendererWithFeatures(8, 8, gpu.FormatDepth24PlusStencil8, gpu.Features{MSAA4x: true, Depth32Float: true})
+	sr := gpu.NewSoftwareRendererFromConfig(8, 8, gpu.SoftwareRendererConfig{DepthFormat: gpu.FormatDepth24PlusStencil8, Features: &gpu.Features{MSAA4x: true, Depth32Float: true}})
 	dev := sr.Device()
 	if dev.Features().ExtendedFormats || dev.Features().StencilTest {
 		t.Fatalf("features = %+v, want ExtendedFormats and StencilTest false", dev.Features())
@@ -4063,7 +4063,7 @@ func TestWriteTextureRegionRepacksPaddedRows(t *testing.T) {
 }
 
 func TestGenerateMipmapsUnsupportedWithoutFeature(t *testing.T) {
-	sr := gpu.NewSoftwareRendererWithFeatures(8, 8, gpu.FormatUndefined, gpu.Features{Depth32Float: true})
+	sr := gpu.NewSoftwareRendererFromConfig(8, 8, gpu.SoftwareRendererConfig{Features: &gpu.Features{Depth32Float: true}})
 	dev := sr.Device()
 	tex, err := dev.CreateTexture(nil, gpu.TextureDesc{Width: 4, Height: 4, MipLevels: 3, Format: gpu.FormatRGBA8Unorm, Usage: gpu.TextureSampled | gpu.TextureCopyDst})
 	if err != nil {
@@ -4298,7 +4298,7 @@ func TestTexture3DLUTTrilinearSampling(t *testing.T) {
 
 func TestTexture3DValidationAndCapability(t *testing.T) {
 	// Unsupported when Features.Texture3D is false.
-	no3D := gpu.NewSoftwareRendererWithFeatures(8, 8, gpu.FormatUndefined, gpu.Features{Depth32Float: true})
+	no3D := gpu.NewSoftwareRendererFromConfig(8, 8, gpu.SoftwareRendererConfig{Features: &gpu.Features{Depth32Float: true}})
 	if no3D.Device().SupportsTexture3D() {
 		t.Fatal("expected SupportsTexture3D == false when feature disabled")
 	}

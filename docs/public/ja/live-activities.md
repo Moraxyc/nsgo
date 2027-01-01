@@ -13,6 +13,7 @@ order: 75
 live_activities:
   enabled: true
   # frequent_updates: true   # iOS: ユーザーが許可した範囲で、システムの更新予算より多くの更新を行う
+  # push: false              # iOS: アクティビティをアプリだけが更新し、サーバーからプッシュしない場合。nsgo sign がプッシュ通知の機能を求めなくなる
 ```
 
 ## 開始、更新、終了

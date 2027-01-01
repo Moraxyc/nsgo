@@ -276,11 +276,11 @@ func TestDetailsViewGeometryWithPadding(t *testing.T) {
 	})
 	for _, text := range []string{"title", "body text", "deep text", "two"} {
 		pos, frame := posOf(t, s, text), pageFrame(app.Find("text:"+text))
-		box, ok := s.CoordsAtPos(pos, 1)
+		box, ok := richeditor.CoordsIn(app, s, pos, 1)
 		if !ok {
 			t.Fatalf("no box at %q", text)
 		}
-		page, _ := s.PageCoordsAtPos(pos, 1)
+		page, _ := richeditor.PageCoordsIn(app, s, pos, 1)
 		inset := 0.0
 		if text == "title" {
 			inset = 9 // Its own padding and border.
@@ -288,8 +288,8 @@ func TestDetailsViewGeometryWithPadding(t *testing.T) {
 		if math.Abs(page.X-inset-float64(frame.Origin.X)) > 1 || page.Y+page.Height/2 < float64(frame.Origin.Y) || page.Y+page.Height/2 > float64(frame.Origin.Y+frame.Size.Height) {
 			t.Fatalf("%q is drawn at %+v, its caret at %+v", text, frame, page)
 		}
-		last, _ := s.CoordsAtPos(pos+3, 1)
-		if got, ok := s.PosAtCoords(last.X, box.Y+box.Height/2); !ok || got != pos+3 {
+		last, _ := richeditor.CoordsIn(app, s, pos+3, 1)
+		if got, ok := richeditor.PosIn(app, s, last.X, box.Y+box.Height/2); !ok || got != pos+3 {
 			t.Fatalf("a press in %q goes to %d, want %d", text, got, pos+3)
 		}
 		app.Post(func() {
@@ -302,22 +302,22 @@ func TestDetailsViewGeometryWithPadding(t *testing.T) {
 		}
 	}
 	// A press beside the content's text stays in it.
-	body, _ := s.CoordsAtPos(posOf(t, s, "body text"), 1)
-	if got, _ := s.PosAtCoords(body.X-10, body.Y+2); got != posOf(t, s, "body text") {
+	body, _ := richeditor.CoordsIn(app, s, posOf(t, s, "body text"), 1)
+	if got, _ := richeditor.PosIn(app, s, body.X-10, body.Y+2); got != posOf(t, s, "body text") {
 		t.Fatalf("beside the text: %d", got)
 	}
 	// What follows a fold moves up when it closes, and its geometry with it.
-	before, _ := s.CoordsAtPos(posOf(t, s, "two"), 1)
+	before, _ := richeditor.CoordsIn(app, s, posOf(t, s, "two"), 1)
 	app.Press(foldMarker + " >> nth=0")
 	app.Settle()
-	now, _ := s.CoordsAtPos(posOf(t, s, "two"), 1)
+	now, _ := richeditor.CoordsIn(app, s, posOf(t, s, "two"), 1)
 	if now.Y >= before.Y {
 		t.Fatalf("two stays at %v", now.Y)
 	}
-	if got, _ := s.PosAtCoords(now.X, now.Y+2); got != posOf(t, s, "two") {
+	if got, _ := richeditor.PosIn(app, s, now.X, now.Y+2); got != posOf(t, s, "two") {
 		t.Fatalf("a press on it goes to %d", got)
 	}
-	if _, ok := s.CoordsAtPos(posOf(t, s, "body text"), 1); ok {
+	if _, ok := richeditor.CoordsIn(app, s, posOf(t, s, "body text"), 1); ok {
 		t.Fatal("hidden text has a box")
 	}
 }
@@ -445,12 +445,12 @@ func TestDetailsViewDragsFolds(t *testing.T) {
 	drag := func(from, to string, after bool) {
 		t.Helper()
 		app.Post(func() {
-			start, _ := s.PageCoordsAtPos(posOf(t, s, from), 1)
+			start, _ := richeditor.PageCoordsIn(app, s, posOf(t, s, from), 1)
 			if !s.DragBlock(posOf(t, s, from), start.X-10, start.Y+2) {
 				t.Error("the drag did not start")
 				return
 			}
-			end, _ := s.PageCoordsAtPos(posOf(t, s, to), 1)
+			end, _ := richeditor.PageCoordsIn(app, s, posOf(t, s, to), 1)
 			y := end.Y + 1
 			if after {
 				y = end.Y + end.Height - 1
@@ -663,11 +663,11 @@ func TestDetailsViewLinesUpWhenScrolled(t *testing.T) {
 		t.Fatalf("the readers' button is at %+v, the marker at %+v", button, marker)
 	}
 	at := posOf(t, s, "in01") + 2
-	box, _ := s.PageCoordsAtPos(at, 1)
+	box, _ := richeditor.PageCoordsIn(app, s, at, 1)
 	if text := app.Find("text:in01").Bounds(); box.Y < float64(text.Origin.Y) || box.Y+box.Height > float64(text.Origin.Y+text.Size.Height) {
 		t.Fatalf("the text is at %+v, its caret at %+v", text, box)
 	}
-	if got, ok := s.PosAtPageCoords(box.X, box.Y+box.Height/2); !ok || got != at {
+	if got, ok := richeditor.PagePosIn(app, s, box.X, box.Y+box.Height/2); !ok || got != at {
 		t.Fatalf("a press goes to %d, want %d", got, at)
 	}
 	// Opening one leaves the document where it is scrolled.
@@ -803,8 +803,8 @@ func TestDetailsViewDragPastAClosedFold(t *testing.T) {
 		if back {
 			a, b = to, from
 		}
-		start, _ := s.CoordsAtPos(a, 1)
-		end, _ := s.CoordsAtPos(b, 1)
+		start, _ := richeditor.CoordsIn(app, s, a, 1)
+		end, _ := richeditor.CoordsIn(app, s, b, 1)
 		app.DragAt("id:rich-editor-content", core.Point{X: core.Points(start.X), Y: core.Points(start.Y + start.Height/2)}, core.Point{X: core.Points(end.X - start.X), Y: core.Points(end.Y - start.Y)})
 		app.Settle()
 		if sel := s.State().Selection; sel.Anchor() != a || sel.Head() != b {
@@ -838,15 +838,15 @@ func TestDetailsViewCoordsSides(t *testing.T) {
 		app.Key(key)
 		app.Settle()
 		wantHead(t, s, at, key)
-		first, _ := s.CoordsAtPos(at-1, 1)
-		before, ok1 := s.CoordsAtPos(at, -1)
-		after, ok2 := s.CoordsAtPos(at, 1)
+		first, _ := richeditor.CoordsIn(app, s, at-1, 1)
+		before, ok1 := richeditor.CoordsIn(app, s, at, -1)
+		after, ok2 := richeditor.CoordsIn(app, s, at, 1)
 		if !ok1 || !ok2 || before.Y != first.Y || before.X <= first.X || after.Y <= first.Y || after.X >= first.X {
 			t.Fatalf("%s: before %+v, after %+v, inside the line %+v", key, before, after, first)
 		}
 		content := app.Find("id:rich-editor-content").Bounds().Origin
 		for side, box := range map[int]richeditor.Rect2{-1: before, 1: after} {
-			page, _ := s.PageCoordsAtPos(at, side)
+			page, _ := richeditor.PageCoordsIn(app, s, at, side)
 			if math.Abs(page.X-box.X-float64(content.X)) > 0.01 || math.Abs(page.Y-box.Y-float64(content.Y)) > 0.01 {
 				t.Fatalf("%s: side %d is at %+v on the page, %+v in the content at %+v", key, side, page, box, content)
 			}
@@ -867,10 +867,10 @@ func TestDetailsViewCoordsSides(t *testing.T) {
 	body := fold + 1 + s.State().Doc.NodeAt(fold).Child(0).NodeSize()
 	for pos := body + 1; pos < fold+s.State().Doc.NodeAt(fold).NodeSize()-1; pos++ {
 		for _, side := range []int{-1, 0, 1} {
-			if box, ok := s.CoordsAtPos(pos, side); ok {
+			if box, ok := richeditor.CoordsIn(app, s, pos, side); ok {
 				t.Errorf("hidden %d, side %d has the box %+v", pos, side, box)
 			}
-			if box, ok := s.PageCoordsAtPos(pos, side); ok {
+			if box, ok := richeditor.PageCoordsIn(app, s, pos, side); ok {
 				t.Errorf("hidden %d, side %d has the page box %+v", pos, side, box)
 			}
 		}
@@ -888,15 +888,15 @@ func TestCoordsFollowTheCompositionsCaret(t *testing.T) {
 	at := posOf(t, s, "ab") + 1
 	app.Press("id:rich-editor-content")
 	caretTo(app, s, at)
-	plain, _ := s.CoordsAtPos(at, 1)
+	plain, _ := richeditor.CoordsIn(app, s, at, 1)
 	app.Compose("role:textbox", "nihao")
 	app.Settle()
 	for _, side := range []int{-1, 1} {
-		box, ok := s.CoordsAtPos(at, side)
+		box, ok := richeditor.CoordsIn(app, s, at, side)
 		if !ok || box.X <= plain.X || box.Y != plain.Y {
 			t.Fatalf("side %d: %+v while composing, %+v before", side, box, plain)
 		}
-		page, _ := s.PageCoordsAtPos(at, side)
+		page, _ := richeditor.PageCoordsIn(app, s, at, side)
 		if got := ref.PageBounds(at); math.Abs(float64(got.Origin.X)-page.X) > 0.01 || math.Abs(float64(got.Origin.Y)-page.Y) > 0.01 {
 			t.Fatalf("side %d: %+v on the page, PageBounds %+v", side, page, got)
 		}

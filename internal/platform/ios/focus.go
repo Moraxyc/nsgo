@@ -155,8 +155,11 @@ func (s *surface) activateKey(name string, mods driver.Modifiers) bool {
 		return false
 	}
 	v := s.focused
-	if v == nil || s.views[v.id] != v || !v.focusable() || !v.pressable() {
+	if v == nil || s.views[v.id] != v || !v.focusable() || (!v.pressable() && v.menuButton == 0) {
 		return false
+	}
+	if v.openMenu() {
+		return true
 	}
 	for _, kind := range []driver.EventKind{driver.EventPressDown, driver.EventPressUp, driver.EventPress} {
 		v.report(driver.Event{Kind: kind, Index: -1, Count: 1, Modifiers: mods})
@@ -170,7 +173,7 @@ func (s *surface) focusKeyUse() driver.KeyUse {
 		return driver.KeyUseText
 	}
 	if v := s.focused; v != nil && s.views[v.id] == v {
-		return driver.FocusKeyUse(v.kind, v.viewProps().Role, v.pressable())
+		return driver.FocusKeyUse(v.kind, v.viewProps().Role, v.pressable() || v.menuButton != 0)
 	}
 	return 0
 }
@@ -198,7 +201,7 @@ func (v *view) beginPress() {
 					// immediately after long-press sweeps smoothly instead of
 					// losing a race to UIScrollViewPanGestureRecognizer.
 					apple.OnMain(func() {
-						if v.pressing.Load() && v.surface != nil && !v.surface.closed && !v.surface.ending && v.native != 0 {
+						if v.pressing.Load() && v.surface != nil && !v.surface.closed && !v.surface.ending && v.surface.views[v.id] == v {
 							v.surface.blockNative(v)
 						}
 					})

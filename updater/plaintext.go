@@ -8,10 +8,13 @@ import (
 
 // plainText is release notes' Markdown as the text an alert shows, which renders no Markdown: a line for each heading, after a blank one unless it comes first, and paragraph, its wrapped lines joined, and for each list item, behind "• " or its number, indented by its depth; code blocks as they are; and inline, links' and images' text, code without its backticks, and neither emphasis' marks, HTML tags, link definitions nor rules. It is hand-written, rather than with regular expressions, which every app that links the updater would compile.
 func plainText(markdown string) string {
-	var out []string
+	if strings.IndexByte(markdown, '\r') >= 0 {
+		markdown = strings.ReplaceAll(markdown, "\r\n", "\n")
+	}
+	out := make([]string, 0, 16)
 	para := false // the last line out is a paragraph's, which a lazy line continues
 	fence := ""
-	for line := range strings.SplitSeq(strings.ReplaceAll(markdown, "\r\n", "\n"), "\n") {
+	for line := range strings.SplitSeq(markdown, "\n") {
 		line = strings.TrimRight(line, " \t")
 		if fence != "" {
 			if strings.HasPrefix(strings.TrimSpace(line), fence) {
@@ -59,7 +62,7 @@ func plainText(markdown string) string {
 			continue
 		}
 		if marker, rest, ok := listItem(text); ok {
-			out = append(out, strings.Repeat("  ", indent/2)+marker+inline(rest))
+			out = append(out, indentPrefix(indent/2)+marker+inline(rest))
 			para = true
 			continue
 		}
@@ -73,10 +76,27 @@ func plainText(markdown string) string {
 	return strings.TrimSpace(strings.Join(out, "\n"))
 }
 
+func indentPrefix(depth int) string {
+	switch depth {
+	case 0:
+		return ""
+	case 1:
+		return "  "
+	case 2:
+		return "    "
+	case 3:
+		return "      "
+	case 4:
+		return "        "
+	default:
+		return strings.Repeat("  ", depth)
+	}
+}
+
 // rule reports whether line is a thematic break or a setext underline: three or more of one of -, * , _ or =, spaces between.
 func rule(line string) bool {
 	c, n := line[0], 0
-	if !strings.ContainsRune("-*_=", rune(c)) {
+	if c != '-' && c != '*' && c != '_' && c != '=' {
 		return false
 	}
 	for i := range len(line) {
@@ -93,14 +113,17 @@ func rule(line string) bool {
 
 // listItem splits a list item into the marker the text shows and its content.
 func listItem(line string) (marker, rest string, ok bool) {
-	if len(line) >= 2 && strings.ContainsRune("-*+", rune(line[0])) && line[1] == ' ' {
+	if len(line) >= 2 && (line[0] == '-' || line[0] == '*' || line[0] == '+') && line[1] == ' ' {
 		rest = strings.TrimLeft(line[2:], " ")
-		for _, box := range []string{"[ ] ", "[x] ", "[X] "} {
-			rest = strings.TrimPrefix(rest, box)
+		if len(rest) >= 4 && rest[0] == '[' && rest[2] == ']' && rest[3] == ' ' && (rest[1] == ' ' || rest[1] == 'x' || rest[1] == 'X') {
+			rest = rest[4:]
 		}
 		return "• ", rest, true
 	}
-	digits := len(line) - len(strings.TrimLeft(line, "0123456789"))
+	digits := 0
+	for digits < len(line) && line[digits] >= '0' && line[digits] <= '9' {
+		digits++
+	}
 	if digits > 0 && digits <= 9 && len(line) > digits+1 && (line[digits] == '.' || line[digits] == ')') && line[digits+1] == ' ' {
 		return line[:digits] + ". ", strings.TrimLeft(line[digits+2:], " "), true
 	}
@@ -131,9 +154,61 @@ func tableRow(line string) string {
 	return strings.Join(cells, "  ")
 }
 
+func hasInlineSpecial(s string) bool {
+	for i := range len(s) {
+		switch s[i] {
+		case '\\', '`', '!', '[', '<', '*', '_', '~':
+			return true
+		}
+	}
+	return false
+}
+
+func repeatByte(c byte, n int) string {
+	switch c {
+	case '`':
+		switch n {
+		case 1:
+			return "`"
+		case 2:
+			return "``"
+		case 3:
+			return "```"
+		}
+	case '*':
+		switch n {
+		case 1:
+			return "*"
+		case 2:
+			return "**"
+		}
+	case '_':
+		switch n {
+		case 1:
+			return "_"
+		case 2:
+			return "__"
+		}
+	case '~':
+		if n == 2 {
+			return "~~"
+		}
+	}
+	return strings.Repeat(string(c), n)
+}
+
 // inline is a line of Markdown's text without its inline marks.
 func inline(s string) string {
+	if !hasInlineSpecial(s) {
+		return s
+	}
 	var b strings.Builder
+	b.Grow(len(s))
+	writeInline(&b, s)
+	return b.String()
+}
+
+func writeInline(b *strings.Builder, s string) {
 	for i := 0; i < len(s); {
 		c := s[i]
 		switch {
@@ -143,7 +218,7 @@ func inline(s string) string {
 			continue
 		case c == '`':
 			n := run(s, i, '`')
-			if end := strings.Index(s[i+n:], strings.Repeat("`", n)); end >= 0 {
+			if end := strings.Index(s[i+n:], repeatByte('`', n)); end >= 0 {
 				code := s[i+n : i+n+end]
 				if len(code) > 2 && code[0] == ' ' && code[len(code)-1] == ' ' {
 					code = code[1 : len(code)-1]
@@ -157,13 +232,13 @@ func inline(s string) string {
 			continue
 		case c == '!' && i+1 < len(s) && s[i+1] == '[':
 			if text, n, ok := link(s[i+1:]); ok {
-				b.WriteString(inline(text))
+				writeInline(b, text)
 				i += 1 + n
 				continue
 			}
 		case c == '[':
 			if text, n, ok := link(s[i:]); ok {
-				b.WriteString(inline(text))
+				writeInline(b, text)
 				i += n
 				continue
 			}
@@ -184,7 +259,7 @@ func inline(s string) string {
 		case c == '*' || c == '_' || c == '~':
 			n := run(s, i, c)
 			if inner, ok := emphasis(s, i, n); ok {
-				b.WriteString(inline(inner))
+				writeInline(b, inner)
 				i += 2*n + len(inner)
 				continue
 			}
@@ -192,10 +267,17 @@ func inline(s string) string {
 			i += n
 			continue
 		}
-		b.WriteByte(c)
+		start := i
 		i++
+		for i < len(s) {
+			d := s[i]
+			if d == '\\' || d == '`' || d == '!' || d == '[' || d == '<' || d == '*' || d == '_' || d == '~' {
+				break
+			}
+			i++
+		}
+		b.WriteString(s[start:i])
 	}
-	return b.String()
 }
 
 // run counts the c at s[i:].
@@ -245,7 +327,7 @@ func emphasis(s string, i, n int) (string, bool) {
 	if c == '~' && n != 2 || i+n >= len(s) || s[i+n] == ' ' || c == '_' && i > 0 && isWord(lastRune(s[:i])) {
 		return "", false
 	}
-	marks := strings.Repeat(string(c), n)
+	marks := repeatByte(c, n)
 	for from := i + n; from < len(s); {
 		end := strings.Index(s[from:], marks)
 		if end < 0 {

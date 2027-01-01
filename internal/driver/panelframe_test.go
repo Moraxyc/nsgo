@@ -43,6 +43,13 @@ func TestPanelFrameMotionReducedMotionAndCancellation(t *testing.T) {
 	if got, ok := motion.Step(now.Add(time.Millisecond), true); !ok || got != to || motion.Active() {
 		t.Fatalf("turning on reduced motion should finish at the target immediately: %+v", got)
 	}
+	if got, ok := motion.Finish(); ok {
+		t.Fatalf("a finished motion still had a destination: %+v", got)
+	}
+	motion.Start(to, from, now)
+	if got, ok := motion.Finish(); !ok || got != from || motion.Active() {
+		t.Fatalf("finishing returned %+v, %v, want the destination %+v and an idle motion", got, ok, from)
+	}
 	motion.Start(to, from, now)
 	motion.Stop()
 	if got, ok := motion.Step(now.Add(time.Second), false); ok {

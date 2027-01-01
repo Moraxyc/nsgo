@@ -73,7 +73,7 @@ func Relayout(n Node) bool {
 	}
 	passes.Add(1)
 	before := st.cache.final
-	after := computeNodeLayout(n, st.lastIn, nil)
+	after := computeNodeLayout(n, st.lastIn.unpack(), nil)
 	if !sameForParent(&after, &before) && !(clipsOverflow(n.Style()) && sameClipped(&after, &before)) {
 		return false
 	}
@@ -94,7 +94,7 @@ func MeasuresAsBefore(n Node) bool {
 	if st.askedOver {
 		return false
 	}
-	if st.extra == nil || len(st.extra.asked) == 0 {
+	if st.asked == nil || len(st.asked.list) == 0 {
 		return true
 	}
 	past := func(sz Size[float32], r Rect[float32]) Rect[float32] {
@@ -103,17 +103,21 @@ func MeasuresAsBefore(n Node) bool {
 	}
 	style := n.Style()
 	isScroll := style.Overflow.X.isScrollContainer() || style.Overflow.Y.isScrollContainer()
-	for i := range st.extra.asked {
-		a := &st.extra.asked[i]
-		out := computeLeafLayout(a.in, style, n)
-		if out.size != a.out.size || out.marginsCanCollapseThrough != a.out.marginsCanCollapseThrough {
+	for i := range st.asked.list {
+		a := &st.asked.list[i]
+		out := computeLeafLayout(a.in.unpack(), style, n)
+		if out.size != a.out.size || out.baselines.first != (Opt{Value: a.out.baseline, Valid: a.out.hasBaseline}) || out.marginsCanCollapseThrough != a.out.marginsCanCollapseThrough {
 			return false
 		}
 		if isScroll {
-			if out.scrollableOverflow != a.out.scrollableOverflow {
+			if out.scrollableOverflow.Left != 0 || out.scrollableOverflow.Top != 0 ||
+				out.scrollableOverflow.Right != a.out.overflowRight ||
+				out.scrollableOverflow.Bottom != a.out.overflowBottom {
 				return false
 			}
-		} else if past(out.size, out.scrollableOverflow) != past(a.out.size, a.out.scrollableOverflow) {
+			continue
+		}
+		if past(out.size, out.scrollableOverflow) != past(a.out.size, Rect[float32]{Right: a.out.overflowRight, Bottom: a.out.overflowBottom}) {
 			return false
 		}
 	}

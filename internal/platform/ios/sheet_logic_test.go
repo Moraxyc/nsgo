@@ -32,12 +32,14 @@ type fakeTransition struct {
 }
 
 type fakeSheetHarness struct {
-	t               *testing.T
-	nextID          int
-	root            int
-	closed          bool
-	gen             uint64
-	syncUnanimated  bool
+	t              *testing.T
+	nextID         int
+	root           int
+	closed         bool
+	gen            uint64
+	syncUnanimated bool
+	// keepsPresenter: as on iOS 18, a sheet that leaves with the one under it keeps its presentingViewController.
+	keepsPresenter  bool
 	rejectNextCount int
 
 	vcs         map[int]*fakeVC
@@ -114,15 +116,17 @@ func (h *fakeSheetHarness) isTransitionActive(id int) bool {
 	return false
 }
 
+func (h *fakeSheetHarness) presentedBy(id int) int {
+	if vc := h.vcs[id]; vc != nil {
+		return vc.presented
+	}
+	return 0
+}
+
 func (h *fakeSheetHarness) topController() int {
 	return walkTopController(
 		h.root,
-		func(id int) int {
-			if vc := h.vcs[id]; vc != nil {
-				return vc.presented
-			}
-			return 0
-		},
+		h.presentedBy,
 		h.isDismissing,
 	)
 }
@@ -149,12 +153,7 @@ func (h *fakeSheetHarness) host() sheetHost[int] {
 				},
 			)
 		},
-		presentingOf: func(id int) int {
-			if vc := h.vcs[id]; vc != nil {
-				return vc.presenting
-			}
-			return 0
-		},
+		presentingOf: func(id int) int { return presenterOf(h.root, id, h.presentedBy) },
 		controllerBusy: func(id int) (bool, int) {
 			vc := h.vcs[id]
 			if vc == nil {
@@ -250,8 +249,10 @@ func (h *fakeSheetHarness) host() sheetHost[int] {
 			teardown := func() {
 				fromVC.presented = 0
 				fromVC.coordinator = 0
-				for _, vc := range stack {
-					vc.presenting = 0
+				for i, vc := range stack {
+					if i == 0 || !h.keepsPresenter {
+						vc.presenting = 0
+					}
 					vc.presented = 0
 					vc.beingDismissed = false
 					vc.coordinator = 0
@@ -315,7 +316,7 @@ func (h *fakeSheetHarness) host() sheetHost[int] {
 				if h.q.hasPendingPresent(ctrl) || h.q.hasPendingDismiss(ctrl) {
 					continue
 				}
-				if vc.presenting != 0 || vc.beingPresented {
+				if presenterOf(h.root, ctrl, h.presentedBy) != 0 || vc.beingPresented {
 					continue
 				}
 				vc.liveSheet = false
@@ -727,25 +728,46 @@ func TestSheetQueueNestedSheetsAndSiblingDismissal(t *testing.T) {
 		}
 	})
 
-	t.Run("closing underlying sibling sheet A re-presents still-open sheet B", func(t *testing.T) {
-		h := newFakeSheetHarness(t)
-		h.presentSheet(10, true)
-		h.presentSheet(20, true)
-		h.step()
-		h.drainAll()
+	for _, keepsPresenter := range []bool{false, true} {
+		t.Run(fmt.Sprintf("closing underlying sibling sheet A re-presents still-open sheet B, keeping its presenter %v", keepsPresenter), func(t *testing.T) {
+			h := newFakeSheetHarness(t)
+			h.keepsPresenter = keepsPresenter
+			h.presentSheet(10, true)
+			h.presentSheet(20, true)
+			h.step()
+			h.drainAll()
 
-		// Close only underlying sheet A while sibling sheet B remains open.
-		h.dismissSheet(10, true)
-		h.step()
-		h.drainAll()
+			// Close only underlying sheet A while sibling sheet B remains open.
+			h.dismissSheet(10, true)
+			h.step()
+			h.drainAll()
 
-		// Sheet B stays visible on root without duplicate EventModalShown.
-		h.assertClean([]driver.NodeID{20})
-		want := []string{"shown:10", "shown:20", "dismissed:10"}
-		if !slices.Equal(h.events, want) {
-			t.Fatalf("events = %v, want %v", h.events, want)
-		}
-	})
+			// Sheet B stays visible on root without duplicate EventModalShown.
+			h.assertClean([]driver.NodeID{20})
+			want := []string{"shown:10", "shown:20", "dismissed:10"}
+			if !slices.Equal(h.events, want) {
+				t.Fatalf("events = %v, want %v", h.events, want)
+			}
+		})
+		t.Run(fmt.Sprintf("closing sheet B while underlying sheet A takes it along, keeping its presenter %v", keepsPresenter), func(t *testing.T) {
+			h := newFakeSheetHarness(t)
+			h.keepsPresenter = keepsPresenter
+			h.presentSheet(10, true)
+			h.presentSheet(20, true)
+			h.step()
+			h.drainAll()
+			h.dismissSheet(10, true)
+			h.step()
+			h.dismissSheet(20, true)
+			h.step()
+			h.drainAll()
+			h.assertClean(nil)
+			want := []string{"shown:10", "shown:20", "dismissed:10", "dismissed:20"}
+			if !slices.Equal(h.events, want) || h.q.busy() {
+				t.Fatalf("events = %v, want %v, queue busy %v", h.events, want, h.q.busy())
+			}
+		})
+	}
 }
 
 func TestSheetQueueWaitsForInteractiveSwipeCoordinator(t *testing.T) {

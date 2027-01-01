@@ -1,7 +1,6 @@
 package glsl
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/internal/shaderir"
@@ -38,62 +37,88 @@ func Fragment(p *shaderir.Program, name string, o Options) string {
 	}
 	c := &compileContext{version: GLSLVersionES300, projectionMatrixUniformIndex: -1, structNames: map[string]string{}, library: true, flipY: o.FlipY, flipRows: o.FlipRows}
 
-	lines := []string{"{{.Structs}}", ""}
+	var body strings.Builder
+	body.Grow(1024)
 	if o.Block != "" && len(lib.Uniforms) > 0 {
-		lines = append(lines, fmt.Sprintf("layout(std140) uniform %s {", o.Block))
+		body.WriteString("layout(std140) uniform ")
+		body.WriteString(o.Block)
+		body.WriteString(" {\n")
 		for i, t := range lib.Uniforms {
-			lines = append(lines, fmt.Sprintf("	%s;", c.varDecl(lib, &t, fmt.Sprintf("U%d", i))))
+			body.WriteByte('\t')
+			c.writeVarDecl(&body, lib, &t, func() { body.WriteByte('U'); writeInt(&body, i) })
+			body.WriteString(";\n")
 		}
-		lines = append(lines, "};")
+		body.WriteString("};\n")
 	} else {
 		for i, t := range lib.Uniforms {
-			lines = append(lines, fmt.Sprintf("uniform %s;", c.varDecl(lib, &t, fmt.Sprintf("U%d", i))))
+			body.WriteString("uniform ")
+			c.writeVarDecl(&body, lib, &t, func() { body.WriteByte('U'); writeInt(&body, i) })
+			body.WriteString(";\n")
 		}
 	}
 	for i := 0; i < lib.TextureCount; i++ {
-		lines = append(lines, fmt.Sprintf("uniform sampler2D T%d;", i))
+		body.WriteString("uniform sampler2D T")
+		writeInt(&body, i)
+		body.WriteString(";\n")
 	}
 	for i, t := range lib.Privates {
-		lines = append(lines, fmt.Sprintf("%s;", c.varDecl(lib, &t, fmt.Sprintf("P%d", i))))
+		c.writeVarDecl(&body, lib, &t, func() { body.WriteByte('P'); writeInt(&body, i) })
+		body.WriteString(";\n")
 	}
 	if o.FlipRows != "" {
-		lines = append(lines, fmt.Sprintf("uniform ivec4 %s;", o.FlipRows), "",
-			"ivec2 flipRows(ivec2 p, int h) {",
-			"\treturn h > 0 ? ivec2(p.x, h - 1 - p.y) : p;",
-			"}")
+		body.WriteString("uniform ivec4 ")
+		body.WriteString(o.FlipRows)
+		body.WriteString(";\n\nivec2 flipRows(ivec2 p, int h) {\n\treturn h > 0 ? ivec2(p.x, h - 1 - p.y) : p;\n}\n")
 	}
-	lines = append(lines, "")
+	body.WriteByte('\n')
 	for _, f := range funcs {
-		lines = append(lines, c.function(lib, f, true)...)
+		c.writeFunction(&body, lib, f, true)
 	}
 	for _, f := range funcs {
-		lines = append(lines, "")
-		lines = append(lines, c.function(lib, f, false)...)
+		body.WriteByte('\n')
+		c.writeFunction(&body, lib, f, false)
 	}
 
-	var params, args []string
+	body.WriteString("\nvec4 ")
+	body.WriteString(name)
+	body.WriteByte('(')
 	for i, t := range entry.InParams {
-		n := "position"
 		if i > 0 {
-			n = fmt.Sprintf("v%d", i-1)
+			body.WriteString(", ")
 		}
-		params, args = append(params, c.varDecl(lib, &t, n)), append(args, n)
+		c.writeVarDecl(&body, lib, &t, func() {
+			if i == 0 {
+				body.WriteString("position")
+			} else {
+				body.WriteByte('v')
+				writeInt(&body, i-1)
+			}
+		})
 	}
-	lines = append(lines, "",
-		fmt.Sprintf("vec4 %s(%s) {", name, strings.Join(params, ", ")),
-		fmt.Sprintf("\treturn F%d(%s);", entry.Index, strings.Join(args, ", ")),
-		"}")
+	body.WriteString(") {\n\treturn F")
+	writeInt(&body, entry.Index)
+	body.WriteByte('(')
+	for i := range entry.InParams {
+		if i > 0 {
+			body.WriteString(", ")
+		}
+		if i == 0 {
+			body.WriteString("position")
+		} else {
+			body.WriteByte('v')
+			writeInt(&body, i-1)
+		}
+	}
+	body.WriteString(");\n}\n")
 
-	ls := strings.Join(lines, "\n")
-	var st []string
-	for i, t := range c.structTypes {
-		st = append(st, fmt.Sprintf("struct S%d {", i))
-		for j, m := range t.Sub {
-			st = append(st, fmt.Sprintf("\t%s;", c.varDecl(lib, &m, fmt.Sprintf("M%d", j))))
-		}
-		st = append(st, "};")
+	var out strings.Builder
+	out.Grow(body.Len() + 128)
+	if len(c.structTypes) > 0 {
+		c.writeStructDecls(&out, lib)
+		out.WriteByte('\n')
 	}
-	ls = strings.ReplaceAll(ls, "{{.Structs}}", strings.Join(st, "\n"))
-	ls = collapseBlankLines(ls)
+	out.WriteString(body.String())
+
+	ls := collapseBlankLines(out.String())
 	return strings.TrimSpace(ls) + "\n"
 }

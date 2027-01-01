@@ -4,7 +4,11 @@
 // another keyboard-accessible way to perform the same operation.
 package dragdrop
 
-import "github.com/nsgo-dev/nsgo/core"
+import (
+	"time"
+
+	"github.com/nsgo-dev/nsgo/core"
+)
 
 // Event is a value being dragged over a target. Data is sampled once as the
 // drag starts; it may itself be a slice of the app's selected items.
@@ -36,6 +40,8 @@ type area struct {
 	current *core.Signal[*session]
 	point   *core.Signal[core.Point]
 	targets []*target
+	// stop ends the frames that scroll what the pointer rests near the edge of, nil while nothing scrolls.
+	stop func()
 }
 
 type session struct {
@@ -119,7 +125,36 @@ func (a *area) pick(s *session, at core.Point) (*target, core.Point) {
 	return nil, core.Point{}
 }
 
+// move follows the pointer to at and scrolls what it is near the edge of there.
 func (a *area) move(at core.Point) {
+	a.track(at)
+	a.scroll()
+}
+
+// scroll moves the scroll view under the pointer for as long as the pointer rests near its edge, a step each frame, and tells the targets that come under it. A frame that moves nothing is the last until the pointer moves again.
+func (a *area) scroll() {
+	if a.stop != nil || a.current.GetUntracked() == nil {
+		return
+	}
+	var last time.Time
+	var tick func(time.Time)
+	tick = func(now time.Time) {
+		a.stop = nil
+		s := a.current.GetUntracked()
+		if s == nil {
+			return
+		}
+		moved := core.ScrollAtEdge(s.source.ref, a.point.GetUntracked(), now.Sub(last))
+		last = now
+		a.track(a.point.GetUntracked())
+		if moved && a.current.GetUntracked() == s {
+			a.stop = a.cx.RequestAnimationFrame(tick)
+		}
+	}
+	a.stop = a.cx.RequestAnimationFrame(tick)
+}
+
+func (a *area) track(at core.Point) {
 	s := a.current.GetUntracked()
 	if s == nil {
 		return
@@ -159,8 +194,12 @@ func (a *area) finish(drop bool) {
 		return
 	}
 	at := a.point.GetUntracked()
+	if a.stop != nil {
+		a.stop()
+		a.stop = nil
+	}
 	if drop {
-		a.move(at)
+		a.track(at)
 		if a.current.GetUntracked() != s {
 			return
 		}

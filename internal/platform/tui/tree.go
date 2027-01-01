@@ -173,6 +173,8 @@ type tree struct {
 	keys                    []driver.KeyBinding
 	keyMatcher              driver.KeyMatcher
 	typing                  driver.NodeID // the field that takes typed text while nothing has the focus (driver.MountItem.Field)
+	// caret is the bottom of the focused field's caret as last rendered.
+	caret driver.Point
 	// aux follows the right and middle buttons' presses toward an aux click.
 	aux            driver.AuxClicks
 	streak         driver.PressStreak
@@ -279,8 +281,8 @@ func (t *tree) apply(b *driver.MountBatch) {
 		case driver.ItemCapture:
 			t.emit(driver.Event{Kind: driver.EventFiles, Count: it.Count, Text: driver.NoCapture})
 		case driver.ItemWebCommand:
-			if it.WebCommand == driver.WebSnapshotPage {
-				t.emit(driver.Event{Kind: driver.EventFiles, Count: it.Count, Text: driver.NoWebSnapshot})
+			if ev, ok := driver.NoWebAnswer(&it); ok {
+				t.emit(ev)
 			}
 		case driver.ItemPickFiles:
 			t.emit(driver.Event{Kind: driver.EventFiles, Count: it.Count})
@@ -466,6 +468,9 @@ func (t *tree) apply(b *driver.MountBatch) {
 					v.selection = driver.TextRange{Start: at, End: at}
 				}
 			case driver.ItemSelection:
+				if it.Count > 0 && it.Count-1 < v.edits {
+					break
+				}
 				v.selection = driver.TextRange{Start: min(max(it.Selection.Start, 0), driver.UTF16Len(v.value)), End: min(max(it.Selection.End, 0), driver.UTF16Len(v.value))}
 			case driver.ItemFocus:
 				t.setFocus(v)
@@ -611,6 +616,7 @@ func inside(clips []clip, p driver.Point) bool {
 func (t *tree) render(width, height int) *grid {
 	g := newGrid(width, height)
 	t.width, t.height = g.width, g.height
+	focus := t.focus
 	var draw func(*view, driver.Matrix3D, []clip)
 	draw = func(v *view, parent driver.Matrix3D, clips []clip) {
 		if v == nil {
@@ -704,7 +710,7 @@ func (t *tree) render(width, height int) *grid {
 			v.inputShift = 0
 			textMatrix = matrix.Mul(driver.Translate3D(float64(v.inputConfig().Content.Origin.X), float64(v.inputConfig().Content.Origin.Y), 0))
 			clips = append(slices.Clip(clips), clip{textMatrix, driver.Bounds{Size: v.inputConfig().Content.Size}})
-			if t.focus == v && !v.inputConfig().Multiline {
+			if focus == v && !v.inputConfig().Multiline {
 				if box, ok := layout.CaretRect(driver.Caret{Offset: v.selection.End}); ok {
 					shift := max(0, box.Origin.X-v.inputConfig().Content.Size.Width+cellWidth)
 					v.inputShift = shift
@@ -749,11 +755,12 @@ func (t *tree) render(width, height int) *grid {
 					}
 				}
 			}
-			if t.focus == v && v.kind == driver.KindInput && !v.inputConfig().HideCaret {
+			if focus == v && v.kind == driver.KindInput {
 				if box, ok := layout.CaretRect(driver.Caret{Offset: v.selection.End}); ok {
 					x, y := textMatrix.Apply(float64(box.Origin.X), float64(box.Origin.Y))
 					cx, cy := int(x/float64(cellWidth)), int(y/float64(cellHeight))
-					if cx >= 0 && cx < g.width && cy >= 0 && cy < g.height {
+					t.caret = driver.Point{X: driver.Points(cx) * cellWidth, Y: driver.Points(cy+1) * cellHeight}
+					if !v.inputConfig().HideCaret && cx >= 0 && cx < g.width && cy >= 0 && cy < g.height {
 						g.cursorX, g.cursorY = cx, cy
 					} else {
 						g.cursorX, g.cursorY = -1, -1
@@ -768,6 +775,11 @@ func (t *tree) render(width, height int) *grid {
 	}
 	draw(t.views[t.root], driver.Identity3D, nil)
 	t.drawOverlays(g)
+	if v := t.alertField(); v != nil {
+		focus = t.typingIn()
+		draw(v, driver.Identity3D, nil)
+		t.alerts[0].markField(g)
+	}
 	return g
 }
 

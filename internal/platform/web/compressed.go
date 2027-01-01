@@ -44,6 +44,14 @@ func webglCompressedFormat(gl js.Value, f driver.CompressedFormat) (uint32, bool
 		if gl.Call("getExtension", "WEBGL_compressed_texture_s3tc_srgb").Truthy() {
 			return 0x8C4F, true
 		}
+	case driver.CompressedBC4RUnorm:
+		if gl.Call("getExtension", "EXT_texture_compression_rgtc").Truthy() {
+			return 0x8DBB, true
+		}
+	case driver.CompressedBC5RGUnorm:
+		if gl.Call("getExtension", "EXT_texture_compression_rgtc").Truthy() {
+			return 0x8DBD, true
+		}
 	case driver.CompressedBC7RGBAUnorm:
 		if gl.Call("getExtension", "EXT_texture_compression_bptc").Truthy() {
 			return 0x8E8C, true
@@ -67,6 +75,14 @@ func webglCompressedFormat(gl js.Value, f driver.CompressedFormat) (uint32, bool
 	case driver.CompressedETC2RGBA8UnormSRGB:
 		if gl.Call("getExtension", "WEBGL_compressed_texture_etc").Truthy() {
 			return 0x9279, true
+		}
+	case driver.CompressedEACR11Unorm:
+		if gl.Call("getExtension", "WEBGL_compressed_texture_etc").Truthy() {
+			return 0x9270, true
+		}
+	case driver.CompressedEACRG11Unorm:
+		if gl.Call("getExtension", "WEBGL_compressed_texture_etc").Truthy() {
+			return 0x9272, true
 		}
 	case driver.CompressedASTC4x4Unorm:
 		if gl.Call("getExtension", "WEBGL_compressed_texture_astc").Truthy() {

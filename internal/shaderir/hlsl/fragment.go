@@ -1,7 +1,6 @@
 package hlsl
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/internal/shaderir"
@@ -22,48 +21,75 @@ func Fragment(p *shaderir.Program, name string, cbuffer, texture int) string {
 	c := &compileContext{library: true}
 	offsets := UniformVariableOffsetsInDwords(lib)
 
-	lines := []string{utilFuncs, "", "{{.Structs}}"}
-	if len(lib.Uniforms) > 0 {
-		lines = append(lines, "", fmt.Sprintf("cbuffer Uniforms : register(b%d) {", cbuffer))
-		for i, t := range lib.Uniforms {
-			offset := fmt.Sprintf("c%d", offsets[i]/UniformVariableBoundaryInDwords)
-			if k := offsets[i] % UniformVariableBoundaryInDwords; k > 0 {
-				offset += "." + string("xyzw"[k])
-			}
-			lines = append(lines, fmt.Sprintf("\t%s : packoffset(%s);", c.varDecl(lib, &t, fmt.Sprintf("U%d", i)), offset))
-		}
-		lines = append(lines, "}")
-	}
-	lines = append(lines, "")
-	for i := 0; i < lib.TextureCount; i++ {
-		lines = append(lines, fmt.Sprintf("Texture2D T%d : register(t%d);", i, texture+i))
-	}
-	lines = append(lines, c.privateDecls(lib)...)
-	lines = append(lines, "", "{{.FlatPrivHelpers}}", "")
-	for _, f := range funcs {
-		lines = append(lines, c.function(lib, f, true)...)
-	}
-	for _, f := range funcs {
-		lines = append(lines, "")
-		lines = append(lines, c.function(lib, f, false)...)
-	}
+	var globals strings.Builder
+	globals.Grow(256)
+	c.writeGlobals(&globals, lib, offsets, cbuffer, texture, false)
 
-	var params, args []string
-	for i, t := range entry.InParams {
-		n := "position"
+	var body strings.Builder
+	body.Grow(1024)
+	if len(funcs) > 0 {
+		body.WriteString("\n\n")
+		for _, f := range funcs {
+			c.writeFunction(&body, lib, f, true)
+		}
+		for _, f := range funcs {
+			body.WriteByte('\n')
+			c.writeFunction(&body, lib, f, false)
+		}
+	}
+	if body.Len() == 0 {
+		body.WriteString("\n\n")
+	} else {
+		body.WriteByte('\n')
+	}
+	body.WriteString("float4 ")
+	body.WriteString(name)
+	body.WriteByte('(')
+	for i := range entry.InParams {
 		if i > 0 {
-			n = fmt.Sprintf("v%d", i-1)
+			body.WriteString(", ")
 		}
-		params, args = append(params, c.varDecl(lib, &t, n)), append(args, n)
+		if i == 0 {
+			c.writeVarDecl(&body, lib, &entry.InParams[i], "position")
+		} else {
+			c.writeVarDeclPrefix(&body, lib, &entry.InParams[i], "v", i-1)
+		}
 	}
-	lines = append(lines, "",
-		fmt.Sprintf("float4 %s(%s) {", name, strings.Join(params, ", ")),
-		fmt.Sprintf("\treturn F%d(%s);", entry.Index, strings.Join(args, ", ")),
-		"}")
+	body.WriteString(") {\n\treturn F")
+	writeInt(&body, entry.Index)
+	body.WriteByte('(')
+	for i := range entry.InParams {
+		if i > 0 {
+			body.WriteString(", ")
+		}
+		if i == 0 {
+			body.WriteString("position")
+		} else {
+			body.WriteByte('v')
+			writeInt(&body, i-1)
+		}
+	}
+	body.WriteString(");\n}\n")
 
-	ls := strings.Join(lines, "\n")
-	ls = strings.ReplaceAll(ls, "{{.Structs}}", c.structDecls(lib))
-	ls = strings.ReplaceAll(ls, "{{.FlatPrivHelpers}}", c.flatPrivHelperDecls())
-	ls = collapseBlankLines(ls)
-	return strings.TrimSpace(ls) + "\n"
+	var stBuf strings.Builder
+	if len(c.structTypes) > 0 || len(c.arrayReturnTypes) > 0 {
+		c.writeStructDecls(&stBuf, lib)
+	}
+	st := stBuf.String()
+	fp := c.flatPrivHelperDecls()
+
+	var out strings.Builder
+	out.Grow(len(utilFuncs) + len(st) + globals.Len() + len(fp) + body.Len() + 16)
+	out.WriteString(utilFuncs)
+	if st != "" {
+		out.WriteString("\n\n")
+		out.WriteString(st)
+	}
+	out.WriteString(globals.String())
+	if fp != "" {
+		out.WriteString("\n\n")
+		out.WriteString(fp)
+	}
+	out.WriteString(body.String())
+	return strings.TrimSpace(collapseBlankLines(out.String())) + "\n"
 }

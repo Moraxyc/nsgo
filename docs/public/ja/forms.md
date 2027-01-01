@@ -91,7 +91,43 @@ ui.NumberInput{Value: gravity.Get, OnChange: gravity.Set, Min: 0, Max: 100, Step
 
 - `CardStyle` でカードを変え、`DividerInset` で区切り線を調整します。
 - `LeadingWidth`、`TileSize`、`MinHeight` で行のサイズを決めます。
-- 単一選択では、セクションを `base.RadioGroup` で包み、行に `Role: core.RoleRadio` を付けます。
+- `TileColor` と `IconColor` はアイコンとそのタイルの色を決め、`SymbolFunc` と `IconColorFunc` はアイコンを状態に追従させます。`TitleMaxLines` と `DetailMaxLines` は行数を制限し、`ValueStyle` は値のスタイルを決めます。`Accessory: ui.FormRowAccessoryExternal` はアプリの外へ出る行の末尾に矢印を付けます。
+- `IconVariant: ui.FormRowIconPlain` は、状態を示すアイコンのように、タイルなしでアイコンをその色で表示します。
+- `Menu` は行のコンテキストメニューです。`SwipeLeading` と `SwipeTrailing` はスワイプで現れるアクションで、スクリーンリーダーからも使えます。端までスワイプすると、最初のアクションが `ui.SwipeActionDanger` の場合はそれを実行します。
+- 単一選択では、セクションを `base.RadioGroup` で包み、行に `Role: core.RoleRadio` と、`Checked` の行にチェックマークを付ける `Accessory: ui.FormRowAccessoryCheck` を付けます。`ui.FormList` の中ではグループを省きます。
+
+## 行のページ
+
+`ui.FormList` はセクションが並ぶスクロール可能なページで、設定、フォーム、日ごとにまとめた数千の行などに使います。`ui.Adapt{System: ui.SystemAuto}` を設定すると、iOS ではシステム自身のテーブルである `UITableView` になり、セル、スワイプ、メニュー、大きな文字もシステムのものになります。ほかでは `ui` の見た目になり、長い `core.Each` の行はスクロールで見えてくるときに作ります。
+
+```go
+ui.FormList{
+	OnRefresh: reload, Refreshing: refreshing.Get,
+	OnLoadMore: nextPage, LoadingMore: loading.Get,
+	Children: []core.Node{
+		core.Each(days.Get, func(d Day) string { return d.Name }, func(cx *core.Scope, day func() Day, _ func() int) core.Node {
+			return ui.FormSection{TitleFunc: func() string { return day().Name }, Children: []core.Node{
+				core.Each(func() []Build { return day().Builds }, func(b Build) int { return b.ID }, func(cx *core.Scope, build func() Build, _ func() int) core.Node {
+					return ui.FormRow{
+						Icon: lucide.CircleCheck, Symbol: "checkmark.circle.fill", IconVariant: ui.FormRowIconPlain, IconColor: core.ColorSuccess,
+						TitleFunc: func() string { return build().Title }, DetailFunc: func() string { return build().Branch },
+						Value:         func() string { return build().Took },
+						OnPress:       func() { open(build().ID) },
+						Menu:          []core.Node{ui.MenuItem{Text: "Copy link", Symbol: "link", OnSelect: func() { copyLink(build()) }}},
+						SwipeTrailing: []ui.SwipeAction{{Label: "Delete", Symbol: "trash", Variant: ui.SwipeActionDanger, OnPress: func() { remove(build().ID) }}},
+					}
+				}),
+			}}
+		}),
+	},
+}
+```
+
+- 子は `ui.FormSection`、`ui.FormRow`、その他の任意のビュー、そしてそれらを追加・削除する `core.Each` や `core.Show` などの領域です。`ui.FormField` やログの抜粋のように `ui.FormRow` でないビューは、iOS ではセルの中に、カードと同じ幅、ビュー自身の高さで表示します。独自の行は、左右のパディングに `ui.FormRowMargin(cx)` を使うと、テキストの始まりと終わりがほかの行とそろいます。
+- 大きなタイトルにするには、`Ref` を `ui.NavHeader` の `Scroll` に渡します。`Ref.RevealKey(id, core.RevealOptions{})` は `core.Each` の行までキーを指定してスクロールします。
+- `OnLoadMore` は末尾に近づくと実行されます。`LoadingMore` が true を返す間は実行されず、末尾にスピナーを表示します。
+- 末尾がセーフエリア、`ui.TabShell` のフローティングバー、キーボードに隠れないようにするので、そのためのパディングは足さないでください。
+- `Leading`、`Below`、`Style` など、システムのセルにないものを使う行は、セルの中で `ui` の見た目のままです。
 
 ## 検証
 
@@ -120,4 +156,4 @@ core.VStack(core.Style{Gap: 4},
 )
 ```
 
-`cx.AnimateLayout` でメッセージをアニメーション付きで表示します。
+外側のビューの `Ref` で `AnimateLayout` を呼ぶと、メッセージをアニメーション付きで表示します。

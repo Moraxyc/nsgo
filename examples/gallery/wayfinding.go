@@ -30,7 +30,7 @@ func tabsCard(cx *core.Scope) core.Node {
 		return ui.Tabs[int]{Variant: variant, Size: size, Equal: equal.Get(), Options: choices, Value: selected.Get, Label: tr.DemoTabs(),
 			OnChange: selected.Set}
 	}
-	return Playground{Title: "Tabs", Base: baseTabsForm(cx, selected, disabled), Stage: func() core.Node {
+	return Playground{Title: "Tabs", Adapt: adaptSystem, Base: baseTabsForm(cx, selected, disabled), Stage: func() core.Node {
 		return stageRows(tabs(ui.TabsSegmented, ui.SizeDefault), tabs(ui.TabsUnderline, ui.SizeDefault))
 	}, Sizes: func() core.Node {
 		return stageRows(tabs(ui.TabsSegmented, ui.SizeSmall), tabs(ui.TabsSegmented, ui.SizeDefault), tabs(ui.TabsSegmented, ui.SizeLarge))

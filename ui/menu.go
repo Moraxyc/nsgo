@@ -12,7 +12,11 @@ import (
 // MenuItem, MenuSeparator and Submenu, in any arrangement.
 
 // Menu opens its items from a trigger, which Trigger's look and content
-// draw.
+// draw. As Adapt.System says, on iOS it is the system's menu growing out of
+// the system's button, which place it themselves, unless the menu sets Face,
+// Open or what hears of its opening, or holds more than MenuItem,
+// MenuSeparator and Submenu, or an item with Leading, Trailing or
+// NoCloseOnSelect.
 type Menu struct {
 	Open                  func() bool
 	OnOpenChange          func(open bool, reason base.Reason)
@@ -39,7 +43,13 @@ type Menu struct {
 }
 
 // Render implements core.Node.
-func (m Menu) Render(cx *core.Scope) core.Node { return compactForms(cx, m.render) }
+func (m Menu) Render(cx *core.Scope) core.Node {
+	own := func(cx *core.Scope) core.Node { return compactForms(cx, m.render) }
+	if m.Open != nil || m.OnOpenChange != nil || m.OnCancel != nil || m.Face != nil || !m.Trigger.fitsSystem() || !systemMenuFits(m.Children) {
+		return own(cx)
+	}
+	return systemForm(cx, core.SystemButtonAvailable, own, m.system)
+}
 
 // render is the menu in a small window's forms (Adapt.Compact) or not.
 func (m Menu) render(cx *core.Scope, compact bool) core.Node {
@@ -53,7 +63,7 @@ func (m Menu) render(cx *core.Scope, compact bool) core.Node {
 	present := presentation(compact)
 	sheet := present == base.PresentSheet
 	popup, backdrop := menuSurface(cx, sheet)
-	children := m.Children
+	children := checkColumn(m.Children)
 	switch {
 	case m.MaxHeight > 0 && sheet:
 		popup, children = menuScroll(popup, m.MaxHeight, children)
@@ -112,15 +122,31 @@ const (
 	MenuItemDanger
 )
 
+// menuChecksKey holds how many items of a menu, or of one of its submenus,
+// have a Checked: while any does, every item leaves room for a check.
+var menuChecksKey = core.NewKey[*core.Signal[int]]("ui.menuChecks", nil)
+
+// checkColumn is a menu's or a submenu's items sharing one column of checks.
+func checkColumn(items []core.Node) []core.Node {
+	return []core.Node{core.Func(func(cx *core.Scope) core.Node {
+		menuChecksKey.Provide(cx, core.NewSignal(cx, 0))
+		return core.Group(items)
+	})}
+}
+
 // MenuItem is a choice of a menu. Checked, when set, keeps a check before
-// its text while it returns true, for an option of the menu.
+// its text while it returns true, for an option of the menu, whose other
+// items then leave the same room before theirs.
 type MenuItem struct {
 	Text     string
 	TextFunc func() string
 	Icon     func() *core.SVG
+	// Symbol is the SF Symbol the system's menu shows in Icon's place on iOS, such as "trash" (Adapt.System); ui's own menu keeps Icon.
+	Symbol string
 	// Shortcut is the keys that choose it, such as "mod+c", shown at its
 	// end in a popup as the platform writes them when a hardware keyboard
-	// is connected.
+	// is connected, and told to assistive technology
+	// (base.MenuItem.KeyShortcuts). The app binds them.
 	Shortcut string
 	// Leading goes before its text, after its check and icon, and Trailing
 	// at its end, where a button's presses stay its own.
@@ -217,7 +243,7 @@ func (i MenuItem) Render(cx *core.Scope) core.Node {
 		children = append(children, i.Trailing)
 	}
 	return base.MenuItem{OnSelect: i.OnSelect, Disabled: i.Disabled, NoCloseOnSelect: i.NoCloseOnSelect, Style: style,
-		Children: children, Label: text, LabelFunc: i.TextFunc, TestID: i.TestID}
+		Children: children, Label: text, LabelFunc: i.TextFunc, KeyShortcuts: keyShortcuts(i.Shortcut), TestID: i.TestID}
 }
 
 // MenuSeparator divides groups of items.
@@ -253,11 +279,13 @@ func menuRow(sheet bool) core.Style {
 	return menuRowPopupStyle
 }
 
-// menuLeading is what goes before an item's text: its check, its icon,
-// or nothing, pre-sized with room for extraCap trailing nodes.
+// menuLeading is what goes before an item's text: its check or the room
+// for the other items' checks, its icon, or nothing, pre-sized with room
+// for extraCap trailing nodes.
 func menuLeading(cx *core.Scope, icon func() *core.SVG, checked func() bool, extraCap int) []core.Node {
 	n := extraCap
-	if checked != nil {
+	checks := menuChecksKey.Use(cx)
+	if checked != nil || checks != nil {
 		n++
 	}
 	if icon != nil {
@@ -268,16 +296,25 @@ func menuLeading(cx *core.Scope, icon func() *core.SVG, checked func() bool, ext
 	}
 	out := make([]core.Node, 0, n)
 	var size core.Points
-	if checked != nil || icon != nil {
+	if checked != nil || checks != nil || icon != nil {
 		size = menuIconSize(cx)
 	}
-	if checked != nil {
+	switch {
+	case checked != nil:
+		if checks != nil {
+			checks.Update(func(n int) int { return n + 1 })
+			cx.Cleanup(func() { checks.Update(func(n int) int { return n - 1 }) })
+		}
 		out = append(out, core.View{Style: core.Style{FlexShrink: core.NoShrink}, StyleFunc: func() core.Style {
 			if !checked() {
 				return core.Style{Opacity: core.Alpha(0)}
 			}
 			return core.Style{}
 		}, Children: []core.Node{core.Icon{SVGFunc: lucide.Check, Style: core.Style{Width: core.Pt(size), Height: core.Pt(size), Color: core.ColorText}}}})
+	case checks != nil:
+		out = append(out, core.Show{When: func() bool { return checks.Get() > 0 }, Then: func(*core.Scope) core.Node {
+			return core.View{Style: core.Style{Width: core.Pt(size), FlexShrink: core.NoShrink}}
+		}})
 	}
 	if icon != nil {
 		out = append(out, core.Icon{SVGFunc: icon, Style: core.Style{Width: core.Pt(size), Height: core.Pt(size), Color: core.ColorTextMuted}})

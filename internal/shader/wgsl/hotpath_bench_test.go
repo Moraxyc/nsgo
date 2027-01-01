@@ -1,6 +1,10 @@
 package wgsl
 
-import "testing"
+import (
+	"go/constant"
+	"go/token"
+	"testing"
+)
 
 const benchShadeSrc = `
 struct Uniforms {
@@ -157,6 +161,38 @@ func BenchmarkCompilePipeline(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		if _, err := CompilePipeline(benchPipelineSrc); err != nil {
 			b.Fatal(err)
+		}
+	}
+}
+
+func TestLiteralFastPathParity(t *testing.T) {
+	intCases := []struct {
+		text   string
+		suffix byte
+	}{
+		{"0", 0}, {"1", 'u'}, {"42", 'i'}, {"64", 0}, {"65", 0},
+		{"0x10", 'u'}, {"0x7fffffff", 'i'}, {"0xffffffff", 'u'},
+	}
+	for _, tc := range intCases {
+		got := literal(lexeme{kind: tInt, text: tc.text, suffix: tc.suffix})
+		want := constant.MakeFromLiteral(tc.text, token.INT, 0)
+		if !constant.Compare(got.c, token.EQL, want) {
+			t.Errorf("int literal(%q, %q) = %v, want %v", tc.text, tc.suffix, got.c, want)
+		}
+	}
+	floatCases := []struct {
+		text   string
+		suffix byte
+	}{
+		{"0.0", 0}, {"0.", 'f'}, {".0", 0}, {"0.25", 0}, {".5", 'f'},
+		{"0.5", 0}, {"1.0", 'f'}, {"1.", 0}, {"2.0", 0}, {"4.0", 0},
+		{"8.0", 0}, {"16.0", 'f'}, {"0.1", 0}, {"3.14159265", 'f'},
+	}
+	for _, tc := range floatCases {
+		got := literal(lexeme{kind: tFloat, text: tc.text, suffix: tc.suffix})
+		want := constant.ToFloat(constant.MakeFromLiteral(normalFloat(tc.text), token.FLOAT, 0))
+		if !constant.Compare(got.c, token.EQL, want) {
+			t.Errorf("float literal(%q, %q) = %v, want %v", tc.text, tc.suffix, got.c, want)
 		}
 	}
 }

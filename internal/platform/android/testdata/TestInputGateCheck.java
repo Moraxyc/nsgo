@@ -33,9 +33,18 @@ public final class TestInputGateCheck {
         gate.leaveScripted();
         check(!gate.allowInput(), "test mode must reject input after leave");
 
+        // Only the connection TestAgent asks for edits a field: one the keyboard makes does not, as when a scripted press focuses the field.
+        check(!gate.allowConnection(), "test mode must isolate the keyboard's connection");
+        gate.enterScripted();
+        check(!gate.allowConnection(), "a scripted step must isolate the keyboard's connection");
+        check(gate.connect(gate::allowConnection), "TestAgent's own connection must edit the field");
+        check(!gate.allowConnection(), "test mode must isolate the keyboard's connection after TestAgent's");
+        gate.leaveScripted();
+
         // Disabling isolation restores normal acceptance.
         gate.setIsolated(false);
         check(gate.allowInput(), "disabling isolation must accept input again");
+        check(gate.allowConnection(), "disabling isolation must connect the keyboard again");
     }
 
     private static void check(boolean condition, String message) {

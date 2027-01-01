@@ -75,6 +75,7 @@ func viewOf(n *watchNode) *view {
 type surface struct {
 	commitPool apple.CommitPool
 	watchTree
+	watchTouch
 	sensors     apple.Sensors
 	accessCover accessCover
 	auths       authSessions
@@ -104,11 +105,7 @@ type surface struct {
 	// focused is the field the system's text input edits.
 	focused *view
 
-	touch     touchState
-	fingers   responderTouches
-	crown     crownRouter
-	blockView *view   // the touch responder blocking scroll views and enclosing pans (ItemBlockNative)
-	blocked   []*view // the scroll views a touch responder locked (ItemBlockNative)
+	crown crownRouter
 }
 
 func init() {
@@ -238,7 +235,7 @@ var hostReady chan struct{}
 // start starts the engine at the surface's size; test, when set, is what
 // a test host opens it with.
 func (s *surface) start(test *testOpen) {
-	opts := engine.Options{ReadAsset: imageload.ReadAsset, ReadAssetProgress: imageload.ReadAssetProgress, Size: s.size, Environment: s.env, NetworkWatcher: apple.NetworkWatcher{}, Thread: apple.RaiseThread, Appearance: s.opts.Appearance,
+	opts := engine.Options{ReadAsset: imageload.ReadAsset, ReadAssetProgress: imageload.ReadAssetProgress, OpenAsset: imageload.OpenAsset, Size: s.size, Environment: s.env, NetworkWatcher: apple.NetworkWatcher{}, Thread: apple.RaiseThread, Appearance: s.opts.Appearance,
 		Host: engine.HostOptions{OnError: s.opts.OnError}, Secrets: apple.Keychain{}}
 	opts.SetDirs(engine.AppDirs(s.opts.ID))
 	s.test = test
@@ -454,19 +451,15 @@ func (s *surface) apply(b *driver.MountBatch) {
 	defer func() { s.devGeometry.End(); s.reportGeometry() }()
 	s.batch++
 	now := time.Now()
-	lb := s.newLayoutBatch(b.LayoutAnimation, now, s.motionReduced())
 	var detached driver.DetachBatch[watchNode]
 	for i := range b.Items {
 		it := &b.Items[i]
-		if it.Kind != driver.ItemRemove && (it.Kind != driver.ItemDelete || lb != nil && lb.anim.Delete != nil) {
+		if it.Kind != driver.ItemRemove && (it.Kind != driver.ItemDelete || it.Transition() != nil) {
 			s.flushDetaches(&detached)
 		}
 		switch it.Kind {
 		case driver.ItemCreate:
-			v := s.create(it.View, it.ID)
-			if lb != nil {
-				lb.created[v.watchNode] = true
-			}
+			s.create(it.View, it.ID)
 			continue
 		case driver.ItemAnimation:
 			s.animator.Apply(it.Animation())
@@ -550,6 +543,11 @@ func (s *surface) apply(b *driver.MountBatch) {
 				}
 			}
 			continue
+		case driver.ItemCheckForUpdates:
+			if it.Count != 0 {
+				s.engine.Dispatch(driver.Event{Kind: driver.EventUpdate, Count: it.Count, Data: &driver.Update{Err: "watchOS has no updater"}})
+			}
+			continue
 		case driver.ItemInstallPackage:
 			s.engine.Dispatch(driver.NoPackageInstaller(it.Count))
 			continue
@@ -557,8 +555,8 @@ func (s *surface) apply(b *driver.MountBatch) {
 			s.engine.Dispatch(driver.Event{Kind: driver.EventFiles, Count: it.Count, Text: driver.NoCapture})
 			continue
 		case driver.ItemWebCommand:
-			if it.WebCommand == driver.WebSnapshotPage {
-				s.engine.Dispatch(driver.Event{Kind: driver.EventFiles, Count: it.Count, Text: driver.NoWebSnapshot})
+			if ev, ok := driver.NoWebAnswer(it); ok {
+				s.engine.Dispatch(ev)
 			}
 			continue
 		case driver.ItemOpenDirectory, driver.ItemReleaseDirectory:
@@ -592,7 +590,7 @@ func (s *surface) apply(b *driver.MountBatch) {
 		case driver.ItemDelete:
 			isModal := v.kind == driver.KindModal
 			id := v.id
-			s.deleteView(v, lb, &detached)
+			s.deleteView(v, it.Transition(), now, &detached)
 			if isModal {
 				s.engine.Dispatch(driver.Event{Kind: driver.EventModalDismissed, ID: id})
 			}
@@ -607,7 +605,7 @@ func (s *surface) apply(b *driver.MountBatch) {
 			if it.Before != 0 {
 				before = s.node(it.Before)
 			}
-			s.insertNode(v.watchNode, p.watchNode, before, lb)
+			s.insertNode(v.watchNode, p.watchNode, before, it.Transition(), now)
 			if v.kind == driver.KindModal && !v.presented {
 				v.presented = true
 				s.engine.Dispatch(driver.Event{Kind: driver.EventModalShown, ID: v.id})
@@ -615,9 +613,9 @@ func (s *surface) apply(b *driver.MountBatch) {
 		case driver.ItemOverflow:
 			v.overflow, v.transformedKids = it.Frame, it.Transformed
 		case driver.ItemMatch:
-			s.matchNode(v.watchNode, s.node(it.Before), lb)
+			s.matchNode(v.watchNode, s.node(it.Before), it.Transition(), now)
 		case driver.ItemFrame:
-			s.setFrame(v, it.Frame, lb, now)
+			s.setFrame(v, it, now)
 		case driver.ItemViewStyle:
 			s.setNodeStyle(v.watchNode, it.ViewStyle, now, s.motionReduced())
 		case driver.ItemViewProps:
@@ -747,12 +745,8 @@ func (s *surface) retirePayload(n *watchNode) {
 		v.frozenOps = s.animator.CanvasOps(n.id, v.drawing)
 	}
 	s.animator.Forget(n.id)
+	s.watchTouch.forget(&s.watchTree, n)
 	if v != nil {
-		if s.touch.pressed == v {
-			s.touch.pressed = nil
-		}
-		s.touch.locked = dropView(s.touch.locked, v)
-		s.blocked = dropView(s.blocked, v)
 		if s.focused == v {
 			s.focused = nil
 			s.w.op(opBlur, v.hostID)
@@ -783,8 +777,8 @@ func (s *surface) destroyPayload(n *watchNode) {
 	v.frozenOps = nil
 }
 
-func (s *surface) deleteView(v *view, lb *layoutBatch, detached *driver.DetachBatch[watchNode]) {
-	if s.deleteNodeBatched(v.watchNode, lb, detached, s.retirePayload, s.destroyPayload) {
+func (s *surface) deleteView(v *view, tr *driver.LayoutTransition, now time.Time, detached *driver.DetachBatch[watchNode]) {
+	if s.deleteNodeBatched(v.watchNode, tr, now, detached, s.retirePayload, s.destroyPayload) {
 		s.tick(true)
 	}
 }

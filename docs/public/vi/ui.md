@@ -20,7 +20,7 @@ func Root(cx *core.Scope) core.Node {
 
 - `Touch` làm nút cao 40, 44 và 48 điểm, trường nhập cao bằng nút mặc định và hàng biểu mẫu cao ít nhất 48 điểm. `ui.TouchAuto` áp dụng trên màn hình cảm ứng, cả trong trình duyệt điện thoại.
 - `Compact` mở hộp thoại, menu và bộ chọn dạng sheet từ dưới lên. `ui.CompactAuto` áp dụng khi cửa sổ hẹp hơn 600 điểm.
-- `System` hiển thị công tắc của chính nền tảng. `ui.SystemAuto` áp dụng trên macOS và iOS; `ui.SystemOn` thêm Android.
+- `System` hiển thị công tắc của chính nền tảng. `ui.SystemAuto` áp dụng trên macOS và iOS; `ui.SystemOn` thêm Android. Trên iOS, nút, menu, ô chọn, tab phân đoạn, thanh tiến trình, thước đo và vòng quay cũng là của UIKit, bằng Liquid Glass từ iOS 26, `ui.FormList` là bảng của nó ([trang gồm các dòng](forms.md#trang-gồm-các-dòng)), và các phần biểu mẫu ở nơi khác theo kích thước của hệ thống; điều khiển cần thứ UIKit không có, như ô chọn có tìm kiếm, giữ giao diện của ui. `Symbol` bên cạnh `Icon` nêu SF Symbol hiển thị thay cho nó ở đó, như `ui.Button{Icon: lucide.Share, Symbol: "square.and.arrow.up"}`.
 - Mỗi cách đều tắt cho đến khi được đặt; `ui.TouchOn` và `ui.CompactOn` áp dụng trên mọi thiết bị. `SetAdapt` sâu hơn áp dụng cho cây con của nó; để đổi một cách, hãy đổi `ui.AdaptOf(cx)`.
 
 ## Hành động

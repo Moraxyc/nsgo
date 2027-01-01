@@ -38,6 +38,7 @@ ui.CommandDialog{
 
 - `Placeholder`, `SearchLabel`, `EmptyText` and `LoadingText` set the search field's hint, its accessible name, the no-matches message and the loading message; all four have localized defaults when empty.
 - `PlaceholderFunc`, `SearchLabelFunc`, `EmptyTextFunc` and `LoadingTextFunc` replace those strings and follow the signals they read while the palette stays open, without remounting it or losing the query, highlight or focus. Returning an empty string falls back to the localized default.
+- `Style` and `StyleFunc` of `ui.CommandDialog` restyle its surface; `StyleFunc` follows the signals it reads while the palette stays open, as a surface that changes with the appearance needs.
 - `Empty` replaces `EmptyText` and `EmptyTextFunc` with a custom node.
 - `Loading` replaces the rows with the loading text while true; `Error` replaces them with its message while non-empty.
 

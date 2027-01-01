@@ -118,3 +118,137 @@ func TestProgressRingStartAngle(t *testing.T) {
 		t.Errorf("turned arc %v to %v ccw %v, want three to twelve counterclockwise", a.A0(), a.A1(), a.CCW())
 	}
 }
+
+// TestProgressRingIdleAndToggle verifies that an idle ProgressRing starts no
+// animations, and toggling Indeterminate starts and stops rotation cleanly.
+func TestProgressRingIdleAndToggle(t *testing.T) {
+	// 1. Verify exact driver.AnimationOp stream on core.Tree.
+	var ind *core.Signal[bool]
+	root := core.NewRoot(core.RootOptions{
+		Post:         func(func()) {},
+		Clock:        core.NewManualClock(time.Unix(0, 0)),
+		RequestFrame: func() {},
+	})
+	defer root.Dispose()
+	tree := core.NewTree(root, core.ApproxTextEngine{})
+	tree.Resize(core.Size{Width: 200, Height: 200}, core.Geometry{})
+	tree.Mount(func(cx *core.Scope) core.Node {
+		cx.SetTheme(core.DefaultTheme())
+		ind = core.NewSignal(cx, false)
+		return ProgressRing{TestID: "ring", Indeterminate: ind.Get}
+	})
+	countAnimKind := func(b *driver.MountBatch, kind driver.AnimationOpKind) int {
+		if b == nil {
+			return 0
+		}
+		n := 0
+		for _, it := range b.Items {
+			if it.Kind != driver.ItemAnimation {
+				continue
+			}
+			ops, _ := it.Payload.([]driver.AnimationOp)
+			for _, op := range ops {
+				if op.Kind == kind {
+					n++
+				}
+			}
+		}
+		return n
+	}
+	first := tree.Commit()
+	if got := countAnimKind(first, driver.AnimStart); got != 0 {
+		t.Fatalf("idle ProgressRing emitted %d AnimStart ops, want 0", got)
+	}
+	if b := tree.Commit(); b != nil {
+		t.Fatalf("idle second commit = %d items, want nil", len(b.Items))
+	}
+
+	ind.Set(true)
+	started := tree.Commit()
+	if got := countAnimKind(started, driver.AnimStart); got != 1 {
+		t.Fatalf("toggling Indeterminate true emitted %d AnimStart ops, want 1", got)
+	}
+
+	ind.Set(false)
+	stopped := tree.Commit()
+	if got := countAnimKind(stopped, driver.AnimStop); got != 1 {
+		t.Fatalf("toggling Indeterminate false emitted %d AnimStop ops, want 1", got)
+	}
+	if got := countAnimKind(stopped, driver.AnimStart); got != 0 {
+		t.Fatalf("toggling Indeterminate false emitted %d AnimStart ops, want 0", got)
+	}
+
+	// 2. Verify end-to-end animation rotation and idle frame advance.
+	var toggle *core.Signal[bool]
+	app, _ := start(t, desktopEnv, func(cx *core.Scope) core.Node {
+		toggle = core.NewSignal(cx, false)
+		return ProgressRing{TestID: "ring", Value: func() float32 { return 60 }, Indeterminate: toggle.Get}
+	}, nsgotest.ManualFrames())
+
+	app.Advance(350 * time.Millisecond)
+	if r := app.Find("ring").Animated.Rotate; r != 0 {
+		t.Fatalf("idle ring rotated to %v, want 0", r)
+	}
+
+	app.Post(func() { toggle.Set(true) })
+	app.Settle()
+	app.Advance(350 * time.Millisecond)
+	if r := app.Find("ring").Animated.Rotate; r == 0 {
+		t.Fatal("indeterminate ring did not rotate after enabling")
+	}
+
+	app.Post(func() { toggle.Set(false) })
+	app.Settle()
+	if r := app.Find("ring").Animated.Rotate; r != 0 {
+		t.Fatalf("ring rotate after disabling = %v, want 0", r)
+	}
+	app.Advance(350 * time.Millisecond)
+	if r := app.Find("ring").Animated.Rotate; r != 0 {
+		t.Fatalf("ring rotated after disabling = %v, want 0", r)
+	}
+
+	app.Post(func() { toggle.Set(true) })
+	app.Settle()
+	app.Advance(350 * time.Millisecond)
+	if r := app.Find("ring").Animated.Rotate; r == 0 {
+		t.Fatal("indeterminate ring did not restart rotation")
+	}
+
+	// 3. Under ReduceMotion, toggling Indeterminate true must not rotate.
+	reduced := desktopEnv
+	reduced.ReduceMotion = true
+	var rtoggle *core.Signal[bool]
+	rapp, _ := start(t, reduced, func(cx *core.Scope) core.Node {
+		rtoggle = core.NewSignal(cx, false)
+		return ProgressRing{TestID: "ring", Indeterminate: rtoggle.Get}
+	}, nsgotest.ManualFrames())
+	rapp.Post(func() { rtoggle.Set(true) })
+	rapp.Settle()
+	rapp.Advance(350 * time.Millisecond)
+	if r := rapp.Find("ring").Animated.Rotate; r != 0 {
+		t.Fatalf("ring rotated to %v under ReduceMotion, want 0", r)
+	}
+}
+
+func BenchmarkProgressRingIdleAdvance(b *testing.B) {
+	app := nsgotest.Start(b, func(cx *core.Scope) core.Node {
+		cx.SetTheme(core.DefaultTheme())
+		rings := make([]core.Node, 300)
+		for i := range rings {
+			rings[i] = ProgressRing{
+				Value:         func() float32 { return 100 },
+				Indeterminate: func() bool { return false },
+				Size:          16,
+			}
+		}
+		return core.Scroll{
+			Style:    core.Style{FlexGrow: 1},
+			Children: rings,
+		}
+	}, nsgotest.Size(800, 600), nsgotest.Environment(desktopEnv), nsgotest.ManualFrames())
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		app.Advance(16 * time.Millisecond)
+	}
+}

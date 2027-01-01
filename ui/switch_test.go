@@ -102,3 +102,47 @@ func TestPressFlipsTheSystemSwitch(t *testing.T) {
 		}
 	}
 }
+
+// TestSwitchFocusRing rings the track around its padding on a keyboard
+// focus, hiding the ring after a pointer press, in every size.
+func TestSwitchFocusRing(t *testing.T) {
+	headless(t)
+	for _, tc := range []struct {
+		name          string
+		size          Size
+		width, height core.Points
+	}{
+		{"default", SizeDefault, 40, 20},
+		{"small", SizeSmall, 30, 16},
+		{"large", SizeLarge, 48, 24},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, _ := start(t, desktopEnv, func(cx *core.Scope) core.Node {
+				return core.HStack(core.Style{}, Switch{TestID: "switch", Label: "Sync", Size: tc.size, Checked: func() bool { return false }})
+			})
+			root := app.Find("id:switch")
+			track := root.Children[0]
+			if got := track.Frame.Size; got.Width != tc.width || got.Height != tc.height {
+				t.Fatalf("track = %v, want %v × %v", got, tc.width, tc.height)
+			}
+			if got, want := root.Frame.Size, (core.Size{Width: tc.width + 2*switchPressPad, Height: tc.height + 2*switchPressPad}); got.Width != want.Width || got.Height != want.Height {
+				t.Fatalf("switch = %v, want its track plus the %v press padding each way: %v", got, switchPressPad, want)
+			}
+			if got := root.Style.Outline; got.Width != 0 {
+				t.Fatalf("unfocused switch outline = %+v, want none", got)
+			}
+			app.Focus("id:switch")
+			root, track = app.Find("id:switch"), app.Find("id:switch").Children[0]
+			if got := root.Style.Outline; got.Width != 2 || got.Color != core.DefaultTheme().Light.Focus || got.Offset != -(switchPressPad-2) {
+				t.Fatalf("focused switch outline = %+v, want a 2-point focus ring %v from the track", got, switchPressPad-2)
+			}
+			if got, want := root.Style.CornerRadius, track.Style.CornerRadius+switchPressPad; got != want {
+				t.Fatalf("focused switch corner radius = %v, want %v around the track", got, want)
+			}
+			app.Press("id:switch")
+			if got := app.Find("id:switch").Style.Outline; got.Width != 0 {
+				t.Fatalf("switch after a pointer press outline = %+v, want none", got)
+			}
+		})
+	}
+}

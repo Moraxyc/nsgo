@@ -159,6 +159,7 @@ func TestMCPExportFile(t *testing.T) {
 }
 
 func TestMainRoot(t *testing.T) {
+	keyOnNSGo(t, "", "testdata/automation")
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatal(err)
@@ -243,6 +244,7 @@ func TestMCPExportRuns(t *testing.T) {
 		t.Skip("builds and runs an exported test")
 	}
 	t.Parallel()
+	keyOnNSGo(t, "")
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatal(err)

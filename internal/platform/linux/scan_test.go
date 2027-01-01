@@ -171,6 +171,37 @@ func TestTakePhotoTakesTheFrameShown(t *testing.T) {
 	camera()
 }
 
+// TestCameraWindowsAreTitled opens the camera's window without a camera: its title, which a screen reader names it by, says whether it scans a code or takes a photo, in the app's language.
+func TestCameraWindowsAreTitled(t *testing.T) {
+	if testing.Short() {
+		t.Skip("opens a window")
+	}
+	w := startTestWindow(t, func(*core.Scope) core.Node { return core.View{} }, Options{Title: "nsgo-camera-titles", Width: 100, Height: 100})
+	var bound bool
+	w.onLoop(t, func() { bound = bindScanCamera() })
+	if !bound {
+		t.Skip("GStreamer is unavailable")
+	}
+	w.onLoop(t, func() {
+		bindScanCallbacks()
+		language := w.language
+		defer func() { w.language = language }()
+		for _, tc := range []struct {
+			language, want string
+			photo          *driver.PickRequest
+		}{{"en", "Scan Code", nil}, {"en", "Take Photo", &driver.PickRequest{Limit: 1}}, {"zh-Hans", "扫码", nil}, {"zh-Hans", "拍照", &driver.PickRequest{Limit: 1}}} {
+			w.language = tc.language
+			sc := &codeScanner{w: w, photo: tc.photo}
+			w.scanner = sc
+			sc.showDialog()
+			if got := goString(gtkWindowGetTitle(sc.dialog)); got != tc.want {
+				t.Errorf("in %s with photo %v the window's title is %q, want %q", tc.language, tc.photo != nil, got, tc.want)
+			}
+			w.endScanner(sc)
+		}
+	})
+}
+
 // TestTakePhotoWithoutPipeWire fails TakePhoto with driver.NoCamera, which core answers with ErrNoCamera, where GStreamer has no pipewiresrc.
 func TestTakePhotoWithoutPipeWire(t *testing.T) {
 	origGST := scanGSTAvailable

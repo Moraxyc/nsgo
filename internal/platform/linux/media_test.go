@@ -413,10 +413,10 @@ func TestLayoutAnimationMovesShowsAndRetiresViews(t *testing.T) {
 	title := "nsgo-native-" + t.Name()
 	second := driver.LayoutTransition{Duration: 1500 * time.Millisecond}
 	app := func(cx *core.Scope) core.Node {
-		x := core.NewSignal(cx, driver.Points(0))
+		x, all := core.NewSignal(cx, driver.Points(0)), &core.Ref{}
 		kept, added := core.NewSignal(cx, true), core.NewSignal(cx, false)
 		cx.SetTitle(title)
-		return core.View{Style: core.Style{Width: driver.Pt(360), Height: driver.Pt(240), Background: driver.RGB(0xffffff)},
+		return core.View{Ref: all, Style: core.Style{Width: driver.Pt(360), Height: driver.Pt(240), Background: driver.RGB(0xffffff)},
 			Children: []core.Node{
 				core.View{TestID: "box", StyleFunc: func() core.Style { return abs(x.Get(), 0, 20, 20, driver.RGB(0xff0000)) }},
 				core.Show{When: kept.Get, Then: func(*core.Scope) core.Node {
@@ -426,18 +426,18 @@ func TestLayoutAnimationMovesShowsAndRetiresViews(t *testing.T) {
 					return core.View{Style: abs(80, 40, 40, 40, driver.RGB(0x00ff00))}
 				}},
 				core.View{TestID: "move", Style: abs(0, 100, 20, 20, driver.RGB(0x000000)), OnPress: func(core.PressEvent) {
-					cx.AnimateLayout(driver.LayoutAnimation{Update: &second})
+					all.AnimateLayout(driver.LayoutAnimation{Update: &second})
 					x.Set(80)
 				}},
 				core.View{TestID: "remove", Style: abs(30, 100, 20, 20, driver.RGB(0x000000)), OnPress: func(core.PressEvent) {
 					tr := second
-					cx.AnimateLayout(driver.LayoutAnimation{Delete: &tr})
+					all.AnimateLayout(driver.LayoutAnimation{Delete: &tr})
 					kept.Set(false)
 				}},
 				core.View{TestID: "add", Style: abs(60, 100, 20, 20, driver.RGB(0x000000)), OnPress: func(core.PressEvent) {
 					tr := second
 					tr.Property = driver.LayoutScale
-					cx.AnimateLayout(driver.LayoutAnimation{Create: &tr})
+					all.AnimateLayout(driver.LayoutAnimation{Create: &tr})
 					added.Set(true)
 				}},
 			}}

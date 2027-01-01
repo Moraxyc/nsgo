@@ -46,8 +46,10 @@ func (r *mdRun) find(m *Mark) int {
 
 // mdRuns are a textblock's runs. White space at the edge of a mark leaves it,
 // since a delimiter only opens or closes against text.
-func mdRuns(nodes []*Node) []mdRun {
-	runs := make([]mdRun, 0, len(nodes))
+func (w *mdInline) buildRuns(nodes []*Node) []mdRun {
+	runs := w.runs[:0]
+	marksSlab := w.marksSlab[:0]
+	lastSlab := w.lastSlab[:0]
 	add := func(r mdRun) {
 		if n := len(runs); r.node == nil && n > 0 {
 			p := &runs[n-1]
@@ -60,9 +62,15 @@ func mdRuns(nodes []*Node) []mdRun {
 	}
 	for _, n := range nodes {
 		var marks []*Mark
-		for _, m := range withoutScriptLinks(n.Marks) {
-			if mdDelims[m.Type.Name] != "" {
-				marks = append(marks, m)
+		if len(n.Marks) > 0 {
+			mStart := len(marksSlab)
+			for _, m := range withoutScriptLinks(n.Marks) {
+				if mdDelims[m.Type.Name] != "" {
+					marksSlab = append(marksSlab, m)
+				}
+			}
+			if len(marksSlab) > mStart {
+				marks = marksSlab[mStart:len(marksSlab):len(marksSlab)]
 			}
 		}
 		text := n.Text
@@ -101,11 +109,15 @@ func mdRuns(nodes []*Node) []mdRun {
 			end++
 		}
 		var marks []*Mark
-		if i > 0 && end < len(runs) {
+		if i > 0 && end < len(runs) && len(runs[i].marks) > 0 {
+			mStart := len(marksSlab)
 			for _, m := range runs[i].marks {
 				if !slices.ContainsFunc(runs[i-1:end+1], func(r mdRun) bool { return r.find(m) < 0 }) {
-					marks = append(marks, m)
+					marksSlab = append(marksSlab, m)
 				}
+			}
+			if len(marksSlab) > mStart {
+				marks = marksSlab[mStart:len(marksSlab):len(marksSlab)]
 			}
 		}
 		for ; i < end; i++ {
@@ -114,42 +126,63 @@ func mdRuns(nodes []*Node) []mdRun {
 	}
 	for i := len(runs) - 1; i >= 0; i-- {
 		r := &runs[i]
-		r.last = make([]int, len(r.marks))
-		for j, m := range r.marks {
-			r.last[j] = i
-			if i+1 < len(runs) {
-				if k := runs[i+1].find(m); k >= 0 {
-					r.last[j] = runs[i+1].last[k]
+		if len(r.marks) == 0 {
+			r.last = nil
+			continue
+		}
+		lStart := len(lastSlab)
+		for range r.marks {
+			lastSlab = append(lastSlab, i)
+		}
+		r.last = lastSlab[lStart:len(lastSlab):len(lastSlab)]
+		if i+1 < len(runs) {
+			next := &runs[i+1]
+			for j, m := range r.marks {
+				if k := next.find(m); k >= 0 {
+					r.last[j] = next.last[k]
 				}
 			}
 		}
 	}
+	w.runs = runs
+	w.marksSlab = marksSlab
+	w.lastSlab = lastSlab
 	return runs
 }
 
 // inlineMarkdown is a textblock's content, its marks as delimiters that stay
 // open across the runs sharing them, the longest outermost.
 func inlineMarkdown(n *Node, context mdContext) string {
+	var w mdInline
+	return string(w.appendInline(nil, n, context))
+}
+
+func (w *mdInline) appendInline(dst []byte, n *Node, context mdContext) []byte {
+	w.reset(context)
 	capChars := 0
 	for _, c := range n.Content.Content {
 		if c.IsText() {
 			capChars += len(c.Text)
 		}
 	}
-	w := newMDInlineCap(context, capChars)
-	runs := mdRuns(n.Content.Content)
+	if capChars > 0 {
+		w.chars = slices.Grow(w.chars, capChars)
+	}
+	runs := w.buildRuns(n.Content.Content)
 	// The last run with more than white space.
 	last := len(runs) - 1
 	for last >= 0 && runs[last].space {
 		last--
 	}
-	var open []*Mark
+	open := w.open[:0]
+	add := w.add[:0]
 	closeTo := func(keep int) {
 		for _, m := range slices.Backward(open[keep:]) {
 			if m.Type.Name == "link" {
 				href, _ := m.Attrs["href"].(string)
 				title, _ := m.Attrs["title"].(string)
-				w.markup("]" + destinationMarkdown(href, title))
+				w.markup("]")
+				w.appendDestination(href, title)
 				w.label = false
 			} else {
 				w.delim(mdDelims[m.Type.Name], false)
@@ -182,25 +215,27 @@ func inlineMarkdown(n *Node, context mdContext) string {
 			for _, m := range open {
 				end = min(end, r.last[r.find(m)])
 			}
-			var add []int
+			add = add[:0]
 			for j, m := range r.marks {
 				if !slices.ContainsFunc(open, m.Eq) {
 					add = append(add, j)
 				}
 			}
-			slices.SortStableFunc(add, func(a, b int) int {
-				if d := min(end, r.last[b]) - min(end, r.last[a]); d != 0 {
-					return d
-				}
-				// Brackets around other delimiters let them touch words.
-				switch link {
-				case a:
-					return -1
-				case b:
-					return 1
-				}
-				return 0
-			})
+			if len(add) > 1 {
+				slices.SortStableFunc(add, func(a, b int) int {
+					if d := min(end, r.last[b]) - min(end, r.last[a]); d != 0 {
+						return d
+					}
+					// Brackets around other delimiters let them touch words.
+					switch link {
+					case a:
+						return -1
+					case b:
+						return 1
+					}
+					return 0
+				})
+			}
 			for _, j := range add {
 				m := r.marks[j]
 				if m.Type.Name == "link" {
@@ -214,7 +249,7 @@ func inlineMarkdown(n *Node, context mdContext) string {
 		}
 		switch {
 		case r.code:
-			w.markup(codeSpan(r.text))
+			w.markupCodeSpan(r.text)
 		case r.node == nil:
 			w.text(r.text)
 		case r.node.Type.Name == "inlineImage":
@@ -227,7 +262,9 @@ func inlineMarkdown(n *Node, context mdContext) string {
 		}
 	}
 	closeTo(0)
-	return w.String()
+	w.open = open[:0]
+	w.add = add[:0]
+	return w.appendTo(dst)
 }
 
 type mdEscape uint8
@@ -306,50 +343,135 @@ func mdSpecialBit(r rune) uint32 {
 	}
 }
 
+type mdDelimRun struct {
+	from, to             int
+	literal, opens, ends bool
+}
+
 // mdInline builds a textblock's Markdown as characters, so that each piece
 // of text is escaped by what stands around it whatever piece that is in.
 type mdInline struct {
-	context mdContext
-	chars   []mdChar
-	delims  []mdDelim
-	seen    uint32
-	label   bool
+	context   mdContext
+	chars     []mdChar
+	delims    []mdDelim
+	seen      uint32
+	label     bool
+	runs      []mdRun
+	marksSlab []*Mark
+	lastSlab  []int
+	open      []*Mark
+	add       []int
+	escaped   []int
+	delimRuns []mdDelimRun
 }
 
 func newMDInline(context mdContext) *mdInline {
 	return &mdInline{context: context, label: context == mdLabel}
 }
 
-func newMDInlineCap(context mdContext, n int) *mdInline {
-	w := &mdInline{context: context, label: context == mdLabel}
-	if n > 0 {
-		w.chars = make([]mdChar, 0, n)
-	}
-	return w
+func (w *mdInline) reset(context mdContext) {
+	w.context = context
+	w.chars = w.chars[:0]
+	w.delims = w.delims[:0]
+	w.seen = 0
+	w.label = context == mdLabel
 }
 
 func (w *mdInline) text(s string) {
 	label := w.label
 	seen := w.seen
-	for _, r := range s {
-		if r < utf8.RuneSelf {
+	chars := slices.Grow(w.chars, len(s))
+	for i := 0; i < len(s); {
+		if b := s[i]; b < utf8.RuneSelf {
+			r := rune(b)
 			seen |= mdSpecialBit(r)
+			chars = append(chars, mdChar{r: r, literal: true, label: label})
+			i++
+		} else {
+			r, sz := utf8.DecodeRuneInString(s[i:])
+			chars = append(chars, mdChar{r: r, literal: true, label: label})
+			i += sz
 		}
-		w.chars = append(w.chars, mdChar{r: r, literal: true, label: label})
 	}
+	w.chars = chars
 	w.seen = seen
 }
 
 func (w *mdInline) markup(s string) {
 	label := w.label
 	seen := w.seen
-	for _, r := range s {
-		if r < utf8.RuneSelf {
+	chars := slices.Grow(w.chars, len(s))
+	for i := 0; i < len(s); {
+		if b := s[i]; b < utf8.RuneSelf {
+			r := rune(b)
 			seen |= mdSpecialBit(r)
+			chars = append(chars, mdChar{r: r, label: label})
+			i++
+		} else {
+			r, sz := utf8.DecodeRuneInString(s[i:])
+			chars = append(chars, mdChar{r: r, label: label})
+			i += sz
 		}
-		w.chars = append(w.chars, mdChar{r: r, label: label})
 	}
+	w.chars = chars
 	w.seen = seen
+}
+
+func (w *mdInline) markupCodeSpan(text string) {
+	if strings.ContainsAny(text, "\r\n") {
+		text = strings.ReplaceAll(lineEndings.Replace(text), "\n", " ")
+	}
+	fence := codeFence(text, 1)
+	pad := strings.HasPrefix(text, "`") || strings.HasSuffix(text, "`") ||
+		strings.HasPrefix(text, " ") && strings.HasSuffix(text, " ") && strings.Trim(text, " ") != ""
+	w.markup(fence)
+	if pad {
+		w.markup(" ")
+	}
+	w.markup(text)
+	if pad {
+		w.markup(" ")
+	}
+	w.markup(fence)
+}
+
+func (w *mdInline) appendDestination(url, title string) {
+	open, end := "", ""
+	depth := 0
+	wrap := url == "" || url[0] == '<'
+	for _, r := range url {
+		switch {
+		case r == '(':
+			depth++
+		case r == ')':
+			depth--
+		case r == '\n' || r == '\r':
+			continue
+		case unicode.IsSpace(r) || unicode.IsControl(r):
+			wrap = true
+		}
+		// CommonMark lets parsers bound how deep parentheses nest.
+		wrap = wrap || depth < 0 || depth > 3
+	}
+	special := ""
+	if wrap || depth != 0 {
+		open, end, special = "<", ">", "<>"
+	}
+	lineEnding := func(r rune) bool { return r == '\n' || r == '\r' }
+	w.markup("(")
+	if open != "" {
+		w.markup(open)
+	}
+	w.markup(escapeAttr(url, lineEnding, special))
+	if end != "" {
+		w.markup(end)
+	}
+	if title != "" {
+		w.markup(` "`)
+		w.markup(escapeAttr(title, lineEnding, `"`))
+		w.markup(`"`)
+	}
+	w.markup(")")
 }
 
 func (w *mdInline) delim(s string, opens bool) {
@@ -384,6 +506,10 @@ func (w *mdInline) escape(i int, e mdEscape) bool {
 }
 
 func (w *mdInline) String() string {
+	return string(w.appendTo(nil))
+}
+
+func (w *mdInline) appendTo(dst []byte) []byte {
 	w.encodeSpaces()
 	w.settleDelims()
 	w.escapeDelims()
@@ -399,20 +525,24 @@ func (w *mdInline) String() string {
 		}
 	}
 	w.escapeBackslashes()
-	var b strings.Builder
-	b.Grow(len(w.chars) + len(w.chars)/8)
+	dst = slices.Grow(dst, len(w.chars)+len(w.chars)/8)
+	isCell := w.context == mdCell
 	for _, c := range w.chars {
 		switch {
 		case c.escape == mdReference:
-			b.WriteString(reference(c.r))
+			dst = appendReference(dst, c.r)
 			continue
-		case c.escape == mdBackslash, c.r == '|' && w.context == mdCell:
+		case c.escape == mdBackslash, c.r == '|' && isCell:
 			// A cell's pipes are escaped in its code and destinations too.
-			b.WriteByte('\\')
+			dst = append(dst, '\\')
 		}
-		b.WriteRune(c.r)
+		if c.r < utf8.RuneSelf {
+			dst = append(dst, byte(c.r))
+		} else {
+			dst = utf8.AppendRune(dst, c.r)
+		}
 	}
-	return b.String()
+	return dst
 }
 
 // encodeSpaces keeps line endings in text, and the white space a line's ends
@@ -449,20 +579,22 @@ func (w *mdInline) settleDelims() {
 	if len(w.delims) == 0 {
 		return
 	}
-	asterisks := slices.Clone(w.chars)
-	for w.encodeAroundDelims() {
+	w.escaped = w.escaped[:0]
+	for w.encodeAroundDelims(&w.escaped) {
 	}
 	if w.delimsPair(isMDPunct, false) && w.delimsPair(isMDSurePunct, false) && w.delimsPair(isMDSurePunct, true) {
 		return
 	}
-	w.chars = asterisks
+	for _, idx := range w.escaped {
+		w.chars[idx].escape = mdPlain
+	}
 	for _, d := range w.delims {
 		if d.width == 1 {
 			w.chars[d.at].r = '_'
 			w.seen |= mdBitUnder
 		}
 	}
-	for w.encodeAroundDelims() {
+	for w.encodeAroundDelims(nil) {
 	}
 }
 
@@ -505,16 +637,21 @@ func (w *mdInline) before(i int) rune {
 
 // encodeAroundDelims makes references of the characters that keep a delimiter
 // from working, saying whether there were any: one can stand by another.
-func (w *mdInline) encodeAroundDelims() bool {
+func (w *mdInline) encodeAroundDelims(log *[]int) bool {
 	encoded := false
 	encode := func(beside, i int) {
 		// A tilde in the text needs no looking past.
 		if beside >= 0 && beside < len(w.chars) && w.chars[beside].literal {
 			i = beside
 		}
-		encoded = w.escape(i, mdReference) || encoded
+		if w.escape(i, mdReference) {
+			encoded = true
+			if log != nil {
+				*log = append(*log, i)
+			}
+		}
 	}
-	for _, pastTildes := range []bool{false, true} {
+	for _, pastTildes := range [2]bool{false, true} {
 		for i := 0; i < len(w.delims); {
 			end, at, to := w.delimRun(i, pastTildes)
 			run := w.delims[i:end]
@@ -548,10 +685,12 @@ func (w *mdInline) delimsPair(punct func(rune) bool, pastTildes bool) bool {
 		left, width int
 		closes      bool
 	}
-	var stack []opener
+	var stackBuf [16]opener
+	stack := stackBuf[:0]
 	// A link's text pairs its own, those before it out of reach.
 	bottom, inLabel := 0, false
-	var want []int
+	var wantBuf [16]int
+	want := wantBuf[:0]
 	for i := 0; i < len(w.delims); {
 		end, at, to := w.delimRun(i, pastTildes)
 		run := w.delims[i:end]
@@ -636,11 +775,7 @@ func (w *mdInline) escapeDelims() {
 			continue
 		}
 		char := pair.char
-		type run struct {
-			from, to             int
-			literal, opens, ends bool
-		}
-		var runs []run
+		runs := w.delimRuns[:0]
 		for i := 0; i < len(w.chars); {
 			c := w.chars[i]
 			j := i + 1
@@ -651,7 +786,7 @@ func (w *mdInline) escapeDelims() {
 			for j < len(w.chars) && w.chars[j].r == char && w.chars[j].literal == c.literal && w.chars[j].escape == mdPlain {
 				j++
 			}
-			r := run{from: i, to: j, literal: c.literal, opens: true, ends: true}
+			r := mdDelimRun{from: i, to: j, literal: c.literal, opens: true, ends: true}
 			if c.literal {
 				before, after := w.at(i-1), w.at(j)
 				if before == char || after == char {
@@ -673,7 +808,8 @@ func (w *mdInline) escapeDelims() {
 			runs = append(runs, r)
 			i = j
 		}
-		first := slices.IndexFunc(runs, func(r run) bool { return r.opens })
+		w.delimRuns = runs
+		first := slices.IndexFunc(runs, func(r mdDelimRun) bool { return r.opens })
 		last := -1
 		for i, r := range runs {
 			if r.ends {
@@ -731,7 +867,7 @@ func (w *mdInline) escapeInline() {
 				w.escape(i, mdBackslash)
 			}
 		case '&':
-			if startsReference(w.literalFrom(i, maxReference)) {
+			if w.startsCharReference(i) {
 				w.escape(i, mdBackslash)
 			}
 		case ':', '.', '@':
@@ -764,37 +900,73 @@ func (w *mdInline) literalFrom(i, n int) string {
 	return b.String()
 }
 
+func (w *mdInline) startsCharReference(i int) bool {
+	var buf [maxReference]byte
+	n := 0
+	for k := i; k < len(w.chars) && w.chars[k].literal && n < maxReference; k++ {
+		r := w.chars[k].r
+		if r < utf8.RuneSelf {
+			buf[n] = byte(r)
+			n++
+		} else {
+			if n+utf8.RuneLen(r) > maxReference {
+				break
+			}
+			n += utf8.EncodeRune(buf[n:], r)
+		}
+	}
+	_, refLen := characterReference(buf[:n])
+	return refLen > 0
+}
+
 // startsAutolink says GFM would link the address around the separator at i:
 // the colon of a scheme, the dot after www or an email address's @. Parsers
 // differ in what may stand before one, so the widest reading counts.
 func (w *mdInline) startsAutolink(i int) bool {
-	from := i
-	word := func(ok func(rune) bool) string {
-		for from = i; from > 0 && w.chars[from-1].literal && ok(w.chars[from-1].r); from-- {
-		}
-		var b strings.Builder
-		for _, c := range w.chars[from:i] {
-			b.WriteRune(c.r)
-		}
-		return b.String()
-	}
 	switch w.chars[i].r {
 	case ':':
-		switch strings.ToLower(word(isASCIILetter)) {
-		case "http", "https", "ftp":
+		from := i
+		for from > 0 && w.chars[from-1].literal && isASCIILetter(w.chars[from-1].r) {
+			from--
+		}
+		n := i - from
+		switch n {
+		case 3:
+			if (w.chars[from].r|32) != 'f' || (w.chars[from+1].r|32) != 't' || (w.chars[from+2].r|32) != 'p' {
+				return false
+			}
+		case 4:
+			if (w.chars[from].r|32) != 'h' || (w.chars[from+1].r|32) != 't' || (w.chars[from+2].r|32) != 't' || (w.chars[from+3].r|32) != 'p' {
+				return false
+			}
+		case 5:
+			if (w.chars[from].r|32) != 'h' || (w.chars[from+1].r|32) != 't' || (w.chars[from+2].r|32) != 't' || (w.chars[from+3].r|32) != 'p' || (w.chars[from+4].r|32) != 's' {
+				return false
+			}
 		default:
 			return false
 		}
-		if w.literalFrom(i, 3) != "://" {
+		if i+2 >= len(w.chars) || !w.chars[i+1].literal || !w.chars[i+2].literal || w.chars[i+1].r != '/' || w.chars[i+2].r != '/' {
 			return false
 		}
 		for i += 3; i < len(w.chars) && strings.ContainsRune("-@:%._+~#=", w.chars[i].r); i++ {
 		}
 		return !isMDSpace(w.at(i)) && !isASCIIPunct(w.at(i))
 	case '.':
-		return strings.EqualFold(word(isASCIIAlnum), "www") && !unicode.IsLetter(w.at(from-1))
+		from := i
+		for from > 0 && w.chars[from-1].literal && isASCIIAlnum(w.chars[from-1].r) {
+			from--
+		}
+		if i-from != 3 {
+			return false
+		}
+		return (w.chars[from].r|32) == 'w' && (w.chars[from+1].r|32) == 'w' && (w.chars[from+2].r|32) == 'w' && !unicode.IsLetter(w.at(from-1))
 	default:
-		if word(func(r rune) bool { return isASCIIAlnum(r) || strings.ContainsRune("+-._", r) }) == "" {
+		if i == 0 || !w.chars[i-1].literal {
+			return false
+		}
+		prev := w.chars[i-1].r
+		if !isASCIIAlnum(prev) && prev != '+' && prev != '-' && prev != '.' && prev != '_' {
 			return false
 		}
 		for j := i + 1; j < len(w.chars) && w.chars[j].literal; j++ {

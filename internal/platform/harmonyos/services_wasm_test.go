@@ -95,13 +95,19 @@ func TestSetClipboardReportsWriteResult(t *testing.T) {
 	var calls []struct {
 		text string
 		id   int
+		html string
 	}
 	clipset := js.FuncOf(func(_ js.Value, args []js.Value) any {
-		text, id := args[0].String(), args[1].Int()
+		if len(args) != 3 {
+			t.Errorf("clipset received %d args, want 3", len(args))
+			return nil
+		}
+		text, id, html := args[0].String(), args[1].Int(), args[2].String()
 		calls = append(calls, struct {
 			text string
 			id   int
-		}{text: text, id: id})
+			html string
+		}{text: text, id: id, html: html})
 		if id > 0 {
 			if text == "refuse" {
 				s.event([]js.Value{js.ValueOf("clip"), js.ValueOf(id), js.ValueOf(2), js.ValueOf(0), js.ValueOf("pasteboard refused")})
@@ -116,13 +122,16 @@ func TestSetClipboardReportsWriteResult(t *testing.T) {
 
 	got = nil
 	m.item(&driver.MountBatch{}, &driver.MountItem{Kind: driver.ItemSetClipboard, Value: "silent"})
-	if len(calls) != 1 || calls[0].text != "silent" || calls[0].id != 0 || len(got) != 0 {
+	if len(calls) != 1 || calls[0].text != "silent" || calls[0].id != 0 || calls[0].html != "" || len(got) != 0 {
 		t.Fatalf("silent write: calls=%+v got=%+v", calls, got)
 	}
 
 	m.item(&driver.MountBatch{}, &driver.MountItem{Kind: driver.ItemSetClipboard, Count: 11, Value: "written"})
 	if len(got) != 1 || got[0].Kind != driver.EventClipboard || got[0].Count != 11 || got[0].Data.(driver.ClipboardResult).Err != nil {
 		t.Fatalf("written dispatched %+v, want nil Err", got)
+	}
+	if calls[len(calls)-1].html != "" {
+		t.Fatalf("plain write forwarded html %q, want empty", calls[len(calls)-1].html)
 	}
 
 	got = nil
@@ -132,5 +141,26 @@ func TestSetClipboardReportsWriteResult(t *testing.T) {
 	}
 	if err := got[0].Data.(driver.ClipboardResult).Err; err == nil || err.Error() != "pasteboard refused" {
 		t.Fatalf("refused err = %v, want pasteboard refused", err)
+	}
+
+	// HTML payload rides alongside plain text, while m.clipboard keeps the plain text mirror.
+	got = nil
+	m.item(&driver.MountBatch{}, &driver.MountItem{Kind: driver.ItemSetClipboard, Value: "Hello", Payload: "<b>Hello</b>"})
+	if last := calls[len(calls)-1]; last.text != "Hello" || last.id != 0 || last.html != "<b>Hello</b>" || len(got) != 0 {
+		t.Fatalf("silent html write: last=%+v got=%+v", last, got)
+	}
+	if m.clipboard != "Hello" {
+		t.Fatalf("m.clipboard = %q, want plain text %q", m.clipboard, "Hello")
+	}
+
+	m.item(&driver.MountBatch{}, &driver.MountItem{Kind: driver.ItemSetClipboard, Count: 13, Value: "Rich", Payload: "<p><em>Rich</em></p>"})
+	if last := calls[len(calls)-1]; last.text != "Rich" || last.id != 13 || last.html != "<p><em>Rich</em></p>" {
+		t.Fatalf("answered html write: last=%+v", last)
+	}
+	if len(got) != 1 || got[0].Kind != driver.EventClipboard || got[0].Count != 13 || got[0].Data.(driver.ClipboardResult).Err != nil {
+		t.Fatalf("answered html write dispatched %+v, want nil Err", got)
+	}
+	if m.clipboard != "Rich" {
+		t.Fatalf("m.clipboard = %q, want plain text %q", m.clipboard, "Rich")
 	}
 }

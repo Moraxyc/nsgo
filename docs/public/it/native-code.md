@@ -38,7 +38,7 @@ core.Native{
 }
 ```
 
-Un componente i cui controlli prendono il focus della tastiera, come un campo di testo, implementa `core.NativeFocuser`. Con `Focusable`, Tab raggiunge l'elemento, e `Focus` riceve `core.NativeFocusForward`, `NativeFocusBackward` o `NativeFocusProgrammatic` e indica se ha dato il focus a un controllo suo. L'elemento mantiene `OnFocus` finché il focus non lascia le viste del componente, quando viene eseguito `Blur`; il primo e l'ultimo controllo passano il focus con `NativeContext.FocusNext` e `FocusPrevious`. Per ora lo instradano macOS, Windows, Linux, iOS e Android.
+Un componente i cui controlli prendono il focus della tastiera, come un campo di testo, implementa `core.NativeFocuser`. Con `Focusable`, Tab raggiunge l'elemento, e `Focus` riceve `core.NativeFocusForward`, `NativeFocusBackward` o `NativeFocusProgrammatic` e indica se ha dato il focus a un controllo suo. L'elemento mantiene `OnFocus` finché il focus non lascia le viste del componente, quando viene eseguito `Blur`; il primo e l'ultimo controllo passano il focus con `NativeContext.FocusNext` e `FocusPrevious`. Per ora lo instradano macOS, Windows, Linux, iOS, Android e il web.
 
 ### L'handle di una finestra
 

@@ -98,39 +98,65 @@ func AccessibilityOrderForTest(testID string) (labels []string, customElements, 
 			return
 		}
 		ok = true
-		uiView := objc.ID(apple.Class("UIView"))
-		rootEls := root.Send(sel("accessibilityElements"))
-		customElements = rootEls != 0
+		customElements = root.Send(sel("accessibilityElements")) != 0
+		labels = accessibilityLabels(root)
+	})
+	return
+}
 
-		var walk func(objc.ID)
-		walk = func(obj objc.ID) {
-			if obj == 0 {
-				return
-			}
-			isView := objc.Send[bool](obj, sel("isKindOfClass:"), uiView)
-			if isView && (objc.Send[bool](obj, sel("isHidden")) || objc.Send[bool](obj, sel("accessibilityElementsHidden"))) {
-				return
-			}
-			if objc.Send[bool](obj, sel("isAccessibilityElement")) {
-				if l := apple.GoString(obj.Send(sel("accessibilityLabel"))); l != "" {
-					labels = append(labels, l)
-				}
-				return
-			}
-			if els := obj.Send(sel("accessibilityElements")); els != 0 {
-				for i := range objc.Send[uint](els, sel("count")) {
-					walk(els.Send(sel("objectAtIndex:"), i))
-				}
-				return
-			}
-			if isView {
-				subs := obj.Send(sel("subviews"))
-				for i := range objc.Send[uint](subs, sel("count")) {
-					walk(subs.Send(sel("objectAtIndex:"), i))
-				}
-			}
+// AccessibilityLabelsForTest reports the labels of every element VoiceOver finds in the surface, popups and sheets included, in its order.
+func AccessibilityLabelsForTest() (labels []string) {
+	onMainSync(func() { labels = accessibilityLabels(runner.native) })
+	return
+}
+
+func accessibilityLabels(root objc.ID) (labels []string) {
+	walkAccessibility(root, func(el objc.ID) bool {
+		if l := apple.GoString(el.Send(sel("accessibilityLabel"))); l != "" {
+			labels = append(labels, l)
 		}
-		walk(root)
+		return true
+	})
+	return labels
+}
+
+// walkAccessibility calls visit with each accessibility element VoiceOver finds in obj, in its order, until visit returns false, and reports whether it reached the end.
+func walkAccessibility(obj objc.ID, visit func(objc.ID) bool) bool {
+	if obj == 0 {
+		return true
+	}
+	isView := objc.Send[bool](obj, sel("isKindOfClass:"), objc.ID(apple.Class("UIView")))
+	if isView && (objc.Send[bool](obj, sel("isHidden")) || objc.Send[bool](obj, sel("accessibilityElementsHidden"))) {
+		return true
+	}
+	if objc.Send[bool](obj, sel("isAccessibilityElement")) {
+		return visit(obj)
+	}
+	inside := obj.Send(sel("accessibilityElements"))
+	if inside == 0 && isView {
+		inside = obj.Send(sel("subviews"))
+	}
+	if inside == 0 {
+		return true
+	}
+	for i := range objc.Send[uint](inside, sel("count")) {
+		if !walkAccessibility(inside.Send(sel("objectAtIndex:"), i), visit) {
+			return false
+		}
+	}
+	return true
+}
+
+// ActivateForTest activates the first element labelled label that VoiceOver finds in the surface, as its double tap does, and reports whether one took it.
+func ActivateForTest(label string) (ok bool) {
+	onMainSync(func() {
+		walkAccessibility(runner.native, func(el objc.ID) bool {
+			if apple.GoString(el.Send(sel("accessibilityLabel"))) != label {
+				return true
+			}
+			ok = objc.Send[bool](el, sel("accessibilityActivate"))
+			return false
+		})
 	})
 	return
 }

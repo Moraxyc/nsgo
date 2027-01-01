@@ -234,6 +234,7 @@ func TestGradientPaintAllocs(t *testing.T) {
 	cases := []struct {
 		name      string
 		g         Gradient
+		minStops  int
 		wantAlloc float64
 	}{
 		{
@@ -244,7 +245,8 @@ func TestGradientPaintAllocs(t *testing.T) {
 				Space: ColorSpaceSRGB,
 				Stops: []ColorStop{{Color: RGB(0x2563eb)}, {Color: RGB(0xf97316)}},
 			},
-			wantAlloc: 1,
+			minStops:  2,
+			wantAlloc: 0,
 		},
 		{
 			name: "srgb_equal_semi_alpha_2stop",
@@ -254,7 +256,8 @@ func TestGradientPaintAllocs(t *testing.T) {
 				Space: ColorSpaceSRGB,
 				Stops: []ColorStop{{Color: 0x2563eb80}, {Color: 0xf9731680}},
 			},
-			wantAlloc: 1,
+			minStops:  2,
+			wantAlloc: 0,
 		},
 		{
 			name: "oklab_same_rgb_fade_2stop",
@@ -264,7 +267,8 @@ func TestGradientPaintAllocs(t *testing.T) {
 				Space: ColorSpaceOklab,
 				Stops: []ColorStop{{Color: RGBA(0x2563eb, 0.85)}, {Color: RGBA(0x2563eb, 0.15)}},
 			},
-			wantAlloc: 1,
+			minStops:  2,
+			wantAlloc: 0,
 		},
 		{
 			name: "oklab_close_colors_2stop",
@@ -274,7 +278,30 @@ func TestGradientPaintAllocs(t *testing.T) {
 				Space: ColorSpaceOklab,
 				Stops: []ColorStop{{Color: RGB(0x2563eb)}, {Color: RGB(0x2664ec)}},
 			},
-			wantAlloc: 1,
+			minStops:  2,
+			wantAlloc: 0,
+		},
+		{
+			name: "oklab_contrasting_2stop_cached",
+			g: Gradient{
+				Kind:  GradientLinear,
+				Angle: 135,
+				Space: ColorSpaceOklab,
+				Stops: []ColorStop{{Color: RGB(0x2563eb)}, {Color: RGB(0xf97316)}},
+			},
+			minStops:  3,
+			wantAlloc: 0,
+		},
+		{
+			name: "oklab_out_of_range_2stop_cached",
+			g: Gradient{
+				Kind:  GradientLinear,
+				Angle: 90,
+				Space: ColorSpaceOklab,
+				Stops: []ColorStop{{Color: RGB(0x2563eb), At: Pct(-25)}, {Color: RGB(0xf97316), At: Pct(125)}},
+			},
+			minStops:  3,
+			wantAlloc: 0,
 		},
 	}
 
@@ -282,7 +309,7 @@ func TestGradientPaintAllocs(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			allocs := testing.AllocsPerRun(50, func() {
 				p, ok := tc.g.Paint(size)
-				if !ok || len(p.Stops) != 2 {
+				if !ok || len(p.Stops) < tc.minStops {
 					t.Fatal("unexpected paint result")
 				}
 			})

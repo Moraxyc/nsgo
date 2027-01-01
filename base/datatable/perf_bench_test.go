@@ -40,8 +40,8 @@ func BenchmarkDataTableVirtualizedUpdates5k(b *testing.B) {
 		{Key: "cat", Title: "Category", Width: 120, Sortable: true},
 		{Key: "price", Title: "Price", Width: 100, Align: AlignEndColumn, Sortable: true},
 		{Key: "delta", Title: "Change", Width: 100, Align: AlignEndColumn, Sortable: true,
-			PositiveStyle: core.Style{Color: core.RGB(0x16a34a)},
-			NegativeStyle: core.Style{Color: core.RGB(0xdc2626)}},
+			PositiveStyle: new(core.Style{Color: core.RGB(0x16a34a)}),
+			NegativeStyle: new(core.Style{Color: core.RGB(0xdc2626)})},
 		{Key: "active", Title: "Active", Width: 80},
 	}
 	var sortSig *core.Signal[Sort]

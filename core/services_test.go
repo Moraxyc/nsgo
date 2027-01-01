@@ -1440,7 +1440,7 @@ func TestViewMenu(t *testing.T) {
 		}
 		h.tree.Mount(func(cx *Scope) Node {
 			items = NewSignalFunc(cx, []MenuItem{item("First"), {Separator: true}, item("Second")}, func(a, b []MenuItem) bool { return false })
-			return View{Children: []Node{View{TestID: "button", IOS: IOSViewProps{Menu: items.Get}}}}
+			return View{Children: []Node{View{TestID: "button", IOS: IOSViewProps{Menu: items.Get, OnMenuClose: func() { *log = append(*log, "closed") }}}}}
 		})
 		return h, items, log
 	}
@@ -1452,7 +1452,11 @@ func TestViewMenu(t *testing.T) {
 		t.Fatalf("view menu = %+v", first)
 	}
 	h.tree.Dispatch(driver.Event{Kind: driver.EventMenu, Count: first.Menu()[2].ID})
-	if !slices.Equal(*log, []string{"Second"}) {
+	// EventMenuClosed with Count != 0 belongs to PopupMenu and does not invoke OnMenuClose.
+	h.tree.Dispatch(driver.Event{Kind: driver.EventMenuClosed, ID: first.ID, Count: 99})
+	// EventMenuClosed with Count == 0 and ID runs the view's OnMenuClose.
+	h.tree.Dispatch(driver.Event{Kind: driver.EventMenuClosed, ID: first.ID})
+	if !slices.Equal(*log, []string{"Second", "closed"}) {
 		t.Fatalf("log = %q", *log)
 	}
 
@@ -1464,7 +1468,7 @@ func TestViewMenu(t *testing.T) {
 	}
 	h.tree.Dispatch(driver.Event{Kind: driver.EventMenu, Count: first.Menu()[0].ID})
 	h.tree.Dispatch(driver.Event{Kind: driver.EventMenu, Count: next.Menu()[0].ID})
-	if !slices.Equal(*log, []string{"Second", "Third"}) {
+	if !slices.Equal(*log, []string{"Second", "closed", "Third"}) {
 		t.Fatalf("log = %q", *log)
 	}
 

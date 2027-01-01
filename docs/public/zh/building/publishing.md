@@ -23,7 +23,7 @@ curl -fsSL https://github.com/me/hello/releases/latest/download/install.sh | sh 
 irm https://github.com/me/hello/releases/latest/download/install.ps1 | iex         # Windows
 ```
 
-脚本先校验校验和，再使用磁盘映像、Linux 包管理器或静默的 Windows 安装程序。`HELLO_VERSION=1.1.0`（你的应用名大写）指定版本。
+脚本先校验校验和，再使用磁盘映像、Linux 包管理器或静默的 Windows 安装程序。`HELLO_VERSION=1.1.0`（你的应用名大写）指定版本。脚本覆盖 `build.targets` 中的所有桌面系统，所以多台机器用 `-target` 各构建一部分时，上传其中任意一台的脚本即可。
 
 ## 发布到 itch.io
 
@@ -55,7 +55,7 @@ updates:
   # mirrors: [https://mirror.example/]  # 在 Linux、Windows、macOS 和 Android 上先于更新源尝试
   # automatic: false                  # 只在要求时检查；默认为 true
   # automatic_downloads: true          # 自动下载更新；默认为 false
-  # interval: 6h                      # 自动检查的间隔，至少一小时；默认为一天
+  # interval: 6h                      # 自动检查的间隔，至少 5 分钟；默认为一天
   # legacy_appcasts: false            # 不再写出 NSGo 0.6 构建的应用更新所用的 appcast；默认为 true
 ```
 
@@ -142,7 +142,7 @@ nsgo build -release-notes notes.md -release-notes zh-Hans=notes.zh-Hans.md -rele
 - 不超过 4 KB 的说明留在 `nsgo-update.yaml` 里；更长的写到它旁边的 `nsgo-update-notes-<版本>.<语言>.md`，由签名的清单固定，和清单一起上传。每种语言的说明最多 64 KB。
 - `nsgo sign updates` 接受同样的 `-release-notes`。
 - 保留早先版本的源（`nsgo sign feed -keep N`）也保留它们的说明，落后几个版本的用户能看到每个版本改了什么。
-- 更新提示以纯文本、用 App 显示的语言列出用户所用版本之后每个版本的说明。
+- 更新窗口以可滚动的 Markdown、用 App 显示的语言列出用户所用版本之后每个版本的说明（无法打开窗口时回退为纯文本提示框）。
 
 ### 发布渠道与分阶段推送
 
@@ -210,16 +210,16 @@ updater.Configure(updater.Config{Policy: func(o updater.Origin) updater.Action {
 ### 在应用中检查
 
 - `updater.Check(cx)` 立即检查，与菜单项相同；`updater.CheckInBackground(cx)` 只在有新版本时提示；`updater.CheckDaily(cx)` 每天最多一次。
-- `updater.Status(cx)` 跟踪状态，包括 Linux、Windows、macOS 和 Android 上的下载进度。
+- `updater.Status(cx)` 跟踪状态，包括 Linux、Windows、macOS 和 Android 上的下载进度。检查进行时 `Checking` 为 true，按钮可以据此显示：`ui.Button{Busy: func() bool { return updater.Status(cx).Checking }}`。
 - `updater.SetAutomaticChecks`、`updater.SetAutomaticDownloads` 和 `updater.SetChannel` 保存用户的选择。
-- 开启自动下载（`updates.automatic_downloads`）后，后台检查会不经询问下载新版本：Linux、Windows 和 macOS 在应用退出时安装，Android 在下载完成后提示安装。
+- 开启自动下载（`updates.automatic_downloads`）后，后台检查会不经询问下载新版本：Linux、Windows 和 macOS 在应用退出时安装，Android 在下载完成后提示安装。退出前关闭自动下载会保留已下载的更新但不自动安装。
 - `updater.CapabilityOf(cx)` 说明这份副本如何更新，在 Linux、Windows 和 macOS 上还说明它从何而来（`Origin`），不需要网络请求。
 
 开发构建永远不会更新。
 
 ### 自己的更新界面
 
-`updater.Check` 显示 NSGo 的提示。要显示自己的界面，用它所用的同样步骤：
+`updater.Check` 显示 NSGo 的更新窗口（无法打开窗口时回退为提示框）。要显示自己的界面，用它所用的同样步骤：
 
 ```go
 updater.Find(cx, false, func(u updater.Update) {

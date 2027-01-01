@@ -97,3 +97,51 @@ func TestHeadingsListAndReveal(t *testing.T) {
 		t.Errorf("headings of a view that is gone = %q", got)
 	}
 }
+
+// An outline lists headings whose blocks no scrolling has built yet, and Reveal reaches them.
+func TestHeadingsRevealUnbuiltBlock(t *testing.T) {
+	const gap = "A line of the section.\n\n"
+	long := strings.Repeat(gap, 90)
+	var headings *textview.Headings
+	built := 0
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		headings = textview.NewHeadings(cx)
+		return core.Scroll{TestID: "scroll", Style: core.Style{Height: core.Pt(300)}, Children: []core.Node{
+			textview.TextView{
+				Headings: headings,
+				Markdown: "# Guide\n\n" + long + "## Set up\n\n" + long + "> ### Quoted\n\n" + long + "## \u4f7f\u3044\u65b9\n\n" + long + "<details><summary>More</summary>\n\n## Hidden\n\n</details>",
+			},
+		}}
+	}, nsgotest.Size(400, 300), nsgotest.ViewPacing())
+	app.Settle()
+	app.Post(func() {
+		for _, h := range headings.All() {
+			if headings.Ref(h.Anchor) != nil {
+				built++
+			}
+		}
+	})
+	app.Settle()
+	if built != 1 {
+		t.Fatalf("%d headings are built before anything scrolls, want only the first", built)
+	}
+	reveal := func(anchor string) (found bool) {
+		app.Post(func() { found = headings.Reveal(anchor, core.RevealOptions{Vertical: core.ScrollAlignStart}) })
+		app.Settle()
+		return found
+	}
+	for _, h := range []struct{ anchor, text string }{{"%E4%BD%BF%E3%81%84%E6%96%B9", "\u4f7f\u3044\u65b9"}, {"set-up", "Set up"}, {"quoted", "Quoted"}, {"guide", "Guide"}} {
+		if !reveal(h.anchor) {
+			t.Errorf("%s was not found", h.anchor)
+		}
+		if y := app.Find("text:"+h.text).WindowFrame().Origin.Y - app.Find("id:scroll").WindowFrame().Origin.Y; y < -1 || y > 1 {
+			t.Errorf("%s is %v points below the top", h.text, y)
+		}
+	}
+	if reveal("nowhere") {
+		t.Error("an unknown anchor was found")
+	}
+	if !reveal("hidden") || app.Find("id:scroll").Offset.Y != 0 {
+		t.Error("a heading in closed details scrolled the document")
+	}
+}

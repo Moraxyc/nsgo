@@ -17,5 +17,6 @@ func (c carried) Render(*Scope) Node { return c }
 func (c carried) mountIn(t *Tree, cx *Scope, parent *node) {
 	s := cx.Child()
 	s.values = map[any]any{carriedKey{}: c.from}
+	s.rt.hasCarried = true
 	t.within(s, func() { t.mount(s, parent, c.node) })
 }

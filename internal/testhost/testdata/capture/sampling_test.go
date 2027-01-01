@@ -18,7 +18,7 @@ func TestImageSampling(t *testing.T) {
 	checkImageSampling(t, canvastest.DrawSampling, true)
 }
 
-// TestCanvasAtlasSampling checks DrawAtlas's canvas draws alone: the Image views are TestImageSampling's, and the 640-pixel one does not fit the 320-pixel-wide Android emulator CI runs this on.
+// TestCanvasAtlasSampling checks DrawAtlas's canvas draws alone: the Image views are TestImageSampling's, and the 576-pixel one does not fit the 320-pixel-wide Android emulator CI runs this on.
 func TestCanvasAtlasSampling(t *testing.T) {
 	checkImageSampling(t, canvastest.DrawAtlasSampling, false)
 }
@@ -31,7 +31,8 @@ func checkImageSampling(t *testing.T, draw func(*core.Drawing, core.ImageSource,
 		t.Skip("checks the composited capture on macOS, iOS simulator, Android, Windows, Linux and web")
 	}
 	src := canvastest.Checkerboard(16, 16)
-	frame := canvastest.Checkerboard(320, 180)
+	// Drawn at twice its size below the canvas, it leaves the whole within the 640 by 480 desktop of a virtual machine with no display device, such as CI's Windows one.
+	frame := canvastest.Checkerboard(288, 88)
 	var encoded bytes.Buffer
 	if err := png.Encode(&encoded, src); err != nil {
 		t.Fatal(err)
@@ -73,11 +74,11 @@ func checkImageSampling(t *testing.T, draw func(*core.Drawing, core.ImageSource,
 			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignStart}, Children: top},
 		}
 		if images {
-			children = append(children, core.Image{TestID: "image", Style: core.Style{Width: pt(640), Height: pt(360)},
+			children = append(children, core.Image{TestID: "image", Style: core.Style{Width: pt(576), Height: pt(176)},
 				Source: core.ImageSource{Pixels: frame}, ResizeMode: core.Stretch, Sampling: core.ImageSamplingNearest})
 		}
 		return core.View{Style: core.Style{Width: core.Pct(100), Height: core.Pct(100), Padding: core.All(core.Points(16 / ratio)), Background: core.RGB(0xff0000)}, Children: children}
-	}, nsgotest.Size(700, 680))
+	}, nsgotest.Size(608, 464))
 	origin := func(id string) image.Point {
 		b := app.Find("id:" + id).Bounds()
 		return image.Pt(int(math.Round(float64(float32(b.Origin.X)*ratio))), int(math.Round(float64(float32(b.Origin.Y)*ratio))))

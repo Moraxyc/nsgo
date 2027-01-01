@@ -297,3 +297,31 @@ func TestTouchResponderFeelsUnselectable(t *testing.T) {
 		}
 	}
 }
+
+// TestSecureAlertFieldIsAPassword has the browser hide a secure field's text, keep it from copy and cut and from assistive technology, all of which it does for a password.
+func TestSecureAlertFieldIsAPassword(t *testing.T) {
+	doc := js.Global().Get("document")
+	if !doc.Truthy() {
+		t.Skip("no document here: run with nsgo test -target web")
+	}
+	s := &surface{doc: doc}
+	s.env.ReduceMotion = true
+	for _, secure := range []bool{true, false} {
+		s.showAlert(&driver.AlertConfig{ID: 1, Title: "Unlock", Input: &driver.AlertInput{Value: "hunter2", Secure: secure},
+			Actions: []driver.AlertAction{{Label: "Unlock"}}})
+		a := s.alerts[len(s.alerts)-1]
+		defer a.layer.Call("remove")
+		want := map[bool]string{true: "password", false: "text"}[secure]
+		if got := a.input.Get("type").String(); got != want {
+			t.Errorf("secure %v: the field is a %q input, want %q", secure, got, want)
+		}
+		if start := a.input.Get("selectionStart").Int(); start != 7 || a.input.Get("value").String() != "hunter2" {
+			t.Errorf("secure %v: the caret is at %d, want after the text", secure, start)
+		}
+		// execCommand reports whether the browser would copy the selection.
+		a.input.Call("select")
+		if copied := doc.Call("execCommand", "copy").Bool(); secure && copied {
+			t.Error("the browser copied the secure text")
+		}
+	}
+}

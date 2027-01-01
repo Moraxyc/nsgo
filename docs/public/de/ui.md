@@ -20,7 +20,7 @@ func Root(cx *core.Scope) core.Node {
 
 - `Touch` macht Buttons 40, 44 und 48 Punkte hoch, Felder so hoch wie einen Standard-Button und Formularzeilen mindestens 48 Punkte hoch. `ui.TouchAuto` wendet es auf Touchscreens an, auch im Browser eines Smartphones.
 - `Compact` öffnet Dialoge, Menüs und Picker als Sheets von unten. `ui.CompactAuto` wendet es an, solange das Fenster schmaler als 600 Punkte ist.
-- `System` zeigt den eigenen Schalter der Plattform. `ui.SystemAuto` wendet es auf macOS und iOS an; `ui.SystemOn` nimmt Android hinzu.
+- `System` zeigt den eigenen Schalter der Plattform. `ui.SystemAuto` wendet es auf macOS und iOS an; `ui.SystemOn` nimmt Android hinzu. Auf iOS sind auch Schaltflächen, Menüs, Auswahlfelder, segmentierte Tabs, Fortschrittsbalken, Messanzeigen und Spinner die von UIKit, ab iOS 26 aus Liquid Glass, eine `ui.FormList` ist dessen Tabelle ([eine Seite aus Zeilen](forms.md#eine-seite-aus-zeilen)), und Formularabschnitte anderswo haben die Maße des Systems; was UIKit nicht kann, etwa ein durchsuchbares Auswahlfeld, behält das Aussehen von ui. `Symbol` neben einem `Icon` nennt das SF Symbol, das sie dort stattdessen zeigen, etwa `ui.Button{Icon: lucide.Share, Symbol: "square.and.arrow.up"}`.
 - Jede Art ist aus, bis sie gesetzt wird; `ui.TouchOn` und `ui.CompactOn` wenden sie auf jedem Gerät an. Ein tieferes `SetAdapt` gilt für seinen Teilbaum; um eine Art zu ändern, ändert man `ui.AdaptOf(cx)`.
 
 ## Aktionen

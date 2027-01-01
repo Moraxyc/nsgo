@@ -71,6 +71,7 @@ func TestSuiteStepTestsEveryPackage(t *testing.T) {
 // root, where a directory names its own package and /... its tree.
 func goList(t *testing.T, patterns ...string) []string {
 	t.Helper()
+	keyOnNSGo(t, "")
 	cmd := exec.Command("go", append([]string{"list"}, patterns...)...)
 	// The patterns are written from the module root, as test.yml has them.
 	cmd.Dir = "../.."

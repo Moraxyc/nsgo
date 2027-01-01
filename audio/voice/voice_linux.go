@@ -369,7 +369,7 @@ func platformSupported() bool {
 	return loadPulseVoice() || loadGstVoice()
 }
 
-// openWait bounds how long a session may take to open, checking its devices included. It is what an output gets (audioOutputWait in internal/platform/linux), as both ends can be the same sleeping Bluetooth headset.
+// openWait bounds how long a session may take to open, checking its devices included. It is what an output gets (OpenWait in internal/platform/pcmoutput), as both ends can be the same sleeping Bluetooth headset.
 const openWait = 8 * time.Second
 
 // platformOpen opens the session, or fails with ErrUnavailable once openWait has passed or the app is to end. A session that opens after that is closed at once.

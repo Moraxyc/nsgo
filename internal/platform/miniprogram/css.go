@@ -116,7 +116,9 @@ func viewCSS(v *view, parent *view) string {
 				webstyle.Color(colors.Bottom)+" "+webstyle.Color(colors.Left))
 		}
 	}
-	if v.kind != driver.KindScroll && vs.Clip {
+	// A view with a hit slop clips its content in an element of its own
+	// (clipWrapperCSS), since clipping on the view would cut the slop.
+	if v.kind != driver.KindScroll && vs.Clip && hitSlopCSS(v) == "" {
 		c.add("overflow", "hidden")
 	}
 	// Touches: a view that takes none passes them to what is under it;
@@ -132,6 +134,36 @@ func viewCSS(v *view, parent *view) string {
 	case parent.viewProps().PointerEvents == driver.PointerEventsBoxNone && !parent.covered():
 		c.add("pointer-events", "auto")
 	}
+	return c.String()
+}
+
+// hitSlopCSS is where v's hit slop takes presses, around its padding box, or "" when v shows none.
+func hitSlopCSS(v *view) string {
+	p := v.viewProps()
+	if p.HitSlop == (driver.Edges{}) || !v.events.Pressable() || v.kind == driver.KindScroll || v.kind == driver.KindInput ||
+		p.PointerEvents == driver.PointerEventsNone || p.PointerEvents == driver.PointerEventsBoxNone {
+		return ""
+	}
+	b, s := v.border(), p.HitSlop
+	return "top:" + webstyle.Px(-s.Top-b.Top) + ";right:" + webstyle.Px(-s.Right-b.Right) +
+		";bottom:" + webstyle.Px(-s.Bottom-b.Bottom) + ";left:" + webstyle.Px(-s.Left-b.Left) + ";"
+}
+
+// clipWrapperCSS is the style of the element that clips v's children in its place while v's own clip would cut its hit slop, or "" when v needs none.
+func clipWrapperCSS(v *view) string {
+	if !v.viewStyle().Clip || hitSlopCSS(v) == "" {
+		return ""
+	}
+	b := v.border()
+	var c css
+	c.add("top", webstyle.Px(-b.Top))
+	c.add("right", webstyle.Px(-b.Right))
+	c.add("bottom", webstyle.Px(-b.Bottom))
+	c.add("left", webstyle.Px(-b.Left))
+	c.add("width", "auto")
+	c.add("height", "auto")
+	c.add("border-width", "inherit")
+	c.add("overflow", "hidden")
 	return c.String()
 }
 
@@ -194,8 +226,8 @@ func layoutTransitionCSS(tr *driver.LayoutTransition) string {
 	case driver.LayoutBezier:
 		easing = webstyle.Easing(tr.Bezier)
 	}
-	dur := tr.End() - tr.Delay
-	timing := fmt.Sprintf(" %gms %s %gms", float64(dur)/1e6, easing, float64(tr.Delay)/1e6)
+	delay := max(tr.Delay, 0)
+	timing := fmt.Sprintf(" %gms %s %gms", float64(tr.End()-delay)/1e6, easing, float64(delay)/1e6)
 	return "left" + timing + ",top" + timing + ",width" + timing + ",height" + timing
 }
 

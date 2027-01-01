@@ -49,6 +49,7 @@ func (w *window) syncOwnedVisibility() {
 		show := child.visible && child.parentVisible()
 		if show != (gtkWidgetGetVisible(child.win) != 0) {
 			if show {
+				child.prepareShow()
 				gtkWidgetSetVisible(child.win, 1)
 			} else {
 				gtkWidgetSetVisible(child.win, 0)

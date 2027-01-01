@@ -210,7 +210,7 @@ func TestClosedSecondaryWindowAlertDoesNotCollide(t *testing.T) {
 // one and reads the text back as the alert closes.
 func TestAlertTextField(t *testing.T) {
 	switch nsgotest.Target() {
-	case "", "macos", "web", "android", "ios_simulator", "tvos_simulator":
+	case "", "macos", "windows", "linux", "tui", "web", "android", "ios_simulator", "tvos_simulator":
 	default:
 		t.Skip("the platform's alert shows no text field")
 	}
@@ -235,10 +235,33 @@ func TestAlertTextField(t *testing.T) {
 	}
 }
 
+// TestSecureAlertTextField reads a password back from an alert's secure field.
+func TestSecureAlertTextField(t *testing.T) {
+	switch nsgotest.Target() {
+	case "", "macos", "windows", "linux", "tui", "web", "android", "ios_simulator", "tvos_simulator":
+	default:
+		t.Skip("the platform's alert shows no secure text field")
+	}
+	got := ""
+	a := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return ui.Button{Text: "Unlock", TestID: "unlock", OnPress: func() {
+			input := &core.AlertInput{Placeholder: "Password", Required: true, Secure: true}
+			cx.ShowAlert(core.AlertConfig{Title: "Unlock", Input: input,
+				Actions: []core.AlertAction{{Label: "Cancel", Role: core.AlertCancel}, {Label: "Unlock"}}},
+				func(int) { got = input.Value })
+		}}
+	}, desktopOpts()...)
+	a.Press("id:unlock")
+	a.AnswerInput("hunter2", 1)
+	if got != "hunter2" {
+		t.Fatalf("the app read %q, want what was typed", got)
+	}
+}
+
 // TestAlertTextFieldWithManyActions reads a required field's text back from an alert of more than three actions, which Android lists.
 func TestAlertTextFieldWithManyActions(t *testing.T) {
 	switch nsgotest.Target() {
-	case "", "macos", "web", "android", "ios_simulator", "tvos_simulator":
+	case "", "macos", "windows", "linux", "tui", "web", "android", "ios_simulator", "tvos_simulator":
 	default:
 		t.Skip("the platform's alert shows no text field")
 	}
@@ -260,7 +283,7 @@ func TestAlertTextFieldWithManyActions(t *testing.T) {
 	}
 }
 
-// TestAlertKeepsItsStartingTextWithoutAField answers a headless Windows alert, which shows no field, leaving the app's text as it was.
+// TestAlertKeepsItsStartingTextWithoutAField answers a headless watch's alert, which shows no field, leaving the app's text as it was.
 func TestAlertKeepsItsStartingTextWithoutAField(t *testing.T) {
 	if nsgotest.Target() != "" {
 		t.Skip("headless only: it sets the environment")
@@ -273,7 +296,7 @@ func TestAlertKeepsItsStartingTextWithoutAField(t *testing.T) {
 				Actions: []core.AlertAction{{Label: "Cancel", Role: core.AlertCancel}, {Label: "Save"}}},
 				func(int) { got = input.Value })
 		}}
-	}, nsgotest.PendingAlerts(), nsgotest.Environment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop}))
+	}, nsgotest.PendingAlerts(), nsgotest.Environment(core.Environment{OS: core.OSIOS, Idiom: core.IdiomWatch}))
 	a.Press("id:rename")
 	a.Answer(1)
 	if got != "Trip" {

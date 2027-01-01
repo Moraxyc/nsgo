@@ -31,6 +31,9 @@ type testNode struct {
 	// content measures the node's content (Taffy's TestNodeContext); nil is
 	// no context.
 	content func(known Size[Opt], available Size[AvailableSpace]) Size[float32]
+	// baseline is the content's first baseline, none when not set, and baselines the number of times it was asked for.
+	baseline  Opt
+	baselines int
 	// count is the number of times the node was measured.
 	count int
 	// onMeasure, if set, sees every measurement's inputs.
@@ -43,6 +46,11 @@ func (n *testNode) ChildCount() int     { return len(n.children) }
 func (n *testNode) Child(i int) Node    { return n.children[i] }
 func (n *testNode) LayoutState() *State { return &n.state }
 func (n *testNode) LayoutStats() *Stats { return nil }
+
+func (n *testNode) FirstBaseline(Size[float32]) Opt {
+	n.baselines++
+	return n.baseline
+}
 
 // Measure is Taffy's test_measure_function.
 func (n *testNode) Measure(known Size[Opt], available Size[AvailableSpace]) Size[float32] {

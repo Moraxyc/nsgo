@@ -516,7 +516,11 @@ func (s *devSurface) element(n *node, walk func(*node) []devtools.Node, geometry
 		e.Text, e.Clipped = clip(n.text.content), len(n.text.content) > clipAt
 	}
 	if n.input != nil {
-		e.Text, e.Clipped = clip(n.input.value), len(n.input.value) > clipAt
+		if e.Masked = n.input.config.Masked; e.Masked {
+			e.Text = driver.MaskedText(n.input.value)
+		} else {
+			e.Text, e.Clipped = clip(n.input.value), len(n.input.value) > clipAt
+		}
 	}
 	if d := t.rt.dev; d != nil {
 		for o := n.owner; o != nil; o = o.parent {
@@ -669,16 +673,22 @@ func (t *Tree) devFlushScrolls() {
 	clear(t.devScrolls)
 }
 
-// devRecordEdit records an edit of n's text from before to after as Clear and Type steps.
+// devRecordEdit records an edit of n's text from before to after as Clear and Type steps. A masked field's Type says so instead of what was typed.
 func (t *Tree) devRecordEdit(n *node, before, after string) {
 	sel := selectorFor(n)
+	typed := func(text string) devtools.Step {
+		if n.input.config.Masked {
+			return devtools.Step{Action: "Type", Selector: sel, Masked: true}
+		}
+		return devtools.Step{Action: "Type", Selector: sel, Text: text}
+	}
 	switch {
 	case after == "":
 		t.record(devtools.Step{Action: "Clear", Selector: sel})
 	case strings.HasPrefix(after, before):
-		t.record(devtools.Step{Action: "Type", Selector: sel, Text: after[len(before):]})
+		t.record(typed(after[len(before):]))
 	default:
 		t.record(devtools.Step{Action: "Clear", Selector: sel})
-		t.record(devtools.Step{Action: "Type", Selector: sel, Text: after})
+		t.record(typed(after))
 	}
 }

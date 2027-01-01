@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -211,13 +212,23 @@ func appendAndroidResources(p *project, baseFiles []apk.File, hostConfig string)
 		if hostConfig != "" && rel == "__nsgo_android_host" {
 			return errors.New("resources/__nsgo_android_host is reserved by the Android development runtime")
 		}
-		files = append(files, apk.File{Name: "assets/" + rel, Data: data})
+		files = append(files, apk.File{Name: "assets/" + rel, Data: data, Stored: storedAndroidAsset(rel)})
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	return files, nil
+}
+
+// storedAndroidAsset reports whether a resource goes into the APK uncompressed: sound and video, as aapt2 and bundletool keep them, and FLAC. Players and core.Scope.OpenAsset then read any part of it in place.
+func storedAndroidAsset(rel string) bool {
+	switch strings.ToLower(path.Ext(rel)) {
+	case ".aac", ".amr", ".flac", ".m4a", ".mid", ".midi", ".mp2", ".mp3", ".ogg", ".opus", ".wav",
+		".3gp", ".m4v", ".mkv", ".mp4", ".mpeg", ".mpg", ".webm":
+		return true
+	}
+	return false
 }
 
 func androidBaseManifest(p *project, libraries []string, hostConfig string) (apk.Manifest, error) {
@@ -296,5 +307,7 @@ func androidBaseManifest(p *project, libraries []string, hostConfig string) (apk
 		MediaPlayback:           p.Android.MediaPlayback,
 		BackgroundRefresh:       p.Background.Refresh,
 		BackgroundProcessing:    p.Background.Processing,
+		UnifiedPush:             p.Android.Push != "",
+		FCM:                     apk.FCM{VAPID: p.Android.FCM.VAPID, Endpoint: p.Android.FCM.Endpoint},
 	}, nil
 }

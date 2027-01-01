@@ -120,6 +120,7 @@ func uiaPropertyEventsApp(title string) func(*core.Scope) core.Node {
 			core.View{TestID: "grouped", Role: core.RoleButton, Style: box, OnPress: func(core.PressEvent) {},
 				Children: []core.Node{core.Text{ContentFunc: pick("Start", "Stop")}}},
 			core.View{TestID: "described", Role: core.RoleButton, Style: box, Label: "Info", AccessibilityDescriptionFunc: pick("before", "after")},
+			core.View{TestID: "shortcut", Role: core.RoleButton, Style: box, Label: "Search", KeyShortcutsFunc: pick("3", "mod+shift+k alt+left")},
 			core.View{TestID: "switch", Role: core.RoleSwitch, Style: box, Label: "Wi-Fi", Checked: changed.Get},
 			core.View{TestID: "disclosure", Role: core.RoleButton, Style: box, Label: "More", Expanded: changed.Get},
 			core.View{TestID: "tab", Role: core.RoleTab, Style: box, Label: "Tab", Selected: changed.Get},
@@ -144,7 +145,7 @@ func uiaPropertyEventsApp(title string) func(*core.Scope) core.Node {
 	}
 }
 
-// TestUIAPropertyChangedEvents listens as Narrator does, with IUIAutomation::AddPropertyChangedEventHandler on the window's subtree once it has seen every element, and checks that changing the elements' labels, a text a button groups, a description, toggle, expanded and selected states, a range's value and fields' text raises the matching events, the user's typing too, and that a masked field's text is not sent.
+// TestUIAPropertyChangedEvents listens as Narrator does, with IUIAutomation::AddPropertyChangedEventHandler on the window's subtree once it has seen every element, and checks that changing the elements' labels, a text a button groups, a description, shortcuts, toggle, expanded and selected states, a range's value and fields' text raises the matching events, the user's typing too, and that a masked field's text is not sent.
 func TestUIAPropertyChangedEvents(t *testing.T) {
 	if testing.Short() {
 		t.Skip("opens a window")
@@ -183,7 +184,7 @@ func TestUIAPropertyChangedEvents(t *testing.T) {
 			listening <- hresultError("FindAll", hr)
 			return
 		}
-		properties := []int32{propName, propFullDescription, propAriaProperties, propIsDataValidForForm, propToggleState, propExpandCollapseState,
+		properties := []int32{propName, propFullDescription, propAcceleratorKey, propAriaProperties, propIsDataValidForForm, propToggleState, propExpandCollapseState,
 			propSelectionItemSelected, propRangeValueValue, propValueValue}
 		if hr := automation.call(uiaAddPropertyChangedEventHandlerNativeArr, root.ptr(), treeScopeSubtree, 0,
 			uintptr(unsafe.Pointer(handler)), uintptr(unsafe.Pointer(&properties[0])), uintptr(len(properties))); failed(hr) {
@@ -247,6 +248,7 @@ func TestUIAPropertyChangedEvents(t *testing.T) {
 		{propName, "Pause"},
 		{propName, "Stop"},
 		{propFullDescription, "after"},
+		{propAcceleratorKey, "Ctrl+Shift+K Alt+Left"},
 		{propAriaProperties, "current=page;invalid=true"},
 		{propIsDataValidForForm, "0"},
 		{propToggleState, "1"},

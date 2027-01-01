@@ -9,7 +9,7 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
     paths:
-      - ".github/containers/**"
+      - "tools/containers/**"
       - ".github/actions/apt/packages.txt"
       - ".github/workflows/containers.yml"
       - "go.mod"
@@ -17,14 +17,14 @@ on:
     branches:
       - main
     paths:
-      - ".github/containers/**"
+      - "tools/containers/**"
       - ".github/actions/apt/packages.txt"
       - ".github/workflows/containers.yml"
       - "go.mod"
   workflow_dispatch:
 
 concurrency:
-  group: containers-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref_name }}
+  group: containers-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref_name }}${{ github.event.pull_request.draft && github.event.action != 'converted_to_draft' && '-draft' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -34,14 +34,14 @@ jobs:
   detect:
     name: Detect container inputs
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 5
     outputs:
       build: ${{ steps.detect.outputs.build }}
       go_version: ${{ steps.detect.outputs.go_version }}
     steps:
       - name: Check out
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -89,7 +89,7 @@ jobs:
           if [ "$build" = false ]; then
             changed=$(git diff --name-only --no-renames "$range")
             gomod_diff=$(git diff -U0 "$range" -- go.mod)
-            if printf '%s\n' "$changed" | grep -Eq '^(\.github/containers/|\.github/actions/apt/packages\.txt$|\.github/workflows/containers\.yml$)'; then
+            if printf '%s\n' "$changed" | grep -Eq '^(tools/containers/|\.github/actions/apt/packages\.txt$|\.github/workflows/containers\.yml$)'; then
               echo "Container input files changed; building container images."
               build=true
             elif printf '%s\n' "$gomod_diff" | grep -Eq '^[+-]go[[:space:]]+'; then
@@ -109,25 +109,24 @@ jobs:
     name: Validate ci-base
     needs: detect
     if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft && needs.detect.outputs.build == 'true' }}
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 25
     steps:
       - name: Check out
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1
         with:
           persist-credentials: false
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Setup Blacksmith Builder
+        uses: useblacksmith/setup-docker-builder@00b770997181b0ea829a64add3dbd306fe9cfa25 # v1
       - name: Build ci-base (no push)
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        uses: useblacksmith/build-push-action@9b0579bbec7a6cad2f171596c57e7ac1e7658850 # v2
         with:
-          context: .github/containers/ci-base
-          file: .github/containers/ci-base/Dockerfile
+          context: tools/containers/ci-base
+          file: tools/containers/ci-base/Dockerfile
           platforms: linux/amd64
           push: false
           build-args: |
             GO_VERSION=${{ needs.detect.outputs.go_version }}
-          cache-from: type=registry,ref=ghcr.io/${{ github.repository_owner }}/ci-base:buildcache
           outputs: type=oci,dest=${{ runner.temp }}/ci-base.oci.tar
       - name: Share ci-base OCI image with child builds
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -141,27 +140,27 @@ jobs:
     name: Validate ${{ matrix.image }}
     needs: [detect, validate-base]
     if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft && needs.detect.outputs.build == 'true' }}
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
           - image: ci-web
-            context: .github/containers/ci-web
-            file: .github/containers/ci-web/Dockerfile
+            context: tools/containers/ci-web
+            file: tools/containers/ci-web/Dockerfile
             extra_context: ""
           - image: ci-linux
-            context: .github/containers/ci-linux
-            file: .github/containers/ci-linux/Dockerfile
+            context: tools/containers/ci-linux
+            file: tools/containers/ci-linux/Dockerfile
             extra_context: apt=.github/actions/apt
           - image: ci-android-rt
-            context: .github/containers/ci-android-rt
-            file: .github/containers/ci-android-rt/Dockerfile
+            context: tools/containers/ci-android-rt
+            file: tools/containers/ci-android-rt/Dockerfile
             extra_context: ""
     steps:
       - name: Check out
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1
         with:
           persist-credentials: false
       - name: Download ci-base OCI image
@@ -185,10 +184,10 @@ jobs:
             fi
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Setup Blacksmith Builder
+        uses: useblacksmith/setup-docker-builder@00b770997181b0ea829a64add3dbd306fe9cfa25 # v1
       - name: Build ${{ matrix.image }} (no push)
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        uses: useblacksmith/build-push-action@9b0579bbec7a6cad2f171596c57e7ac1e7658850 # v2
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.file }}
@@ -197,37 +196,35 @@ jobs:
           build-args: |
             BASE_IMAGE=ci-base
           build-contexts: ${{ steps.contexts.outputs.build-contexts }}
-          cache-from: type=registry,ref=ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}:buildcache
 
   validate-gstreamer:
     name: Validate ci-linux-gstreamer128
     needs: detect
     if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft && needs.detect.outputs.build == 'true' }}
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 25
     steps:
       - name: Check out
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1
         with:
           persist-credentials: false
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Setup Blacksmith Builder
+        uses: useblacksmith/setup-docker-builder@00b770997181b0ea829a64add3dbd306fe9cfa25 # v1
       - name: Build ci-linux-gstreamer128 (no push)
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        uses: useblacksmith/build-push-action@9b0579bbec7a6cad2f171596c57e7ac1e7658850 # v2
         with:
-          context: .github/containers/ci-linux-gstreamer128
-          file: .github/containers/ci-linux-gstreamer128/Dockerfile
+          context: tools/containers/ci-linux-gstreamer128
+          file: tools/containers/ci-linux-gstreamer128/Dockerfile
           platforms: linux/amd64
           push: false
           build-args: |
             GO_VERSION=${{ needs.detect.outputs.go_version }}
-          cache-from: type=registry,ref=ghcr.io/${{ github.repository_owner }}/ci-linux-gstreamer128:buildcache
 
   publish-base:
     name: Publish ci-base
     needs: detect
     if: ${{ github.event_name != 'pull_request' && needs.detect.outputs.build == 'true' }}
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 25
     permissions:
       contents: read
@@ -236,11 +233,11 @@ jobs:
       digest: ${{ steps.build.outputs.digest }}
     steps:
       - name: Check out
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1
         with:
           persist-credentials: false
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Setup Blacksmith Builder
+        uses: useblacksmith/setup-docker-builder@00b770997181b0ea829a64add3dbd306fe9cfa25 # v1
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -257,24 +254,22 @@ jobs:
             type=raw,value=main,enable={{is_default_branch}}
       - name: Build and push ci-base
         id: build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        uses: useblacksmith/build-push-action@9b0579bbec7a6cad2f171596c57e7ac1e7658850 # v2
         with:
-          context: .github/containers/ci-base
-          file: .github/containers/ci-base/Dockerfile
+          context: tools/containers/ci-base
+          file: tools/containers/ci-base/Dockerfile
           platforms: linux/amd64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             GO_VERSION=${{ needs.detect.outputs.go_version }}
-          cache-from: type=registry,ref=ghcr.io/${{ github.repository_owner }}/ci-base:buildcache
-          cache-to: type=registry,ref=ghcr.io/${{ github.repository_owner }}/ci-base:buildcache,mode=max
 
   publish-children:
     name: Publish ${{ matrix.image }}
     needs: [detect, publish-base]
     if: ${{ github.event_name != 'pull_request' && needs.detect.outputs.build == 'true' }}
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
     permissions:
       contents: read
@@ -284,24 +279,24 @@ jobs:
       matrix:
         include:
           - image: ci-web
-            context: .github/containers/ci-web
-            file: .github/containers/ci-web/Dockerfile
+            context: tools/containers/ci-web
+            file: tools/containers/ci-web/Dockerfile
             extra_context: ""
           - image: ci-linux
-            context: .github/containers/ci-linux
-            file: .github/containers/ci-linux/Dockerfile
+            context: tools/containers/ci-linux
+            file: tools/containers/ci-linux/Dockerfile
             extra_context: apt=.github/actions/apt
           - image: ci-android-rt
-            context: .github/containers/ci-android-rt
-            file: .github/containers/ci-android-rt/Dockerfile
+            context: tools/containers/ci-android-rt
+            file: tools/containers/ci-android-rt/Dockerfile
             extra_context: ""
     steps:
       - name: Check out
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1
         with:
           persist-credentials: false
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Setup Blacksmith Builder
+        uses: useblacksmith/setup-docker-builder@00b770997181b0ea829a64add3dbd306fe9cfa25 # v1
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -317,7 +312,7 @@ jobs:
             type=sha,prefix=sha-
             type=raw,value=main,enable={{is_default_branch}}
       - name: Build and push ${{ matrix.image }}
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        uses: useblacksmith/build-push-action@9b0579bbec7a6cad2f171596c57e7ac1e7658850 # v2
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.file }}
@@ -328,25 +323,23 @@ jobs:
           build-args: |
             BASE_IMAGE=ghcr.io/${{ github.repository_owner }}/ci-base@${{ needs.publish-base.outputs.digest }}
           build-contexts: ${{ matrix.extra_context }}
-          cache-from: type=registry,ref=ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}:buildcache
-          cache-to: type=registry,ref=ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}:buildcache,mode=max
 
   publish-gstreamer:
     name: Publish ci-linux-gstreamer128
     needs: detect
     if: ${{ github.event_name != 'pull_request' && needs.detect.outputs.build == 'true' }}
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 25
     permissions:
       contents: read
       packages: write
     steps:
       - name: Check out
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1
         with:
           persist-credentials: false
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Setup Blacksmith Builder
+        uses: useblacksmith/setup-docker-builder@00b770997181b0ea829a64add3dbd306fe9cfa25 # v1
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -362,15 +355,13 @@ jobs:
             type=sha,prefix=sha-
             type=raw,value=main,enable={{is_default_branch}}
       - name: Build and push ci-linux-gstreamer128
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        uses: useblacksmith/build-push-action@9b0579bbec7a6cad2f171596c57e7ac1e7658850 # v2
         with:
-          context: .github/containers/ci-linux-gstreamer128
-          file: .github/containers/ci-linux-gstreamer128/Dockerfile
+          context: tools/containers/ci-linux-gstreamer128
+          file: tools/containers/ci-linux-gstreamer128/Dockerfile
           platforms: linux/amd64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             GO_VERSION=${{ needs.detect.outputs.go_version }}
-          cache-from: type=registry,ref=ghcr.io/${{ github.repository_owner }}/ci-linux-gstreamer128:buildcache
-          cache-to: type=registry,ref=ghcr.io/${{ github.repository_owner }}/ci-linux-gstreamer128:buildcache,mode=max

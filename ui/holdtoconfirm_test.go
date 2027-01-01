@@ -49,3 +49,30 @@ func TestHoldToConfirm(t *testing.T) {
 		}
 	})
 }
+
+// HoldToConfirm keeps its full hold under reduced motion: a hold let go
+// early does not confirm, and a full hold does.
+func TestHoldToConfirmKeepsItsTimeUnderReduceMotion(t *testing.T) {
+	e := desktopEnv
+	e.ReduceMotion = true
+	var done *core.Signal[bool]
+	confirms := 0
+	app, _ := start(t, e, func(cx *core.Scope) core.Node {
+		done = core.NewSignal(cx, false)
+		return HoldToConfirm{TestID: "hold", Text: "Hold to delete", ConfirmedText: "Deleted", Variant: HoldDanger,
+			Confirmed: done.Get, OnConfirm: func() { confirms++; done.Set(true) }}
+	}, nsgotest.ManualFrames())
+	app.PressDown("hold")
+	app.Advance(600 * time.Millisecond)
+	app.PressUp("hold")
+	app.Advance(2 * time.Second)
+	if confirms != 0 {
+		t.Fatal("a half hold under reduced motion confirmed")
+	}
+	app.PressDown("hold")
+	app.Advance(1300 * time.Millisecond)
+	app.PressUp("hold")
+	if confirms != 1 || app.Find("hold").Props.Label != "Deleted" {
+		t.Fatalf("a full hold under reduced motion confirmed %d times, reading %q", confirms, app.Find("hold").Props.Label)
+	}
+}

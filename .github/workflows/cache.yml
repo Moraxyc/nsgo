@@ -33,7 +33,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025, macos-26]
+        os: [blacksmith-4vcpu-ubuntu-2404, blacksmith-4vcpu-windows-2025, blacksmith-6vcpu-macos-26]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     permissions:
@@ -51,9 +51,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          KEY: go-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ github.sha }}
+          KEY: go-${{ runner.environment == 'self-hosted' && 'self-hosted-' || '' }}${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ github.sha }}
           MOD_KEY: go-mod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum') }}
-          MATRIX_OS: ${{ matrix.os }}
+          RUNNER_OS: ${{ runner.os }}
+          RUNNER_ENV: ${{ runner.environment }}
         run: |
           set -euo pipefail
           has_key() {
@@ -66,12 +67,14 @@ jobs:
             return 1
           }
           hit=false
-          if has_key "$KEY"; then
+          if [ "$RUNNER_OS" = "Linux" ] && [ "$RUNNER_ENV" = "self-hosted" ]; then
+            hit=true
+          elif has_key "$KEY"; then
             hit=true
             echo "::notice::Go cache $KEY already exists on main; skipping rebuild."
           fi
           mod_hit=true
-          if [ "$MATRIX_OS" = "ubuntu-24.04" ]; then
+          if [ "$RUNNER_OS" = "Linux" ]; then
             mod_hit=false
             if has_key "$MOD_KEY"; then
               mod_hit=true
@@ -86,7 +89,7 @@ jobs:
         if: steps.check-cache.outputs.hit != 'true' || steps.check-cache.outputs.mod_hit != 'true'
         uses: ./.github/actions/setup-go
         with:
-          go-cache: ${{ steps.check-cache.outputs.hit == 'true' }}
+          go-cache: ${{ steps.check-cache.outputs.hit == 'true' && !(runner.os == 'Linux' && runner.environment == 'self-hosted') }}
       # Vetting the host's packages populates GOMODCACHE and the host GOCACHE used by test.yml and check.yml without crossing GitHub's 10 GB repository cache limit: warming all 13 cross-target builds here produced an ~8 GB Linux cache alone that evicted the macOS, Windows and downloads caches.
       - name: Vet the host's packages
         if: steps.check-cache.outputs.hit != 'true' || (steps.check-cache.outputs.mod_hit != 'true' && steps.go.outputs.go-cache-hit != 'true')
@@ -105,8 +108,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          PREFIX: go-${{ runner.os }}-${{ runner.arch }}-
-          KEEP: go-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ github.sha }}
+          PREFIX: ${{ steps.go.outputs.go-cache-prefix }}
+          KEEP: ${{ steps.go.outputs.go-cache-key }}
         run: |
           set -euo pipefail
           gh cache list --ref refs/heads/main --key "$PREFIX" --limit 100 --json id,key --jq '.[] | "\(.id) \(.key)"' | while read -r id key; do
@@ -115,23 +118,25 @@ jobs:
             fi
           done
       - name: Copy the Linux Go module cache for bare self-hosted runners
-        if: matrix.os == 'ubuntu-24.04' && steps.check-cache.outputs.mod_hit != 'true'
+        if: runner.os == 'Linux' && steps.check-cache.outputs.mod_hit != 'true'
         shell: bash
         env:
           MOD_CACHE: ${{ steps.go.outputs.go-mod-cache }}
         run: |
           set -euo pipefail
-          rm -rf /tmp/nsgo-gomod
-          mkdir -p /tmp/nsgo-gomod
-          cp -a "$MOD_CACHE/." /tmp/nsgo-gomod/
+          if [ "$MOD_CACHE" != "/tmp/nsgo-gomod" ]; then
+            rm -rf /tmp/nsgo-gomod
+            mkdir -p /tmp/nsgo-gomod
+            cp -a "$MOD_CACHE/." /tmp/nsgo-gomod/
+          fi
       - name: Save the Linux Go module cache for bare self-hosted runners
-        if: matrix.os == 'ubuntu-24.04' && steps.check-cache.outputs.mod_hit != 'true'
+        if: runner.os == 'Linux' && steps.check-cache.outputs.mod_hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/nsgo-gomod
           key: go-mod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum') }}
       - name: Delete main's older Linux Go module caches
-        if: matrix.os == 'ubuntu-24.04' && steps.check-cache.outputs.mod_hit != 'true'
+        if: runner.os == 'Linux' && steps.check-cache.outputs.mod_hit != 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -146,12 +151,12 @@ jobs:
             fi
           done
 
-  # The shared Go cache for Linux container jobs (test.yml's test and Gallery (web), check.yml's vets, quality.yml, go-versions.yml). Inside the container, GOROOT (/usr/local/go), GITHUB_WORKSPACE (/__w/nsgo/nsgo), and GOMODCACHE/GOCACHE (under $RUNNER_WORKSPACE) are identical on both GitHub-hosted runners and Cirun VMs, so one go-container- cache serves both. It builds what check.yml's primary job vets and the test binaries test runs, which most of those jobs' compiling is; the gallery's js/wasm packages come with the web target's vet.
+  # The shared Go cache for Linux container jobs (test.yml's test and Gallery (web), check.yml's vets, quality.yml, go-versions.yml). Inside the container, GOROOT (/usr/local/go), GITHUB_WORKSPACE (/__w/nsgo/nsgo), and GOMODCACHE/GOCACHE (under $RUNNER_WORKSPACE) are the same on every runner, so one go-container- cache serves them all. It runs on Blacksmith as those jobs do, whose cache actions save to Blacksmith's own cache, which GitHub's runners do not read. It builds what check.yml's primary job vets and the test binaries test runs, which most of those jobs' compiling is; the gallery's js/wasm packages come with the web target's vet.
   # The container has curl and jq (no gh), so the steps call the REST API directly.
-  cirun:
+  container:
     name: Go (Linux container)
     if: github.ref == 'refs/heads/main'
-    runs-on: ${{ vars.NSGO_TEST_RUNNER && format('{0}--{1}', vars.NSGO_TEST_RUNNER, github.run_id) || 'ubuntu-24.04' }}
+    runs-on: blacksmith-8vcpu-ubuntu-2404
     container:
       image: ghcr.io/nsgo-dev/ci-base@sha256:e1fec1ebc1cb88ed6551407d7a8e959e55580de95eaa074f97b70166109b5814
     defaults:
@@ -229,14 +234,14 @@ jobs:
   linux:
     name: Pinned downloads
     if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 20
     permissions:
       contents: read
       actions: write
     steps:
       - name: Check out
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1
         with:
           persist-credentials: false
       - name: Check whether today's pinned downloads cache already exists

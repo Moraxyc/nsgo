@@ -20,6 +20,7 @@ func TestAndroidProcessExitResults(t *testing.T) {
 			name = "before_host"
 		}
 		t.Run(name, func(t *testing.T) {
+			keyOnNSGo(t, "android/arm64", "testdata/androidexit")
 			p, err := loadForTest(filepath.Join("..", "..", "testdata", "androidexit"), nil)
 			if err != nil {
 				t.Fatal(err)

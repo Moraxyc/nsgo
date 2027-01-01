@@ -139,7 +139,7 @@ func (r *drawingRenderer) image(src driver.ImageSource, ratio float64) *loadedIm
 	}
 	if src.Compressed != nil {
 		img := &loadedImage{}
-		if err := loadCompressedCanvas(img, src.Compressed, 1, src.Size); err != nil {
+		if err := loadCompressedCanvas(img, src.Compressed, 1); err != nil {
 			r.err = fmt.Errorf("apple: render compressed image: %w", err)
 			return nil
 		}
@@ -172,7 +172,7 @@ func (r *drawingRenderer) image(src driver.ImageSource, ratio float64) *loadedIm
 				return nil
 			}
 			img := &loadedImage{}
-			if lerr := loadCompressedCanvas(img, comp, uriScale(src.URI), src.Size); lerr != nil {
+			if lerr := loadCompressedCanvas(img, comp, uriScale(src.URI)); lerr != nil {
 				r.err = fmt.Errorf("apple: render image: %w", lerr)
 				return nil
 			}

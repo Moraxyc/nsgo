@@ -115,7 +115,7 @@ func (gp *grownPreparedText) Layout(size driver.Size) driver.TextLayout {
 		startByte:  gp.inner.tailStartByte,
 		endByte:    gp.inner.tailStartByte + gp.inner.tail.byteLen(),
 		startUTF16: gp.inner.tailStartUTF16,
-		endUTF16:   gp.inner.tailStartUTF16 + len(gp.inner.tail.units),
+		endUTF16:   gp.inner.tailStartUTF16 + gp.inner.tail.utf16Len(),
 		yOffset:    y,
 		height:     tailHeight,
 	})

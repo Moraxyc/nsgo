@@ -62,9 +62,11 @@ The default title bar takes the color along the top of your content, so it blend
 nsgo.Run(App, nsgo.WindowTitleBar(core.TitleBarHidden, 40))
 ```
 
-`desktop.TitleBar` reads the bar's height and where the window controls sit. Without a menu bar, Alt or F10 opens the application menu on Windows and Linux.
+`desktop.TitleBar` reads the bar's height and where the window controls sit. Without a menu bar, Alt or F10 opens the application menu on Windows and Linux. On Linux, Alt with the first letter of a menu's title opens that menu, with a menu bar or without; of two menus with one letter, the first has it.
 
 On macOS 26 and later, a window with Liquid Glass keeps its glass and title bar looking active even when the window loses focus. Set `NativeInactiveAppearance: true` in `desktop.WindowOptions` or pass `nsgo.WindowNativeInactiveAppearance()` for the main window to let AppKit dim both normally. This does not change other windows or an embedding host's chrome.
+
+On iPadOS 26 and later, a window that does not fill the screen has its close, minimize and resize controls over the app's top leading corner. Pass `nsgo.WindowMinimalControls()` when your app keeps its own controls there, and the system puts the window's above the app instead. This covers every window of the app; an embedded view leaves the choice to its host.
 
 ## Transparent windows
 

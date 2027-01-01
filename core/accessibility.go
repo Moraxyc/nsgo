@@ -181,6 +181,25 @@ func (t *Tree) bindAccessibilityText(cx *Scope, n *node, dst *string, text func(
 	}
 }
 
+// bindKeyShortcuts sets the shortcuts n tells assistive technology of, following keysFunc over keys, and which key "mod" is.
+func (t *Tree) bindKeyShortcuts(cx *Scope, n *node, keys string, keysFunc func() string) {
+	if keys == "" && keysFunc == nil && n.props.KeyShortcuts == "" {
+		return
+	}
+	set := func() {
+		shortcuts := driver.NormalizeKeyShortcuts(readText(keys, keysFunc), n.owner.Env().AppleKeys())
+		if shortcuts != n.props.KeyShortcuts {
+			n.ownProps().KeyShortcuts = shortcuts
+			t.touch(n)
+		}
+	}
+	if cx == nil {
+		set()
+		return
+	}
+	cx.renderEffect(set)
+}
+
 // bindIllustrationLabel makes a labeled icon, shader or GPU view an image and lets an unlabeled one remain decorative.
 func (t *Tree) bindIllustrationLabel(cx *Scope, n *node, text func() string) {
 	set := func(label string) {
@@ -207,6 +226,34 @@ func (t *Tree) bindIllustrationLabel(cx *Scope, n *node, text func() string) {
 // own reads the text inside it.
 func (n *node) sentProps() driver.ViewProps {
 	return n.sentPropsWith(true)
+}
+
+// sentPropsMatch reports whether n.sentPropsWith(hasTooltips) is guaranteed to
+// equal *sent without copying the full ViewProps struct through labelProps and
+// sentPropsWith when no override branch applies.
+func (n *node) sentPropsMatch(sent *driver.ViewProps, hasTooltips bool) bool {
+	np := n.props
+	if n.appearance != np.Appearance {
+		return false
+	}
+	if n.nodeExtra != &zeroExtra {
+		if n.hoist != nil || n.input != nil || n.native != nil || n.labels != nil ||
+			n.responder != nil || n.tip != nil ||
+			(n.screen != nil && (n.screen.under || n.screen.leaving)) ||
+			n.tooltipDescription != "" || n.yielded {
+			return false
+		}
+	}
+	if tn := n.text; tn != nil && np.Label == "" && tn.text.HasHidden() {
+		return false
+	}
+	if np.Accessible == AccessibleYes && np.Label == "" && n.text == nil {
+		return false
+	}
+	if hasTooltips && n.inTooltip() {
+		return false
+	}
+	return np == sent || *np == *sent
 }
 
 func (n *node) sentPropsWith(hasTooltips bool) driver.ViewProps {

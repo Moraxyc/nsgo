@@ -5,10 +5,97 @@ package macos
 import (
 	"testing"
 
+	"github.com/ebitengine/purego"
+
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/internal/driver"
 	"github.com/nsgo-dev/nsgo/internal/engine"
+	"github.com/nsgo-dev/nsgo/internal/platform/apple"
 )
+
+// TestSystemHotKeyTaken checks the comparison against macOS's system shortcuts: an enabled entry matches, one switched off does not, and entries without a key code, with other modifiers, or outside the list do not.
+func TestSystemHotKeyTaken(t *testing.T) {
+	entries := []systemHotKey{
+		{keyCode: 49, modifiers: carbonCmd, enabled: true, hasKey: true},                   // Spotlight
+		{keyCode: 21, modifiers: carbonCmd | carbonShift, enabled: false, hasKey: true},    // screenshot, switched off
+		{keyCode: 49, modifiers: carbonCmd | carbonOption, enabled: true, hasKey: false},   // no key code
+		{keyCode: 120, modifiers: carbonOption | carbonShift, enabled: true, hasKey: true}, // Mission Control
+	}
+	cases := []struct {
+		name string
+		code uint32
+		mods uint32
+		want bool
+	}{
+		{"enabled system shortcut", 49, carbonCmd, true},
+		{"switched-off system shortcut", 21, carbonCmd | carbonShift, false},
+		{"entry without a key", 49, carbonCmd | carbonOption, false},
+		{"different modifiers", 49, carbonCmd | carbonShift, false},
+		{"other combination", 40, carbonOption, false},
+	}
+	for _, tc := range cases {
+		if got := systemHotKeyTaken(entries, tc.code, tc.mods); got != tc.want {
+			t.Errorf("%s: systemHotKeyTaken(%d, %#x) = %v, want %v", tc.name, tc.code, tc.mods, got, tc.want)
+		}
+	}
+	if systemHotKeyTaken(nil, 49, carbonCmd) {
+		t.Error("empty list matched a system shortcut")
+	}
+}
+
+// TestParseSystemHotKeys reads a CFArray of symbolic hot key dictionaries as CopySymbolicHotKeys returns them, including one enabled, one switched off, and one without a key.
+func TestParseSystemHotKeys(t *testing.T) {
+	if !loadSymbolicHotKeys() {
+		t.Skip("CopySymbolicHotKeys is unavailable")
+	}
+	dicts := []uintptr{
+		makeTestCFDictionary(t, map[string]any{
+			"kHISymbolicHotKeyCode":      int64(49),
+			"kHISymbolicHotKeyModifiers": int64(carbonCmd),
+			"kHISymbolicHotKeyEnabled":   true,
+		}),
+		makeTestCFDictionary(t, map[string]any{
+			"kHISymbolicHotKeyCode":      int64(21),
+			"kHISymbolicHotKeyModifiers": int64(carbonCmd | carbonShift),
+			"kHISymbolicHotKeyEnabled":   false,
+		}),
+		makeTestCFDictionary(t, map[string]any{
+			"kHISymbolicHotKeyModifiers": int64(carbonCmd | carbonOption),
+			"kHISymbolicHotKeyEnabled":   true,
+		}),
+	}
+	cf, err := purego.Dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", purego.RTLD_LAZY)
+	if err != nil {
+		t.Fatalf("dlopen CoreFoundation: %v", err)
+	}
+	var cfArrayCreate func(alloc uintptr, values *uintptr, n int, cb uintptr) uintptr
+	purego.RegisterLibFunc(&cfArrayCreate, cf, "CFArrayCreate")
+	callbacks, err := purego.Dlsym(cf, "kCFTypeArrayCallBacks")
+	if err != nil {
+		t.Fatalf("kCFTypeArrayCallBacks: %v", err)
+	}
+	array := cfArrayCreate(0, &dicts[0], len(dicts), callbacks)
+	for _, dict := range dicts {
+		apple.Release(dict)
+	}
+	if array == 0 {
+		t.Fatal("CFArrayCreate returned 0")
+	}
+	defer apple.Release(array)
+	entries := parseSystemHotKeys(array)
+	if len(entries) != len(dicts) {
+		t.Fatalf("parsed %d system shortcuts, want %d", len(entries), len(dicts))
+	}
+	if !systemHotKeyTaken(entries, 49, carbonCmd) {
+		t.Error("enabled system shortcut was not taken")
+	}
+	if systemHotKeyTaken(entries, 21, carbonCmd|carbonShift) {
+		t.Error("switched-off system shortcut was taken")
+	}
+	if systemHotKeyTaken(entries, 49, carbonCmd|carbonOption) {
+		t.Error("system shortcut without a key was taken")
+	}
+}
 
 func TestLiteralPlusKeyEquivalentAndHotKey(t *testing.T) {
 	if name, mods := keyEquivalent("mod++"); name != "+" || mods != flagCommand {

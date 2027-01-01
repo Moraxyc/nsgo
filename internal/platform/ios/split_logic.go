@@ -18,7 +18,7 @@ const (
 	splitModeAutomatic, splitModeSecondaryOnly, splitModeOneBeside, splitModeOneOver = 0, 1, 2, 3
 	splitModeTwoBeside, splitModeTwoOver, splitModeTwoDisplace                       = 4, 5, 6
 
-	splitBehaviorTile, splitBehaviorOverlay, splitBehaviorDisplace = 1, 2, 3
+	splitBehaviorAutomatic, splitBehaviorTile, splitBehaviorOverlay, splitBehaviorDisplace = 0, 1, 2, 3
 
 	splitButtonNever = 1
 
@@ -58,6 +58,19 @@ func splitDisplayMode(visibility int, triple bool, behavior int) int {
 		return splitModeOneOver
 	}
 	return splitModeOneBeside
+}
+
+// splitColumnsOverlay reports whether a split width wide has room for its sidebar and content, of the widths the app gave as {min, ideal, max}, over the detail.
+func splitColumnsOverlay(width float64, widths [2][]float64) bool {
+	const system = 320 // UIKit's own for a column without a width.
+	for _, w := range widths {
+		if len(w) == 3 && w[1] > 0 {
+			width -= w[1]
+		} else {
+			width -= system
+		}
+	}
+	return width >= 0
 }
 
 // splitVisibilityOf is the visibility display mode mode shows with

@@ -49,7 +49,7 @@ func TestLinuxOpenGLReportsTheSamplesItGot(t *testing.T) {
 			refuse.Store(tc.refuse)
 			defer refuse.Store(false)
 			var events []*driver.GPUEvent
-			h, err := newGPUHeadlessWithOptions(driver.GPUViewConfig{SampleCount: 4, DepthFormat: driver.GPUFormatDepth24Plus}, 32, 24, func(ev *driver.GPUEvent) { events = append(events, ev) }, headlessOptions{allowSoftware: true, forceES: tc.forceES})
+			h, err := newAnyGPUHeadless(driver.GPUViewConfig{SampleCount: 4, DepthFormat: driver.GPUFormatDepth24Plus}, 32, 24, func(ev *driver.GPUEvent) { events = append(events, ev) }, tc.forceES)
 			if err != nil {
 				t.Skipf("EGL context unavailable: %v", err)
 			}

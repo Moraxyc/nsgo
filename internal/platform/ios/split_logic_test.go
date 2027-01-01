@@ -318,3 +318,24 @@ func TestSplitCompactColumnsAndModes(t *testing.T) {
 		}
 	}
 }
+
+func TestSplitColumnsOverlay(t *testing.T) {
+	const phone, tablet = 393, 744
+	given := [2][]float64{{240, 280, 360}, {0, 300, 0}}
+	for _, c := range []struct {
+		width  float64
+		widths [2][]float64
+		want   bool
+	}{
+		{phone, given, false},
+		{tablet, given, true},
+		{phone, [2][]float64{{100, 150, 150}, {100, 150, 150}}, true},
+		{phone, [2][]float64{}, false},
+		{639, [2][]float64{}, false},
+		{640, [2][]float64{}, true},
+	} {
+		if got := splitColumnsOverlay(c.width, c.widths); got != c.want {
+			t.Errorf("a split %v wide with columns %v overlays them: %v, want %v", c.width, c.widths, got, c.want)
+		}
+	}
+}

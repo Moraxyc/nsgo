@@ -1195,6 +1195,21 @@ func TestAppleSigningSpecsAllExtensions(t *testing.T) {
 	}
 }
 
+// An app that updates its Live Activities only itself needs no push capability.
+func TestAppleSigningLiveActivityPush(t *testing.T) {
+	yes, no := true, false
+	for _, tc := range []struct {
+		push *bool
+		want bool
+	}{{nil, true}, {&yes, true}, {&no, false}} {
+		p := &project{ID: "dev.example.app", LiveActivities: liveActivities{Enabled: true, Push: tc.push}}
+		app := p.appleSigningSpecs([]string{"ios"}, "/cache")[0]
+		if got := slices.ContainsFunc(app.capabilities, func(c ascCapabilitySpec) bool { return c.capabilityType == "PUSH_NOTIFICATIONS" }); got != tc.want || app.requirePush != tc.want {
+			t.Errorf("push %v: capability %v, profile needs it %v, want %v", tc.push, got, app.requirePush, tc.want)
+		}
+	}
+}
+
 func TestAppleSigningMultiTargetIOSAndMacOS(t *testing.T) {
 	t.Setenv(appleCertEnv, "")
 	t.Setenv(appleInstallerCertEnv, "")

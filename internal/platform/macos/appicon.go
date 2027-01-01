@@ -7,6 +7,9 @@ import (
 	"github.com/nsgo-dev/nsgo/internal/platform/apple"
 )
 
+// appIconMaxSize is the largest icon side in points that the Dock and the app switcher show.
+const appIconMaxSize = 128
+
 // setAppIcon shows the PNG data as the app's icon in the Dock and the app switcher, and empty data the bundle's again: AppKit restores it when applicationIconImage is set to nil, and the bundle is never touched. An image AppKit cannot read leaves the icon as it was and reports false. A Dock tile drawing task progress draws its icon itself, so it takes the new one too.
 func setAppIcon(data []byte) bool {
 	var image objc.ID
@@ -16,6 +19,12 @@ func setAppIcon(data []byte) bool {
 			return false
 		}
 		defer image.Send(selRelease)
+		// AppKit snapshots the icon at its point size, so a large image costs
+		// memory that the Dock never shows.
+		if size := objc.Send[apple.CGSize](image, sel("size")); max(size.Width, size.Height) > appIconMaxSize {
+			scale := appIconMaxSize / max(size.Width, size.Height)
+			image.Send(sel("setSize:"), apple.CGSize{Width: size.Width * scale, Height: size.Height * scale})
+		}
 	}
 	app := nsApp()
 	app.Send(sel("setApplicationIconImage:"), image)

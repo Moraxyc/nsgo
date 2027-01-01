@@ -36,6 +36,7 @@ func TestAndroidBackgroundRefresh(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	keyOnNSGo(t, "android/arm64", "testdata/androidbackground")
 	p, err := load(filepath.Join("..", "..", "testdata", "androidbackground"))
 	if err != nil {
 		t.Fatal(err)
@@ -84,22 +85,25 @@ func TestAndroidBackgroundRefresh(t *testing.T) {
 	if _, err := strconv.Atoi(first); err != nil {
 		t.Fatalf("scheduling failed: %s", first)
 	}
+	hosts, err := d.output(ctx, "shell", "pidof", p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := append(strings.Fields(hosts), first)
 	// Android's Task Manager stop removes the activity and its process but keeps scheduled jobs. A force-stop would cancel them too.
 	run("shell", "cmd", "activity", "stop-app", p.ID)
+	// Only the processes of the activity have to go: the scheduler may already have started the app again for the job's first period, which then is the run below.
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(500 * time.Millisecond) {
-		alive, err := d.running(ctx, p.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
 		pids, err := d.output(ctx, "shell", "ps", "-A", "-o", "PID")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !alive && !slices.Contains(strings.Fields(pids), first) {
+		left := slices.DeleteFunc(strings.Fields(pids), func(pid string) bool { return !slices.Contains(old, pid) })
+		if len(left) == 0 {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the foreground app did not exit (host running: %v, Go PID: %s)", alive, first)
+			t.Fatalf("the foreground app did not exit: %v of its processes %v still run", left, old)
 		}
 	}
 	job := []string{p.ID, "1853056882"}

@@ -189,6 +189,9 @@ func (w *window) nextAlert() {
 			// GTK's alerts close both ways with no way to say otherwise, so the window refuses to.
 			gSignalConnect(d, "close-request", cbAlertStays, 0)
 		}
+		if a.Input != nil && !a.Sheet {
+			w.addAlertField(d, &a)
+		}
 	}
 }
 
@@ -228,8 +231,13 @@ func alertChosenCallback(dialog uintptr, result uintptr, data uintptr) {
 	if w == nil {
 		return
 	}
+	ev := driver.Event{Kind: driver.EventAlert, Count: w.alertingID, Index: index}
+	if f := w.alertField; f != nil {
+		ev.Text, ev.Finished = f.text, true
+		w.alertField = nil
+	}
 	if !w.closing.Load() {
-		w.engine.Dispatch(driver.Event{Kind: driver.EventAlert, Count: w.alertingID, Index: index})
+		w.engine.Dispatch(ev)
 	}
 	w.alerting = false
 	w.nextAlert()

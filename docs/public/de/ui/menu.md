@@ -48,6 +48,8 @@ ui.ContextMenu{Trigger: fileRow, Children: []core.Node{
 }}
 ```
 
+Mit `System` in [`ui.SetAdapt`](../ui.md) zeigt iOS sein eigenes Kontextmenü: Es hebt den Auslöser an, gerundet nach `Style.CornerRadius` des Menüs, und zeigt die Einträge samt Untermenüs daneben. Öffnen und Schließen meldet das System nicht; ein Menü mit `Open`, `OnOpenChange`, `OnCancel` oder `NoLongPress` oder mit einem Eintrag, den iOS nicht zeichnen kann, behält daher das Aussehen von ui.
+
 ## Tastatur
 
 Escape oder ein Druck außerhalb schließt ein Menü. Pfeiltasten bewegen sich durch Einträge, Rechts öffnet ein Untermenü, und Return wählt.

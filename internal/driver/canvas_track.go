@@ -206,7 +206,7 @@ func (t *drawTrack) closePath() {
 // recorded, so press handlers can hit-test its shapes. Bound arguments
 // count as recorded.
 func (d *Drawing) IsPointInPath(x, y float32, rule FillRule) bool {
-	return inside(flatten(d.tracked().segs), cpoint{float64(x), float64(y)}, rule)
+	return insideSegs(d.tracked().segs, cpoint{float64(x), float64(y)}, rule)
 }
 
 // IsPointInStroke reports whether the point is on the current path's
@@ -214,19 +214,37 @@ func (d *Drawing) IsPointInPath(x, y float32, rule FillRule) bool {
 // as round and dashes as solid.
 func (d *Drawing) IsPointInStroke(x, y float32) bool {
 	t := d.tracked()
-	return onStroke(flatten(t.segs), cpoint{float64(x), float64(y)}, t.st)
+	return onStrokeSegs(t.segs, cpoint{float64(x), float64(y)}, t.st)
 }
 
 // PathContains reports whether the point is inside p under the current
 // transform, by rule.
 func (d *Drawing) PathContains(p *Path, x, y float32, rule FillRule) bool {
-	return inside(flatten(d.pathSegs(p)), cpoint{float64(x), float64(y)}, rule)
+	if p == nil {
+		return false
+	}
+	m := d.tracked().st.m
+	var segBuf [32]trackSeg
+	t := drawTrack{segs: segBuf[:0]}
+	for i := range p.ops {
+		t.add(&p.ops[i], m)
+	}
+	return insideSegs(t.segs, cpoint{float64(x), float64(y)}, rule)
 }
 
 // StrokeContains reports whether the point is on p's stroke under the
 // current transform and line style.
 func (d *Drawing) StrokeContains(p *Path, x, y float32) bool {
-	return onStroke(flatten(d.pathSegs(p)), cpoint{float64(x), float64(y)}, d.tracked().st)
+	if p == nil {
+		return false
+	}
+	st := d.tracked().st
+	var segBuf [32]trackSeg
+	t := drawTrack{segs: segBuf[:0]}
+	for i := range p.ops {
+		t.add(&p.ops[i], st.m)
+	}
+	return onStrokeSegs(t.segs, cpoint{float64(x), float64(y)}, st)
 }
 
 // pathSegs returns p's segments in the canvas's points under the current
@@ -243,70 +261,68 @@ func (d *Drawing) pathSegs(p *Path) []trackSeg {
 	return t.segs
 }
 
-// flatten turns segments into polylines, one per subpath, and whether
-// each is closed.
-func flatten(segs []trackSeg) []polyline {
-	var out []polyline
-	var cur *polyline
-	var last cpoint
-	for _, s := range segs {
+func cubicSubdivSteps(p0, p1, p2, p3 cpoint) int {
+	l := hypotFast(p1.x-p0.x, p1.y-p0.y) + hypotFast(p2.x-p1.x, p2.y-p1.y) + hypotFast(p3.x-p2.x, p3.y-p2.y)
+	return min(max(int(math.Ceil(l/2)), 2), 64)
+}
+
+func windingEdge(a, b, p cpoint) int {
+	if a.y <= p.y {
+		if b.y > p.y && cross(a, b, p) > 0 {
+			return 1
+		}
+	} else if b.y <= p.y && cross(a, b, p) < 0 {
+		return -1
+	}
+	return 0
+}
+
+// insideSegs tests p against every subpath in segs closed, by rule,
+// streaming segments directly without allocating intermediate polylines.
+func insideSegs(segs []trackSeg, p cpoint, rule FillRule) bool {
+	winding := 0
+	var start, last cpoint
+	has := false
+	for i := range segs {
+		s := &segs[i]
 		switch s.kind {
 		case segMoveTo:
-			out = append(out, polyline{pts: []cpoint{s.p[0]}})
-			cur = &out[len(out)-1]
-			last = s.p[0]
+			if has {
+				winding += windingEdge(last, start, p)
+			}
+			start, last, has = s.p[0], s.p[0], true
 		case segLineTo:
-			if cur != nil {
-				cur.pts = append(cur.pts, s.p[0])
-				last = s.p[0]
+			if has {
+				end := s.p[0]
+				winding += windingEdge(last, end, p)
+				last = end
 			}
 		case segCubicTo:
-			if cur == nil {
+			if !has {
 				continue
 			}
 			p0, p1, p2, p3 := last, s.p[0], s.p[1], s.p[2]
-			l := math.Hypot(p1.x-p0.x, p1.y-p0.y) + math.Hypot(p2.x-p1.x, p2.y-p1.y) + math.Hypot(p3.x-p2.x, p3.y-p2.y)
-			n := min(max(int(math.Ceil(l/2)), 2), 64)
-			for i := 1; i <= n; i++ {
-				u := float64(i) / float64(n)
+			n := cubicSubdivSteps(p0, p1, p2, p3)
+			invN := 1.0 / float64(n)
+			prev := p0
+			for k := 1; k <= n; k++ {
+				u := float64(k) * invN
 				v := 1 - u
 				a, b, c, e := v*v*v, 3*v*v*u, 3*v*u*u, u*u*u
-				cur.pts = append(cur.pts, cpoint{a*p0.x + b*p1.x + c*p2.x + e*p3.x, a*p0.y + b*p1.y + c*p2.y + e*p3.y})
+				cur := cpoint{a*p0.x + b*p1.x + c*p2.x + e*p3.x, a*p0.y + b*p1.y + c*p2.y + e*p3.y}
+				winding += windingEdge(prev, cur, p)
+				prev = cur
 			}
 			last = p3
 		case segClose:
-			if cur != nil {
-				cur.closed = true
-				start := cur.pts[0]
-				out = append(out, polyline{pts: []cpoint{start}})
-				cur = &out[len(out)-1]
+			if has {
+				winding += windingEdge(last, start, p)
 				last = start
 			}
 		}
 	}
-	return out
-}
-
-type polyline struct {
-	pts    []cpoint
-	closed bool
-}
-
-// inside tests p against every subpath closed, by rule.
-func inside(lines []polyline, p cpoint, rule FillRule) bool {
-	winding := 0
-	for _, l := range lines {
-		n := len(l.pts)
-		for i := range n {
-			a, b := l.pts[i], l.pts[(i+1)%n]
-			if a.y <= p.y {
-				if b.y > p.y && cross(a, b, p) > 0 {
-					winding++
-				}
-			} else if b.y <= p.y && cross(a, b, p) < 0 {
-				winding--
-			}
-		}
+	if has {
+		winding += windingEdge(last, start, p)
 	}
 	if rule == EvenOdd {
 		return winding%2 != 0
@@ -316,53 +332,107 @@ func inside(lines []polyline, p cpoint, rule FillRule) bool {
 
 func cross(a, b, p cpoint) float64 { return (b.x-a.x)*(p.y-a.y) - (p.x-a.x)*(b.y-a.y) }
 
-// onStroke tests p against the stroke of lines in the user space of st:
+func hitStrokeEdge(a, b, p cpoint, hw2 float64, capStyle LineCap, isFirst, isLast bool) bool {
+	dx, dy := b.x-a.x, b.y-a.y
+	l2 := dx*dx + dy*dy
+	if l2 == 0 {
+		return false
+	}
+	u := ((p.x-a.x)*dx + (p.y-a.y)*dy) / l2
+	if (isFirst && u < 0) || (isLast && u > 1) {
+		switch capStyle {
+		case CapButt:
+			return false
+		case CapSquare:
+			du := u - min(max(u, 0), 1)
+			cr := dx*(p.y-a.y) - dy*(p.x-a.x)
+			return du*du*l2 <= hw2 && cr*cr <= hw2*l2
+		}
+	}
+	u = min(max(u, 0), 1)
+	qx := p.x - (a.x + u*dx)
+	qy := p.y - (a.y + u*dy)
+	return qx*qx+qy*qy <= hw2
+}
+
+// onStrokeSegs tests p against the stroke of segs in the user space of st:
 // within half the line width of a segment, with st's caps at the ends of
-// open subpaths and round joins.
-func onStroke(lines []polyline, p cpoint, st trackState) bool {
+// open subpaths and round joins, without allocating intermediate polylines.
+func onStrokeSegs(segs []trackSeg, p cpoint, st trackState) bool {
 	inv, ok := st.m.invert()
 	if !ok || st.width <= 0 {
 		return false
 	}
 	p = inv.apply(p)
 	hw := st.width / 2
-	for _, l := range lines {
-		if len(l.pts) < 2 {
+	hw2 := hw * hw
+
+	var start, startInv cpoint
+	hasSub := false
+	i := 0
+	for i < len(segs) {
+		if segs[i].kind == segMoveTo {
+			start = segs[i].p[0]
+			startInv = inv.apply(start)
+			hasSub = true
+			i++
+		} else if !hasSub {
+			i++
 			continue
 		}
-		pts := make([]cpoint, len(l.pts))
-		for i, q := range l.pts {
-			pts[i] = inv.apply(q)
-		}
-		if l.closed {
-			pts = append(pts, pts[0])
-		}
-		last := len(pts) - 2
-		for i := 0; i <= last; i++ {
-			a, b := pts[i], pts[i+1]
-			dx, dy := b.x-a.x, b.y-a.y
-			l2 := dx*dx + dy*dy
-			if l2 == 0 {
-				continue
+		// Scan to the end of this subpath (next MoveTo, Close, or end).
+		s0 := i
+		lastDraw := -1
+		for i < len(segs) && segs[i].kind != segMoveTo && segs[i].kind != segClose {
+			if segs[i].kind == segLineTo || segs[i].kind == segCubicTo {
+				lastDraw = i
 			}
-			u := ((p.x-a.x)*dx + (p.y-a.y)*dy) / l2
-			end := !l.closed && (i == 0 && u < 0 || i == last && u > 1)
-			if end {
-				switch st.cap {
-				case CapButt:
-					continue
-				case CapSquare:
-					along := math.Abs(u-min(max(u, 0), 1)) * math.Sqrt(l2)
-					perp := math.Abs(dx*(p.y-a.y)-dy*(p.x-a.x)) / math.Sqrt(l2)
-					if along <= hw && perp <= hw {
+			i++
+		}
+		closed := i < len(segs) && segs[i].kind == segClose
+		if closed {
+			i++
+		}
+		if lastDraw < 0 {
+			continue
+		}
+		last := start
+		lastInv := startInv
+		firstEdge := !closed
+		for j := s0; j <= lastDraw; j++ {
+			s := &segs[j]
+			isLastSeg := !closed && j == lastDraw
+			switch s.kind {
+			case segLineTo:
+				end := s.p[0]
+				endInv := inv.apply(end)
+				if hitStrokeEdge(lastInv, endInv, p, hw2, st.cap, firstEdge, isLastSeg) {
+					return true
+				}
+				firstEdge = false
+				last, lastInv = end, endInv
+			case segCubicTo:
+				p0, p1, p2, p3 := last, s.p[0], s.p[1], s.p[2]
+				n := cubicSubdivSteps(p0, p1, p2, p3)
+				invN := 1.0 / float64(n)
+				prevInv := lastInv
+				for k := 1; k <= n; k++ {
+					u := float64(k) * invN
+					v := 1 - u
+					a, b, c, e := v*v*v, 3*v*v*u, 3*v*u*u, u*u*u
+					cur := cpoint{a*p0.x + b*p1.x + c*p2.x + e*p3.x, a*p0.y + b*p1.y + c*p2.y + e*p3.y}
+					curInv := inv.apply(cur)
+					if hitStrokeEdge(prevInv, curInv, p, hw2, st.cap, firstEdge, isLastSeg && k == n) {
 						return true
 					}
-					continue
+					firstEdge = false
+					prevInv = curInv
 				}
+				last, lastInv = p3, prevInv
 			}
-			u = min(max(u, 0), 1)
-			q := cpoint{a.x + u*dx, a.y + u*dy}
-			if math.Hypot(p.x-q.x, p.y-q.y) <= hw {
+		}
+		if closed {
+			if hitStrokeEdge(lastInv, startInv, p, hw2, st.cap, false, false) {
 				return true
 			}
 		}

@@ -301,37 +301,47 @@ func StatsOf(oldText, newText string, opts ...StatsOptions) Stats {
 // paired in order as far as both sides have lines. Past 64 lines a side,
 // in order.
 func pair(old, new []string, oldAt, newAt int) [][2]int {
-	var kept [][2]int
+	var keptBuf [64][2]int
+	kept := keptBuf[:0]
 	if len(old) <= 64 && len(new) <= 64 {
 		n, m := len(old), len(new)
-		score := make([][]float64, n+1)
-		for i := range score {
-			score[i] = make([]float64, m+1)
-		}
-		oldLines, newLines := make([]lineProfile, n), make([]lineProfile, m)
+		stride := m + 1
+		var scoreBuf [65 * 65]float64
+		var simBuf [64 * 64]float64
+		var oldLinesBuf, newLinesBuf [64]lineProfile
+		oldLines, newLines := oldLinesBuf[:n], newLinesBuf[:m]
+		var scratchBuf [64]string
+		scratch := scratchBuf[:0]
+		countsArena := make([]wordCount, 0, (n+m)*8)
 		for i := range oldLines {
-			oldLines[i] = profileLine(old[i])
+			oldLines[i], scratch, countsArena = profileLine(old[i], scratch, countsArena)
 		}
 		for j := range newLines {
-			newLines[j] = profileLine(new[j])
+			newLines[j], scratch, countsArena = profileLine(new[j], scratch, countsArena)
 		}
-		sim := func(i, j int) float64 { return similarLines(oldLines[i], newLines[j]) }
 		for i := n - 1; i >= 0; i-- {
+			rowOff := i * stride
+			nextOff := (i + 1) * stride
+			simOff := i * m
+			ol := &oldLines[i]
 			for j := m - 1; j >= 0; j-- {
-				best := max(score[i+1][j], score[i][j+1])
-				if s := sim(i, j); s >= 0.4 {
-					best = max(best, score[i+1][j+1]+s)
+				best := max(scoreBuf[nextOff+j], scoreBuf[rowOff+j+1])
+				s := similarLines(ol, &newLines[j])
+				simBuf[simOff+j] = s
+				if s >= 0.4 {
+					best = max(best, scoreBuf[nextOff+j+1]+s)
 				}
-				score[i][j] = best
+				scoreBuf[rowOff+j] = best
 			}
 		}
 		for i, j := 0, 0; i < n && j < m; {
-			s := sim(i, j)
+			s := simBuf[i*m+j]
+			cur := scoreBuf[i*stride+j]
 			switch {
-			case s >= 0.4 && score[i][j] == score[i+1][j+1]+s:
+			case s >= 0.4 && cur == scoreBuf[(i+1)*stride+j+1]+s:
 				kept = append(kept, [2]int{i, j})
 				i, j = i+1, j+1
-			case score[i][j] == score[i+1][j]:
+			case cur == scoreBuf[(i+1)*stride+j]:
 				i++
 			default:
 				j++
@@ -356,31 +366,51 @@ func pair(old, new []string, oldAt, newAt int) [][2]int {
 	return out
 }
 
-// lineProfile is a line's text without its indentation and outer space,
-// its words and their counts, read once for every line a pairing compares.
-type lineProfile struct {
-	text   string
-	words  []string
-	counts map[string]int
+type wordCount struct {
+	word  string
+	count int
 }
 
-func profileLine(s string) lineProfile {
+// lineProfile is a line's text without its indentation and outer space,
+// its total word count and sorted unique word frequencies, read once for every
+// line a pairing compares.
+type lineProfile struct {
+	text      string
+	wordTotal int
+	counts    []wordCount
+}
+
+func profileLine(s string, scratch []string, arena []wordCount) (lineProfile, []string, []wordCount) {
 	s = strings.TrimSpace(s)
 	if s == "" {
-		return lineProfile{}
+		return lineProfile{}, scratch, arena
 	}
-	w := words(s)
-	counts := make(map[string]int, len(w))
-	for _, word := range w {
-		counts[word]++
+	w := appendWords(scratch[:0], s)
+	wordTotal := len(w)
+	if wordTotal == 0 {
+		return lineProfile{text: s}, w, arena
 	}
-	return lineProfile{text: s, words: w, counts: counts}
+	slices.Sort(w)
+	start := len(arena)
+	cur := w[0]
+	cnt := 1
+	for i := 1; i < len(w); i++ {
+		if w[i] == cur {
+			cnt++
+		} else {
+			arena = append(arena, wordCount{word: cur, count: cnt})
+			cur = w[i]
+			cnt = 1
+		}
+	}
+	arena = append(arena, wordCount{word: cur, count: cnt})
+	return lineProfile{text: s, wordTotal: wordTotal, counts: arena[start:len(arena)]}, w, arena
 }
 
 // similarLines is how alike two lines are: the better of their common
 // prefix and suffix over the longer, and the Dice coefficient of their
 // words.
-func similarLines(a, b lineProfile) float64 {
+func similarLines(a, b *lineProfile) float64 {
 	if a.text == b.text {
 		return 1
 	}
@@ -396,27 +426,96 @@ func similarLines(a, b lineProfile) float64 {
 		suf++
 	}
 	edge := float64(pre+suf) / longer
-	x, y := a.counts, b.counts
-	if len(x) > len(y) {
-		x, y = y, x
-	}
+	ac, bc := a.counts, b.counts
 	common := 0
-	for word, count := range x {
-		common += min(count, y[word])
+	ia, ib := 0, 0
+	for ia < len(ac) && ib < len(bc) {
+		aw, bw := ac[ia].word, bc[ib].word
+		if aw == bw {
+			common += min(ac[ia].count, bc[ib].count)
+			ia++
+			ib++
+		} else if aw < bw {
+			ia++
+		} else {
+			ib++
+		}
 	}
 	dice := 0.0
-	if len(a.words)+len(b.words) > 0 {
-		dice = 2 * float64(common) / float64(len(a.words)+len(b.words))
+	if a.wordTotal+b.wordTotal > 0 {
+		dice = 2 * float64(common) / float64(a.wordTotal+b.wordTotal)
 	}
 	return max(edge, dice)
 }
 
-func words(s string) []string {
-	var out []string
-	for _, t := range tokens(s, false) {
-		if strings.TrimSpace(t) != "" {
-			out = append(out, t)
+func isASCIIWordByte(b byte) bool {
+	return b == '_' || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
+func isASCIISpaceByte(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\v' || b == '\f' || b == '\r'
+}
+
+func appendWords(out []string, s string) []string {
+	for i := 0; i < len(s); {
+		b := s[i]
+		if b < utf8.RuneSelf {
+			if isASCIISpaceByte(b) {
+				i++
+				for i < len(s) && s[i] < utf8.RuneSelf && isASCIISpaceByte(s[i]) {
+					i++
+				}
+				continue
+			}
+			if isASCIIWordByte(b) {
+				j := i + 1
+				for j < len(s) {
+					c := s[j]
+					if c < utf8.RuneSelf {
+						if !isASCIIWordByte(c) {
+							break
+						}
+						j++
+						continue
+					}
+					r2, n2 := utf8.DecodeRuneInString(s[j:])
+					if !isWord(r2) || cjk(r2) {
+						break
+					}
+					j += n2
+				}
+				out = append(out, s[i:j])
+				i = j
+				continue
+			}
+			out = append(out, s[i:i+1])
+			i++
+			continue
 		}
+		r, n := utf8.DecodeRuneInString(s[i:])
+		j := i + n
+		switch {
+		case unicode.IsSpace(r):
+			for j < len(s) {
+				r2, n2 := utf8.DecodeRuneInString(s[j:])
+				if !unicode.IsSpace(r2) {
+					break
+				}
+				j += n2
+			}
+			i = j
+			continue
+		case isWord(r) && !cjk(r):
+			for j < len(s) {
+				r2, n2 := utf8.DecodeRuneInString(s[j:])
+				if !isWord(r2) || cjk(r2) {
+					break
+				}
+				j += n2
+			}
+		}
+		out = append(out, s[i:j])
+		i = j
 	}
 	return out
 }

@@ -121,6 +121,10 @@ func TestTextIMECorpusValueSetMidComposition(t *testing.T) {
 	nsgotest.ContractTextIMEValueSetMidComposition(t)
 }
 
+func TestTextIMECorpusSelectionSetMidComposition(t *testing.T) {
+	nsgotest.ContractTextIMESelectionSetMidComposition(t)
+}
+
 func TestTextIMECorpusWindowTeardownMidComposition(t *testing.T) {
 	nsgotest.ContractTextIMEWindowTeardownMidComposition(t)
 }

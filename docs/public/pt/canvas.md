@@ -48,8 +48,8 @@ Vem desativado por padrão. O que ele pontilha depende da plataforma; o resto é
 | --- | --- | --- | --- |
 | Linux | Sim | Sim | Sim |
 | Plataformas da Apple | Sim | O sistema já faz | Sim |
-| Windows | Não | Não | Sim |
-| Web | Não | Depende do navegador | Sim |
+| Windows | Sim | Sim | Sim |
+| Web | Sim | Translúcidos (opacos dependem do navegador) | Sim |
 | Android, HarmonyOS, miniprogramas | Não | Não | Não |
 
 - Cores sólidas continuam exatas. Uma cor translúcida que um gradiente ou shader mantém constante pode alternar entre seus dois níveis mais próximos.
@@ -79,16 +79,17 @@ d.DrawSVGIn(badge, 12, 12, 180, 60)
 
 ```go
 d.Node(core.CanvasNode{
-	ID:        "volume",
-	Bounds:    core.Bounds{Origin: core.Point{X: x, Y: y}, Size: core.Size{Width: w, Height: h}},
-	Role:      core.RoleAdjustable,
-	Label:     "Volume",
-	Hint:      "Swipe up or down to adjust",
-	Value:     level,
-	Min:       0,
-	Max:       100,
-	Step:      10,
-	ValueText: fmt.Sprintf("%.0f%%", level),
+	ID:          "volume",
+	Bounds:      core.Bounds{Origin: core.Point{X: x, Y: y}, Size: core.Size{Width: w, Height: h}},
+	Role:        core.RoleAdjustable,
+	Label:       "Volume",
+	Hint:        "Swipe up or down to adjust",
+	Value:       level,
+	Min:         0,
+	Max:         100,
+	Step:        10,
+	ValueText:   fmt.Sprintf("%.0f%%", level),
+	Orientation: core.AccessibilityVertical,
 })
 ```
 
@@ -162,6 +163,7 @@ core.Shader{
 ```
 
 - `RenderScale` desenha os quadros com uma fração dos pixels da view por lado, de acima de 0 a 1, esticados sobre a caixa: um fundo suave, como um degradê ou nuvens, fica igual com metade dos pixels por um quarto do trabalho da GPU.
+- `FrameRate` limita quantas vezes por segundo o `nsh.time` de um programa WGSL avança, para que um fundo lento seja redesenhado menos vezes: a animação mantém a velocidade, e uma mudança de tamanho, uniforms ou imagens continua a ser desenhada de imediato. O tempo avança nos quadros da tela, então 24 desenha 20 vezes por segundo em uma tela de 60 Hz.
 - Um canvas também pode sombrear: `d.DrawShader` sombreia um retângulo, e `d.SetShader` sombreia as imagens desenhadas depois, como glifos de um atlas de campo de distância:
 
 ```go

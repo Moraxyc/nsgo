@@ -28,9 +28,10 @@ var nonFileDropTypes = map[string]bool{
 }
 
 // preferredFileDropTypes are checked in order when an item provider conforms to
-// multiple Uniform Type Identifiers.
+// multiple Uniform Type Identifiers. public.file-url is intentionally omitted:
+// calling loadFileRepresentationForTypeIdentifier:@"public.file-url" yields a
+// binary plist of the serialized NSURL rather than the target file's contents.
 var preferredFileDropTypes = []string{
-	"public.file-url",
 	"public.image",
 	"public.movie",
 	"public.audio",
@@ -54,8 +55,9 @@ func dropTypeIdentifier(utis []string) string {
 			return pref
 		}
 	}
+	hasFileURL := slices.Contains(utis, "public.file-url")
 	for _, uti := range utis {
-		if uti == "" || nonFileDropTypes[uti] {
+		if uti == "" || uti == "public.file-url" || nonFileDropTypes[uti] {
 			continue
 		}
 		// Skip internal UIKit / WebKit drag metadata types.
@@ -63,6 +65,22 @@ func dropTypeIdentifier(utis []string) string {
 			continue
 		}
 		return uti
+	}
+	// A dragged file from the Files app (such as a .txt or .rtf document) carries
+	// public.file-url alongside a text UTI. Load the concrete text representation
+	// (or public.item) instead of public.file-url so UIKit provides the file bytes
+	// rather than a serialized NSURL plist.
+	if hasFileURL {
+		for _, uti := range utis {
+			if uti == "" || uti == "public.file-url" || uti == "public.url" || uti == "public.url-name" || uti == "nsgo.view" {
+				continue
+			}
+			if strings.HasPrefix(uti, "com.apple.uikit.") || strings.HasPrefix(uti, "com.apple.WebKit.") {
+				continue
+			}
+			return uti
+		}
+		return "public.item"
 	}
 	return ""
 }
@@ -87,9 +105,52 @@ func newDropBatchDir(baseTempDir string) (string, error) {
 	return os.MkdirTemp(root, "drop-*")
 }
 
+// canonicalExt normalizes case and common extension spelling aliases so a
+// suggested name like "photo.jpeg" does not get a redundant ".jpg" suffix.
+func canonicalExt(ext string) string {
+	switch strings.ToLower(ext) {
+	case ".jpeg", ".jpe":
+		return ".jpg"
+	case ".tiff":
+		return ".tif"
+	case ".htm":
+		return ".html"
+	case ".yml":
+		return ".yaml"
+	case ".markdown":
+		return ".md"
+	case ".heif":
+		// Intentional: iOS uses public.heic / public.heif interchangeably for
+		// HEIF-container photos from Photos and Files, so treat them as
+		// equivalent here to avoid double-suffixing names like "shot.heif.heic".
+		return ".heic"
+	case ".qt":
+		return ".mov"
+	default:
+		return strings.ToLower(ext)
+	}
+}
+
+// appendSourceExt preserves srcExt on name when name does not already end with
+// an equivalent extension. NSItemProvider.suggestedName typically omits the file
+// extension while still containing dots (such as iOS screenshot timestamps
+// "Screenshot 2026-12-26 at 23.21.01"), where filepath.Ext returns ".01".
+func appendSourceExt(name, srcExt string) string {
+	if srcExt == "" || srcExt == "." {
+		return name
+	}
+	if canonicalExt(filepath.Ext(name)) == canonicalExt(srcExt) {
+		return name
+	}
+	if trimmed := strings.TrimRight(name, "."); trimmed != "" {
+		name = trimmed
+	}
+	return name + srcExt
+}
+
 // sanitizeDropName cleans a filename for staging into a flat batch directory,
-// falling back to srcPath's base name and extension when suggestedName is empty
-// or lacks an extension.
+// falling back to srcPath's base name and preserving srcPath's extension when
+// suggestedName is empty or lacks an equivalent extension.
 func sanitizeDropName(srcPath, suggestedName string) string {
 	srcBase := filepath.Base(srcPath)
 	srcExt := filepath.Ext(srcBase)
@@ -104,10 +165,7 @@ func sanitizeDropName(srcPath, suggestedName string) string {
 	if name == "" || name == "." || name == ".." {
 		name = "file"
 	}
-	if filepath.Ext(name) == "" && srcExt != "" {
-		name += srcExt
-	}
-	return name
+	return appendSourceExt(name, srcExt)
 }
 
 // uniqueDropName returns a collision-free filename within a single drop batch,

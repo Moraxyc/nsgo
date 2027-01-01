@@ -306,6 +306,7 @@ func (p *linuxPlayer) openFileOn(source, device string) {
 	gValueUnset(&value)
 	if remoteAudio(source) {
 		patchMP3Stream(pipeline)
+		honorNoProxy(pipeline)
 	}
 
 	var gerr uintptr

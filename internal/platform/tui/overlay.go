@@ -28,6 +28,10 @@ type alert struct {
 	// dismissal is that the one button is the terminal's own, answered
 	// as a dismissal (-1).
 	dismissal bool
+	// field is its text field (AlertConfig.Input), a view of no tree, and
+	// typing that the field has the keyboard rather than a button.
+	field  *view
+	typing bool
 	// streak marks the presses it opened on.
 	streak uint64
 }
@@ -53,13 +57,61 @@ func newAlert(cfg driver.AlertConfig, locale string) *alert {
 	} else {
 		a.order = append(cancel, a.order...)
 	}
-	a.focus = slices.Index(a.order, a.defaultAction())
+	a.focus = max(slices.Index(a.order, a.defaultAction()), 0)
+	if in := cfg.Input; in != nil && !cfg.Sheet {
+		end := driver.UTF16Len(in.Value)
+		a.field = &view{kind: driver.KindInput, style: &driver.DefaultViewStyle, value: in.Value, selection: driver.TextRange{Start: end, End: end},
+			input: &driver.InputConfig{Placeholder: in.Placeholder, Masked: in.Secure, SelectionColor: fieldSelection}}
+		if in.SelectAll {
+			a.field.selection.Start = 0
+		}
+		a.typing = true
+	}
 	return a
 }
 
+// fieldSelection marks the selected cells of an alert's field, which drawAlertField shows reversed.
+const fieldSelection driver.Color = 0x000000ff
+
+// disabled reports whether the button of action i waits for a required
+// field's text.
+func (a *alert) disabled(i int) bool {
+	return a.field != nil && driver.AlertDisabled(&a.cfg, i, a.field.value)
+}
+
+// moveFocus moves the keyboard by step through the buttons that can be
+// chosen, and the field with field set.
+func (a *alert) moveFocus(step int, field bool) {
+	stops := []int{}
+	if a.field != nil && field {
+		stops = append(stops, -1)
+	}
+	for k, i := range a.order {
+		if !a.disabled(i) {
+			stops = append(stops, k)
+		}
+	}
+	if len(stops) == 0 {
+		return
+	}
+	at := a.focus
+	if a.typing {
+		at = -1
+	}
+	n := len(stops)
+	k := stops[(max(slices.Index(stops, at), 0)+step+n)%n]
+	if a.typing = k < 0; !a.typing {
+		a.focus = k
+	}
+}
+
 // defaultAction is the button Enter chooses first: the first that is
-// neither cancel nor destructive, else the first.
+// neither cancel nor destructive, else the first; from a field, the last
+// such one, as on every platform.
 func (a *alert) defaultAction() int {
+	if a.cfg.Input != nil {
+		return driver.AlertReturn(&a.cfg)
+	}
 	for i, act := range a.cfg.Actions {
 		if act.Role == driver.AlertDefault {
 			return i
@@ -78,10 +130,11 @@ func (a *alert) cancel() (int, bool) {
 }
 
 // alertLayout places the alert in a screen of width by height cells: its
-// box, the message's lines and each button of order.
+// box, the message's lines, its field and each button of order.
 type alertLayout struct {
 	box     rect
 	lines   []string
+	field   rect
 	buttons []rect
 }
 
@@ -140,6 +193,10 @@ func wrap(s string, width int) []string {
 	return lines
 }
 
+// alertFieldWidth is the least cells an alert's field takes where the
+// screen has them.
+const alertFieldWidth = 36
+
 func (a *alert) layout(width, height int) alertLayout {
 	var l alertLayout
 	width, height = max(width, 1), max(height, 1)
@@ -160,6 +217,9 @@ func (a *alert) layout(width, height int) alertLayout {
 	for _, line := range wrap(a.cfg.Message, max(innerMax-2, 1)) {
 		want = max(want, cellWidthOf(line)+2)
 	}
+	if a.field != nil {
+		want = max(want, alertFieldWidth+2)
+	}
 	inner := min(max(want, 12), innerMax)
 	if a.cfg.Message != "" && inner > 2 {
 		l.lines = wrap(a.cfg.Message, inner-2)
@@ -168,12 +228,19 @@ func (a *alert) layout(width, height int) alertLayout {
 	if a.cfg.Sheet {
 		buttonRows = len(a.order)
 	}
-	h := 2 + len(l.lines) + 1 + buttonRows
+	fieldRows := 0
+	if a.field != nil {
+		fieldRows = 1
+		if len(l.lines) > 0 {
+			fieldRows = 2 // a blank row under the message
+		}
+	}
+	h := 2 + len(l.lines) + fieldRows + 1 + buttonRows
 	boxW := min(inner+2, width)
 	boxH := min(h, height)
 	l.box = rect{x: max((width-boxW)/2, 0), y: max((height-boxH)/2, 0), w: boxW, h: boxH}
-	// Keep message lines above the buttons inside a short terminal.
-	maxLines := max(l.box.h-2-1-buttonRows, 0)
+	// Keep message lines above the field and buttons inside a short terminal.
+	maxLines := max(l.box.h-2-fieldRows-1-buttonRows, 0)
 	if len(l.lines) > maxLines {
 		l.lines = l.lines[:maxLines]
 	}
@@ -181,6 +248,12 @@ func (a *alert) layout(width, height int) alertLayout {
 	maxY := l.box.y + l.box.h - 2
 	y := max(l.box.y+l.box.h-1-buttonRows, minY)
 	rightLimit := l.box.x + l.box.w - 1
+	if a.field != nil {
+		// Above the blank row over the buttons, or right above them in a terminal too short for it.
+		if fy := max(y-2, minY); fy < y {
+			l.field = rect{min(l.box.x+2, rightLimit), fy, max(l.box.w-4, 0), 1}
+		}
+	}
 	if a.cfg.Sheet {
 		for k, i := range a.order {
 			by := y + k
@@ -300,9 +373,56 @@ func (t *tree) drawAlert(g *grid) {
 		if act.Role == driver.AlertDestructive {
 			style.Color = destructiveColor
 		}
-		g.text(b.x, b.y, buttonLabel(act.Label), l.box.x+l.box.w-1, style, cellAttrs{reverse: k == a.focus})
+		g.text(b.x, b.y, buttonLabel(act.Label), l.box.x+l.box.w-1, style, cellAttrs{reverse: k == a.focus && !a.typing, dim: a.disabled(i)})
 	}
 	g.cursorX, g.cursorY = -1, -1
+	if a.field != nil {
+		t.placeField(a, l)
+	}
+}
+
+// placeField puts a's field where l has it, for the tree to draw as any
+// other and for the pointer.
+func (t *tree) placeField(a *alert, l alertLayout) {
+	size := driver.Size{Width: driver.Points(l.field.w) * cellWidth, Height: driver.Points(l.field.h) * cellHeight}
+	a.field.frame = driver.Bounds{Origin: driver.Point{X: driver.Points(l.field.x) * cellWidth, Y: driver.Points(l.field.y) * cellHeight}, Size: size}
+	a.field.input.Content = driver.Bounds{Size: size}
+}
+
+// markField underlines the row of a's field, which the tree drew, shows
+// its selection reversed and dims its placeholder.
+func (a *alert) markField(g *grid) {
+	f := a.field.frame
+	y := int(f.Origin.Y / cellHeight)
+	for x := int(f.Origin.X / cellWidth); x < int((f.Origin.X+f.Size.Width)/cellWidth); x++ {
+		if c := g.at(x, y); c != nil {
+			c.underline, c.dim = true, a.field.value == ""
+			c.reverse, c.bg = c.bg != 0, 0
+		}
+	}
+}
+
+// alertField is the field of the alert shown, if it has one.
+func (t *tree) alertField() *view {
+	if len(t.alerts) == 0 {
+		return nil
+	}
+	return t.alerts[0].field
+}
+
+// typingIn is the text field the keyboard types into: the alert's while
+// one shows, never one behind it, else the focused one.
+func (t *tree) typingIn() *view {
+	if t.overlay() {
+		if len(t.alerts) > 0 && t.alerts[0].typing {
+			return t.alerts[0].field
+		}
+		return nil
+	}
+	if v := t.focus; v != nil && v.kind == driver.KindInput {
+		return v
+	}
+	return nil
 }
 
 // answerAlert answers the alert shown first with the button at index, or
@@ -316,28 +436,48 @@ func (t *tree) answerAlert(index int) {
 	if a.dismissal {
 		index = -1
 	}
-	t.emit(driver.Event{Kind: driver.EventAlert, Count: a.cfg.ID, Index: index})
+	ev := driver.Event{Kind: driver.EventAlert, Count: a.cfg.ID, Index: index}
+	if a.field != nil {
+		ev.Text, ev.Finished = a.field.value, true
+	}
+	t.emit(ev)
 }
 
-func (t *tree) alertKey(name string, mods driver.Modifiers) {
+// chooseAlert answers the alert shown first with the button of action i,
+// unless it waits for a required field's text.
+func (t *tree) chooseAlert(i int) {
+	if i >= 0 && !t.alerts[0].disabled(i) {
+		t.answerAlert(i)
+	}
+}
+
+func (t *tree) alertKey(name, text string, mods driver.Modifiers) {
 	a := t.alerts[0]
-	n := len(a.order)
 	switch {
-	case name == "tab" && mods.Shift, name == "left", name == "up":
-		a.focus = (a.focus + n - 1) % n
-	case name == "tab", name == "right", name == "down":
-		a.focus = (a.focus + 1) % n
-	case name == "enter" || name == "space":
-		t.answerAlert(a.order[a.focus])
+	case name == "tab" && mods.Shift:
+		a.moveFocus(-1, true)
+	case name == "tab":
+		a.moveFocus(1, true)
 	case name == "escape" || name == "g" && mods.Control:
 		if i, ok := a.cancel(); ok {
 			t.answerAlert(i)
 		}
+	case a.typing && name == "enter":
+		t.chooseAlert(driver.AlertReturn(&a.cfg))
+	case a.typing:
+		t.editKey(a.field, name, text, mods)
+	case name == "left", name == "up":
+		a.moveFocus(-1, false)
+	case name == "right", name == "down":
+		a.moveFocus(1, false)
+	case name == "enter" || name == "space":
+		t.chooseAlert(a.order[a.focus])
 	}
 }
 
-func (t *tree) alertPress(x, y int, down bool) {
+func (t *tree) alertPress(p driver.Point, down bool) {
 	a := t.alerts[0]
+	x, y := cellOf(p)
 	l := a.layout(t.width, t.height)
 	at := -1
 	for k, b := range l.buttons {
@@ -348,7 +488,13 @@ func (t *tree) alertPress(x, y int, down bool) {
 	if down {
 		a.pressed = at
 		if at >= 0 {
-			a.focus = at
+			if !a.disabled(a.order[at]) {
+				a.focus, a.typing = at, false
+			}
+		} else if l.field.contains(x, y) {
+			a.typing = true
+			t.placeField(a, l)
+			t.placeCaret(a.field, p)
 		} else if !l.box.contains(x, y) && a.cfg.Cancelable && !t.streak.Carried(a.streak) {
 			if i, ok := a.cancel(); ok {
 				t.answerAlert(i)
@@ -357,7 +503,7 @@ func (t *tree) alertPress(x, y int, down bool) {
 		return
 	}
 	if at >= 0 && at == a.pressed {
-		t.answerAlert(a.order[at])
+		t.chooseAlert(a.order[at])
 	}
 	a.pressed = -1
 }
@@ -700,7 +846,7 @@ func (t *tree) overlay() bool { return len(t.alerts) > 0 || t.menu != nil }
 
 func (t *tree) overlayKey(name, text string, mods driver.Modifiers) {
 	if len(t.alerts) > 0 {
-		t.alertKey(name, mods)
+		t.alertKey(name, text, mods)
 	} else if t.menu != nil {
 		t.menuKey(name, text, mods)
 	}
@@ -712,7 +858,7 @@ func (t *tree) overlayPointer(p driver.Point, down, up bool) {
 	x, y := cellOf(p)
 	if len(t.alerts) > 0 {
 		if down || up {
-			t.alertPress(x, y, down)
+			t.alertPress(p, down)
 		}
 	} else if t.menu != nil {
 		t.menuPointer(x, y, down)

@@ -48,6 +48,8 @@ ui.ContextMenu{Trigger: fileRow, Children: []core.Node{
 }}
 ```
 
+[`ui.SetAdapt`](../ui.md) で `System` を設定すると、iOS ではシステムのコンテキストメニューになります。トリガーがメニューの `Style.CornerRadius` の角丸で浮き上がり、その横に項目とサブメニューが並びます。システムは開閉を通知しないため、`Open`、`OnOpenChange`、`OnCancel`、`NoLongPress` を設定したものや、iOS が描けない項目を含むものは ui の見た目のままです。
+
 ## キーボード
 
 Esc か外側のタップで閉じます。矢印キーで項目を移動し、右矢印でサブメニューを開き、Return で選びます。

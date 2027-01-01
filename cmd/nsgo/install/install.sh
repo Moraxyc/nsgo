@@ -65,6 +65,9 @@ as_root() {
 
 case "$(uname -s)" in
   Darwin)
+    if [ "@@MACOS@@" != 1 ]; then
+      fail "no package for macOS; see https://github.com/$repository/releases"
+    fi
     # Apple silicon even from a shell running under Rosetta.
     arch=x64
     [ "$(sysctl -in hw.optional.arm64 2> /dev/null)" != 1 ] || arch=arm64
@@ -91,6 +94,9 @@ case "$(uname -s)" in
     echo "Installed $name $version in $dest"
     ;;
   Linux)
+    if [ "@@LINUX@@" != 1 ]; then
+      fail "no package for Linux; see https://github.com/$repository/releases"
+    fi
     case "$(uname -m)" in
       x86_64 | amd64) arch=x64 ;;
       aarch64 | arm64) arch=arm64 ;;
@@ -116,6 +122,9 @@ case "$(uname -s)" in
     echo "Installed $name $version"
     ;;
   *)
-    fail "no package for $(uname -s); on Windows run: irm https://github.com/$repository/releases/latest/download/install.ps1 | iex"
+    if [ "@@WINDOWS@@" = 1 ]; then
+      fail "no package for $(uname -s); on Windows run: irm https://github.com/$repository/releases/latest/download/install.ps1 | iex"
+    fi
+    fail "no package for $(uname -s); see https://github.com/$repository/releases"
     ;;
 esac

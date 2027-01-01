@@ -156,6 +156,13 @@ func (p *popup) focusBack(cx *core.Scope, trigger, popup *core.Ref) {
 
 // focusBackWhen is focusBack following open and skipping disabled triggers.
 func (p *popup) focusBackWhen(cx *core.Scope, open, disabled func() bool, trigger, popup *core.Ref) {
+	p.focusBackWhenHeld(cx, open, disabled, trigger, popup, nil)
+}
+
+// focusBackWhenHeld is focusBackWhen with held reporting whether the popup
+// held the keyboard focus as it closed, for when its panel leaves the tree
+// in the same commit as open turns false, as a sheet does under reduced motion.
+func (p *popup) focusBackWhenHeld(cx *core.Scope, open, disabled func() bool, trigger, popup *core.Ref, held func() bool) {
 	var was bool
 	back := trigger
 	cx.Effect(func() {
@@ -164,7 +171,7 @@ func (p *popup) focusBackWhen(cx *core.Scope, open, disabled func() bool, trigge
 			back = core.FocusedRef(cx)
 		}
 		if was && !isOpen {
-			if p.asked != ReasonPressOutside && !core.Untracked(cx, func() bool { return is(disabled) }) && popup.HoldsFocus() {
+			if p.asked != ReasonPressOutside && !core.Untracked(cx, func() bool { return is(disabled) }) && (popup.HoldsFocus() || held != nil && held()) {
 				back.Focus()
 			}
 		}

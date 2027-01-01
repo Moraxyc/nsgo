@@ -1,6 +1,11 @@
 package terminal
 
 import (
+	"bytes"
+	"encoding/base64"
+	"fmt"
+	"image"
+	"image/png"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -42,7 +47,15 @@ func TestFindPath(t *testing.T) {
 		t.Skip("paths require a local filesystem")
 	}
 	dir := t.TempDir()
-	for _, name := range []string{"file.go", "LICENSE", "a b.txt", "路径.txt", "last.", ".hidden"} {
+	// Windows creates last for last., so there the dot ends the link.
+	last, lastLine, lastCol := "last.", 12, 3
+	if runtime.GOOS == "windows" {
+		last, lastLine, lastCol = "last", 0, 0
+	}
+	if err := os.Mkdir(filepath.Join(dir, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"sub/in.go", "file.go", "LICENSE", "a b.txt", "路径.txt", "last.", ".hidden"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("witness"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -57,8 +70,17 @@ func TestFindPath(t *testing.T) {
 		{"file.go:42", "file", "file.go", 42, 0},
 		{"file.go:42:", "file", "file.go", 42, 0},
 		{"'a b.txt:9:2'", "b.txt", "a b.txt", 9, 2},
-		{"last.:12:3", "last", "last.", 12, 3},
+		{"last.:12:3", "last", last, lastLine, lastCol},
 		{"file.go.:12:3", "file", "file.go", 0, 0},
+		{"see file.go.", "file", "file.go", 0, 0},
+		{"see file.go...", "file", "file.go", 0, 0},
+		{"file.go:12:3.", "file", "file.go", 12, 3},
+		{"'file.go '", "file", "", 0, 0},
+		{"see sub.", "sub", "sub", 0, 0},
+		{"sub/in.go", "in", "sub/in.go", 0, 0},
+		{"sub./in.go", "in", "", 0, 0},
+		{"...", ".", "..", 0, 0}, // the parent folder, before a full stop
+		{"NUL", "N", "", 0, 0},
 		{"file.go:0:3", "file", "file.go", 0, 0},
 		{"file.go:12:0", "file", "file.go", 12, 0},
 		{"file.go:99999999999999999999999:3", "file", "file.go", 0, 0},
@@ -66,7 +88,7 @@ func TestFindPath(t *testing.T) {
 		{"'a b.txt'", "b.txt", "a b.txt", 0, 0},
 		{"\"a b.txt\"", "a b", "a b.txt", 0, 0},
 		{"[路径.txt]", "路径", "路径.txt", 0, 0},
-		{"last.", "last", "last.", 0, 0},
+		{"last.", "last", last, 0, 0},
 		{".hidden", "hidden", ".hidden", 0, 0},
 		{filepath.Join(dir, "file.go"), "file.go", "file.go", 0, 0},
 		{directoryURL(filepath.Join(dir, "a b.txt")), "b.txt", "a b.txt", 0, 0},
@@ -93,6 +115,20 @@ func TestFindPath(t *testing.T) {
 	t.Setenv("USERPROFILE", dir)
 	if got := existingPath("~/file.go", t.TempDir()); got != filepath.Join(dir, "file.go") {
 		t.Errorf("home: %q", got)
+	}
+}
+
+func TestWindowsNames(t *testing.T) {
+	for path, want := range map[string]bool{
+		`C:\src\file.go`: true, `C:\src\.hidden`: true, `C:\src\a b.txt`: true, `C:\`: true, `\\host\share\file.go`: true,
+		`C:\src\file.go.`: false, `C:\src\file.go `: false, `C:\src.\file.go`: false, `C:\src\...`: false,
+		`C:\src\NUL`: false, `C:\src\nul.txt`: false, `C:\src\con`: false, `C:\src\COM1:`: false, `C:\com¹\x`: false, `C:\src\CONIN$`: false,
+		`C:\src\console`: true, `C:\src\COM10`: true, `C:\src\com`: true, `C:\src\null.go`: true,
+		`\\.\NUL`: false, `\\.\pipe\name`: false, `\\?\C:\src\last.`: true, `\\?\pipe\name`: false, `\\?\`: false,
+	} {
+		if got := windowsNames(path); got != want {
+			t.Errorf("windowsNames(%q) = %v", path, got)
+		}
 	}
 }
 
@@ -625,5 +661,82 @@ func TestLinkSchemesOptInCannotReenableRefused(t *testing.T) {
 	)
 	if !slices.Equal(app.OpenedURLs, wantOptIn) {
 		t.Errorf("LinkSchemes OpenedURLs = %v, want %v", app.OpenedURLs, wantOptIn)
+	}
+}
+
+func TestWindowsDrive(t *testing.T) {
+	for _, path := range []string{`C:\a`, `z:\a b\c`, `\\?\D:\a`} {
+		if !windowsDrive(path) {
+			t.Errorf("%s is not on a drive", path)
+		}
+	}
+	for _, path := range []string{``, `C:`, `C:a`, `\a`, `1:\a`, `\\host\share\f`, `\\?\UNC\host\share\f`, `\\?\GLOBALROOT\Device\Mup\host\share`, `\\.\UNC\host\share`,
+		`\\.\C:\a`, `\??\UNC\host\share`, `\??\C:\a`, `\\wsl$\Ubuntu\f`, `\\wsl.localhost\Ubuntu\f`, `\\localhost\C$\a`} {
+		if windowsDrive(path) {
+			t.Errorf("%s is on a drive", path)
+		}
+	}
+}
+
+// TestExistingPathNetwork checks that only files on drives are found. Its shares
+// are this machine's own.
+func TestExistingPathNetwork(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("paths of Windows")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "f"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	host := `localhost\` + strings.Replace(dir, ":", "$", 1)
+	slashed := filepath.ToSlash(host)
+	for _, raw := range []string{`\\` + host + `\f`, `//` + slashed + `/f`, `\/` + slashed + `\f`, `file:////` + slashed + `/f`, `\\?\UNC\` + host + `\f`, `//?/UNC/` + slashed + `/f`,
+		`\??\UNC\` + host + `\f`, `/??/UNC/` + slashed + `/f`, `\\.\UNC\` + host + `\f`, `\\?\GLOBALROOT\Device\Mup\` + host + `\f`} {
+		if got := existingPath(raw, dir); got != "" {
+			t.Errorf("%s is %s", raw, got)
+		}
+	}
+	if got := existingPath("f", `\\`+host); got != "" {
+		t.Errorf("a name in a directory of a share is %s", got)
+	}
+	if got := existingPath("f", dir); got != filepath.Join(dir, "f") {
+		t.Errorf("a name in a directory is %q", got)
+	}
+	for name, to := range map[string]string{"near": dir, "up": `..\` + filepath.Base(dir), "far": `\\` + host} {
+		if err := os.Symlink(to, filepath.Join(dir, name)); err != nil {
+			t.Skip(err) // needs a right or the developer mode
+		}
+		if got := existingPath(name+`\f`, dir); (got != "") != (name != "far") {
+			t.Errorf("through the link %s to %s: %q", name, to, got)
+		}
+	}
+}
+
+// TestImageFileOnDrive sends a terminal a picture by its path with the drive's
+// letter, which shows it, and without the letter, which does not.
+func TestImageFileOnDrive(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("paths of Windows")
+	}
+	var picture bytes.Buffer
+	if err := png.Encode(&picture, image.NewRGBA(image.Rect(0, 0, 4, 4))); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "picture.png")
+	if err := os.WriteFile(file, picture.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	term := newTerminal(t, Options{Conn: newRecordingConn()})
+	term.mu.Lock()
+	term.term.SetImageMediums(os.TempDir()) // as a local program's terminal does
+	term.mu.Unlock()
+	for id, path := range []string{file, strings.TrimPrefix(file, filepath.VolumeName(file))} {
+		term.write(fmt.Appendf(nil, "\x1b_Ga=t,i=%d,f=100,t=f;%s\x1b\\", id+1, base64.StdEncoding.EncodeToString([]byte(path))))
+		term.mu.Lock()
+		_, shown := term.term.Image(uint32(id + 1))
+		term.mu.Unlock()
+		if want := id == 0; shown != want {
+			t.Errorf("%s: shown is %t, want %t", path, shown, want)
+		}
 	}
 }

@@ -13,6 +13,7 @@ Các thành phần của `ui` đã có trợ năng. Trang này dành cho các vi
 - `Role`: nó là gì, như `core.RoleButton`, `RoleHeader`, `RoleCheckbox` hay `RoleAdjustable`.
 - `Hint`: kích hoạt nó sẽ làm gì.
 - `LabelFunc` và `HintFunc` theo signal, như khi đổi ngôn ngữ.
+- `KeyShortcuts` (`KeyShortcutsFunc`) cho trình đọc màn hình biết phím nào kích hoạt điều khiển, viết như trong `cx.OnKey` và ngăn cách các lựa chọn bằng dấu cách, như `"mod+k"` hoặc `"3 f5"`. Nó không gán phím nào: hãy gọi cả `cx.OnKey`. `base.Button`, `base.Toggle`, `base.Checkbox` và `base.MenuItem` nhận nó, còn các điều khiển của `ui` có `Shortcut` sẽ báo phím tắt đó. macOS, Windows, Linux (GTK 4.18 trở lên) và web báo nó; iOS, Android và các nền tảng khác không có thuộc tính cho việc này.
 
 ```go
 core.View{

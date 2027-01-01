@@ -113,7 +113,7 @@ func BenchmarkStorageReplayLog(b *testing.B) {
 	var sink int64
 	for b.Loop() {
 		clear(entries)
-		sink = replayLog(entries, log)
+		sink, _ = replayLog(entries, log)
 	}
 	benchInt64Sink = sink
 }

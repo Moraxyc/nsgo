@@ -19,8 +19,9 @@ Put padding on the content, not around the scroll view, so the scroll bar stays 
 
 - `Behavior` sets paging, snapping, bouncing and when the keyboard hides.
 - `OnRefresh` and `Refreshing` add pull to refresh.
+- `OnLoadMore` runs as the end comes near, for the next page, and not while `LoadingMore` returns true.
 - `MinZoomScale` and `MaxZoomScale` allow pinch zoom.
-- `OnScroll` reports the offset; `Ref` scrolls from code with `ScrollTo`, `ScrollToEnd` and `ScrollBy`.
+- `OnScroll` reports the offset; `Ref` scrolls from code with `ScrollTo`, `ScrollToEnd` and `ScrollBy`, and to the row of a `core.Each` with `RevealKey`.
 
 ```go
 page := core.Scroll{
@@ -71,6 +72,10 @@ core.List{Ref: list, Count: count, EstimatedSize: 64, Row: row, OnLoadMore: load
 	StickyHeaderIndices: headers(cx), Footer: core.View{Style: core.Style{Height: core.Pt(24)}}}
 ```
 
+## Rows in a Dynamic
+
+`core.Each` keeps rows with their items by key when items arrive, go or reorder. A `core.Dynamic` that builds rows has no keys: give each row a `TestID` of its item, or use `core.Each`, when rows can change. A `Dynamic` run moves the focus and the typed text of an uncontrolled field to a rebuilt view only when the item is certain: a `TestID` match, or the same number of views of that form at every level. Otherwise the focus is dropped. Call `Ref.Focus` to move the focus to a neighbour on purpose.
+
 ## Cards in columns
 
 `ui.Masonry` lays cards of different heights out in columns that share the width, as a wall of cards does. As many columns as fit at least `MinColumnWidth` wide, `Gap` apart, share the width; each card goes under the column shortest so far, by the height it measures.
@@ -92,6 +97,10 @@ ui.Masonry{
 - `Key` keeps each card as the cards change, moving it to its new place.
 - It builds every card: for many rows of one height, use a list.
 
+## Grouped lists
+
+`ui.FormList` shows rows on cards, in sections with titles, such as settings or items by day, and on iOS as the system's own table when `ui.Adapt.System` is on: [a page of rows](forms.md#a-page-of-rows).
+
 ## Tables
 
-`base/datatable` shows a million rows with a sticky header, fixed columns, sorting, selection, and resizing and moving columns. `base.Table` is a plain table for small data, and `base/plot` draws charts.
+`base/datatable` shows a million rows with a sticky header, fixed columns, sorting, selection, and resizing and moving columns. `DataTable.ContentInset` adds space inside its scrolled content above the first row and below the last. `base.Table` is a plain table for small data, and `base/plot` draws charts.

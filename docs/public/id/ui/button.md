@@ -14,7 +14,7 @@ ui.Button{Text: "Cancel", Variant: ui.ButtonSecondary, OnPress: cancel}
 
 ## Varian dan ukuran
 
-- `Variant`: `ButtonPrimary` (bawaan), `ButtonSecondary`, `ButtonOutline`, `ButtonGhost`, `ButtonTinted`, atau `ButtonDanger`.
+- `Variant`: `ButtonPrimary` (bawaan), `ButtonSecondary`, `ButtonOutline`, `ButtonGhost`, `ButtonTinted`, `ButtonDanger`, `ButtonGhostTinted`, atau `ButtonGhostDanger`.
 - `Size`: `SizeDefault`, `SizeSmall`, atau `SizeLarge`. Ukuran sentuh dari [`ui.SetAdapt`](../ui.md) membuat tombol lebih tinggi.
 - `Icon` menambahkan ikon di depan; `Flex` berbagi lebar baris.
 

@@ -74,20 +74,119 @@ func (m *Mixer) apply(plan *playlist) {
 func (m *Mixer) Render(out []float32) int {
 	m.apply(m.plan.Load())
 	n := len(out) / 2
-	defer func() { m.frame += int64(n) }()
-	for i := range n {
+	for i := 0; i < n; {
 		if !m.ready() {
+			m.frame += int64(n)
 			return i
 		}
+		// Fast path: bulk-render contiguous buffered frames outside a crossfade.
+		if m.fadeStep == 0 {
+			a := m.current
+			chunk := min(len(a.data)/2, n-i)
+			if m.next != nil && m.applied != nil && m.applied.overlap > 0 && a.length > 0 {
+				window := min(m.applied.overlap, a.length/2)
+				if m.next.length > 0 {
+					window = min(window, m.next.length/2)
+				}
+				beforeFade := (a.length - a.consumed) - window
+				if beforeFade <= 0 {
+					chunk = 0
+				} else if beforeFade < int64(chunk) {
+					chunk = int(beforeFade)
+				}
+			}
+			if chunk > 0 {
+				if !a.hasEntered {
+					a.entered.CompareAndSwap(0, m.frame+int64(i)+1)
+					a.hasEntered = true
+				}
+				samples := chunk * 2
+				src := a.data[:samples]
+				dst := out[i*2 : i*2+samples]
+				_ = dst[samples-1]
+				if gain := a.gain; gain == 1 {
+					j := 0
+					for ; j+3 < samples; j += 4 {
+						s := src[j : j+4 : j+4]
+						d := dst[j : j+4 : j+4]
+						d[0] = limitSample(s[0])
+						d[1] = limitSample(s[1])
+						d[2] = limitSample(s[2])
+						d[3] = limitSample(s[3])
+					}
+					for ; j < samples; j++ {
+						dst[j] = limitSample(src[j])
+					}
+				} else {
+					j := 0
+					for ; j+3 < samples; j += 4 {
+						s := src[j : j+4 : j+4]
+						d := dst[j : j+4 : j+4]
+						d[0] = limitSample(s[0] * gain)
+						d[1] = limitSample(s[1] * gain)
+						d[2] = limitSample(s[2] * gain)
+						d[3] = limitSample(s[3] * gain)
+					}
+					for ; j < samples; j++ {
+						dst[j] = limitSample(src[j] * gain)
+					}
+				}
+				a.data = a.data[samples:]
+				a.consumed += int64(chunk)
+				i += chunk
+				m.last = m.frame + int64(i)
+				continue
+			}
+		} else if b := m.next; b != nil && b.available() {
+			a := m.current
+			chunk := min(len(a.data)/2, len(b.data)/2, n-i)
+			if chunk > 0 {
+				if !a.hasEntered {
+					a.entered.CompareAndSwap(0, m.frame+int64(i)+1)
+					a.hasEntered = true
+				}
+				samples := chunk * 2
+				aSrc := a.data[:samples]
+				bSrc := b.data[:samples]
+				dst := out[i*2 : i*2+samples]
+				_ = dst[samples-1]
+				aGain, bGain := a.gain, b.gain
+				fadeStep := m.fadeStep
+				faded := m.faded
+				var fadeOut float32
+				for k := range chunk {
+					faded++
+					in, outGain := math.Sincos(float64(faded) * fadeStep)
+					fadeOut = float32(outGain)
+					fadeIn := float32(in)
+					dst[2*k] = limitSample(aSrc[2*k]*aGain*fadeOut + bSrc[2*k]*bGain*fadeIn)
+					dst[2*k+1] = limitSample(aSrc[2*k+1]*aGain*fadeOut + bSrc[2*k+1]*bGain*fadeIn)
+				}
+				m.faded = faded
+				m.fadeOut = fadeOut
+				a.data = a.data[samples:]
+				a.consumed += int64(chunk)
+				b.data = b.data[samples:]
+				b.consumed += int64(chunk)
+				i += chunk
+				m.last = m.frame + int64(i)
+				continue
+			}
+		}
 		frame := m.frame + int64(i) + 1
-		m.current.entered.CompareAndSwap(0, frame)
+		if !m.current.hasEntered {
+			m.current.entered.CompareAndSwap(0, frame)
+			m.current.hasEntered = true
+		}
 		left, right := m.mix()
 		out[2*i], out[2*i+1] = limitSample(left), limitSample(right)
 		m.last = frame
+		i++
 	}
-	if n > 0 && m.current.entered.Load() != 0 && m.current.ended() {
+	if n > 0 && m.current.hasEntered && m.current.ended() {
 		m.current.left.CompareAndSwap(0, m.last)
 	}
+	m.frame += int64(n)
 	return n
 }
 
@@ -147,8 +246,14 @@ func (m *Mixer) mix() (float32, float32) {
 }
 
 func limitSample(value float32) float32 {
-	if math.IsNaN(float64(value)) {
+	if value != value {
 		return 0
 	}
-	return max(-1, min(1, value))
+	if value > 1 {
+		return 1
+	}
+	if value < -1 {
+		return -1
+	}
+	return value
 }

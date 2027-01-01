@@ -22,6 +22,8 @@ For desktop targets, `build` writes installers into `dist/releases`:
 - `nsgo package -from DIR [dir]` builds a macOS `.dmg` or Windows `-setup.exe` from an already-built application directory, such as one built by Nix or plain `go build`, without rebuilding it: `-target` is `macos_arm64`, `macos_x64`, `macos_universal`, `windows_x64` or `windows_arm64` (by default the one `GOOS` and `GOARCH` name), `-o` writes the installer elsewhere than the current directory, and the app's name, ID, version, publisher, background and icons come from `nsgo.yaml` and `-name`, `-id`, `-version` and `-build-number`. For macOS targets, `-from` names an existing `.app` bundle and runs identically on macOS, Linux and Windows with the same Finder window layout, `macos.dmg_background` and `macos.dmg_icon` as `nsgo build`, leaving the bundle and its code signature untouched. For Windows targets, `-exe` names the executable when it is not `<name>.exe`, configured [signing](signing.md#sign-windows-packages) signs a copy of the programs and libraries leaving `DIR` as it was, and a setup written into `DIR` stays out of the next one. `nsgo licenses` writes the notices such a build embeds.
 - `nsgo package -target android_arm64 -from DIR [dir]` writes the APK of an Android app built that way (or `android_x64`'s): `DIR` holds the executable, `<name>` unless `-exe` names it, the `lib*.so` libraries it loads and the `THIRD_PARTY_NOTICES.txt` that `nsgo licenses -target android_arm64` writes, and nothing else; the app's resources come from its directory. Build the executable with `GOOS=android` and, when it uses Go's `net`, `-tags nsgo_android_dns`, which `nsgo build` adds itself. `-build-number` is the `versionCode`. The APK is [signed](signing.md) with `sign.keystore`, and unsigned without it, for `apksigner` to sign elsewhere; the same inputs write the same unsigned APK.
 - The AppImage needs FUSE and embeds an update locator for AppImageUpdate; upload its `.zsync` beside it. `linux.appimage_update` points it elsewhere.
+- When your own packages install one binary under several desktop entries, pass `nsgo.DesktopEntry("name")` (the entry's file name without `.desktop`) so docks, notifications and portals show each run with its own name and icon. The app's ID, storage and single-instance lock stay the same.
+- `linux.desktop` adds keys to the desktop entry of every Linux package. With `DBusActivatable: "true"`, desktops start the app through a D-Bus service, which the `.deb` and Arch package install when `linux.share` holds `dbus-1/services/<id>.service`. Nothing installs one for an AppImage, so its entry leaves out `DBusActivatable` and `Implements`, menus start it with `Exec`, and `nsgo build` says so. A store build's Flatpak exports the service when its `Exec` starts `/usr/bin/<slug>`, running the app in the sandbox with the same arguments, and otherwise leaves the keys out too.
 
 ## Pictures and metadata
 
@@ -45,12 +47,13 @@ The setup and the uninstaller ask a running app to quit, as a logout does, so it
 windows:
   before_uninstall: [--restore]  # the uninstaller runs <name>.exe --restore before it removes the app
   remove_on_uninstall: [cache/pages, session.json]
+  remove_cache_on_uninstall: [games, WebView2]
 ```
 
 - The command runs after the app has quit, also when it was not running and with `/S`. Handle the argument in `main` before `nsgo.Run`, then exit.
 - The uninstall goes on when the command fails, or ends it after 10 seconds.
 - Uninstalling removes the login entry `desktop.SetLaunchAtLogin` made; installing a new version keeps it.
-- Uninstalling keeps app data by default. To delete specific files or whole directories, list paths relative to `%APPDATA%\<id>` in `windows.remove_on_uninstall`. Use forward slashes, without wildcards, drive letters or `..`. The registered uninstaller removes these entries after `before_uninstall`, even with `/S`. Upgrades and uninstallers left in a previous install folder leave them alone.
+- Uninstalling keeps app data under `%APPDATA%\<id>` and the cache directory under `%LOCALAPPDATA%\<id>`, including the WebView2 folder web views use, by default. To delete specific files or whole directories, list paths relative to `%APPDATA%\<id>` in `windows.remove_on_uninstall` and paths relative to `%LOCALAPPDATA%\<id>` in `windows.remove_cache_on_uninstall`. Use forward slashes, without wildcards, drive letters or `..`. The registered uninstaller removes these entries after `before_uninstall`, even with `/S`, waiting briefly for WebView2's processes to exit before removing its folder. Upgrades and uninstallers left in a previous install folder leave them alone.
 
 Windows builds and `nsgo dev` embed a manifest for Common Controls 6 and PerMonitorV2 DPI awareness. If your app provides a Windows resource table in a `.syso`, include the manifest in that table yourself.
 
@@ -63,6 +66,7 @@ commands:
   - name: hello-cli             # the file's name, hello-cli.exe on Windows
     package: ./cmd/hello-cli    # a main package, built for each desktop target with CGO_ENABLED=0 and build.tags
     ldflags: [-X main.channel=beta]  # its own linker flags, after build.ldflags
+    # link: false               # for a command only the app starts: no link on PATH from the Linux packages and the Homebrew cask, so another app can ship the same one
 windows:
   path: true                    # the installer puts the app's folder on the user's Path
 ```

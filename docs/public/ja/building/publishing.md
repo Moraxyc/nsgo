@@ -23,7 +23,7 @@ curl -fsSL https://github.com/me/hello/releases/latest/download/install.sh | sh 
 irm https://github.com/me/hello/releases/latest/download/install.ps1 | iex         # Windows
 ```
 
-スクリプトはチェックサムを確かめてから、ディスクイメージ、Linux のパッケージマネージャ、サイレントな Windows インストーラを使います。`HELLO_VERSION=1.1.0`（アプリ名の大文字）でリリースを選べます。
+スクリプトはチェックサムを確かめてから、ディスクイメージ、Linux のパッケージマネージャ、サイレントな Windows インストーラを使います。`HELLO_VERSION=1.1.0`（アプリ名の大文字）でリリースを選べます。スクリプトは `build.targets` のすべてのデスクトップシステムに対応するので、複数のマシンが `-target` で分担してビルドするときは、どれか 1 台のスクリプトをアップロードします。
 
 ## itch.io での公開
 

@@ -94,6 +94,7 @@ func (w *window) wakeCaret(v *view) {
 	w.awake = v
 	v.selectEntry(r.bound, r.at)
 	w.caretMoved(v)
+	w.scheduleIMCursor(true)
 }
 
 // entryFocusCallback follows a window's focus widget, which GTK names after the focus left the one before.

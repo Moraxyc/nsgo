@@ -148,7 +148,7 @@ func (g *gpuView) initWebGPU() {
 		}
 		var compFeatures []any
 		if af := adapter.Get("features"); af.Truthy() {
-			for _, name := range []string{"texture-compression-bc", "texture-compression-etc2", "texture-compression-astc", "float32-filterable", "float32-blendable", "rg11b10ufloat-renderable", "indirect-first-instance"} {
+			for _, name := range []string{"texture-compression-bc", "texture-compression-etc2", "texture-compression-astc", "float32-filterable", "float32-blendable", "rg11b10ufloat-renderable", "texture-formats-tier1", "indirect-first-instance"} {
 				if af.Call("has", name).Bool() {
 					compFeatures = append(compFeatures, name)
 				}
@@ -353,12 +353,22 @@ func webgpuFormatUsages(device js.Value) map[driver.GPUTextureFormat]driver.GPUF
 	if webgpuHasFeature(device, "rg11b10ufloat-renderable") {
 		rg11b10 = all
 	}
-	return map[driver.GPUTextureFormat]driver.GPUFormatUsage{
+	usages := map[driver.GPUTextureFormat]driver.GPUFormatUsage{
 		driver.GPUFormatBGRA8UnormSRGB: all,
 		driver.GPUFormatRG11B10Float:   rg11b10,
 		driver.GPUFormatR32Float:       float32,
 		driver.GPUFormatRGBA32Float:    float32,
+		driver.GPUFormatR16Float:       all,
+		driver.GPUFormatRG16Float:      all,
 	}
+	if webgpuHasFeature(device, "texture-formats-tier1") {
+		// No sampler reads these, and no pass resolves them.
+		const unorm16 = driver.GPUFormatSampled | driver.GPUFormatRenderable | driver.GPUFormatBlendable
+		usages[driver.GPUFormatR16Unorm] = unorm16
+		usages[driver.GPUFormatRG16Unorm] = unorm16
+		usages[driver.GPUFormatRGBA16Unorm] = unorm16
+	}
+	return usages
 }
 
 // unfilterable reports whether a bind group layout must say that no sampler reads f.
@@ -384,10 +394,13 @@ func readWebGPUAdapterInfo(adapter js.Value) driver.GPUAdapterInfo {
 	if desc == "" {
 		desc = str("device")
 	}
+	arch := str("architecture")
 	return driver.GPUAdapterInfo{
 		Vendor:       str("vendor"),
-		Architecture: str("architecture"),
+		Architecture: arch,
 		Description:  desc,
+		// Browsers moved isFallbackAdapter from the adapter to its info.
+		Software: info.Get("isFallbackAdapter").Truthy() || adapter.Get("isFallbackAdapter").Truthy() || driver.IsSoftwareGPU(arch) || driver.IsSoftwareGPU(desc),
 	}
 }
 
@@ -1109,17 +1122,24 @@ func (b *webgpuBackend) createPipeline(id driver.GPUID, desc driver.GPUPipelineD
 	if len(desc.Layouts) > 0 {
 		texTypes := map[[2]uint32]shaderir.BasicType{}
 		sampled := map[[2]uint32]bool{}
+		nonFilteringSamplers := map[[2]uint32]bool{}
 		for _, ir := range []*shaderir.Program{desc.Vertex.IR, desc.Fragment.IR} {
 			if ir == nil {
 				continue
 			}
 			throughSampler := ir.SampledTextures()
+			depthSamplers := ir.DepthSamplers()
 			for i, bd := range ir.Bindings {
-				if bd.Kind == shaderir.BindingTexture {
+				switch bd.Kind {
+				case shaderir.BindingTexture:
 					if throughSampler[i] {
 						sampled[[2]uint32{bd.Group, bd.Binding}] = true
 					}
 					texTypes[[2]uint32{bd.Group, bd.Binding}] = bd.Type.Main
+				case shaderir.BindingSampler:
+					if depthSamplers[i] {
+						nonFilteringSamplers[[2]uint32{bd.Group, bd.Binding}] = true
+					}
 				}
 			}
 		}
@@ -1132,10 +1152,15 @@ func (b *webgpuBackend) createPipeline(id driver.GPUID, desc driver.GPUPipelineD
 			}
 			needSpec := false
 			for _, e := range l.desc.Entries {
-				if e.Type == driver.GPUBindingTexture {
-					if bt, ok := texTypes[[2]uint32{uint32(groupIdx), e.Binding}]; ok && (bt != shaderir.Texture2D && bt != shaderir.Texture || !sampled[[2]uint32{uint32(groupIdx), e.Binding}]) {
+				at := [2]uint32{uint32(groupIdx), e.Binding}
+				switch e.Type {
+				case driver.GPUBindingTexture:
+					if bt, ok := texTypes[at]; ok && (bt != shaderir.Texture2D && bt != shaderir.Texture || !sampled[at]) {
 						needSpec = true
-						break
+					}
+				case driver.GPUBindingSampler:
+					if nonFilteringSamplers[at] {
+						needSpec = true
 					}
 				}
 			}
@@ -1181,7 +1206,11 @@ func (b *webgpuBackend) createPipeline(id driver.GPUID, desc driver.GPUPipelineD
 					}
 					entry["texture"] = texEntry
 				case driver.GPUBindingSampler:
-					entry["sampler"] = map[string]any{"type": "filtering"}
+					samplerType := "filtering"
+					if nonFilteringSamplers[[2]uint32{uint32(groupIdx), e.Binding}] {
+						samplerType = "non-filtering"
+					}
+					entry["sampler"] = map[string]any{"type": samplerType}
 				case driver.GPUBindingComparisonSampler:
 					entry["sampler"] = map[string]any{"type": "comparison"}
 				}

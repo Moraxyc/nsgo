@@ -13,6 +13,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/nsgo-dev/nsgo/internal/fullmatrix"
 )
 
 // TestSystemLibghosttyFallback builds one host with -tags
@@ -105,6 +107,9 @@ func main() {
 	build := exec.Command("go", "build", "-tags", "nsgo_ghosttyfile", "-o", built, ".")
 	build.Dir = hostDir
 	build.Env = cleanEnv("GOWORK=off", "GOFLAGS=-mod=mod")
+	if _, err := fullmatrix.Inputs(build.Dir, build.Env, "-tags=nsgo_ghosttyfile", "."); err != nil {
+		t.Fatal(err)
+	}
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("building host: %v\n%s", err, out)
 	}

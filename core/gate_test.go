@@ -78,6 +78,7 @@ var gated = map[string]service{
 	"SaveFile":                      servicePicker,
 	"ChooseSaveDestination":         servicePicker,
 	"SavePhoto":                     servicePicker,
+	"SaveVideo":                     servicePicker,
 	"StartSpeech":                   serviceSpeech,
 	"AdvertiseService":              serviceDiscovery,
 	"BrowseServices":                serviceDiscovery,
@@ -139,6 +140,7 @@ var gated = map[string]service{
 	"SetLaunchAtLogin":              serviceLaunchAtLogin,
 	"RegisterHotKey":                serviceHotKey,
 	"NewTray":                       serviceTray,
+	"OnRemovableStorageChange":      serviceRemovableStorage,
 }
 
 // exempt are the exported Scope methods that do not ask gate, by why.
@@ -150,9 +152,9 @@ var exempt = map[string][]string{
 		"WallTime", "KeyLabel", "Present", "OnExit", "CurrentWindow", "MainWindow", "Quitting", "Hiding", "LaunchAtLogin", "OnNetworkChange", "OnBatteryChange", "OnMemoryPressure"},
 	"Access itself, Confine, and what ProvideHost, ProvideStorage and ProvideSecrets scope to the owner": {"ProvideAccess", "CheckAccess",
 		"ProvideHost", "HasHost", "HostParams", "OnHostEvent", "ProvideStorage", "Storage", "ProvideSecrets", "Confine"},
-	"the view the code shows and the user's input to it, which no capability holds": {"StartAnimation", "AnimateLayout",
+	"the view the code shows and the user's input to it, which no capability holds": {"StartAnimation",
 		"MeasureText", "NewDrawing", "WordRange", "NextWord", "NewOffscreenImage", "SetPreferredFrameRate", "RequestAnimationFrame", "RunFrame", "RunFrameAt", "Animate", "Tween", "PlayHaptic", "PlayHapticPattern", "DeferSystemGestures", "OnKey", "OnKeyWith", "Keymap", "OnAction", "FocusOnTyping", "OnKeySequence", "OnKeySequenceWith", "OnBackPress", "OnBackPressWith", "OnForwardPress", "OnSwipeNav",
-		"SetTitle", "DismissKeyboard", "ClearTextSelection", "Announce", "SetScrollbars", "WatchScroll", "WatchBounds", "WatchDirection", "PopupMenu", "ShowAlert", "RegisterFont",
+		"SetTitle", "DismissKeyboard", "ClearTextSelection", "Announce", "SetScrollbars", "WatchScroll", "WatchBounds", "WatchDirection", "PopupMenu", "PopupMenuBelow", "ShowAlert", "RegisterFont",
 		"CanStartDrag", "StartDrag",
 		"SetTheme", "SetSubtreeAppearance", "SetAppearance", "SetLocale", "SetFontScale", "SelectInputSource", "RestoreInputSource",
 		"ServeScheme", "ServeSchemeRequest", "SetImageCacheLimit"},
@@ -167,7 +169,7 @@ var exempt = map[string][]string{
 	"engine configuration reserved for unrestricted Go scopes":                                 {"SetSoundLimits"},
 	"app media controls outside a view":                                                        {"ClearNowPlaying", "OnMediaCommand"},
 	"stopping what the code's own requests started, which asked the gate":                      {"StopSpeaking"},
-	"bundled resources provided by the app to trusted Go code":                                 {"ReadAsset", "ReadAssetWith"},
+	"bundled resources provided by the app to trusted Go code":                                 {"ReadAsset", "ReadAssetWith", "OpenAsset"},
 	"capturing the surface, which an owner held to Access or confined is refused outright":     {"Capture"},
 	"rendering a drawing to pixels; any image URIs it draws are refused by the owner's Access": {"RenderDrawing"},
 }

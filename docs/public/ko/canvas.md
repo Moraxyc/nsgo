@@ -48,8 +48,8 @@ d.Save().SetDither(true).SetShadow(core.RGBA(0x1e1b4b, 0.1), 0, 20, 60).
 | --- | --- | --- | --- |
 | Linux | 예 | 예 | 예 |
 | Apple 플랫폼 | 예 | 시스템이 이미 합니다 | 예 |
-| Windows | 아니요 | 아니요 | 예 |
-| 웹 | 아니요 | 브라우저에 따라 다름 | 예 |
+| Windows | 예 | 예 | 예 |
+| 웹 | 예 | 반투명 그라데이션(불투명은 브라우저에 따라 다름) | 예 |
 | Android, HarmonyOS, 미니 프로그램 | 아니요 | 아니요 | 아니요 |
 
 - 단색은 정확하게 유지됩니다. 그라데이션이나 셰이더가 일정하게 유지하는 반투명 색은 가장 가까운 두 단계를 번갈아 가질 수 있습니다.
@@ -79,16 +79,17 @@ d.DrawSVGIn(badge, 12, 12, 180, 60)
 
 ```go
 d.Node(core.CanvasNode{
-	ID:        "volume",
-	Bounds:    core.Bounds{Origin: core.Point{X: x, Y: y}, Size: core.Size{Width: w, Height: h}},
-	Role:      core.RoleAdjustable,
-	Label:     "Volume",
-	Hint:      "Swipe up or down to adjust",
-	Value:     level,
-	Min:       0,
-	Max:       100,
-	Step:      10,
-	ValueText: fmt.Sprintf("%.0f%%", level),
+	ID:          "volume",
+	Bounds:      core.Bounds{Origin: core.Point{X: x, Y: y}, Size: core.Size{Width: w, Height: h}},
+	Role:        core.RoleAdjustable,
+	Label:       "Volume",
+	Hint:        "Swipe up or down to adjust",
+	Value:       level,
+	Min:         0,
+	Max:         100,
+	Step:        10,
+	ValueText:   fmt.Sprintf("%.0f%%", level),
+	Orientation: core.AccessibilityVertical,
 })
 ```
 
@@ -162,6 +163,7 @@ core.Shader{
 ```
 
 - `RenderScale`은 뷰 픽셀의 한 변당 비율(0 초과 1 이하)로 프레임을 그려 상자 위로 늘립니다. 그라데이션이나 구름 같은 부드러운 배경은 절반의 픽셀로도 똑같아 보이고 GPU 작업은 4분의 1이 됩니다.
+- `FrameRate`는 WGSL 프로그램의 `nsh.time`이 1초에 진행하는 횟수를 제한해, 느리게 움직이는 배경을 덜 자주 다시 그립니다. 애니메이션 속도는 그대로이고, 크기·uniform·이미지가 바뀌면 바로 다시 그립니다. 시간은 화면 프레임에 맞춰 진행하므로 60Hz 화면에서 24는 1초에 20번 그립니다.
 - 캔버스도 셰이더를 쓸 수 있습니다. `d.DrawShader`는 사각형을 칠하고, `d.SetShader`는 그 뒤에 그리는 이미지(거리장 아틀라스의 글리프 등)를 칠합니다.
 
 ```go

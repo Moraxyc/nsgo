@@ -45,6 +45,10 @@ func (v *rv) caretAt(pos int) (Rect2, bool) {
 }
 
 func (v *rv) coordsAtPos(pos int, upstream bool) (Rect2, bool) {
+	innerCaret := v.composing.GetUntracked() != "" && v.s.State().Selection.Head() == pos
+	if innerCaret && v.compReplacement.to != 0 {
+		pos = v.compReplacement.from
+	}
 	b := v.textblockAt(pos)
 	if b == nil {
 		if GapCursorValid(v.s.State().Doc.Resolve(pos)) {
@@ -71,8 +75,8 @@ func (v *rv) coordsAtPos(pos int, upstream bool) (Rect2, bool) {
 	// During composition, place the caret at the IME's inner offset within the
 	// composition runs, defaulting to the end when no inner selection was
 	// reported.
-	if st := v.s.State(); v.composing.GetUntracked() != "" && st.Selection.Head() == pos {
-		if start, length, ok := compositionTextRange(b.runs, off); ok {
+	if innerCaret {
+		if start, length, ok := compositionTextRange(b.runs, b.lastCompAt); ok {
 			if v.compHasSel {
 				text = start + min(max(v.compSel.End, 0), length)
 			} else {

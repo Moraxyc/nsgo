@@ -99,6 +99,7 @@ func (p Editor) Render(cx *core.Scope) core.Node {
 		StyleFunc: styleFunc,
 		TestID:    p.TestID, OnLayout: p.OnLayout, Tooltip: p.Tooltip,
 		Children: []core.Node{
+			e.sinkView(), // under the text, whose selection handles take the touches on it
 			core.Scroll{
 				Ref: e.vs, TestID: "editor-scroll",
 				Style: core.Style{Position: core.Absolute, Left: core.Pt(0), Top: core.Pt(0), Right: core.Pt(0), Bottom: core.Pt(0)},
@@ -121,7 +122,6 @@ func (p Editor) Render(cx *core.Scope) core.Node {
 				}},
 			},
 			e.overviewRuler(),
-			e.sinkView(),
 			e.completionList(),
 			core.Show{When: func() bool { return e.focused.Get() && e.composing.Get() == "" }, Then: func(cx *core.Scope) core.Node {
 				e.keys(cx)
@@ -284,6 +284,7 @@ func (e *ed) gutter() core.Node {
 			children := []core.Node{e.gutterMarks(cx, row.Get, reach.Get)}
 			if !e.p.NoLineNumbers {
 				number := core.Text{
+					ImportantForAccessibility: core.ImportantNo,
 					ContentFunc: func() string {
 						if l := line.Get(); l >= 0 {
 							return itoa(l + 1)
@@ -358,7 +359,7 @@ func (e *ed) gutter() core.Node {
 						}
 					},
 					NoFocus: true,
-					Children: []core.Node{core.Text{ContentFunc: func() string {
+					Children: []core.Node{core.Text{ImportantForAccessibility: core.ImportantNo, ContentFunc: func() string {
 						switch {
 						case folded.Get():
 							return "›"
@@ -413,8 +414,9 @@ func (e *ed) textArea() core.Node {
 	s, c := e.styles, &e.p.Classes
 	desktop := core.Untracked(e.cx, e.cx.Env().Desktop)
 	box := core.View{
-		Ref:   e.box,
-		Class: c.Content,
+		Ref:                       e.box,
+		ImportantForAccessibility: core.ImportantNo,
+		Class:                     c.Content,
 		StyleFunc: func() core.Style {
 			e.textRev.Get()
 			return merge(core.Style{Width: core.Pt(core.Points(e.boxWidth())), Height: core.Pt(core.Points(e.contentHeight())),
@@ -468,12 +470,12 @@ func (e *ed) textArea() core.Node {
 		}
 	}
 	box.Children = []core.Node{
-		e.layer(func() []rect { return e.lineRects() }),
-		e.layer(func() []rect { return e.rulerRects() }),
-		e.layer(func() []rect { return e.guideRects() }),
-		e.layer(func() []rect { return e.matchRects() }),
-		e.layer(func() []rect { return e.selectionRects() }),
-		e.layer(func() []rect { return e.bracketRects() }),
+		e.layer(func() []rect { return e.lineRects() }, true),
+		e.layer(func() []rect { return e.rulerRects() }, c.Ruler != ""),
+		e.layer(func() []rect { return e.guideRects() }, c.IndentGuide != ""),
+		e.layer(func() []rect { return e.matchRects() }, c.SearchMatch != "" || c.CurrentSearchMatch != ""),
+		e.layer(func() []rect { return e.selectionRects() }, c.Selection != ""),
+		e.layer(func() []rect { return e.bracketRects() }, c.MatchingBracket != ""),
 		core.Each(e.rowSlots.list, func(slot int) int { return slot }, func(cx *core.Scope, slot func() int, _ func() int) core.Node {
 			sidx := core.Untracked(cx, slot)
 			row := e.rowSlots.item(cx, sidx)
@@ -520,8 +522,9 @@ func (e *ed) textArea() core.Node {
 						Top: core.Pt(core.Points(e.rowTop(r))), Height: core.Pt(core.Points(e.rowHeight(r)))}, s().Line)
 				},
 				Children: []core.Node{core.Text{
-					Ref:      text,
-					MaxLines: 1,
+					Ref:                       text,
+					ImportantForAccessibility: core.ImportantNo,
+					MaxLines:                  1,
 					SpansFunc: func() []core.Span {
 						rev.Get()
 						r := textRow.Get()
@@ -567,8 +570,8 @@ func (e *ed) textArea() core.Node {
 		e.replacementLayer(),
 		e.inlayLayer(),
 		e.blockLayer(),
-		e.layer(func() []rect { return e.linkRects() }),
-		e.layer(func() []rect { return e.caretRects() }),
+		e.layer(func() []rect { return e.linkRects() }, c.DefinitionLink != ""),
+		e.layer(func() []rect { return e.caretRects() }, c.Caret != ""),
 		e.inlineView(),
 		core.Show{When: func() bool {
 			e.textRev.Get()
@@ -583,30 +586,98 @@ func (e *ed) textArea() core.Node {
 	return box
 }
 
-// layer is a layer of boxes, each a view styled by its part.
-func (e *ed) layer(rects func() []rect) core.Node {
+var editorLayerHiddenStyle = core.Style{Display: core.DisplayNone}
+
+func rectStyle(r rect) core.Style {
+	if r.style == nil {
+		return at(r.x, r.y, r.w, r.h)
+	}
+	s := *r.style
+	if s.Position == 0 {
+		s.Position = core.Absolute
+	}
+	if s.Left == (core.Length{}) {
+		s.Left = core.Pt(core.Points(r.x))
+	}
+	if s.Top == (core.Length{}) {
+		s.Top = core.Pt(core.Points(r.y))
+	}
+	if s.Width == (core.Length{}) {
+		s.Width = core.Pt(core.Points(r.w))
+	}
+	if s.Height == (core.Length{}) {
+		s.Height = core.Pt(core.Points(r.h))
+	}
+	return s
+}
+
+// layer is a layer of boxes, each a view styled by its part. Slots are pooled
+// up to a high-water mark with per-slot signals so varying highlight counts
+// (e.g. live find across keystrokes) reuse mounted views and only update slots
+// whose rect actually changed or toggled visibility.
+func (e *ed) layer(rects func() []rect, hasClass bool) core.Node {
 	list := core.NewMemoFunc(e.cx, rects, slices.Equal)
+	var slots []*core.Signal[rect]
+	var idxCache []int
+	active := 0
+	count := core.NewSignal(e.cx, 0)
+	e.cx.Effect(func() {
+		all := list.Get()
+		n := len(all)
+		e.cx.Untrack(func() {
+			pool := len(slots)
+			switch {
+			case n > pool:
+				for len(slots) < n {
+					slots = append(slots, core.NewSignal(e.cx, rect{}))
+				}
+				count.Set(len(slots))
+			case pool > max(n*4, 512):
+				keep := max(n, 256)
+				clear(slots[keep:pool])
+				slots = slots[:keep]
+				if active > keep {
+					active = keep
+				}
+				count.Set(keep)
+			}
+			for i := range n {
+				slots[i].Set(all[i])
+			}
+			for i := n; i < active; i++ {
+				slots[i].Set(rect{})
+			}
+			active = n
+		})
+	})
 	return core.Each(func() []int {
-		n := len(list.Get())
-		out := make([]int, n)
-		for i := range out {
-			out[i] = i
+		n := count.Get()
+		if len(idxCache) != n {
+			idxCache = make([]int, n)
+			for i := range idxCache {
+				idxCache[i] = i
+			}
 		}
-		return out
+		return idxCache
 	}, func(i int) int { return i }, func(cx *core.Scope, i func() int, _ func() int) core.Node {
-		return core.View{PointerEvents: core.PointerEventsNone, StyleFunc: func() core.Style {
-			all := list.Get()
-			if i() >= len(all) {
-				return core.Style{Display: core.DisplayNone}
+		slot := core.Untracked(cx, i)
+		sig := slots[slot]
+		v := core.View{
+			PointerEvents: core.PointerEventsNone,
+			StyleFunc: func() core.Style {
+				r := sig.Get()
+				if r.style == nil && r.class == "" {
+					return editorLayerHiddenStyle
+				}
+				return rectStyle(r)
+			},
+		}
+		if hasClass {
+			v.ClassFunc = func() string {
+				return sig.Get().class
 			}
-			r := all[i()]
-			return merge(at(r.x, r.y, r.w, r.h), *r.style)
-		}, ClassFunc: func() string {
-			if all := list.Get(); i() < len(all) {
-				return all[i()].class
-			}
-			return ""
-		}}
+		}
+		return v
 	})
 }
 
@@ -1322,7 +1393,7 @@ func (e *ed) lineRects() []rect {
 	if e.hasLineBoxes {
 		for i := range e.marks {
 			m := &e.marks[i]
-			if m.deco == nil || m.deco.Block || !hasLineBoxStyle(m.deco.LineStyle) && m.deco.LineClass == "" {
+			if m.deco == nil || m.deco.Block || !hasLineBoxStyle(&m.deco.LineStyle) && m.deco.LineClass == "" {
 				continue
 			}
 			toLine := lastLine(m)
@@ -1334,12 +1405,23 @@ func (e *ed) lineRects() []rect {
 	return out
 }
 
+func (e *ed) currentMatchStyle(st *Styles) *core.Style {
+	if e.curMatchPtr != nil && e.curMatchSrc == st {
+		return e.curMatchPtr
+	}
+	merged := merge(st.SearchMatch, st.CurrentSearchMatch)
+	e.curMatchSrc = st
+	e.curMatchPtr = &merged
+	return e.curMatchPtr
+}
+
 func (e *ed) matchRects() []rect {
 	e.matchRev.Get()
 	e.selRev.Get()
 	e.geoRev.Get()
 	e.imeRev.Get()
 	if len(e.matches) == 0 || e.st.disp.count() == 0 {
+		e.matchRectLast = nil
 		return nil
 	}
 	current := e.currentMatch()
@@ -1354,15 +1436,28 @@ func (e *ed) matchRects() []rect {
 			i++
 		}
 	}
-	var out []rect
+	st := e.styles()
+	matchStyle := &st.SearchMatch
+	matchClass := e.p.Classes.SearchMatch
+	curClass := ""
+	if current >= 0 {
+		curClass = joinClasses(matchClass, e.p.Classes.CurrentSearchMatch)
+	}
+	spare := e.matchRectSpareIdx
+	out := e.matchRectBuf[spare][:0]
 	for ; i < len(e.matches) && e.matches[i].from.line <= to; i++ {
-		style, class := &e.styles().SearchMatch, e.p.Classes.SearchMatch
+		style, class := matchStyle, matchClass
 		if i == current {
-			cur := merge(e.styles().SearchMatch, e.styles().CurrentSearchMatch)
-			style, class = &cur, joinClasses(class, e.p.Classes.CurrentSearchMatch)
+			style, class = e.currentMatchStyle(st), curClass
 		}
 		out = e.spanRects(e.matches[i].from, e.matches[i].to, style, class, out)
 	}
+	e.matchRectBuf[spare] = out
+	if slices.Equal(out, e.matchRectLast) {
+		return e.matchRectLast
+	}
+	e.matchRectLast = out
+	e.matchRectSpareIdx = spare ^ 1
 	return out
 }
 
@@ -1495,6 +1590,23 @@ func expandTabs(seg string, col, tab int) (string, int) {
 	return text.String(), col
 }
 
+func expandTabSeg(seg string, col, tab int) (string, int) {
+	if strings.IndexByte(seg, '\t') >= 0 {
+		return expandTabs(seg, col, tab)
+	}
+	for i := 0; i < len(seg); {
+		if b := seg[i]; b < utf8.RuneSelf {
+			col++
+			i++
+			continue
+		}
+		c, sz := utf8.DecodeRuneInString(seg[i:])
+		col += runeCols(c, col, tab)
+		i += sz
+	}
+	return seg, col
+}
+
 // rowSpansRuns is rowSpans, appending to runs, when not nil, which bytes of the line each span shows.
 func (e *ed) rowSpansRuns(row int, runs *[]rowRun) []core.Span {
 	e.textRev.Get()
@@ -1562,41 +1674,47 @@ func (e *ed) rowSpansRuns(row int, runs *[]rowRun) []core.Span {
 		if hasTabs && d.start > 0 {
 			col = colAt(l, d.start, e.st.tab)
 		}
-		emitFast := func(seg string, style core.Style) {
-			if !hasTabs || strings.IndexByte(seg, '\t') < 0 {
-				if hasTabs {
-					for i := 0; i < len(seg); {
-						if b := seg[i]; b < utf8.RuneSelf {
-							col++
-							i++
-							continue
-						}
-						c, sz := utf8.DecodeRuneInString(seg[i:])
-						col += runeCols(c, col, e.st.tab)
-						i += sz
-					}
-				}
-				out = append(out, core.Span{Content: seg, Style: style})
-				return
-			}
-			txt, nextCol := expandTabs(seg, col, e.st.tab)
-			col = nextCol
-			out = append(out, core.Span{Content: txt, Style: style})
-		}
 		cur = d.start
-		for _, t := range toks {
-			ts, te := max(t.Start, cur), min(t.End, d.end)
-			if te <= ts {
-				continue
+		if !hasTabs {
+			for _, t := range toks {
+				ts, te := max(t.Start, cur), min(t.End, d.end)
+				if te <= ts {
+					continue
+				}
+				if ts > cur {
+					out = append(out, core.Span{Content: l[cur:ts]})
+				}
+				idx := len(out)
+				out = append(out, core.Span{Content: l[ts:te]})
+				out[idx].Style = palette[t.Kind]
+				cur = te
 			}
-			if ts > cur {
-				emitFast(l[cur:ts], core.Style{})
+			if cur < d.end {
+				out = append(out, core.Span{Content: l[cur:d.end]})
 			}
-			emitFast(l[ts:te], palette[t.Kind])
-			cur = te
-		}
-		if cur < d.end {
-			emitFast(l[cur:d.end], core.Style{})
+		} else {
+			for _, t := range toks {
+				ts, te := max(t.Start, cur), min(t.End, d.end)
+				if te <= ts {
+					continue
+				}
+				if ts > cur {
+					var txt string
+					txt, col = expandTabSeg(l[cur:ts], col, e.st.tab)
+					out = append(out, core.Span{Content: txt})
+				}
+				var txt string
+				txt, col = expandTabSeg(l[ts:te], col, e.st.tab)
+				idx := len(out)
+				out = append(out, core.Span{Content: txt})
+				out[idx].Style = palette[t.Kind]
+				cur = te
+			}
+			if cur < d.end {
+				var txt string
+				txt, col = expandTabSeg(l[cur:d.end], col, e.st.tab)
+				out = append(out, core.Span{Content: txt})
+			}
 		}
 		if folded {
 			out = append(out, core.Span{Content: " ⋯ ", Class: e.p.Classes.FoldPlaceholder, Style: e.styles().FoldPlaceholder})
@@ -2071,7 +2189,8 @@ func (e *ed) sinkView() core.Node {
 				PhysicalEdges: core.PhysicalEdges{Inset: core.SideLeft | core.SideRight},
 				Overflow:      core.Hidden,
 				Color:         clear, Background: clear, SelectionColor: clear, CaretColor: caret,
-				FontSize: e.lineFontSize(h.line), Padding: core.Edges{}, BorderWidth: 0}
+				FontSize: e.lineFontSize(h.line), Padding: core.Edges{}, BorderWidth: 0,
+				PointerEvents: core.PointerEventsNone}
 		},
 	}
 }
@@ -2417,9 +2536,11 @@ func (e *ed) handles() core.Node {
 					}
 				},
 				Responder: &core.Responder{
-					Claims:      []core.TouchClaim{{}},
-					Keep:        true,
-					OnGrant:     func(ev core.ResponderEvent) { e.beginHandleDrag(start, ev.PagePosition) },
+					Claims: []core.TouchClaim{{}},
+					Keep:   true,
+					OnGrant: func(ev core.ResponderEvent) {
+						e.beginHandleDrag(e.handleUnder(start, ev.PagePosition), ev.PagePosition)
+					},
 					OnMove:      func(ev core.ResponderEvent) { e.handleDragTo(ev.PagePosition) },
 					OnRelease:   func(core.ResponderEvent) { e.endHandleDrag() },
 					OnTerminate: func(core.ResponderEvent) { e.endHandleDrag() },

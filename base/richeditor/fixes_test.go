@@ -235,8 +235,8 @@ func TestLineEndAndKillStayOnCurrentHardLine(t *testing.T) {
 	if got := s.State().Selection.Head(); got != 4 {
 		t.Fatalf("initial head = %d, want 4", got)
 	}
-	line0, _ := s.CoordsAtPos(1, 1)
-	middleBefore, _ := s.CoordsAtPos(4, 1)
+	line0, _ := CoordsIn(app, s, 1, 1)
+	middleBefore, _ := CoordsIn(app, s, 4, 1)
 	if middleBefore.Y <= line0.Y {
 		t.Fatalf("middle line Y = %.2f, want below line 0 Y %.2f", middleBefore.Y, line0.Y)
 	}
@@ -250,7 +250,7 @@ func TestLineEndAndKillStayOnCurrentHardLine(t *testing.T) {
 	if ref.v.lineUpstream {
 		t.Fatal("after mod+right on empty hard-break line, lineUpstream = true, want false")
 	}
-	middleAfter, _ := s.CoordsAtPos(4, 1)
+	middleAfter, _ := CoordsIn(app, s, 4, 1)
 	if middleAfter.Y != middleBefore.Y {
 		t.Fatalf("after mod+right Y = %.2f, want %.2f", middleAfter.Y, middleBefore.Y)
 	}
@@ -279,7 +279,7 @@ func TestLineEndAndKillStayOnCurrentHardLine(t *testing.T) {
 		s2.Dispatch(st.Tr().SetSelection(TextSelectionAt(st.Doc, 1, 1)))
 	})
 	app2.Settle()
-	wrapLine0, _ := s2.CoordsAtPos(1, 1)
+	wrapLine0, _ := CoordsIn(app, s2, 1, 1)
 	app2.Key("end")
 	app2.Settle()
 	if !ref2.v.lineUpstream {
@@ -797,7 +797,7 @@ func TestPressAndTapOnCaretKeepStoredMarks(t *testing.T) {
 		app.Key("mod+b")
 		app.Settle()
 
-		endCoords, ok := s.CoordsAtPos(6, 1)
+		endCoords, ok := CoordsIn(app, s, 6, 1)
 		if !ok {
 			t.Fatal("missing coords at pos 6")
 		}
@@ -823,7 +823,7 @@ func TestPressAndTapOnCaretKeepStoredMarks(t *testing.T) {
 		// Turning bold off and clicking on caret keeps explicit empty StoredMarks.
 		app.Key("mod+b")
 		app.Settle()
-		endCoords, _ = s.CoordsAtPos(7, 1)
+		endCoords, _ = CoordsIn(app, s, 7, 1)
 		pastEnd = core.Point{X: core.Points(endCoords.X + 40), Y: core.Points(endCoords.Y + endCoords.Height/2)}
 		app.Post(func() { ref.v.pressDown(pastEnd, 1, core.Modifiers{}) })
 		app.Settle()
@@ -835,7 +835,7 @@ func TestPressAndTapOnCaretKeepStoredMarks(t *testing.T) {
 		// Clicking a different position still clears stored marks.
 		app.Key("mod+b")
 		app.Settle()
-		startCoords, _ := s.CoordsAtPos(1, 1)
+		startCoords, _ := CoordsIn(app, s, 1, 1)
 		app.Post(func() {
 			ref.v.pressDown(core.Point{X: core.Points(startCoords.X), Y: core.Points(startCoords.Y + startCoords.Height/2)}, 1, core.Modifiers{})
 		})
@@ -859,7 +859,7 @@ func TestPressAndTapOnCaretKeepStoredMarks(t *testing.T) {
 		app.Post(func() { s.RunNamed("toggleBold", nil) })
 		app.Settle()
 
-		endCoords, _ := s.CoordsAtPos(6, 1)
+		endCoords, _ := CoordsIn(app, s, 6, 1)
 		pastEnd := core.Point{X: core.Points(endCoords.X + 40), Y: core.Points(endCoords.Y + endCoords.Height/2)}
 		app.Post(func() { ref.v.tap(pastEnd, pastEnd, core.Modifiers{}, 1) })
 		app.Settle()
@@ -1037,19 +1037,19 @@ func TestCoordsAtPosPicksASideOfASoftBreak(t *testing.T) {
 	app.Post(func() { s.Dispatch(s.State().Tr().SetSelection(TextSelectionAt(s.State().Doc, 1, 1))) })
 	app.Settle()
 	for _, where := range []string{"at the start", "at the soft break"} {
-		first, _ := s.CoordsAtPos(5, 1)
-		before, ok1 := s.CoordsAtPos(6, -1)
-		after, ok2 := s.CoordsAtPos(6, 1)
-		zero, _ := s.CoordsAtPos(6, 0)
+		first, _ := CoordsIn(app, s, 5, 1)
+		before, ok1 := CoordsIn(app, s, 6, -1)
+		after, ok2 := CoordsIn(app, s, 6, 1)
+		zero, _ := CoordsIn(app, s, 6, 0)
 		if !ok1 || !ok2 || before.Y != first.Y || before.X <= first.X || after.Y <= first.Y || after.X >= first.X || zero != after {
 			t.Fatalf("caret %s: before %+v, after %+v, zero %+v, inside line 1 %+v", where, before, after, zero, first)
 		}
-		pageBefore, _ := s.PageCoordsAtPos(6, -1)
-		pageAfter, _ := s.PageCoordsAtPos(6, 1)
+		pageBefore, _ := PageCoordsIn(app, s, 6, -1)
+		pageAfter, _ := PageCoordsIn(app, s, 6, 1)
 		if pageAfter.Y-pageBefore.Y != after.Y-before.Y || pageBefore.X-pageAfter.X != before.X-after.X {
 			t.Fatalf("caret %s: page before %+v, after %+v", where, pageBefore, pageAfter)
 		}
-		if other, _ := s.CoordsAtPos(5, -1); other != first {
+		if other, _ := CoordsIn(app, s, 5, -1); other != first {
 			t.Fatalf("caret %s: inside a line %+v, want %+v", where, other, first)
 		}
 		app.Key("end")

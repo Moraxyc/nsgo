@@ -1,6 +1,9 @@
 package android.view;
 
 import android.content.Context;
+import android.graphics.Matrix;
+import java.util.ArrayList;
+import java.util.List;
 
 public class View {
     public static final int VISIBLE = 0;
@@ -31,6 +34,35 @@ public class View {
     public boolean isAttachedToWindow() { return attached; }
 
     public ViewGroup getParent() { return parent; }
+
+    /** Whether the view and those around it show, for checks to turn off. */
+    public boolean shown = true;
+
+    public boolean isShown() { return shown && (parent == null || parent.isShown()); }
+
+    public View getRootView() { return parent == null ? this : parent.getRootView(); }
+
+    public final Matrix matrix = new Matrix();
+
+    public Matrix getMatrix() { return matrix; }
+
+    public int getScrollX() { return 0; }
+
+    public int getScrollY() { return 0; }
+
+    private final ViewTreeObserver observer = new ViewTreeObserver();
+
+    public ViewTreeObserver getViewTreeObserver() { return observer; }
+
+    /** What post keeps for checks to run. */
+    public final List<Runnable> posted = new ArrayList<>();
+
+    public boolean post(Runnable action) { return posted.add(action); }
+
+    public boolean removeCallbacks(Runnable action) {
+        posted.removeIf(p -> p == action);
+        return true;
+    }
 
     public int getLeft() { return x; }
 

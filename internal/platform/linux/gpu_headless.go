@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
+	"strings"
 	"sync"
 
 	"github.com/ebitengine/purego"
@@ -45,20 +47,20 @@ func init() { driver.GPUHeadlessHost = headlessHost{} }
 
 type headlessHost struct{}
 
-func (headlessHost) NewGPUHeadless(cfg driver.GPUViewConfig, width, height int, emit func(*driver.GPUEvent)) (driver.GPUHeadless, error) {
-	h, err := newGPUHeadless(cfg, width, height, emit)
+func (headlessHost) NewGPUHeadless(cfg driver.GPUViewConfig, width, height int, software bool, emit func(*driver.GPUEvent)) (driver.GPUHeadless, error) {
+	h, err := newGPUHeadless(cfg, width, height, emit, headlessOptions{software: software})
 	if err != nil {
 		return nil, err
 	}
 	return h, nil
 }
 
-// NewGPUHeadlessCompute prefers hardware Vulkan 1.2+ compute, with VK_KHR_ray_query and VK_KHR_acceleration_structure where present, and falls back to the device that draws (#4695).
-func (h headlessHost) NewGPUHeadlessCompute(cfg driver.GPUViewConfig, emit func(*driver.GPUEvent)) (driver.GPUHeadless, error) {
-	if vk, err := vkgpu.NewHeadless(cfg, 1, 1, emit); err == nil {
+// NewGPUHeadlessCompute prefers Vulkan 1.2+ compute, with VK_KHR_ray_query and VK_KHR_acceleration_structure where present, and falls back to the device that draws (#4695).
+func (h headlessHost) NewGPUHeadlessCompute(cfg driver.GPUViewConfig, software bool, emit func(*driver.GPUEvent)) (driver.GPUHeadless, error) {
+	if vk, err := vkgpu.NewHeadless(cfg, 1, 1, software, emit); err == nil {
 		return vk, nil
 	}
-	return h.NewGPUHeadless(cfg, 1, 1, emit)
+	return h.NewGPUHeadless(cfg, 1, 1, software, emit)
 }
 
 // EGL's names, as egl.h and its extensions give them.
@@ -67,6 +69,8 @@ const (
 	eglHeight                  = 0x3056
 	eglWidth                   = 0x3057
 	eglPlatformSurfacelessMesa = 0x31DD
+	eglPlatformDevice          = 0x313F
+	eglExtensions              = 0x3055
 	eglSurfaceType             = 0x3033
 	eglPbufferBit              = 0x0001
 	eglRenderableType          = 0x3040
@@ -129,6 +133,10 @@ func loadEGLHeadless() bool {
 				purego.RegisterFunc(out, *(*uintptr)(cPointer(addr)))
 			}
 			pointer(&eglGetPlatformDisplayEXT, "eglGetPlatformDisplayEXT", false)
+			// libepoxy's pointer is its resolver, never nil, and aborts the process when no EGL provider has the extension; check the client extensions first (#6217).
+			if !eglPlatformDisplayAvailable(eglGetPlatformDisplayEXT != nil, eglClientExtensions()) {
+				eglGetPlatformDisplayEXT = nil
+			}
 			pointer(&eglGetDisplay, "eglGetDisplay", true)
 			pointer(&eglInitialize, "eglInitialize", true)
 			pointer(&eglBindAPI, "eglBindAPI", true)
@@ -144,6 +152,26 @@ func loadEGLHeadless() bool {
 		}()
 	})
 	return loadEGLHeadlessVal
+}
+
+// eglClientExtensions returns libEGL's client extension string, or "" when libEGL or eglQueryString is unavailable.
+func eglClientExtensions() string {
+	egl, err := purego.Dlopen("libEGL.so.1", purego.RTLD_NOW)
+	if err != nil {
+		return ""
+	}
+	addr, err := purego.Dlsym(egl, "eglQueryString")
+	if err != nil {
+		return ""
+	}
+	var queryString func(dpy uintptr, name int32) uintptr
+	purego.RegisterFunc(&queryString, addr)
+	const eglClientExtensionsEnum = 0x3055 // EGL_EXTENSIONS
+	p := queryString(0, eglClientExtensionsEnum)
+	if p == 0 {
+		return ""
+	}
+	return goString(p)
 }
 
 // eglLibraryLoads and glLibrariesLoad report whether open loads libEGL, and libGL or libOpenGL for OpenGL and libGLESv2 for OpenGL ES. libepoxy opens them itself only on the first EGL or GL call and aborts the process when the one it needs is missing, so code that calls through it without a context GTK made checks first and falls back instead (#3659).
@@ -164,16 +192,52 @@ func glLibrariesLoad(open func(name string, mode int) (uintptr, error)) (desktop
 }
 
 type headlessOptions struct {
-	allowSoftware bool
-	forceES       bool
+	software bool // whether a software rasterizer, such as Mesa's llvmpipe, draws, rather than a hardware GPU
+	forceES  bool
 }
 
-// newGPUHeadless makes an OpenGL device of no view whose surface is width by height pixels of cfg's depth, from any goroutine: OpenGL 4.3/3.3 Core where the driver has it, else OpenGL ES 3.1/3.0. emit reports its events from its render goroutine. It fails where EGL makes no context or only a software rasterizer, such as Mesa's llvmpipe, draws.
-func newGPUHeadless(cfg driver.GPUViewConfig, width, height int, emit func(*driver.GPUEvent)) (*headlessGPU, error) {
-	return newGPUHeadlessWithOptions(cfg, width, height, emit, headlessOptions{})
+// softwareEGLDisplay returns the display of Mesa's software rasterizer, which EGL lists as a device beside the GPUs, or 0 where it lists none. It asks libEGL itself, as libepoxy aborts on a function no driver has.
+func softwareEGLDisplay() uintptr {
+	lib, err := purego.Dlopen("libEGL.so.1", purego.RTLD_NOW)
+	if err != nil {
+		return 0
+	}
+	var (
+		getProcAddress    func(name string) uintptr
+		queryString       func(dpy uintptr, name int32) uintptr
+		queryDevices      func(size int32, devices *uintptr, num *int32) uint32
+		queryDeviceString func(device uintptr, name int32) uintptr
+	)
+	purego.RegisterLibFunc(&getProcAddress, lib, "eglGetProcAddress")
+	purego.RegisterLibFunc(&queryString, lib, "eglQueryString")
+	client := strings.Fields(goString(queryString(0, eglExtensions)))
+	if !slices.Contains(client, "EGL_EXT_platform_device") || !slices.Contains(client, "EGL_EXT_device_base") && !slices.Contains(client, "EGL_EXT_device_enumeration") {
+		return 0
+	}
+	devicesProc, stringProc := getProcAddress("eglQueryDevicesEXT"), getProcAddress("eglQueryDeviceStringEXT")
+	if devicesProc == 0 || stringProc == 0 || eglGetPlatformDisplayEXT == nil {
+		return 0
+	}
+	purego.RegisterFunc(&queryDevices, devicesProc)
+	purego.RegisterFunc(&queryDeviceString, stringProc)
+	var n int32
+	if queryDevices(0, nil, &n) == 0 || n < 1 {
+		return 0
+	}
+	devices := make([]uintptr, n)
+	if queryDevices(n, &devices[0], &n) == 0 {
+		return 0
+	}
+	for _, device := range devices[:n] {
+		if slices.Contains(strings.Fields(goString(queryDeviceString(device, eglExtensions))), "EGL_MESA_device_software") {
+			return eglGetPlatformDisplayEXT(eglPlatformDevice, device, nil)
+		}
+	}
+	return 0
 }
 
-func newGPUHeadlessWithOptions(cfg driver.GPUViewConfig, width, height int, emit func(*driver.GPUEvent), opts headlessOptions) (*headlessGPU, error) {
+// newGPUHeadless makes an OpenGL device of no view whose surface is width by height pixels of cfg's depth, from any goroutine: OpenGL 4.3/3.3 Core where the driver has it, else OpenGL ES 3.1/3.0. emit reports its events from its render goroutine. It fails where EGL makes no context on the kind of adapter opts asks for.
+func newGPUHeadless(cfg driver.GPUViewConfig, width, height int, emit func(*driver.GPUEvent), opts headlessOptions) (*headlessGPU, error) {
 	if !loadEGLHeadless() {
 		return nil, errors.New("libepoxy, EGL or OpenGL is unavailable")
 	}
@@ -206,8 +270,13 @@ func (h *headlessGPU) loop(cfg driver.GPUViewConfig, opts headlessOptions, start
 
 // start makes the EGL context and the surface's framebuffer, on the render goroutine.
 func (h *headlessGPU) start(cfg driver.GPUViewConfig, opts headlessOptions) error {
-	// Mesa's surfaceless platform needs no window system; elsewhere, such as NVIDIA's driver, the default display finds the GPU.
-	if eglGetPlatformDisplayEXT != nil {
+	if opts.software {
+		if h.dpy = softwareEGLDisplay(); h.dpy != 0 && eglInitialize(h.dpy, nil, nil) == 0 {
+			h.dpy = 0
+		}
+	}
+	// Mesa's surfaceless platform needs no window system; elsewhere, such as NVIDIA's driver, the default display finds the GPU. Without a GPU, Mesa's rasterizer draws on both.
+	if h.dpy == 0 && eglGetPlatformDisplayEXT != nil {
 		h.dpy = eglGetPlatformDisplayEXT(eglPlatformSurfacelessMesa, 0, nil)
 	}
 	if h.dpy == 0 || eglInitialize(h.dpy, nil, nil) == 0 {
@@ -251,8 +320,10 @@ func (h *headlessGPU) start(cfg driver.GPUViewConfig, opts headlessOptions) erro
 		}
 	}
 	renderer := goString(glGetString(gpuGLRenderer))
-	if !opts.allowSoftware && glgpu.IsSoftwareRenderer(renderer) {
+	if software := driver.IsSoftwareGPU(renderer); software && !opts.software {
 		return fmt.Errorf("only %s, a software rasterizer, draws OpenGL", renderer)
+	} else if !software && opts.software {
+		return fmt.Errorf("EGL offers no software rasterizer beside %s", renderer)
 	}
 
 	api := epoxyGL{es: es}
@@ -317,7 +388,7 @@ func (h *headlessGPU) start(cfg driver.GPUViewConfig, opts headlessOptions) erro
 		SurfaceSamples:    samples,
 		Limits:            lim,
 		Features:          feat,
-		Adapter:           driver.GPUAdapterInfo{API: glAPIName(es), Vendor: goString(glGetString(gpuGLVendor)), Description: renderer},
+		Adapter:           driver.GPUAdapterInfo{API: glAPIName(es), Vendor: goString(glGetString(gpuGLVendor)), Description: renderer, Software: opts.software},
 	}
 	return nil
 }

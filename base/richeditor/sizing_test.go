@@ -399,8 +399,14 @@ func TestInputAccessoryAndFileDrops(t *testing.T) {
 }
 
 func TestTableGripPressReachesTheApp(t *testing.T) {
-	for name, env := range map[string]nsgotest.Option{"desktop": desktop(), "phone": phone(core.OSIOS)} {
+	for _, name := range []string{"desktop", "phone"} {
 		t.Run(name, func(t *testing.T) {
+			env := desktop()
+			if name == "phone" {
+				env = phone(t, core.OSIOS)
+			} else {
+				richeditor.NeedsDesktop(t)
+			}
 			s := session(t, "Before\n\n| a | b |\n| --- | --- |\n| c | d |\n")
 			var got []richeditor.TableMenu
 			app := nsgotest.Start(t, view(s, func(v *richeditor.View) {
@@ -515,10 +521,10 @@ func TestWideTableBordersReachItsLastColumn(t *testing.T) {
 
 func TestTouchHandleFollowsTheFingerAsThePageScrolls(t *testing.T) {
 	s := session(t, lines(20))
-	app := nsgotest.Start(t, inPage(sized(s, "rich", core.Style{})), phone(core.OSAndroid))
+	app := nsgotest.Start(t, inPage(sized(s, "rich", core.Style{})), phone(t, core.OSAndroid))
 	app.Settle()
 	app.LongPressAt("id:rich-editor-content", core.Point{X: 5, Y: 10})
-	caret, _ := s.PageCoordsAtPos(s.State().Selection.To(), 1)
+	caret, _ := richeditor.PageCoordsIn(app, s, s.State().Selection.To(), 1)
 	handle := pageBox(app, "id:rich-editor-selection-handle-end")
 	down := core.Point{X: handle.Size.Width / 2, Y: handle.Size.Height / 2}
 	finger := app.Touch("id:rich-editor-selection-handle-end", down)
@@ -534,7 +540,7 @@ func TestTouchHandleFollowsTheFingerAsThePageScrolls(t *testing.T) {
 	if scrolled < 40 {
 		t.Fatalf("the page followed the handle to %v only", scrolled)
 	}
-	want, _ := s.PosAtPageCoords(caret.X, 70)
+	want, _ := richeditor.PagePosIn(app, s, caret.X, 70)
 	finger.Move(to(70))
 	if got := s.State().Selection.To(); got != want {
 		t.Fatalf("the selection ends at %d, want %d under the finger, the page at %v", got, want, scrolled)

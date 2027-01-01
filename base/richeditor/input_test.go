@@ -19,7 +19,7 @@ func TestWordDragKeepsTheInitialWord(t *testing.T) {
 	app.Settle()
 	point := func(pos int, dx float64) core.Point {
 		t.Helper()
-		c, ok := s.CoordsAtPos(pos, 1)
+		c, ok := CoordsIn(app, s, pos, 1)
 		if !ok {
 			t.Fatalf("no coords at %d", pos)
 		}

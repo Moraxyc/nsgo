@@ -66,11 +66,11 @@ func TestTrailingHardBreakCreatesEmptyLine(t *testing.T) {
 			oneLine := trailingHardBreakHeight(t, app, "id:rich-editor-content >> text:hello")
 			setTrailingHardBreakSelection(t, app, s, 6, 6)
 
-			before, ok := s.CoordsAtPos(6, 1)
+			before, ok := richeditor.CoordsIn(app, s, 6, 1)
 			if !ok {
 				t.Fatal("no caret coordinates before the hard break")
 			}
-			start, ok := s.CoordsAtPos(1, 1)
+			start, ok := richeditor.CoordsIn(app, s, 1, 1)
 			if !ok {
 				t.Fatal("no caret coordinates at the block start")
 			}
@@ -85,7 +85,7 @@ func TestTrailingHardBreakCreatesEmptyLine(t *testing.T) {
 			if sel := s.State().Selection; !sel.Empty() || sel.Head() != 7 {
 				t.Fatalf("selection = %+v, want empty caret at 7", sel)
 			}
-			after, ok := s.CoordsAtPos(7, 1)
+			after, ok := richeditor.CoordsIn(app, s, 7, 1)
 			if !ok {
 				t.Fatal("no caret coordinates after the hard break")
 			}
@@ -97,7 +97,7 @@ func TestTrailingHardBreakCreatesEmptyLine(t *testing.T) {
 			}
 
 			setTrailingHardBreakSelection(t, app, s, 3, 3)
-			firstLine, ok := s.PageCoordsAtPos(1, 1)
+			firstLine, ok := richeditor.PageCoordsIn(app, s, 1, 1)
 			if !ok {
 				t.Fatal("no page coordinates at the block start")
 			}
@@ -133,13 +133,13 @@ func TestTrailingHardBreakLineCounts(t *testing.T) {
 				t.Fatalf("document text = %q, want %q", got, "hello\n\n")
 			}
 			wantTrailingHardBreakHeight(t, "three-line block", trailingHardBreakHeight(t, app, "id:rich-editor-content >> text:hello"), 3*oneLine)
-			start, ok := s.CoordsAtPos(1, 1)
+			start, ok := richeditor.CoordsIn(app, s, 1, 1)
 			if !ok {
 				t.Fatal("no caret coordinates at the block start")
 			}
 			var previousY richeditor.Rect2
 			for _, pos := range []int{6, 7, 8} {
-				coords, ok := s.CoordsAtPos(pos, 1)
+				coords, ok := richeditor.CoordsIn(app, s, pos, 1)
 				if !ok {
 					t.Fatalf("no caret coordinates at %d", pos)
 				}
@@ -159,7 +159,7 @@ func TestTrailingHardBreakLineCounts(t *testing.T) {
 			s := session(t, "")
 			app := startTrailingHardBreakApp(t, s, engine)
 			setTrailingHardBreakSelection(t, app, s, 1, 1)
-			firstLine, ok := s.CoordsAtPos(1, 1)
+			firstLine, ok := richeditor.CoordsIn(app, s, 1, 1)
 			if !ok {
 				t.Fatal("no caret coordinates in the empty block")
 			}
@@ -171,7 +171,7 @@ func TestTrailingHardBreakLineCounts(t *testing.T) {
 				t.Fatalf("document text = %q, want %q", got, "\n")
 			}
 			wantTrailingHardBreakHeight(t, "block with only a hard break", trailingHardBreakHeight(t, app, "id:rich-editor-content >> text:/./s"), 2*firstLine.Height)
-			after, ok := s.CoordsAtPos(2, 1)
+			after, ok := richeditor.CoordsIn(app, s, 2, 1)
 			if !ok {
 				t.Fatal("no caret coordinates after the only hard break")
 			}
@@ -201,11 +201,11 @@ func TestTrailingHardBreakTypingAndBackspace(t *testing.T) {
 				t.Fatalf("after typing = %q, want %q", got, "hello\nx")
 			}
 			wantTrailingHardBreakHeight(t, "block after typing", trailingHardBreakHeight(t, app, "id:rich-editor-content >> text:hello"), 2*oneLine)
-			xCaret, ok := s.CoordsAtPos(8, 1)
+			xCaret, ok := richeditor.CoordsIn(app, s, 8, 1)
 			if !ok {
 				t.Fatal("no caret coordinates after x")
 			}
-			lineStart, ok := s.CoordsAtPos(1, 1)
+			lineStart, ok := richeditor.CoordsIn(app, s, 1, 1)
 			if !ok {
 				t.Fatal("no caret coordinates at the block start")
 			}
@@ -222,7 +222,7 @@ func TestTrailingHardBreakTypingAndBackspace(t *testing.T) {
 				t.Fatalf("selection after backspacing x = %+v, want empty caret at 7", sel)
 			}
 			wantTrailingHardBreakHeight(t, "block after backspacing x", trailingHardBreakHeight(t, app, "id:rich-editor-content >> text:hello"), 2*oneLine)
-			afterBreak, ok := s.CoordsAtPos(7, 1)
+			afterBreak, ok := richeditor.CoordsIn(app, s, 7, 1)
 			if !ok {
 				t.Fatal("no caret coordinates after removing x")
 			}
@@ -239,7 +239,7 @@ func TestTrailingHardBreakTypingAndBackspace(t *testing.T) {
 				t.Fatalf("selection after backspacing the hard break = %+v, want empty caret at 6", sel)
 			}
 			wantTrailingHardBreakHeight(t, "block after removing the hard break", trailingHardBreakHeight(t, app, "id:rich-editor-content >> text:hello"), oneLine)
-			atEnd, ok := s.CoordsAtPos(6, 1)
+			atEnd, ok := richeditor.CoordsIn(app, s, 6, 1)
 			if !ok {
 				t.Fatal("no caret coordinates at the end of hello")
 			}
@@ -260,11 +260,11 @@ func TestTrailingHardBreakNavigationAndDeletion(t *testing.T) {
 			app.Key("shift+enter")
 			app.Settle()
 
-			line0, ok := s.CoordsAtPos(6, 1)
+			line0, ok := richeditor.CoordsIn(app, s, 6, 1)
 			if !ok {
 				t.Fatal("no caret coordinates before the hard break")
 			}
-			line1, ok := s.CoordsAtPos(7, 1)
+			line1, ok := richeditor.CoordsIn(app, s, 7, 1)
 			if !ok {
 				t.Fatal("no caret coordinates after the hard break")
 			}
@@ -287,7 +287,7 @@ func TestTrailingHardBreakNavigationAndDeletion(t *testing.T) {
 			app.Key("up")
 			app.Settle()
 			up := s.State().Selection.Head()
-			upCoords, ok := s.CoordsAtPos(up, 1)
+			upCoords, ok := richeditor.CoordsIn(app, s, up, 1)
 			if !ok {
 				t.Fatalf("no caret coordinates after moving up to %d", up)
 			}
@@ -396,15 +396,15 @@ func TestTrailingHardBreakInBlocks(t *testing.T) {
 				wantTrailingHardBreakHeight(t, tc.name, trailingHardBreakHeight(t, app, "id:rich-editor-content >> text:Hello"), 2*oneLine)
 				headPos := s.State().Selection.HeadPos()
 				head := headPos.Pos
-				before, ok := s.CoordsAtPos(head-1, 1)
+				before, ok := richeditor.CoordsIn(app, s, head-1, 1)
 				if !ok {
 					t.Fatal("no caret coordinates before the hard break")
 				}
-				after, ok := s.CoordsAtPos(head, 1)
+				after, ok := richeditor.CoordsIn(app, s, head, 1)
 				if !ok {
 					t.Fatal("no caret coordinates after the hard break")
 				}
-				start, ok := s.CoordsAtPos(headPos.Start(headPos.Depth), 1)
+				start, ok := richeditor.CoordsIn(app, s, headPos.Start(headPos.Depth), 1)
 				if !ok {
 					t.Fatal("no caret coordinates at the textblock start")
 				}

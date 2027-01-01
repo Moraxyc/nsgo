@@ -443,6 +443,7 @@ func (p *overlayPopup) draw(g *gfx) bool {
 	pt.setTransform(identity)
 	clear := colorF{}
 	dc.call(rtClear, uintptr(unsafe.Pointer(&clear)))
+	pt.pushClipRect(rectF{0, 0, float32(p.swap.width) / scale, float32(p.swap.height) / scale}) // for clipBounds
 	pt.draw(p.v, identity, x, y)
 	pt.release()
 	hr := dc.call(rtEndDraw, 0, 0)

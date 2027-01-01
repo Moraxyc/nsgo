@@ -135,6 +135,14 @@ func TestTableColumns(t *testing.T) {
 	if !slices.Equal(next.order, before) {
 		t.Errorf("an update lost the order the user moved: %v, want %v", next.order, before)
 	}
+	// The user moved b behind d; what the app adds after a, after b and first goes there.
+	moved := newTableColumns([]columnSpec{spec(10, false), spec(20, false), spec(30, false), spec(40, false)})
+	moved.moveTo(1, 3)
+	old := []int{-1, 0, -1, -1, 1, -1, 2, 3}
+	grown := moved.updated(slices.Repeat([]columnSpec{spec(50, false)}, len(old)), func(d int) int { return old[d] })
+	if want := []int{0, 1, 2, 3, 6, 7, 4, 5}; !slices.Equal(grown.order, want) {
+		t.Errorf("new columns after a move show as %v, want %v", grown.order, want)
+	}
 	big := newTableColumns(slices.Repeat([]columnSpec{spec(100, false)}, 1_000_000))
 	if a, b := big.visible(55_000_050, 55_000_350); a != 550_000 || b != 550_004 {
 		t.Errorf("a million columns: visible %d..%d", a, b)
@@ -771,6 +779,45 @@ func BenchmarkCopyWideRow100kCols(b *testing.B) {
 		text, ok := tbl.selectionText()
 		if !ok || strings.Count(text, "\t")+1 != copyCols {
 			b.Fatalf("unexpected copy output: ok=%v", ok)
+		}
+	}
+}
+
+func TestTableGeoFollowYBoundsWithContentInset(t *testing.T) {
+	g := tableGeo{
+		rowHeight:   32,
+		insetTop:    20,
+		insetBottom: 40,
+		y:           tableAxis{total: 20 + 100*32 + 40, viewport: 200},
+	}
+	cases := []struct {
+		name    string
+		rows    [2]int
+		originY float64
+		want    [2]float64
+	}{
+		{
+			name:    "top window includes top inset",
+			rows:    [2]int{0, 10},
+			originY: 0,
+			want:    [2]float64{0, 20 + 10*32 - 200},
+		},
+		{
+			name:    "scrolled window stops at first made row with top inset",
+			rows:    [2]int{20, 35},
+			originY: 100,
+			want:    [2]float64{20 + 20*32 - 100, 20 + 35*32 - 200 - 100},
+		},
+		{
+			name:    "bottom window includes bottom inset",
+			rows:    [2]int{90, 100},
+			originY: 0,
+			want:    [2]float64{20 + 90*32, 20 + 100*32 + 40 - 200},
+		},
+	}
+	for _, tc := range cases {
+		if got := g.followYBounds(tc.rows, 100, tc.originY); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
 		}
 	}
 }

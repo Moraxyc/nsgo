@@ -1,9 +1,13 @@
 package nsgotest_test
 
 import (
+	"bytes"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -206,6 +210,73 @@ func TestSavePhotoRecordsPhotoSave(t *testing.T) {
 	}
 }
 
+func TestSaveVideoRecordsVideoSave(t *testing.T) {
+	t.Run("android source uri", func(t *testing.T) {
+		var scope *core.Scope
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			scope = cx
+			return core.View{}
+		}, nsgotest.Environment(core.Environment{OS: core.OSAndroid}))
+		const sourceURI = "content://com.android.externalstorage.documents/tree/primary%3AMovies/document/primary%3AMovies%2Ftake.mp4"
+		const savedURI = "content://media/external/video/media/7"
+		app.SaveFile = func(r nsgotest.FileSave) string {
+			if !r.Video || r.Photo || r.Name != "take.mp4" || r.MIME != "video/mp4" || r.SourceURI != sourceURI || r.Path != "" || len(r.Data) != 0 {
+				t.Errorf("unexpected video save: %+v", r)
+			}
+			return savedURI
+		}
+		var saved bool
+		var gotPath string
+		var gotErr error
+		app.Post(func() {
+			mobile.SaveVideo(scope, mobile.VideoSaveOptions{Name: "take.mp4", SourceURI: sourceURI}, func(ok bool, path string, err error) {
+				saved, gotPath, gotErr = ok, path, err
+			})
+		})
+		app.Settle()
+		if !saved || gotPath != savedURI || gotErr != nil {
+			t.Fatalf("SaveVideo answered %v, %q, %v", saved, gotPath, gotErr)
+		}
+		if len(app.Saves) != 1 || !app.Saves[0].Video || app.Saves[0].SourceURI != sourceURI {
+			t.Fatalf("app.Saves = %+v, want one video save", app.Saves)
+		}
+	})
+
+	t.Run("ios path", func(t *testing.T) {
+		clip := filepath.Join(t.TempDir(), "take.mov")
+		if err := os.WriteFile(clip, []byte("moov"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var scope *core.Scope
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			scope = cx
+			return core.View{}
+		}, nsgotest.Environment(core.Environment{OS: core.OSIOS}))
+		const assetID = "A1B2C3D4-E5F6/L0/002"
+		app.SaveFile = func(r nsgotest.FileSave) string {
+			if !r.Video || r.Photo || r.Name != "take.mov" || r.MIME != "video/quicktime" || r.Path != clip {
+				t.Errorf("unexpected iOS video save: %+v", r)
+			}
+			return assetID
+		}
+		var saved bool
+		var gotPath string
+		var gotErr error
+		app.Post(func() {
+			mobile.SaveVideo(scope, mobile.VideoSaveOptions{Path: clip}, func(ok bool, path string, err error) {
+				saved, gotPath, gotErr = ok, path, err
+			})
+		})
+		app.Settle()
+		if !saved || gotPath != assetID || gotErr != nil {
+			t.Fatalf("SaveVideo answered %v, %q, %v", saved, gotPath, gotErr)
+		}
+		if len(app.Saves) != 1 || !app.Saves[0].Video || app.Saves[0].Path != clip {
+			t.Fatalf("app.Saves = %+v, want one iOS video save", app.Saves)
+		}
+	})
+}
+
 func TestChooseSaveDestination(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "report.txt")
 	if err := os.WriteFile(path, []byte("old file"), 0o600); err != nil {
@@ -373,5 +444,167 @@ func TestSetPickErrorFailsEveryPicker(t *testing.T) {
 				t.Errorf("recorded %d requests, want 3", n)
 			}
 		})
+	}
+}
+
+type testStreamCloser struct {
+	r      io.Reader
+	closed *atomic.Int32
+}
+
+func (c *testStreamCloser) Read(p []byte) (int, error) { return c.r.Read(p) }
+func (c *testStreamCloser) Close() error               { c.closed.Add(1); return nil }
+
+func TestSaveFileStreamingOpen(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("checks headless SaveFile streaming")
+	}
+	var scope *core.Scope
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		scope = cx
+		return core.View{}
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS}))
+
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "streamed.mp4")
+	payload := bytes.Repeat([]byte("video-chunk-"), 2048)
+
+	var opens, closes atomic.Int32
+	app.SaveFile = func(r nsgotest.FileSave) string {
+		if r.Open == nil || r.Name != "streamed.mp4" || r.MIME != "video/mp4" {
+			t.Errorf("unexpected streaming save: %+v", r)
+		}
+		return dest
+	}
+	var saved bool
+	var savedPath string
+	var saveErr error
+	app.Post(func() {
+		scope.SaveFile(core.SaveOptions{
+			Name: "streamed.mp4",
+			Open: func() (io.ReadCloser, error) {
+				opens.Add(1)
+				return &testStreamCloser{r: bytes.NewReader(payload), closed: &closes}, nil
+			},
+		}, func(ok bool, path string, err error) {
+			saved, savedPath, saveErr = ok, path, err
+		})
+	})
+	app.Settle()
+	if !saved || savedPath != dest || saveErr != nil {
+		t.Fatalf("SaveFile = %v, %q, %v", saved, savedPath, saveErr)
+	}
+	if opens.Load() != 1 || closes.Load() != 1 {
+		t.Fatalf("opens=%d closes=%d, want 1 and 1", opens.Load(), closes.Load())
+	}
+	if got, err := os.ReadFile(dest); err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("saved bytes len=%d err=%v, want %d", len(got), err, len(payload))
+	}
+
+	// Cancelling the dialog or refusing preflight must not call Open.
+	app.SaveFile = func(nsgotest.FileSave) string { return "" }
+	app.Post(func() {
+		scope.SaveFile(core.SaveOptions{
+			Name: "cancelled.mp4",
+			Open: func() (io.ReadCloser, error) {
+				opens.Add(1)
+				return io.NopCloser(strings.NewReader("never")), nil
+			},
+		}, func(ok bool, path string, err error) {
+			saved, savedPath, saveErr = ok, path, err
+		})
+	})
+	app.Settle()
+	if saved || savedPath != "" || saveErr != nil || opens.Load() != 1 {
+		t.Fatalf("cancel: saved=%v path=%q err=%v opens=%d", saved, savedPath, saveErr, opens.Load())
+	}
+
+	refused := errors.New("no overwrite")
+	app.SaveFile = func(nsgotest.FileSave) string { return dest }
+	app.Post(func() {
+		scope.SaveFile(core.SaveOptions{
+			Name: "streamed.mp4",
+			Accept: func(string) error {
+				return refused
+			},
+			Open: func() (io.ReadCloser, error) {
+				opens.Add(1)
+				return io.NopCloser(strings.NewReader("never")), nil
+			},
+		}, func(ok bool, path string, err error) {
+			saved, savedPath, saveErr = ok, path, err
+		})
+	})
+	app.Settle()
+	if saved || savedPath != dest || !errors.Is(saveErr, refused) || opens.Load() != 1 {
+		t.Fatalf("preflight refuse: saved=%v path=%q err=%v opens=%d", saved, savedPath, saveErr, opens.Load())
+	}
+
+	// Stream from a picked Directory via Directory.Open.
+	srcDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(srcDir, "front.mp4"), []byte("from-dir"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	picked := core.Directory{Path: srcDir}
+	dirDest := filepath.Join(dir, "from-dir.mp4")
+	app.SaveFile = func(nsgotest.FileSave) string { return dirDest }
+	app.Post(func() {
+		scope.SaveFile(core.SaveOptions{
+			Name: "front.mp4",
+			Open: func() (io.ReadCloser, error) { return picked.Open("front.mp4") },
+		}, func(ok bool, path string, err error) {
+			saved, savedPath, saveErr = ok, path, err
+		})
+	})
+	app.Settle()
+	if !saved || savedPath != dirDest || saveErr != nil {
+		t.Fatalf("directory stream: saved=%v path=%q err=%v", saved, savedPath, saveErr)
+	}
+	if got, err := os.ReadFile(dirDest); err != nil || string(got) != "from-dir" {
+		t.Fatalf("directory stream file = %q, %v", got, err)
+	}
+}
+
+func TestSaveFileSourceURI(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("checks headless Android SourceURI save")
+	}
+	var scope *core.Scope
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		scope = cx
+		return core.View{}
+	}, nsgotest.Environment(core.Environment{OS: core.OSAndroid}))
+
+	const srcURI = "content://com.android.externalstorage.documents/tree/primary%3ADashcam/document/primary%3ADashcam%2Fclip.mp4"
+	const dstURI = "content://com.android.externalstorage.documents/document/primary%3AMovies%2Fclip.mp4"
+	app.SaveFile = func(r nsgotest.FileSave) string {
+		if r.SourceURI != srcURI || r.Path != "" || r.Name != "clip.mp4" || r.MIME != "video/mp4" {
+			t.Errorf("unexpected SourceURI save: %+v", r)
+		}
+		return dstURI
+	}
+
+	var saved bool
+	var savedPath string
+	var saveErr error
+	var accepted string
+	app.Post(func() {
+		scope.SaveFile(core.SaveOptions{
+			Name:      "clip.mp4",
+			SourceURI: srcURI,
+			Accept: func(path string) error {
+				accepted = path
+				return nil
+			},
+		}, func(ok bool, path string, err error) {
+			saved, savedPath, saveErr = ok, path, err
+		})
+	})
+	app.Settle()
+	if !saved || savedPath != dstURI || saveErr != nil || accepted != dstURI {
+		t.Fatalf("SourceURI save = saved:%v path:%q err:%v accepted:%q", saved, savedPath, saveErr, accepted)
+	}
+	if len(app.Saves) != 1 || app.Saves[0].SourceURI != srcURI {
+		t.Fatalf("app.Saves = %+v", app.Saves)
 	}
 }

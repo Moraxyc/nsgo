@@ -448,7 +448,7 @@ func gateMoved(self objc.ID, _ objc.SEL, _, _ objc.ID) {
 		return
 	}
 	if g.view != nil && g.view.surface != nil {
-		if bv := g.view.surface.fingers.blockView; bv != nil && bv != g.view {
+		if g.view.surface.fingers.keepsFrom(g.view) {
 			if state == statePossible {
 				self.Send(selSetState, stateFailed)
 			} else {

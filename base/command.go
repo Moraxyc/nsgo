@@ -20,7 +20,7 @@ type CommandItem struct {
 	// Group is the section it is in: the items of one group show together
 	// under one header, wherever they are among the items.
 	Group string
-	// Shortcut shows as what it is pressed with: "mod+n". The app binds it.
+	// Shortcut shows as what it is pressed with: "mod+n", and is the row's KeyShortcuts for assistive technology. The app binds it.
 	Shortcut string
 	// Icon is the glyph for the app's row to draw, and Leading content to
 	// draw in its place. Trailing is content for the row's end. Queries
@@ -195,6 +195,8 @@ func FilterCommands(items []CommandItem, query string) []CommandItem {
 	return out
 }
 
+type commandMatch struct{ item, score int }
+
 // commandIndex is what the palette keeps of its items for every query.
 type commandIndex struct {
 	items []CommandItem
@@ -212,6 +214,20 @@ type commandIndex struct {
 	idKeys     []any
 	headerKeys []any
 	sepKeys    []any
+	// all caches [0, 1, ..., len(items)-1] lazily for empty queries.
+	all []int
+	// matchesBuf double-buffers matching() results so Command.Render can pass
+	// the previous matches slice back as among without aliasing the new output.
+	matchesBuf   [2][]int
+	matchesSlot  int
+	matchScratch []commandMatch
+	// pickedBuf reuses the index buffer for custom Filter results.
+	pickedBuf []int
+	// shownBuf double-buffers commandShown snapshots so repeated keystrokes
+	// reuse the 5 backing slices while preserving distinct *commandShown
+	// pointers for reactive memo invalidation and previous-snapshot safety.
+	shownBuf  [2]commandShown
+	shownSlot int
 }
 
 func newCommandIndex(items []CommandItem) *commandIndex {
@@ -466,29 +482,89 @@ func (x *commandIndex) ensureFolded() {
 // matching are the items query's words all match, best first, among among
 // when given: the matches of a query this one holds.
 func (x *commandIndex) matching(query string, among []int) []int {
-	terms := strings.Fields(query)
-	if among == nil {
-		among = make([]int, len(x.items))
-		for i := range among {
-			among[i] = i
-		}
+	var termBuf [8]string
+	terms := termBuf[:0]
+	for term := range strings.FieldsSeq(query) {
+		terms = append(terms, term)
 	}
 	if len(terms) == 0 {
-		return among
+		if among != nil {
+			return among
+		}
+		if x.all == nil && len(x.items) > 0 {
+			x.all = make([]int, len(x.items))
+			for i := range x.all {
+				x.all[i] = i
+			}
+		}
+		return x.all
 	}
 	x.ensureFolded()
-	type match struct{ item, score int }
-	found := make([]match, 0, len(among))
-	for _, i := range among {
-		if score, ok := x.score(i, terms); ok {
-			found = append(found, match{i, score})
+	n := len(x.items)
+	if among != nil {
+		n = len(among)
+	}
+	found := x.matchScratch[:0]
+	if cap(found) < n {
+		found = make([]commandMatch, 0, n)
+	}
+	if among == nil && len(terms) == 1 {
+		// Single-term scan over ascending indices: scores are strictly in 0..3
+		// and item order is already ascending, so 4-bucket counting avoids sort.
+		var bucketCounts [4]int
+		for i := range x.items {
+			if score, ok := x.score(i, terms); ok {
+				found = append(found, commandMatch{i, score})
+				bucketCounts[score]++
+			}
+		}
+		x.matchScratch = found
+		slot := x.matchesSlot
+		x.matchesSlot ^= 1
+		out := x.matchesBuf[slot]
+		if cap(out) < len(found) {
+			out = make([]int, len(found))
+		} else {
+			out = out[:len(found)]
+		}
+		var pos [4]int
+		pos[1] = bucketCounts[0]
+		pos[2] = pos[1] + bucketCounts[1]
+		pos[3] = pos[2] + bucketCounts[2]
+		for _, m := range found {
+			out[pos[m.score]] = m.item
+			pos[m.score]++
+		}
+		x.matchesBuf[slot] = out
+		return out
+	}
+	if among == nil {
+		for i := range x.items {
+			if score, ok := x.score(i, terms); ok {
+				found = append(found, commandMatch{i, score})
+			}
+		}
+	} else {
+		for _, i := range among {
+			if score, ok := x.score(i, terms); ok {
+				found = append(found, commandMatch{i, score})
+			}
 		}
 	}
-	slices.SortFunc(found, func(a, b match) int { return cmp.Or(cmp.Compare(a.score, b.score), cmp.Compare(a.item, b.item)) })
-	out := make([]int, len(found))
+	x.matchScratch = found
+	slices.SortFunc(found, func(a, b commandMatch) int { return cmp.Or(cmp.Compare(a.score, b.score), cmp.Compare(a.item, b.item)) })
+	slot := x.matchesSlot
+	x.matchesSlot ^= 1
+	out := x.matchesBuf[slot]
+	if cap(out) < len(found) {
+		out = make([]int, len(found))
+	} else {
+		out = out[:len(found)]
+	}
 	for i, m := range found {
 		out[i] = m.item
 	}
+	x.matchesBuf[slot] = out
 	return out
 }
 
@@ -515,13 +591,17 @@ func (x *commandIndex) score(i int, terms []string) (int, bool) {
 
 // picked is the indices of what a Filter gave back, in its order.
 func (x *commandIndex) picked(items []CommandItem) []int {
-	out := make([]int, 0, len(items))
+	if cap(x.pickedBuf) < len(items) {
+		x.pickedBuf = make([]int, 0, len(items))
+	} else {
+		x.pickedBuf = x.pickedBuf[:0]
+	}
 	for i := range items {
 		if idx, ok := x.lookupID(items[i].ID); ok {
-			out = append(out, idx)
+			x.pickedBuf = append(x.pickedBuf, idx)
 		}
 	}
-	return out
+	return x.pickedBuf
 }
 
 type commandRowKind uint8
@@ -552,8 +632,24 @@ type commandShown struct {
 }
 
 func newCommandShown(x *commandIndex, matches []int, separators bool) *commandShown {
-	if len(matches) == 0 {
+	if x == nil {
 		return &commandShown{}
+	}
+	s := &x.shownBuf[x.shownSlot]
+	x.shownSlot ^= 1
+	// Clear only the sparse at[] entries populated by this slot's previous snapshot.
+	for _, it := range s.items {
+		s.at[it.item] = 0
+	}
+	if len(matches) == 0 {
+		clear(s.rows)
+		clear(s.keys)
+		s.rows = s.rows[:0]
+		s.keys = s.keys[:0]
+		s.items = s.items[:0]
+		s.enabled = s.enabled[:0]
+		s.at = s.at[:0]
+		return s
 	}
 	x.ensureKeys(separators)
 	numGroups := len(x.groupFirst)
@@ -618,14 +714,40 @@ func newCommandShown(x *commandIndex, matches []int, separators bool) *commandSh
 		totalEnabled += enabledCounts[g]
 	}
 
-	s := &commandShown{
-		rows:  make([]commandShownRow, totalRows),
-		keys:  make([]any, totalRows),
-		items: make([]rowItem, len(matches)),
-		at:    make([]int32, maxItem+1),
+	oldRows := len(s.rows)
+	if cap(s.rows) < totalRows {
+		s.rows = make([]commandShownRow, totalRows)
+	} else {
+		if totalRows < oldRows {
+			clear(s.rows[totalRows:oldRows])
+		}
+		s.rows = s.rows[:totalRows]
 	}
-	if totalEnabled > 0 {
+	if cap(s.keys) < totalRows {
+		s.keys = make([]any, totalRows)
+	} else {
+		if totalRows < oldRows {
+			clear(s.keys[totalRows:oldRows])
+		}
+		s.keys = s.keys[:totalRows]
+	}
+	if cap(s.items) < len(matches) {
+		s.items = make([]rowItem, len(matches))
+	} else {
+		s.items = s.items[:len(matches)]
+	}
+	needAt := maxItem + 1
+	if cap(s.at) < needAt {
+		s.at = make([]int32, needAt)
+	} else {
+		s.at = s.at[:needAt]
+	}
+	if totalEnabled == 0 {
+		s.enabled = s.enabled[:0]
+	} else if cap(s.enabled) < totalEnabled {
 		s.enabled = make([]rowItem, totalEnabled)
+	} else {
+		s.enabled = s.enabled[:totalEnabled]
 	}
 
 	rowCursor, itemCursor, enabledCursor := 0, 0, 0
@@ -1170,6 +1292,14 @@ func (p *palette) row(cx *core.Scope, r core.ListRow) core.Node {
 	}
 }
 
+// commandKeyShortcuts is an item's Shortcut as its row's KeyShortcuts, or "" for a sequence, whose strokes KeyShortcuts would read as alternatives.
+func commandKeyShortcuts(shortcut string) string {
+	if strings.Contains(core.NormalizeShortcut(shortcut, false), " ") {
+		return ""
+	}
+	return shortcut
+}
+
 // commandEntry is item as RenderItem draws it.
 func commandEntry(cx *core.Scope, item CommandItem) CommandEntry {
 	e := CommandEntry{ID: item.ID, Label: item.Label, Description: item.Description, Keywords: item.Keywords, Group: item.Group, Shortcut: item.Shortcut,
@@ -1194,6 +1324,7 @@ func (p *palette) itemRow(cx *core.Scope, r core.ListRow, row *core.Memo[command
 	checked := core.NewMemo(cx, func() bool { it, _ := item(); return it.Checked })
 	label := core.NewMemo(cx, func() string { it, _ := item(); return it.Label })
 	description := core.NewMemo(cx, func() string { it, _ := item(); return it.Description })
+	shortcut := core.NewMemo(cx, func() string { it, _ := item(); return commandKeyShortcuts(it.Shortcut) })
 	highlighted := core.NewMemo(cx, func() bool { i := index(); return i >= 0 && p.lit[i%listLit].Get() == i })
 	me := new(core.Ref)
 	regItem := -1
@@ -1253,7 +1384,7 @@ func (p *palette) itemRow(cx *core.Scope, r core.ListRow, row *core.Memo[command
 	default:
 		content = core.Text{ContentFunc: label.Get}
 	}
-	return core.View{Ref: me, Role: core.RoleOption, NoFocus: true, Disabled: disabled.Get, Checked: checked.Get, LabelFunc: label.Get, AccessibilityDescriptionFunc: description.Get,
+	return core.View{Ref: me, Role: core.RoleOption, NoFocus: true, Disabled: disabled.Get, Checked: checked.Get, LabelFunc: label.Get, AccessibilityDescriptionFunc: description.Get, KeyShortcutsFunc: shortcut.Get,
 		PartStates: func() core.PartStates { return core.PartStates{Focused: highlighted.Get()} },
 		Class:      c.ItemClass, Style: c.ItemStyle, StyleFunc: c.ItemStyleFunc,
 		OnMouseMove: func(e core.MouseEvent) {

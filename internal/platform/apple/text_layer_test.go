@@ -14,7 +14,9 @@ import (
 // a text view's content layer does: Core Animation's context smooths
 // fonts, which an antialiased text leaves out, so it inks less.
 func TestAntialiasedTextInALayer(t *testing.T) {
-	ink := func(plain bool) int {
+	const text = "Hamburgefonstiv"
+	base := driver.TextStyle{Font: driver.Font{Size: 20, Weight: driver.FontWeightNormal}, Color: 0x000000ff, Align: driver.TextAlignStart}
+	layerInk := func(draw func(ctx uintptr)) int {
 		const w, h = 300, 40
 		ctx, img := bitmap(w, h)
 		defer Release(ctx)
@@ -29,11 +31,7 @@ func TestAntialiasedTextInALayer(t *testing.T) {
 		layer.Send(sel("setBounds:"), Rect(0, 0, w, h))
 		layer.Send(sel("setContentsScale:"), 2.0)
 		layer.Send(sel("setDelegate:"), layerDrawer)
-		st := driver.TextStyle{Font: driver.Font{Size: 20, Weight: driver.FontWeightNormal}, Color: 0x000000ff, Align: driver.TextAlignStart, Antialiased: plain}
-		p := TextEngine{}.Prepare(&driver.AttributedText{Text: "Hamburgefonstiv", Style: st})
-		defer p.Release()
-		l := p.Layout(driver.Size{Width: w, Height: h}).(*Layout)
-		layerDraw = func(lctx uintptr) { l.Draw(lctx, h, Rect(0, 0, w, h), true) }
+		layerDraw = draw
 		layer.Send(sel("display"))
 		layer.Send(sel("renderInContext:"), ctx)
 		n := 0
@@ -41,6 +39,31 @@ func TestAntialiasedTextInALayer(t *testing.T) {
 			n += 255 - int(img.Pix[i])
 		}
 		return n
+	}
+	systemInk := func(plain bool) int {
+		return layerInk(func(lctx uintptr) {
+			str := attributed(&driver.AttributedText{Text: text, Style: base}, text, nil, nil)
+			defer Release(str)
+			line := ctLineCreateWithAttrString(str)
+			defer Release(line)
+			if plain {
+				cgContextSetShouldSmoothFonts(lctx, false)
+			}
+			cgContextSetTextPosition(lctx, 0, 24)
+			ctLineDraw(line, lctx)
+		})
+	}
+	if smoothed, plain := systemInk(false), systemInk(true); plain >= smoothed {
+		t.Skipf("the system does not smooth text in a layer context: plain inks %d, smoothed inks %d", plain, smoothed)
+	}
+	ink := func(plain bool) int {
+		st := base
+		st.Antialiased = plain
+		const w, h = 300, 40
+		p := TextEngine{}.Prepare(&driver.AttributedText{Text: text, Style: st})
+		defer p.Release()
+		l := p.Layout(driver.Size{Width: w, Height: h}).(*Layout)
+		return layerInk(func(lctx uintptr) { l.Draw(lctx, h, Rect(0, 0, w, h), true) })
 	}
 	if smoothed, plain := ink(false), ink(true); plain >= smoothed {
 		t.Fatalf("antialiased text inks %d, want less than the smoothed %d", plain, smoothed)

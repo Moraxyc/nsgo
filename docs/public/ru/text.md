@@ -73,7 +73,7 @@ core.Text{Spans: []core.Span{
 
 Текст следует размеру текста пользователя, если не задан `NoFontScaling`; `MaxFontSizeMultiplier` его ограничивает.
 
-`FontSmoothing: core.FontSmoothingAntialiased` или класс `antialiased` рисует более светлые глифы со сглаживанием в оттенках серого на macOS и в вебе, как `-webkit-font-smoothing: antialiased` в CSS, хотя поля ввода на macOS сохраняют отрисовку системы; текст наследует его, а `FontSmoothingAuto` (`subpixel-antialiased`) возвращает отрисовку платформы.
+`FontSmoothing: core.FontSmoothingAntialiased` или класс `antialiased` рисует более светлые глифы со сглаживанием в оттенках серого на macOS (включая поля ввода) и в вебе, как `-webkit-font-smoothing: antialiased` в CSS; текст и поля ввода наследуют его, а `FontSmoothingAuto` (`subpixel-antialiased`) возвращает отрисовку платформы.
 
 ## Выделение
 

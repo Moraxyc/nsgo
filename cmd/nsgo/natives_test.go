@@ -13,6 +13,7 @@ import (
 
 func ghosttyProject(t *testing.T, linked bool) *project {
 	t.Helper()
+	keyOnNSGo(t, "")
 	t.Setenv("GOWORK", "off")
 	t.Setenv("GOFLAGS", goFlagsWith("-mod=mod"))
 	cwd, err := os.Getwd()

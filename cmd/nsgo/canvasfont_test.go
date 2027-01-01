@@ -21,6 +21,7 @@ func TestWebCanvasFontArrival(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
+	keyOnNSGo(t, "js/wasm", "cmd/nsgo/testdata/canvasfont")
 	p, err := loadForTest(filepath.Join("testdata", "canvasfont"), nil)
 	if err != nil {
 		t.Fatal(err)

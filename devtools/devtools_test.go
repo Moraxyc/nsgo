@@ -15,6 +15,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/devtools"
 	idev "github.com/nsgo-dev/nsgo/internal/devtools"
+	"github.com/nsgo-dev/nsgo/internal/fullmatrix"
 	"github.com/nsgo-dev/nsgo/internal/logging"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
@@ -723,6 +724,9 @@ func main() {
 		t.Helper()
 		bin := filepath.Join(tmp, "app-"+strings.ReplaceAll(tags, ",", "_"))
 		cmd := exec.Command("go", "build", "-tags", tags, "-o", bin, mainFile)
+		if _, err := fullmatrix.Inputs(cmd.Dir, cmd.Env, "-tags="+tags, mainFile); err != nil {
+			t.Fatal(err)
+		}
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("go build -tags %s: %v\n%s", tags, err, out)
 		}

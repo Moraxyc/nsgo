@@ -11,12 +11,13 @@
 package library
 
 import (
-	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+
+	"github.com/nsgo-dev/nsgo/internal/sysdigest"
 )
 
 // Find returns the libghostty-vt to load, the first of:
@@ -69,7 +70,7 @@ func extract() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	sum := sha256.Sum256(embedded)
+	sum := sysdigest.Sum256(embedded)
 	path := filepath.Join(cache, "nsgo", "libghostty-vt", hex.EncodeToString(sum[:8]), name)
 	if fi, err := os.Stat(path); err == nil && fi.Size() == int64(len(embedded)) {
 		return path, nil

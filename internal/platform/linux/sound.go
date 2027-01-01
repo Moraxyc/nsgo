@@ -596,11 +596,17 @@ func soundMixerTo(output string) *soundMixer {
 	return soundMixerToWithEnded(output, nil)
 }
 
-func soundMixerToWithEnded(output string, ended func(uint32, uint32)) *soundMixer {
-	desc := "audiotestsrc is-live=true wave=sine freq=0 samplesperbuffer=480 ! " + soundCaps +
-		" ! audiomixer name=mixer ignore-inactive-pads=true ! " + monoFilterDesc(false) + " ! " +
+// soundMixerDesc describes the mixer's pipeline, which plays the silence of source until voices join it.
+//
+// Do not set audiomixer's ignore-inactive-pads: with it a timeout before the source's first buffer, which a busy machine can bring, finds no pad it counts, so the mixer ends its stream and the app stays silent from its first sound on, with no error. force-live avoids that too but starts the timeouts before the latency is known, which puts gaps in the first silence. Without either, a pad that has no buffer yet is waited for until the block's deadline, as every pad of a live mixer is.
+func soundMixerDesc(source, output string) string {
+	return source + " ! " + soundCaps +
+		" ! audiomixer name=mixer ! " + monoFilterDesc(false) + " ! " +
 		soundCaps + " ! audioconvert ! audioresample ! " + output
-	pipeline, message := soundPipeline(desc)
+}
+
+func soundMixerToWithEnded(output string, ended func(uint32, uint32)) *soundMixer {
+	pipeline, message := soundPipeline(soundMixerDesc("audiotestsrc is-live=true wave=sine freq=0 samplesperbuffer=480", output))
 	if pipeline == 0 {
 		logging.Errorf("nsgo: sound output: %v", message)
 		return nil

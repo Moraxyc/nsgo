@@ -45,7 +45,7 @@ func Root(cx *core.Scope) core.Node {
 			b := at(10, 10, 220)
 			box(d, b, fill, fmt.Sprintf("Master volume %.0f%%", v))
 			d.Node(core.CanvasNode{ID: "volume", Bounds: b, Role: core.RoleAdjustable, Label: "Master volume",
-				Hint: "Swipe up or down to change volume", Value: v, Min: 0, Max: 100, Step: 10, ValueText: fmt.Sprintf("%.0f%%", v)})
+				Hint: "Swipe up or down to change volume", Value: v, Min: 0, Max: 100, Step: 10, ValueText: fmt.Sprintf("%.0f%%", v), Orientation: core.AccessibilityHorizontal})
 
 			b = at(10, 44, 220)
 			box(d, b, fill, "Audio channels "+map[core.CheckedState]string{core.CheckedMixed: "(mixed)", core.CheckedTrue: "(on)", core.CheckedFalse: "(off)"}[checked.Get()])

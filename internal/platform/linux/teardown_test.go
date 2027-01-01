@@ -826,3 +826,110 @@ func TestVideoLoadTimeoutReportsErrorAndRetiresPlayer(t *testing.T) {
 		t.Fatal("timed out waiting for fallback EventError")
 	}
 }
+
+func TestCloseStreamDetachesGSTPlayerBeforeClearingPlaying(t *testing.T) {
+	origDisconnect := gSignalHandlerDisconnect
+	origSetPlaying := gtkMediaStreamSetPlaying
+	origUnref := gObjectUnref
+	origElementState := gstElementGetState
+	orig := videoGST
+	t.Cleanup(func() {
+		gSignalHandlerDisconnect = origDisconnect
+		gtkMediaStreamSetPlaying = origSetPlaying
+		gObjectUnref = origUnref
+		gstElementGetState = origElementState
+		videoGST = orig
+	})
+
+	const (
+		stream   uintptr = 0x8100
+		adapter  uintptr = 0x8200
+		play     uintptr = 0x8300
+		pipeline uintptr = 0x8400
+	)
+	var pauseCalls atomic.Int32
+	retired := make(chan struct{})
+
+	gSignalHandlerDisconnect = func(uintptr, uint64) {}
+	gObjectUnref = func(obj uintptr) {
+		if obj == adapter {
+			close(retired)
+		}
+	}
+	videoGST.pause = func(uintptr) { pauseCalls.Add(1) }
+	videoGST.findSource = func(uintptr, uintptr) uintptr { return 0 }
+	videoGST.destroySource = func(uintptr) {}
+	videoGST.pipeline = func(uintptr) uintptr { return pipeline }
+	videoGST.runDispose = func(uintptr) {}
+	gstElementGetState = func(_ uintptr, state, pending *int32, _ uint64) int32 {
+		*state, *pending = 3, 0
+		return 1
+	}
+	// Simulate GTK calling NsgoMediaStream's pause vfunc when playing is cleared.
+	gtkMediaStreamSetPlaying = func(s uintptr, playing int32) {
+		if playing == 0 {
+			videoStreamPause(s)
+		}
+	}
+
+	w := &window{natives: map[uintptr]*view{}}
+	p := &gstVideo{stream: stream, play: play, adapter: adapter}
+	v := &view{id: 13, win: w, video: &video{stream: stream, player: p}}
+	w.natives[stream] = v
+	gstVideos[stream] = p
+	t.Cleanup(func() { delete(gstVideos, stream) })
+
+	w.closeStream(v)
+
+	if got := pauseCalls.Load(); got != 0 {
+		t.Fatalf("closeStream queued %d gst_play_pause calls on the retiring player, want 0", got)
+	}
+	select {
+	case <-retired:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the closed player was not retired")
+	}
+}
+
+func TestGSTPlayAudioSkipsRedundantInitialApply(t *testing.T) {
+	origMute := videoGST.mute
+	origVolume := videoGST.volume
+	t.Cleanup(func() {
+		videoGST.mute = origMute
+		videoGST.volume = origVolume
+	})
+
+	var mu sync.Mutex
+	var mutes []int32
+	var volumes []float64
+	videoGST.mute = func(_ uintptr, m int32) {
+		mu.Lock()
+		mutes = append(mutes, m)
+		mu.Unlock()
+	}
+	videoGST.volume = func(_ uintptr, v float64) {
+		mu.Lock()
+		volumes = append(volumes, v)
+		mu.Unlock()
+	}
+
+	var a gstPlayAudio
+	a.init(1, 0.5)
+	a.set(0x100, 1, 0.5)
+	a.wait()
+
+	mu.Lock()
+	if len(mutes) != 0 || len(volumes) != 0 {
+		t.Fatalf("unchanged initial mute/volume invoked GstPlay: mutes=%v volumes=%v", mutes, volumes)
+	}
+	mu.Unlock()
+
+	a.set(0x100, 0, 0.25)
+	a.wait()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(mutes, []int32{0}) || !slices.Equal(volumes, []float64{0.25}) {
+		t.Fatalf("updated audio applied mutes=%v volumes=%v, want [0] [0.25]", mutes, volumes)
+	}
+}

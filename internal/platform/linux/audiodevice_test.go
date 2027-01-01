@@ -104,6 +104,9 @@ func startTestOutputs(t *testing.T) testOutputs {
 	}
 	t.Cleanup(func() { server.Process.Kill(); server.Wait() })
 	t.Setenv("PULSE_SERVER", "unix:"+socket)
+	// CI names the sink of its own server there, which this one lacks. Setenv restores it afterwards.
+	t.Setenv("PULSE_SINK", "")
+	os.Unsetenv("PULSE_SINK")
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 		out, err := exec.Command("pactl", "set-default-sink", "first").CombinedOutput()
 		if err == nil {
@@ -210,39 +213,53 @@ func TestSetOutputDeviceMovesWhatPlays(t *testing.T) {
 	}
 }
 
-// TestSetOutputDeviceGoesOnWhereItWas moves a player and a sound halfway, and a sound that is paused, and hears each of them end once and in time.
+// TestSetOutputDeviceGoesOnWhereItWas moves a player, a sound and a sound that is paused, and hears each of them go on where it was and end once. It judges that by the position of the player's stream and the frames the sounds have left: a busy machine opens the new output late, and a sink that rendered ahead plays a new stream only after what it has.
 func TestSetOutputDeviceGoesOnWhereItWas(t *testing.T) {
 	if testing.Short() {
 		t.Skip("opens a window")
 	}
-	const length = 3 * time.Second
+	const length = 4 * time.Second
 	outputs := startTestOutputs(t)
-	_, cx := audioTestWindow(t)
-	wav := core.AudioSource{Data: audioTestWAV(length)}
-	type event struct {
-		what string
-		at   time.Time
-	}
-	events := make(chan event, 32)
-	say := func(what string) { events <- event{what, time.Now()} }
-	var player *core.AudioPlayer
-	var paused *core.Playback
+	w, cx := audioTestWindow(t)
+	events := make(chan string, 32)
 	started := make(chan error, 2)
+	var player *core.AudioPlayer
 	cx.Post(func() {
-		player = cx.NewAudioPlayer(wav, core.AudioPlayerOptions{
-			OnLoad:  func(time.Duration) { say("load") },
-			OnEnd:   func() { say("player") },
-			OnError: func(err error) { say(err.Error()) },
+		player = cx.NewAudioPlayer(core.AudioSource{Data: audioTestWAV(length)}, core.AudioPlayerOptions{
+			OnLoad:  func(time.Duration) { events <- "load" },
+			OnEnd:   func() { events <- "player" },
+			OnError: func(err error) { events <- err.Error() },
 		})
 		player.Play(func(err error) { started <- err })
-		cx.LoadSound(wav, func(s *core.Sound, err error) {
+	})
+	if err := awaitAudio(t, started); err != nil {
+		t.Fatal(err)
+	}
+	position := func() time.Duration {
+		at := make(chan time.Duration, 1)
+		cx.Post(func() { at <- player.Position() })
+		return awaitAudio(t, at)
+	}
+	until := func(what string, reached func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); !reached(); time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("no %s after 10 seconds", what)
+			}
+		}
+	}
+	until("playing player", func() bool { return position() >= 500*time.Millisecond })
+
+	var paused *core.Playback
+	cx.Post(func() {
+		cx.LoadSound(core.AudioSource{Data: audioTestWAV(length)}, func(s *core.Sound, err error) {
 			if err == nil {
 				sound := s.Play(core.SoundVoice{})
 				paused = s.Play(core.SoundVoice{})
 				for what, p := range map[string]*core.Playback{"sound": sound, "paused": paused} {
 					cx.Effect(func() {
 						if p.Ended() {
-							say(what)
+							events <- what
 						}
 					})
 				}
@@ -250,44 +267,82 @@ func TestSetOutputDeviceGoesOnWhereItWas(t *testing.T) {
 			started <- err
 		})
 	})
-	for range 2 {
-		if err := awaitAudio(t, started); err != nil {
-			t.Fatal(err)
-		}
+	if err := awaitAudio(t, started); err != nil {
+		t.Fatal(err)
 	}
-	begin := time.Now()
-	time.Sleep(time.Second)
-	cx.Post(func() { paused.Pause() })
+	// voices are the playing sound and the paused one of the mixer that plays now, once it has both.
+	voices := func() (sound, held soundVoice) {
+		t.Helper()
+		until("playing and paused sound", func() bool {
+			var mixer *soundMixer
+			w.onLoop(t, func() { mixer = w.audio.mixer })
+			now := mixer.voicesSnapshot()
+			if len(now) != 2 || now[0].paused == now[1].paused {
+				return false
+			}
+			sound, held = now[0], now[1]
+			if sound.paused {
+				sound, held = held, sound
+			}
+			return true
+		})
+		return sound, held
+	}
 	time.Sleep(200 * time.Millisecond)
-	position := make(chan time.Duration, 1)
-	cx.Post(func() { position <- player.Position() })
-	before := awaitAudio(t, position)
-	outputs.choose(cx, "second")
-	time.Sleep(800 * time.Millisecond)
-	cx.Post(func() { position <- player.Position() })
-	if at, ran := awaitAudio(t, position), time.Since(begin); at <= before || at > ran+200*time.Millisecond {
-		t.Errorf("the player is at %v after %v, and was at %v", at, ran, before)
+	cx.Post(func() { paused.Pause() })
+	sound, held := voices()
+
+	// heard is where the player's stream is, once one that is not old is ready to play. AudioPlayer.Position does not tell: it never goes back within a lap.
+	heard := func(old chan struct{}) (stream chan struct{}, at time.Duration) {
+		t.Helper()
+		until("player's stream", func() (ready bool) {
+			w.onLoop(t, func() {
+				for _, p := range w.audio.players {
+					ready = p.stream != 0 && p.began != old && p.loaded && !p.pendingSeek && !p.seeking
+					stream, at = p.began, p.timestamp()
+				}
+			})
+			return ready
+		})
+		return stream, at
 	}
-	resumed := time.Now()
+	old, at := heard(nil)
+	chosen := time.Now()
+	outputs.choose(cx, "second")
+	movedSound, movedHeld := voices()
+	moved := time.Now()
+
+	// The frames left are those the old voice had not played when it stopped, which was between chosen and moved.
+	left := func(when time.Time) int {
+		return len(sound.play.pcm)/soundFrameBytes - int(when.Sub(sound.started).Seconds()*soundRate)
+	}
+	if got, least, most := len(movedSound.play.pcm)/soundFrameBytes, left(moved), left(chosen); got < least || got > most {
+		t.Errorf("the sound went on with %d frames left, want %d to %d", got, least, most)
+	}
+	if got, want := len(movedHeld.play.pcm), len(held.play.pcm); got != want {
+		t.Errorf("the paused sound has %d bytes left, had %d", got, want)
+	}
+	if _, now := heard(old); now < at {
+		t.Errorf("the player went on at %v, and was at %v", now, at)
+	}
 	cx.Post(func() { paused.Resume() })
+
 	got := map[string]int{}
-	for len(got) < 4 {
-		e := awaitAudio(t, events)
-		got[e.what]++
-		from, want := begin, length
-		switch e.what {
-		case "load":
-			continue
-		case "paused":
-			from, want = resumed, length-time.Second
-		}
-		if d := e.at.Sub(from); d < want-300*time.Millisecond || d > want+1500*time.Millisecond {
-			t.Errorf("%s ended after %v, want about %v", e.what, d, want)
+	for got["player"] == 0 || got["sound"] == 0 || got["paused"] == 0 {
+		select {
+		case what := <-events:
+			got[what]++
+			// Nothing was skipped: what the player had left takes its time.
+			if rest := length - at; what == "player" && time.Since(chosen) < rest-300*time.Millisecond {
+				t.Errorf("the player ended %v after it was at %v of %v", time.Since(chosen), at, length)
+			}
+		case <-time.After(20 * time.Second):
+			t.Fatalf("only these came: %v", got)
 		}
 	}
 	time.Sleep(200 * time.Millisecond)
 	for len(events) > 0 {
-		got[(<-events).what]++
+		got[<-events]++
 	}
 	if want := map[string]int{"load": 1, "player": 1, "sound": 1, "paused": 1}; !maps.Equal(got, want) {
 		t.Errorf("events %v, want %v", got, want)

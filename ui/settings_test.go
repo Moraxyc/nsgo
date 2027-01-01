@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 
@@ -366,5 +367,31 @@ func TestSettingsSurfaceAndItemTextFuncsUpdateInPlace(t *testing.T) {
 		app.Post(func() { emptyText.Set("Rien trouvé") })
 		app.Settle()
 		app.Find("text:Rien trouvé")
+	})
+}
+
+// TestSettingsCategoryOpensAtItsTop: another category's page doesn't keep
+// the offset of the one before.
+func TestSettingsCategoryOpensAtItsTop(t *testing.T) {
+	category := func(id string) SettingsCategory {
+		var items []SettingsItem
+		for i := range 30 {
+			items = append(items, SettingsItem{ID: fmt.Sprint(i), Title: fmt.Sprint(id, " ", i)})
+		}
+		return SettingsCategory{ID: id, Title: id, Groups: []SettingsGroup{{Items: items}}}
+	}
+	each(t, func(t *testing.T, e core.Environment) {
+		narrow := e.Idiom != core.IdiomDesktop
+		app, _ := start(t, e, func(*core.Scope) core.Node {
+			return core.View{Style: core.Style{Height: core.Pt(300)}, Children: []core.Node{
+				Settings{Categories: []SettingsCategory{category("one"), category("two")}, Narrow: func() bool { return narrow }}}}
+		})
+		top := app.Find("id:settings-one-0").WindowFrame().Origin.Y
+		app.Scroll("id:settings-one-0", 400)
+		app.Press("id:settings-nav-two")
+		app.Settle()
+		if y := app.Find("id:settings-two-0").WindowFrame().Origin.Y; y != top {
+			t.Errorf("the first row of the new category is at y=%v, want %v", y, top)
+		}
 	})
 }

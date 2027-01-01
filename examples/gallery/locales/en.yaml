@@ -1,5 +1,5 @@
 appName:
-  message: Gallery
+  message: NSGo Gallery
   description: The app's name, which its packages list it under in each language.
 commitGraphHistory:
   message: "History"
@@ -62,6 +62,8 @@ welcomeTagline: "Native UI on every platform, written\u00a0in\u00a0Go"
 welcomeSummary: "Every component in one app, drawn with native views. Try them, set their props and see how they feel."
 demoConversation: "Conversation"
 demoConversationDetail: "A conversation with its composer and toolbar"
+demoComposer: "Composer"
+demoComposerDetail: "A message editor with Send and Stop, stacked or in one row"
 demoText: "Text"
 demoTextDetail: "Fonts, spans, inline views, decorations, truncation, languages"
 demoScroll: "Scroll"
@@ -2062,6 +2064,8 @@ libPages: "Pages"
 libPreviousPage: "Previous page"
 libNextPage: "Next page"
 libOneTimeCode: "One-time code"
+libShortcut: "Shortcut"
+libRecordShortcut: "Record shortcut"
 libStarred: "Starred"
 libHold: "Hold to confirm"
 libDeleted: "Deleted"

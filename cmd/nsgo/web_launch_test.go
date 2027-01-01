@@ -233,6 +233,7 @@ func TestPublishedWebAppShowsLaunchScreen(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
+	keyOnNSGo(t, "js/wasm")
 	root, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)

@@ -48,6 +48,8 @@ ui.ContextMenu{Trigger: fileRow, Children: []core.Node{
 }}
 ```
 
+[`ui.SetAdapt`](../ui.md)에서 `System`을 설정하면 iOS는 시스템의 컨텍스트 메뉴를 보여 줍니다. 트리거가 메뉴의 `Style.CornerRadius`만큼 둥글게 떠오르고, 그 옆에 하위 메뉴를 포함한 항목이 나옵니다. 시스템은 열림과 닫힘을 알리지 않으므로 `Open`, `OnOpenChange`, `OnCancel`, `NoLongPress`를 설정하거나 iOS가 그릴 수 없는 항목이 있는 메뉴는 ui의 외형을 유지합니다.
+
 ## 키보드
 
 Esc나 바깥 탭으로 닫힙니다. 화살표 키로 항목을 이동하고, 오른쪽 화살표로 하위 메뉴를 열고, Return으로 고릅니다.

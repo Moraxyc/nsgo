@@ -321,7 +321,7 @@ func TestLoadedImageTintLimitAndCrops(t *testing.T) {
 		px := image.NewRGBA(image.Rect(0, 0, tc.side, tc.side))
 		side := driver.Points(tc.side)
 		img := &loadedImage{image: rgbaImage(px.Pix, tc.side, tc.side), width: float64(tc.side), height: float64(tc.side), points: driver.Size{Width: side, Height: side}}
-		frame := driver.Bounds{Size: driver.Size{Width: 4, Height: 4}}
+		frame := Rect(0, 0, 4, 4)
 		for i := range maxImageTints + 1 {
 			if tile, temporary := img.crop(frame, driver.RGB(uint32(i+1))); tile == 0 || temporary {
 				t.Fatalf("side %d: crop %d = %#x, temporary %v", tc.side, i, tile, temporary)

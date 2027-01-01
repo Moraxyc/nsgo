@@ -13,14 +13,18 @@ import (
 func TestWidgetTimelines(t *testing.T) {
 	wall := time.Date(2026, time.November, 21, 10, 0, 0, 0, time.UTC)
 	text := &widget.Text{Content: "Continue reading"}
-	image := widget.Image{Data: []byte{1, 2, 3}}
+	image := widget.Image{Data: []byte{1, 2, 3}, DarkData: []byte{4, 5, 6}, AccentedRendering: widget.FullColor}
 	families := map[widget.Family]widget.View{widget.Small: text}
+	familyBG := widget.Image{Data: []byte{7, 8, 9}, DarkData: []byte{10, 11, 12}, Cover: true}
+	familyBGs := map[widget.Family]widget.View{widget.Medium: familyBG}
 	app := nsgotest.Start(t, func(*core.Scope) core.Node {
 		if !widget.Available() {
 			t.Error("widget.Available is false")
 		}
 		err := widget.Update("continue", widget.Entry{
-			View: widget.Row{Children: []widget.View{text, image}}, Families: families,
+			View:              widget.Row{Children: []widget.View{text, image}},
+			Families:          families,
+			FamilyBackgrounds: familyBGs,
 		}, widget.Entry{Date: wall.Add(time.Hour), View: widget.Text{Content: "New chapter"}})
 		if err != nil {
 			t.Error(err)
@@ -30,20 +34,32 @@ func TestWidgetTimelines(t *testing.T) {
 
 	text.Content = "changed"
 	image.Data[0] = 0
+	image.DarkData[0] = 0
+	familyBG.Data[0] = 0
+	familyBG.DarkData[0] = 0
 	delete(families, widget.Small)
+	delete(familyBGs, widget.Medium)
 	got := app.Widgets()["continue"]
 	if len(got) != 2 || !got[0].Date.Equal(wall) || !got[1].Date.Equal(wall.Add(time.Hour)) {
 		t.Fatalf("timeline = %+v", got)
 	}
 	familyText := got[0].Families[widget.Small].(*widget.Text)
 	children := got[0].View.(widget.Row).Children
+	gotImg := children[1].(widget.Image)
+	gotMedBG := got[0].FamilyBackgrounds[widget.Medium].(widget.Image)
 	if familyText.Content != "Continue reading" ||
-		children[0].(*widget.Text).Content != "Continue reading" || children[1].(widget.Image).Data[0] != 1 {
-		t.Fatalf("published views changed with their source: %+v, %+v", familyText, children)
+		children[0].(*widget.Text).Content != "Continue reading" ||
+		gotImg.Data[0] != 1 || gotImg.DarkData[0] != 4 || gotImg.AccentedRendering != widget.FullColor ||
+		gotMedBG.Data[0] != 7 || gotMedBG.DarkData[0] != 10 {
+		t.Fatalf("published views changed with their source: %+v, %+v, %+v", familyText, children, gotMedBG)
 	}
 	familyText.Content = "changed snapshot"
+	gotMedBG.DarkData[0] = 99
 	if text := app.Widgets()["continue"][0].Families[widget.Small].(*widget.Text); text.Content != "Continue reading" {
 		t.Fatalf("published view changed with a snapshot: %+v", text)
+	}
+	if bg := app.Widgets()["continue"][0].FamilyBackgrounds[widget.Medium].(widget.Image); bg.DarkData[0] != 10 {
+		t.Fatalf("published family background changed with a snapshot: %+v", bg)
 	}
 	if err := widget.Update("continue"); err != nil {
 		t.Fatal(err)

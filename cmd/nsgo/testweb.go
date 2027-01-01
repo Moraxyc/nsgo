@@ -522,6 +522,24 @@ type webModifiers struct {
 	Control, Alt, Shift, Platform bool
 }
 
+// flags is m as the DevTools protocol's input events take it.
+func (m webModifiers) flags() int {
+	flags := 0
+	if m.Alt {
+		flags |= 1
+	}
+	if m.Control {
+		flags |= 2
+	}
+	if m.Platform {
+		flags |= 4
+	}
+	if m.Shift {
+		flags |= 8
+	}
+	return flags
+}
+
 // webOp is what the page asks the tool to do.
 type webOp struct {
 	ID        int          `json:"id"`
@@ -537,11 +555,13 @@ type webOp struct {
 	} `json:"path,omitempty"`
 	Scales []float32 `json:"scales,omitempty"`
 	Text   string    `json:"text,omitempty"`
-	Key    string    `json:"key,omitempty"`
-	Button string    `json:"button,omitempty"`
-	Width  float64   `json:"width,omitempty"`
-	Height float64   `json:"height,omitempty"`
-	Code   int       `json:"code,omitempty"`
+	// Selection is the input method's selection in the Text of a compose, in UTF-16 units; the end without one.
+	Selection []int   `json:"selection,omitempty"`
+	Key       string  `json:"key,omitempty"`
+	Button    string  `json:"button,omitempty"`
+	Width     float64 `json:"width,omitempty"`
+	Height    float64 `json:"height,omitempty"`
+	Code      int     `json:"code,omitempty"`
 	// Position is the physical position keyCodeDown and keyCodeUp press, as KeyboardEvent.code names it; Key is then the US layout's key there.
 	Position string `json:"position,omitempty"`
 }
@@ -836,20 +856,7 @@ func (p *webPage) mouse(kind string, x, y float64, button string, buttons, click
 }
 
 func (p *webPage) mouseWith(kind string, x, y float64, button string, buttons, clicks int, mods webModifiers) error {
-	var flags int
-	if mods.Alt {
-		flags |= 1
-	}
-	if mods.Control {
-		flags |= 2
-	}
-	if mods.Platform {
-		flags |= 4
-	}
-	if mods.Shift {
-		flags |= 8
-	}
-	params := map[string]any{"type": kind, "x": x, "y": y, "button": button, "buttons": buttons, "clickCount": clicks, "modifiers": flags}
+	params := map[string]any{"type": kind, "x": x, "y": y, "button": button, "buttons": buttons, "clickCount": clicks, "modifiers": mods.flags()}
 	_, err := p.call("Input.dispatchMouseEvent", params)
 	return err
 }
@@ -1036,6 +1043,11 @@ func (p *webPage) do(op webOp, data *any) error {
 			time.Sleep(16 * time.Millisecond)
 		}
 		return nil
+	case "wheel":
+		// One turn of a mouse's wheel, as large as asked.
+		_, err := p.call("Input.dispatchMouseEvent", map[string]any{"type": "mouseWheel", "x": op.X, "y": op.Y,
+			"deltaX": op.DX, "deltaY": op.DY, "modifiers": op.Modifiers.flags()})
+		return err
 	case "type":
 		for _, r := range op.Text {
 			if r == '\n' {
@@ -1060,7 +1072,11 @@ func (p *webPage) do(op webOp, data *any) error {
 		// Chrome's input method path: the page hears the composition
 		// events an IME's marked text makes.
 		n := len(utf16.Encode([]rune(op.Text)))
-		_, err := p.call("Input.imeSetComposition", map[string]any{"text": op.Text, "selectionStart": n, "selectionEnd": n})
+		start, end := n, n
+		if len(op.Selection) == 2 {
+			start, end = op.Selection[0], op.Selection[1]
+		}
+		_, err := p.call("Input.imeSetComposition", map[string]any{"text": op.Text, "selectionStart": start, "selectionEnd": end})
 		return err
 	case "commit":
 		_, err := p.call("Input.insertText", map[string]any{"text": op.Text})
@@ -1095,8 +1111,36 @@ func (p *webPage) do(op webOp, data *any) error {
 		n, err := p.liveNodes()
 		*data = n
 		return err
+	case "spoken":
+		s, err := p.spokenText()
+		*data = s
+		return err
 	}
 	return fmt.Errorf("unknown op %q", op.Op)
+}
+
+// spokenText returns the names of the page's accessibility nodes that hold text, in order, as a screen reader hears them; a line break of the page's own is one named "\n".
+func (p *webPage) spokenText() ([]string, error) {
+	raw, err := p.call("Accessibility.getFullAXTree", nil)
+	if err != nil {
+		return nil, err
+	}
+	var tree struct {
+		Nodes []struct {
+			Ignored    bool
+			Role, Name struct{ Value any }
+		}
+	}
+	if err := json.Unmarshal(raw, &tree); err != nil {
+		return nil, err
+	}
+	names := []string{}
+	for _, n := range tree.Nodes {
+		if name, ok := n.Name.Value.(string); ok && !n.Ignored && (n.Role.Value == "StaticText" || n.Role.Value == "LineBreak") {
+			names = append(names, name)
+		}
+	}
+	return names, nil
 }
 
 // liveNodes collects the page's garbage and returns how many DOM nodes are left, those outside the document included.
@@ -1146,8 +1190,9 @@ var cdpKeys = map[string]cdpKey{
 	"right": {"ArrowRight", "ArrowRight", 39, ""}, "down": {"ArrowDown", "ArrowDown", 40, ""},
 	"home": {"Home", "Home", 36, ""}, "end": {"End", "End", 35, ""}, "pageup": {"PageUp", "PageUp", 33, ""},
 	"pagedown": {"PageDown", "PageDown", 34, ""}, "insert": {"Insert", "Insert", 45, ""}, "printscreen": {"PrintScreen", "PrintScreen", 44, ""},
-	"shift": {"Shift", "ShiftLeft", 16, ""},
-	"ctrl":  {"Control", "ControlLeft", 17, ""}, "control": {"Control", "ControlLeft", 17, ""},
+	"contextmenu": {"ContextMenu", "ContextMenu", 93, ""},
+	"shift":       {"Shift", "ShiftLeft", 16, ""},
+	"ctrl":        {"Control", "ControlLeft", 17, ""}, "control": {"Control", "ControlLeft", 17, ""},
 	"alt": {"Alt", "AltLeft", 18, ""}, "option": {"Alt", "AltLeft", 18, ""},
 	"meta": {"Meta", "MetaLeft", 91, ""}, "cmd": {"Meta", "MetaLeft", 91, ""}, "command": {"Meta", "MetaLeft", 91, ""},
 }

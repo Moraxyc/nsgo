@@ -211,3 +211,28 @@ func TestLaunchWindowsLinkPrecedence(t *testing.T) {
 		}
 	}
 }
+
+func TestLoginLaunchHandoff(t *testing.T) {
+	// The backend strips its login flag before the app's parsers run.
+	original := os.Args
+	defer func() { os.Args = original }()
+	os.Args = []string{"app"}
+	unexpected := func(args []string) ([]byte, error) {
+		t.Fatalf("login marker reached the app parser: %q", args)
+		return nil, nil
+	}
+	for _, login := range []bool{false, true} {
+		launch, err := Launched(nil, unexpected, login)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw := MarshalLaunchJSON(launch, "")
+		got, _, err := UnmarshalLaunchJSON(raw)
+		if err != nil || got.LoginOnly() != login {
+			t.Fatalf("at login %v: handoff %s decoded as %+v, %v", login, raw, got, err)
+		}
+		if !login && string(raw) != "{}" {
+			t.Errorf("ordinary reopen = %s, want {}", raw)
+		}
+	}
+}

@@ -19,9 +19,9 @@ on:
         type: boolean
         default: false
 
-# A pull request's newer push cancels its older run. A merge group's run is keyed on its own gh-readonly-queue branch, so it never cancels or is cancelled by another.
+# A pull request's newer push cancels its older run. A merge group's run is keyed on its own gh-readonly-queue branch, so it never cancels or is cancelled by another. A draft's run, whose jobs all skip, has a group of its own, as a push and marking the draft ready can start both in the same second and the skipped run would cancel the real one; converting back to a draft joins the real runs' group to cancel them.
 concurrency:
-  group: test-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref_name }}
+  group: test-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref_name }}${{ github.event.pull_request.draft && github.event.action != 'converted_to_draft' && '-draft' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -32,15 +32,12 @@ jobs:
     name: Changes
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     uses: ./.github/workflows/changes.yml
-    # Detect shares the test job's Cirun project.
-    with:
-      runner: ${{ vars.NSGO_TEST_RUNNER }}
 
   # The required check test: the whole suite and the native GTK, WebKit, GStreamer, Wayland and D-Bus tests, one runner for all of them.
   test:
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
-    # NSGO_TEST_RUNNER=cirun-linux moves this job to a GCP Spot VM defined in nsgo-dev/.cirun, outside the organization's 20 shared runners; the run ID suffix ties each VM to its job.
-    runs-on: ${{ vars.NSGO_TEST_RUNNER && format('{0}--{1}', vars.NSGO_TEST_RUNNER, github.run_id) || 'ubuntu-24.04' }}
+    # Blacksmith's 8 vCPU machine, outside the organization's 20 shared runners; fork pull requests run on it too.
+    runs-on: blacksmith-8vcpu-ubuntu-2404
     container:
       image: ghcr.io/nsgo-dev/ci-linux@sha256:f461a4acd39f3c291efff32b3cd01818e38cd38e83c205a4596d0c78350bbc12
       # SYS_ADMIN + NET_ADMIN + unconfined seccomp/apparmor lets WebKitGTK's bubblewrap create namespaces and configure loopback; SYS_PTRACE lets gdb capture C frames under NSGO_GTK_GDB=1; 2g /dev/shm avoids IPC exhaustion.
@@ -202,7 +199,7 @@ jobs:
           GSK_RENDERER: cairo
         run: |
           xvfb-run -a bash -euo pipefail <<'SCRIPT'
-          "$NSGO" test -target linux -run '^(TestCanvasBackend|TestCanvasAtlas(MatchesDrawImageFrom|Sampling)|TestCanvasImageTint|TestCanvasGeometricTextMovesSmoothly|TestNativeUnderlineClearsDescenders|TestStyle.*)$' ./internal/testhost/testdata/capture
+          "$NSGO" test -target linux -run '^(TestCanvasBackend|TestCanvasAtlas(AsOne|MatchesDrawImageFrom|Sampling)|TestCanvasImage(Size(Shaded)?|Tint)|TestNestedOffscreenImage|TestCanvasGeometricTextMovesSmoothly|TestNativeUnderlineClearsDescenders|TestStyle.*)$' ./internal/testhost/testdata/capture
           LIBGL_ALWAYS_SOFTWARE=1 "$NSGO" test -target linux ./internal/testhost/testdata/shaderpixels
           "$NSGO" test -target linux -timeout 1m ./internal/testhost/testdata/frameclock
           "$NSGO" test -target linux -timeout 1m ./testdata/devtools-geometry
@@ -353,8 +350,7 @@ jobs:
     needs: changes
     # It runs when the changes job fails, and skips a docs-only change.
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.changes.outputs.code != 'false' }}
-    # NSGO_GALLERY_RUNNER, or else NSGO_TEST_RUNNER, moves this job to a GCP Spot VM defined in nsgo-dev/.cirun (cirun-linux-hz bills a third account's credit); fork pull requests get no repository variables and keep the hosted runner.
-    runs-on: ${{ (vars.NSGO_GALLERY_RUNNER || vars.NSGO_TEST_RUNNER) && format('{0}--{1}', vars.NSGO_GALLERY_RUNNER || vars.NSGO_TEST_RUNNER, github.run_id) || 'ubuntu-24.04' }}
+    runs-on: blacksmith-8vcpu-ubuntu-2404
     container:
       image: ghcr.io/nsgo-dev/ci-web@sha256:c35d8af58c5989fe70a19bd2201df0cb0e2273960e7b5693e0698556ee128b3a
       # Headless Chromium crashes tabs on Docker's 64 MB /dev/shm default.
@@ -369,11 +365,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # On a Cirun VM it skips the Go cache: restoring its 3.4 GB took three minutes there and saved as much of the gallery's run, which is mostly the tests in Chromium (pull request #4497).
       - name: Set up Go
         uses: ./.github/actions/setup-go
-        with:
-          go-cache: ${{ runner.environment == 'github-hosted' }}
       - name: Build nsgo CLI
         # One binary serves every step below without re-running go tool to resolve and hash ./cmd/nsgo for each step.
         run: |
@@ -396,7 +389,7 @@ jobs:
           "$NSGO" test -target web ./internal/testhost/testdata/press
           "$NSGO" test -target web ./internal/testhost/testdata/keys
           "$NSGO" test -target web -run '^TestRootViewScopeCleanup$' ./internal/testhost/testdata/windowstate
-          "$NSGO" test -target web -run '^(TestCanvasBackend|TestCanvasShadersReportWhetherImagesShade|TestCanvasAtlas(MatchesDrawImageFrom|Sampling)|TestCanvasImageTint|TestCanvasGeometricTextMovesSmoothly|TestStyle.*)$' ./internal/testhost/testdata/capture
+          "$NSGO" test -target web -run '^(TestCanvasBackend|TestCanvasShadersReportWhetherImagesShade|TestCanvasAtlas(AsOne|MatchesDrawImageFrom|Sampling)|TestCanvasImage(Size(Shaded)?|Tint)|TestNestedOffscreenImage|TestCanvasGeometricTextMovesSmoothly|TestStyle.*)$' ./internal/testhost/testdata/capture
           "$NSGO" test -target web ./internal/testhost/testdata/soundlimits
           "$NSGO" test -target web -run '^(TestRadioGroupIsOneStopItsArrowsMoveThrough|TestTabsTakeHomeEndAndSwapLeftAndRightRightToLeft)$' ./base
           "$NSGO" test -target web -timeout 1m ./internal/testhost/testdata/frameclock
@@ -426,7 +419,7 @@ jobs:
     needs: changes
     # The merge queue, a manual run and a release run it; a pull request has the test job's audio tests on GStreamer 1.24, and ubuntu-24.04 has no glycin 2, so its image tests skip there.
     if: ${{ !cancelled() && (inputs.all-jobs || (github.event_name != 'pull_request' && needs.changes.outputs.code != 'false')) }}
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     container:
       image: ghcr.io/nsgo-dev/ci-linux-gstreamer128@sha256:cd3ede81384026c7d1b149b9062c0d355cdba16905d3e1b51dc8849ae8dab4fc
       options: --init
@@ -436,7 +429,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Check out
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1
         with:
           persist-credentials: false
       - name: Set up Go
@@ -489,7 +482,7 @@ jobs:
   android-runtime:
     needs: changes
     if: ${{ !cancelled() && (inputs.all-jobs || (github.event_name != 'pull_request' && needs.changes.outputs.code != 'false')) }}
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     container:
       image: ghcr.io/nsgo-dev/ci-android-rt@sha256:98d0d614235437ec09c3113a4dbac290fe38377b9931859009220d34ba059028
     defaults:
@@ -498,7 +491,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Check out
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1
         with:
           persist-credentials: false
       - name: Build the Android runtime from this commit's Java
@@ -528,7 +521,7 @@ jobs:
     # The emulator needs KVM or Hypervisor.framework, which GitHub's runners have. It runs once android-runtime built the runtime.
     needs: android-runtime
     # NSGO_ANDROID_RUNNER=cirun-android moves this job to a GCP Spot VM with nested KVM defined in nsgo-dev/.cirun; ANDROID_HOME names the SDK that image keeps where the hosted runner keeps it.
-    runs-on: ${{ vars.NSGO_ANDROID_RUNNER && format('{0}--{1}', vars.NSGO_ANDROID_RUNNER, github.run_id) || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.NSGO_ANDROID_RUNNER && format(startsWith(vars.NSGO_ANDROID_RUNNER, 'cirun-') && '{0}--{1}' || '{0}', vars.NSGO_ANDROID_RUNNER, github.run_id) || 'ubuntu-24.04' }}
     env:
       ANDROID_HOME: /usr/local/lib/android/sdk
       ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
@@ -560,10 +553,13 @@ jobs:
           disable-animations: false
           ndk: 27.2.12479018
           # The launcher of a slow emulator can stop responding, and its error dialog then covers the app under test, so all three shares have Android end such an app without a dialog. An app under test that hangs or crashes ends the same way and still fails its test.
+          # The emulator's own screen has 320 by 640 pixels, one a point. The size and density set here are a phone's, 411 by 914 points, which the touch and text tests are written for.
           # -failfast ends a leg at its first failing test instead of running
           # the rest of its tests.
           script: |
             adb shell settings put global hide_error_dialogs 1
+            adb shell wm size 822x1828
+            adb shell wm density 320
             NSGO_FULL_MATRIX=android NSGO_ANDROID_E2E=1 NSGO_ANDROID_DEVICE=emulator-5554 go tool nsgo test -run '^TestAndroidProcessExitResults$' ./cmd/nsgo || { adb logcat -d -v brief -s nsgo:V AndroidRuntime:E libc:F DEBUG:F; exit 1; }
             NSGO_FULL_MATRIX=android NSGO_ANDROID_E2E=1 NSGO_ANDROID_DEVICE=emulator-5554 go tool nsgo test -run '^TestAndroidBackgroundRefresh$' ./cmd/nsgo || { adb logcat -d -v brief -s nsgo:V AndroidRuntime:E libc:F DEBUG:F; exit 1; }
             go tool nsgo test -target android -device emulator-5554 -timeout 2m ./internal/testhost/testdata/frameclock -- -failfast || { adb logcat -d -v brief -s nsgo:V AndroidRuntime:E libc:F DEBUG:F; exit 1; }
@@ -577,7 +573,7 @@ jobs:
     # The emulator needs KVM or Hypervisor.framework, which GitHub's runners have. It runs once android-runtime built the runtime.
     needs: android-runtime
     # NSGO_ANDROID_RUNNER=cirun-android moves this job to a GCP Spot VM with nested KVM defined in nsgo-dev/.cirun; ANDROID_HOME names the SDK that image keeps where the hosted runner keeps it.
-    runs-on: ${{ vars.NSGO_ANDROID_RUNNER && format('{0}--{1}', vars.NSGO_ANDROID_RUNNER, github.run_id) || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.NSGO_ANDROID_RUNNER && format(startsWith(vars.NSGO_ANDROID_RUNNER, 'cirun-') && '{0}--{1}' || '{0}', vars.NSGO_ANDROID_RUNNER, github.run_id) || 'ubuntu-24.04' }}
     env:
       ANDROID_HOME: /usr/local/lib/android/sdk
       ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
@@ -612,10 +608,12 @@ jobs:
           # the rest of its tests.
           script: |
             adb shell settings put global hide_error_dialogs 1
+            adb shell wm size 822x1828
+            adb shell wm density 320
             go tool nsgo test -target android -device emulator-5554 -timeout 2m ./testdata/devtools-geometry -- -failfast || { adb logcat -d -v brief -s nsgo:V AndroidRuntime:E libc:F DEBUG:F; exit 1; }
             go tool nsgo test -target android -device emulator-5554 -timeout 2m -run '^TestGreets$' ./examples/hello -- -failfast || { adb logcat -d -v brief -s nsgo:V AndroidRuntime:E libc:F DEBUG:F; exit 1; }
             go tool nsgo test -target android -device emulator-5554 -timeout 2m ./internal/testhost/testdata/press -- -failfast || { adb logcat -d -v brief -s nsgo:V AndroidRuntime:E libc:F DEBUG:F; exit 1; }
-            go tool nsgo test -target android -device emulator-5554 -timeout 5m -run '^TestTouchRouting|^Test(Replacing|Sliding|Covering)APage|^Test(Removing|Replacing)FocusedInput' ./internal/platform/android -- -failfast || { adb logcat -d -v brief -s nsgo:V AndroidRuntime:E libc:F DEBUG:F; exit 1; }
+            go tool nsgo test -target android -device emulator-5554 -timeout 5m -run '^TestTouchRouting|^Test(Replacing|Sliding|Covering)APage|^Test(Removing|Replacing)FocusedInput|^TestRotating|StopsAboveKeyboard$|^TestLayoutForKeyboard|^TestScrollingPastTheEnds' ./internal/platform/android -- -failfast || { adb logcat -d -v brief -s nsgo:V AndroidRuntime:E libc:F DEBUG:F; exit 1; }
             go tool nsgo test -target android -device emulator-5554 -timeout 3m -run '^Test(Mobile|Android)HardwareKey|^TestHeldEscape|^(TestPressedPositionsReachTheApp|TestInputCommitComposition|TestEscapeInAFieldGoesBack|TestNoKeyStaysHeldIntoTheNextTest)$' ./internal/testhost/testdata/keys -- -failfast || { adb logcat -d -v brief -s nsgo:V AndroidRuntime:E libc:F DEBUG:F; exit 1; }
             go tool nsgo test -target android -device emulator-5554 -timeout 1m ./internal/testhost/testdata/richeditor || { adb logcat -d -v brief -s nsgo:V AndroidRuntime:E libc:F DEBUG:F; exit 1; }
             go tool nsgo test -target android -device emulator-5554 -timeout 2m ./internal/testhost/testdata/webhistory -- -failfast || { adb logcat -d -v brief -s nsgo:V AndroidRuntime:E libc:F DEBUG:F; exit 1; }
@@ -624,7 +622,7 @@ jobs:
     # The emulator needs KVM or Hypervisor.framework, which GitHub's runners have. It runs once android-runtime built the runtime.
     needs: android-runtime
     # NSGO_ANDROID_RUNNER=cirun-android moves this job to a GCP Spot VM with nested KVM defined in nsgo-dev/.cirun; ANDROID_HOME names the SDK that image keeps where the hosted runner keeps it.
-    runs-on: ${{ vars.NSGO_ANDROID_RUNNER && format('{0}--{1}', vars.NSGO_ANDROID_RUNNER, github.run_id) || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.NSGO_ANDROID_RUNNER && format(startsWith(vars.NSGO_ANDROID_RUNNER, 'cirun-') && '{0}--{1}' || '{0}', vars.NSGO_ANDROID_RUNNER, github.run_id) || 'ubuntu-24.04' }}
     env:
       ANDROID_HOME: /usr/local/lib/android/sdk
       ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
@@ -659,7 +657,9 @@ jobs:
           # the rest of its tests.
           script: |
             adb shell settings put global hide_error_dialogs 1
-            go tool nsgo test -target android -device emulator-5554 -timeout 10m -run '(^TestStandaloneRuntimeHasNoProprietaryPlaySDK$)|(^TestCanvasAtlasWire$)|(^TestHardwareKeys|^TestTabBar(BadgesNative|IconColorNative)$)|(^TestNotificationPressIntentsKeepCollidingIDs$)|(^TestTextRPC)|(^TestMountFlushesDeferredShaderPixels$|^TestSendExtended)|(^Test(DetachedViewReleasesWidgetsAndResyncsItsLiveGraph|EmbeddedVideoBackground(Playback|Surface))$)|(^TestAudioPlayCarriesOffsetAndLoopRegion$)|(^TestNativeAndroid(Sound|SoundOffsetAndLoopRegion|PlaybackControls|Player|MonoPlayer|PlayerTurnsMono|OutputLatency|BackgroundAudioPlayback|NowPlayingBackgroundPlayback)$)|(ListTouchStopsMomentum$|^TestScrollTouch)|(^TestIME|^TestHardwareEnter|^Test(ImmersiveAndroidSystemBars|LateViewTakesSafeArea)$)|(^TestDirectionMirrorsNativeControls$)|(^Test(ImageFileDecodesInJava|LocalImageSource|LoadSendsAFile|CanvasImageFlags|PickLargeImages))' ./internal/platform/android -- -failfast || { adb logcat -d -v brief -s nsgo:V AndroidRuntime:E libc:F DEBUG:F; exit 1; }
+            adb shell wm size 822x1828
+            adb shell wm density 320
+            go tool nsgo test -target android -device emulator-5554 -timeout 10m -run '(^TestStandaloneRuntimeHasNoProprietaryPlaySDK$)|(^TestCanvasAtlasWire$)|(^TestHardwareKeys|^TestTabBar(BadgesNative|IconColorNative)$)|(^TestNotificationPressIntentsKeepCollidingIDs$)|(^TestTextRPC)|(^TestMountFlushesDeferredShaderPixels$|^TestSendExtended)|(^Test(DetachedViewReleasesWidgetsAndResyncsItsLiveGraph|EmbeddedVideoBackground(Playback|Surface))$)|(^TestAudioPlayCarriesOffsetAndLoopRegion$)|(^TestNativeAndroid(HeaderTitleStyles|Sound|SoundOffsetAndLoopRegion|PlaybackControls|Player|MonoPlayer|PlayerTurnsMono|OutputLatency|BackgroundAudioPlayback|NowPlayingBackgroundPlayback)$)|(ListTouchStopsMomentum$|^TestScrollTouch)|(^TestIME|^TestHardwareEnter|^Test(ImmersiveAndroidSystemBars|LateViewTakesSafeArea)$)|(^TestCaretFollowsItsColor$)|(^TestDirectionMirrorsNativeControls$)|(^Test(ImageFileDecodesInJava|LocalImageSource|LoadSendsAFile|CanvasImageFlags|PickLargeImages))' ./internal/platform/android -- -failfast || { adb logcat -d -v brief -s nsgo:V AndroidRuntime:E libc:F DEBUG:F; exit 1; }
             go tool nsgo test -target android -device emulator-5554 -timeout 5m -run '(^TestCanvasBackend$)|(^TestCanvasAtlas(MatchesDrawImageFrom|Sampling)$)|(^TestClipKeepsOuterDecoration$)|(^TestCanvasImageTint$)|(^TestCanvasResolutionScale$)|(^TestCanvasGeometricText(MovesSmoothly|KeepsPaints)$)|(^TestNativeUnderlineClearsDescenders$)|(^TestStyle)' ./internal/testhost/testdata/capture -- -failfast || { adb logcat -d -v brief -s nsgo:V AndroidRuntime:E libc:F DEBUG:F; exit 1; }
             go tool nsgo test -target android -device emulator-5554 -timeout 2m ./internal/testhost/testdata/soundlimits -- -failfast || { adb logcat -d -v brief -s nsgo:V AndroidRuntime:E libc:F DEBUG:F; exit 1; }
             go tool nsgo test -target android -device emulator-5554 -timeout 2m ./internal/testhost/testdata/websource -- -failfast || { adb logcat -d -v brief -s nsgo:V AndroidRuntime:E libc:F DEBUG:F; exit 1; }
@@ -669,7 +669,7 @@ jobs:
     needs: [changes, android-runtime, android-emulator-a, android-emulator-b, android-emulator-c]
     # Skipped on a pull request, which counts as passed, so the merge queue is where it gates.
     if: ${{ !cancelled() && (inputs.all-jobs || (github.event_name != 'pull_request' && needs.changes.outputs.code != 'false')) }}
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 5
     steps:
       - name: Require every part to pass
@@ -689,7 +689,7 @@ jobs:
     needs: changes
     # Skips a pull request that cannot affect Apple's targets (changes.yml) unless all-jobs is set; a failed changes job runs it. The tests that need a live window session run in apple-window instead: some of this pool's instances come up in the first-boot Setup Assistant, which holds activation (#2771).
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (inputs.all-jobs || needs.changes.outputs.apple != 'false') }}
-    runs-on: macos-26
+    runs-on: blacksmith-6vcpu-macos-26
     # At most 25 minutes over 63 runs (pull requests, manual and daily runs and releases, 2026-11-16 to 12-20), before it took the Apple vet from check.yml for pull requests and all-jobs.
     timeout-minutes: 55
     steps:
@@ -890,8 +890,8 @@ jobs:
     needs: changes
     # Never on a pull request: a stress loop on a macOS runner, which the organization's repositories share. Runs in the merge queue, by hand and for a release, and skips a change that cannot affect Apple's targets (changes.yml); a failed changes job runs it.
     if: ${{ !cancelled() && (inputs.all-jobs || (github.event_name != 'pull_request' && needs.changes.outputs.apple != 'false')) }}
-    # GetMac's macOS 26 image, from the 2,000 minutes a month its Open Source Plan gives this repository; to go back, use macos-26.
-    runs-on: getmac-tahoe
+    # The daily run uses GetMac, whose Open Source Plan gives this repository 2,000 macOS minutes a month on two VMs at once. Once they run out a job waits until next month, so pull requests, releases and manual runs, which somebody waits for, never use it.
+    runs-on: ${{ github.event_name == 'schedule' && 'getmac-tahoe' || 'blacksmith-6vcpu-macos-26' }}
     # At most 12 minutes over 44 runs (pull requests, manual and daily runs and releases, 2026-11-16 to 12-20).
     timeout-minutes: 20
     steps:
@@ -932,7 +932,8 @@ jobs:
     needs: changes
     # Runs only in the merge queue, by hand and for a release, never on a pull request: a public repository gets few macOS runners, and pull request runs queued ahead of merge groups made every group time out. Split from the iPad and watchOS share so one slow hosted macos-15 VM neither runs two simulators at once nor crosses the job timeout.
     if: ${{ !cancelled() && (inputs.all-jobs || (github.event_name != 'pull_request' && needs.changes.outputs.apple != 'false')) }}
-    runs-on: macos-15
+    # Not GetMac, as the iPad job: its VMs have no audio output device, without which the sound and video tests fail.
+    runs-on: blacksmith-6vcpu-macos-15
     timeout-minutes: 50
     env:
       # The image's default, Xcode 16.4, links apps against the iOS 18 SDK, and iOS 26 then gives them UIKit's classic look instead of the one apps get from a current Xcode.
@@ -953,7 +954,8 @@ jobs:
           # Booting a simulator on a hosted runner takes from about three to ten minutes, and the three cases run in one package, so go test's default ten-minute limit can end the last case before it starts.
           go tool nsgo test -run '^(TestSimulatorProcessResults|TestIOSSimulatorDevEndToEnd)$' ./cmd/nsgo -- -timeout=25m
           go tool nsgo test -run '^TestIOSDocumentTypesEndToEnd$' ./cmd/nsgo -- -timeout=15m
-          go tool nsgo test -target ios_simulator -timeout 2m -run '^(TestFoldGeometry|TestSplitViewCollapsesIntoOneStack|TestSplitShowsItsColumnsAtAnyWidth|TestSplitTurnsWithItsHiddenColumns|TestSceneReconnectKeepsTheEngine|TestIOSVideoSeekWithSeparateAudio|TestTabBarRetitlesUIKitItemsInPlace|TestTabBarSizeFollowsAttachmentAndPlacement|TestTabBarNativeInsetsFollowPlacement|TestTabBarBadgesNative|TestTabBarIconColorUpdatesInPlace|TestTabBarIconColorNative|TestTabBarKeepsTitlesThroughEmptyBounds|TestTabBarShowsUnselectedTitlesNative|TestRichEditorNativeTouchEditMenu|TestSelectionAreaHandleDragShowsNativeLoupe|TestEditorHandleDragShowsNativeLoupe|TestRichEditorHandleDragShowsNativeLoupe|TestTextLoupeDismissesOnHideAndUnmountNative|TestSelectionAreaLongPressAndSweepShowsNativeLoupe|TestEditorLongPressAndSweepShowsNativeLoupe|TestVoiceOverReachesAPageSheetOverADialog|TestRotationPublishesSizeAndSafeAreaTogether|TestImmersiveIOSSystemBars|TestOpenedDocumentIsAnIndependentCoordinatedCopy|TestOpenedDocumentsRefuseDirectoriesAndMissingFiles|TestSceneOpenedDocumentsStaySeparateFromLinks|TestSceneConnectionDocumentsWaitForTheFirstHandler|TestDirectionMirrorsUIKitControls|TestSingleLineInputKeepsOneLine|TestSingleLineInputKeepsToItsContentBox|TestPinnedAwakeOutlastsTheLastDisplayHold|TestScrolledOutCanvasReleasesItsContentsAndDrawsAgain|TestHiddenScreenReleasesItsContentsAndDrawsAgain|TestZoomableScrollKeepsOffscreenCanvasBackingStore|TestLargeTextAt3xClipsBackingStoreAndFollowsScroll|TestAdaptiveCanvasDrawsAsynchronously|TestStackKeepsItsNavigationBarInPlace|TestStackAsksTheCoreToPop|TestStackFollowsChangesDuringATransition|TestStackHidesTheBarWithItsScreen|TestStackShowsScreensWithoutSliding|TestEmptyHeaderViewsTakeNoBarItem|TestFilledHeaderButtonStandsOutOfTheGlass|TestHeaderViewsStandInTheMiddleOfTheirGlass|TestHeaderSearchAndLargeTitleFollowScrolling)$' ./internal/platform/ios
+          # The whole package: a list of names left two thirds of its tests to rot (#7531). Those that need several scenes or an iPad's width skip here and run in the iPad job.
+          go tool nsgo test -target ios_simulator -timeout 25m ./internal/platform/ios
           go tool nsgo test -target ios_simulator -timeout 1m ./internal/testhost/testdata/websource
           go tool nsgo test -target ios_simulator -timeout 1m ./internal/testhost/testdata/webhistory
           go tool nsgo test -target ios_simulator -timeout 1m ./internal/testhost/testdata/deviceidentity
@@ -961,19 +963,28 @@ jobs:
           go tool nsgo test -target ios_simulator -timeout 1m -run '^(TestKeyCodesFollowPositionsOnIOS|TestInputCommitComposition)$' ./internal/testhost/testdata/keys
           go tool nsgo test -target ios_simulator -timeout 1m ./internal/testhost/testdata/richeditor
           go tool nsgo test -target ios_simulator -timeout 3m -run '^Test(CanvasBackend|IOSCaptureIsSRGB|Apple(Content|Native|Image|Scroll)ClipKeepsOuterDecoration|CanvasAtlas(MatchesDrawImageFrom|Sampling)|CanvasImageTint|CanvasGeometricTextMovesSmoothly|NativeUnderlineClearsDescenders|Style.*)$' ./internal/testhost/testdata/capture
-          go tool nsgo test -target ios_simulator -timeout 1m -run '^Test((Scroll|List)PastItsEndComesBackToIt|NestedScrollDragOwnership)$' ./nsgotest
+          go tool nsgo test -target ios_simulator -timeout 1m -run '^Test(Scroll|List)PastItsEndComesBackToIt$' ./nsgotest
           go tool nsgo test -target ios_simulator -timeout 1m ./internal/testhost/testdata/frameclock
-          go tool nsgo test -target ios_simulator -timeout 2m -run '^(TestPressAtFindsZoomedScrollContent|TestPanEndsAtTheLastOffset|TestPinchReportsScaleAndPhase|TestPressesCountConsecutiveClicks|TestPressReachesTheScreenHeader|TestCollapsedSplitShowsOneColumn)$' ./internal/testhost/testdata/press
+          go tool nsgo test -target ios_simulator -timeout 2m -run '^(TestPressAtFindsZoomedScrollContent|TestScrollToPastTheEndsReportsWhereItStops|TestPanEndsAtTheLastOffset|TestPinchReportsScaleAndPhase|TestPressesCountConsecutiveClicks|TestPressReachesTheScreenHeader|TestCollapsedSplitShowsOneColumn|TestNestedScrollDragOwnership)$' ./internal/testhost/testdata/press
           go tool nsgo test -target ios_simulator -timeout 1m ./internal/testhost/testdata/audio
           go tool nsgo test -target ios_simulator -timeout 1m ./testdata/devtools-geometry
           go tool nsgo test -target ios_simulator -timeout 1m ./internal/testhost/testdata/audiooutput
           go tool nsgo test -target ios_simulator -timeout 2m ./internal/testhost/testdata/shaderpixels
+      - name: Test the iOS backend on iOS 18
+        # UIKit before iOS 26 lays out bars, sheets and split views in its own way, and the steps above run on the newest iOS alone (#7651). A step of this job, with the tests it has built already, costs less than a job of its own.
+        if: ${{ !cancelled() && inputs.all-jobs }}
+        run: |
+          iphone=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key | test("\\.iOS-18-[0-9-]+$"))] | sort_by(.key | split("-") | .[1:] | map(tonumber)) | reverse | map(.value[] | select(.deviceTypeIdentifier | contains("iPhone"))) | first | .udid')
+          # One simulator at a time, as the iPad job.
+          xcrun simctl shutdown all
+          go tool nsgo test -target ios_simulator -device "$iphone" -timeout 25m ./internal/platform/ios
 
   apple-simulator-ipad-watch:
     name: Apple simulator (iPad & watchOS)
     needs: changes
     if: ${{ !cancelled() && (inputs.all-jobs || (github.event_name != 'pull_request' && needs.changes.outputs.apple != 'false')) }}
-    runs-on: macos-15
+    # GetMac on the daily run alone, as apple-stress.
+    runs-on: ${{ github.event_name == 'schedule' && 'getmac-tahoe' || 'blacksmith-6vcpu-macos-15' }}
     # At most 20 minutes over 15 runs (pull requests, manual and daily runs and releases, 2026-11-16 to 12-20).
     timeout-minutes: 30
     env:
@@ -988,8 +999,8 @@ jobs:
         uses: ./.github/actions/setup-go
       - name: Test iPad and watchOS simulator suites
         run: |
-          # An iPhone shows one scene at a time, so the tests of several run on an iPad: the newest iOS runtime's first.
-          ipad=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key | contains("iOS"))] | sort_by(.key | split("-") | .[1:] | map(tonumber)) | reverse | map(.value[] | select(.deviceTypeIdentifier | contains("iPad"))) | first | .udid')
+          # An iPhone shows one scene at a time, so the tests of several run on an iPad: the newest iOS runtime's first. An image may hold a runtime for one device alone, whose name ends in the device's, not a version.
+          ipad=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key | test("\\.iOS-[0-9-]+$"))] | sort_by(.key | split("-") | .[1:] | map(tonumber)) | reverse | map(.value[] | select(.deviceTypeIdentifier | contains("iPad"))) | first | .udid')
           # The release run timed out after launch in the first test to open a second scene on a freshly booted iPad (#2431).
           # Budget that cold multi-scene test separately; the other iPad tests still get one minute.
           go tool nsgo test -target ios_simulator -device "$ipad" -timeout 2m -run '^TestScenesShowTreesOfTheirOwn$' ./internal/platform/ios
@@ -1006,7 +1017,7 @@ jobs:
   apple-simulator:
     needs: [changes, apple-simulator-iphone, apple-simulator-ipad-watch]
     if: ${{ !cancelled() && (inputs.all-jobs || (github.event_name != 'pull_request' && needs.changes.outputs.apple != 'false')) }}
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 5
     steps:
       - name: Require every part to pass
@@ -1047,7 +1058,7 @@ jobs:
     # It runs when the changes job fails, and skips a docs-only change and one whose every file belongs to another platform (changes.yml) unless all-jobs is set.
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (inputs.all-jobs || (needs.changes.outputs.code != 'false' && needs.changes.outputs.windows != 'false')) }}
     # NSGO_WINDOWS_RUNNER=cirun-windows moves this job to a GCP Spot VM defined in nsgo-dev/.cirun, whose image has the Japanese, Chinese and Korean input methods and runs the runner in a logged-on desktop session.
-    runs-on: ${{ vars.NSGO_WINDOWS_RUNNER && format('{0}--{1}', vars.NSGO_WINDOWS_RUNNER, github.run_id) || 'windows-2025' }}
+    runs-on: ${{ vars.NSGO_WINDOWS_RUNNER && format(startsWith(vars.NSGO_WINDOWS_RUNNER, 'cirun-') && '{0}--{1}' || '{0}', vars.NSGO_WINDOWS_RUNNER, github.run_id) || 'windows-2025' }}
     # A hosted runner spends about 13 minutes testing, and 25 to 43 more (a median of about 35, and once past the timeout) installing the input methods from Windows Update, so on a hosted runner it skips them on pull requests and runs them in the merge queue when the change can affect IME composition (changes.yml's windows_ime), for all-jobs, and on manual runs. A Cirun VM has them in its image, takes about 13 minutes in all and always runs the IME tests.
     timeout-minutes: 60
     steps:
@@ -1082,11 +1093,14 @@ jobs:
           downloads: 'true'
       - name: Make sure the desktop shell runs
         if: ${{ vars.NSGO_WINDOWS_RUNNER != '' }}
-        # WebView2 cannot make a web view in a session without explorer.exe (HRESULT 0x80070490), and on the Cirun VM explorer.exe sometimes crashes (0xc0000409) as the runner's autologon starts it and nothing starts it again (#4219).
+        # WebView2 cannot make a web view in a session without explorer.exe (HRESULT 0x80070490), and on the Cirun VM explorer.exe sometimes crashes (0xc0000409) as the runner's autologon starts it and nothing starts it again (#4219). There the first logon left the package MicrosoftWindows.Client.Core unregistered for the user, without which every explorer.exe crashes, so this registers the three packages Microsoft names for it (https://support.microsoft.com/help/5072911) before starting one.
         shell: pwsh
         run: |
           if (Get-Process explorer -ErrorAction SilentlyContinue) { exit 0 }
           Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Id = 1000 } -MaxEvents 20 -ErrorAction SilentlyContinue | Where-Object { $_.Message -match 'explorer\.exe' } | ForEach-Object { "explorer.exe crashed at $($_.TimeCreated.ToString('o')): $(($_.Message -split "`n" | Where-Object { $_ -match 'Exception code' }) -join '')" }
+          foreach ($package in 'MicrosoftWindows.Client.CBS_cw5n1h2txyewy', 'Microsoft.UI.Xaml.CBS_8wekyb3d8bbwe', 'MicrosoftWindows.Client.Core_cw5n1h2txyewy') {
+            powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Add-AppxPackage -Register -Path 'C:\Windows\SystemApps\$package\appxmanifest.xml' -DisableDevelopmentMode"
+          }
           for ($attempt = 1; $attempt -le 3; $attempt++) {
             Start-Process explorer.exe
             Start-Sleep -Seconds 15
@@ -1119,7 +1133,7 @@ jobs:
       - name: Test native Windows rendering, discovery, DevTools and window state
         shell: bash
         run: |
-          "$NSGO" test -target windows -run '^(TestCanvasBackend|TestNativeUnderlineClearsDescenders|TestImageSampling|TestCanvasAtlasSampling|TestCanvasGeometricText(MovesSmoothly|KeepsPaints)|TestStyle.*)$' ./internal/testhost/testdata/capture
+          "$NSGO" test -target windows -run '^(TestCanvasBackend|TestNativeUnderlineClearsDescenders|TestImageSampling|TestNestedOffscreenImage|TestCanvasAtlas(AsOne|Sampling)|TestCanvasImageSize(Shaded)?|TestCanvasGeometricText(MovesSmoothly|KeepsPaints)|TestStyle.*)$' ./internal/testhost/testdata/capture
           "$NSGO" test -target windows -timeout 1m ./internal/testhost/testdata/discovery
           "$NSGO" test -target windows -timeout 1m ./testdata/devtools-geometry
           "$NSGO" test -target windows -run '^(TestWindowStateReadsNativeVisibility|TestWindowOpensMaximized|TestWindowOpensWithHiddenTitleBar|TestAppScopeCleanup(MainWindow|PanelOnly))$' ./internal/testhost/testdata/windowstate
@@ -1130,7 +1144,7 @@ jobs:
         run: |
           tests=$(grep -ho '^func Test[A-Za-z0-9_]*' internal/platform/windows/logic_test.go internal/platform/windows/*_logic_test.go | sed 's/^func //' | paste -sd '|')
           "$NSGO" test -run "^($tests)\$" ./internal/platform/windows -- -count=1
-          "$NSGO" test -run '^(TestD3D11HeadlessHardwareAdapter|TestStartupTaskRejectsUnpackaged|TestCanvasImageCacheByteBudgetAndReconfiguration|TestShaderViewsKeepOnlyTheirImages|TestShaderTextureCacheBoundsLRUPinsAndRelease|TestReadLegacyPreferences|TestCanvasImageTint|TestCanvasCompositeInClip|TestPartialRedrawOverGlassMatchesWholeFrame|TestCanvasAtlasDrawsLikeImages|TestPointerLockKeepsRawMouseRegistration|TestNetworkMonitorReadsNetworkListManager)$' ./internal/platform/windows -- -count=1
+          "$NSGO" test -run '^(TestD3D11HeadlessHardwareAdapter|TestStartupTaskRejectsUnpackaged|TestCanvasImageCacheByteBudgetAndReconfiguration|TestShaderViewsKeepOnlyTheirImages|TestShaderTextureCacheBoundsLRUPinsAndRelease|TestReadLegacyPreferences|TestCanvasImage(Size|Tint)|TestCanvasCompositeInClip|TestPartialRedrawOverGlassMatchesWholeFrame|TestCanvasAtlas(AsOne|DrawsLikeImages)|TestPointerLockKeepsRawMouseRegistration|TestNetworkMonitorReadsNetworkListManager)$' ./internal/platform/windows -- -count=1
           "$NSGO" test -run '^(TestWICWebPDecode|TestWICWebPAnimationBlendingAndDisposal)$' ./internal/platform/windows
           "$NSGO" test -run '^TestD3D' ./internal/platform/windows -- -count=1
           "$NSGO" test -trace -run '^TestWindowsAudio' ./internal/platform/windows
@@ -1150,10 +1164,12 @@ jobs:
           "$NSGO" test -run '^TestVideoControlsReportAndHoldPlayback$' ./internal/platform/windows
           "$NSGO" test -run '^(TestRefFocusUsesNativeKeyboardStops|TestNativeLabeledByProvider)$' ./internal/platform/windows
           "$NSGO" test -run '^TestRichEditResumesTypingAfterReadonly$' ./internal/platform/windows
+          "$NSGO" test -run '^TestScrolledEditorDrawsUnderItsPadding$' ./internal/platform/windows -- -count=1
+          "$NSGO" test -run '^TestRichEditTextAlphaAndColorEmoji$' ./internal/platform/windows
           "$NSGO" test -run '^(TestFirstClickInAFieldKeepsItsScroll|TestClickInASelectionReportsTheCaret|TestPageKeysMoveThroughAMultilineField|TestFocusingAnInputClearsTheTextSelection|TestWheelReachesTheLastEmptyLine|TestClipboardLinesAreWindowsLines|TestInputMenuKeyOpensInTheField|TestInputTextFollowsTheWindowsScale)$' ./internal/platform/windows
           "$NSGO" test -run '^(TestNativeClipboardItems|TestNativeClipboardFiles)$' ./internal/platform/windows
           "$NSGO" test -run '^TestOwnedWindowsFollowVisibility$' ./internal/platform/windows -- -count=1
-          "$NSGO" test -run '^(TestMenuAttachesAndFreesHBITMAPs|TestDialogFiltersHandleNUL|TestSelectionAreaSelectsAcrossTexts|TestClosingAWindowReleasesItsViews|TestRichEditScrollToAndScrollbar|TestDrawnFieldEditsSelectsAndIsCovered|TestHoverFollowsThePointerOverDragAreas)$' ./internal/platform/windows -- -count=1
+          "$NSGO" test -run '^(TestMenuAttachesAndFreesHBITMAPs|TestDialogFiltersHandleNUL|TestSelectionAreaSelectsAcrossTexts|TestScreenPixelsUncoverTheWindow|TestClosingAWindowReleasesItsViews|TestRichEditScrollToAndScrollbar|TestDrawnFieldEditsSelectsAndIsCovered|TestHoverFollowsThePointerOverDragAreas)$' ./internal/platform/windows -- -count=1
           "$NSGO" test -run '^TestWindowsPublishesAndClearsNowPlaying$' ./internal/platform/windows
           "$NSGO" test -run '^TestConsumedAltChordKeepsMenusClosed$' ./internal/platform/windows
           "$NSGO" test -run '^(TestSetForcedUILanguageUpdatesThreadPreferred|TestWindowsBiometricAuthenticateFlow|TestTransparentPanelClippedGlassLive|TestRichEditNativeEditingUndoMaskingScrollAndDraw|TestRichEditFirstLineMatchesTextBaseline|TestLinkTextSelects|TestPrimaryQuitTearsDownSecondaryWindowsPanelTrayAndMainGfx|TestTSFCompositionReachesField)$' ./internal/platform/windows -- -count=1

@@ -30,7 +30,7 @@ type Capability struct {
 	Origin   Origin
 }
 
-// State is the updater's latest knowledge. Reading Status in a binding tracks changes. AutomaticChecks and AutomaticDownloads are the user's choices (SetAutomaticChecks, SetAutomaticDownloads), else the app's defaults (Config.Schedule, nsgo.yaml's updates). Channel is the release channel the user opted into (SetChannel), "" for the default stream. Available is the newer release the last check found, its Version "" for none, and Releases those since the running version, newest first, Available first, as Update has them, their notes in the language the app shows, and Markdown once LoadNotes read a file of them. Phase, Loaded and Total follow an in-app update that downloads and installs on Linux, Windows, macOS and Android (Download, Install).
+// State is the updater's latest knowledge. Reading Status in a binding tracks changes. AutomaticChecks and AutomaticDownloads are the user's choices (SetAutomaticChecks, SetAutomaticDownloads), else the app's defaults (Config.Schedule, nsgo.yaml's updates). Channel is the release channel the user opted into (SetChannel), "" for the default stream. Available is the newer release the last check found, its Version "" for none, and Releases those since the running version, newest first, Available first, as Update has them, their notes in the language the app shows, and Markdown once LoadNotes read a file of them. Checking is true while a check runs, from the call of Check, CheckInBackground, CheckDaily or Find until its answer, for a button to show as busy. Phase, Loaded and Total follow an in-app update that downloads and installs on Linux, Windows, macOS and Android (Download, Install).
 type State struct {
 	Capability                          Capability
 	AutomaticChecks, AutomaticDownloads bool
@@ -38,6 +38,7 @@ type State struct {
 	Available                           Release
 	Releases                            []Release
 	LastCheck                           time.Time
+	Checking                            bool
 	Phase                               Phase
 	Loaded, Total                       int64
 }
@@ -61,13 +62,14 @@ const lastCheckKey = "last-check"
 const channelKey = "channel"
 const rolloutKey = "rollout-id"
 const migratedKey = "migrated"
+const skippedKey = "skipped-version"
 
 // Status returns tracked state and preferences, without checking for updates.
 func Status(cx *core.Scope) State {
 	s := core.UpdaterStatus(cx)
 	result := State{Capability: CapabilityOf(cx), AutomaticChecks: s.AutomaticChecks,
 		AutomaticDownloads: s.AutomaticDownloads, Channel: s.Channel, Releases: releasesOf(cx, s.Releases), LastCheck: s.LastCheck,
-		Phase: s.Phase, Loaded: s.Loaded, Total: s.Total}
+		Checking: s.Checking, Phase: s.Phase, Loaded: s.Loaded, Total: s.Total}
 	if len(result.Releases) > 0 {
 		result.Available = result.Releases[0]
 	}
@@ -105,6 +107,24 @@ func Status(cx *core.Scope) State {
 }
 
 // SetAutomaticChecks persists the user's choice in the updater's private partition, which the daily schedule reads; a browser or a mini program's host, which keeps its own preferences, takes it itself.
+// skippedVersion is the version the user chose not to be offered again in
+// background checks, "" for none.
+func skippedVersion(cx *core.Scope) string {
+	value, _ := scheduleStorage(cx).GetItem(skippedKey)
+	return value
+}
+
+// skipVersion remembers version as the one background checks skip, so they
+// keep quiet about it while a check the user asks for still offers it.
+func skipVersion(cx *core.Scope, version string) {
+	if version == "" {
+		return
+	}
+	if err := scheduleStorage(cx).SetItem(skippedKey, version); err != nil {
+		logging.Errorf("updater: %v", err)
+	}
+}
+
 func SetAutomaticChecks(cx *core.Scope, on bool) {
 	s := core.UpdaterStatus(cx)
 	if s.Managed != ManagedSelf && s.Managed != ManagedPage {
@@ -193,7 +213,7 @@ func rolloutID(cx *core.Scope) uint32 {
 	return id
 }
 
-// SetAutomaticDownloads persists the user's choice of whether a check in the background downloads what it finds without asking: Linux, Windows and macOS then install it as the app quits (InstallOnQuit), and Android, whose installer the user confirms, offers to install it. Copies that download nothing, which report it false, ignore it.
+// SetAutomaticDownloads persists the user's choice of whether a check in the background downloads what it finds without asking: Linux, Windows and macOS then install it as the app quits (InstallOnQuit), and Android, whose installer the user confirms, offers to install it. Turning it off skips an install on quit that a background download registered and leaves the staged package for Download and Install; an explicit InstallOnQuit stays. Copies that download nothing, which report it false, ignore it.
 func SetAutomaticDownloads(cx *core.Scope, on bool) {
 	s := core.UpdaterStatus(cx)
 	switch {

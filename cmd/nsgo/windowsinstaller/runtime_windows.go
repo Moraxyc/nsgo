@@ -116,6 +116,9 @@ func Run(m Manifest) int {
 				if err := removeAppData(os.Getenv("APPDATA"), m); err != nil {
 					return err
 				}
+				if err := removeCacheData(os.Getenv("LOCALAPPDATA"), m); err != nil {
+					return err
+				}
 				if err := shortcuts(m, dir, false, true); err != nil {
 					return err
 				}

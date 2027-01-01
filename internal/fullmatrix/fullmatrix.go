@@ -1,6 +1,8 @@
 // Package fullmatrix decides which targets and build tags a run of NSGo's tests and of nsgo check builds besides this machine's own.
 //
 // By default a run builds this machine's GOOS and GOARCH with the default tags alone, so it compiles core and its dependents once, in CI's platform jobs as on a laptop. A test that builds for another target, with other tags or in a module of its own says so with Needs, or asks Builds for each build, and runs only where NSGO_FULL_MATRIX names what it builds: 1 or all for everything, or a list such as js/wasm,android,tags. CI hands each to the job that covers it, which also sets NSGO_FULL_MATRIX_ONLY so its tests run there alone and nowhere twice.
+//
+// Inputs has go test's cache see the sources of what such a test builds.
 package fullmatrix
 
 import (

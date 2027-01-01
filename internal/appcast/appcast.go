@@ -65,13 +65,32 @@ func stripBuildMetadata(v string) string {
 // Compare orders versions a and b: -1, 0 or 1.
 // SemVer build metadata ("+...") is ignored per SemVer 2.0.0 §10.
 func Compare(a, b string) int {
-	ra, rb := runs(stripBuildMetadata(a)), runs(stripBuildMetadata(b))
-	for i := 0; i < len(ra) && i < len(rb); i++ {
-		x, y := ra[i], rb[i]
+	a, b = stripBuildMetadata(a), stripBuildMetadata(b)
+	for {
+		x, restA, okA := nextRun(a)
+		y, restB, okB := nextRun(b)
+		if !okA && !okB {
+			return 0
+		}
+		if !okA {
+			if y.kind == runText {
+				return 1
+			}
+			return -1
+		}
+		if !okB {
+			if x.kind == runText {
+				return -1
+			}
+			return 1
+		}
+		a, b = restA, restB
 		if x.kind == y.kind {
-			c := strings.Compare(x.text, y.text)
+			var c int
 			if x.kind == runNumber {
 				c = compareNumbers(x.text, y.text)
+			} else {
+				c = strings.Compare(x.text, y.text)
 			}
 			if c != 0 {
 				return c
@@ -89,24 +108,16 @@ func Compare(a, b string) int {
 			return -1
 		}
 	}
-	switch {
-	case len(ra) > len(rb):
-		if ra[len(rb)].kind == runText {
-			return -1
-		}
-		return 1
-	case len(rb) > len(ra):
-		if rb[len(ra)].kind == runText {
-			return 1
-		}
-		return -1
-	}
-	return 0
 }
 
 // compareNumbers orders runs of digits by their values, however long.
 func compareNumbers(a, b string) int {
-	a, b = strings.TrimLeft(a, "0"), strings.TrimLeft(b, "0")
+	for len(a) > 0 && a[0] == '0' {
+		a = a[1:]
+	}
+	for len(b) > 0 && b[0] == '0' {
+		b = b[1:]
+	}
 	if len(a) != len(b) {
 		if len(a) > len(b) {
 			return 1
@@ -129,35 +140,40 @@ type run struct {
 	text string
 }
 
-// runs splits a version into its runs; spaces separate them and are
-// dropped.
-func runs(v string) []run {
-	var out []run
-	kindOf := func(r rune) (runKind, bool) {
-		switch {
-		case r >= '0' && r <= '9':
-			return runNumber, true
-		case r == '.':
-			return runPeriod, true
-		case r == ' ' || r == '\t' || r == '\n' || r == '\r':
-			return 0, false
-		}
-		return runText, true
+func isRunSpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r'
+}
+
+// nextRun returns the next run from v and the remaining suffix; spaces
+// separate runs and are dropped.
+func nextRun(v string) (run, string, bool) {
+	i := 0
+	for i < len(v) && isRunSpace(v[i]) {
+		i++
 	}
-	start, last, open := 0, runKind(0), false
-	for i, r := range v {
-		k, ok := kindOf(r)
-		// Each period is a run of its own, as Sparkle's.
-		if open && (!ok || k != last || k == runPeriod) {
-			out = append(out, run{last, v[start:i]})
-			open = false
-		}
-		if ok && !open {
-			start, last, open = i, k, true
-		}
+	if i >= len(v) {
+		return run{}, "", false
 	}
-	if open {
-		out = append(out, run{last, v[start:]})
+	c := v[i]
+	if c == '.' {
+		return run{runPeriod, v[i : i+1]}, v[i+1:], true
 	}
-	return out
+	if c >= '0' && c <= '9' {
+		start := i
+		i++
+		for i < len(v) && v[i] >= '0' && v[i] <= '9' {
+			i++
+		}
+		return run{runNumber, v[start:i]}, v[i:], true
+	}
+	start := i
+	i++
+	for i < len(v) {
+		b := v[i]
+		if (b >= '0' && b <= '9') || b == '.' || isRunSpace(b) {
+			break
+		}
+		i++
+	}
+	return run{runText, v[start:i]}, v[i:], true
 }

@@ -61,6 +61,7 @@ core.View{
 
 - L'altra app copia i file; `DragFilesMove` le permette di spostarli.
 - `OnDragFilesEnd` riporta `core.DragCopied`, `DragMoved`, `DragLinked` o `DragCancelled`.
-- Telefoni e web lo ignorano.
+- Su iOS il trascinamento inizia tenendo premuta la vista e spostandola; l'altra app copia sempre, e `IOS.LoadDragFile` scrive un file solo quando lei lo chiede.
+- Android e il web lo ignorano.
 
 Testalo con `app.DragFilesOut("id:recording", core.DragCopied)`.

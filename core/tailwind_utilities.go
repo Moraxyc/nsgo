@@ -77,6 +77,10 @@ func (t *tailwindTheme) keyword(u string) (classDecl, bool) {
 		return declPointerEventsNone, true
 	case "pointer-events-auto":
 		return declPointerEventsAuto, true
+	case "pointer-events-box-none":
+		// NSH's class, not Tailwind's: the view lets the pointer through to
+		// what is under it, and the views inside it take it.
+		return declPointerEventsBox, true
 	case "space-x-reverse":
 		return declSpaceXReverse, true
 	case "space-y-reverse":
@@ -98,13 +102,14 @@ func (t *tailwindTheme) keyword(u string) (classDecl, bool) {
 		case "transition-transform":
 			props = TransitionTransform
 		}
+		dur, curve := t.duration, t.curve
 		return func(s *Style, _ *classProps, _ *classEnv) {
 			s.Transition.Properties = props
 			if s.Transition.Duration == 0 {
-				s.Transition.Duration = t.duration
+				s.Transition.Duration = dur
 			}
 			if s.Transition.Easing == (Curve{}) {
-				s.Transition.Easing = t.curve
+				s.Transition.Easing = curve
 			}
 		}, true
 	case "transition-none":
@@ -181,6 +186,7 @@ var (
 	declLineClampNone     classDecl = func(s *Style, _ *classProps, _ *classEnv) { s.NumberOfLines = NoLineLimit }
 	declPointerEventsNone classDecl = func(s *Style, _ *classProps, _ *classEnv) { s.PointerEvents = PointerEventsNone }
 	declPointerEventsAuto classDecl = func(s *Style, _ *classProps, _ *classEnv) { s.PointerEvents = PointerEventsOn }
+	declPointerEventsBox  classDecl = func(s *Style, _ *classProps, _ *classEnv) { s.PointerEvents = PointerEventsBoxNone }
 	declSpaceXReverse     classDecl = func(_ *Style, p *classProps, _ *classEnv) { p.reverseX = true }
 	declSpaceYReverse     classDecl = func(_ *Style, p *classProps, _ *classEnv) { p.reverseY = true }
 	declTransitionNone    classDecl = func(s *Style, _ *classProps, _ *classEnv) { s.Transition = Transition{} }
@@ -724,8 +730,9 @@ func initUtilityFamilies() {
 		{"tracking-", true, (*tailwindTheme).trackingDecl},
 		{"indent-", false, func(t *tailwindTheme, v string, _ bool) (classDecl, bool) {
 			if name, ok := token(v); ok {
+				rem := t.rem
 				return func(s *Style, _ *classProps, env *classEnv) {
-					if p, ok := t.tokenLength(env, name); ok && p >= 0 {
+					if p, ok := tokenLengthWithRem(rem, env, name); ok && p >= 0 {
 						s.TextIndent = p
 					}
 				}, true
@@ -1216,8 +1223,9 @@ func (t *tailwindTheme) sizeDecl(v string, axis byte, set func(s *Style, l Lengt
 		return func(s *Style, _ *classProps, env *classEnv) { set(s, Pt(env.window.Height)) }, true
 	}
 	if name, ok := token(v); ok {
+		rem := t.rem
 		return func(s *Style, _ *classProps, env *classEnv) {
-			if p, ok := t.tokenLength(env, name); ok && p >= 0 {
+			if p, ok := tokenLengthWithRem(rem, env, name); ok && p >= 0 {
 				set(s, Pt(p))
 			}
 		}, true
@@ -1628,13 +1636,14 @@ func (t *tailwindTheme) transitionDecl(v string, _ bool) (classDecl, bool) {
 	if props == 0 {
 		return set1(func(s *Style) { s.Transition = Transition{} }), false
 	}
+	dur, curve := t.duration, t.curve
 	return set1(func(s *Style) {
 		s.Transition.Properties = props
 		if s.Transition.Duration == 0 {
-			s.Transition.Duration = t.duration
+			s.Transition.Duration = dur
 		}
 		if s.Transition.Easing == (Curve{}) {
-			s.Transition.Easing = t.curve
+			s.Transition.Easing = curve
 		}
 	}), false
 }
@@ -1791,7 +1800,7 @@ func (t *tailwindTheme) font(v string, _ bool) (classDecl, bool) {
 			tokName := "font-" + v
 			reads := t.hasFontToken(tokName)
 			return func(s *Style, _ *classProps, env *classEnv) {
-				if tf, ok := t.tokenFont(env, tokName); ok {
+				if tf, ok := tokenFontEnv(env, tokName); ok {
 					s.FontFamily = tf
 					return
 				}
@@ -1809,28 +1818,29 @@ func (t *tailwindTheme) font(v string, _ bool) (classDecl, bool) {
 		return set1(func(s *Style) { s.FontFamily = strings.Trim(a, `'"`) }), false
 	}
 	if hint, name, ok := typedToken(v); ok {
+		rem := t.rem
 		switch hint {
 		case "number", "weight":
 			return func(s *Style, _ *classProps, env *classEnv) {
-				if n, ok := t.tokenNumber(env, name); ok && n.value > 0 {
+				if n, ok := tokenNumberWithRem(rem, env, name); ok && n.value > 0 {
 					s.FontWeight = FontWeight(min(max(n.value, 1), 1000))
 				}
 			}, true
 		case "family-name":
 			return func(s *Style, _ *classProps, env *classEnv) {
-				if f, ok := t.tokenFont(env, name); ok {
+				if f, ok := tokenFontEnv(env, name); ok {
 					s.FontFamily = f
 				}
 			}, true
 		case "":
 			return func(s *Style, _ *classProps, env *classEnv) {
-				if strings.HasPrefix(name, "font-weight-") || (!isFontFamilyToken(name) && t.hasTokenNumberInEnv(env, name)) {
-					if n, ok := t.tokenNumber(env, name); ok && n.value > 0 {
+				if strings.HasPrefix(name, "font-weight-") || (!isFontFamilyToken(name) && hasTokenNumberWithRem(rem, env, name)) {
+					if n, ok := tokenNumberWithRem(rem, env, name); ok && n.value > 0 {
 						s.FontWeight = FontWeight(min(max(n.value, 1), 1000))
 					}
 					return
 				}
-				if f, ok := t.tokenFont(env, name); ok {
+				if f, ok := tokenFontEnv(env, name); ok {
 					s.FontFamily = f
 				}
 			}, true
@@ -1860,9 +1870,10 @@ func (t *tailwindTheme) textDecl(v string, _ bool) (classDecl, bool) {
 		sizeToken := "text-" + name
 		lhToken := "text-" + name + "--line-height"
 		reads := t.hasTokenNumber(sizeToken) || (!hasLead && t.hasTokenNumber(lhToken))
+		rem := t.rem
 		return func(s *Style, p *classProps, env *classEnv) {
 			size := sz.size
-			if n, ok := t.tokenNumber(env, sizeToken); ok && n.value >= 0 {
+			if n, ok := tokenNumberWithRem(rem, env, sizeToken); ok && n.value >= 0 {
 				size = Points(n.value)
 			}
 			s.FontSize = size
@@ -1871,7 +1882,7 @@ func (t *tailwindTheme) textDecl(v string, _ bool) (classDecl, bool) {
 			if hasLead {
 				s.LineHeight, s.LineHeightMultiple, s.LineHeightEm = exact, multiple, em
 			} else if !p.leading {
-				if lh, ok := t.tokenNumber(env, lhToken); ok && lh.value >= 0 {
+				if lh, ok := tokenNumberWithRem(rem, env, lhToken); ok && lh.value >= 0 {
 					if lh.isUnitless() {
 						s.LineHeight, s.LineHeightMultiple, s.LineHeightEm = 0, lh.value, 0
 					} else {
@@ -1892,8 +1903,9 @@ func (t *tailwindTheme) textDecl(v string, _ bool) (classDecl, bool) {
 		}
 	}
 	if name, ok := token(v); ok && strings.HasPrefix(v, "(length:") {
+		rem := t.rem
 		return func(s *Style, _ *classProps, env *classEnv) {
-			if p, ok := t.tokenLength(env, name); ok {
+			if p, ok := tokenLengthWithRem(rem, env, name); ok {
 				s.FontSize = p
 			}
 		}, true
@@ -2039,16 +2051,16 @@ func (t *tailwindTheme) hasTokenNumber(name string) bool {
 	return ok && n.value >= 0
 }
 
-func (t *tailwindTheme) hasTokenNumberInEnv(env *classEnv, name string) bool {
+func hasTokenNumberWithRem(rem Points, env *classEnv, name string) bool {
 	if env == nil {
 		return false
 	}
-	_, ok := t.tokenNumber(env, name)
+	_, ok := tokenNumberWithRem(rem, env, name)
 	return ok
 }
 
-// tokenNumber resolves a numeric/length token name in env (host over theme).
-func (t *tailwindTheme) tokenNumber(env *classEnv, name string) (tokenNumber, bool) {
+// tokenNumberWithRem resolves a numeric/length token name in env (host over theme).
+func tokenNumberWithRem(rem Points, env *classEnv, name string) (tokenNumber, bool) {
 	if env == nil {
 		return tokenNumber{}, false
 	}
@@ -2056,7 +2068,29 @@ func (t *tailwindTheme) tokenNumber(env *classEnv, name string) (tokenNumber, bo
 	if !ok {
 		return tokenNumber{}, false
 	}
-	return evalTokenNumber(raw, t.rem, env.theme.tokenLookup(env.hostColors.tokens))
+	return evalTokenNumber(raw, rem, env.theme.tokenLookup(env.hostColors.tokens))
+}
+
+func tokenLengthWithRem(rem Points, env *classEnv, name string) (Points, bool) {
+	if env == nil {
+		return 0, false
+	}
+	if n, ok := tokenNumberWithRem(rem, env, name); ok {
+		return Points(n.value), true
+	}
+	if name == "radius" && env.theme != nil {
+		return env.theme.Radius, true
+	}
+	return 0, false
+}
+
+func (t *tailwindTheme) hasTokenNumberInEnv(env *classEnv, name string) bool {
+	return hasTokenNumberWithRem(t.rem, env, name)
+}
+
+// tokenNumber resolves a numeric/length token name in env (host over theme).
+func (t *tailwindTheme) tokenNumber(env *classEnv, name string) (tokenNumber, bool) {
+	return tokenNumberWithRem(t.rem, env, name)
 }
 
 func (t *tailwindTheme) hasFontToken(name string) bool {
@@ -2074,7 +2108,7 @@ func (t *tailwindTheme) hasFontToken(name string) bool {
 	return false
 }
 
-func (t *tailwindTheme) tokenFont(env *classEnv, name string) (string, bool) {
+func tokenFontEnv(env *classEnv, name string) (string, bool) {
 	if env == nil || !isFontFamilyToken(name) && strings.HasPrefix(name, "font-weight-") {
 		return "", false
 	}
@@ -2092,19 +2126,14 @@ func (t *tailwindTheme) tokenFont(env *classEnv, name string) (string, bool) {
 	return "", false
 }
 
+func (t *tailwindTheme) tokenFont(env *classEnv, name string) (string, bool) {
+	return tokenFontEnv(env, name)
+}
+
 // tokenLength resolves token name in env, false when the theme has no
 // such length.
 func (t *tailwindTheme) tokenLength(env *classEnv, name string) (Points, bool) {
-	if env == nil {
-		return 0, false
-	}
-	if n, ok := t.tokenNumber(env, name); ok {
-		return Points(n.value), true
-	}
-	if name == "radius" && env.theme != nil {
-		return env.theme.Radius, true
-	}
-	return 0, false
+	return tokenLengthWithRem(t.rem, env, name)
 }
 
 var (
@@ -2191,8 +2220,9 @@ func (t *tailwindTheme) rounded(v string, _ bool) (classDecl, bool) {
 		return nil, false
 	}
 	if name, ok := token(size); ok {
+		rem := t.rem
 		return func(s *Style, _ *classProps, env *classEnv) {
-			if r, ok := t.tokenLength(env, name); ok {
+			if r, ok := tokenLengthWithRem(rem, env, name); ok {
 				setCorners(s, which, r, physical && env.rtl)
 			}
 		}, true
@@ -2211,9 +2241,10 @@ func (t *tailwindTheme) rounded(v string, _ bool) (classDecl, bool) {
 		t.sawStep = true
 		tokName := "radius-" + step
 		reads := t.hasTokenNumber(tokName)
+		rem := t.rem
 		return func(s *Style, _ *classProps, env *classEnv) {
 			r := defR
-			if n, ok := t.tokenNumber(env, tokName); ok && n.value >= 0 {
+			if n, ok := tokenNumberWithRem(rem, env, tokName); ok && n.value >= 0 {
 				r = Points(n.value)
 			}
 			setCorners(s, which, r, physical && env.rtl)

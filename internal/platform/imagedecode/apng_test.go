@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"hash/crc32"
 	"image"
 	"image/color"
 	"image/png"
@@ -32,11 +33,11 @@ func buildTestAPNG(t *testing.T) []byte {
 		}
 		var ihdr, idat []byte
 		for _, ch := range chunks {
-			switch ch.typ {
+			switch ch.Type {
 			case "IHDR":
-				ihdr = ch.data
+				ihdr = ch.Data
 			case "IDAT":
-				idat = append(idat, ch.data...)
+				idat = append(idat, ch.Data...)
 			}
 		}
 		return ihdr, idat
@@ -96,7 +97,15 @@ func TestDecodeAPNG(t *testing.T) {
 	}
 }
 
-func encodeSolidPNG(t *testing.T, w, h int, c color.NRGBA) ([]byte, []byte) {
+func writePNGChunk(b *bytes.Buffer, typ string, data []byte) {
+	b.Write(binary.BigEndian.AppendUint32(nil, uint32(len(data))))
+	start := b.Len()
+	b.WriteString(typ)
+	b.Write(data)
+	b.Write(binary.BigEndian.AppendUint32(nil, crc32.ChecksumIEEE(b.Bytes()[start:])))
+}
+
+func encodeSolidPNG(t testing.TB, w, h int, c color.NRGBA) ([]byte, []byte) {
 	t.Helper()
 	im := image.NewNRGBA(image.Rect(0, 0, w, h))
 	for y := range h {
@@ -114,11 +123,11 @@ func encodeSolidPNG(t *testing.T, w, h int, c color.NRGBA) ([]byte, []byte) {
 	}
 	var ihdr, idat []byte
 	for _, ch := range chunks {
-		switch ch.typ {
+		switch ch.Type {
 		case "IHDR":
-			ihdr = ch.data
+			ihdr = ch.Data
 		case "IDAT":
-			idat = append(idat, ch.data...)
+			idat = append(idat, ch.Data...)
 		}
 	}
 	return ihdr, idat

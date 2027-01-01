@@ -3,7 +3,6 @@ package web
 import (
 	"bytes"
 	"encoding/binary"
-	"go/constant"
 	"strings"
 	"testing"
 	"time"
@@ -94,6 +93,10 @@ func TestWebGPUDescriptorMappings(t *testing.T) {
 		{driver.GPUFormatBC7RGBAUnormSRGB, "bc7-rgba-unorm-srgb"},
 		{driver.GPUFormatBC6HRGBUfloat, "bc6h-rgb-ufloat"},
 		{driver.GPUFormatBC6HRGBFloat, "bc6h-rgb-float"},
+		{driver.GPUFormatBC4RUnorm, "bc4-r-unorm"},
+		{driver.GPUFormatBC5RGUnorm, "bc5-rg-unorm"},
+		{driver.GPUFormatEACR11Unorm, "eac-r11unorm"},
+		{driver.GPUFormatEACRG11Unorm, "eac-rg11unorm"},
 		{driver.GPUFormatETC2RGB8Unorm, "etc2-rgb8unorm"},
 		{driver.GPUFormatETC2RGB8UnormSRGB, "etc2-rgb8unorm-srgb"},
 		{driver.GPUFormatETC2RGBA8Unorm, "etc2-rgba8unorm"},
@@ -256,7 +259,7 @@ func samplePipelineIR() *shaderir.Program {
 										Exprs: []shaderir.Expr{
 											{Type: shaderir.BuiltinFuncExpr, BuiltinFunc: shaderir.Vec4F},
 											{Type: shaderir.LocalVariable, Index: 0},
-											{Type: shaderir.NumberExpr, Const: constant.MakeFloat64(1.0)},
+											{Type: shaderir.NumberExpr, Const: shaderir.MakeFloat64(1.0)},
 										},
 									},
 								},

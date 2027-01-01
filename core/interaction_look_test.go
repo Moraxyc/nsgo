@@ -81,6 +81,55 @@ func TestInteractionLookVisualOnlyPatches(t *testing.T) {
 	}
 }
 
+// The states that rank above hover and press keep what they set; those below give way to the pointer.
+func TestInteractionLookKeepsTheOrderOfStates(t *testing.T) {
+	hover, active, mark := RGB(0xeeeeee), RGB(0xdddddd), RGB(0x3366ff)
+	on := func() bool { return true }
+	marked := &Style{Background: mark}
+	for _, tc := range []struct {
+		name string
+		// outranks says whether the state ranks above hover and press.
+		outranks bool
+		set      func(*View)
+	}{
+		{"none", false, func(*View) {}},
+		{"off", false, func(v *View) { v.Style.AriaSelected = marked }},
+		{"Selected", false, func(v *View) { v.Selected, v.Style.Selected = on, marked }},
+		{"AriaSelected", true, func(v *View) { v.Selected, v.Style.AriaSelected = on, marked }},
+		{"Expanded", true, func(v *View) { v.Expanded, v.Style.Expanded = on, marked }},
+		{"AriaBusy", true, func(v *View) { v.Busy, v.Style.AriaBusy = on, marked }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewRoot(RootOptions{})
+			defer s.Dispose()
+			tr := NewTree(s, nil)
+			var ref Ref
+			v := View{Ref: &ref, Role: RoleButton, OnPress: func(PressEvent) {}, Style: Style{
+				Width: Pt(100), Height: Pt(40), Background: RGB(0xffffff),
+				Hover:  &Style{Background: hover, Opacity: Alpha(0.9)},
+				Active: &Style{Background: active, Opacity: Alpha(0.8)},
+			}}
+			tc.set(&v)
+			tr.Mount(func(*Scope) Node { return v })
+			tr.Resize(Size{Width: 300, Height: 200}, Geometry{})
+			vs := viewStyles(tr.Commit())[ref.n.id]
+			if vs == nil || vs.Interaction == nil {
+				t.Fatalf("no InteractionLook: %+v", vs)
+			}
+			wantHover, wantActive := hover, active
+			if tc.outranks {
+				wantHover, wantActive = mark, mark
+			}
+			if got := vs.Interaction.Apply(*vs, true, false); got.Background != wantHover || got.Opacity != 0.9 {
+				t.Errorf("hovered: background %v, opacity %v; want %v, 0.9", got.Background, got.Opacity, wantHover)
+			}
+			if got := vs.Interaction.Apply(*vs, true, true); got.Background != wantActive || got.Opacity != 0.8 {
+				t.Errorf("pressed: background %v, opacity %v; want %v, 0.8", got.Background, got.Opacity, wantActive)
+			}
+		})
+	}
+}
+
 func TestInteractionLookSkipsLayoutDisabledAndTransition(t *testing.T) {
 	s := NewRoot(RootOptions{})
 	tr := NewTree(s, nil)

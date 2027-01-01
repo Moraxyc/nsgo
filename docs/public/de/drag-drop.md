@@ -61,6 +61,7 @@ core.View{
 
 - Die andere App kopiert die Dateien; `DragFilesMove` lässt sie sie verschieben.
 - `OnDragFilesEnd` meldet `core.DragCopied`, `DragMoved`, `DragLinked` oder `DragCancelled`.
-- Telefone und das Web ignorieren es.
+- Unter iOS beginnt das Ziehen, sobald die View gehalten und dann bewegt wird; die andere App kopiert immer, und `IOS.LoadDragFile` schreibt eine Datei erst, wenn sie danach fragt.
+- Android und das Web ignorieren es.
 
 Teste es mit `app.DragFilesOut("id:recording", core.DragCopied)`.

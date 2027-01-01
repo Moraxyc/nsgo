@@ -43,6 +43,11 @@ func (w *window) focusableView(v *view) bool { return w.focusableIn(v, w.focusSc
 
 // focusableIn is focusableView for a focus scope the caller found once, as Tab does for every view.
 func (w *window) focusableIn(v, scope *view) bool {
+	return w.reachableIn(v, scope) && v.focusStopSelf()
+}
+
+// reachableIn reports whether v shows in the window, in no disabled view, within scope or above it.
+func (w *window) reachableIn(v, scope *view) bool {
 	if v == nil || v.deleted {
 		return false
 	}
@@ -53,7 +58,7 @@ func (w *window) focusableIn(v, scope *view) bool {
 		}
 		inside = inside || p == scope
 		if p == w.view(w.root) {
-			return (inside || above(v, scope)) && v.focusStopSelf()
+			return inside || above(v, scope)
 		}
 	}
 	return false
@@ -246,6 +251,12 @@ func (w *window) focusCommand(v *view, selectionSet bool) {
 
 // focusView grabs the actual GTK widget; focus reports then drive the engine's focus and focus-visible styles as they do for text fields.
 func (w *window) focusView(v *view) {
+	if v.web != nil {
+		if v.web.widget != 0 && w.reachableIn(v, w.focusScope()) {
+			gtkWidgetGrabFocus(v.web.widget)
+		}
+		return
+	}
 	if !w.focusableView(v) {
 		return
 	}

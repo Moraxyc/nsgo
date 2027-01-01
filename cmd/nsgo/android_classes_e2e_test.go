@@ -25,6 +25,7 @@ func TestAndroidNativePackagedView(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	keyOnNSGo(t, "android/arm64", "examples/android-native")
 	p, err := load(filepath.Join("..", "..", "examples", "android-native"))
 	if err != nil {
 		t.Fatal(err)

@@ -1046,19 +1046,15 @@ func TestHighlightSingleSegmentFitContentHighlightsAllLines(t *testing.T) {
 	oldText, newText := makeBenchSingleFileGo(300)
 	ref := &Ref{}
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		return core.Scroll{
-			Style: core.Style{Width: core.Pt(600), Height: core.Pt(300)},
-			Children: []core.Node{
-				DiffView{
-					Ref:        ref,
-					OldValue:   func() string { return oldText },
-					NewValue:   func() string { return newText },
-					Language:   "go",
-					ExpandAll:  true,
-					FitContent: true,
-					LineHeight: 20,
-				},
-			},
+		// Without a scroll view around it every row is made.
+		return DiffView{
+			Ref:        ref,
+			OldValue:   func() string { return oldText },
+			NewValue:   func() string { return newText },
+			Language:   "go",
+			ExpandAll:  true,
+			FitContent: true,
+			LineHeight: 20,
 		}
 	}, nsgotest.Size(600, 300))
 

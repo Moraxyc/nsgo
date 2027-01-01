@@ -162,6 +162,10 @@ func (f *fittedAttachmentNode) Measure(known layout.Size[layout.Opt], available 
 	return layout.Size[float32]{Width: known.Width.Or(float32(size.Width)), Height: known.Height.Or(float32(size.Height))}
 }
 
+func (f *fittedAttachmentNode) FirstBaseline(content layout.Size[float32]) layout.Opt {
+	return f.n.FirstBaseline(content)
+}
+
 func (f *fittedAttachmentNode) descent(align VerticalAlign) Points {
 	if align != 0 && align != VerticalAlignBaseline {
 		return 0

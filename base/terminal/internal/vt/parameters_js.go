@@ -26,7 +26,7 @@ func wasmParameters(name string, args []uintptr) []wasmParameter {
 		"ghostty_mouse_encoder_free", "ghostty_mouse_encoder_set_from_terminal", "ghostty_mouse_encoder_reset", "ghostty_mouse_event_free", "ghostty_mouse_event_set_action", "ghostty_mouse_event_set_button", "ghostty_mouse_event_clear_button", "ghostty_mouse_event_set_mods",
 		"ghostty_selection_gesture_free", "ghostty_selection_gesture_reset", "ghostty_selection_gesture_event_free",
 		"ghostty_kitty_graphics_image", "ghostty_kitty_graphics_placement_iterator_free", "ghostty_kitty_graphics_placement_next",
-		"ghostty_formatter_free", "ghostty_search_free", "ghostty_search_feed", "ghostty_search_select_next", "ghostty_search_select_prev":
+		"ghostty_formatter_free", "ghostty_tracked_grid_ref_free", "ghostty_search_free", "ghostty_search_feed", "ghostty_search_select_next", "ghostty_search_select_prev":
 		return nil
 	case "ghostty_terminal_new", "ghostty_render_state_new", "ghostty_render_state_row_iterator_new", "ghostty_render_state_row_cells_new", "ghostty_render_state_image_iterator_new",
 		"ghostty_key_encoder_new", "ghostty_key_event_new", "ghostty_mouse_encoder_new", "ghostty_mouse_event_new",
@@ -51,7 +51,7 @@ func wasmParameters(name string, args []uintptr) []wasmParameter {
 		if typ != "" {
 			return one(2, typ)
 		}
-		if args[1] == optUserdata || args[1] == optWritePTY || args[1] == optBell || args[1] == optTitleChanged || args[1] == optPwdChanged || args[1] == optRenderHold || args[1] == optClipboardWrite || args[1] == optClipboardRead || args[1] == optSize || args[1] == optColorScheme || args[1] == optDeviceAttributes || args[1] == optDesktopNotification || args[1] == optProgressReport || args[1] == optSemanticPrompt {
+		if args[1] == optUserdata || args[1] == optWritePTY || args[1] == optBell || args[1] == optTitleChanged || args[1] == optPwdChanged || args[1] == optRenderHold || args[1] == optClipboardWrite || args[1] == optClipboardRead || args[1] == optSize || args[1] == optColorScheme || args[1] == optDeviceAttributes || args[1] == optDesktopNotification || args[1] == optProgressReport || args[1] == optProgramStatus || args[1] == optReset || args[1] == optSemanticPrompt {
 			return nil
 		}
 	case "ghostty_terminal_get":
@@ -77,6 +77,10 @@ func wasmParameters(name string, args []uintptr) []wasmParameter {
 		return one(1, "u64")
 	case "ghostty_terminal_scroll_viewport":
 		return one(1, "GhosttyTerminalScrollViewport")
+	case "ghostty_terminal_grid_ref_track":
+		return two(1, "GhosttyPoint", 2, "pointer")
+	case "ghostty_tracked_grid_ref_point":
+		return one(2, "GhosttyPointCoordinate")
 	case "ghostty_terminal_grid_ref":
 		return two(1, "GhosttyPoint", 2, "GhosttyGridRef")
 	case "ghostty_render_state_get":
@@ -155,6 +159,8 @@ func wasmParameters(name string, args []uintptr) []wasmParameter {
 		return []wasmParameter{{0, "GhosttyGridRef", 1}, {1, "u32", args[2]}, {3, "usize", 1}}
 	case "ghostty_grid_ref_cell", "ghostty_grid_ref_row":
 		return two(0, "GhosttyGridRef", 1, "u64")
+	case "ghostty_grid_ref_style":
+		return two(0, "GhosttyGridRef", 1, "GhosttyStyle")
 	case "ghostty_terminal_point_from_grid_ref":
 		return two(1, "GhosttyGridRef", 3, "GhosttyPointCoordinate")
 	case "ghostty_formatter_set":

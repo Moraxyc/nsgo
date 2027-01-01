@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/nsgo-dev/nsgo/internal/fullmatrix"
 )
 
 // devClientSymbols are functions only the dev client has, which nsgo dev's builds link with the nsgodev tag; small ones the compiler inlines are left out, as they leave no symbol.
@@ -39,6 +41,9 @@ func TestReleaseBuildsLinkNoDevClient(t *testing.T) {
 		build := exec.Command("go", append(args, "../../examples/hello")...)
 		// An empty -tags after the caller's GOFLAGS drops their tags and keeps the rest, such as -trimpath, so the build shares their cache.
 		build.Env = append(os.Environ(), "GOFLAGS="+strings.TrimSpace(os.Getenv("GOFLAGS")+" -tags="))
+		if _, err := fullmatrix.Inputs(build.Dir, build.Env, "-tags="+tags, "../../examples/hello"); err != nil {
+			return buildResult{err: err}
+		}
 		if out, err := build.CombinedOutput(); err != nil {
 			return buildResult{err: fmt.Errorf("go build %s: %v\n%s", tags, err, out)}
 		}

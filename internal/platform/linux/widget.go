@@ -46,10 +46,6 @@ const (
 	gtkOrientationH   = 0
 	gtkOrientationV   = 1
 	textOverhang      = 2 // points glyphs may paint outside their view
-	indicatorAlpha    = 0.35
-	indicatorThick    = 4.0
-	indicatorInset    = 2.0
-	indicatorMinimum  = 24.0
 	shadowBlurPerUnit = 2 // GSK blurs by twice a shadow radius, as NSH does
 )
 
@@ -350,6 +346,7 @@ func (w *window) dropWidget(v *view) {
 	forgetWidget(v.widget)
 	gObjectUnref(v.widget)
 	v.widget = 0
+	v.menuAction = false
 	v.allocated = false
 }
 
@@ -361,6 +358,9 @@ func (w *window) unparentWidget(widget uintptr) {
 	}
 	w.clearCustomAccessParent(widget)
 	if parent := gtkWidgetGetParent(widget); parent != 0 {
+		if r, ok := lookupWidget(parent); ok && r.v != nil {
+			w.invalidateBlurCache(r.v)
+		}
 		gtkWidgetUnparent(widget)
 		w.queueAllocate(parent)
 		gtkWidgetQueueDraw(parent)
@@ -559,6 +559,7 @@ func (w *window) insertWidget(p, v, before *view, at int) bool {
 		return false
 	}
 	w.unparentWidget(v.widget)
+	w.invalidateBlurCache(p)
 	if p.kind == driver.KindScroll {
 		if p.scrollContent == 0 && len(p.children) == 1 && len(p.sticky) == 0 && w.scrollLayerEligibility(p).eligible() {
 			p.scrollContent = w.newScrollContentWidget(p)
@@ -649,6 +650,23 @@ func (w *window) moved(v *view) {
 // movedPlaced tells GTK that v's widget's parent places it again and v
 // re-snapshots, with v's drawn-keyframe flag already recorded.
 func (w *window) movedPlaced(v *view) {
+	w.invalidateBlurCache(v)
+	if v.widget == 0 {
+		return
+	}
+	w.queueTrayDraw()
+	if parent := gtkWidgetGetParent(v.widget); parent != 0 {
+		w.queueAllocate(parent)
+	}
+	gtkWidgetQueueDraw(v.widget)
+}
+
+// movedKeepBlur allocates v's parent and queues v's snapshot without
+// invalidating v's own cached blur texture (used when a keyframe animation
+// changes placement or opacity, both of which apply outside pushFilters).
+func (w *window) movedKeepBlur(v *view) {
+	v.keyframeDrawn = v.drawKeyframe()
+	w.invalidateAncestorBlurCaches(v)
 	if v.widget == 0 {
 		return
 	}
@@ -662,6 +680,7 @@ func (w *window) movedPlaced(v *view) {
 // reposition tells GTK that only v's placement or transform in its parent changed: its parent re-allocates it with the new transform while GTK keeps v's cached GskRenderNode intact. Views whose own snapshot depends on their transform (BackfaceHidden or shader effects) still queue a draw.
 func (w *window) reposition(v *view) {
 	v.keyframeDrawn = v.drawKeyframe()
+	w.invalidateAncestorBlurCaches(v)
 	if v.widget == 0 {
 		return
 	}
@@ -676,6 +695,21 @@ func (w *window) reposition(v *view) {
 
 // changed tells GTK that something v draws changed.
 func (w *window) changed(v *view) {
+	w.invalidateBlurCache(v)
+	if w.keyframeChanged(v) {
+		return
+	}
+	if v.widget != 0 {
+		w.queueTrayDraw()
+		gtkWidgetQueueDraw(v.widget)
+	}
+}
+
+// redraw queues v's snapshot without invalidating v's own cached blur texture
+// (used when only outer properties such as opacity, keyframe transform, blend
+// mode, clip path or mask changed). Ancestor blur caches still invalidate.
+func (w *window) redraw(v *view) {
+	w.invalidateAncestorBlurCaches(v)
 	if w.keyframeChanged(v) {
 		return
 	}
@@ -939,6 +973,9 @@ func (w *window) allocateSurface(width, height int32) {
 	if surfaceMoved {
 		w.presentPopups()
 	}
+	if w.focus != nil {
+		w.scheduleIMCursor(false)
+	}
 }
 
 // resize reports the surface's new size to the engine without blocking GTK's
@@ -1025,13 +1062,19 @@ func (w *window) allocateView(v *view) {
 				allocateNative(c, sh.effectArea(w, v))
 			}
 		case c == v.entry && v.textView != 0:
-			b := editorBounds(v.inputConfig())
+			b, _, _ := textViewBox(v.inputConfig())
 			spaceEditorAsText(v)
 			allocateNative(c, b)
 			w.settleInputScroll(v, b)
+			if w.focus == v {
+				w.scheduleIMCursor(true)
+			}
 		case c == v.entry, c == v.hint:
 			spaceEditorAsText(v)
 			allocateNative(c, v.inputConfig().Content)
+			if c == v.entry && w.focus == v {
+				w.scheduleIMCursor(true)
+			}
 		case v.hosted() != nil && c == v.hosted().child:
 			b := driver.Bounds{Size: v.shownFrame().Size}
 			if v.web != nil {
@@ -1070,6 +1113,9 @@ func (w *window) allocateScrollLayer(v *view, ox, oy float32) {
 	gtkWidgetAllocate(v.scrollContent, cw, ch, -1, t)
 	if !v.scrollContentPlaced && v.scrollContentAllocNeeded {
 		w.allocateScrollContent(v)
+	}
+	if w.focus != nil {
+		w.scheduleIMCursor(false)
 	}
 }
 
@@ -1167,6 +1213,9 @@ func (w *window) placeWith(v *view, ox, oy float32, applyParentZoom bool) {
 	if !v.placed && v.allocNeeded {
 		w.allocateView(v)
 	}
+	if w.focus != nil {
+		w.scheduleIMCursor(false)
+	}
 }
 
 // allocateNative gives a hosted widget b, or its minimum size where that
@@ -1207,6 +1256,9 @@ func (w *window) snapshotSurface(snap uintptr) {
 	w.snapshotSelectionHandles(snap)
 	w.snapshotCaption(snap, rect.w)
 	w.snapshotPerf(snap, rect.w)
+	if w.focus != nil {
+		w.scheduleIMCursor(false)
+	}
 }
 
 // rgba is c as GDK's color.

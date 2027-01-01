@@ -129,7 +129,7 @@ func TestSoftwareBC6HUploadKeepsHDR(t *testing.T) {
 			copy(src, tc.ref.block)
 			copy(src[16:], tc.ref.block)
 			dst := make([]float32, 8*4*4)
-			if err := decodeBC6HToFloats(tc.format, dst, 8, 4, 4, 0, 4, 4, GPUDataLayout{BytesPerRow: 48}, src); err != nil {
+			if err := decodeCompressedToFloats(tc.format, dst, 8, 4, 4, 0, 4, 4, GPUDataLayout{BytesPerRow: 48}, src); err != nil {
 				t.Fatal(err)
 			}
 			for y := range 4 {

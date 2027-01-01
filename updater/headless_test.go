@@ -47,6 +47,7 @@ func startHeadless(t *testing.T, os core.OS, found core.UpdateCheck, opts ...nsg
 			button("download", func() { updater.Download(cx, h.found, heard) }),
 			button("install", func() { updater.Install(cx, heard) }),
 			button("on quit", func() { updater.InstallOnQuit(cx) }),
+			button("check", func() { updater.Check(cx) }),
 			button("quietly", func() { updater.CheckInBackground(cx) }),
 			button("auto on", func() { updater.SetAutomaticDownloads(cx, true) }),
 			button("auto off", func() { updater.SetAutomaticDownloads(cx, false) }),
@@ -316,6 +317,105 @@ func TestAutomaticDownloadsInstallOnQuitOnLinux(t *testing.T) {
 	h.Press("text:quietly")
 	if a := h.Alerts(); len(a) != 1 || a[0].Title != "A new version of Hello is available" || len(in.downloaded) != 1 {
 		t.Errorf("alerts %+v, downloaded %v", a, in.downloaded)
+	}
+}
+
+// Update chosen while the package downloads without asking installs it once it is here, and does not leave it to the next quit.
+func TestUpdateChosenDuringAnAutomaticDownload(t *testing.T) {
+	in := fakeDownload(t)
+	in.release = make(chan struct{})
+	h := startHeadless(t, core.OSLinux, signedNewer)
+	h.Press("text:auto on")
+	h.Press("text:quietly")
+	h.Press("text:check")
+	h.Answer(0)
+	if h.status.Phase != updater.PhaseDownloading || len(h.Installs) != 0 {
+		t.Fatalf("status %+v, installs %+v before the package is here", h.status, h.Installs)
+	}
+	close(in.release)
+	h.WaitUntil(5*time.Second, func() bool { return h.Restarts == 1 })
+	if len(in.downloaded) != 1 || len(h.Installs) != 1 || h.Installs[0].Path != in.downloaded[0] || len(h.Alerts()) != 0 {
+		t.Fatalf("downloaded %v, installs %+v, alerts %+v", in.downloaded, h.Installs, h.Alerts())
+	}
+}
+
+// The user who chose Update hears that it failed, and is not offered it as if nobody had asked.
+func TestUpdateChosenDuringAnAutomaticDownloadThatFails(t *testing.T) {
+	in := fakeDownload(t)
+	in.release, in.err = make(chan struct{}), errors.New("the connection broke")
+	h := startHeadless(t, core.OSLinux, signedNewer)
+	h.Press("text:auto on")
+	h.Press("text:quietly")
+	h.Press("text:check")
+	h.Answer(0)
+	close(in.release)
+	h.WaitUntil(5*time.Second, func() bool { return len(h.Alerts()) == 1 })
+	if len(h.Installs) != 0 || h.Restarts != 0 {
+		t.Fatalf("installs %+v, restarts %d", h.Installs, h.Restarts)
+	}
+	h.Answer(0)
+	if !slices.Equal(h.OpenedURLs, []string{signedNewer.URL}) {
+		t.Errorf("opened %v, want the page of the release", h.OpenedURLs)
+	}
+}
+
+func TestAutomaticDownloadInstallOnQuitFollowsAutomaticDownloads(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		onAgain   bool
+		installed bool
+	}{
+		{"off before quit", false, false},
+		{"on again before quit", true, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			in := fakeDownload(t)
+			h := startHeadless(t, core.OSLinux, signedNewer)
+			h.Press("text:auto on")
+			h.Press("text:quietly")
+			h.WaitUntil(5*time.Second, func() bool { return h.status.Phase == updater.PhaseReady })
+			h.Press("text:auto off")
+			if h.status.AutomaticDownloads {
+				t.Fatal("SetAutomaticDownloads did not turn automatic downloads off")
+			}
+			if c.onAgain {
+				h.Press("text:auto on")
+				if !h.status.AutomaticDownloads {
+					t.Fatal("SetAutomaticDownloads did not turn automatic downloads on again")
+				}
+			}
+			h.RequestQuit(false)
+			h.WaitUntil(5*time.Second, func() bool { return h.Quits == 1 })
+			if got := len(h.Installs) == 1; got != c.installed {
+				t.Fatalf("installed %v, want %v; installs %+v", got, c.installed, h.Installs)
+			}
+			if !c.installed {
+				if h.status.Phase != updater.PhaseReady || len(in.downloaded) != 1 {
+					t.Fatalf("staged update after quit: status %+v, downloaded %v", h.status, in.downloaded)
+				}
+				return
+			}
+			if h.Restarts != 0 || h.Installs[0].Path != in.downloaded[0] || h.status.Phase != updater.PhaseIdle {
+				t.Errorf("restarts %d, installs %+v, status %+v", h.Restarts, h.Installs, h.status)
+			}
+		})
+	}
+}
+
+func TestInstallOnQuitStaysWhenAutomaticDownloadsTurnOff(t *testing.T) {
+	in := fakeDownload(t)
+	h := startHeadless(t, core.OSLinux, signedNewer)
+	h.Press("text:find")
+	h.Press("text:download")
+	h.WaitUntil(5*time.Second, func() bool { return len(h.errs) == 1 })
+	h.Press("text:on quit")
+	h.Press("text:auto on")
+	h.Press("text:quietly")
+	h.Press("text:auto off")
+	h.RequestQuit(false)
+	h.WaitUntil(5*time.Second, func() bool { return h.Quits == 1 })
+	if len(h.Installs) != 1 || h.Installs[0].Path != in.downloaded[0] || h.Restarts != 0 {
+		t.Fatalf("installs %+v, restarts %d", h.Installs, h.Restarts)
 	}
 }
 

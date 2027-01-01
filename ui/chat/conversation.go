@@ -1,6 +1,8 @@
 package chat
 
 import (
+	"sync/atomic"
+
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/base/textview"
 	"github.com/nsgo-dev/nsgo/core"
@@ -24,6 +26,9 @@ type ConversationState struct {
 	search                 *textview.Search
 	// bar is the find bar's box; focusBack is where the focus was as it opened, in cx's tree.
 	bar, focusBack *core.Ref
+	// view is the conversation; finds counts those shown that bind Mod+F, and uses the times it came to have the focus after another did.
+	view        *core.Ref
+	finds, uses *core.Signal[int]
 	// cx is the scope that renders the conversation once it shows, whose window may not be the one of the scope that made the state.
 	cx    *core.Scope
 	lastY core.Points
@@ -34,7 +39,7 @@ type ConversationState struct {
 // NewConversationState makes a state at the latest turn.
 func NewConversationState(cx *core.Scope) *ConversationState {
 	s := &ConversationState{scroll: &core.Ref{}, following: core.NewSignal(cx, true), composer: core.NewSignal(cx, core.Points(140)),
-		card: core.NewSignal(cx, chatRestingCard), footer: core.NewSignal(cx, core.Points(0)), composers: core.NewSignal(cx, 0), search: textview.NewSearch(cx), bar: &core.Ref{}, cx: cx, loadedAt: -1}
+		card: core.NewSignal(cx, chatRestingCard), footer: core.NewSignal(cx, core.Points(0)), composers: core.NewSignal(cx, 0), search: textview.NewSearch(cx), bar: &core.Ref{}, view: &core.Ref{}, finds: core.NewSignal(cx, 0), uses: core.NewSignal(cx, 0), cx: cx, loadedAt: -1}
 	// A search closed through Search().Close keeps no focus to give back, which a later Escape would take.
 	cx.Effect(func() {
 		if !s.search.IsOpen() {
@@ -66,7 +71,7 @@ func (s *ConversationState) Scroll() *core.Ref { return s.scroll }
 // ComposerHeight is the room the floating composer takes at the bottom, for what the app overlays on an empty conversation.
 func (s *ConversationState) ComposerHeight() core.Points { return s.composer.Get() }
 
-// Search returns the transcript's search, which Conversation and FloatingConversation provide to every TextView in their children and open with Mod+F in a find bar. An app opens and closes the bar with OpenSearch and CloseSearch, which give the focus back as Mod+F and Escape do; Search().Open and Close do not.
+// Search returns the transcript's search, which Conversation and FloatingConversation provide to every TextView in their children and open with Mod+F in a find bar. Of several conversations in a window, the key goes to the one with the keyboard focus in it, or in a Composer whose State it is, else to the one that had the focus last. An app opens and closes the bar with OpenSearch and CloseSearch, which give the focus back as Mod+F and Escape do; Search().Open and Close do not.
 func (s *ConversationState) Search() *textview.Search { return s.search }
 
 // SearchOpen reports whether the transcript's find bar is open.
@@ -168,14 +173,16 @@ type Conversation struct {
 	Children                 []core.Node
 	OnLoadMoreAtStart        func()
 	LoadMoreAtStartThreshold float32
-	TestID                   string
+	// NoFindKey leaves Mod+F to the app, which opens the find bar with State's OpenSearch.
+	NoFindKey bool
+	TestID    string
 }
 
 // Render implements core.Node.
 func (v Conversation) Render(cx *core.Scope) core.Node {
 	s := v.State
-	setupSearch(cx, s)
-	return core.View{TestID: v.TestID, Style: ui.FillRest, OnLayout: s.resized, Children: []core.Node{
+	setupSearch(cx, s, v.NoFindKey)
+	return core.View{Ref: s.view, TestID: v.TestID, Style: ui.FillRest, OnLayout: s.resized, OnFocusIn: s.used, Children: []core.Node{
 		core.Scroll{Ref: s.scroll, OnScroll: s.onScroll(v.LoadMoreAtStartThreshold, v.OnLoadMoreAtStart), AnchorContent: true, Style: ui.FillRest, Children: []core.Node{
 			chatTranscript(s.laidOut(v.LoadMoreAtStartThreshold, v.OnLoadMoreAtStart), v.ContentWidth, core.Edges{Top: 22, Right: 20, Bottom: 22, Left: 20}, v.Children, nil),
 		}},
@@ -268,16 +275,18 @@ type FloatingConversation struct {
 	TopInset                 core.Points
 	OnLoadMoreAtStart        func()
 	LoadMoreAtStartThreshold float32
-	TestID                   string
+	// NoFindKey leaves Mod+F to the app, which opens the find bar with State's OpenSearch.
+	NoFindKey bool
+	TestID    string
 }
 
 // Render implements core.Node.
 func (v FloatingConversation) Render(cx *core.Scope) core.Node {
 	s := v.State
-	setupSearch(cx, s)
+	setupSearch(cx, s, v.NoFindKey)
 	inset := max(0, v.TopInset)
 	// Only the scroll view clips: the composer's glass and shadow reach past its margins.
-	return core.View{TestID: v.TestID, Style: ui.FillRest, OnLayout: s.resized, Children: []core.Node{
+	return core.View{Ref: s.view, TestID: v.TestID, Style: ui.FillRest, OnLayout: s.resized, OnFocusIn: s.used, Children: []core.Node{
 		// A transparent background keeps the edge a bare blur: its usual tint would wash out the transcript.
 		core.Scroll{Ref: s.scroll, OnScroll: s.onScroll(v.LoadMoreAtStartThreshold, v.OnLoadMoreAtStart), AnchorContent: true, EdgeEffects: core.EdgeEffects{Top: core.EdgeEffectSoft, Bottom: core.EdgeEffectSoft}, TestID: "chat-transcript",
 			Behavior: core.ScrollBehavior{KeyboardDismissMode: core.KeyboardDismissInteractive},
@@ -307,11 +316,13 @@ func (v FloatingConversation) Render(cx *core.Scope) core.Node {
 	}}
 }
 
-// setupSearch provides the transcript's search to its text views, opens it with Mod+F and stops following the end as a match is revealed, so a streaming reply does not pull the transcript away from it.
-func setupSearch(cx *core.Scope, s *ConversationState) {
+// setupSearch provides the transcript's search to its text views, opens it with Mod+F unless noKey and stops following the end as a match is revealed, so a streaming reply does not pull the transcript away from it.
+func setupSearch(cx *core.Scope, s *ConversationState, noKey bool) {
 	textview.ProvideSearch(cx, s.search)
 	s.cx = cx
-	cx.OnKeyWith("mod+f", core.KeyOptions{When: core.KeyAlways}, s.OpenSearch)
+	if !noKey {
+		s.bindFind(cx)
+	}
 	last := 0
 	cx.Effect(func() {
 		selected := s.search.Selected()
@@ -320,6 +331,39 @@ func setupSearch(cx *core.Scope, s *ConversationState) {
 		}
 		last = selected
 	})
+}
+
+// findKey opens a conversation's find bar.
+const findKey = "mod+f"
+
+// lastUsed is the conversation that mounted or had the keyboard focus last, whose findKey is the newest bound of the conversations'.
+var lastUsed atomic.Pointer[ConversationState]
+
+// bindFind binds findKey to s: ahead of every other binding while the focus is in it, and else by the order the conversations were used in. Binding it again, rather than one binding that asks which was used last, leaves a conversation the user cannot see to the core's rules for keys.
+func (s *ConversationState) bindFind(cx *core.Scope) {
+	s.finds.Update(func(n int) int { return n + 1 })
+	lastUsed.Store(s)
+	cx.Cleanup(func() {
+		s.finds.Update(func(n int) int { return n - 1 })
+		lastUsed.CompareAndSwap(s, nil)
+	})
+	opts := core.KeyOptions{When: core.KeyAlways}
+	unbind := cx.OnKeySequenceWith([]string{findKey}, opts, s.OpenSearch)
+	mounted := s.uses.GetUntracked()
+	cx.Effect(func() {
+		if s.uses.Get() != mounted {
+			unbind()
+			cx.OnKeyWith(findKey, opts, s.OpenSearch)
+		}
+	})
+	cx.OnKeyWith(findKey, core.KeyOptions{When: core.KeyAlways, FocusWithin: s.view}, s.OpenSearch)
+}
+
+// used notes that the keyboard focus came to the conversation or its composer. Only one that takes over from another binds its key again, so an app's only one keeps its place among the app's bindings.
+func (s *ConversationState) used() {
+	if s.finds.GetUntracked() > 0 && lastUsed.Swap(s) != s {
+		s.uses.Update(func(n int) int { return n + 1 })
+	}
 }
 
 // FloatingMargin keeps a floating composer off the bottom edge: its footer, footer points tall, may stand in the safe area, which holds nothing but the home indicator, while the software keyboard hides it.
@@ -344,7 +388,7 @@ func floatingEdge(cx *core.Scope, footer, card core.Points) core.Points {
 	return max(0, reach+card/2-chatEdgeFade)
 }
 
-// FloatingEdgeBar blurs scroll, a view that scrolls under a resting floating composer with a footer, as FloatingConversation blurs its transcript.
+// FloatingEdgeBar blurs scroll, a view that scrolls under a resting floating composer with a footer, in ComposerStacked, as FloatingConversation blurs its transcript.
 func FloatingEdgeBar(cx *core.Scope, scroll *core.Ref) core.Node {
 	return core.View{EdgeBar: core.EdgeBar{Scroll: scroll, Side: core.SideBottom}, PointerEvents: core.PointerEventsNone,
 		Style: core.Style{Position: core.Absolute, Left: core.Pt(0), Right: core.Pt(0), Bottom: core.Pt(0)},

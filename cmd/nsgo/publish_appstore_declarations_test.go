@@ -200,7 +200,7 @@ func (f *fakeASCDeclarationsServer) handle(w http.ResponseWriter, r *http.Reques
 			"data": map[string]any{"id": f.ageRatingID, "type": "ageRatingDeclarations"},
 		})
 
-	case r.Method == http.MethodGet && r.URL.Path == "/v1/apps/"+f.appID+"/appEncryptionDeclarations":
+	case r.Method == http.MethodGet && r.URL.Path == "/v1/appEncryptionDeclarations" && r.URL.Query().Get("filter[app]") == f.appID:
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": f.encryptionDecls})
 
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/appEncryptionDeclarations":
@@ -609,6 +609,15 @@ func TestAppStoreDeclarationsValidationFailsBeforeAnyRequest(t *testing.T) {
 				"declarations.yaml",
 				"encryption",
 				"ITSAppUsesNonExemptEncryption",
+			},
+		},
+		{
+			name: "third-party encryption outside the French store",
+			yaml: "version: 1\nencryption:\n  app_description: TLS and SSH\n  contains_proprietary_cryptography: false\n  contains_third_party_cryptography: true\n  available_on_french_store: false\n",
+			wantKeys: []string{
+				"declarations.yaml",
+				"encryption",
+				"uses_non_exempt_encryption",
 			},
 		},
 		{

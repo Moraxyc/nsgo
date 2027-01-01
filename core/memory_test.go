@@ -15,8 +15,12 @@ func TestNodeStructSizes(t *testing.T) {
 	if got := unsafe.Sizeof(textNode{}); got > 480 {
 		t.Errorf("core.textNode size = %d B, want <= 480 B", got)
 	}
-	if got := unsafe.Sizeof(layout.State{}); got > 480 {
-		t.Errorf("layout.State size = %d B, want <= 480 B", got)
+	if got := unsafe.Sizeof(spanNode{}); got > 64 {
+		t.Errorf("core.spanNode size = %d B, want <= 64 B", got)
+	}
+	// The asked pointer replaced a leaf's four inline answers in stateExtra, which containers with an extra paid for too: a view with a text takes less in all, though State left the 480-byte size class.
+	if got := unsafe.Sizeof(layout.State{}); got > 488 {
+		t.Errorf("layout.State size = %d B, want <= 488 B", got)
 	}
 }
 
@@ -63,6 +67,26 @@ func TestInternViewStyleSkipsPointerEffects(t *testing.T) {
 	}
 	if n := rt.viewStyles.Len(); n != 0 {
 		t.Fatalf("internViewStyle retained %d pointer-bearing ViewStyle entries, want 0", n)
+	}
+}
+
+func TestInternViewPropsSharesStaticAndSkipsUnique(t *testing.T) {
+	rt := &runtime{}
+	p1 := driver.ViewProps{Role: RoleText, Selectable: SelectableOn}
+	a := rt.internViewProps(p1)
+	b := rt.internViewProps(p1)
+	if a == nil || a != b {
+		t.Fatalf("internViewProps did not share identical static ViewProps (%p vs %p)", a, b)
+	}
+	if got := rt.internViewProps(driver.ViewProps{Role: RoleButton, TestID: "unique"}); got != nil {
+		t.Fatalf("internViewProps cached unique TestID ViewProps: %+v", got)
+	}
+	ids := []NodeID{1, 2}
+	if got := rt.internViewProps(driver.ViewProps{LabelledBy: &ids}); got != nil {
+		t.Fatalf("internViewProps cached pointer-bearing ViewProps: %+v", got)
+	}
+	if n := rt.viewProps.Len(); n != 1 {
+		t.Fatalf("internViewProps retained %d entries, want 1", n)
 	}
 }
 

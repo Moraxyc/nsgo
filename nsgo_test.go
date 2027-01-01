@@ -36,3 +36,19 @@ func TestOnErrorOptionAppliesToRunAndNewView(t *testing.T) {
 		t.Fatalf("NewView's OnError got %v, want %v", got, sentinel)
 	}
 }
+
+// OnStopped feeds NewView's host options.
+func TestOnStoppedOption(t *testing.T) {
+	sentinel := errors.New("stopped")
+	var got error
+	var o options
+	OnStopped(func(err error) { got = err })(&o)
+	h := viewHostOptions(o)
+	if h.OnStopped == nil {
+		t.Fatal("OnStopped() did not set NewView's OnStopped")
+	}
+	h.OnStopped(sentinel)
+	if got != sentinel {
+		t.Fatalf("NewView's OnStopped got %v, want %v", got, sentinel)
+	}
+}

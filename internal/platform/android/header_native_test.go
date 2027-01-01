@@ -74,6 +74,21 @@ func TestNativeAndroidHeaderTitleStyles(t *testing.T) {
 		return out
 	}
 	wait := func() { live.Sync(); time.Sleep(150 * time.Millisecond) }
+	// settled waits for a page that replaced another to have the screen to itself: they share it while they slide.
+	settled := func() {
+		t.Helper()
+		live.Sync()
+		for until := time.Now().Add(5 * time.Second); ; time.Sleep(16 * time.Millisecond) {
+			pages := metrics(map[string]any{"testID": "page"})
+			if len(pages) == 1 {
+				break
+			}
+			if time.Now().After(until) {
+				t.Fatalf("the page before is still there: %+v", pages)
+			}
+		}
+		wait()
+	}
 	center := func(v metric) float64 { return v.Y + v.PaddingTop + (v.Height-v.PaddingTop-v.PaddingBottom)/2 }
 	action := func() metric {
 		t.Helper()
@@ -92,7 +107,7 @@ func TestNativeAndroidHeaderTitleStyles(t *testing.T) {
 			}
 			mode.Set(m)
 		})
-		wait()
+		settled()
 		var compact, large *metric
 		for _, v := range metrics(map[string]any{"text": "Inbox"}) {
 			if v.Size > 25 {
@@ -173,7 +188,7 @@ func TestNativeAndroidHeaderTitleStyles(t *testing.T) {
 	}
 	// The placement option leaves a regular header's action in its toolbar.
 	cx.Post(func() { cx.SetLocale("en"); mode.Set(4) })
-	wait()
+	settled()
 	var title *metric
 	for _, v := range metrics(map[string]any{"text": "Inbox"}) {
 		if v.Visible {

@@ -48,6 +48,8 @@ ui.ContextMenu{Trigger: fileRow, Children: []core.Node{
 }}
 ```
 
+Con `System` in [`ui.SetAdapt`](../ui.md), iOS mostra il proprio menu contestuale: solleva l'attivatore, arrotondato secondo lo `Style.CornerRadius` del menu, e mostra accanto le voci, sottomenu compresi. Il sistema non segnala apertura e chiusura, quindi un menu con `Open`, `OnOpenChange`, `OnCancel` o `NoLongPress`, o con una voce che iOS non sa disegnare, mantiene l'aspetto di ui.
+
 ## Tastiera
 
 Esc o una pressione all'esterno chiude un menu. Le frecce scorrono le voci, Destra apre un sottomenu, e Invio sceglie.

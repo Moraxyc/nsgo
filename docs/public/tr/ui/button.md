@@ -14,7 +14,7 @@ ui.Button{Text: "Cancel", Variant: ui.ButtonSecondary, OnPress: cancel}
 
 ## Varyantlar ve boyutlar
 
-- `Variant`: `ButtonPrimary` (varsayılan), `ButtonSecondary`, `ButtonOutline`, `ButtonGhost`, `ButtonTinted` veya `ButtonDanger`.
+- `Variant`: `ButtonPrimary` (varsayılan), `ButtonSecondary`, `ButtonOutline`, `ButtonGhost`, `ButtonTinted`, `ButtonDanger`, `ButtonGhostTinted` veya `ButtonGhostDanger`.
 - `Size`: `SizeDefault`, `SizeSmall` veya `SizeLarge`. [`ui.SetAdapt`](../ui.md) dokunmatik boyutlarında düğmeler daha yüksektir.
 - `Icon` başa bir simge ekler; `Flex` bir satırın genişliğini paylaşır.
 

@@ -135,11 +135,11 @@ func (c Card) Render(cx *core.Scope) core.Node {
 	var head core.Node
 	if c.Title != "" {
 		titles := core.VStack(
-			core.Style{FlexGrow: 1, Gap: 2},
-			core.Text{Content: c.Title, Role: core.RoleHeader, Style: core.Style{FontSize: 13, FontWeight: core.FontWeightBold, Color: core.ColorText}},
+			core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Gap: 4},
+			core.Text{Content: c.Title, Role: core.RoleHeader, Style: core.Style{FontSize: 16, FontWeight: core.FontWeightSemibold, Color: core.ColorText}},
 		)
 		if c.Description != "" {
-			titles.Children = append(titles.Children, core.Text{Content: c.Description, MaxLines: 2, Style: core.Style{FontSize: 12, Color: core.ColorTextMuted}})
+			titles.Children = append(titles.Children, core.Text{Content: c.Description, MaxLines: 3, Style: core.Style{FontSize: 13, LineHeight: 18, Color: core.ColorTextMuted}})
 		}
 		row := core.HStack(core.Style{AlignItems: core.AlignEnd, Gap: 10, Padding: core.Symmetric(0, 2)}, titles)
 		if c.UIOnly {

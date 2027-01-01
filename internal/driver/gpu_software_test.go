@@ -2,7 +2,6 @@ package driver
 
 import (
 	"encoding/binary"
-	"go/constant"
 	"image"
 	"image/color"
 	"math"
@@ -72,10 +71,10 @@ func buildInstancedColorProgram() *shaderir.Program {
 				Op:   shaderir.Sub,
 				Exprs: []shaderir.Expr{
 					instFloat,
-					{Type: shaderir.NumberExpr, Const: constant.MakeFloat64(3.5)},
+					{Type: shaderir.NumberExpr, Const: shaderir.MakeFloat64(3.5)},
 				},
 			},
-			{Type: shaderir.NumberExpr, Const: constant.MakeFloat64(0.25)},
+			{Type: shaderir.NumberExpr, Const: shaderir.MakeFloat64(0.25)},
 		},
 	}
 	posX := shaderir.Expr{
@@ -105,8 +104,8 @@ func buildInstancedColorProgram() *shaderir.Program {
 			{Type: shaderir.BuiltinFuncExpr, BuiltinFunc: shaderir.Vec4F},
 			posX,
 			posY,
-			{Type: shaderir.NumberExpr, Const: constant.MakeFloat64(0.5)},
-			{Type: shaderir.NumberExpr, Const: constant.MakeFloat64(1.0)},
+			{Type: shaderir.NumberExpr, Const: shaderir.MakeFloat64(0.5)},
+			{Type: shaderir.NumberExpr, Const: shaderir.MakeFloat64(1.0)},
 		},
 	}
 	_ = floatT
@@ -160,8 +159,8 @@ func buildUniformColorProgram() *shaderir.Program {
 		Exprs: []shaderir.Expr{
 			{Type: shaderir.BuiltinFuncExpr, BuiltinFunc: shaderir.Vec4F},
 			{Type: shaderir.LocalVariable, Index: 0},
-			{Type: shaderir.NumberExpr, Const: constant.MakeFloat64(0.5)},
-			{Type: shaderir.NumberExpr, Const: constant.MakeFloat64(1.0)},
+			{Type: shaderir.NumberExpr, Const: shaderir.MakeFloat64(0.5)},
+			{Type: shaderir.NumberExpr, Const: shaderir.MakeFloat64(1.0)},
 		},
 	}
 	uColor := shaderir.Expr{

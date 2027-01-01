@@ -61,12 +61,13 @@ An app started with a function, `nsgo.Run(func(app *core.Scope) {...})`, is test
 
 ## Steps
 
-- **Press and type**: `Press`, `DoublePress`, `LongPress`, `Type`, `Clear`, `Key("mod+a")`, `DragCaret`.
+- **Press and type**: `Press`, `DoublePress`, `LongPress`, `Type`, `Clear`, `Key("mod+a")`, `DragCaret`. `Type` gives the field the text as written, without the keyboard's corrections or capitals.
 - **Pointer**: `Hover`, `RightClick`, `RightClickAt`, `Drag`, `DragTo`, `LongPressDrag`, `Touch`, `TouchWith` (a pen with its pressure and tilt), `Pan`, `SwipeAction`, `Pinch`, `Wheel`, `Scroll`, `Fling`, `ScrollIntoView`.
+- **Input methods**: `Compose` composes text in a field, `Commit` commits it and `Compose` with `""` cancels it. Headless, `OnChange` hears only what is committed, as on Windows and Linux. Pass `nsgotest.InlineComposition()` to `Start` or `StartApp` to have the text hold what is composed and `OnChange` hear it, as on macOS, iOS, Android and the web ([values set while composing](forms.md#values-set-while-composing)). Test both when a component combines `Value` with `OnCompositionChange`.
 - **Focus**: `Focus`, then `Key("Return")`. A closed modal gives the focus back to what had it.
-- **Menus and alerts**: `ChooseMenu`, `ChoosePopup`; under an iOS `Environment`, `Press` on a `base.MenuButton` opens its menu (`View.Menu`) as `app.PopupMenu` for `ChoosePopup`; `Alerts()` lists alerts, `Answer` picks an action and `AnswerInput` types into an alert's field first, which an environment of Windows, Linux or a watch does not show. An unanswered alert gets its cancel action.
+- **Menus and alerts**: `ChooseMenu`, `ChoosePopup`; under an iOS `Environment`, `Press` on a `base.MenuButton` opens its menu (`View.Menu`) as `app.PopupMenu` for `ChoosePopup`, as `LongPress` and `RightClick` do the system's context menu of a `ui.ContextMenu` under `ui.Adapt.System` (`View.ContextMenu`); `Alerts()` lists alerts, `Answer` picks an action and `AnswerInput` types into an alert's field first, which a watch's environment does not show. An unanswered alert gets its cancel action.
 - **Navigation and back gestures**: `Back`, `HeaderBack`, `SwipeClose`, and headless predictive back `StartBack(edge, progress)` (`Progress`, `Cancel`, `Finish`, and `BackPreview()`).
-- **Windows and tray**: `Surfaces()` lists windows, panels and tray views; `Surface("title:Settings")` acts on one, and `Surface.Window()` reads the window commands it sent. `Trays()` and `Tray("index:0")` inspect live tray icons (`Title`, `Tooltip`, `Icon`, `Template`, `HasView`, `Visible`, `Surface`), and `ClickTray` invokes primary or secondary tray clicks headless and on macOS, Windows and Linux targets. `CloseWindow` and `RequestQuit` test closing.
+- **Windows and tray**: `Surfaces()` lists windows, panels and tray views; `Surface("title:Settings")` acts on one, and `Surface.Window()` reads the window commands it sent. `Trays()` and `Tray("index:0")` inspect live tray icons (`Title`, `Tooltip`, `Icon`, `Template`, `HasView`, `Visible`, `Surface`), and `ClickTray` invokes primary or secondary tray clicks headless and on macOS, Windows and Linux targets. `CloseWindow`, `RequestQuit` and `RequestRestart` test closing and restarting.
 - **System**: `HotKey("mod+shift+6")` presses a registered global shortcut (`HotKeyTaken` and `HotKeyUnsupported` simulate failures), `OpenLinks`, `ReceiveShare`, `DropFiles`, `DragFilesOut`, and the requests the app made, such as `app.Shares`, `app.RecentFiles` (`RecentFilesCleared`), `app.FilePicks` and `app.DirectoryPicks` (`PickImages`, `PickFiles` and `PickDirectories` answer headless and on macOS, Windows and Linux targets without opening a system panel).
 - **Saving files**: Headless and on macOS, Windows and Linux, set `app.SaveFile` to return a path in `t.TempDir()`. A nil hook or an empty path cancels. `app.Saves` records requests even if the app refuses the destination. Wait for completion before checking the saved bytes.
 - **Picker errors**: `app.SetPickError(err)` makes the file, media, folder and save pickers fail with `err` until it is set to nil, wherever their hooks answer. The requests are still recorded.
@@ -109,6 +110,7 @@ finish <- nil // or an error, such as context.Canceled for a cancelled download
 app.WaitFor("text:Restart to update", 5*time.Second)
 ```
 
+- `app.HoldUpdates = true` keeps each check running, with `updater.Status(cx).Checking` true, until `app.AnswerUpdate(core.UpdateCheck{...})` answers it, to look at a busy button.
 - Without `DownloadUpdate`, each download succeeds at once.
 - `app.InstallPackage` returns an install's error, and `app.Installs` lists the packages installed. `app.Restarts` counts the restarts `updater.Install` asks for.
 - `app.RequestQuit(false)` quits as the user does, which installs what `updater.InstallOnQuit` readied.
@@ -162,6 +164,7 @@ Targets include `macos`, `windows`, `linux`, `tui`, `web`, `ios`, `ios_simulator
 - `app.Screenshot("en/library")` saves a PNG under `.nsgo/test/screenshots/<target>/`. `app.Capture()` returns the image. Both also capture windows and panels opened with `ExcludeFromCapture` on target runs, while `Scope.Capture` still refuses excluded surfaces as in shipped apps.
 - On macOS, `-activate` lets a visible test app take keyboard focus when a test needs it. When a native macOS test fails, `nsgotest` includes the GUI session lock state (`locked`, `unlocked`, or `unknown`) without logging user identifiers so locked-screen input delivery failures stand out from app regressions.
 - On phones, tests install beside your app and are removed afterwards.
+- Each test on `ios_simulator` starts without a hardware keyboard, so a focused field shows the software keyboard. A test's `Key` connects one, as on a device, and fields focused after it in that test show none.
 - When a simulator app crashes in a test, the failure shows why and the crashed thread's native frames, from the crash report macOS writes.
 - `-timeout` sets each test's deadline, three minutes by default.
 - `-env KEY=VALUE` passes a variable to the tests, even on a phone.
@@ -209,13 +212,49 @@ img, err := nsgotest.Render(app.Find("id:score").Drawing, core.Size{Width: 600, 
 - `nsgotest.PlatformTextEngine()` uses the system's real text metrics on desktops.
 - `GPUReadPixels` reads a GPU view's pixels; the software GPU is exact on one architecture, so allow a small tolerance across machines.
 - `nsgotest.NoGPU()` tests the fallback without a GPU, and `nsgotest.NoCanvasShaders()` the one for canvases that cannot shade (`Env.SupportsCanvasShaders`).
+- `nsgotest.NoGPUCompute()` gives GPU views only the features and limits that WebGL 2 and OpenGL ES 3.0 both have without extensions: no compute, no compressed textures, no 16-bit normalized textures, one color target, and 32-bit float textures that shaders read with `textureLoad` alone, which `Device.SupportsFormatUsage` tells.
+- `nsgotest.EditGPUFeatures` turns single features off, compute left on, and changes what `NoGPUCompute` leaves:
+
+  ```go
+  nsgotest.EditGPUFeatures(func(f *nsgotest.GPUFeatures) { f.ExtendedFormats = false })
+  ```
 - `nsgotest.TranslateShader` checks a shader compiles for every backend.
 
 `gpu.NewHardwareRenderer` draws on the GPU without a window. For compute passes and ray queries alone, `gpu.NewComputeRenderer` picks the API that computes best: Metal on macOS and iOS, and Vulkan on Windows, Linux and Android. Its device may not draw: `Device.SupportsRenderPasses()` is then false, and `CreatePipeline` returns a `gpu.ErrUnsupported` error.
 
+Both refuse drivers that draw on the CPU, so on a machine without a GPU, such as most CI runners, they return `gpu.ErrUnsupported`. To run the real backend and your translated shaders there, let the renderer take one:
+
+```go
+r, err := gpu.NewHardwareRendererFromConfig(256, 256, gpu.HardwareRendererConfig{
+	DepthFormat: gpu.FormatDepth24Plus,
+	Adapter:     gpu.AdapterHardwareFirst,
+})
+```
+
+| `Adapter` | Takes |
+| --- | --- |
+| `gpu.AdapterHardware` (default) | A GPU alone |
+| `gpu.AdapterHardwareFirst` | A GPU, or a software driver where there is none |
+| `gpu.AdapterSoftware` | A software driver, even beside a GPU, to draw on your machine what CI draws |
+
+The software drivers are Mesa's llvmpipe (OpenGL) on Linux, which needs Mesa's EGL installed, and WARP (Direct3D 11) on Windows. `gpu.NewComputeRendererFromConfig` takes the same `Adapter` and prefers a software Vulkan driver, such as Mesa's lavapipe. macOS and iOS have none. `Device.Adapter().Software` tells which kind you got, such as to allow a wider tolerance.
+
 Compute passes and `Device.ReadBuffer` run on the software renderer, on a `gpu.NewComputeRenderer`, and on a `gpu.NewHardwareRenderer` on macOS and iOS (Metal), Windows (OpenGL 4.3+ via WGL, falling back to Direct3D 11 feature level 11_0+), and Linux (OpenGL 4.3+ / OpenGL ES 3.1+), whose devices report `SupportsCompute()`; elsewhere a hardware renderer reports it false, so check it and fall back to the software renderer. Set `PreciseMath: true` on `gpu.ComputePipelineDesc` or `gpu.PipelineDesc` when a shader relies on IEEE-754 NaN/infinity comparisons or non-contracted multiply-add (Metal compiles with safe math and `#pragma STDC FP_CONTRACT OFF`, Direct3D 11 with `D3DCOMPILE_IEEE_STRICTNESS`, and the software renderer always follows IEEE-754). Vulkan stops contraction everywhere but keeps NaN and infinity only on devices that support it, desktop OpenGL 4.3+ only stops contraction, and earlier OpenGL, OpenGL ES, WebGL 2 and WebGPU ignore the field.
 
 Ray queries run in compute, vertex and fragment shaders on the software renderer and on Metal with Apple silicon, and in compute shaders on `gpu.NewComputeRenderer`'s Vulkan device where the GPU traces rays, where `Device.SupportsRayQuery()` reports true; `Device.SupportsHardwareRayQuery()` (`Features.RayQueryHardware`) further distinguishes dedicated ray-tracing hardware (Metal Apple9+, A17 Pro and M3+, and Vulkan) from shader-core traversal (Apple7/Apple8 and the software renderer). Build a `gpu.BLAS` from triangle buffers and a `gpu.TLAS` from its instances with the encoder's `BuildBLAS` and `BuildTLAS` (`RefitBLAS` and `RefitTLAS` after moving vertices or instances), bind the TLAS as a `BindingAccelerationStructure`, and trace it in WGSL after `enable wgpu_ray_query;` with `ray_query`, `rayQueryInitialize`, `rayQueryProceed` and `rayQueryGetCommittedIntersection`. Elsewhere `SupportsRayQuery()` is false and creating a BLAS or TLAS, or a render or compute pipeline that uses ray queries, returns a `gpu.ErrUnsupported` error.
+
+`gpu.NewSoftwareRenderer` draws in pure Go, without a GPU. To test how your code does on a lesser device, `gpu.NewSoftwareRendererFromConfig` takes the swapchain's color and depth formats, its sample count, the device's features and the frames in flight together:
+
+```go
+r := gpu.NewSoftwareRendererFromConfig(256, 256, gpu.SoftwareRendererConfig{
+	ColorFormat: gpu.FormatRGBA16Float,
+	SampleCount: 4,
+	Features:    &gpu.Features{MSAA4x: true}, // no compute, no extended formats
+})
+defer r.Close()
+```
+
+A `SampleCount` of 4 needs `MSAA4x` in `Features`; without it the swapchain has one sample. `Device.SurfaceSampleCount` reports what it got.
 
 On a standalone `gpu.SoftwareRenderer`, readbacks and decoded texture sources arrive inline by default. With `SetPipelined(true)`, call the renderer's `WaitIdle` to receive them on your goroutine, as with `gpu.HardwareRenderer`. Closing the renderer or switching pipelining off also delivers pending results. A frame fence alone does not run callbacks.
 

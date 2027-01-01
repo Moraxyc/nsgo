@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/nsgo-dev/nsgo/internal/fullmatrix"
 )
 
 var cachedPublicPackages = sync.OnceValues(func() ([]string, error) {
@@ -68,7 +70,7 @@ var exportImporter = sync.OnceValues(func() (exportTypes, error) {
 	if err != nil {
 		return exportTypes{}, err
 	}
-	args := []string{"list", "-e", "-export", "-deps", "-f", "{{if .Export}}{{.ImportPath}}={{.Export}}{{end}}"}
+	args := []string{"-e"}
 	if exportBuildTags != "" {
 		args = append(args, "-tags", exportBuildTags)
 	}
@@ -80,7 +82,10 @@ var exportImporter = sync.OnceValues(func() (exportTypes, error) {
 		}
 	}
 	args = append(args, "./base/...")
-	cmd := exec.Command("go", args...)
+	if _, err := fullmatrix.Inputs(moduleRoot, nil, args...); err != nil {
+		return exportTypes{}, err
+	}
+	cmd := exec.Command("go", append([]string{"list", "-export", "-deps", "-f", "{{if .Export}}{{.ImportPath}}={{.Export}}{{end}}"}, args...)...)
 	cmd.Dir = moduleRoot
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -256,7 +261,7 @@ var textPropNonReactive = strings.Fields(`
 core.AccessibilityDocument.Text core.AutomationResource.Description core.AutomationResourceContent.Text core.AutomationTool.Description core.Composition.Text core.DataSyncNotification.Title core.HeaderSymbol.Label core.MenuItem.Label core.Notification.Title core.NotificationAction.Title core.NotificationAction.ReplyPlaceholder core.NotificationResponse.Text
 core.PickDirectoriesOptions.Title core.PickFilesOptions.Title core.PickMediaOptions.Title core.SaveOptions.Title core.SearchItem.Title core.ShareOptions.Text core.Shortcut.Title core.SuggestTrigger.Text core.TabBarItem.Title
 core.SelectionBlock.Label core.SelectionBlock.Title core.SelectionInline.Label core.SelectionInline.Text core.SelectionInline.Title
-core.TextSelection.Text core.TrayOptions.Title core.WindowOptions.Title
+core.SystemListCell.Label core.SystemListCell.Title core.SystemSegment.Label core.TextSelection.Text core.TrayOptions.Title core.WindowOptions.Title
 
 base.AlertDialog.Title base.AlertDialog.Description base.ColorChoice.Text base.ColorMenuParts.Label
 base.CommandEntry.Label base.CommandEntry.Description base.CommandEntry.ShortcutLabel

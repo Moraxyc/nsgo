@@ -60,7 +60,6 @@
              nsgo build names its authority after the app's package. -->
         <provider
             android:name="dev.oneo.nsgo.FileProvider"
-            android:authorities="dev.oneo.nsgo.app.nsgo.files"
             android:exported="false"
             android:grantUriPermissions="true" />
         <!-- Shows scheduled notifications as their alarms go off, and

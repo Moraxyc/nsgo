@@ -105,6 +105,9 @@ type appStoreBuildStatus struct {
 	Expired         *bool  `json:"expired,omitempty"`
 	UploadedDate    string `json:"uploadedDate,omitempty"`
 	Platform        string `json:"platform,omitempty"`
+	// InternalBuildState and ExternalBuildState are the TestFlight states of this build. The testFlight object of the report has those of the newest one.
+	InternalBuildState string `json:"internalBuildState,omitempty"`
+	ExternalBuildState string `json:"externalBuildState,omitempty"`
 }
 
 type appStoreTestFlightStatus struct {
@@ -837,6 +840,7 @@ func fetchAppStoreBuildsAndTestFlight(ctx context.Context, client *appStoreClien
 			if detail, ok := betaDetails[detailID]; ok {
 				internal := strings.ToUpper(strings.TrimSpace(ascStringAttr(detail.Attributes, "internalBuildState")))
 				external := strings.ToUpper(strings.TrimSpace(ascStringAttr(detail.Attributes, "externalBuildState")))
+				b.InternalBuildState, b.ExternalBuildState = internal, external
 				if i == 0 {
 					tf.InternalBuildState = internal
 				}

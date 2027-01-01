@@ -18,7 +18,7 @@ public final class CopySelectionCheck {
             node.copy = TextCopy.read(in);
             host.addView(node);
             String[] report = {""};
-            Selection selection = new Selection(host, host, (s, x, y, width, height) -> report[0] = s, new WindowPlaces(host));
+            Selection selection = new Selection(host, host, r -> report[0] = r.text, new WindowPlaces(host), new TextMagnifier(host));
             for (int cases = in.readInt(); cases > 0; cases--) {
                 int from = in.readInt(), to = in.readInt();
                 selection.selectAll();

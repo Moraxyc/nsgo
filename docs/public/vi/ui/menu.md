@@ -48,6 +48,8 @@ ui.ContextMenu{Trigger: fileRow, Children: []core.Node{
 }}
 ```
 
+Với `System` trong [`ui.SetAdapt`](../ui.md), iOS hiển thị menu ngữ cảnh của chính hệ thống: nút kích hoạt được nhấc lên, bo góc theo `Style.CornerRadius` của menu, và các mục cùng menu con hiện bên cạnh. Hệ thống không báo khi menu mở hay đóng, nên menu đặt `Open`, `OnOpenChange`, `OnCancel` hoặc `NoLongPress`, hay có mục iOS không vẽ được, giữ giao diện của ui.
+
 ## Bàn phím
 
 Escape hoặc nhấn ra ngoài đóng menu. Phím mũi tên di chuyển qua các mục, mũi tên phải mở menu con, và Return chọn.

@@ -2,10 +2,8 @@ package android
 
 import (
 	"bytes"
-	"encoding/binary"
 	"errors"
 	"fmt"
-	"math"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
@@ -467,11 +465,13 @@ func writeGPUResourceOp(w *writer, op *driver.GPUResourceOp, features uint64) er
 		w.u32(zOrLayer)
 		w.u32(op.TextureDst.OriginX)
 		w.u32(op.TextureDst.OriginY)
-		w.u64(op.DataLayout.Offset)
+		// The bytes before the offset stay here: OpenGL's Java calls on Android 9 end the app when a buffer starts past its array's first byte (#7054).
+		data := op.Data[min(op.DataLayout.Offset, uint64(len(op.Data))):]
+		w.u64(0)
 		w.u32(op.DataLayout.BytesPerRow)
 		w.u32(op.DataLayout.RowsPerImage)
-		w.u32(uint32(len(op.Data)))
-		w.buf = append(w.buf, op.Data...)
+		w.u32(uint32(len(data)))
+		w.buf = append(w.buf, data...)
 	case driver.GPUOpDestroyTexture:
 	case driver.GPUOpCreateSampler:
 		var s driver.GPUSamplerDesc
@@ -845,27 +845,44 @@ func writeGPUPass(w *writer, pass *driver.GPUPass) {
 	}
 }
 
-// glFormatUsages is what the view's context does with the extended formats, from the float capabilities GpuView.java found.
+// glFormatUsages is what the view's context does with the extended formats, from the capabilities GpuView.java found. A runtime from before bit 3 maps no half-float formats of one or two channels.
 func glFormatUsages(caps byte) map[driver.GPUTextureFormat]driver.GPUFormatUsage {
-	return glgpu.FormatUsages(map[string]bool{
+	usages := glgpu.FormatUsages(map[string]bool{
 		"GL_OES_texture_float_linear": caps&1 != 0,
 		"GL_EXT_color_buffer_float":   caps&2 != 0,
 		"GL_EXT_float_blend":          caps&4 != 0,
+		"GL_EXT_texture_norm16":       caps&16 != 0,
 	}, 3, 0, true)
+	if caps&8 == 0 {
+		delete(usages, driver.GPUFormatR16Float)
+		delete(usages, driver.GPUFormatRG16Float)
+	}
+	return usages
 }
 
-// packFloatReadback packs raw, four little-endian floats a pixel, as format stores them.
-func packFloatReadback(format driver.GPUTextureFormat, raw []byte) []byte {
-	bpp := driver.GPUReadbackBytesPerPixel(format)
-	out := make([]byte, len(raw)/16*bpp)
-	for i := range len(raw) / 16 {
-		var c [4]float32
-		for ch := range c {
-			c[ch] = math.Float32frombits(binary.LittleEndian.Uint32(raw[i*16+ch*4:]))
-		}
-		driver.EncodeGPUReadbackPixel(out[i*bpp:], format, c)
+// readCompressedFormats sets the BC formats f supports from feats2, and leaves out the one- and two-channel formats the device or the runtime lacks: bit 0 is S3TC and BPTC, bit 3 RGTC (BC4 and BC5), and bit 4 a runtime that maps EAC R11 and RG11, which every device with ETC2 has.
+func readCompressedFormats(f *driver.GPUFeatures, feats2 byte) {
+	bc, rgtc, eac11 := feats2&1 != 0, feats2&8 != 0, feats2&16 != 0
+	f.TextureCompressionBC = bc || rgtc
+	if bc == rgtc && (eac11 || !f.TextureCompressionETC2) {
+		return // the flags say it all
 	}
-	return out
+	for _, format := range f.SupportedCompressedFormats() {
+		has := true
+		switch format {
+		case driver.GPUFormatBC4RUnorm, driver.GPUFormatBC5RGUnorm:
+			has = rgtc
+		case driver.GPUFormatEACR11Unorm, driver.GPUFormatEACRG11Unorm:
+			has = eac11
+		default:
+			// SupportedCompressedFormats lists by flag, so what is left of BC here needs S3TC and BPTC.
+			has = bc || !(driver.GPUFeatures{TextureCompressionBC: true}).SupportsCompressedFormat(format)
+		}
+		if has {
+			f.CompressedFormats = append(f.CompressedFormats, format)
+		}
+	}
+	f.TextureCompressionBC = bc
 }
 
 // readGPUEvent decodes a msgGPUEvent sent by GpuView.java, in a runtime that negotiated features, into a surface ID and a driver.Event carrying *driver.GPUEvent.
@@ -911,10 +928,11 @@ func readGPUEvent(r *reader, features uint64) (uint32, driver.Event) {
 		if len(r.buf) > 0 {
 			ge.Adapter.Vendor = r.str()
 			ge.Adapter.Description = r.str()
+			ge.Adapter.Software = driver.IsSoftwareGPU(ge.Adapter.Description)
 		}
 		if len(r.buf) >= 1 {
 			feats2 := r.byte()
-			ge.Features.TextureCompressionBC = feats2&1 != 0
+			readCompressedFormats(&ge.Features, feats2)
 			ge.Features.StorageTextures = feats2&2 != 0
 			// The negotiated feature answers for the batch and feats2 for the device's OpenGL driver (GpuView.bindsImageLevels).
 			ge.Features.StorageSubresources = feats2&4 != 0 && features&featGPUBindGroupSubresource != 0
@@ -961,8 +979,8 @@ func readGPUEvent(r *reader, features uint64) (uint32, driver.Event) {
 			ge.Pixels = bytes.Clone(pix)
 		}
 		if len(r.buf) >= 1 {
-			if format := driver.GPUTextureFormat(r.byte()); format.IsFloat() {
-				ge.Pixels = packFloatReadback(format, pix)
+			if format := driver.GPUTextureFormat(r.byte()); format.IsFloat() || format.IsUnorm16() {
+				ge.Pixels = driver.PackGPUReadback(format, pix)
 			}
 		}
 	case driver.GPUEventTextureSource:

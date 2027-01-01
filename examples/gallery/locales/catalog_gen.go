@@ -473,6 +473,8 @@ const (
 	textWelcomeSummary
 	textDemoConversation
 	textDemoConversationDetail
+	textDemoComposer
+	textDemoComposerDetail
 	textDemoText
 	textDemoTextDetail
 	textDemoScroll
@@ -2302,6 +2304,8 @@ const (
 	textLibPreviousPage
 	textLibNextPage
 	textLibOneTimeCode
+	textLibShortcut
+	textLibRecordShortcut
 	textLibStarred
 	textLibHold
 	textLibDeleted
@@ -2731,6 +2735,8 @@ var keyOfText = [numTexts]string{
 	"welcomeSummary",
 	"demoConversation",
 	"demoConversationDetail",
+	"demoComposer",
+	"demoComposerDetail",
 	"demoText",
 	"demoTextDetail",
 	"demoScroll",
@@ -4560,6 +4566,8 @@ var keyOfText = [numTexts]string{
 	"libPreviousPage",
 	"libNextPage",
 	"libOneTimeCode",
+	"libShortcut",
+	"libRecordShortcut",
 	"libStarred",
 	"libHold",
 	"libDeleted",
@@ -4938,7 +4946,7 @@ var keyOfText = [numTexts]string{
 
 // textsEn are the messages without arguments in en, one a line.
 var textsEn = i18n.NewTextLines(`
-Gallery
+NSGo Gallery
 History
 Activated
 English
@@ -4987,6 +4995,8 @@ Native UI on every platform, written in Go
 Every component in one app, drawn with native views. Try them, set their props and see how they feel.
 Conversation
 A conversation with its composer and toolbar
+Composer
+A message editor with Send and Stop, stacked or in one row
 Text
 Fonts, spans, inline views, decorations, truncation, languages
 Scroll
@@ -6816,6 +6826,8 @@ Pages
 Previous page
 Next page
 One-time code
+Shortcut
+Record shortcut
 Starred
 Hold to confirm
 Deleted
@@ -7194,7 +7206,7 @@ Program clipboard writes
 
 // textsZhHans are the messages without arguments in zh-Hans, one a line.
 var textsZhHans = i18n.NewTextLines(`
-画廊
+NSGo 画廊
 历史
 已激活
 简体中文
@@ -7243,6 +7255,8 @@ nsgo.yaml 中的版本、构建号和开发状态。
 "所有组件都在这一个应用里，由原生视图绘制。\n打开看看，改改属性，试试手感。"
 对话
 对话内容、消息输入框和底部工具栏
+消息输入框
+带发送和停止按钮的消息输入框，可分两行或排成一行
 文本
 字体、文本片段、内联视图、装饰线、截断、多语言
 滚动
@@ -9072,6 +9086,8 @@ UI 线程
 上一页
 下一页
 验证码
+快捷键
+录制快捷键
 已加星标
 按住确认
 已删除
@@ -10261,7 +10277,7 @@ func (msgs Messages) arg(s string) string {
 	return s
 }
 
-// AppName says "Gallery"
+// AppName says "NSGo Gallery"
 // in the language the app shows under cx.
 //
 // The app's name, which its packages list it under in each language.
@@ -10670,6 +10686,20 @@ func DemoConversationDetail(cx *core.Scope) string { return textFor(cx, textDemo
 
 // DemoConversationDetail is the package's DemoConversationDetail in the language of msgs.
 func (msgs Messages) DemoConversationDetail() string { return msgs.text(textDemoConversationDetail) }
+
+// DemoComposer says "Composer"
+// in the language the app shows under cx.
+func DemoComposer(cx *core.Scope) string { return textFor(cx, textDemoComposer) }
+
+// DemoComposer is the package's DemoComposer in the language of msgs.
+func (msgs Messages) DemoComposer() string { return msgs.text(textDemoComposer) }
+
+// DemoComposerDetail says "A message editor with Send and Stop, stacked or in one row"
+// in the language the app shows under cx.
+func DemoComposerDetail(cx *core.Scope) string { return textFor(cx, textDemoComposerDetail) }
+
+// DemoComposerDetail is the package's DemoComposerDetail in the language of msgs.
+func (msgs Messages) DemoComposerDetail() string { return msgs.text(textDemoComposerDetail) }
 
 // DemoText says "Text"
 // in the language the app shows under cx.
@@ -31691,6 +31721,20 @@ func LibOneTimeCode(cx *core.Scope) string { return textFor(cx, textLibOneTimeCo
 
 // LibOneTimeCode is the package's LibOneTimeCode in the language of msgs.
 func (msgs Messages) LibOneTimeCode() string { return msgs.text(textLibOneTimeCode) }
+
+// LibShortcut says "Shortcut"
+// in the language the app shows under cx.
+func LibShortcut(cx *core.Scope) string { return textFor(cx, textLibShortcut) }
+
+// LibShortcut is the package's LibShortcut in the language of msgs.
+func (msgs Messages) LibShortcut() string { return msgs.text(textLibShortcut) }
+
+// LibRecordShortcut says "Record shortcut"
+// in the language the app shows under cx.
+func LibRecordShortcut(cx *core.Scope) string { return textFor(cx, textLibRecordShortcut) }
+
+// LibRecordShortcut is the package's LibRecordShortcut in the language of msgs.
+func (msgs Messages) LibRecordShortcut() string { return msgs.text(textLibRecordShortcut) }
 
 // LibStarred says "Starred"
 // in the language the app shows under cx.

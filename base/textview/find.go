@@ -381,12 +381,16 @@ func (r *renderer) searchPiece(sp core.Span, selected bool) core.Span {
 	}
 	sp.Class = joinClasses(sp.Class, r.class(parts...))
 	own := sp.StyleFunc
-	sp.StyleFunc = func() core.Style {
-		var s core.Style
-		if own != nil {
-			s = own()
+	if own == nil {
+		if selected {
+			sp.StyleFunc = r.searchSelectedStyleFunc()
+		} else {
+			sp.StyleFunc = r.partStyleFunc(PartSearch)
 		}
-		return s.Merge(r.style(parts...))
+		return sp
+	}
+	sp.StyleFunc = func() core.Style {
+		return own().Merge(r.style(parts...))
 	}
 	return sp
 }

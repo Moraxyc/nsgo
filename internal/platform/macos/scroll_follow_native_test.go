@@ -113,10 +113,9 @@ func TestScrollToFollowsShrinkingLayoutAnimation(t *testing.T) {
 		// Shrink viewport from 776 to 456 over 200ms linear layout animation while ScrollToEnd asks for 1544.
 		tr := driver.LayoutTransition{Curve: driver.LayoutLinear, Duration: 200 * time.Millisecond}
 		s.apply(&driver.MountBatch{
-			Root:            1,
-			LayoutAnimation: &driver.LayoutAnimation{Update: &tr},
+			Root: 1,
 			Items: []driver.MountItem{
-				{Kind: driver.ItemFrame, ID: 2, Frame: driver.Bounds{Size: driver.Size{Width: width, Height: endH}}},
+				{Kind: driver.ItemFrame, ID: 2, Payload: &tr, Frame: driver.Bounds{Size: driver.Size{Width: width, Height: endH}}},
 				{Kind: driver.ItemScrollTo, ID: 2, Point: driver.Point{Y: contentH - endH}},
 			},
 		})
@@ -210,10 +209,9 @@ func TestScrollToFollowHorizontalAndScrollBy(t *testing.T) {
 		v := s.views[2]
 		tr := driver.LayoutTransition{Curve: driver.LayoutLinear, Duration: 200 * time.Millisecond}
 		s.apply(&driver.MountBatch{
-			Root:            1,
-			LayoutAnimation: &driver.LayoutAnimation{Update: &tr},
+			Root: 1,
 			Items: []driver.MountItem{
-				{Kind: driver.ItemFrame, ID: 2, Frame: driver.Bounds{Size: driver.Size{Width: endW, Height: height}}},
+				{Kind: driver.ItemFrame, ID: 2, Payload: &tr, Frame: driver.Bounds{Size: driver.Size{Width: endW, Height: height}}},
 				{Kind: driver.ItemScrollTo, ID: 2, Point: driver.Point{X: contentW - endW}},
 			},
 		})
@@ -269,10 +267,9 @@ func TestScrollToFollowCancelsOnInputScrollToAndUnmount(t *testing.T) {
 		}})
 		tr := driver.LayoutTransition{Curve: driver.LayoutLinear, Duration: 200 * time.Millisecond}
 		s.apply(&driver.MountBatch{
-			Root:            1,
-			LayoutAnimation: &driver.LayoutAnimation{Update: &tr},
+			Root: 1,
 			Items: []driver.MountItem{
-				{Kind: driver.ItemFrame, ID: 2, Frame: driver.Bounds{Size: driver.Size{Width: width, Height: endH}}},
+				{Kind: driver.ItemFrame, ID: 2, Payload: &tr, Frame: driver.Bounds{Size: driver.Size{Width: width, Height: endH}}},
 				{Kind: driver.ItemScrollTo, ID: 2, Point: driver.Point{Y: contentH - endH}},
 			},
 		})
@@ -383,10 +380,9 @@ func TestScrollToFollowCancelsOnInputScrollToAndUnmount(t *testing.T) {
 			// Retargeting the layout animation to grow back to 776 settles follow at 1224.
 			tr := driver.LayoutTransition{Curve: driver.LayoutLinear, Duration: 200 * time.Millisecond}
 			s.apply(&driver.MountBatch{
-				Root:            1,
-				LayoutAnimation: &driver.LayoutAnimation{Update: &tr},
+				Root: 1,
 				Items: []driver.MountItem{
-					{Kind: driver.ItemFrame, ID: 2, Frame: driver.Bounds{Size: driver.Size{Width: 800, Height: 776}}},
+					{Kind: driver.ItemFrame, ID: 2, Payload: &tr, Frame: driver.Bounds{Size: driver.Size{Width: 800, Height: 776}}},
 				},
 			})
 			s.stopTicking()
@@ -456,10 +452,9 @@ func TestScrollToUnderReduceMotionLandsImmediately(t *testing.T) {
 		}})
 		drainScrollEvents(events)
 
-		tr := driver.LayoutTransition{Curve: driver.LayoutLinear, Duration: 200 * time.Millisecond}
+		// The core gives the frame no transition under reduced motion.
 		s.apply(&driver.MountBatch{
-			Root:            1,
-			LayoutAnimation: &driver.LayoutAnimation{Update: &tr},
+			Root: 1,
 			Items: []driver.MountItem{
 				{Kind: driver.ItemFrame, ID: 2, Frame: driver.Bounds{Size: driver.Size{Width: width, Height: endH}}},
 				{Kind: driver.ItemScrollTo, ID: 2, Point: driver.Point{Y: contentH - endH}},

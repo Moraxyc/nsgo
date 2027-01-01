@@ -34,6 +34,25 @@ nsgo dev -lang en-XA
 
 Any build takes `--nsgo-lang=en-XA` too.
 
+## Before the app runs
+
+`core.SystemLocale()` returns the user's locale without a `Scope`, the tag `cx.Env().Locale()` starts with, so a command line handled in `main` or an error shown when starting fails speaks the same language as the window:
+
+```go
+func main() {
+	if len(os.Args) > 1 {
+		fmt.Println(locales.In(core.SystemLocale()).Usage())
+		return
+	}
+	nsgo.Run(app)
+}
+```
+
+- It opens no window, and works in a process that never calls `nsgo.Run`.
+- On macOS it follows the language the user chose for this app in System Settings when the command runs from the app's bundle, as `MyApp.app/Contents/MacOS/myapp` does.
+- It is empty on Android, HarmonyOS and mini programs, whose runtime tells the locale once the app runs. `In("")` gives the messages of the catalog's source language.
+- It ignores `cx.SetLocale` and `--nsgo-lang`; in a running app, read `cx.Env().Locale()`.
+
 ## Loading translations at runtime
 
 To merge a downloaded language pack or partial override into one running window without affecting other windows or remounting views, call `Catalog.Merge` with that window's `cx`:

@@ -532,6 +532,15 @@ func (v *View) showsText(m textMatch) bool {
 	switch {
 	case v.Node != nil:
 		return m.matches(v.Node.Label)
+	case v.Kind == KindNative:
+		switch v.Component {
+		case driver.ButtonComponent:
+			title, _ := v.NativeProps["title"].(string)
+			return title != "" && m.matches(title)
+		case driver.SegmentedComponent:
+			items, _ := v.NativeProps["items"].([]driver.SegmentItem)
+			return slices.ContainsFunc(items, func(s driver.SegmentItem) bool { return s.Title != "" && m.matches(s.Title) })
+		}
 	case v.Kind == KindText:
 		return m.matches(driver.VisibleText(v.Text, v.Spans)) || v.spanAt(m) >= 0
 	case v.Kind == KindInput:

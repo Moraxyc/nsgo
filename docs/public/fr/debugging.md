@@ -103,7 +103,7 @@ Choisissez des données, une langue, clair ou sombre, une taille et un sens. Enr
 
 Une compilation en échec ou un panic au rendu s'affiche par-dessus l'application, avec des boutons pour le copier et recompiler. Cmd+R (Ctrl+R ailleurs) recompile à tout moment. La sortie de `log.Print` s'affiche dans le terminal.
 
-`nsgo check` vérifie l'application ; `-target all` vérifie toutes les plateformes depuis un Mac.
+`nsgo check` vérifie l'application, contrôle les catalogues, signale les classes Tailwind statiques inconnues et avertit lorsque le code utilise une API NSGo non protégée marquée comme non prise en charge ou partiellement prise en charge sur une cible déclarée dans `nsgo.yaml` (ou passée via `-target`) ; protégez les usages intentionnels avec des balises de compilation Go, des vérifications à l'exécution (telles que `cx.Env().HasWebView()`, `desktop.IsAvailable(cx)`, `cx.Env().OS()`, `runtime.GOOS` ou `core.Show`), ou un commentaire `// nsgo:allow-capability`. Plusieurs chemins placés avant ses options (chacun un répertoire ou une arborescence `dir/...`) sont vérifiés ensemble lorsqu'ils partagent un module, et tour à tour sinon. `-target all` vérifie toutes les plateformes depuis un Mac, et `-format json` affiche chaque erreur et avertissement sous forme d'un seul document JSON sur stdout (`version`, `ok`, `root`, `errors`, `warnings`, `diagnostics`) tout en gardant les lignes de progression sur stderr.
 
 ### Journaux des applications Apple empaquetées
 

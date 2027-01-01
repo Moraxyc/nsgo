@@ -61,16 +61,40 @@ const (
 )
 
 // Image shows an image of PNG, JPEG, HEIF or any format Apple's systems
-// read: Data, or the file at File, which Update reads. It fits its space
+// read: Data, or the file at File, which Update reads, and optionally
+// DarkData or DarkFile for the dark appearance. It fits its space
 // keeping its aspect ratio, or covers it when Cover is set, cropped. The
 // extension reads it at no more than 1024 pixels across, as the system
 // bounds the memory of widgets.
 type Image struct {
-	Data  []byte
-	File  string
-	Cover bool
-	Style Style
+	Data              []byte
+	File              string
+	DarkData          []byte
+	DarkFile          string
+	Cover             bool
+	AccentedRendering AccentedRenderingMode
+	Style             Style
 }
+
+// AccentedRenderingMode is how an Image renders when the system draws a
+// widget in accented mode, such as on a tinted or clear Home Screen on
+// iOS 18 and macOS 15 and later. Elsewhere it has no effect.
+type AccentedRenderingMode uint8
+
+const (
+	// DefaultAccentedRendering leaves the image's accented rendering to
+	// the system.
+	DefaultAccentedRendering AccentedRenderingMode = iota
+	// Accented tints the image with the widget's accent color.
+	Accented
+	// Desaturated desaturates the image to grayscale.
+	Desaturated
+	// AccentedDesaturated desaturates the image and tints it with the
+	// widget's accent color.
+	AccentedDesaturated
+	// FullColor keeps the image's original colors.
+	FullColor
+)
 
 // Date shows a time in the language and formats of the system.
 type Date struct {

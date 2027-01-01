@@ -71,7 +71,10 @@ func (p *canvasPlayer) offscreenSurface(off *driver.OffscreenCanvas) *offscreenE
 	if p.w == nil {
 		return nil
 	}
-	return p.w.offscreenSurface(p.v, off)
+	e := p.w.offscreenSurface(p.v, off)
+	// Whatever draws a drawing that still waits for an image waits for it too.
+	p.waited = p.waited || (e != nil && e.version != off.Version)
+	return e
 }
 
 // preloadDrawingPictures loads and decodes all external image sources referenced

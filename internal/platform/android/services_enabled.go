@@ -4,8 +4,10 @@ package android
 
 import (
 	"bytes"
+	"math"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
+	"github.com/nsgo-dev/nsgo/internal/exif"
 	"github.com/nsgo-dev/nsgo/internal/platform/imageload"
 	"github.com/nsgo-dev/nsgo/internal/platform/svgdecode"
 )
@@ -43,6 +45,7 @@ var (
 	andPickFolders       driver.Service[func(*surface, uint64)]
 	andFolderReply       driver.Service[func(*surface, *reader)]
 	andNotificationImage driver.Service[func(*surface, uint32, uint32, driver.Notification)]
+	andMenuIcons         driver.Service[func(driver.MenuIcon, float32) []byte]
 )
 
 func enableImageCacheOps() {
@@ -70,8 +73,17 @@ func (s *surface) EnableCanvasImages() {
 func (s *surface) EnableImageSizes() {
 	s.enableImageLoad()
 	andImageSizes.Enable(func(s *surface, surfaceID uint32, it driver.MountItem) {
-		go s.dispatchTo(surfaceID, imageload.Info(&it, svgdecode.ImageSize))
+		go s.dispatchTo(surfaceID, imageload.Info(&it, imageSize))
 	})
+}
+
+// imageSize reads an image's size from its header, upright as a view shows it.
+func imageSize(data []byte) (driver.Size, error) {
+	size, err := svgdecode.ImageSize(data)
+	if exif.Orientation(bytes.NewReader(data)) >= 5 {
+		size.Width, size.Height = size.Height, size.Width
+	}
+	return size, err
 }
 
 // EnableCamera implements driver.CameraEnabler.
@@ -186,7 +198,24 @@ func (s *surface) EnableNotifications() {
 	andNotificationImage.Enable((*surface).showNotificationWithImage)
 }
 
+// EnableMenuIcons implements driver.MenuIconEnabler.
+func (s *surface) EnableMenuIcons() {
+	if s != nil {
+		s.enableImageLoad()
+	}
+	andMenuIcons.Enable(encodeMenuIcon)
+}
+
+// menuIcon returns icon as the runtime decodes it, or nil without one or before an app has given a menu entry any (EnableMenuIcons).
+func (s *surface) menuIcon(icon driver.MenuIcon) []byte {
+	if encode, ok := andMenuIcons.Get(); ok && !icon.Empty() {
+		return encode(icon, math.Float32frombits(s.ratio.Load()))
+	}
+	return nil
+}
+
 func (o *overlay) EnableImages()        { o.s.EnableImages() }
+func (o *overlay) EnableMenuIcons()     { o.s.EnableMenuIcons() }
 func (o *overlay) EnableCanvasImages()  { o.s.EnableCanvasImages() }
 func (o *overlay) EnableImageSizes()    { o.s.EnableImageSizes() }
 func (*overlay) EnableCamera()          { (*surface)(nil).EnableCamera() }

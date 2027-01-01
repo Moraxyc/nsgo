@@ -52,7 +52,7 @@ type (
 	AlertRole = driver.AlertRole
 	// Animation is a description of how values move: Timing, Spring and Decay
 	// move one value, and Sequence, Parallel, Stagger, Delay and Loop compose
-	// them.
+	// them. Set KeepTime to keep its timing under reduced motion.
 	Animation = driver.Animation
 	// AnimationKind is what an Animation does.
 	AnimationKind = driver.AnimationKind
@@ -251,7 +251,7 @@ type (
 	CompressedFormat = driver.CompressedFormat
 	// CompressedLevel holds one mipmap level of a CompressedImage.
 	CompressedLevel = driver.CompressedLevel
-	// CompressedImage holds a GPU block-compressed 2D texture (BC1/BC3/BC6H/BC7, ETC2, or ASTC 4x4) for ImageSource.Compressed.
+	// CompressedImage holds a GPU block-compressed 2D texture (BC1/BC3/BC4/BC5/BC6H/BC7, ETC2, EAC, or ASTC 4x4) for ImageSource.Compressed.
 	CompressedImage = driver.CompressedImage
 	// ImageSource is where an image comes from: a URI (https, file path, file:, data:), optional HTTP request Headers for remote URIs, bytes, such as a file embedded with go:embed (including KTX2), a GPU block-compressed texture (Compressed), pixels the app draws (Pixels and Version), or a retained offscreen canvas drawing (Offscreen).
 	ImageSource = driver.ImageSource
@@ -274,8 +274,7 @@ type (
 	KeyboardTaps = driver.KeyboardTaps
 	// KeyboardType picks a software keyboard.
 	KeyboardType = driver.KeyboardType
-	// LayoutAnimation animates the frame changes, insertions and removals of
-	// one commit on the platform, as React Native's LayoutAnimation does.
+	// LayoutAnimation animates the frame changes, insertions and removals of one commit in an element on the platform, as React Native's LayoutAnimation does (Ref.AnimateLayout).
 	LayoutAnimation = driver.LayoutAnimation
 	// LayoutCurve is how a layout change progresses.
 	LayoutCurve = driver.LayoutCurve
@@ -285,6 +284,8 @@ type (
 	LayoutTransition = driver.LayoutTransition
 	// Length is a style's length.
 	Length = driver.Length
+	// LineBreak is where the lines of a text that wraps may break.
+	LineBreak = driver.LineBreak
 	// LineCap ends open strokes.
 	LineCap = driver.LineCap
 	// LineJoin joins stroke segments.
@@ -297,7 +298,7 @@ type (
 	// LiveRegion says how screen readers announce changes of a view's label and
 	// text (accessibilityLiveRegion).
 	LiveRegion = driver.LiveRegion
-	// MenuIcon is core's part of desktop.MenuIcon, an icon shown beside a native menu item on macOS, Windows and Linux.
+	// MenuIcon is core's part of desktop.MenuIcon, an icon shown beside a native menu item on macOS, Windows, Linux, iOS and Android 10 and later.
 	MenuIcon = driver.MenuIcon
 	// MenuRole is a standard menu item the platform carries out, labelling it
 	// and giving it its usual shortcut when the item has none of its own.
@@ -375,6 +376,10 @@ type (
 	WebProxy = driver.WebProxy
 	// WebSnapshot is what Ref.Snapshot renders of a web view's page.
 	WebSnapshot = driver.WebSnapshot
+	// WebFind is the text Ref.Find looks for in a web view's page.
+	WebFind = driver.WebFind
+	// WebFindResult is what Ref.Find found.
+	WebFindResult = driver.WebFindResult
 	// PasteEvent is what the user pasted into an input, read from the clipboard as they pasted: its HTML when the clipboard holds it, its plain text (empty without any), files with their bytes, such as an image copied in another app, and the file: URLs of local files copied in a file manager, which FileFromURL opens, or DirectoryFromURL for a folder.
 	PasteEvent = driver.PasteEvent
 	// PastedFile is a file the clipboard held: its name when it has one, its
@@ -989,6 +994,8 @@ const (
 	ActionActivate   = driver.ActionActivate
 	ActionIncrement  = driver.ActionIncrement
 	ActionDecrement  = driver.ActionDecrement
+	ActionExpand     = driver.ActionExpand
+	ActionCollapse   = driver.ActionCollapse
 	ActionEscape     = driver.ActionEscape
 	ActionMagicTap   = driver.ActionMagicTap
 	ActionScroll     = driver.ActionScroll
@@ -1279,6 +1286,12 @@ const (
 	FontWeightMedium   = driver.FontWeightMedium
 	FontWeightSemibold = driver.FontWeightSemibold
 	FontWeightBold     = driver.FontWeightBold
+)
+
+const (
+	LineBreakAuto     = driver.LineBreakAuto
+	LineBreakSpaces   = driver.LineBreakSpaces
+	LineBreakAnywhere = driver.LineBreakAnywhere
 )
 
 const (

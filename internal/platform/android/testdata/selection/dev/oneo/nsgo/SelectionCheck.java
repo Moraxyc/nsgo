@@ -8,24 +8,12 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 
 /** Feeds the Android runtime's Selection the same boxes and gestures as the Go driver. */
 public final class SelectionCheck {
-    private static final class Report {
-        final String text;
-        final int x, y, width, height;
-
-        Report(String text, int x, int y, int width, int height) {
-            this.text = text;
-            this.x = x;
-            this.y = y;
-            this.width = width;
-            this.height = height;
-        }
-    }
-
     public static void main(String[] args) throws IOException {
         Locale.setDefault(Locale.ROOT);
         DataInputStream in = new DataInputStream(new BufferedInputStream(System.in));
@@ -45,10 +33,9 @@ public final class SelectionCheck {
             texts[i] = new TextNode(context, text, hostX + areaX + x, hostY + areaY + y, width, height);
             area.addView(texts[i]);
         }
-        List<Report> reports = new ArrayList<>();
+        List<Selection.Report> reports = new ArrayList<>();
         WindowPlaces places = new WindowPlaces(host);
-        Selection selection = new Selection(host, area,
-                (text, x, y, width, height) -> reports.add(new Report(text, x, y, width, height)), places);
+        Selection selection = new Selection(host, area, reports::add, places, new TextMagnifier(host));
         try (DataOutputStream out = new DataOutputStream(new BufferedOutputStream(System.out))) {
             int steps = in.readInt();
             for (int i = 0; i < steps; i++) {
@@ -100,12 +87,14 @@ public final class SelectionCheck {
                     out.writeInt(text.to);
                 }
                 out.writeInt(reports.size());
-                for (Report r : reports) {
+                for (Selection.Report r : reports) {
                     Protocol.writeString(out, r.text);
                     out.writeInt(r.x);
                     out.writeInt(r.y);
                     out.writeInt(r.width);
                     out.writeInt(r.height);
+                    // The texts' IDs are their places from 1.
+                    Protocol.writeString(out, r.detail(1, text -> Arrays.asList(texts).indexOf(text) + 1));
                 }
             }
             if (in.read() != -1) throw new IOException("unread selection fixture data");

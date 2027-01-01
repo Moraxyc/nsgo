@@ -367,7 +367,7 @@ func atlasSourcePixels(imgSrc *driver.ImageSource, im *loadedImage) (pix []byte,
 	if len(im.meshPixels) < w*h*4 {
 		return nil, 0, 0, 0, driver.Size{}, false
 	}
-	return im.meshPixels, w, h, w * 4, im.points, true
+	return im.meshPixels, w, h, w * 4, im.pointsAs(*imgSrc), true
 }
 
 const atlasFixed = 1 << 32

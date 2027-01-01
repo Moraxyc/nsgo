@@ -409,6 +409,8 @@ func (s *surface) barDown(v *view, e js.Value) {
 		s.interruptMomentum(v)
 		sc.bar = true
 		s.scrollEvent(v, driver.EventScrollDragStart)
+	} else if v.input != nil {
+		s.dropGlide(v)
 	}
 	s.showBar(v)
 }

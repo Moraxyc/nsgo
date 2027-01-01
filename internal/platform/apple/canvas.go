@@ -720,6 +720,8 @@ func (p *player) layered(gradient bool, pt paint, inPath bool, draw func()) {
 	p.draw(pt == paintShared, func() {
 		if inPath {
 			cgContextBeginTransparencyIn(p.ctx, box, 0)
+		} else if unbounded {
+			p.beginUnbounded()
 		} else {
 			cgContextBeginTransparency(p.ctx, 0)
 		}
@@ -731,6 +733,21 @@ func (p *player) layered(gradient bool, pt paint, inPath bool, draw func()) {
 		cgContextRestoreGState(p.ctx)
 	})
 	p.draw(st.shadow || st.composite != driver.CompositeSourceOver, func() { cgContextEndTransparency(p.ctx) })
+}
+
+// beginUnbounded begins the transparency layer of an operator that clears around what is drawn, and clears the clip in it. A window records a layer's drawing before it paints and cuts the layer to what was drawn in it, so without that the operator would not reach the rest of the clip. The path being built survives.
+func (p *player) beginUnbounded() {
+	cgContextBeginTransparency(p.ctx, 0)
+	var kept uintptr
+	if !cgContextIsPathEmpty(p.ctx) {
+		kept = cgContextCopyPath(p.ctx)
+	}
+	cgContextClearRect(p.ctx, cgContextGetClipBoundingBox(p.ctx))
+	if kept != 0 {
+		cgContextBeginPath(p.ctx)
+		cgContextAddPath(p.ctx, kept)
+		Release(kept)
+	}
 }
 
 // fillGlyphOutlines fills the glyphs of line, at the context's origin, as
@@ -787,8 +804,21 @@ func fillPaint(color driver.Color, g *driver.CanvasGradient) paint {
 	case g.Conic && cgContextDrawConicGradient == nil:
 		// conicWedges fills each wedge in a color of its own.
 		return paintShared
+	case g.Conic && opaqueStops(g.Stops):
+		// Opaque conic gradients draw into a transparency layer.
+		return paintShared
 	}
 	return paintShaded
+}
+
+// opaqueStops reports whether stops has any stops and every one is opaque.
+func opaqueStops(stops []driver.GradientStop) bool {
+	for _, s := range stops {
+		if s.Color&0xff != 0xff {
+			return false
+		}
+	}
+	return len(stops) > 0
 }
 
 func (p *player) fillPath(evenOdd bool) {
@@ -891,7 +921,11 @@ func (p *player) gradient(g *driver.CanvasGradient) {
 	switch {
 	case g.Conic:
 		if cgContextDrawConicGradient != nil {
-			cgContextDrawConicGradient(p.ctx, grad, x1, y1, float64(g.Angle))
+			if opaqueStops(stops) {
+				p.conicOpaque(grad, x1, y1, float64(g.Angle))
+			} else {
+				cgContextDrawConicGradient(p.ctx, grad, x1, y1, float64(g.Angle))
+			}
 		} else {
 			p.conicWedges(g)
 		}
@@ -900,6 +934,23 @@ func (p *player) gradient(g *driver.CanvasGradient) {
 	default:
 		cgContextDrawLinearGradient(p.ctx, grad, x1, y1, x2, y2, padEnds)
 	}
+}
+
+// conicOpaque draws an opaque conic gradient through a transparency layer.
+// Core Graphics draws conic gradients at 255/256 alpha (#5499), so drawing
+// one once leaves it translucent; compositing it twice there makes it
+// opaque, while the layer keeps the clip's antialiased edge coverage applied
+// once.
+func (p *player) conicOpaque(grad uintptr, x, y, angle float64) {
+	cgContextBeginTransparency(p.ctx, 0)
+	cgContextSaveGState(p.ctx)
+	cgContextSetBlendMode(p.ctx, blendModes[driver.CompositeSourceOver])
+	cgContextSetAlpha(p.ctx, 1)
+	cgContextSetShadowWithColor(p.ctx, CGSize{}, 0, 0)
+	cgContextDrawConicGradient(p.ctx, grad, x, y, angle)
+	cgContextDrawConicGradient(p.ctx, grad, x, y, angle)
+	cgContextRestoreGState(p.ctx)
+	cgContextEndTransparency(p.ctx)
 }
 
 // repeatStops lays g's stops out over periods copies, mirrored every
@@ -1029,7 +1080,7 @@ func (p *player) image(op *driver.DrawOp) {
 	effSrc := *imgSrc
 	effSrc.ColorSpace = p.drawing.ImageColorSpace(op)
 	var cgImg uintptr
-	var imgWidth float64
+	var imgWidth, imgHeight float64
 	var points driver.Size
 	var loaded *loadedImage
 	if p.host.image != nil {
@@ -1038,13 +1089,13 @@ func (p *player) image(op *driver.DrawOp) {
 			return
 		}
 		if img.image == 0 && img.metal != 0 {
-			p.drawCompressedMetal(op, img)
+			p.drawCompressedMetal(op, effSrc, img)
 			return
 		}
-		cgImg, imgWidth, points, loaded = img.image, img.width, img.points, img
+		cgImg, points, loaded = img.image, img.pointsAs(effSrc), img
 	} else if effSrc.Offscreen != nil {
 		var waited bool
-		cgImg, imgWidth, _, points, waited = offscreenImage(effSrc, p.host)
+		cgImg, imgWidth, imgHeight, points, waited = offscreenImage(effSrc, p.host)
 		p.waited = p.waited || waited
 		if cgImg == 0 {
 			return
@@ -1057,10 +1108,10 @@ func (p *player) image(op *driver.DrawOp) {
 			return
 		}
 		if img.image == 0 && img.metal != 0 {
-			p.drawCompressedMetal(op, img)
+			p.drawCompressedMetal(op, effSrc, img)
 			return
 		}
-		cgImg, imgWidth, points, loaded = img.image, img.width, img.points, img
+		cgImg, points, loaded = img.image, img.pointsAs(effSrc), img
 	}
 	f := func(v float32) float64 { return float64(v) }
 	w, h := f(op.W), f(op.H)
@@ -1072,9 +1123,12 @@ func (p *player) image(op *driver.DrawOp) {
 		tint = op.Color
 	}
 	part := op.X2 != 0 || op.Y2 != 0
+	// The part named in points of the image.
+	crop := driver.Bounds{Origin: driver.Point{X: driver.Points(op.X1), Y: driver.Points(op.Y1)}, Size: driver.Size{Width: driver.Points(op.X2), Height: driver.Points(op.Y2)}}
 	if part && loaded != nil {
 		// A sprite-sheet frame drawn again reuses its crop rather than cutting a new CGImage at every draw (#2814).
-		tile, temporary := loaded.crop(driver.Bounds{Origin: driver.Point{X: driver.Points(op.X1), Y: driver.Points(op.Y1)}, Size: driver.Size{Width: driver.Points(op.X2), Height: driver.Points(op.Y2)}}, tint)
+		kx, ky := loaded.pixelScales(effSrc)
+		tile, temporary := loaded.crop(pixelRect(crop, kx, ky), tint)
 		if tile == 0 {
 			return
 		}
@@ -1096,9 +1150,8 @@ func (p *player) image(op *driver.DrawOp) {
 		}
 	}
 	if part {
-		// The part named in points of the image, in its pixels.
-		k := imgWidth / max(float64(points.Width), 1e-9)
-		src = cgImageCreateWithImageInRect(src, Rect(f(op.X1)*k, f(op.Y1)*k, f(op.X2)*k, f(op.Y2)*k))
+		kx, ky := effSrc.PixelScales(imgWidth, imgHeight, imgWidth/max(float64(points.Width), 1e-9))
+		src = cgImageCreateWithImageInRect(src, pixelRect(crop, kx, ky))
 		if src == 0 {
 			return
 		}
@@ -1416,7 +1469,7 @@ func canvasImage(src driver.ImageSource, host CanvasHost) *loadedImage {
 	evictCanvasImages(reserve)
 	if src.Compressed != nil {
 		im := &loadedImage{used: canvasImageUse}
-		if err := loadCompressedCanvas(im, src.Compressed, 1, src.Size); err != nil {
+		if err := loadCompressedCanvas(im, src.Compressed, 1); err != nil {
 			im.failed = true
 			logging.Errorf("nsgo: canvas: compressed image %s: %v", key, err)
 		}
@@ -1480,7 +1533,7 @@ func canvasImage(src driver.ImageSource, host CanvasHost) *loadedImage {
 		if err == nil && comp != nil {
 			WithPool(func() {
 				compLoaded = &loadedImage{}
-				err = loadCompressedCanvas(compLoaded, comp, uriScale(src.URI), src.Size)
+				err = loadCompressedCanvas(compLoaded, comp, uriScale(src.URI))
 			})
 		}
 		OnMain(func() {
@@ -1566,9 +1619,6 @@ func canvasFrame(src driver.ImageSource) *loadedImage {
 	}
 	d := pixelsImage(src, request{})
 	im := &loadedImage{image: d.image, width: d.width, height: d.height, points: d.points, failed: d.image == 0}
-	if driver.ValidImageSize(src.Size) {
-		im.points = src.Size
-	}
 	trimCanvasFrames(1, pixelCount(src.Pixels))
 	canvasFramePixels += pixelCount(src.Pixels)
 	canvasFrames = append(canvasFrames, pixelFrame{src.Pixels, src.ColorSpace, im, canvasImageUse})

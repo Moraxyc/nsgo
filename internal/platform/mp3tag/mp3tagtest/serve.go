@@ -65,6 +65,8 @@ type slowWriter struct {
 }
 
 func (w *slowWriter) Write(b []byte) (int, error) {
+	// slowWriter serves audio only; name its type where the body is written.
+	w.ResponseWriter.Header().Set("Content-Type", "audio/mpeg")
 	n := 0
 	for ; w.sent < 600 && n < len(b); w.sent, n = w.sent+30, n+30 {
 		if _, err := w.ResponseWriter.Write(b[n:min(n+30, len(b))]); err != nil {

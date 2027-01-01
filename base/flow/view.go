@@ -60,6 +60,7 @@ type view struct {
 	unmeasured     int
 	measureDirty   bool
 	flushScheduled bool
+	root           core.Ref // on the view's root, mounted as long as it
 	layoutRuns     int
 	// lastPress is the node the last press reached, "" for empty space:
 	// a double press opens or zooms only where both presses went.
@@ -192,7 +193,7 @@ func (spec View) Render(cx *core.Scope) core.Node {
 		})
 	})
 	empty := func() bool { return len(items.Get()) == 0 }
-	return core.View{Class: spec.Class, TestID: spec.TestID, Style: core.Style{AlignItems: core.AlignStart}.Merge(spec.Style),
+	return core.View{Ref: &v.root, Class: spec.Class, TestID: spec.TestID, Style: core.Style{AlignItems: core.AlignStart}.Merge(spec.Style),
 		Children: []core.Node{core.Show{When: empty, Then: func(cx *core.Scope) core.Node {
 			content := spec.Empty
 			if content == nil {
@@ -401,7 +402,8 @@ func (v *view) measure(id string, size core.Size) {
 	}
 	if !v.flushScheduled {
 		v.flushScheduled = true
-		v.cx.Post(v.flushMeasures)
+		// Once the layout's reports are all in, and in the same commit, so the edges and the other nodes move with the node that grew.
+		v.root.Measure(func(_, _ core.Bounds, _ bool) { v.flushMeasures() })
 	}
 }
 

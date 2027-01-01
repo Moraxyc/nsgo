@@ -50,6 +50,7 @@ package windows
 import (
 	"cmp"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"maps"
 	"math"
@@ -102,8 +103,11 @@ type webView struct {
 	config, applied        driver.WebConfig
 	configured, hasApplied bool
 	commands               []webCommand // waiting for the controller
-	userAgent              string       // WebView2's own
-	schemeServing          bool
+	// trusted are the certificates the app accepted, and refused the one WebView2 refused last.
+	trusted       driver.WebTrusted
+	refused       driver.WebTrust
+	userAgent     string // WebView2's own
+	schemeServing bool
 	// fullScreen is whether an element of the page is in full screen, and tookFullScreen whether that put the window there too.
 	fullScreen, tookFullScreen bool
 
@@ -150,6 +154,7 @@ type webView struct {
 	processGen   uint64            // incremented on process exit, remake and close to drop queued callbacks
 	remakeSource *driver.WebSource // source to load after remake when overriding config.Source
 
+	lastFind  driver.WebFind // the search asked last
 	downloads []*webDownload
 	dispatch  func(driver.Event) // test override for wv.w.engine.Dispatch
 }
@@ -167,6 +172,14 @@ var webDownloadSerial atomic.Uint64
 
 // COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED, Chromium's net::ERR_ABORTED: how WebView2 ends a navigation that was stopped, replaced or turned into a download.
 const webErrorConnectionAborted = 9
+
+// The COREWEBVIEW2_WEB_ERROR_STATUS values about the server's certificate.
+const (
+	webErrorCertificateName    = 1
+	webErrorCertificateExpired = 2
+	webErrorCertificateRevoked = 4
+	webErrorCertificateInvalid = 5
+)
 
 // webAbortWait is how long an aborted navigation's failure waits for the download or navigation that would explain it; WebView2 raises those within milliseconds.
 const webAbortWait = 500 * time.Millisecond
@@ -190,7 +203,7 @@ func (w *window) newWeb(v *view, c *driver.WebConfig) *webView {
 	wv.inPrivate = inPrivate
 	p, err := w.newPortal()
 	if err != nil {
-		wv.unavailable()
+		wv.startFailed(err)
 		return wv
 	}
 	wv.portal = p
@@ -215,16 +228,6 @@ func (w *window) profileFolder() string {
 // composed reports whether the page is composed: it takes the pointer
 // where nothing covers it.
 func (wv *webView) composed() bool { return !wv.failed && !wv.closed && wv.portal != nil }
-
-// unavailable shows the placeholder: there is no web view.
-func (wv *webView) unavailable() {
-	wv.failed = true
-	if wv.portal != nil {
-		wv.portal.release()
-		wv.portal = nil
-	}
-	wv.w.redrawAll()
-}
 
 func (wv *webView) report(e driver.Event) {
 	if e.Kind == driver.EventWebDownloadStart || wv.v.events.Has(e.Kind) {
@@ -304,7 +307,12 @@ func (wv *webView) environmentReady(env *comObject, err error) {
 // startFailed shows the placeholder for a web view WebView2 could not make, logging why and reporting it to the app as the source's failure, so neither waits for a page that never comes.
 func (wv *webView) startFailed(err error) {
 	logging.Warnf("nsgo: the web view cannot show its page: %v", err)
-	wv.unavailable()
+	wv.failed = true
+	if wv.portal != nil {
+		wv.portal.release()
+		wv.portal = nil
+	}
+	wv.w.redrawAll()
 	wv.report(driver.Event{
 		Kind:       driver.EventError,
 		Text:       err.Error(),
@@ -313,23 +321,26 @@ func (wv *webView) startFailed(err error) {
 	})
 }
 
-// controllerReady sets the controller up and applies what waited for it.
-func (wv *webView) controllerReady(comp *comObject) {
-	wv.comp = comp
-	wv.controller = comp.query(&iidController)
-	if wv.controller == nil || wv.portal == nil {
-		wv.unavailable()
-		return
+// attachController connects the controller to its visual and installs the
+// popup handler before any page can load.
+func (wv *webView) attachController() error {
+	if wv.portal == nil {
+		return errors.New("WebView2 has no composition visual")
 	}
-	wv.controller.call(controllerGetCoreWebView2, uintptr(unsafe.Pointer(&wv.web)))
+	if hr := wv.comp.call(comQueryInterface, uintptr(unsafe.Pointer(&iidController)), uintptr(unsafe.Pointer(&wv.controller))); failed(hr) {
+		return hresultError("WebView2 could not get the controller", hr)
+	}
+	if wv.controller == nil {
+		return errors.New("WebView2 returned no controller")
+	}
+	if hr := wv.controller.call(controllerGetCoreWebView2, uintptr(unsafe.Pointer(&wv.web))); failed(hr) {
+		return hresultError("WebView2 could not get the web view", hr)
+	}
 	if wv.web == nil {
-		wv.unavailable()
-		return
+		return errors.New("WebView2 returned no web view")
 	}
-	if failed(comp.call(compPutRootVisualTarget, wv.portal.inner.ptr())) {
-		wv.controller.call(controllerClose)
-		wv.unavailable()
-		return
+	if hr := wv.comp.call(compPutRootVisualTarget, wv.portal.inner.ptr()); failed(hr) {
+		return hresultError("WebView2 could not attach the composition visual", hr)
 	}
 	if c3 := wv.controller.query(&iidController3); c3 != nil {
 		// The window's scale, not the monitor's: the window decides.
@@ -342,9 +353,18 @@ func (wv *webView) controllerReady(comp *comObject) {
 		wv.settings.call(settingsPutIsStatusBarEnabled, 0)
 		wv.userAgent = wv.settings.getString(settingsGetUserAgent)
 	}
-	if !wv.listenWindowRequests() {
-		wv.controller.call(controllerClose)
-		wv.unavailable()
+	return wv.listenWindowRequests()
+}
+
+// controllerReady sets the controller up and applies what waited for it.
+func (wv *webView) controllerReady(comp *comObject) {
+	wv.comp = comp
+	if err := wv.attachController(); err != nil {
+		if wv.controller != nil {
+			wv.controller.call(controllerClose)
+		}
+		releaseAll(&wv.settings, &wv.web, &wv.controller, &wv.comp)
+		wv.startFailed(err)
 		return
 	}
 	wv.addScript(webBridge, func(string) bool { return true })
@@ -693,6 +713,7 @@ func (wv *webView) listen() {
 		}
 		wv.navigated(nav, driver.EventLoadStart, driver.EventNavigationStateChange)
 	}))
+	wv.listenCertificates(web)
 	web.subscribe(webAddNavigationCompleted, newHandler(&iidNavigationCompleted, func(_ uintptr, args unsafe.Pointer) {
 		if wv.closed || wv.terminated || wv.web != web {
 			return
@@ -737,7 +758,7 @@ func (wv *webView) listen() {
 			nav := wv.navigation(false)
 			nav.URL = cmp.Or(wv.starting, nav.URL)
 			e := driver.Event{Kind: driver.EventError, Text: why,
-				Data: &driver.WebFailure{Domain: "COREWEBVIEW2_WEB_ERROR_STATUS", Code: int(status)}, Navigation: &nav}
+				Data: &driver.WebFailure{Domain: "COREWEBVIEW2_WEB_ERROR_STATUS", Code: int(status), Certificate: wv.refusedCertificate(status, nav.URL)}, Navigation: &nav}
 			if status != webErrorConnectionAborted {
 				wv.report(e)
 				return
@@ -1068,6 +1089,56 @@ func (wv *webView) navigated(nav driver.WebNavigation, kinds ...driver.EventKind
 		n := nav
 		wv.report(driver.Event{Kind: k, Navigation: &n})
 	}
+}
+
+// listenCertificates keeps the server certificate WebView2 refuses, for the failure that follows, and lets the ones the app accepted pass. Runtimes without ICoreWebView2_14 refuse every such certificate.
+func (wv *webView) listenCertificates(web *comObject) {
+	web14 := web.query(&iidWeb14)
+	if web14 == nil {
+		return
+	}
+	defer web14.release()
+	web14.subscribe(web14AddServerCertificateErrorDetected, newHandler(&iidServerCertificateErrorDetected, func(_ uintptr, args unsafe.Pointer) {
+		if wv.closed || wv.web != web {
+			return
+		}
+		a := (*comObject)(args)
+		var certificate *comObject
+		if failed(a.call(certificateArgsGetCertificate, uintptr(unsafe.Pointer(&certificate)))) || certificate == nil {
+			return
+		}
+		block, _ := pem.Decode([]byte(certificate.getString(certificateToPEM)))
+		certificate.release()
+		if block == nil {
+			return
+		}
+		host := webURLHost(a.getString(certificateArgsGetRequestURI))
+		if wv.trusted.Accepts(host, block.Bytes) {
+			a.call(certificateArgsPutAction, certificateActionAlwaysAllow)
+			return
+		}
+		wv.refused = driver.WebTrust{Host: host, Certificate: block.Bytes}
+	}))
+}
+
+// refusedCertificate returns the certificate behind a navigation to page that ended with status, nil when that is not about the server's certificate.
+func (wv *webView) refusedCertificate(status int32, page string) []byte {
+	switch status {
+	case webErrorCertificateName, webErrorCertificateExpired, webErrorCertificateRevoked, webErrorCertificateInvalid:
+		if wv.refused.Host == webURLHost(page) {
+			return wv.refused.Certificate
+		}
+	}
+	return nil
+}
+
+// webURLHost returns the host of raw as driver.WebTrustHost writes it.
+func webURLHost(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	return driver.WebTrustHost(u.Hostname())
 }
 
 // webError is what a failed navigation's COREWEBVIEW2_WEB_ERROR_STATUS
@@ -1592,8 +1663,12 @@ func sameDocument(a, b string) bool {
 // command does c, or keeps it until the controller exists.
 func (wv *webView) command(c driver.WebCommand, value string, data any) {
 	if wv.failed || wv.closed {
-		if req, ok := data.(*webSnapshotRequest); ok && c == driver.WebSnapshotPage {
-			wv.answer(driver.CaptureResult(req.count, nil, errors.New("windows: the web view has no page")))
+		wv.noPage(data)
+		return
+	}
+	if c == driver.WebTrustCertificate {
+		if trust, ok := data.(*driver.WebTrust); ok && trust != nil {
+			wv.trusted.Add(*trust)
 		}
 		return
 	}
@@ -1611,10 +1686,8 @@ func (wv *webView) command(c driver.WebCommand, value string, data any) {
 				wv.source = *src
 				wv.remake(&wv.source)
 			}
-		case driver.WebSnapshotPage:
-			if req, ok := data.(*webSnapshotRequest); ok {
-				wv.answer(driver.CaptureResult(req.count, nil, errors.New("windows: the web view has no page")))
-			}
+		case driver.WebSnapshotPage, driver.WebFindText:
+			wv.noPage(data)
 		}
 		return
 	}
@@ -1644,6 +1717,10 @@ func (wv *webView) command(c driver.WebCommand, value string, data any) {
 	case driver.WebSnapshotPage:
 		if req, ok := data.(*webSnapshotRequest); ok {
 			wv.snapshot(req)
+		}
+	case driver.WebFindText:
+		if req, ok := data.(*webFindRequest); ok {
+			wv.find(req)
 		}
 	case driver.WebDecideDownload:
 		if dec, ok := data.(*driver.WebDownloadDecision); ok && dec != nil {
@@ -1737,7 +1814,10 @@ func (wv *webView) place() {
 	if wv.controller == nil {
 		return
 	}
-	shown := wv.at != nil
+	// Hiding the window need not draw another frame. WebView2's input
+	// window can still intercept clicks at the last placement until the
+	// controller itself is hidden.
+	shown := wv.at != nil && wv.w.frameVisible
 	var b rect
 	if shown {
 		b = wv.at.bounds()
@@ -1759,7 +1839,7 @@ func (wv *webView) place() {
 			wv.controller.call(controllerPutIsVisible, 0)
 		}
 	}
-	if !shown {
+	if wv.at == nil {
 		wv.fitUndrawn()
 		if wv.focused {
 			// A hidden page keeps no keyboard focus.

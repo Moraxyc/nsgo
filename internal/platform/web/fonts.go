@@ -122,6 +122,8 @@ func (s *surface) RegisterFont(data []byte) error {
 		done()
 		s.widths.forget()
 		s.fontExtents = nil
+		s.tabSpaces = nil
+		s.paragraphs = nil
 		s.canvasRasters.Clear()
 		s.engine.FontsChanged()
 		return nil

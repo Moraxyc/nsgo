@@ -64,3 +64,32 @@ func TestBrowserPromptBoolABI(t *testing.T) {
 		}
 	}
 }
+
+func TestBrowserProgramStatusAndResetABI(t *testing.T) {
+	loadLib(t)
+	var statuses []ProgramStatus
+	var resets int
+	term, err := NewTerminal(20, 5, Effects{
+		ProgramStatus: func(s ProgramStatus) { statuses = append(statuses, s) },
+		Reset:         func() { resets++ },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Free()
+	term.Write([]byte("\x1b]7501;state=blocked:kind=permission:progress=40:id=build:app=terraform:title=UGxhbg==:msg=QXBwbHk/\x07"))
+	if len(statuses) != 1 {
+		t.Fatalf("got %d program status reports, want 1", len(statuses))
+	}
+	want := ProgramStatus{
+		State: ProgramStatusBlocked, Kind: ProgramStatusKindPermission, Progress: 40,
+		ID: "build", App: "terraform", Title: "Plan", Message: "Apply?",
+	}
+	if statuses[0] != want {
+		t.Fatalf("program status = %+v, want %+v", statuses[0], want)
+	}
+	term.Write([]byte("\x1bc"))
+	if resets != 1 || len(statuses) != 2 || statuses[1].State != ProgramStatusClear {
+		t.Fatalf("after RIS: resets=%d statuses=%+v", resets, statuses)
+	}
+}

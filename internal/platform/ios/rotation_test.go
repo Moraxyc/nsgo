@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/internal/platform/ios"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
@@ -85,4 +86,79 @@ func TestRotationPublishesSizeAndSafeAreaTogether(t *testing.T) {
 		}
 	}
 	t.Logf("%d effect observations across 12 rotations; portrait=%+v, left=%+v, right=%+v", len(observed), portrait, left, right)
+}
+
+// A rotation gives the window its new size and keyboard while the views are still where the old size put them, so a scroll measured then takes the field away from where the new layout shows it.
+func TestRotatingKeepsFocusedFieldInView(t *testing.T) {
+	var scope *core.Scope
+	var phone bool
+	var window core.Size
+	var keyboard core.Points
+	var mu sync.Mutex
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		scope = cx
+		phone = cx.Env().OS() == core.OSIOS && cx.Env().Idiom() == core.IdiomPhone
+		cx.RequestOrientation(core.OrientationPortrait)
+		cx.Effect(func() {
+			size, height := cx.Env().Window(), cx.Env().KeyboardHeight()
+			mu.Lock()
+			window, keyboard = size, height
+			mu.Unlock()
+		})
+		return core.View{Style: core.Style{FlexGrow: 1}, Children: []core.Node{
+			core.View{StyleFunc: func() core.Style {
+				if size := cx.Env().Window(); size.Height > size.Width {
+					return core.Style{Height: core.Pt(300)}
+				}
+				return core.Style{Height: core.Pt(60)}
+			}},
+			core.Scroll{Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0)}, Children: []core.Node{
+				core.View{Style: core.Style{Height: core.Pt(20)}},
+				core.Input{TestID: "field", Style: core.Style{Height: core.Pt(40)}},
+				core.View{Style: core.Style{Height: core.Pt(1200)}},
+			}},
+		}}
+	})
+	app.WaitFor("id:field", 5*time.Second)
+	if !phone {
+		t.Skip("rotation acceptance needs an iPhone surface")
+	}
+	latest := func() (core.Size, core.Points) {
+		mu.Lock()
+		defer mu.Unlock()
+		return window, keyboard
+	}
+	check := func(when string, portrait bool, y core.Points) {
+		t.Helper()
+		app.WaitUntil(5*time.Second, func() bool {
+			size, _ := latest()
+			return size.Width > 0 && (size.Height > size.Width) == portrait
+		})
+		// The transition, the keyboard and the scroll above it end within a second.
+		until := time.Now().Add(1500 * time.Millisecond)
+		app.WaitUntil(2*time.Second, func() bool { return time.Now().After(until) })
+		size, height := latest()
+		if height == 0 {
+			t.Log(when)
+			noSoftwareKeyboard(t)
+		}
+		field, scroll, room, ok := ios.FocusedFieldForTest()
+		if !ok {
+			t.Fatalf("%s: no scroll view keeps the field clear of the keyboard", when)
+		}
+		top := size.Height - height
+		t.Logf("%s: field %+v, scroll view %+v with %v of room, keyboard from %v", when, field, scroll, room, top)
+		if field.Origin.Y != y {
+			t.Errorf("%s: the field is at %v, want %v, where the layout puts it clear of the keyboard at %v", when, field.Origin.Y, y, top)
+		}
+		if want := scroll.Origin.Y + scroll.Size.Height - top; room != want {
+			t.Errorf("%s: the keyboard takes %v of the scroll view, want %v", when, room, want)
+		}
+	}
+	app.Press("id:field")
+	check("in portrait", true, 320)
+	app.Post(func() { scope.RequestOrientation(core.OrientationLandscapeLeft) })
+	check("turned to landscape", false, 80)
+	app.Post(func() { scope.RequestOrientation(core.OrientationPortrait) })
+	check("turned back to portrait", true, 320)
 }

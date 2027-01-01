@@ -10,18 +10,10 @@ import (
 	"github.com/nsgo-dev/nsgo/internal/driver"
 )
 
-// LayoutBatch tracks views inserted or retained by one animated commit.
-type LayoutBatch struct {
-	Animation *driver.LayoutAnimation
-	Created   map[driver.NodeID]bool
-	Deleted   map[objc.ID]bool
-}
-
 // LayoutHost supplies a backend's native views and placement to the shared layout transition lifecycle. Now is the frame clock; Start is when a new frame motion on a transition starts, which UIKit moves back to when the keyboard started moving.
 type LayoutHost[V comparable] struct {
 	Motions map[V]*LayoutMotion
 	Ghosts  *[]*LayoutGhost
-	ID      func(V) driver.NodeID
 	Native  func(V) objc.ID
 	Framed  func(V) bool
 	Frame   func(V) driver.Bounds
@@ -43,8 +35,8 @@ func (host LayoutHost[V]) motion(v V) *LayoutMotion {
 	return m
 }
 
-// SetFrame animates a changed frame from where it shows when the batch or the item asks for it, retargeting a running motion with its velocity.
-func (host LayoutHost[V]) SetFrame(v V, item *driver.MountItem, batch *LayoutBatch) {
+// SetFrame animates a changed frame from where it shows on the transition the item carries, retargeting a running motion with its velocity or onto the curve of a keyboard already moving, and turns a running motion toward a frame that continues it.
+func (host LayoutHost[V]) SetFrame(v V, item *driver.MountItem) {
 	frame, m := host.Frame(v), host.Motions[v]
 	target := frame
 	if m != nil && m.Frame != nil {
@@ -53,19 +45,23 @@ func (host LayoutHost[V]) SetFrame(v V, item *driver.MountItem, batch *LayoutBat
 	if item.Frame == target && host.Framed(v) {
 		return
 	}
-	transition := item.Transition()
-	if batch != nil && batch.Animation.Update != nil && !batch.Created[host.ID(v)] {
-		transition = batch.Animation.Update
-	}
-	if transition != nil && host.Framed(v) {
+	if transition := item.Transition(); transition != nil && host.Framed(v) {
 		m = host.motion(v)
-		if m.Frame != nil {
-			m.Frame.Retarget(item.Frame, *transition, host.Now())
-		} else {
-			motion := driver.StartLayoutMotion(frame, item.Frame, *transition, host.Start(transition))
+		now, start := host.Now(), host.Start(transition)
+		switch {
+		case m.Frame == nil:
+			motion := driver.StartLayoutMotion(frame, item.Frame, *transition, start)
 			m.Frame = &motion
+		case transition.Curve == driver.LayoutKeyboard && start < now:
+			m.Frame.Join(item.Frame, *transition, start, now)
+		default:
+			m.Frame.Retarget(item.Frame, *transition, now)
 		}
 		host.Tick()
+		return
+	}
+	if m != nil && m.Frame != nil && item.Continues() {
+		m.Frame.Redirect(item.Frame)
 		return
 	}
 	if m != nil {
@@ -74,20 +70,20 @@ func (host LayoutHost[V]) SetFrame(v V, item *driver.MountItem, batch *LayoutBat
 	host.Place(v, item.Frame)
 }
 
-// Appear starts only the top inserted view of an appearing subtree.
-func (host LayoutHost[V]) Appear(v V, batch *LayoutBatch, parent driver.NodeID) {
-	if batch == nil || batch.Animation.Create == nil || !batch.Created[host.ID(v)] || batch.Created[parent] {
+// Appear starts an inserted view appearing on transition, unless nil.
+func (host LayoutHost[V]) Appear(v V, transition *driver.LayoutTransition) {
+	if transition == nil {
 		return
 	}
 	m := host.motion(v)
-	m.Appear, m.AppearStart, m.AppearFirstFrame = batch.Animation.Create, host.Now(), batch.Animation.Create.Curve != driver.LayoutKeyboard
+	m.Appear, m.AppearStart, m.AppearFirstFrame = transition, host.Now(), transition.Curve != driver.LayoutKeyboard
 	host.Tick()
 }
 
-// Match moves a replacement from its predecessor's box in the new parent.
-func (host LayoutHost[V]) Match(v, old V, batch *LayoutBatch) {
+// Match moves a replacement from its predecessor's box in the new parent on transition, unless nil.
+func (host LayoutHost[V]) Match(v, old V, transition *driver.LayoutTransition) {
 	var zero V
-	if batch == nil || batch.Animation.Update == nil || old == zero || !host.Framed(old) || !host.Framed(v) {
+	if transition == nil || old == zero || !host.Framed(old) || !host.Framed(v) {
 		return
 	}
 	native, previous := host.Native(v), host.Native(old)
@@ -104,34 +100,27 @@ func (host LayoutHost[V]) Match(v, old V, batch *LayoutBatch) {
 	previous.Send(selSetHidden, true)
 	m := host.motion(v)
 	m.Appear = nil
-	motion := driver.StartLayoutMotion(from, host.Frame(v), *batch.Animation.Update, host.Start(batch.Animation.Update))
+	motion := driver.StartLayoutMotion(from, host.Frame(v), *transition, host.Start(transition))
 	m.Frame = &motion
 	host.Place(v, from)
 	host.Restyle(v)
 	host.Tick()
 }
 
-// Vanish retains one exit per deleted subtree and lets UIKit disable its input.
-func (host LayoutHost[V]) Vanish(v V, batch *LayoutBatch) bool {
-	if batch == nil || batch.Animation.Delete == nil || !host.Framed(v) {
+// Vanish retains a deleted view while it leaves on transition, unless nil, and lets UIKit disable its input.
+func (host LayoutHost[V]) Vanish(v V, transition *driver.LayoutTransition) bool {
+	if transition == nil || !host.Framed(v) {
 		return false
 	}
 	native := host.Native(v)
-	parent := native.Send(layoutSuperview)
-	if parent == 0 {
+	if native.Send(layoutSuperview) == 0 {
 		return false
 	}
-	for n := parent; n != 0; n = n.Send(layoutSuperview) {
-		if batch.Deleted[n] {
-			return false
-		}
-	}
-	batch.Deleted[native] = true
 	native.Send(sel("retain"))
 	if host.Disable != nil {
 		host.Disable(v)
 	}
-	*host.Ghosts = append(*host.Ghosts, NewLayoutGhost(native, batch.Animation.Delete, host.Now()))
+	*host.Ghosts = append(*host.Ghosts, NewLayoutGhost(native, transition, host.Now()))
 	host.Tick()
 	return true
 }

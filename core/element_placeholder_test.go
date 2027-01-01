@@ -3,6 +3,8 @@ package core
 import (
 	"strconv"
 	"testing"
+
+	"github.com/nsgo-dev/nsgo/internal/driver"
 )
 
 // elementPlaceholderApp builds a view of count placeholder elements in a
@@ -222,5 +224,259 @@ func TestReentrantPlaceholderAskDoesNotCorruptQueue(t *testing.T) {
 		if !h.has("row " + strconv.Itoa(i)) {
 			t.Fatalf("row %d was not built", i)
 		}
+	}
+}
+
+func TestPlaceholderElementsInNonVerticalParentMaterializeEagerly(t *testing.T) {
+	cases := []struct {
+		name       string
+		horizontal bool
+		direct     bool
+		style      Style
+		rowPos     Position
+	}{
+		{name: "HorizontalScrollDirect", horizontal: true, direct: true},
+		{name: "HorizontalScrollRegion", horizontal: true},
+		{name: "DirectionRow", style: Style{Direction: Row}},
+		{name: "DirectionRowReverse", style: Style{Direction: RowReverse}},
+		{name: "DirectionColumnReverse", style: Style{Direction: ColumnReverse}},
+		{name: "Wrap", style: Style{Direction: Column, Wrap: Wrap, Height: Pt(300)}},
+		{name: "WrapReverse", style: Style{Direction: Column, Wrap: WrapReverse, Height: Pt(300)}},
+		{name: "DisplayGrid", style: Style{Display: DisplayGrid}},
+		{name: "RowByDefault", style: Style{RowByDefault: true}},
+		{name: "OutOfFlowRow", rowPos: Absolute},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			const count = 60
+			asked := map[int]int{}
+			h := newHost(t, Size{Width: 300, Height: 300}, func(cx *Scope) Node {
+				root := NewElement(cx, View{Style: Style{Width: Pt(300), Height: Pt(300)}})
+				sc := NewElement(cx, Scroll{
+					TestID:     "scroll",
+					Horizontal: tc.horizontal,
+					Style:      Style{Width: Pt(300), Height: Pt(300)},
+				})
+				var parent *Element
+				switch {
+				case tc.direct:
+					parent = sc
+				case tc.horizontal || tc.rowPos != 0:
+					parent = NewElement(cx, nil)
+					sc.Insert(parent, nil)
+				default:
+					parent = NewElement(cx, View{Style: tc.style})
+					sc.Insert(parent, nil)
+				}
+				root.Insert(sc, nil)
+				for i := range count {
+					id := i
+					if id < 32 {
+						row := NewElement(cx, View{
+							TestID: "row " + strconv.Itoa(id),
+							Style:  Style{Width: Pt(30), Height: Pt(30), FlexShrink: NoShrink, Position: tc.rowPos},
+						})
+						parent.Insert(row, nil)
+						continue
+					}
+					var ph *Element
+					ph = NewPlaceholder(cx, func() {
+						asked[id]++
+						row := NewElement(cx, View{
+							TestID: "row " + strconv.Itoa(id),
+							Style:  Style{Width: Pt(30), Height: Pt(30), FlexShrink: NoShrink, Position: tc.rowPos},
+						})
+						parent.Insert(row, ph)
+						ph.Release()
+					})
+					parent.Insert(ph, nil)
+				}
+				return root
+			})
+			h.commit()
+			h.paced()
+			for i := range count {
+				if !h.has("row " + strconv.Itoa(i)) {
+					t.Fatalf("%s: row %d was not built eagerly", tc.name, i)
+				}
+				if i >= 32 && asked[i] != 1 {
+					t.Fatalf("%s: placeholder %d asked %d times, want 1", tc.name, i, asked[i])
+				}
+			}
+		})
+	}
+}
+
+func TestPlaceholderElementsInHorizontalScrollWithInitialOffsetEmitContentBeforeScrollTo(t *testing.T) {
+	const (
+		total        = 71
+		eagerRows    = 32
+		pageW        = Points(400)
+		initialIndex = 69
+	)
+	asked := 0
+	h := newHost(t, Size{Width: pageW, Height: 600}, func(cx *Scope) Node {
+		sc := NewElement(cx, Scroll{
+			TestID:        "pager",
+			Horizontal:    true,
+			Behavior:      ScrollBehavior{Paging: true},
+			ContentOffset: Point{X: Points(initialIndex) * pageW, Y: 0},
+			Style:         Style{Width: Pt(pageW), Height: Pt(600)},
+		})
+		for i := range total {
+			id := i
+			if id < eagerRows {
+				slide := NewElement(cx, View{
+					TestID: "slide " + strconv.Itoa(id),
+					Style:  Style{Width: Pt(pageW), Height: Pt(600), FlexShrink: NoShrink},
+				})
+				sc.Insert(slide, nil)
+				continue
+			}
+			var ph *Element
+			ph = NewPlaceholder(cx, func() {
+				asked++
+				slide := NewElement(cx, View{
+					TestID: "slide " + strconv.Itoa(id),
+					Style:  Style{Width: Pt(pageW), Height: Pt(600), FlexShrink: NoShrink},
+				})
+				sc.Insert(slide, ph)
+				ph.Release()
+			})
+			sc.Insert(ph, nil)
+		}
+		return sc
+	})
+	batch := h.commit()
+	h.paced()
+
+	if asked != total-eagerRows {
+		t.Fatalf("asked = %d, want %d", asked, total-eagerRows)
+	}
+	scrollID := h.find("pager").id
+	wantWidth := Points(total) * pageW
+	wantX := Points(initialIndex) * pageW
+	var contentAtScrollTo Points
+	sawScrollTo := false
+	for _, it := range batch.Items {
+		if it.ID != scrollID {
+			continue
+		}
+		switch it.Kind {
+		case driver.ItemScrollContent:
+			contentAtScrollTo = it.Size.Width
+		case driver.ItemScrollTo:
+			sawScrollTo = true
+			if it.Point.X != wantX {
+				t.Fatalf("ItemScrollTo.X = %v, want %v", it.Point.X, wantX)
+			}
+			if contentAtScrollTo < wantWidth {
+				t.Fatalf("ItemScrollTo emitted with content width %v < %v; platform would clamp offset", contentAtScrollTo, wantWidth)
+			}
+		}
+	}
+	if !sawScrollTo {
+		t.Fatal("missing ItemScrollTo in initial commit batch")
+	}
+	if got := h.find("pager").scroll.content.Width; got != wantWidth {
+		t.Fatalf("final scroll content width = %v, want %v", got, wantWidth)
+	}
+}
+
+func TestPlaceholderElementsSwitchToRowMaterializesRemaining(t *testing.T) {
+	const count = 60
+	var parent *Element
+	asked := map[int]int{}
+	h := newHost(t, Size{Width: 300, Height: 300}, func(cx *Scope) Node {
+		root := NewElement(cx, View{Style: Style{Width: Pt(300), Height: Pt(300)}})
+		sc := NewElement(cx, Scroll{TestID: "scroll", Style: Style{Width: Pt(300), Height: Pt(300)}})
+		parent = NewElement(cx, View{Style: Style{Direction: Column, FlexShrink: NoShrink}})
+		sc.Insert(parent, nil)
+		root.Insert(sc, nil)
+		for i := range count {
+			id := i
+			if id < 32 {
+				row := NewElement(cx, View{
+					TestID: "row " + strconv.Itoa(id),
+					Style:  Style{Width: Pt(30), Height: Pt(30), FlexShrink: NoShrink},
+				})
+				parent.Insert(row, nil)
+				continue
+			}
+			var ph *Element
+			ph = NewPlaceholder(cx, func() {
+				asked[id]++
+				row := NewElement(cx, View{
+					TestID: "row " + strconv.Itoa(id),
+					Style:  Style{Width: Pt(30), Height: Pt(30), FlexShrink: NoShrink},
+				})
+				parent.Insert(row, ph)
+				ph.Release()
+			})
+			parent.Insert(ph, nil)
+		}
+		return root
+	})
+	h.commit()
+	h.paced()
+	if h.has("row 59") {
+		t.Fatal("row 59 should start as a placeholder while parent is a column")
+	}
+	parent.Set(View{Style: Style{Direction: Row, FlexShrink: NoShrink}})
+	h.commit()
+	h.paced()
+	if !h.has("row 59") || asked[59] != 1 {
+		t.Fatalf("row 59 was not materialized after parent switched to DirectionRow (asked=%d)", asked[59])
+	}
+}
+
+func TestVerticalScrollInitialOffsetEmitsScrollToAfterPlaceholderReflow(t *testing.T) {
+	const (
+		total        = 71
+		rowH         = Points(200)
+		initialIndex = 69
+	)
+	h := newHost(t, Size{Width: 300, Height: 400}, func(cx *Scope) Node {
+		return Scroll{
+			TestID:        "scroll",
+			ContentOffset: Point{Y: Points(initialIndex) * rowH},
+			Style:         Style{Width: Pt(300), Height: Pt(400)},
+			Children: []Node{
+				Each(func() []int { return eachItems(total) }, func(i int) int { return i }, func(cx *Scope, item func() int, _ func() int) Node {
+					return View{
+						TestID: "row " + strconv.Itoa(item()),
+						Style:  Style{Height: Pt(rowH), FlexShrink: NoShrink},
+					}
+				}),
+			},
+		}
+	})
+	batch := h.commit()
+	h.paced()
+
+	scrollID := h.find("scroll").id
+	wantY := Points(initialIndex) * rowH
+	wantHeight := Points(total) * rowH
+	var contentHeightAtScrollTo Points
+	sawScrollTo := false
+	for _, it := range batch.Items {
+		if it.ID != scrollID {
+			continue
+		}
+		switch it.Kind {
+		case driver.ItemScrollContent:
+			contentHeightAtScrollTo = it.Size.Height
+		case driver.ItemScrollTo:
+			sawScrollTo = true
+			if it.Point.Y != wantY {
+				t.Fatalf("ItemScrollTo.Y = %v, want %v", it.Point.Y, wantY)
+			}
+			if contentHeightAtScrollTo < wantHeight {
+				t.Fatalf("ItemScrollTo emitted with content height %v < %v; platform would clamp offset", contentHeightAtScrollTo, wantHeight)
+			}
+		}
+	}
+	if !sawScrollTo {
+		t.Fatal("missing ItemScrollTo in initial commit batch")
 	}
 }

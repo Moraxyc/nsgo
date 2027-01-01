@@ -1461,7 +1461,9 @@ func resolvePlayerSource(src driver.ImageSource) (path string, temp bool, code, 
 		if err != nil {
 			return "", false, driver.AudioNotSupported, "cannot read " + uri + ": " + err.Error()
 		}
-		path = u.Path
+		if path, err = driver.FileURLPath(u, false); err != nil {
+			return "", false, driver.AudioNotSupported, "cannot read " + uri + ": " + err.Error()
+		}
 	case strings.Contains(uri, "://"):
 		return "", false, driver.AudioNotSupported, uri + ": a scheme the platform does not play"
 	default:

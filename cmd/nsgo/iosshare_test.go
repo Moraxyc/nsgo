@@ -195,6 +195,7 @@ func TestIOSSigningProjectDefinesEveryReferencedObject(t *testing.T) {
 func TestIOSShareSourcesRemainAvailableWithVendoredTools(t *testing.T) {
 	fullmatrix.Needs(t, "ios/arm64")
 	t.Parallel()
+	keyOnNSGo(t, "ios/arm64")
 	root, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)

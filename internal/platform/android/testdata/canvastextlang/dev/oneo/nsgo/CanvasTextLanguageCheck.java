@@ -28,7 +28,7 @@ public final class CanvasTextLanguageCheck {
         for (int i = 0; i < attCount; i++) atts.add(new Text.Attachment(in, 1f));
         style.readDecoration(in, 1f);
         for (int i = 0; i < spanCount; i++) spans.get(i).style.readDecoration(in, 1f);
-        return new Text.Prepared(content, style, maxLines, ellipsize, shadow, spans, atts, 0f);
+        return new Text.Prepared(content, style, maxLines, ellipsize, shadow, spans, atts, 0f, 0);
     }
 
     private static int[] bandPixels(Bitmap bm, int x0, int y0, int x1, int y1) {

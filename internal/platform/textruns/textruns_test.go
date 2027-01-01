@@ -61,3 +61,34 @@ func TestSplitOfAnEmptyText(t *testing.T) {
 		t.Fatalf("runs %q, want none", texts(runs))
 	}
 }
+
+func BenchmarkSplitPlain(b *testing.B) {
+	in := textruns.Input{
+		Text:  "func (m *Mixer) Render(out []float32) int { return len(out) / 2 }",
+		Style: driver.TextStyle{Color: 1},
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = textruns.Split(in)
+	}
+}
+
+func BenchmarkSplitSpans(b *testing.B) {
+	const line = "func (m *Mixer) Render(out []float32) int { return len(out) / 2 } // hot path"
+	spans := []driver.TextSpan{
+		{Start: 0, End: 4, Style: driver.TextStyle{Color: 2}},
+		{Start: 9, End: 14, Style: driver.TextStyle{Color: 3}},
+		{Start: 16, End: 22, Style: driver.TextStyle{Color: 4}},
+		{Start: 27, End: 36, Style: driver.TextStyle{Color: 3}},
+		{Start: 38, End: 41, Style: driver.TextStyle{Color: 3}},
+		{Start: 44, End: 50, Style: driver.TextStyle{Color: 2}},
+		{Start: 51, End: 54, Style: driver.TextStyle{Color: 4}},
+		{Start: 62, End: 63, Style: driver.TextStyle{Color: 5}},
+		{Start: 66, End: len(line), Style: driver.TextStyle{Color: 6}},
+	}
+	in := textruns.Input{Text: line, Spans: spans, Style: driver.TextStyle{Color: 1}}
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = textruns.Split(in)
+	}
+}

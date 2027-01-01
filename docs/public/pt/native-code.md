@@ -38,7 +38,7 @@ core.Native{
 }
 ```
 
-Um componente cujos próprios controles recebem o foco do teclado, como um campo de texto, implementa `core.NativeFocuser`. Com `Focusable`, o Tab chega ao elemento, e `Focus` recebe `core.NativeFocusForward`, `NativeFocusBackward` ou `NativeFocusProgrammatic` e informa se focou um controle próprio. O elemento mantém `OnFocus` até o foco sair das views do componente, quando `Blur` é executado; o primeiro e o último controles passam o foco com `NativeContext.FocusNext` e `FocusPrevious`. Por enquanto, macOS, Windows, Linux, iOS e Android fazem esse roteamento.
+Um componente cujos próprios controles recebem o foco do teclado, como um campo de texto, implementa `core.NativeFocuser`. Com `Focusable`, o Tab chega ao elemento, e `Focus` recebe `core.NativeFocusForward`, `NativeFocusBackward` ou `NativeFocusProgrammatic` e informa se focou um controle próprio. O elemento mantém `OnFocus` até o foco sair das views do componente, quando `Blur` é executado; o primeiro e o último controles passam o foco com `NativeContext.FocusNext` e `FocusPrevious`. Por enquanto, macOS, Windows, Linux, iOS, Android e a web fazem esse roteamento.
 
 ### O handle de uma janela
 

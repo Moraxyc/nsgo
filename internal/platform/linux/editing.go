@@ -37,6 +37,8 @@ type textIter [32]uintptr
 var (
 	gtkTextViewNew                  func() uintptr
 	gtkTextViewGetBuffer            func(uintptr) uintptr
+	gtkTextViewScrollMarkOnscreen   func(uintptr, uintptr)
+	gtkTextBufferGetInsert          func(uintptr) uintptr
 	gtkTextViewSetWrapMode          func(uintptr, int32)
 	gtkTextViewSetEditable          func(uintptr, int32)
 	gtkTextViewSetCursorVisible     func(uintptr, int32)
@@ -52,6 +54,13 @@ var (
 	gtkEventControllerKeyGetType    func() uintptr
 	gtkEventControllerKeyGetIM      func(uintptr) uintptr
 	gtkIMContextReset               func(uintptr)
+	gtkIMContextGetPreeditString    func(im uintptr, text, attrs *uintptr, cursor *int32)
+	gtkIMContextSetCursorLocation   func(im uintptr, area *gdkRectangle)
+	pangoAttrListGetIterator        func(uintptr) uintptr
+	pangoAttrIteratorRange          func(iter uintptr, start, end *int32)
+	pangoAttrIteratorNext           func(uintptr) int32
+	pangoAttrIteratorGet            func(iter uintptr, kind int32) uintptr
+	pangoAttrIteratorDestroy        func(uintptr)
 	gtkTextBufferSetText            func(uintptr, *byte, int32)
 	gtkTextBufferGetText            func(uintptr, *textIter, *textIter, int32) uintptr
 	gtkTextBufferGetBounds          func(uintptr, *textIter, *textIter)
@@ -114,6 +123,8 @@ func bindEditing() {
 	}{
 		{&gtkTextViewNew, "gtk_text_view_new"},
 		{&gtkTextViewGetBuffer, "gtk_text_view_get_buffer"},
+		{&gtkTextViewScrollMarkOnscreen, "gtk_text_view_scroll_mark_onscreen"},
+		{&gtkTextBufferGetInsert, "gtk_text_buffer_get_insert"},
 		{&gtkTextViewSetWrapMode, "gtk_text_view_set_wrap_mode"},
 		{&gtkTextViewSetEditable, "gtk_text_view_set_editable"},
 		{&gtkTextViewSetCursorVisible, "gtk_text_view_set_cursor_visible"},
@@ -129,6 +140,8 @@ func bindEditing() {
 		{&gtkEventControllerKeyGetType, "gtk_event_controller_key_get_type"},
 		{&gtkEventControllerKeyGetIM, "gtk_event_controller_key_get_im_context"},
 		{&gtkIMContextReset, "gtk_im_context_reset"},
+		{&gtkIMContextGetPreeditString, "gtk_im_context_get_preedit_string"},
+		{&gtkIMContextSetCursorLocation, "gtk_im_context_set_cursor_location"},
 		{&gtkTextBufferSetText, "gtk_text_buffer_set_text"},
 		{&gtkTextBufferGetText, "gtk_text_buffer_get_text"},
 		{&gtkTextBufferGetBounds, "gtk_text_buffer_get_bounds"},
@@ -183,6 +196,11 @@ func bindEditing() {
 	purego.RegisterLibFunc(&gSignalStopEmissionByName, gobjectLib, "g_signal_stop_emission_by_name")
 	purego.RegisterLibFunc(&gObjectSetStr, gobjectLib, "g_object_set")
 	purego.RegisterLibFunc(&pangoFindBaseDir, pangoLib, "pango_find_base_dir")
+	purego.RegisterLibFunc(&pangoAttrListGetIterator, pangoLib, "pango_attr_list_get_iterator")
+	purego.RegisterLibFunc(&pangoAttrIteratorRange, pangoLib, "pango_attr_iterator_range")
+	purego.RegisterLibFunc(&pangoAttrIteratorNext, pangoLib, "pango_attr_iterator_next")
+	purego.RegisterLibFunc(&pangoAttrIteratorGet, pangoLib, "pango_attr_iterator_get")
+	purego.RegisterLibFunc(&pangoAttrIteratorDestroy, pangoLib, "pango_attr_iterator_destroy")
 }
 
 func init() {
@@ -341,8 +359,9 @@ func (w *window) configure(v *view, in *driver.InputConfig) {
 		p := in.Padding
 		gtkTextViewSetTopMargin(tv, int32(math.Round(float64(p.Top))))
 		gtkTextViewSetBottomMargin(tv, int32(math.Round(float64(p.Bottom))))
-		gtkTextViewSetLeftMargin(tv, int32(math.Round(float64(p.Left))))
-		gtkTextViewSetRightMargin(tv, int32(math.Round(float64(p.Right))))
+		_, left, right := textViewBox(in)
+		gtkTextViewSetLeftMargin(tv, left)
+		gtkTextViewSetRightMargin(tv, right)
 		// GTK turns left and right around for right-to-left text, the hint's place too.
 		justify, x := int32(justifyLeft), float32(0)
 		switch in.Style.Align {
@@ -391,11 +410,15 @@ func (w *window) configure(v *view, in *driver.InputConfig) {
 		w.focus = nil
 		w.keyMatcher.Reset()
 		w.stopCaretBlink()
+		w.resetIMCursor()
 		if v.events.Has(driver.EventBlur) {
 			w.engine.Dispatch(driver.Event{Kind: driver.EventBlur, ID: v.id})
 		}
 	}
 	w.styleEntry(v)
+	if w.focus == v {
+		w.scheduleIMCursor(true)
+	}
 }
 
 // GtkWrapMode: at words, and at words, then characters.
@@ -504,6 +527,7 @@ func (w *window) makeEditor(v *view, multiline bool) {
 		gSignalConnect(v.textView, "backspace", cbBackspace, w.handle)
 		gSignalConnect(v.textView, "preedit-changed", cbPreedit, w.handle)
 		gSignalConnect(v.textView, "paste-clipboard", cbPasteClipboard, w.handle)
+		w.setupPrimaryPaste(v, v.textView)
 		// Added after GtkTextView's own focus controller so GTK's focus-out
 		// tells the GtkIMContext to leave before our leave callback runs.
 		focus := gtkEventControllerFocusNew()
@@ -545,6 +569,7 @@ func (w *window) makeEditor(v *view, multiline bool) {
 			gSignalConnect(text, "backspace", cbBackspace, w.handle)
 			gSignalConnect(text, "preedit-changed", cbPreedit, w.handle)
 			gSignalConnect(text, "paste-clipboard", cbPasteClipboard, w.handle)
+			w.setupPrimaryPaste(v, text)
 			w.entries[text] = v
 			trackAccessText(v, v.entry, text)
 			w.watchEntryAlign(text)
@@ -554,6 +579,7 @@ func (w *window) makeEditor(v *view, multiline bool) {
 	// Hosted in the input's widget underneath any overlay children such as a Scrollbar host.
 	gtkWidgetInsertBefore(v.entry, v.widget, firstView)
 	w.entries[v.entry] = v
+	w.syncFieldMenu(v)
 	w.setNativeTarget(v, true)
 	v.editorFocusable = w.inputFocusWidget(v) != 0
 	if v.viewProps().ActiveDescendant != 0 || v.viewProps().Controls != nil {
@@ -572,6 +598,7 @@ func (w *window) dropEditor(v *view) {
 	untrackAccessText(v)
 	if w.focus == v {
 		w.focus = nil
+		w.resetIMCursor()
 	}
 	if w.caret.v == v {
 		w.stopCaretBlink()
@@ -595,6 +622,7 @@ func (w *window) dropEditor(v *view) {
 		}
 	}
 	v.textView, v.buffer, v.vadj = 0, 0, 0
+	v.menuAction = false
 	v.editorFocusable = false
 	v.langTag, v.keepAllTag, v.alignTag = 0, 0, 0
 	v.acting, v.changed, v.deleting, v.replacing = false, false, false, false
@@ -865,6 +893,9 @@ func (w *window) setText(v *view, text string) {
 	v.setting = false
 	v.fs.SetSelection(driver.TextRange{Start: u, End: u})
 	w.updateHint(v)
+	if w.focus == v {
+		w.scheduleIMCursor(true)
+	}
 }
 
 // updateHint shows a text view's placeholder while its text and IME preedit are empty.
@@ -939,6 +970,18 @@ func (w *window) selectRange(v *view, r driver.TextRange) {
 	}
 	v.setting = false
 	v.fs.SetSelection(driver.TextRange{Start: unitsOf(text, start), End: unitsOf(text, end)})
+	w.revealInputCaret(v)
+	if w.focus == v {
+		w.scheduleIMCursor(true)
+	}
+}
+
+// revealInputCaret lets GTK validate layout before minimally scrolling to the
+// insertion mark. Unfocused fields keep their viewport.
+func (w *window) revealInputCaret(v *view) {
+	if w.focus == v && v.textView != 0 {
+		gtkTextViewScrollMarkOnscreen(v.textView, gtkTextBufferGetInsert(v.buffer))
+	}
 }
 
 // commitComposition is ItemCommitComposition: GTK resets the editor's input method, as it does when the focus leaves, and what it composed is committed as on a blur. A value the app set during the composition replaces what was composed instead, as GTK keeps the preedit out of the text: what an input method commits on the reset anyway, as IBus engines in commit mode, Hangul and GtkIMContextSimple's tentative match do, is not the user's edit.
@@ -957,21 +1000,29 @@ func (w *window) commitComposition(v *view) {
 		return
 	}
 	w.setText(v, value)
+	w.selectHeld(v)
 	w.updateHint(v)
 }
 
-// resetInputMethod resets the input method context of v's editor (its entry's text, or its text view), which GTK keeps private and hands to the editor's key controller. It is reset whether a key or anything else began the composition, which gtk_text_view_reset_im_context leaves alone.
+// resetInputMethod resets the input method context of v's editor. It is reset whether a key or anything else began the composition, which gtk_text_view_reset_im_context leaves alone.
 func resetInputMethod(v *view) {
 	widget := v.textView
 	if widget == 0 {
 		widget = gtkEditableGetDelegate(v.entry)
 	}
-	if widget == 0 {
-		return
+	if im := inputMethodOf(widget); im != 0 {
+		gtkIMContextReset(im)
 	}
-	controllers := gtkWidgetObserveControllers(widget)
+}
+
+// inputMethodOf returns the input method context of an editor, a GtkText or a GtkTextView, which GTK keeps private and hands to the editor's key controller, or 0 when the controllers have none, as a read-only GtkText's. The editor owns it.
+func inputMethodOf(editor uintptr) uintptr {
+	if editor == 0 {
+		return 0
+	}
+	controllers := gtkWidgetObserveControllers(editor)
 	if controllers == 0 {
-		return
+		return 0
 	}
 	defer gObjectUnref(controllers)
 	key := gtkEventControllerKeyGetType()
@@ -986,10 +1037,10 @@ func resetInputMethod(v *view) {
 		}
 		gObjectUnref(c)
 		if im != 0 {
-			gtkIMContextReset(im)
-			return
+			return im
 		}
 	}
+	return 0
 }
 
 // replaceInBuffer replaces the characters of a text view's buffer from start to end with text as one step of its undo history, with the caret behind it.
@@ -1066,6 +1117,7 @@ func (w *window) insertText(v *view, text string) {
 	if v.fs.Edited(after) {
 		v.preedit.Edited()
 	}
+	w.revealInputCaret(v)
 	w.blinkCaret(v)
 	if v.fs.Events.Has(driver.EventSelectionChange) {
 		w.reportSelection(v)
@@ -1083,6 +1135,9 @@ func (w *window) reportSelection(v *view) {
 	}
 	if !v.setting {
 		w.caretMoved(v)
+		if w.focus == v {
+			w.scheduleIMCursor(true)
+		}
 	}
 	if v.setting || v.entry == 0 || !v.fs.Events.Has(driver.EventSelectionChange) {
 		return
@@ -1287,12 +1342,20 @@ func (w *window) finishPreedit(v *view) {
 	w.endComposition(v)
 }
 
-// endComposition reports the composition's end and applies a value the app set while it lasted.
+// endComposition reports the composition's end and applies a value and a selection the app set while it lasted.
 func (w *window) endComposition(v *view) {
 	if value, apply := v.fs.Compose(false, "", nil, nil, w.editorText(v)); apply {
 		w.setText(v, value)
 	}
+	w.selectHeld(v)
 	w.updateHint(v)
+}
+
+// selectHeld selects what the app set during a composition that has ended.
+func (w *window) selectHeld(v *view) {
+	if r, ok := v.fs.TakeSelection(); ok {
+		w.selectRange(v, r)
+	}
 }
 
 // preeditCallback follows an input method's preedit: its end applies a
@@ -1308,17 +1371,27 @@ func preeditCallback(widget uintptr, preedit uintptr, data uintptr) {
 	focused := w.focus != v || w.editorHasFocus(v, widget)
 	switch v.preedit.Changed(text, focused) {
 	case preeditUpdate:
-		if value, apply := v.fs.Compose(true, text, nil, nil, w.editorText(v)); apply {
+		sel, clauses := preeditDetail(widget, text)
+		if value, apply := v.fs.Compose(true, text, sel, clauses, w.editorText(v)); apply {
 			w.setText(v, value)
 		}
 		w.updateHint(v)
+		if w.focus == v {
+			w.scheduleIMCursor(true)
+		}
 	case preeditEnd:
 		w.endComposition(v)
+		if w.focus == v {
+			w.scheduleIMCursor(true)
+		}
 	case preeditAwait:
 		// Posted tasks run below the priority of the input method's messages, so the commit that follows the cleared preedit is reported first.
 		w.post(func() {
 			if !v.deleted && v.preedit.EndAwaited() {
 				w.endComposition(v)
+				if w.focus == v {
+					w.scheduleIMCursor(true)
+				}
 			}
 		})
 	}
@@ -1441,6 +1514,7 @@ func entryFocusEnterCallback(controller, data uintptr) {
 		w.engine.Dispatch(driver.Event{Kind: driver.EventFocus, ID: v.id})
 	}
 	w.caretMoved(v)
+	w.scheduleIMCursor(true)
 }
 
 // entryFocusLeaveCallback reports an editor losing keyboard focus, after
@@ -1454,6 +1528,7 @@ func entryFocusLeaveCallback(controller, data uintptr) {
 	w.focus = nil
 	w.keyMatcher.Reset()
 	w.stopCaretBlink()
+	w.resetIMCursor()
 	w.endDeletion(v)
 	w.finishPreedit(v)
 	if v.events.Has(driver.EventBlur) {
@@ -1538,6 +1613,9 @@ func (w *window) wheelInput(v *view, dy float64, notches bool) bool {
 func inputScrollCallback(adj uintptr, data uintptr) {
 	if w, v := editorOf(adj, data); v != nil {
 		w.reportInputScroll(v, false)
+		if w.focus == v {
+			w.scheduleIMCursor(true)
+		}
 	}
 }
 

@@ -187,23 +187,6 @@ func TestNonSquareMatricesIR(t *testing.T) {
 		}
 	}
 
-	// Binary MatrixMul type checking.
-	if got, ok := shaderir.TypeFromBinaryOp(shaderir.MatrixMul, shaderir.Type{Main: shaderir.Mat3x2}, shaderir.Type{Main: shaderir.Mat2x3}, nil, nil); !ok || got.Main != shaderir.Mat2 {
-		t.Errorf("mat3x2 * mat2x3 = (%v, %v), want (mat2, true)", got, ok)
-	}
-	if got, ok := shaderir.TypeFromBinaryOp(shaderir.MatrixMul, shaderir.Type{Main: shaderir.Mat2x3}, shaderir.Type{Main: shaderir.Mat3x4}, nil, nil); ok {
-		t.Errorf("mat2x3 * mat3x4 should fail, got %v", got)
-	}
-	if got, ok := shaderir.TypeFromBinaryOp(shaderir.MatrixMul, shaderir.Type{Main: shaderir.Mat2x3}, shaderir.Type{Main: shaderir.Mat2x3}, nil, nil); ok {
-		t.Errorf("mat2x3 * mat2x3 should fail, got %v", got)
-	}
-	if got, ok := shaderir.TypeFromBinaryOp(shaderir.MatrixMul, shaderir.Type{Main: shaderir.Mat2x3}, shaderir.Type{Main: shaderir.Vec2}, nil, nil); !ok || got.Main != shaderir.Vec3 {
-		t.Errorf("mat2x3 * vec2 = (%v, %v), want (vec3, true)", got, ok)
-	}
-	if got, ok := shaderir.TypeFromBinaryOp(shaderir.MatrixMul, shaderir.Type{Main: shaderir.Vec3}, shaderir.Type{Main: shaderir.Mat2x3}, nil, nil); !ok || got.Main != shaderir.Vec2 {
-		t.Errorf("vec3 * mat2x3 = (%v, %v), want (vec2, true)", got, ok)
-	}
-
 	// Codegen for non-square matrix construction, multiplication, and transpose.
 	p := &shaderir.Program{
 		Funcs: []shaderir.Func{

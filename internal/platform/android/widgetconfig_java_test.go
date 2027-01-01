@@ -108,12 +108,24 @@ public final class VerifyWidgetFamilies {
         check("circular,medium", 180, 180, "medium");
         check("circular", 180, 180, "circular");
         check("", 180, 180, "small");
+        checkImage("img-a", "img-b", false, "img-a");
+        checkImage("img-a", "img-b", true, "img-b");
+        checkImage("img-a", "", true, "img-a");
+        checkImage("img-a", null, true, "img-a");
+        checkImage("", "img-b", false, "");
+        checkImage("", "img-b", true, "img-b");
+        checkImage(null, null, false, "");
         System.out.println("ok");
     }
 
     static void check(String allowed, int width, int height, String want) {
         String got = WidgetFamilies.family(allowed, width, height);
         if (!got.equals(want)) throw new AssertionError(allowed + " at " + width + "x" + height + ": " + got + ", want " + want);
+    }
+
+    static void checkImage(String image, String darkImage, boolean dark, String want) {
+        String got = WidgetFamilies.imageName(image, darkImage, dark);
+        if (!got.equals(want)) throw new AssertionError(image + "/" + darkImage + " dark=" + dark + ": " + got + ", want " + want);
     }
 }
 `

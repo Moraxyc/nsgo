@@ -3,6 +3,7 @@
 package ios_test
 
 import (
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -705,4 +706,26 @@ func TestSheetResponderUnmountMidDragRestoresSwipe(t *testing.T) {
 		t.Fatal(err)
 	}
 	app.WaitUntil(wait, func() bool { return dismissed.Load() && !ios.SheetStateForTest().Presented })
+}
+
+// iOS 18 shrinks the app behind a page sheet, which the sheet does not follow: a press lands on the view it names all the same.
+func TestPressReachesASheetsButtons(t *testing.T) {
+	var pressed []string
+	button := func(id string) core.Node {
+		return base.Button{TestID: id, Label: id, Style: core.Style{Width: core.Pt(44), Height: core.Pt(44)},
+			OnPress: func(core.PressEvent) { pressed = append(pressed, id) }}
+	}
+	app := nsgotest.Start(t, func(*core.Scope) core.Node {
+		return core.Modal{Presentation: core.ModalPageSheet, Children: []core.Node{
+			core.View{Style: core.Style{FlexGrow: 1, Padding: core.All(40), JustifyContent: core.JustifySpaceBetween}, Children: []core.Node{button("top"), button("bottom")}},
+		}}
+	})
+	app.Press("id:top")
+	app.Press("id:bottom")
+	var got []string
+	app.Post(func() { got = slices.Clone(pressed) })
+	app.Settle()
+	if want := []string{"top", "bottom"}; !slices.Equal(got, want) {
+		t.Errorf("pressed %v, want %v", got, want)
+	}
 }

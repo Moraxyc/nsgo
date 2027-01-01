@@ -80,11 +80,12 @@ type Option func(*options)
 type options struct {
 	// platform is what the backend takes.
 	platform backend.Options
-	// What NewView takes besides: the data directory, the error handler
-	// and the host channel.
-	dataDir string
-	onError func(error)
-	host    *core.Host
+	// What NewView takes besides: the data directory, the error and stop
+	// handlers, and the host channel.
+	dataDir   string
+	onError   func(error)
+	onStopped func(error)
+	host      *core.Host
 }
 
 // Appearance starts the app in appearance whatever the system's, its
@@ -110,6 +111,11 @@ func WindowSize(width, height core.Points) Option {
 // InstanceKey scopes the single-instance lock on macOS, Windows and Linux. Runs with the same app ID and key hand their launches to one another; a different key has its own process and handoff channel. An empty key keeps the default one instance for the app ID. Other targets ignore it.
 func InstanceKey(key string) Option {
 	return func(o *options) { o.platform.InstanceKey = key }
+}
+
+// DesktopEntry names the installed desktop entry this process belongs to on Linux, without its .desktop suffix. Set it when one binary ships under several entries, such as editions installed side by side, so that docks, notifications and portals show each run as its own entry. The name is the windows' Wayland app ID and X11 class; core.App().ID, the app's storage and the single-instance lock keep the app's ID. Without it the entry is the app's ID, and in a Flatpak it is always the Flatpak's. Other targets ignore it.
+func DesktopEntry(name string) Option {
+	return func(o *options) { o.platform.DesktopEntry = name }
 }
 
 // LaunchFiles replaces Run's command-line file scan on macOS, Windows and Linux.
@@ -221,6 +227,11 @@ func WindowTransparent() Option {
 // WindowNoShadow opens the main window without the system's shadow (desktop.WindowOptions.NoShadow); desktop.SetWindowShadow changes it later.
 func WindowNoShadow() Option {
 	return func(o *options) { o.platform.NoShadow = true }
+}
+
+// WindowMinimalControls has iPadOS 26 and later put a window's close, minimize and resize controls above the app instead of over its top leading corner (UISceneWindowingControlStyle's minimal style), for an app that keeps its own controls there. Every window of the app takes it. An embedded view leaves the choice to its host, and other targets ignore it.
+func WindowMinimalControls() Option {
+	return func(o *options) { o.platform.MinimalControls = true }
 }
 
 // SkipTaskbar keeps the main window off the Windows taskbar and Alt+Tab, off the task list on X11, and out of macOS's Window menu and Cmd+` (desktop.WindowOptions.SkipTaskbar); desktop.SetSkipTaskbar changes it later, and desktop.CanSkipTaskbar says whether it takes effect.

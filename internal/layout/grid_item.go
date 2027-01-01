@@ -204,20 +204,46 @@ func (it *gridItem) knownDimensions(gridAreaSize Size[Opt]) Size[Opt] {
 	// is the grid area's width when it is definite.
 	// https://www.w3.org/TR/css-grid-1/#item-margins
 	// https://www.w3.org/TR/CSS22/box.html#padding-properties
-	padding := rectResolveOrZero(it.padding, gridAreaSize.Width)
-	border := rectResolveOrZero(it.border, gridAreaSize.Width)
-	paddingBorderSize := rectSumAxes(rectAdd(padding, border))
-	var boxSizingAdjustment Size[float32]
-	if it.boxSizing == ContentBox {
-		boxSizingAdjustment = paddingBorderSize
+	var paddingBorderSize, boxSizingAdjustment Size[float32]
+	hasBoxAdj := false
+	if it.padding != (Rect[Length]{}) || it.border != (Rect[Length]{}) {
+		padding := rectResolveOrZero(it.padding, gridAreaSize.Width)
+		border := rectResolveOrZero(it.border, gridAreaSize.Width)
+		paddingBorderSize = rectSumAxes(rectAdd(padding, border))
+		if it.boxSizing == ContentBox && paddingBorderSize != (Size[float32]{}) {
+			boxSizingAdjustment = paddingBorderSize
+			hasBoxAdj = true
+		}
 	}
-	inherentSize := optsAddF(resolveSize(it.size, it.minSize, it.maxSize, gridAreaSize, aspectRatio),
-		boxSizingAdjustment)
+	var inherentSize Size[Opt]
+	if it.size != (Size[Length]{}) || aspectRatio.Valid {
+		inherentSize = resolveSize(it.size, it.minSize, it.maxSize, gridAreaSize, aspectRatio)
+		if hasBoxAdj {
+			inherentSize = optsAddF(inherentSize, boxSizingAdjustment)
+		}
+	}
 	// The size of the item is floored by its padding and border.
-	minSize := optsMaxF(optsOr(optsAddF(optsAspectRatio(sizeMaybeResolve(it.minSize, gridAreaSize), aspectRatio),
-		boxSizingAdjustment), sizeSome(paddingBorderSize)), paddingBorderSize)
-	maxSize := optsAddF(optsAspectRatio(sizeMaybeResolve(it.maxSize, gridAreaSize), aspectRatio),
-		boxSizingAdjustment)
+	minSize := sizeSome(paddingBorderSize)
+	if it.minSize != (Size[Length]{}) {
+		ms := sizeMaybeResolve(it.minSize, gridAreaSize)
+		if aspectRatio.Valid {
+			ms = optsAspectRatio(ms, aspectRatio)
+		}
+		if hasBoxAdj {
+			ms = optsAddF(ms, boxSizingAdjustment)
+		}
+		minSize = optsMaxF(optsOr(ms, minSize), paddingBorderSize)
+	}
+	var maxSize Size[Opt]
+	if it.maxSize != (Size[Length]{}) {
+		maxSize = sizeMaybeResolve(it.maxSize, gridAreaSize)
+		if aspectRatio.Valid {
+			maxSize = optsAspectRatio(maxSize, aspectRatio)
+		}
+		if hasBoxAdj {
+			maxSize = optsAddF(maxSize, boxSizingAdjustment)
+		}
+	}
 
 	areaMinusMargins := optsMaxF(optsSubF(gridAreaSize, margins), Size[float32]{})
 
@@ -268,31 +294,50 @@ func (it *gridItem) gridAreaSize(axis AbstractAxis, axisTracks, otherAxisTracks 
 	estimate func(*gridTrack, Opt) Opt) Size[Opt] {
 	var size Size[Opt]
 
-	sum := Some(0)
-	for _, t := range it.spannedTracks(axis, axisTracks) {
-		basis := availableSpace.getAbstract(axis)
+	basis := availableSpace.getAbstract(axis)
+	spannedAxis := it.spannedTracks(axis, axisTracks)
+	if len(spannedAxis) == 1 {
+		t := &spannedAxis[0]
 		minSize := t.min.definiteValue(basis)
 		maxSize := t.max.definiteValue(basis)
-		if !minSize.Valid || !maxSize.Valid || minSize.Value != maxSize.Value {
-			sum = None
-			break
+		if minSize.Valid && maxSize.Valid && minSize.Value == maxSize.Value {
+			size.setAbstract(axis, Some(t.baseSize))
 		}
-		sum.Value += t.baseSize
+	} else {
+		sum := Some(0)
+		for i := range spannedAxis {
+			t := &spannedAxis[i]
+			minSize := t.min.definiteValue(basis)
+			maxSize := t.max.definiteValue(basis)
+			if !minSize.Valid || !maxSize.Valid || minSize.Value != maxSize.Value {
+				sum = None
+				break
+			}
+			sum.Value += t.baseSize
+		}
+		size.setAbstract(axis, sum)
 	}
-	size.setAbstract(axis, sum)
 
 	other := axis.other()
-	sum = Some(0)
+	otherBasis := availableSpace.getAbstract(other)
 	spanned := it.spannedTracks(other, otherAxisTracks)
-	for i := range spanned {
-		e := estimate(&spanned[i], availableSpace.getAbstract(other))
-		if !e.Valid {
-			sum = None
-			break
+	if len(spanned) == 1 {
+		e := estimate(&spanned[0], otherBasis)
+		if e.Valid {
+			size.setAbstract(other, Some(e.Value+spanned[0].contentAlignmentAdjustment))
 		}
-		sum.Value += e.Value + spanned[i].contentAlignmentAdjustment
+	} else {
+		sum := Some(0)
+		for i := range spanned {
+			e := estimate(&spanned[i], otherBasis)
+			if !e.Valid {
+				sum = None
+				break
+			}
+			sum.Value += e.Value + spanned[i].contentAlignmentAdjustment
+		}
+		size.setAbstract(other, sum)
 	}
-	size.setAbstract(other, sum)
 	return size
 }
 

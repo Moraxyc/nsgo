@@ -57,6 +57,9 @@ const (
 const (
 	gpuGLR16             = 0x822A
 	gpuGLRG16            = 0x822C
+	gpuGLRGBA16          = 0x805B
+	gpuGLR16F            = 0x822D
+	gpuGLRG16F           = 0x822F
 	gpuGLBlue            = 0x1905
 	gpuGLTextureSwizzleR = 0x8E42
 	gpuGLTextureSwizzleB = 0x8E44

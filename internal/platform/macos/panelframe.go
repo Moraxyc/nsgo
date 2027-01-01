@@ -49,6 +49,15 @@ func (s *surface) setPanelFrame(frame apple.CGRect, animated bool, now time.Time
 	s.applyPanelFrame(frame)
 }
 
+// endPanelMotion ends the panel's motion and returns its frame for placing it again: a panel in motion has the size it was going to, not the one it shows at the moment.
+func (s *surface) endPanelMotion() apple.CGRect {
+	frame := objc.Send[apple.CGRect](s.window, sel("frame"))
+	if to, moving := s.panelMotion.Finish(); moving {
+		frame.Size = apple.CGSize{Width: float64(to.Size.Width), Height: float64(to.Size.Height)}
+	}
+	return frame
+}
+
 func (s *surface) stepPanelFrame(now time.Time) {
 	if !s.panelMotion.Active() {
 		return
@@ -198,7 +207,8 @@ func (s *surface) pickPanel(at apple.CGPoint, settling bool) bool {
 			hit = s.hitAt(at)
 		}
 	}
-	if hit != 0 {
+	// A test's pointer is its own: like its other steps, it reaches the panel whatever windows of the desktop, or the lock screen, are above it (windowVisibleAt).
+	if hit != 0 && s.test == nil {
 		// Use the same shape and z-order as mouse-down, including
 		// transparent windows that the pointer passes through.
 		point := objc.Send[apple.CGPoint](s.window, sel("convertPointToScreen:"), at)

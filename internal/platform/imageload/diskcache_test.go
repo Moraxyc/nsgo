@@ -8,9 +8,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/nsgo-dev/nsgo/internal/driver"
 )
 
 // server answers with body and the headers set returns, counting requests
@@ -406,22 +409,22 @@ func TestDiskCacheHeaderIsolationRevalidationAndSensitiveBypass(t *testing.T) {
 	dc := newDiskCache(dir, 1<<20)
 
 	// Populate isolated non-sensitive entries and revalidate with 304 while preserving headers.
-	if b, err := dc.fetchWithHeaders(ctx, srv.URL+"/r.png", map[string]string{"X-Tenant": "one"}, nil); err != nil || string(b) != "one:" {
+	if b, err := dc.fetchWithHeaders(ctx, srv.URL+"/r.png", map[string]string{"X-Tenant": "one"}, false, nil); err != nil || string(b) != "one:" {
 		t.Fatalf("first fetch = %q, %v", b, err)
 	}
-	if b, err := dc.fetchWithHeaders(ctx, srv.URL+"/r.png", map[string]string{"X-Tenant": "two"}, nil); err != nil || string(b) != "two:" {
+	if b, err := dc.fetchWithHeaders(ctx, srv.URL+"/r.png", map[string]string{"X-Tenant": "two"}, false, nil); err != nil || string(b) != "two:" {
 		t.Fatalf("second fetch = %q, %v", b, err)
 	}
-	if b, err := dc.fetchWithHeaders(ctx, srv.URL+"/r.png", map[string]string{"X-Tenant": "one"}, nil); err != nil || string(b) != "one:" {
+	if b, err := dc.fetchWithHeaders(ctx, srv.URL+"/r.png", map[string]string{"X-Tenant": "one"}, false, nil); err != nil || string(b) != "one:" {
 		t.Fatalf("304 revalidation = %q, %v", b, err)
 	}
 
 	// Sensitive header fetches bypass disk read and write cleanly.
 	hitsBefore := hits.Load()
-	if b, err := dc.fetchWithHeaders(ctx, srv.URL+"/r.png", map[string]string{"Authorization": "Bearer s1"}, nil); err != nil || string(b) != ":Bearer s1" {
+	if b, err := dc.fetchWithHeaders(ctx, srv.URL+"/r.png", map[string]string{"Authorization": "Bearer s1"}, false, nil); err != nil || string(b) != ":Bearer s1" {
 		t.Fatalf("sensitive fetch 1 = %q, %v", b, err)
 	}
-	if b, err := dc.fetchWithHeaders(ctx, srv.URL+"/r.png", map[string]string{"Authorization": "Bearer s1"}, nil); err != nil || string(b) != ":Bearer s1" {
+	if b, err := dc.fetchWithHeaders(ctx, srv.URL+"/r.png", map[string]string{"Authorization": "Bearer s1"}, false, nil); err != nil || string(b) != ":Bearer s1" {
 		t.Fatalf("sensitive fetch 2 = %q, %v", b, err)
 	}
 	if hits.Load()-hitsBefore != 2 {
@@ -430,13 +433,149 @@ func TestDiskCacheHeaderIsolationRevalidationAndSensitiveBypass(t *testing.T) {
 
 	// Explicit Cache-Control request header bypasses disk cache cleanly.
 	hitsBefore = hits.Load()
-	if b, err := dc.fetchWithHeaders(ctx, srv.URL+"/r.png", map[string]string{"X-Tenant": "one", "Cache-Control": "no-cache"}, nil); err != nil || string(b) != "one:" {
+	if b, err := dc.fetchWithHeaders(ctx, srv.URL+"/r.png", map[string]string{"X-Tenant": "one", "Cache-Control": "no-cache"}, false, nil); err != nil || string(b) != "one:" {
 		t.Fatalf("Cache-Control fetch 1 = %q, %v", b, err)
 	}
-	if b, err := dc.fetchWithHeaders(ctx, srv.URL+"/r.png", map[string]string{"X-Tenant": "one", "Cache-Control": "no-cache"}, nil); err != nil || string(b) != "one:" {
+	if b, err := dc.fetchWithHeaders(ctx, srv.URL+"/r.png", map[string]string{"X-Tenant": "one", "Cache-Control": "no-cache"}, false, nil); err != nil || string(b) != "one:" {
 		t.Fatalf("Cache-Control fetch 2 = %q, %v", b, err)
 	}
 	if hits.Load()-hitsBefore != 2 {
 		t.Fatalf("Cache-Control fetches hit disk cache (hits=%d, want 2)", hits.Load()-hitsBefore)
+	}
+}
+
+// A reread asks the server for a URL whatever the memory and disk caches hold, and fails rather than serve a copy it did not confirm.
+func TestRereadPassesTheCaches(t *testing.T) {
+	var body, status atomic.Value
+	body.Store("one")
+	status.Store(http.StatusOK)
+	var hits, revalidations atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		tag := `"` + body.Load().(string) + `"`
+		w.Header().Set("Etag", tag)
+		w.Header().Set("Cache-Control", "max-age=3600")
+		if status.Load() == http.StatusOK && r.Header.Get("If-None-Match") == tag {
+			revalidations.Add(1)
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.WriteHeader(status.Load().(int))
+		w.Write([]byte(body.Load().(string)))
+	}))
+	defer srv.Close()
+	prev := disk.Load()
+	defer disk.Store(prev)
+
+	for _, c := range []struct {
+		name    string
+		dir     string
+		checked bool
+	}{{"disk", t.TempDir(), false}, {"memory", "", false}, {"checked", "", true}} {
+		t.Run(c.name, func(t *testing.T) {
+			UseDiskCache(c.dir)
+			body.Store("one")
+			src := driver.ImageSource{URI: srv.URL + "/" + c.name + ".wav"}
+			if c.checked {
+				driver.SetImageSourceCheck(&src, func(string) error { return nil })
+			}
+			again := src
+			driver.SetImageSourceReread(&again, true)
+			load := func(src driver.ImageSource, want string) {
+				t.Helper()
+				if b, err := Load(context.Background(), src, nil); err != nil || string(b) != want {
+					t.Fatalf("read %q, %v, want %q", b, err, want)
+				}
+			}
+			load(src, "one")
+			body.Store("two")
+			load(src, "one")
+			load(again, "two")
+			load(src, "two")
+			before := revalidations.Load()
+			load(again, "two")
+			if got := revalidations.Load() - before; c.dir != "" && got != 1 {
+				t.Fatalf("an unchanged copy was revalidated %d times, want once", got)
+			}
+			for _, code := range []int{http.StatusServiceUnavailable, http.StatusNotFound} {
+				status.Store(code)
+				if b, err := Load(context.Background(), again, nil); err == nil {
+					t.Fatalf("status %d reread %q", code, b)
+				}
+			}
+			status.Store(http.StatusOK)
+		})
+	}
+}
+
+// An older request that the server answers after a reread's leaves the reread's bytes in the memory and disk caches.
+func TestRereadOutlastsAnOlderRequest(t *testing.T) {
+	prev := disk.Load()
+	defer disk.Store(prev)
+	for _, c := range []struct {
+		name                  string
+		disk                  bool
+		olderCheck, rereadChk bool
+	}{{"memory", false, false, false}, {"disk", true, false, false}, {"checked", false, true, true}, {"checked by unchecked", false, true, false}, {"unchecked by checked", false, false, true}} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := ""
+			if c.disk {
+				dir = t.TempDir()
+			}
+			UseDiskCache(dir)
+			var hits atomic.Int32
+			release := make(chan struct{})
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Cache-Control", "max-age=3600")
+				if hits.Add(1) == 1 {
+					<-release
+					w.Write([]byte("old"))
+					return
+				}
+				w.Write([]byte("new"))
+			}))
+			defer srv.Close()
+			answerOlder := sync.OnceFunc(func() { close(release) })
+			defer answerOlder()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			source := func(checked bool) driver.ImageSource {
+				src := driver.ImageSource{URI: srv.URL + "/cue.wav"}
+				if checked {
+					driver.SetImageSourceCheck(&src, func(string) error { return nil })
+				}
+				return src
+			}
+			older := make(chan string, 1)
+			go func() {
+				b, err := Load(context.Background(), source(c.olderCheck), nil)
+				older <- fmt.Sprint(string(b), err)
+			}()
+			for deadline := time.Now().Add(5 * time.Second); hits.Load() == 0; time.Sleep(time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatal("the older request did not reach the server")
+				}
+			}
+			again := source(c.rereadChk)
+			driver.SetImageSourceReread(&again, true)
+			if b, err := Load(ctx, again, nil); err != nil || string(b) != "new" {
+				t.Fatalf("reread %q, %v", b, err)
+			}
+			answerOlder()
+			if got := <-older; got != "old<nil>" {
+				t.Fatalf("the older load got %s", got)
+			}
+			if b, err := Load(context.Background(), source(c.rereadChk), nil); err != nil || string(b) != "new" || hits.Load() != 2 {
+				t.Fatalf("a load after both got %q, %v over %d requests, want the reread's bytes over 2", b, err, hits.Load())
+			}
+			if d := disk.Load(); d != nil {
+				if e := d.read(diskCacheKey(srv.URL+"/cue.wav", nil)); e == nil || string(e.body) != "new" {
+					t.Fatalf("the disk cache holds %+v, want the reread's bytes", e)
+				}
+				if len(d.fetches) != 0 {
+					t.Fatalf("%d entries still count as being fetched", len(d.fetches))
+				}
+			}
+		})
 	}
 }

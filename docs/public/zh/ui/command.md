@@ -38,6 +38,7 @@ ui.CommandDialog{
 
 - `Placeholder`、`SearchLabel`、`EmptyText` 和 `LoadingText` 分别设置搜索框占位文字、无障碍标签、无匹配提示和加载提示；留空时四者都有内置本地化默认值。
 - `PlaceholderFunc`、`SearchLabelFunc`、`EmptyTextFunc` 和 `LoadingTextFunc` 替换对应字符串，并在面板打开期间跟随所读取的 signal 原地更新，不会重新挂载面板，也不会丢失输入、高亮或焦点。返回空字符串时回退到内置本地化默认值。
+- `ui.CommandDialog` 的 `Style` 和 `StyleFunc` 修改界面样式；`StyleFunc` 在面板打开期间跟随所读取的 signal，例如随外观变化的背景。
 - `Empty` 用自定义节点替代 `EmptyText` 和 `EmptyTextFunc`。
 - `Loading` 返回 true 时用加载提示替代列表；`Error` 返回非空字符串时显示该错误信息。
 

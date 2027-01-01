@@ -159,6 +159,7 @@ type Window struct {
 	placement       driver.WindowPlacement
 	align           driver.WindowAlign
 	closed          bool
+	closePending    bool
 	closing         []*closingHandler
 	closes          []*closeHandler
 	placementErrors []*placementErrorHandler
@@ -205,7 +206,7 @@ func (cx *Scope) openWindow(opts WindowOptions, content func(cx *Scope) Node, ma
 		return nil
 	}
 	if opts.Key != "" {
-		if w := rt.keyed[opts.Key]; w != nil && !w.closed {
+		if w := rt.keyed[opts.Key]; w != nil && !w.closed && !w.closePending {
 			w.Focus()
 			return w
 		}
@@ -250,7 +251,7 @@ func (cx *Scope) OpenPanel(opts PanelOptions, content func(cx *Scope) Node) *Win
 		return nil
 	}
 	if opts.Key != "" {
-		if w := rt.keyed[opts.Key]; w != nil && !w.closed {
+		if w := rt.keyed[opts.Key]; w != nil && !w.closed && !w.closePending {
 			return w
 		}
 	}
@@ -767,16 +768,20 @@ func (w *Window) requestClose() {
 		w.t.within(h.owner, func() { h.fn(c) })
 	}
 	if c.canceled || w.closed {
+		w.closePending = false
 		return
 	}
+	w.closePending = true
 	t := w.t
 	rt := t.rt
 	switch t.reported.OS {
 	case OSMacOS, OSWindows, OSLinux:
 		if w.endsApp(rt.main == w) {
-			rt.requestQuit(false, func(approved bool) {
+			rt.requestQuit(quitUser, func(approved bool) {
 				if approved {
 					t.within(t.root, w.Close)
+				} else {
+					w.closePending = false
 				}
 			})
 			return
@@ -1174,11 +1179,12 @@ func (h *HotKey) State() HotKeyState {
 // RegisterHotKey is the core's part of desktop.RegisterHotKey, which apps use: fn runs when key, in OnKey's form, is pressed whichever app has the focus, while the current owner lives. The handle it returns says whether the platform registered it.
 func (cx *Scope) RegisterHotKey(key string, fn func()) *HotKey {
 	rt := cx.rt
-	if cx.denied(serviceHotKey, key) || (rt.windows == nil && !rt.takesHotKeys) {
+	strokes := driver.NormalizeKeySequence(key)
+	if cx.denied(serviceHotKey, key) || (rt.windows == nil && !rt.takesHotKeys) || len(strokes) != 1 {
 		return &HotKey{state: NewSignal(cx, HotKeyUnsupported)}
 	}
 	rt.hotKeyID++
-	h := &hotKey{Key: driver.NormalizeKey(key), ID: rt.hotKeyID, owner: cx.current(), fn: fn,
+	h := &hotKey{Key: strokes[0], ID: rt.hotKeyID, owner: cx.current(), fn: fn,
 		state: NewSignal(cx, HotKeyPending)}
 	rt.hotKeys = append(rt.hotKeys, h)
 	rt.sendHotKeys()
@@ -1233,16 +1239,19 @@ func (cx *Scope) SetLaunchAtLogin(on bool) {
 	if cx.denied(serviceLaunchAtLogin, "") {
 		return
 	}
-	if cx.rt.windows != nil {
+	if cx.rt.takesLoginItem() {
 		cx.rt.app(driver.MountItem{Kind: driver.ItemSetLaunchAtLogin, On: on})
 	}
 }
+
+// takesLoginItem reports whether the platform starts the app at login: it opens the app's windows or takes its tray icons, so the surface is the app's own and not a view in a host.
+func (rt *runtime) takesLoginItem() bool { return rt.windows != nil || rt.tray }
 
 // LaunchAtLogin is the core's part of desktop.LaunchAtLogin, which apps
 // use: done hears whether the system starts the app at login.
 func (cx *Scope) LaunchAtLogin(done func(on bool)) {
 	t := cx.rt.tree
-	if cx.rt.windows == nil || t == nil {
+	if !cx.rt.takesLoginItem() || t == nil {
 		if done != nil {
 			done(false)
 		}

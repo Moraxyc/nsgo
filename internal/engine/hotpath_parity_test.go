@@ -112,9 +112,9 @@ func TestStorageLogReplayAndLaunchJSONEdgeCases(t *testing.T) {
 	log = appendChange(log, driver.StorageChange{Op: driver.StorageRemove, Key: "a"})
 	log = append(log, `["set","c","truncated`...)
 	entries := map[string]string{}
-	applied := replayLog(entries, log)
-	if applied <= 0 || len(entries) != 1 || entries["b"] != "two\n\"quoted\"" {
-		t.Fatalf("replayLog: applied=%d entries=%v", applied, entries)
+	applied, damaged := replayLog(entries, log)
+	if applied <= 0 || damaged || len(entries) != 1 || entries["b"] != "two\n\"quoted\"" {
+		t.Fatalf("replayLog: applied=%d damaged=%v entries=%v", applied, damaged, entries)
 	}
 
 	// Verify unicode escapes and surrogates in Launch JSON.

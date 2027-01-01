@@ -239,7 +239,7 @@ func TestDirectionMirrorsNativeControls(t *testing.T) {
 			}
 			prevAlert := w.alert
 			w.alert = al
-			w.alertKey(vkLeft)
+			w.alertKey(vkLeft, false, false, false)
 			gotFocus := al.focus
 			w.alert = prevAlert
 			if rtl && gotFocus != 1 {

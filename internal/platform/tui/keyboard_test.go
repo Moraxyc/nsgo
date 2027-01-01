@@ -53,3 +53,37 @@ func TestHeldEscapeGoesBackOnce(t *testing.T) {
 	hold(driver.EventAlert)
 	hold(driver.EventBack)
 }
+
+// Shift+F10 in a text field asks for its menu under the caret, whether or not the caret shows (#5752).
+func TestShiftF10AsksForAFieldsContextMenu(t *testing.T) {
+	for _, hidden := range []bool{false, true} {
+		tr, events := fixture()
+		v := tr.views[2]
+		v.ownInput().HideCaret = hidden
+		tr.setFocus(v)
+		tr.key("a", "abc", driver.Modifiers{}, false)
+		if g := tr.render(40, 10); (g.cursorX < 0) != hidden {
+			t.Fatalf("caret hidden %v, but the cursor is in column %d", hidden, g.cursorX)
+		}
+		*events = nil
+		tr.key("f10", "", driver.Modifiers{Shift: true}, false)
+		want := driver.Point{X: 3 * cellWidth, Y: cellHeight}
+		if len(*events) != 1 || (*events)[0].Kind != driver.EventContextMenu || (*events)[0].ID != 2 || !(*events)[0].Keyboard || (*events)[0].Page != want || (*events)[0].Point != want {
+			t.Fatalf("caret hidden %v: Shift+F10 reported %+v, want it at %v", hidden, *events, want)
+		}
+	}
+}
+
+// Shift+F10 asks for the focused view's context menu, once per press (#5752).
+func TestShiftF10AsksForAContextMenu(t *testing.T) {
+	tr, events := fixture()
+	tr.setFocus(tr.views[3])
+	*events = nil
+	shift := driver.Modifiers{Shift: true}
+	tr.key("f10", "", shift, false)
+	tr.key("f10", "", shift, true)
+	tr.key("f10", "", driver.Modifiers{}, false)
+	if len(*events) != 1 || (*events)[0].Kind != driver.EventContextMenu || (*events)[0].ID != 3 || !(*events)[0].Keyboard {
+		t.Fatalf("Shift+F10 held, then F10, reported %+v", *events)
+	}
+}

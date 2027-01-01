@@ -48,8 +48,8 @@ d.Save().SetDither(true).SetShadow(core.RGBA(0x1e1b4b, 0.1), 0, 20, 60).
 | --- | --- | --- | --- |
 | Linux | 是 | 是 | 是 |
 | Apple 平台 | 是 | 系统已自行抖动 | 是 |
-| Windows | 否 | 否 | 是 |
-| Web | 否 | 由浏览器决定 | 是 |
+| Windows | 是 | 是 | 是 |
+| Web | 是 | 半透明渐变（不透明由浏览器决定） | 是 |
 | Android、鸿蒙、小程序 | 否 | 否 | 否 |
 
 - 纯色保持精确。渐变或着色器中保持不变的半透明颜色，可能在最接近的两级之间交替。
@@ -70,7 +70,7 @@ d.DrawSVGIn(badge, 12, 12, 180, 60)
 ```
 
 - `SetImageSmoothing(false)` 让像素画保持锐利。
-- `DrawAtlas` 从一张图中绘制多个精灵；`DrawVertices` 绘制带纹理的网格；`DrawTintedImage` 给图片着色。
+- `DrawAtlas` 从一张图中绘制多个精灵；`DrawVertices` 绘制带纹理的网格；`DrawTintedImage` 给图片着色。透明黑（如 `core.RGBA(0x000000, 0)` 或 `core.ParseColor("transparent")`）就是 `core.Color` 的零值，`AtlasSprite.Color` 和 `CanvasVertex.Color` 把它当作不透明白色：要什么都不画，请用 `core.RGBA(0xffffff, 0)`。
 - `SetTextRendering(core.TextRenderingGeometricPrecision)` 让移动的文字平滑移动，而不是对齐像素跳动。
 
 ## 无障碍
@@ -79,16 +79,17 @@ d.DrawSVGIn(badge, 12, 12, 180, 60)
 
 ```go
 d.Node(core.CanvasNode{
-	ID:        "volume",
-	Bounds:    core.Bounds{Origin: core.Point{X: x, Y: y}, Size: core.Size{Width: w, Height: h}},
-	Role:      core.RoleAdjustable,
-	Label:     "音量",
-	Hint:      "上下滑动调整音量",
-	Value:     level,
-	Min:       0,
-	Max:       100,
-	Step:      10,
-	ValueText: fmt.Sprintf("%.0f%%", level),
+	ID:          "volume",
+	Bounds:      core.Bounds{Origin: core.Point{X: x, Y: y}, Size: core.Size{Width: w, Height: h}},
+	Role:        core.RoleAdjustable,
+	Label:       "音量",
+	Hint:        "上下滑动调整音量",
+	Value:       level,
+	Min:         0,
+	Max:         100,
+	Step:        10,
+	ValueText:   fmt.Sprintf("%.0f%%", level),
+	Orientation: core.AccessibilityVertical,
 })
 ```
 
@@ -162,6 +163,7 @@ core.Shader{
 ```
 
 - `RenderScale` 以视图每边像素的一定比例（大于 0、至多 1）绘制帧，再拉伸铺满盒子：渐变、云这类柔和的背景，用一半的像素看起来一样，GPU 的工作只有四分之一。
+- `FrameRate` 限制 WGSL 程序的 `nsh.time` 每秒前进的次数，让缓慢变化的背景少重绘几次：动画速度不变，尺寸、uniform 或图片的变化仍会立即绘制。时间按屏幕帧前进，因此在 60 Hz 屏幕上设为 24 时每秒绘制 20 次。
 - 画布也能使用着色器：`d.DrawShader` 给矩形着色，`d.SetShader` 给之后绘制的图片着色，比如来自距离场图集的字形：
 
 ```go

@@ -91,7 +91,8 @@ type SidebarSection struct {
 // It scrolls and leaves its background to the shell.
 //
 // It is one stop of Tab, as a macOS source list is: while it has the
-// keyboard focus, the selected item is ringed. While it has the focus, or
+// keyboard focus, the selected item is ringed, or while that does not
+// show the one the keys go to. While it has the focus, or
 // after a press in it until the focus goes elsewhere, Up and Down select
 // the item before and after, Home and End the first and the last, scrolled
 // into view, passing over collapsed sections' items. A collapsible
@@ -105,6 +106,8 @@ type Sidebar struct {
 	Selected     func() string
 	OnSelect     func(id string)
 	TestID       string
+	// RowStyle merges over each item's row, as List's does. Its Selected restyles the chosen row, whose text takes a FontWeight or a Color set there, and its Hover gives rows a look under the pointer, which they have none of by default. Hover merges over Selected and AriaSelected over both, so a fill the chosen row keeps under the pointer goes in AriaSelected.
+	RowStyle core.Style
 }
 
 // Render implements core.Node.
@@ -126,20 +129,42 @@ func (s Sidebar) Render(cx *core.Scope) core.Node {
 	// binds them anew, above a list's.
 	focused, taking := core.NewSignal(cx, false), core.NewSignal(cx, 0)
 	take := func() { taking.Update(func(n int) int { return n + 1 }) }
-	// The sections by key in order, each one's items, whether each item
-	// shows, and where each is: what the keys move through and scroll
-	// into view.
-	var keys []string
-	ids := map[string][]string{}
-	shown := map[string]func() bool{}
+	list := s.SectionsFunc
+	if list == nil {
+		list = func() []SidebarSection { return s.Sections }
+	}
+	// sections are the sections, each under its key.
+	sections := core.NewMemoFunc(cx, func() []keyedSection {
+		all := list()
+		seen, keyed := make(map[string]int, len(all)), make([]keyedSection, len(all))
+		for i, sec := range all {
+			keyed[i] = keyedSection{numberedKey(seen, sec.key(i)), sec}
+		}
+		return keyed
+	}, func(a, b []keyedSection) bool { return false })
+	// opens is whether each section's items show, by its key, and refs is where each item is, to scroll it into view.
+	opens := map[string]func() bool{}
 	refs := map[string]*core.Ref{}
-	order := func() []string {
-		var all []string
-		for _, k := range keys {
-			all = append(all, ids[k]...)
+	// stops are the items in order, which the keys move through.
+	stops := func() (all []sidebarStop) {
+		for _, k := range sections.Get() {
+			open := opens[k.key]
+			if open == nil {
+				open = k.sec.startsOpen // It has not rendered yet.
+			}
+			shows := open()
+			for _, it := range k.sec.Items {
+				all = append(all, sidebarStop{it.ID, shows})
+			}
 		}
 		return all
 	}
+	rowStyle := func(padding core.Edges) core.Style {
+		return mergeStyle(core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, MinHeight: core.Pt(height),
+			Padding: padding, CornerRadius: 8, Cursor: core.CursorDefault, FontWeight: Regular, Color: core.ColorText,
+			Selected: &listSelectedStyle, FocusVisible: FocusRing(-2)}, s.RowStyle)
+	}
+	plainStyle, richStyle := rowStyle(core.Symmetric(0, 8)), rowStyle(core.Symmetric(6, 8))
 	scroll, content := &core.Ref{}, &core.Ref{}
 	var offset core.Points
 	reveal := func(id string) {
@@ -158,38 +183,50 @@ func (s Sidebar) Render(cx *core.Scope) core.Node {
 			scroll.ScrollTo(core.Point{Y: bottom - view.Size.Height}, true)
 		}
 	}
-	// walk selects the first item showing from at by step.
-	walk := func(at, step int) {
-		all := order()
-		for i := at; i >= 0 && i < len(all); i += step {
-			if core.Untracked(cx, shown[all[i]]) {
-				choose(all[i])
-				reveal(all[i])
-				return
-			}
+	// walk selects the first of all showing from at by step.
+	walk := func(all []sidebarStop, at, step int) {
+		if i := nextStop(all, at, step); i >= 0 {
+			choose(all[i].id)
+			reveal(all[i].id)
 		}
 	}
 	// move walks from the selected item, or the first when none is.
 	move := func(step int) func() {
 		return func() {
-			at := slices.Index(order(), core.Untracked(cx, selected))
+			all := core.Untracked(cx, stops)
+			at := stopIndex(all, core.Untracked(cx, selected))
 			if at < 0 {
-				walk(0, 1)
+				walk(all, 0, 1)
 				return
 			}
-			walk(at+step, step)
+			walk(all, at+step, step)
 		}
 	}
+	// ringed is the item with the ring while the sidebar has the focus: the selected one, or the next that shows, else the one before.
+	ringed := core.NewMemo(cx, func() sidebarStop {
+		if !focused.Get() {
+			return sidebarStop{}
+		}
+		all := stops()
+		at := max(stopIndex(all, selected()), 0)
+		i := nextStop(all, at, 1)
+		if i < 0 {
+			i = nextStop(all, at, -1)
+		}
+		if i < 0 {
+			return sidebarStop{}
+		}
+		return all[i]
+	})
 	dynamic := s.SectionsFunc != nil
-	item := func(cx *core.Scope, at func() keyedSidebarItem, open func() bool) core.Node {
+	item := func(cx *core.Scope, at func() keyedSidebarItem) core.Node {
 		first := core.Untracked(cx, at).item
 		now := func() SidebarItem { return at().item }
 		id := first.ID
 		ref := &core.Ref{}
-		shown[id], refs[id] = open, ref
+		refs[id] = ref
 		cx.Cleanup(func() {
 			if refs[id] == ref {
-				delete(shown, id)
 				delete(refs, id)
 			}
 		})
@@ -230,7 +267,7 @@ func (s Sidebar) Render(cx *core.Scope) core.Node {
 				return d != nil && d()
 			}
 		}
-		pad := core.Symmetric(0, 8)
+		style := plainStyle
 		children := []core.Node{first.Content}
 		if first.Content == nil {
 			if !first.isRich() {
@@ -260,11 +297,11 @@ func (s Sidebar) Render(cx *core.Scope) core.Node {
 				} else {
 					icon.Style.Color = core.ColorAccent
 				}
-				label := textNode(labelText, labelFunc, 13, Regular, core.ColorText)
-				label.MaxLines, label.Style.FlexGrow, label.Style.FlexShrink, label.Style.MinWidth = 1, 1, core.Shrink(1), core.Pt(0)
+				// The row gives it its weight and color, so that they follow the row's states.
+				label := textLine(labelText, labelFunc, core.Style{FontSize: 13, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}, 1)
 				children = dimmed(dimmedFn, icon, label)
 			} else {
-				pad = core.Symmetric(6, 8)
+				style = richStyle
 				leadW := first.LeadingWidth
 				if leadW == 0 && first.Leading == nil && first.Icon != nil {
 					leadW = iconSize
@@ -324,6 +361,7 @@ func (s Sidebar) Render(cx *core.Scope) core.Node {
 					SubtitleFunc:     subFunc,
 					SubtitleTrailing: first.SubtitleTrailing,
 					Dimmed:           dimmedFn,
+					inheritsColor:    true,
 				}}
 			}
 		}
@@ -332,10 +370,8 @@ func (s Sidebar) Render(cx *core.Scope) core.Node {
 				take()
 				choose(id)
 			},
-			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, MinHeight: core.Pt(height),
-				Padding: pad, CornerRadius: 8, Cursor: core.CursorDefault,
-				Selected: &listSelectedStyle, FocusVisible: FocusRing(-2)},
-			PartStates: func() core.PartStates { return core.PartStates{Focused: on() && focused.Get()} },
+			Style:      style,
+			PartStates: func() core.PartStates { return core.PartStates{Focused: ringed.Get() == sidebarStop{id, true}} },
 			Children:   children}
 		if first.Menu == nil {
 			return row
@@ -348,9 +384,10 @@ func (s Sidebar) Render(cx *core.Scope) core.Node {
 	section := func(cx *core.Scope, at func() keyedSection) core.Node {
 		first := core.Untracked(cx, at)
 		key, sec := first.key, first.sec
-		cx.Cleanup(func() { delete(ids, key) })
 		now := func() SidebarSection { return at().sec }
 		open, toggle := sec.opener(cx, func() SidebarSection { return core.Untracked(cx, at).sec })
+		opens[key] = open
+		cx.Cleanup(func() { delete(opens, key) })
 		held, hold := sidebarHeld(cx)
 		follow := func(part func(SidebarSection) core.Node) core.Node {
 			return core.Dynamic(func(cx *core.Scope) core.Node { return part(now()) })
@@ -386,7 +423,6 @@ func (s Sidebar) Render(cx *core.Scope) core.Node {
 			sec := now()
 			seen := make(map[string]int, len(sec.Items))
 			out := make([]keyedSidebarItem, 0, len(sec.Items))
-			list := make([]string, 0, len(sec.Items))
 			for i, it := range sec.Items {
 				baseKey := it.ID
 				if baseKey == "" {
@@ -394,12 +430,10 @@ func (s Sidebar) Render(cx *core.Scope) core.Node {
 				}
 				k := numberedKey(seen, baseKey)
 				out = append(out, keyedSidebarItem{key: k, item: it})
-				list = append(list, it.ID)
 			}
-			ids[key] = list
 			return out
 		}, func(k keyedSidebarItem) string { return k.key }, func(cx *core.Scope, at func() keyedSidebarItem, _ func() int) core.Node {
-			return item(cx, at, open)
+			return item(cx, at)
 		})
 		var note core.Node
 		if dynamic {
@@ -430,28 +464,16 @@ func (s Sidebar) Render(cx *core.Scope) core.Node {
 		}
 		return core.View{TestID: sec.TestID, Style: core.Style{Gap: 2}, Children: nodes}
 	}
-	list := func() []SidebarSection { return s.Sections }
-	if s.SectionsFunc != nil {
-		list = s.SectionsFunc
-	}
-	body := core.Each(func() []keyedSection {
-		sections := list()
-		seen := make(map[string]int, len(sections))
-		all := make([]keyedSection, 0, len(sections))
-		next := make([]string, 0, len(sections))
-		for i, sec := range sections {
-			k := numberedKey(seen, sec.key(i))
-			all, next = append(all, keyedSection{k, sec}), append(next, k)
-		}
-		keys = next
-		return all
-	}, func(k keyedSection) string { return k.key }, func(cx *core.Scope, at func() keyedSection, _ func() int) core.Node { return section(cx, at) })
+	body := core.Each(sections.Get, func(k keyedSection) string { return k.key }, func(cx *core.Scope, at func() keyedSection, _ func() int) core.Node { return section(cx, at) })
 	bindings := core.Show{When: func() bool { return taking.Get() > 0 }, Then: func(cx *core.Scope) core.Node {
 		repeat := core.KeyOptions{When: core.KeyNotEditing, Repeat: true}
 		cx.OnKeyWith("up", repeat, move(-1))
 		cx.OnKeyWith("down", repeat, move(1))
-		cx.OnKeyWith("home", repeat, func() { walk(0, 1) })
-		cx.OnKeyWith("end", repeat, func() { walk(len(order())-1, -1) })
+		cx.OnKeyWith("home", repeat, func() { walk(core.Untracked(cx, stops), 0, 1) })
+		cx.OnKeyWith("end", repeat, func() {
+			all := core.Untracked(cx, stops)
+			walk(all, len(all)-1, -1)
+		})
 		return nil
 	}}
 	return core.Scroll{Ref: scroll, TestID: s.TestID, Style: FillRest, OnScroll: func(e core.ScrollEvent) { offset = e.Offset.Y },
@@ -459,6 +481,27 @@ func (s Sidebar) Render(cx *core.Scope) core.Node {
 		Children: []core.Node{core.View{Ref: content, Role: core.RoleGroup, OnPress: func(core.PressEvent) { take() },
 			OnFocus: func() { focused.Set(true); take() }, OnBlur: func() { focused.Set(false); taking.Set(0) },
 			Style: core.Style{Padding: core.Edges{Right: 10, Bottom: 12, Left: 10}, Gap: 10}, Children: []core.Node{body, bindings}}}}
+}
+
+// sidebarStop is an item the keys move through, and whether it shows.
+type sidebarStop struct {
+	id    string
+	shows bool
+}
+
+// stopIndex is where id is in all, -1 when it is not there.
+func stopIndex(all []sidebarStop, id string) int {
+	return slices.IndexFunc(all, func(s sidebarStop) bool { return s.id == id })
+}
+
+// nextStop is the first of all showing from at by step, -1 when none does.
+func nextStop(all []sidebarStop, at, step int) int {
+	for i := at; i >= 0 && i < len(all); i += step {
+		if all[i].shows {
+			return i
+		}
+	}
+	return -1
 }
 
 // keyedSection is a section under the key that keeps it while the
@@ -584,6 +627,18 @@ func heldStyle(held func() bool, opacity core.Opacity) func() core.Style {
 			return core.Style{}
 		}
 		return core.Style{Opacity: opacity, Transition: sidebarFade(0)}
+	}
+}
+
+// startsOpen is whether the section's items show as it first renders.
+func (sec SidebarSection) startsOpen() bool {
+	switch {
+	case !sec.Collapsible || sec.Title == "":
+		return true
+	case sec.Open != nil:
+		return sec.Open()
+	default:
+		return !sec.DefaultClosed
 	}
 }
 

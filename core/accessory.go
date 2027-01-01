@@ -46,15 +46,22 @@ func (t *Tree) mountAccessory(cx *Scope, parent *node, a InputAccessoryView) {
 
 // accessoryFor returns the view of the live accessory named id, or 0.
 func (t *Tree) accessoryFor(id string) NodeID {
+	if n := t.accessoryNamed(id); n != nil {
+		return n.id
+	}
+	return 0
+}
+
+func (t *Tree) accessoryNamed(id string) *node {
 	if id == "" {
-		return 0
+		return nil
 	}
 	for _, n := range t.accessories {
 		if !n.deleted && n.accessory.name == id {
-			return n.id
+			return n
 		}
 	}
-	return 0
+	return nil
 }
 
 // layoutAccessories lays each accessory out as a root as wide as the

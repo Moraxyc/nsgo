@@ -27,6 +27,7 @@ const (
 // keeps the fades of the one before.
 type fader struct {
 	cx       *core.Scope
+	ref      *core.Ref
 	duration time.Duration
 	step     time.Duration
 	// settled is set once the view's first texts are made: characters
@@ -34,7 +35,8 @@ type fader struct {
 	settled bool
 	texts   map[string]*fadeText
 	// now is the time of the frame the fades show, which the texts in
-	// flight follow.
+	// flight follow. It notifies for an equal time too, so settling a
+	// hidden fade refreshes its spans.
 	now *core.Signal[time.Time]
 	// last is when the latest character starts to fade in, and until when
 	// the last fade ends.
@@ -86,8 +88,8 @@ func (c *fadeCursor) alpha(unit int) float32 {
 	return c.f.alphaInRun(c.runs[c.runIdx], c.runFrom, unit, c.now)
 }
 
-func newFader(cx *core.Scope, d time.Duration) *fader {
-	f := &fader{cx: cx, duration: d, step: fadeStep, texts: map[string]*fadeText{}, now: core.NewSignal(cx, cx.Now())}
+func newFader(cx *core.Scope, d time.Duration, ref *core.Ref) *fader {
+	f := &fader{cx: cx, ref: ref, duration: d, step: fadeStep, texts: map[string]*fadeText{}, now: core.NewSignalFunc(cx, cx.Now(), nil)}
 	if core.Untracked(cx, cx.Env().ReduceMotion) {
 		f.duration, f.step = min(d, fadeReduced), 0
 	}
@@ -106,9 +108,35 @@ func (f *fader) text(place TextRef) *fadeText {
 	return t
 }
 
+// shown reports whether the view is displayed. A fader without a ref is
+// always displayed.
+func (f *fader) shown() bool {
+	return f.ref == nil || f.ref.Displayed()
+}
+
+// complete shows every fade whole and stops its timing.
+func (f *fader) complete(at time.Time) {
+	changed := false
+	for _, t := range f.texts {
+		if t.done < t.units || len(t.runs) > 0 {
+			t.done, t.runs = t.units, nil
+			changed = true
+		}
+	}
+	f.last, f.until = time.Time{}, time.Time{}
+	if changed {
+		f.now.Set(at)
+	}
+}
+
 // grow records that t shows n units now, starting the fades of those it
 // gains.
 func (f *fader) grow(t *fadeText, n int) {
+	if !f.shown() {
+		f.complete(f.cx.Now())
+		t.units, t.done, t.runs = n, n, nil
+		return
+	}
 	if n < t.units {
 		// The text lost characters, as a held line was made again.
 		t.done = min(t.done, n)
@@ -161,7 +189,17 @@ func (f *fader) run() {
 	f.running = true
 	var frame func(at time.Time)
 	frame = func(at time.Time) {
+		if !f.shown() {
+			f.complete(at)
+			f.running = false
+			return
+		}
 		f.now.Set(at)
+		if !f.shown() {
+			f.complete(at)
+			f.running = false
+			return
+		}
 		if at.Before(f.until) {
 			f.cx.RequestAnimationFrame(frame)
 			return
@@ -169,7 +207,14 @@ func (f *fader) run() {
 		f.running = false
 	}
 	// Under the view's scope, as the text growing may be made again first.
-	f.cx.Post(func() { f.cx.RequestAnimationFrame(frame) })
+	f.cx.Post(func() {
+		if !f.shown() {
+			f.complete(f.cx.Now())
+			f.running = false
+			return
+		}
+		f.cx.RequestAnimationFrame(frame)
+	})
 }
 
 func (f *fader) alphaInRun(r fadeRun, from, i int, now time.Time) float32 {

@@ -93,6 +93,14 @@ func (r *BackgroundRefresh) Notify(n Notification) (shown bool, err error) {
 	return shown, backgroundRefreshError(err)
 }
 
+// CloseNotification removes the notification called id, as Scope.CloseNotification does, without a view: one that no longer matters, such as a message read elsewhere. It returns ErrBackgroundRefreshUnavailable where the platform cannot, which so far is everywhere but Android.
+func (r *BackgroundRefresh) CloseNotification(id string) error {
+	if r.host == nil || r.host.CloseNotification == nil {
+		return ErrBackgroundRefreshUnavailable
+	}
+	return backgroundRefreshError(r.host.CloseNotification(id))
+}
+
 // OnBackgroundRefresh sets fn to run each time the system grants the app time in the background, as ScheduleBackgroundRefresh asks: on iOS and tvOS through BGTaskScheduler's app refresh tasks, on Android through a periodic JobScheduler job that waits for a network, and on macOS through NSBackgroundActivityScheduler while the app runs. Set it in main, before nsgo.Run, so it is ready when the system starts the app for a run: iOS and Android then run fn without the app's views, and iOS registers its task only during launch.
 //
 // fn runs on a goroutine of its own, never on the engine's, one run at a time, also while the app's views show; reach them through a Scope's Post. It may update widgets (widget.Update) and show notifications (BackgroundRefresh.Notify), and returns once its work is done or r.Context ends: an error tells iOS the run failed and has Android retry it sooner. Each run keeps the schedule.

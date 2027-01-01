@@ -5,7 +5,6 @@
 package textselect
 
 import (
-	"math"
 	"slices"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
@@ -69,7 +68,8 @@ func (s *Selection) Drag(p driver.Point) (selects, endsPress bool) {
 		return false, false
 	}
 	if s.OnPress {
-		if math.Hypot(float64(p.X-s.pressedAt.X), float64(p.Y-s.pressedAt.Y)) <= PressSlop {
+		dx, dy := float64(p.X-s.pressedAt.X), float64(p.Y-s.pressedAt.Y)
+		if dx*dx+dy*dy <= PressSlop*PressSlop {
 			return false, false
 		}
 		s.OnPress, endsPress = false, true
@@ -89,8 +89,8 @@ func (s *Selection) Release() bool {
 // LinkText reports whether a text with spans takes presses for its
 // links, which still let a press select.
 func LinkText(spans []driver.TextSpan) bool {
-	for _, sp := range spans {
-		if sp.Link && !sp.Hidden {
+	for i := range spans {
+		if spans[i].LinkOnly() && !spans[i].Hidden {
 			return true
 		}
 	}
@@ -161,8 +161,9 @@ func (s *Selection) RangeRects(i, start, end int, out []driver.Bounds) []driver.
 
 // Ranges returns what each text, by its ID, has selected.
 func (s *Selection) Ranges() map[driver.NodeID]driver.SelectionRange {
-	out := map[driver.NodeID]driver.SelectionRange{}
-	for _, r := range s.Model.Ranges(s) {
+	ranges := s.Model.Ranges(s)
+	out := make(map[driver.NodeID]driver.SelectionRange, len(ranges))
+	for _, r := range ranges {
 		out[s.Texts[r.Text].ID] = r
 	}
 	return out

@@ -8,7 +8,7 @@ import (
 	"github.com/nsgo-dev/nsgo/internal/driver"
 )
 
-// layoutAnim is a view's part of a commit's LayoutAnimation, as NSH's
+// layoutAnim is a view's part of a commit's layout animations, as NSH's
 // transition.rs runs it: the frame moving from where the view showed to
 // the one the commit gave it, and the view appearing or leaving. Moving
 // changes only where the view is drawn (shownFrame); appearing and
@@ -23,22 +23,6 @@ type layoutAnim struct {
 	presenting bool                // modal entrance: reports EventModalShown when finished
 	shownPart  float64             // how much of the view shows, 0 to 1
 	from       float64             // how much showed as it started leaving
-}
-
-// layoutBatch is what applying a commit with a LayoutAnimation keeps.
-type layoutBatch struct {
-	anim    *driver.LayoutAnimation
-	at      time.Time
-	created map[driver.NodeID]bool // the views the commit made
-}
-
-// newLayoutBatch returns the batch's layout animation, or nil when it
-// has none or the user turned animation effects off.
-func (w *window) newLayoutBatch(b *driver.MountBatch) *layoutBatch {
-	if b.LayoutAnimation == nil || w.motionReduced() {
-		return nil
-	}
-	return &layoutBatch{anim: b.LayoutAnimation, at: time.Now(), created: map[driver.NodeID]bool{}}
 }
 
 // shownFrame is the frame v is drawn at: mid animation, or its own.
@@ -114,14 +98,10 @@ func (w *window) slideModal(v *view) {
 	v.layout.move = &lm
 }
 
-// animatesLayout reports whether a commit's layout animation may move v:
-// modals come and go on their own.
-func animatesLayout(v *view) bool { return v.kind != driver.KindModal }
-
-// framed applies the item's frame to v, from the frame it shows now to
-// it with lb's Update when it existed before the commit, or with the
-// item's own transition, else at once.
-func (w *window) framed(v *view, it *driver.MountItem, lb *layoutBatch) {
+// framed applies the item's frame to v, from the frame it shows at now to
+// it on the item's transition, else on the motion it is in when the item
+// continues it, else at once.
+func (w *window) framed(v *view, it *driver.MountItem, now time.Time) {
 	old := v.shownFrame()
 	target := v.frame
 	if v.layout != nil && v.layout.move != nil {
@@ -132,15 +112,16 @@ func (w *window) framed(v *view, it *driver.MountItem, lb *layoutBatch) {
 	frame.Origin.X += v.shift.X
 	frame.Origin.Y += v.shift.Y
 	v.frame = frame
-	tr, start := it.Transition(), time.Now()
-	if lb != nil && lb.anim.Update != nil && !lb.created[v.id] {
-		tr, start = lb.anim.Update, lb.at
+	tr := it.Transition()
+	if tr == nil && it.Continues() && v.layout != nil && v.layout.move != nil {
+		v.layout.move.Redirect(frame)
+		return
 	}
-	if tr == nil || !animatesLayout(v) {
+	if tr == nil {
 		if v.layout != nil && v.layout.move != nil {
 			if v.layout.presenting {
 				w.slideModal(v)
-				v.layout.move.Step(w.monotonic(time.Now()))
+				v.layout.move.Step(w.monotonic(now))
 				return
 			}
 			v.layout.move = nil
@@ -152,7 +133,7 @@ func (w *window) framed(v *view, it *driver.MountItem, lb *layoutBatch) {
 		if frame == target {
 			return
 		}
-		v.layout.move.Retarget(frame, *tr, w.monotonic(start))
+		v.layout.move.Retarget(frame, *tr, w.monotonic(now))
 		if v.layout.move.Done() {
 			v.layout.move = nil
 			w.dropLayout(v)
@@ -163,18 +144,17 @@ func (w *window) framed(v *view, it *driver.MountItem, lb *layoutBatch) {
 		return
 	}
 	l := w.layoutOf(v)
-	lm := driver.StartLayoutMotion(old, frame, *tr, w.monotonic(start))
-	l.move, l.moveStart = &lm, start
+	lm := driver.StartLayoutMotion(old, frame, *tr, w.monotonic(now))
+	l.move, l.moveStart = &lm, now
 }
 
-// inserted starts v appearing when the commit made it and inserted it
-// into a view that was there before.
-func (w *window) inserted(v, parent *view, lb *layoutBatch) {
-	if lb == nil || lb.anim.Create == nil || !lb.created[v.id] || lb.created[parent.id] || !animatesLayout(v) {
+// inserted starts v, the top of a subtree the commit added, appearing on tr.
+func (w *window) inserted(v *view, tr *driver.LayoutTransition, now time.Time) {
+	if tr == nil {
 		return
 	}
 	l := w.layoutOf(v)
-	ph := driver.StartLayoutPhase(*lb.anim.Create, w.monotonic(lb.at))
+	ph := driver.StartLayoutPhase(*tr, w.monotonic(now))
 	l.fade, l.out, l.shownPart = &ph, false, 0
 	w.moved(v)
 	w.redrawCanvasesUnder(v)
@@ -193,10 +173,10 @@ func contentAt(v *view) driver.Point {
 }
 
 // match moves v, which the commit made, from where old, which it
-// deletes, shows, with lb's Update rather than appearing, and hides old
-// at once (driver.ItemMatch).
-func (w *window) match(v, old *view, lb *layoutBatch) {
-	if lb == nil || lb.anim.Update == nil || old == nil || v.parent == nil || old.parent == nil || old.viewStyle().Hidden {
+// deletes, shows, on tr rather than appearing, and hides old at once
+// (driver.ItemMatch).
+func (w *window) match(v, old *view, tr *driver.LayoutTransition, now time.Time) {
+	if tr == nil || old == nil || v.parent == nil || old.parent == nil || old.viewStyle().Hidden {
 		return
 	}
 	was, in := contentAt(old.parent), contentAt(v.parent)
@@ -209,7 +189,7 @@ func (w *window) match(v, old *view, lb *layoutBatch) {
 	w.showWidget(old)
 	w.moved(old)
 	l := w.layoutOf(v)
-	lm := driver.StartLayoutMotion(from, v.frame, *lb.anim.Update, w.monotonic(lb.at))
+	lm := driver.StartLayoutMotion(from, v.frame, *tr, w.monotonic(now))
 	l.move = &lm
 	if v.widget != 0 {
 		w.queueAllocate(v.widget)
@@ -218,11 +198,10 @@ func (w *window) match(v, old *view, lb *layoutBatch) {
 	w.redrawCanvasesUnder(v)
 }
 
-// retiring reports whether v, deleted by the commit, leaves animated:
-// when lb has a Delete and v is the top of the subtree deleted, still
-// shown in a live parent.
-func (w *window) retiring(v *view, lb *layoutBatch) bool {
-	if lb == nil || lb.anim.Delete == nil || !animatesLayout(v) {
+// retiring reports whether v, deleted by the commit, leaves animated on
+// tr: it is still shown in a live parent.
+func (w *window) retiring(v *view, tr *driver.LayoutTransition) bool {
+	if tr == nil {
 		return false
 	}
 	p := v.parent
@@ -230,10 +209,10 @@ func (w *window) retiring(v *view, lb *layoutBatch) bool {
 }
 
 // retire deletes v but leaves its widget where it is, fading or shrinking
-// out with lb's Delete; the subtree's own deletions keep their views in
+// out on tr; the subtree's own deletions keep their views in
 // it (retireInner). The ID is free at once: the outgoing drawing belongs
 // to the view, not to the ID.
-func (w *window) retire(v *view, lb *layoutBatch) {
+func (w *window) retire(v *view, tr *driver.LayoutTransition, now time.Time) {
 	if p := v.parent; p != nil {
 		p.dyingChildren++
 		v.dyingParent = p
@@ -242,7 +221,7 @@ func (w *window) retire(v *view, lb *layoutBatch) {
 	w.retireInner(v)
 	gtkWidgetSetCanTarget(v.widget, 0)
 	l := w.layoutOf(v)
-	ph := driver.StartLayoutPhase(*lb.anim.Delete, w.monotonic(lb.at))
+	ph := driver.StartLayoutPhase(*tr, w.monotonic(now))
 	l.fade, l.out, l.from = &ph, true, l.shownPart
 }
 

@@ -140,7 +140,7 @@ final class NowPlaying {
         decoder.execute(() -> {
             Bitmap decoded = null;
             try {
-                decoded = BitmapFactory.decodeByteArray(data, 0, data.length);
+                decoded = Upright.turn(BitmapFactory.decodeByteArray(data, 0, data.length), data);
             } catch (RuntimeException | OutOfMemoryError e) {
                 Log.w(TAG, "now playing artwork decode failed", e);
             }

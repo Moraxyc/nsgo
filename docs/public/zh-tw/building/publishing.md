@@ -23,7 +23,7 @@ curl -fsSL https://github.com/me/hello/releases/latest/download/install.sh | sh 
 irm https://github.com/me/hello/releases/latest/download/install.ps1 | iex         # Windows
 ```
 
-指令碼先校驗校驗和，再使用磁碟映像、Linux 包管理器或靜默的 Windows 安裝程式。`HELLO_VERSION=1.1.0`（你的應用程式名大寫）指定版本。
+指令碼先校驗校驗和，再使用磁碟映像、Linux 包管理器或靜默的 Windows 安裝程式。`HELLO_VERSION=1.1.0`（你的應用程式名大寫）指定版本。指令碼涵蓋 `build.targets` 中的所有桌面系統，所以多台機器用 `-target` 各建置一部分時，上傳其中任意一台的指令碼即可。
 
 ## 發佈到 itch.io
 
@@ -55,7 +55,7 @@ updates:
   # mirrors: [https://mirror.example/]  # 在 Linux、Windows、macOS 和 Android 上先於更新來源嘗試
   # automatic: false                  # 只在要求時檢查；預設為 true
   # automatic_downloads: true          # 自動下載更新；預設為 false
-  # interval: 6h                      # 自動檢查的間隔，至少一小時；預設為一天
+  # interval: 6h                      # 自動檢查的間隔，至少 5 分鐘；預設為一天
   # legacy_appcasts: false            # 不再寫出 NSGo 0.6 建置的應用程式更新所用的 appcast；預設為 true
 ```
 

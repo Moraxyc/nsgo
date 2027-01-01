@@ -44,6 +44,26 @@ func TestPlaceholderLinesFitTheBox(t *testing.T) {
 	}
 }
 
+// TestSubstitutionEnabled holds every substitution, spelling correction included, to the user's system setting.
+func TestSubstitutionEnabled(t *testing.T) {
+	for _, name := range substitutions {
+		for _, multiline := range []bool{false, true} {
+			cfg := driver.InputConfig{Multiline: multiline}
+			if substitutionEnabled(cfg, name, false) {
+				t.Errorf("multiline %v: %s is on though the user turned it off", multiline, name)
+			}
+			want := multiline || name == spellingCorrection || name == textReplacement
+			if got := substitutionEnabled(cfg, name, true); got != want {
+				t.Errorf("multiline %v: %s = %v with the user's setting on, want %v", multiline, name, got, want)
+			}
+			cfg.NoAutoCorrect = true
+			if substitutionEnabled(cfg, name, true) {
+				t.Errorf("multiline %v: %s is on with NoAutoCorrect", multiline, name)
+			}
+		}
+	}
+}
+
 func TestShouldFallbackCaretRect(t *testing.T) {
 	cases := []struct {
 		name       string

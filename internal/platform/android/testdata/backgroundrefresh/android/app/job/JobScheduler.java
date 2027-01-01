@@ -17,6 +17,15 @@ public class JobScheduler {
         jobs.put(job.id, job);
         return RESULT_SUCCESS;
     }
+    /** The work enqueued for each job. */
+    public final Map<Integer, java.util.List<JobWorkItem>> work = new HashMap<>();
+    /** Set to refuse expedited jobs, as of an app that used its quota of them, or all work. */
+    public static boolean outOfQuota, refuseWork;
+    public int enqueue(JobInfo job, JobWorkItem item) {
+        if (refuseWork || (outOfQuota && job.isExpedited()) || schedule(job) != RESULT_SUCCESS) return RESULT_FAILURE;
+        work.computeIfAbsent(job.id, k -> new java.util.ArrayList<>()).add(item);
+        return RESULT_SUCCESS;
+    }
     public JobInfo getPendingJob(int id) { return jobs.get(id); }
     public void cancel(int id) { jobs.remove(id); }
 }
