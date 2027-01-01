@@ -12,6 +12,7 @@ import (
 	"unsafe"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
+	"github.com/nsgo-dev/nsgo/internal/platform/pcmoutput"
 )
 
 // Shared-mode, event-driven WASAPI pull PCM output over syscall COM vtables.
@@ -107,8 +108,12 @@ var (
 )
 
 // OpenAudioOutput implements driver.AudioOutputFactory for the Windows backend.
-func (*window) OpenAudioOutput(c driver.AudioOutputConfig) (driver.AudioOutput, error) {
-	return openWASAPIOutput(c)
+func (w *window) OpenAudioOutput(c driver.AudioOutputConfig) (driver.AudioOutput, error) {
+	var quitting <-chan struct{}
+	if eng := w.surfaceEngine(); eng != nil {
+		quitting = eng.Stopping()
+	}
+	return pcmoutput.Open(pcmoutput.OpenWait, quitting, func() (driver.AudioOutput, error) { return openWASAPIOutput(c) })
 }
 
 type wasapiPropertyKey struct {

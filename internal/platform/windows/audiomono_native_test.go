@@ -3,11 +3,17 @@
 package windows
 
 import (
+	"fmt"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 	"unsafe"
+
+	"github.com/nsgo-dev/nsgo/audio"
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/internal/driver"
 )
 
 var (
@@ -27,7 +33,6 @@ const (
 	mftProcessOutput          = 25
 	mfSampleAddBuffer         = 42
 	mfBufferSetLength         = 6
-	mfAttributesSetUINT32     = 21
 )
 
 // testAudioType is an uncompressed audio type of channels at 48 kHz, of floats or 16-bit integers.
@@ -39,9 +44,9 @@ func testAudioType(t *testing.T, sub guid, bits, channels uint32) *comObject {
 	}
 	mt.call(mfSetGUID, uintptr(unsafe.Pointer(&mfMajorType)), uintptr(unsafe.Pointer(&mfAudioType)))
 	mt.call(mfSetGUID, uintptr(unsafe.Pointer(&mfSubtype)), uintptr(unsafe.Pointer(&sub)))
-	mt.call(mfAttributesSetUINT32, uintptr(unsafe.Pointer(&mfAudioChannels)), uintptr(channels))
-	mt.call(mfAttributesSetUINT32, uintptr(unsafe.Pointer(&mfAudioBits)), uintptr(bits))
-	mt.call(mfAttributesSetUINT32, uintptr(unsafe.Pointer(&mfAudioRate)), 48000)
+	mt.call(mfSetUINT32, uintptr(unsafe.Pointer(&mfAudioChannels)), uintptr(channels))
+	mt.call(mfSetUINT32, uintptr(unsafe.Pointer(&mfAudioBits)), uintptr(bits))
+	mt.call(mfSetUINT32, uintptr(unsafe.Pointer(&mfAudioRate)), 48000)
 	return mt
 }
 
@@ -221,10 +226,10 @@ func TestWindowsMediaEngineTakesTheMonoTransform(t *testing.T) {
 	if err := mfStarted(); err != nil {
 		t.Skip(err)
 	}
-	events := make(chan uint32, 64)
-	notify := newNotify(&iidMediaEngineNotify, func(event, _, _ uintptr) {
+	events := make(chan [2]uint32, 64) // the event and its second parameter
+	notify := newNotify(&iidMediaEngineNotify, func(event, _, param2 uintptr) {
 		select {
-		case events <- uint32(event):
+		case events <- [2]uint32{uint32(event), uint32(param2)}:
 		default:
 		}
 	})
@@ -260,7 +265,7 @@ func TestWindowsMediaEngineTakesTheMonoTransform(t *testing.T) {
 	for {
 		select {
 		case e := <-events:
-			switch e {
+			switch e[0] {
 			case mediaLoadedMetadata, mediaCanPlay:
 				p.downmix.mu.Lock()
 				negotiated := p.downmix.in != nil && p.downmix.out != nil
@@ -268,10 +273,82 @@ func TestWindowsMediaEngineTakesTheMonoTransform(t *testing.T) {
 				t.Logf("after loading, the transform negotiated its types: %v", negotiated)
 				return
 			case mediaError:
-				t.Skip("the engine could not load the WAV here, as on a machine with no audio endpoint")
+				if e[1] != mfNoPlaybackDevice {
+					t.Fatalf("the engine failed the WAV with HRESULT %#x, before it looked for an output", e[1])
+				}
+				t.Skip("no audio endpoint")
 			}
 		case <-deadline:
 			t.Skip("the engine did not load the WAV in time")
 		}
 	}
+}
+
+// TestWindowsPlayersOpenUpToTheOutput opens players with mono output off and on. Each must load or, on a machine with no audio endpoint, get as far as Media Foundation's error for that: any other error means that the engine refused the source or the player's effect, which would fail with an endpoint too. It plays nothing.
+func TestWindowsPlayersOpenUpToTheOutput(t *testing.T) {
+	if err := mfStarted(); err != nil {
+		t.Skip(err)
+	}
+	for _, mono := range []bool{false, true} {
+		for name, data := range map[string][]byte{"WAV": audioTestWAV(time.Second), "MP3": testMP3} {
+			t.Run(fmt.Sprintf("%s, mono %v", name, mono), func(t *testing.T) {
+				opened := make(chan error, 2)
+				startWith(t, func(cx *core.Scope) core.Node {
+					audio.SetMonoOutput(cx, mono)
+					audio.NewPlayer(cx, audio.Source{Data: data}, audio.PlayerOptions{
+						OnLoad:  func(time.Duration) { opened <- nil },
+						OnError: func(err error) { opened <- err },
+					}).Preload()
+					return core.View{}
+				}, Options{Title: "windowsaudio|open"})
+				err := waitAudioTest(t, opened, "the player")
+				if err != nil && !strings.Contains(err.Error(), fmt.Sprintf("HRESULT 0x%08X", mfNoPlaybackDevice)) {
+					t.Fatal(err)
+				}
+				t.Log("opened with", err)
+			})
+		}
+	}
+}
+
+// TestWindowsPlayersTakeTheDownmixOnlyForMono runs inside one turn of the window's thread, so that no event of an engine without an output interferes.
+func TestWindowsPlayersTakeTheDownmixOnlyForMono(t *testing.T) {
+	if err := mfStarted(); err != nil {
+		t.Skip(err)
+	}
+	hwnd := startWith(t, func(*core.Scope) core.Node { return core.View{} }, Options{Title: "windowsaudio|mono"})
+	onMain(t, hwnd, func(w *window) {
+		const id = 4000
+		data := audioTestWAV(2 * time.Second)
+		w.audioCommand(id, &driver.AudioRequest{Command: driver.AudioOpen, Source: driver.ImageSource{Data: data}, Volume: 0.1, Rate: 1})
+		p := w.audio.players[id]
+		defer func() {
+			delete(w.audio.players, id)
+			p.close()
+		}()
+		mono := func(on bool) { w.audioCommand(0, &driver.AudioRequest{Command: driver.AudioSetMono, Mono: on}) }
+
+		p.open("file:///nsgo-audio.wav", data, p.serial)
+		first := p.media
+		if first == nil || p.downmix != nil {
+			t.Error("a player in stereo did not open without the effect")
+			return
+		}
+		// As if it had loaded and were on its way to 700 ms.
+		p.opened, p.wanted, p.playing, p.seekQueued, p.position = true, true, true, true, 700*time.Millisecond
+		mono(true)
+		if p.media != nil || p.cancel == nil || !p.reopening || p.opened || p.playing || !p.wanted || !p.seekQueued || p.position != 700*time.Millisecond {
+			t.Errorf("turning mono on left the player loading %v, reopening %v, opened %v, playing %v, wanted %v, to seek %v to %v", p.cancel != nil, p.reopening, p.opened, p.playing, p.wanted, p.seekQueued, p.position)
+		}
+		p.open("file:///nsgo-audio.wav", data, p.serial)
+		second := p.media
+		if second == nil || p.downmix == nil || !p.downmix.mono.Load() {
+			t.Error("a player in mono opened without the effect")
+			return
+		}
+		mono(false)
+		if p.media != second || p.downmix.mono.Load() {
+			t.Error("turning mono off did not leave the effect passing through")
+		}
+	})
 }

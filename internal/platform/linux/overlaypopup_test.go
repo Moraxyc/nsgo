@@ -869,3 +869,118 @@ func TestFlippedPopupSuppressesSnapshotUntilFlipPlacementLands(t *testing.T) {
 		t.Fatalf("snapshot after flipped layout landed appended %v, want [%d]", appended, renderNode)
 	}
 }
+
+func TestPendingOverlayNodesAreReleased(t *testing.T) {
+	prev := gskRenderNodeUnref
+	var unreffed []uintptr
+	gskRenderNodeUnref = func(node uintptr) { unreffed = append(unreffed, node) }
+	t.Cleanup(func() { gskRenderNodeUnref = prev })
+
+	v1, v2, v3 := &view{}, &view{}, &view{}
+	w := &window{pendingOverlays: map[*view]pendingOverlay{
+		v1: {node: 0x10, origin: driver.Point{X: 1, Y: 2}},
+		v2: {node: 0x20},
+		v3: {node: 0x30},
+	}}
+	w.dropPendingOverlay(v1)
+	w.dropPendingOverlay(v1)
+	if len(unreffed) != 1 || unreffed[0] != 0x10 {
+		t.Fatalf("dropPendingOverlay unreffed %v, want [0x10]", unreffed)
+	}
+	if node, origin, ok := w.takePendingOverlay(v2); !ok || node != 0x20 || origin != (driver.Point{}) {
+		t.Fatalf("takePendingOverlay = (%#x, %v, %v), want (0x20, zero, true)", node, origin, ok)
+	}
+	if _, ok := w.pendingOverlays[v2]; ok {
+		t.Fatal("takePendingOverlay left the node in pendingOverlays")
+	}
+	if len(unreffed) != 1 {
+		t.Fatalf("takePendingOverlay unreffed %v, want ownership transferred", unreffed)
+	}
+	w.dropPendingOverlays()
+	if len(w.pendingOverlays) != 0 || len(unreffed) != 2 || unreffed[1] != 0x30 {
+		t.Fatalf("dropPendingOverlays left %d entries and unreffed %v, want [0x10 0x30]", len(w.pendingOverlays), unreffed)
+	}
+}
+
+func TestPopupSlidePadCompensatesShadowMarginClamp(t *testing.T) {
+	size := driver.Size{Width: 292, Height: 240}
+	mx, my := float32(39), float32(45)
+	surfW, surfH := float32(292+2*39), float32(240+2*45)
+
+	cases := []struct {
+		name     string
+		side     uint8
+		want     driver.Point
+		surfX    float32
+		surfY    float32
+		surfW    float32
+		surfH    float32
+		wantPadX float32
+		wantPadY float32
+	}{
+		{
+			name:     "top unslid keeps symmetric margin",
+			side:     driver.OverlaySideTop,
+			want:     driver.Point{X: 100, Y: 400},
+			surfX:    100 - mx,
+			surfY:    400 - my,
+			surfW:    surfW,
+			surfH:    surfH,
+			wantPadX: mx,
+			wantPadY: my,
+		},
+		{
+			name:     "top clamped at left screen edge shifts frame back to want.X",
+			side:     driver.OverlaySideTop,
+			want:     driver.Point{X: 10, Y: 400},
+			surfX:    0,
+			surfY:    400 - my,
+			surfW:    surfW,
+			surfH:    surfH,
+			wantPadX: 10,
+			wantPadY: my,
+		},
+		{
+			name:     "top clamped past left edge floors padX at 0 without clipping frame",
+			side:     driver.OverlaySideTop,
+			want:     driver.Point{X: -5, Y: 400},
+			surfX:    0,
+			surfY:    400 - my,
+			surfW:    surfW,
+			surfH:    surfH,
+			wantPadX: 0,
+			wantPadY: my,
+		},
+		{
+			name:     "top clamped at right screen edge shifts frame right inside shadow room",
+			side:     driver.OverlaySideTop,
+			want:     driver.Point{X: 1600, Y: 400},
+			surfX:    1600 - mx - 15,
+			surfY:    400 - my,
+			surfW:    surfW,
+			surfH:    surfH,
+			wantPadX: mx + 15,
+			wantPadY: my,
+		},
+		{
+			name:     "right side clamped at top edge compensates Y",
+			side:     driver.OverlaySideRight,
+			want:     driver.Point{X: 120, Y: 12},
+			surfX:    120 - mx,
+			surfY:    0,
+			surfW:    surfW,
+			surfH:    surfH,
+			wantPadX: mx,
+			wantPadY: 12,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			padX, padY := popupSlidePad(tc.side, tc.want, tc.surfX, tc.surfY, tc.surfW, tc.surfH, size, mx, my)
+			if padX != tc.wantPadX || padY != tc.wantPadY {
+				t.Fatalf("popupSlidePad = (%v, %v), want (%v, %v)", padX, padY, tc.wantPadX, tc.wantPadY)
+			}
+		})
+	}
+}

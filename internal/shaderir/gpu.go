@@ -217,20 +217,20 @@ func (p *Program) MemoizeRayQuery() {
 
 // walkRayQuery reports whether p uses ray queries. Backends emit every function of p, reached or not, so it looks at the entry points and all of p.Funcs.
 func (p *Program) walkRayQuery() bool {
-	for _, b := range p.Bindings {
-		if b.Kind == BindingAccelerationStructure {
+	for i := range p.Bindings {
+		if p.Bindings[i].Kind == BindingAccelerationStructure {
 			return true
 		}
 	}
-	blocks := []*Block{p.ComputeFunc.Block, p.VertexFunc.Block, p.FragmentFunc.Block}
-	if slices.ContainsFunc(blocks, blockUsesRayQueryType) {
+	if blockUsesRayQueryType(p.ComputeFunc.Block) ||
+		blockUsesRayQueryType(p.VertexFunc.Block) ||
+		blockUsesRayQueryType(p.FragmentFunc.Block) {
 		return true
 	}
 	for i := range p.Funcs {
 		if funcUsesRayQueryType(&p.Funcs[i]) {
 			return true
 		}
-		blocks = append(blocks, p.Funcs[i].Block)
 	}
 	// Every function is walked as a root, so calls need not be followed, and an acceleration structure binding already returned above.
 	found := false
@@ -239,8 +239,14 @@ func (p *Program) walkRayQuery() bool {
 			found = true
 		}
 	}
-	for _, b := range blocks {
+	for _, b := range [3]*Block{p.ComputeFunc.Block, p.VertexFunc.Block, p.FragmentFunc.Block} {
 		walkExprs(visit, b)
+		if found {
+			return true
+		}
+	}
+	for i := range p.Funcs {
+		walkExprs(visit, p.Funcs[i].Block)
 		if found {
 			return true
 		}
@@ -307,6 +313,128 @@ func (p *Program) SampledTextures() []bool {
 	return sampled
 }
 
+// DepthSamplers reports, for each binding, whether p samples a depth texture through it as a sampler.
+func (p *Program) DepthSamplers() []bool {
+	type body struct {
+		id    int
+		fn    *Func
+		block *Block
+	}
+	bodies := []body{
+		{0, nil, p.VertexFunc.Block},
+		{1, nil, p.FragmentFunc.Block},
+		{2, nil, p.ComputeFunc.Block},
+	}
+	funcBody := make(map[int]int, len(p.Funcs))
+	for i := range p.Funcs {
+		funcBody[p.Funcs[i].Index] = len(bodies)
+		bodies = append(bodies, body{len(bodies), &p.Funcs[i], p.Funcs[i].Block})
+	}
+	// origins maps each local variable or parameter to the bindings assigned to it.
+	origins := map[[2]int]map[int]bool{}
+	resolve := func(b body, e Expr) []int {
+		switch e.Type {
+		case BindingVariable:
+			if e.Index >= 0 && e.Index < len(p.Bindings) {
+				return []int{e.Index}
+			}
+		case LocalVariable:
+			var out []int
+			for i := range origins[[2]int{b.id, e.Index}] {
+				out = append(out, i)
+			}
+			return out
+		}
+		return nil
+	}
+	union := func(key [2]int, binding int) bool {
+		if origins[key] == nil {
+			origins[key] = map[int]bool{}
+		}
+		if origins[key][binding] {
+			return false
+		}
+		origins[key][binding] = true
+		return true
+	}
+	var walkStmts func(block *Block, visit func(*Stmt))
+	walkStmts = func(block *Block, visit func(*Stmt)) {
+		if block == nil {
+			return
+		}
+		for i := range block.Stmts {
+			s := &block.Stmts[i]
+			visit(s)
+			for _, inner := range s.Blocks {
+				walkStmts(inner, visit)
+			}
+		}
+	}
+	for changed := true; changed; {
+		changed = false
+		for _, b := range bodies {
+			walkStmts(b.block, func(s *Stmt) {
+				if s.Type != Assign || len(s.Exprs) < 2 || s.Exprs[0].Type != LocalVariable {
+					return
+				}
+				for _, src := range resolve(b, s.Exprs[1]) {
+					if union([2]int{b.id, s.Exprs[0].Index}, src) {
+						changed = true
+					}
+				}
+			})
+			walkExprs(func(e *Expr) {
+				if e.Type != Call || len(e.Exprs) == 0 || e.Exprs[0].Type != FunctionExpr {
+					return
+				}
+				callee, ok := funcBody[e.Exprs[0].Index]
+				if !ok {
+					return
+				}
+				for i, arg := range e.Exprs[1:] {
+					if i >= len(bodies[callee].fn.InParams) {
+						break
+					}
+					for _, src := range resolve(b, arg) {
+						if union([2]int{callee, i}, src) {
+							changed = true
+						}
+					}
+				}
+			}, b.block)
+		}
+	}
+	samplers := make([]bool, len(p.Bindings))
+	for _, b := range bodies {
+		walkExprs(func(e *Expr) {
+			if e.Type != Call || len(e.Exprs) < 3 || e.Exprs[0].Type != BuiltinFuncExpr {
+				return
+			}
+			switch e.Exprs[0].BuiltinFunc {
+			case TextureSample, TextureSampleLevel, TextureSampleBias, TextureSampleGrad:
+			default:
+				return
+			}
+			depth := false
+			for _, t := range resolve(b, e.Exprs[1]) {
+				if bd := p.Bindings[t]; bd.Kind == BindingTexture && bd.Type.Main == TextureDepth2D {
+					depth = true
+					break
+				}
+			}
+			if !depth {
+				return
+			}
+			for _, s := range resolve(b, e.Exprs[2]) {
+				if p.Bindings[s].Kind == BindingSampler {
+					samplers[s] = true
+				}
+			}
+		}, b.block)
+	}
+	return samplers
+}
+
 // UsedBindings reports, for each binding, whether entry, the block of an entry point, or a function it reaches names it.
 func (p *Program) UsedBindings(entry *Block) []bool {
 	used := make([]bool, len(p.Bindings))
@@ -362,14 +490,20 @@ func (p *Program) transitiveHelpers(matchStmt func(*Stmt) bool, matchExpr func(*
 	if len(p.Funcs) == 0 {
 		return nil
 	}
-	matched := map[int]bool{}
-	callees := map[int][]int{}
+	var matched map[int]bool
+	var callees map[int][]int
 	var walkExpr func(fnIdx int, e *Expr)
 	walkExpr = func(fnIdx int, e *Expr) {
 		if matchExpr(e) {
+			if matched == nil {
+				matched = map[int]bool{}
+			}
 			matched[fnIdx] = true
 		}
 		if e.Type == FunctionExpr {
+			if callees == nil {
+				callees = map[int][]int{}
+			}
 			callees[fnIdx] = append(callees[fnIdx], e.Index)
 		}
 		for i := range e.Exprs {
@@ -384,6 +518,9 @@ func (p *Program) transitiveHelpers(matchStmt func(*Stmt) bool, matchExpr func(*
 		for i := range b.Stmts {
 			s := &b.Stmts[i]
 			if matchStmt(s) {
+				if matched == nil {
+					matched = map[int]bool{}
+				}
 				matched[fnIdx] = true
 			}
 			for j := range s.Exprs {
@@ -420,6 +557,9 @@ func (p *Program) transitiveHelpers(matchStmt func(*Stmt) bool, matchExpr func(*
 
 // FuncsInCallOrder returns p.Funcs with every function after the functions it calls, otherwise in source order. WGSL lets a function call one declared later, but MSL, HLSL and GLSL need a function declared before its first call, so their pipeline backends emit functions in this order. WGSL forbids recursion; a cycle, which the front end rejects, keeps the order in which it is first reached.
 func (p *Program) FuncsInCallOrder() []Func {
+	if len(p.Funcs) <= 1 {
+		return p.Funcs
+	}
 	pos := make(map[int]int, len(p.Funcs))
 	for i, f := range p.Funcs {
 		pos[f.Index] = i

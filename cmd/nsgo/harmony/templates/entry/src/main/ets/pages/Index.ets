@@ -31,7 +31,7 @@ import {
   decorationThickness, underlineTopOffset, zigzagPoints, wavySegments, decorationDashes
 } from './SpanBackground';
 import {
-  CoalescingDispatcher, MeasureTextRequest, MeasureTextSize, clipPathCommands, fontFeatureOf, measureTextJSON, POINTER_PEN, POINTER_TOUCH, setClipboardWith, textShear, touchDeviceJSON
+  CoalescingDispatcher, MeasureTextRequest, MeasureTextSize, clipPathCommands, fontFeatureOf, measureTextJSON, POINTER_PEN, POINTER_TOUCH, setClipboardWith, textShear, touchDeviceJSON, writeClipboardData
 } from './HostBridge';
 import { canInsertInput, clampInputText, decideInputPaste } from './InputLimits';
 import {
@@ -404,9 +404,18 @@ class VNode {
   ay: number = 0;
   hit: number = 0;
   bg: string = '';
-  radius: number = 0;
-  bw: number = 0;
-  bc: string = '';
+  rTL: number = 0;
+  rTR: number = 0;
+  rBR: number = 0;
+  rBL: number = 0;
+  bwT: number = 0;
+  bwR: number = 0;
+  bwB: number = 0;
+  bwL: number = 0;
+  bcT: string = '';
+  bcR: string = '';
+  bcB: string = '';
+  bcL: string = '';
   op: number = 1;
   hidden: boolean = false;
   clip: boolean = false;
@@ -427,6 +436,16 @@ class VNode {
   propDisabled: boolean = false;
   accLevel: string = 'auto';
   accGroup: boolean = false;
+  // Selection state from vp (SelectionArea, Selectable, TouchResponder, SelectionColor)
+  // and input caret/selection highlight colors from in (CaretColor, SelectionColor).
+  selArea: boolean = false;
+  selectableMode: number = 0;
+  touchResponder: boolean = false;
+  selectable: boolean = false;
+  textSelBg: string = '';
+  textSelHandle: string = '';
+  caretColor: string = '';
+  inputSelBg: string = '';
   // A screen's system header: its title, whether it shows, and a back
   // button to the screen below. Its height and colors are the core's:
   // a large title's header is taller, and a transparent one leaves its
@@ -881,9 +900,45 @@ class Tree {
           v.h = o[5] as number;
         } else if (code === 's') {
           v.bg = o[2] as string;
-          v.radius = o[3] as number;
-          v.bw = o[4] as number;
-          v.bc = o[5] as string;
+          if (Array.isArray(o[3])) {
+            const rs = o[3] as number[];
+            v.rTL = rs.length > 0 ? rs[0] : 0;
+            v.rTR = rs.length > 1 ? rs[1] : 0;
+            v.rBR = rs.length > 2 ? rs[2] : 0;
+            v.rBL = rs.length > 3 ? rs[3] : 0;
+          } else {
+            const r = o[3] as number;
+            v.rTL = r;
+            v.rTR = r;
+            v.rBR = r;
+            v.rBL = r;
+          }
+          if (Array.isArray(o[4])) {
+            const bw = o[4] as number[];
+            v.bwT = bw.length > 0 ? bw[0] : 0;
+            v.bwR = bw.length > 1 ? bw[1] : 0;
+            v.bwB = bw.length > 2 ? bw[2] : 0;
+            v.bwL = bw.length > 3 ? bw[3] : 0;
+          } else {
+            const bw = o[4] as number;
+            v.bwT = bw;
+            v.bwR = bw;
+            v.bwB = bw;
+            v.bwL = bw;
+          }
+          if (Array.isArray(o[5])) {
+            const bc = o[5] as string[];
+            v.bcT = bc.length > 0 ? bc[0] : '';
+            v.bcR = bc.length > 1 ? bc[1] : '';
+            v.bcB = bc.length > 2 ? bc[2] : '';
+            v.bcL = bc.length > 3 ? bc[3] : '';
+          } else {
+            const bc = o[5] as string;
+            v.bcT = bc;
+            v.bcR = bc;
+            v.bcB = bc;
+            v.bcL = bc;
+          }
           v.op = o[6] as number;
           v.hidden = o[7] as boolean;
           v.clip = o[8] as boolean;
@@ -950,6 +1005,8 @@ class Tree {
           v.maxLength = ml > 0 ? ml : 0;
           v.pasteBehavior = o.length > 25 ? (o[25] as number) : 0;
           v.ownForms = o.length > 26 && o[26] as boolean;
+          v.caretColor = o.length > 27 ? (o[27] as string) : '';
+          v.inputSelBg = o.length > 28 ? (o[28] as string) : '';
         } else if (code === 'iv') {
           v.value = o[2] as string;
           v.curSelStart = v.value.length;
@@ -1034,6 +1091,17 @@ class Tree {
           v.propDisabled = o[6] as boolean;
           v.accLevel = o[7] as string;
           v.accGroup = o[8] as boolean;
+          const selArea = o.length > 9 && (o[9] as boolean);
+          const selectableMode = o.length > 10 ? (o[10] as number) : 0;
+          const touchResponder = o.length > 11 && (o[11] as boolean);
+          if (v.selArea !== selArea || v.selectableMode !== selectableMode || v.touchResponder !== touchResponder) {
+            v.selArea = selArea;
+            v.selectableMode = selectableMode;
+            v.touchResponder = touchResponder;
+            this.geometry = true;
+          }
+          v.textSelBg = o.length > 12 ? (o[12] as string) : '';
+          v.textSelHandle = o.length > 13 ? (o[13] as string) : '';
         } else if (code === 'sel') {
           v.selStart = o[2] as number;
           v.selEnd = o[3] as number;
@@ -1069,11 +1137,11 @@ class Tree {
   // window and the view a press on it goes to.
   measure(): void {
     if (this.root >= 0) {
-      this.walk(this.root, 0, 0, 0);
+      this.walk(this.root, 0, 0, 0, false, false);
     }
   }
 
-  walk(id: number, ox: number, oy: number, hit: number): void {
+  walk(id: number, ox: number, oy: number, hit: number, inArea: boolean, blocked: boolean): void {
     const v = this.nodes.get(id);
     if (v === undefined) {
       return;
@@ -1081,8 +1149,15 @@ class Tree {
     v.ax = ox + v.x;
     v.ay = oy + v.y;
     v.hit = v.press ? v.id : hit;
+    const nowBlocked = blocked || v.touchResponder;
+    const nowInArea = !nowBlocked && (inArea || v.selArea);
+    const nowSelectable = !nowBlocked && (v.selectableMode === 1 || (v.selectableMode === 0 && nowInArea));
+    if (v.kind === KIND_TEXT && v.selectable !== nowSelectable) {
+      v.selectable = nowSelectable;
+      this.mark(v);
+    }
     for (let i = 0; i < v.children.length; i++) {
-      this.walk(v.children[i], v.ax, v.ay, v.hit);
+      this.walk(v.children[i], v.ax, v.ay, v.hit, nowInArea, nowBlocked);
     }
   }
 
@@ -1191,9 +1266,9 @@ class Bridge {
     }
   }
 
-  clipset(text: string, id: number): void {
+  clipset(text: string, id: number, html?: string): void {
     if (this.host !== undefined) {
-      this.host.clipset(text, id);
+      this.host.clipset(text, id, html);
     }
   }
 
@@ -1456,15 +1531,21 @@ struct Index {
     });
   }
 
-  // clipset replaces the clipboard with text and answers ItemSetClipboard when id > 0.
-  clipset(text: string, id: number): void {
+  // clipset replaces the clipboard with text (and optional HTML as an extra record) and answers ItemSetClipboard when id > 0.
+  clipset(text: string, id: number, html?: string): void {
     setClipboardWith(
       text,
       id,
-      (value: string): Promise<void> => {
-        const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, value);
-        return pasteboard.getSystemPasteboard().setData(data);
-      },
+      html,
+      (value: string, htmlValue: string): Promise<void> => writeClipboardData<pasteboard.PasteData>(
+        value,
+        htmlValue,
+        (plain: string): pasteboard.PasteData => pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, plain),
+        (data: pasteboard.PasteData, markup: string): void => {
+          data.addRecord(pasteboard.MIMETYPE_TEXT_HTML, markup);
+        },
+        (data: pasteboard.PasteData): Promise<void> => pasteboard.getSystemPasteboard().setData(data)
+      ),
       (errText: string): void => {
         console.error('NSGO harmony: clipboard: ' + errText);
       },
@@ -4298,7 +4379,17 @@ struct WebView {
 // The builders for the leaves typeNode cannot make: rich text (Span), an
 // image drawn from its bytes, and a canvas.
 @Builder function spanBuilder(v: VNode) {
-  SpanTextView({ runs: v.runs, textAlignment: v.align, maxLines: v.maxLines, indent: v.indent, viewWidth: v.w, viewHeight: v.h })
+  SpanTextView({
+    runs: v.runs,
+    textAlignment: v.align,
+    maxLines: v.maxLines,
+    indent: v.indent,
+    viewWidth: v.w,
+    viewHeight: v.h,
+    selectable: v.selectable,
+    selBg: v.textSelBg,
+    selHandle: v.textSelHandle
+  })
 }
 
 // Native layout is available after the frame's layout task. Redraw once there rather than measuring the span again or moving its glyphs.
@@ -4324,6 +4415,9 @@ struct SpanTextView {
   @Prop @Watch('schedulePaint') indent: number = 0;
   @Prop @Watch('schedulePaint') viewWidth: number = 0;
   @Prop @Watch('schedulePaint') viewHeight: number = 0;
+  @Prop selectable: boolean = false;
+  @Prop selBg: string = '';
+  @Prop selHandle: string = '';
   private controller: TextController = new TextController();
   private bgCtx: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true));
   private fgCtx: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true));
@@ -4569,6 +4663,9 @@ struct SpanTextView {
       .textIndent(this.indent)
       .maxLines(this.maxLines > 0 ? this.maxLines : Infinity)
       .textOverflow({ overflow: TextOverflow.Ellipsis })
+      .copyOption(this.selectable ? CopyOptions.LocalDevice : CopyOptions.None)
+      .caretColor(this.selHandle !== '' ? this.selHandle : $r('sys.color.brand'))
+      .selectedBackgroundColor(this.selBg !== '' ? this.selBg : $r('sys.color.ohos_id_color_text_highlight_bg'))
       .width('100%')
       .onAreaChange(() => { this.schedulePaint(); })
       if (this.hasDecorationCanvas()) {
@@ -5714,14 +5811,24 @@ class Renderer {
       c.backgroundColor(v.bg === '' ? Color.Transparent : v.bg);
       a.bg = v.bg;
     }
-    if (a.radius !== v.radius) {
-      c.borderRadius(v.radius);
-      a.radius = v.radius;
+    if (a.rTL !== v.rTL || a.rTR !== v.rTR || a.rBR !== v.rBR || a.rBL !== v.rBL) {
+      c.borderRadius(borderRadiusOf(v));
+      a.rTL = v.rTL;
+      a.rTR = v.rTR;
+      a.rBR = v.rBR;
+      a.rBL = v.rBL;
     }
-    if (a.bw !== v.bw || a.bc !== v.bc) {
-      c.border({ width: v.bw, color: v.bc === '' ? Color.Transparent : v.bc });
-      a.bw = v.bw;
-      a.bc = v.bc;
+    if (a.bwT !== v.bwT || a.bwR !== v.bwR || a.bwB !== v.bwB || a.bwL !== v.bwL ||
+      a.bcT !== v.bcT || a.bcR !== v.bcR || a.bcB !== v.bcB || a.bcL !== v.bcL) {
+      c.border(borderOf(v));
+      a.bwT = v.bwT;
+      a.bwR = v.bwR;
+      a.bwB = v.bwB;
+      a.bwL = v.bwL;
+      a.bcT = v.bcT;
+      a.bcR = v.bcR;
+      a.bcB = v.bcB;
+      a.bcL = v.bcL;
     }
     if (a.op !== v.op) {
       c.opacity(v.op);
@@ -5815,7 +5922,7 @@ class Renderer {
       t.initialize(v.text);
       this.shown.set(v.id, v.text);
     }
-    const font = v.fs + '|' + v.fw + '|' + v.color + '|' + v.align + '|' + v.maxLines + '|' + v.indent + '|' + v.family + '|' + v.italic + '|' + v.lh + '|' + v.dec + '|' + v.decStyle + '|' + v.decColor + '|' + v.decThick + '|' + v.ownForms;
+    const font = v.fs + '|' + v.fw + '|' + v.color + '|' + v.align + '|' + v.maxLines + '|' + v.indent + '|' + v.family + '|' + v.italic + '|' + v.lh + '|' + v.dec + '|' + v.decStyle + '|' + v.decColor + '|' + v.decThick + '|' + v.ownForms + '|' + v.selectable + '|' + v.textSelBg + '|' + v.textSelHandle;
     const st = this.styled.get(v.id);
     if (st !== undefined && st.node === node && st.font === font) {
       return;
@@ -5837,7 +5944,10 @@ class Renderer {
         (v.align === 2 ? TextAlign.End : TextAlign.Start))
       .textIndent(v.indent)
       .maxLines(v.maxLines > 0 ? v.maxLines : Infinity)
-      .textOverflow({ overflow: TextOverflow.Ellipsis });
+      .textOverflow({ overflow: TextOverflow.Ellipsis })
+      .copyOption(v.selectable ? CopyOptions.LocalDevice : CopyOptions.None)
+      .caretColor(v.textSelHandle !== '' ? v.textSelHandle : $r('sys.color.brand'))
+      .selectedBackgroundColor(v.textSelBg !== '' ? v.textSelBg : $r('sys.color.ohos_id_color_text_highlight_bg'));
   }
 
   input(v: VNode, node: FrameNode): void {
@@ -5862,13 +5972,13 @@ class Renderer {
     const cw = v.inW >= 0 ? v.inW : v.w;
     const ch = v.inH >= 0 ? v.inH : v.h;
     const pad: Padding = {
-      top: Math.max(v.inY - v.bw, 0), left: Math.max(v.inX - v.bw, 0),
-      right: Math.max(v.w - v.inX - cw - v.bw, 0), bottom: Math.max(v.h - v.inY - ch - v.bw, 0)
+      top: Math.max(v.inY - v.bwT, 0), left: Math.max(v.inX - v.bwL, 0),
+      right: Math.max(v.w - v.inX - cw - v.bwR, 0), bottom: Math.max(v.h - v.inY - ch - v.bwB, 0)
     };
     // ArkUI's TextInput draws its theme's grey capsule unless its own background, corners and border are set: the common attributes style() writes do not reach them. The engine's are written here again, transparent where it gives none.
     a.backgroundColor(v.bg === '' ? Color.Transparent : v.bg)
-      .borderRadius(v.radius)
-      .border({ width: v.bw, color: v.bc === '' ? Color.Transparent : v.bc });
+      .borderRadius(borderRadiusOf(v))
+      .border(borderOf(v));
     if (v.multiline) {
       // A field as tall as a page is not a line as tall as a page: using its whole height as lineHeight drops the glyphs into the middle. A single line is centered in the content box.
       node.commonAttribute.align(Alignment.TopStart);
@@ -5977,6 +6087,8 @@ class Renderer {
     if (v.phColor !== '') {
       a.placeholderColor(v.phColor);
     }
+    a.caretColor(v.caretColor !== '' ? v.caretColor : $r('sys.color.brand'))
+      .selectedBackgroundColor(v.inputSelBg !== '' ? v.inputSelBg : $r('sys.color.ohos_id_color_text_highlight_bg'));
     if (v.selStart >= 0) {
       const control = this.controllers.get(v.id);
       const start = v.selStart;
@@ -6286,6 +6398,42 @@ class Renderer {
 }
 
 // Styled is what style last wrote to a view's node. NaN and undefined differ from every value, so the first write of each attribute happens.
+function borderRadiusOf(v: VNode): Length | BorderRadiuses {
+  if (v.rTL === v.rTR && v.rTL === v.rBR && v.rTL === v.rBL) {
+    return v.rTL;
+  }
+  const r: BorderRadiuses = {
+    topLeft: v.rTL,
+    topRight: v.rTR,
+    bottomRight: v.rBR,
+    bottomLeft: v.rBL
+  };
+  return r;
+}
+
+function borderColorPart(c: string): ResourceColor {
+  return c === '' ? Color.Transparent : c;
+}
+
+function borderOf(v: VNode): BorderOptions {
+  let width: Length | EdgeWidths = v.bwT;
+  if (v.bwT !== v.bwR || v.bwT !== v.bwB || v.bwT !== v.bwL) {
+    const w: EdgeWidths = { top: v.bwT, right: v.bwR, bottom: v.bwB, left: v.bwL };
+    width = w;
+  }
+  let color: ResourceColor | EdgeColors = borderColorPart(v.bcT);
+  if (v.bcT !== v.bcR || v.bcT !== v.bcB || v.bcT !== v.bcL) {
+    const c: EdgeColors = {
+      top: borderColorPart(v.bcT),
+      right: borderColorPart(v.bcR),
+      bottom: borderColorPart(v.bcB),
+      left: borderColorPart(v.bcL)
+    };
+    color = c;
+  }
+  return { width: width, color: color };
+}
+
 class Styled {
   v: VNode | undefined = undefined;
   node: FrameNode | undefined = undefined;
@@ -6294,9 +6442,18 @@ class Styled {
   x: number = NaN;
   y: number = NaN;
   bg: string | undefined = undefined;
-  radius: number = NaN;
-  bw: number = NaN;
-  bc: string | undefined = undefined;
+  rTL: number = NaN;
+  rTR: number = NaN;
+  rBR: number = NaN;
+  rBL: number = NaN;
+  bwT: number = NaN;
+  bwR: number = NaN;
+  bwB: number = NaN;
+  bwL: number = NaN;
+  bcT: string | undefined = undefined;
+  bcR: string | undefined = undefined;
+  bcB: string | undefined = undefined;
+  bcL: string | undefined = undefined;
   op: number = NaN;
   tx: number = NaN;
   ty: number = NaN;
@@ -6312,6 +6469,16 @@ class Styled {
   accDesc: string = '';
   accLevel: string = 'auto';
   accGroup: boolean = false;
+  // Selection state from vp (SelectionArea, Selectable, TouchResponder, SelectionColor)
+  // and input caret/selection highlight colors from in (CaretColor, SelectionColor).
+  selArea: boolean = false;
+  selectableMode: number = 0;
+  touchResponder: boolean = false;
+  selectable: boolean = false;
+  textSelBg: string = '';
+  textSelHandle: string = '';
+  caretColor: string = '';
+  inputSelBg: string = '';
   enabled: boolean = true;
   key: string | undefined = undefined;
   pointer: number = NaN;
@@ -6325,9 +6492,18 @@ class Styled {
     a.v = v;
     a.node = node;
     a.bg = '';
-    a.radius = 0;
-    a.bw = 0;
-    a.bc = '';
+    a.rTL = 0;
+    a.rTR = 0;
+    a.rBR = 0;
+    a.rBL = 0;
+    a.bwT = 0;
+    a.bwR = 0;
+    a.bwB = 0;
+    a.bwL = 0;
+    a.bcT = '';
+    a.bcR = '';
+    a.bcB = '';
+    a.bcL = '';
     a.op = 1;
     a.tx = 0;
     a.ty = 0;

@@ -23,7 +23,7 @@ curl -fsSL https://github.com/me/hello/releases/latest/download/install.sh | sh 
 irm https://github.com/me/hello/releases/latest/download/install.ps1 | iex         # Windows
 ```
 
-Betikler sağlama toplamlarını denetler, ardından disk görüntüsünü, Linux paket yöneticisini veya sessiz Windows yükleyicisini kullanır. `HELLO_VERSION=1.1.0` (uygulamanızın adı büyük harflerle) bir sürüm seçer.
+Betikler sağlama toplamlarını denetler, ardından disk görüntüsünü, Linux paket yöneticisini veya sessiz Windows yükleyicisini kullanır. `HELLO_VERSION=1.1.0` (uygulamanızın adı büyük harflerle) bir sürüm seçer. Betikler `build.targets` içindeki tüm masaüstü sistemlerini kapsar; birkaç makine `-target` ile bunların birer bölümünü derliyorsa herhangi birinin betiklerini yüklemek yeterlidir.
 
 ## itch.io'da yayınlamak
 

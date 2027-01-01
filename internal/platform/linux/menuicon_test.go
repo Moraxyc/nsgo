@@ -175,7 +175,7 @@ func TestMenuIconsAreVisibleInNativeRows(t *testing.T) {
 	waitMapped(popover, "Inside")
 	w.onLoop(t, func() {
 		gtkPopoverPopdown(popover)
-		w.popupMenu([]driver.MenuEntry{{Label: "Popup", ID: 100, Icon: icon}}, driver.Point{X: 40, Y: 40}, 10)
+		w.popupMenu([]driver.MenuEntry{{Label: "Popup", ID: 100, Icon: icon}}, driver.Point{X: 40, Y: 40}, driver.Bounds{}, 10)
 		popover = w.popover
 	})
 	waitMapped(popover, "Popup")

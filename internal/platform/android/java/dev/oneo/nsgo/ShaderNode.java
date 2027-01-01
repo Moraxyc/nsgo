@@ -35,6 +35,26 @@ import java.util.Map;
  */
 final class ShaderNode extends TextureView implements TextureView.SurfaceTextureListener {
     private static final String TAG = "nsgo";
+    static final String OOM_MESSAGE = "OpenGL ES ran out of memory";
+
+    /** Reports shader runtime errors (such as out of memory) on the UI thread. */
+    interface ErrorReporter {
+        void onError(String message);
+    }
+
+    /**
+     * Reports whether the current OpenGL ES context ran out of memory since it was last asked,
+     * draining pending error flags (bounded, as a lost context may report an error without end).
+     */
+    static boolean glRanOutOfMemory() {
+        boolean ran = false;
+        for (int i = 0; i < 8; i++) {
+            int err = GLES30.glGetError();
+            if (err == GLES30.GL_NO_ERROR) return ran;
+            if (err == GLES30.GL_OUT_OF_MEMORY) ran = true;
+        }
+        return ran;
+    }
 
     /** A program as Go translated it: its fragment stage and where its uniform lanes lie. */
     static final class Program {
@@ -103,6 +123,7 @@ final class ShaderNode extends TextureView implements TextureView.SurfaceTexture
     private int requiredPictures, generation;
     private volatile int shownGeneration = -1;
     Runnable pictureShown;
+    ErrorReporter errorReporter;
 
     private static int pictureSlot(int i, int role, boolean wgsl) {
         if (wgsl) return i < 4 ? i : -1;
@@ -159,6 +180,8 @@ final class ShaderNode extends TextureView implements TextureView.SurfaceTexture
     private final Map<String, Integer> textures = new LinkedHashMap<>(64, .75f, true);
     private final int[] pixelTextures = new int[4];
     private final Pixels[] uploaded = new Pixels[4];
+    private boolean allocated;
+    private boolean starved;
 
     ShaderNode(Context context, CanvasImages<CanvasNode.Picture> pictures) {
         super(context);
@@ -552,6 +575,7 @@ final class ShaderNode extends TextureView implements TextureView.SurfaceTexture
             surface = null;
         }
         shownGeneration = -1;
+        starved = false;
         textures.clear();
         for (int i = 0; i < pixelTextures.length; i++) {
             pixelTextures[i] = 0;
@@ -649,6 +673,7 @@ final class ShaderNode extends TextureView implements TextureView.SurfaceTexture
                     pixelTextures[i] = 0;
                     uploaded[i] = null;
                 }
+                starved = false;
                 if (display != null && display != EGL14.EGL_NO_DISPLAY) {
                     EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
                     EGL14.eglDestroySurface(display, s);
@@ -706,9 +731,16 @@ final class ShaderNode extends TextureView implements TextureView.SurfaceTexture
         }
         try {
             if (failed || s == null || block == null || p == null || w <= 0 || h <= 0) return;
+            boolean inputOom = false;
             if (inputs != null) {
                 for (int i = 0; i < inputs.length; i++) {
-                    if ((required & (1 << i)) != 0 && (inputs[i] == null || inputs[i].texture == 0)) return;
+                    if ((required & (1 << i)) != 0) {
+                        if (inputs[i] != null && inputs[i].outOfMemory) {
+                            inputOom = true;
+                            break;
+                        }
+                        if (inputs[i] == null || inputs[i].texture == 0) return;
+                    }
                 }
             }
             if (!EGL14.eglMakeCurrent(display, s, s, context)) {
@@ -718,20 +750,39 @@ final class ShaderNode extends TextureView implements TextureView.SurfaceTexture
                 return;
             }
             deleteReleased();
-            if (p.id == -1 && !link(p)) p.id = 0;
             GLES30.glViewport(0, 0, w, h);
             GLES30.glClearColor(0, 0, 0, 0);
             GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT);
+            if (inputOom) {
+                starve(false);
+                swap(s, false, generation);
+                return;
+            }
+            if (p.id == -1) {
+                int linked = link(p);
+                if (linked == LINK_OOM) {
+                    starve(false);
+                    swap(s, false, generation);
+                    return;
+                }
+                if (linked == LINK_FAILED) p.id = 0;
+            }
+            boolean drew = false;
             if (p.id > 0) {
-                GLES30.glUseProgram(p.id);
-                GLES30.glUniform1f(p.height, h);
+                allocated = false;
+                boolean allocatedEmpty = false;
+                int[] boundTex = new int[p.images];
                 for (int i = 0; i < p.images; i++) {
-                    GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + i);
                     int t = 0;
                     int slot = inputs != null ? pictureSlot(i, roleVal, isWgsl) : -1;
                     if (slot >= 0) {
                         ShaderPicture pic = inputs[slot];
-                        t = pic != null && pic.texture != 0 ? pic.texture : emptyPicture();
+                        if (pic != null && pic.texture != 0) {
+                            t = pic.texture;
+                        } else {
+                            if (emptyPicture == 0) allocatedEmpty = true;
+                            t = emptyPicture();
+                        }
                     } else if (i < px.length && px[i] != null) {
                         t = pixelTexture(i, px[i]);
                     } else {
@@ -747,8 +798,14 @@ final class ShaderNode extends TextureView implements TextureView.SurfaceTexture
                             t = texture(imgs[i], bitmaps[i]);
                         }
                     }
-                    GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, t);
+                    boundTex[i] = t;
                 }
+                if ((allocated || allocatedEmpty) && glRanOutOfMemory()) {
+                    starve(allocatedEmpty);
+                    swap(s, false, generation);
+                    return;
+                }
+                starved = false;
                 // A program reading fewer images leaves the others' textures unused.
                 for (int i = p.images; i < pixelTextures.length; i++) {
                     if (pixelTextures[i] == 0) continue;
@@ -756,25 +813,70 @@ final class ShaderNode extends TextureView implements TextureView.SurfaceTexture
                     pixelTextures[i] = 0;
                     uploaded[i] = null;
                 }
+                GLES30.glUseProgram(p.id);
+                GLES30.glUniform1f(p.height, h);
+                for (int i = 0; i < p.images; i++) {
+                    GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + i);
+                    GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, boundTex[i]);
+                }
                 GLES30.glBindBuffer(GLES30.GL_UNIFORM_BUFFER, p.ubo);
                 block.position(0);
                 GLES30.glBufferSubData(GLES30.GL_UNIFORM_BUFFER, 0, block.capacity(), block);
                 GLES30.glBindBufferBase(GLES30.GL_UNIFORM_BUFFER, 0, p.ubo);
                 GLES30.glBindVertexArray(p.vao);
                 GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
+                drew = true;
             }
-            if (!EGL14.eglSwapBuffers(display, s)) {
-                if (EGL14.eglGetError() == EGL14.EGL_CONTEXT_LOST) {
-                    recreateContext();
-                }
-            } else if (inputs != null && p.id > 0 && shownGeneration != generation) {
-                shownGeneration = generation;
-                post(() -> {
-                    if (effectReady() && pictureShown != null) pictureShown.run();
-                });
-            }
+            swap(s, inputs != null && drew, generation);
         } finally {
             releaseLeases(leases);
+        }
+    }
+
+    private void swap(EGLSurface s, boolean notifyShown, int generation) {
+        if (!EGL14.eglSwapBuffers(display, s)) {
+            if (EGL14.eglGetError() == EGL14.EGL_CONTEXT_LOST) {
+                recreateContext();
+            }
+        } else if (notifyShown && shownGeneration != generation) {
+            shownGeneration = generation;
+            post(() -> {
+                if (effectReady() && pictureShown != null) pictureShown.run();
+            });
+        }
+    }
+
+    /**
+     * Releases this view's GL textures after OpenGL ES ran out of memory, reports OnError once per
+     * starvation episode, and leaves the surface transparent so the next draw starts afresh (#5506).
+     */
+    private void starve(boolean dropEmpty) {
+        if (!textures.isEmpty()) {
+            int[] ids = new int[textures.size()];
+            int i = 0;
+            for (int id : textures.values()) ids[i++] = id;
+            GLES30.glDeleteTextures(ids.length, ids, 0);
+            textures.clear();
+        }
+        for (int i = 0; i < pixelTextures.length; i++) {
+            if (pixelTextures[i] != 0) {
+                GLES30.glDeleteTextures(1, pixelTextures, i);
+                pixelTextures[i] = 0;
+            }
+            uploaded[i] = null;
+        }
+        if (dropEmpty && emptyPicture != 0) {
+            GLES30.glDeleteTextures(1, new int[] {emptyPicture}, 0);
+            emptyPicture = 0;
+        }
+        shownGeneration = -1;
+        if (!starved) {
+            starved = true;
+            Log.w(TAG, "shader: " + OOM_MESSAGE);
+            ErrorReporter reporter = errorReporter;
+            if (reporter != null) {
+                post(() -> reporter.onError(OOM_MESSAGE));
+            }
         }
     }
 
@@ -793,6 +895,7 @@ final class ShaderNode extends TextureView implements TextureView.SurfaceTexture
             GLES30.glTexSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, 0, px.width, px.height, GLES30.GL_RGBA,
                     GLES30.GL_UNSIGNED_BYTE, px.bytes);
         } else {
+            allocated = true;
             if (pixelTextures[i] == 0) GLES30.glGenTextures(1, pixelTextures, i);
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, pixelTextures[i]);
             GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA, px.width, px.height, 0, GLES30.GL_RGBA,
@@ -843,6 +946,7 @@ final class ShaderNode extends TextureView implements TextureView.SurfaceTexture
             GLES30.glDeleteTextures(1, new int[] {textures.remove(oldest)}, 0);
             unkept--;
         }
+        allocated = true;
         int[] id = new int[1];
         GLES30.glGenTextures(1, id, 0);
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, id[0]);
@@ -885,10 +989,14 @@ final class ShaderNode extends TextureView implements TextureView.SurfaceTexture
         return 0;
     }
 
+    private static final int LINK_FAILED = 0;
+    private static final int LINK_OK = 1;
+    private static final int LINK_OOM = -1;
+
     /** Links p and binds its images and uniform block. */
-    private static boolean link(Program p) {
+    private static int link(Program p) {
         int prog = linkProgram(p.source);
-        if (prog == 0) return false;
+        if (prog == 0) return glRanOutOfMemory() ? LINK_OOM : LINK_FAILED;
         p.id = prog;
         p.height = GLES30.glGetUniformLocation(prog, "nsgoHeight");
         GLES30.glUseProgram(prog);
@@ -902,7 +1010,19 @@ final class ShaderNode extends TextureView implements TextureView.SurfaceTexture
         GLES30.glBufferData(GLES30.GL_UNIFORM_BUFFER, Math.max(p.size, 16), null, GLES30.GL_DYNAMIC_DRAW);
         GLES30.glGenVertexArrays(1, ids, 0);
         p.vao = ids[0];
-        return true;
+        if (glRanOutOfMemory()) {
+            GLES30.glUseProgram(0);
+            GLES30.glBindBuffer(GLES30.GL_UNIFORM_BUFFER, 0);
+            GLES30.glDeleteProgram(p.id);
+            if (p.ubo != 0) GLES30.glDeleteBuffers(1, new int[] {p.ubo}, 0);
+            if (p.vao != 0) GLES30.glDeleteVertexArrays(1, new int[] {p.vao}, 0);
+            p.id = -1;
+            p.height = -1;
+            p.ubo = 0;
+            p.vao = 0;
+            return LINK_OOM;
+        }
+        return LINK_OK;
     }
 
     private static int compile(int kind, String source) {

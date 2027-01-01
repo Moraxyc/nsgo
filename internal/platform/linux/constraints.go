@@ -303,11 +303,7 @@ func (w *window) updateDecorationLayout() {
 	sovereign := gtkWindowGetModal(w.win) == 0 && gtkWindowGetTransientFor(w.win) == 0
 	canMinimize, canMaximize := true, true
 	if native := gtkNativeGetSurface(w.win); native != 0 {
-		if w.limits.rewatchState {
-			// The GtkWindow survives the titlebar change, but its old GdkSurface and the state signal watched by mappedCallback do not.
-			gSignalConnectObj(native, cstr("notify::state"), cbActivity, w.surface, 0)
-			w.limits.rewatchState = false
-		}
+		w.rewatchToplevel(native)
 		if native != w.limits.native {
 			w.limits.native = native
 			gSignalConnect(native, "notify::state", cbDecorationLayoutChanged, w.handle)
@@ -327,6 +323,14 @@ func (w *window) updateDecorationLayout() {
 	}
 	layout := sessionDecorationLayout()
 	gtkHeaderBarSetDecorationLayout(w.limits.header, cstr(decorationLayout(layout, w.chrome.constraints)))
+}
+
+// rewatchToplevel watches the state of native, a GdkSurface GTK made anew after unrealize: the GtkWindow survives it, but its old GdkSurface and the state signal watched by mappedCallback do not.
+func (w *window) rewatchToplevel(native uintptr) {
+	if w.limits.rewatchState {
+		gSignalConnectObj(native, cstr("notify::state"), cbActivity, w.surface, 0)
+		w.limits.rewatchState = false
+	}
 }
 
 func limitsMapped(_, data uintptr) {

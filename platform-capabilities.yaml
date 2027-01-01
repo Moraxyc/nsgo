@@ -10,6 +10,10 @@
 # - Every partial entry must explain its boundary in notes.
 # - Every fallback and unsupported entry must declare both notes and a
 #   deterministic fallback contract.
+# - Every symbol in symbols must name a real exported symbol/member in its
+#   package, reference a valid domain (and optional item/view_kind), keep its
+#   per-target status consistent with its domain, and match cmd/nsgo's embedded
+#   copy used by `nsgo check`.
 #
 # See docs/architecture/platform-capabilities.md for the contract rules and
 # nsgotest.RunBackendContract for the shared cross-backend test suite.
@@ -364,16 +368,16 @@ domains:
         fallback: Unsupported text-service items are safe no-ops gated by Env.CanLookUp.
       android:
         status: supported
-        notes: Full native text layout, EditText/InputConnection IME composition, selection, and floating ActionMode edit menu; dictionary lookup, input source switching, and programmatic ItemClearTextSelection are unavailable.
+        notes: Full native text layout, EditText/InputConnection IME composition with its inner selection and clauses, selection with the system's Magnifier over dragged handles and custom controls' carets (ItemTextLoupe), and floating ActionMode edit menu with an area's own actions; dictionary lookup and input source switching are unavailable.
       windows:
         status: supported
-        notes: Full DirectWrite text layout, IMM32/TSF IME composition, selection, and controlled editing; macOS dictionary lookup and mobile touch edit menu are unavailable and gated off.
+        notes: Full DirectWrite text layout, IMM32/TSF IME composition with its inner selection and clauses, selection, and controlled editing; macOS dictionary lookup and mobile touch edit menu are unavailable and gated off.
       linux:
         status: supported
-        notes: Full Pango/Cairo text layout, GTK IMContext IME composition, and selection; macOS dictionary lookup and mobile touch edit menu are unavailable and gated off.
+        notes: Full Pango/Cairo text layout, GTK IMContext IME composition with its inner caret and clauses, and selection; macOS dictionary lookup and mobile touch edit menu are unavailable and gated off.
       web:
         status: supported
-        notes: Full DOM/Canvas text measurement, browser IME composition, and selection; OS input source switching and dictionary lookup are unavailable and gated off.
+        notes: Full DOM/Canvas text measurement, browser IME composition with its inner selection, and selection; browsers tell fields no composition clauses, and OS input source switching and dictionary lookup are unavailable and gated off.
       tui:
         status: partial
         notes: Supports fixed-width cell text, wide East Asian glyphs, single/multiline editing, and bracketed paste; proportional fonts, bidirectional shaping, IME preedit overlays, and dictionary lookup are unavailable.
@@ -692,6 +696,7 @@ domains:
       - ItemSavePreflightAnswer
       - ItemSaveFilePreflight
       - ItemSavePhoto
+      - ItemSaveVideo
       - ItemPickDirectories
       - ItemOpenDirectory
       - ItemOpenFile
@@ -709,11 +714,11 @@ domains:
         notes: Full NSPasteboard (text, images, items, files), NSOpenPanel/NSSavePanel with preflight and security-scoped bookmarks, Quick Look, screen color sampler, Reveal/Trash, Recent files, and NSSharingService; no primary selection.
       ios:
         status: partial
-        notes: Supports UIPasteboard (text/images), PHPicker, document picker, camera capture, code scanner, share sheet, and Quick Look; desktop Reveal/Trash, screen color sampler, and file-copy clipboard are absent.
+        notes: Supports UIPasteboard (text/images), PHPicker, document picker, photo and video library saving, camera capture, code scanner, share sheet, and Quick Look; desktop Reveal/Trash, screen color sampler, and file-copy clipboard are absent.
         fallback: Desktop-only file/clipboard items are gated by Env flags or return explicit unsupported answers without hanging.
       tvos:
         status: unsupported
-        notes: Apple TV has no system clipboard, file picker, photo library saving, camera, or share sheet.
+        notes: Apple TV has no system clipboard, file picker, photo/video library saving, camera, or share sheet.
         fallback: File, photo, camera, and clipboard requests answer immediately with empty/unavailable responses and Env capability flags stay false.
       watchos:
         status: unsupported
@@ -721,7 +726,7 @@ domains:
         fallback: Env capability flags stay false; file/clipboard requests complete cleanly with unavailable errors.
       android:
         status: partial
-        notes: Supports text/image clipboard, SAF file/directory pickers and persisted grants, save preflight, photo saving, camera, code scan, and share intents; desktop Quick Look, Reveal/Trash, and screen color picker are absent.
+        notes: Supports text/image clipboard, SAF file/directory pickers and persisted grants, save preflight, photo and video saving (including content:// SourceURI streaming), camera, code scan, files dropped from other apps (copied to the app's cache), and share intents; desktop Quick Look, Reveal/Trash, and screen color picker are absent.
         fallback: Unsupported desktop file items are gated by Env or answer cleanly with unavailable errors.
       windows:
         status: supported
@@ -780,7 +785,7 @@ domains:
         notes: Full multi-window, panels, application/popup/dock/tray menus, NSStatusItem tray icons, Dock visibility, the running Dock icon, SMAppService launch at login, Dock task progress, and quit negotiation.
       ios:
         status: partial
-        notes: Shows a view's own menu (ItemViewMenu, base.MenuButton) as a UIMenu from a button over the view, in its items' order, and the context menu of a view or a text's span (textview.TextView's links) through UIContextMenuInteraction; iOS manages scenes at the OS level and has no desktop window frames, menu bar, popup menus at a point, tray icons, or app-initiated quit.
+        notes: Shows a view's own menu (ItemViewMenu, base.MenuButton) as a UIMenu from a button over the view, in its items' order, and the context menu of a view (ui.ContextMenu under Adapt.System) or a text's span (textview.TextView's links) through UIContextMenuInteraction; iOS manages scenes at the OS level and has no desktop window frames, menu bar, popup menus at a point, tray icons, or app-initiated quit.
         fallback: Desktop window/menu/tray/quit items are safe no-ops, PopupMenu answers closed at once, and Env.WindowCapabilities is zero.
       tvos:
         status: unsupported
@@ -957,3 +962,2398 @@ domains:
         status: partial
         notes: Deletes ArkUI FrameNodes, releases image caches on TrimMemory/ReleaseImage, and releases awake/directory holds; offscreen drawing cache release is not yet wired.
         fallback: ItemReleaseOffscreen is an idempotent no-op without panicking.
+
+# Public API symbols and options checked statically by `nsgo check` against the
+# target platforms declared in nsgo.yaml or passed to -target. Each entry owns
+# a domain in `domains` above and inherits every target's status from that
+# domain unless overridden under `targets`.
+symbols:
+  # --- webview ---
+  - package: core
+    symbol: WebView
+    kind: type
+    domain: webview
+    view_kind: KindWeb
+    guards: [Env.HasWebView]
+  - package: core
+    symbol: Scope
+    member: WebCookies
+    kind: method
+    domain: webview
+    item: ItemWebCookies
+    guards: [Env.HasWebView]
+  - package: core
+    symbol: Scope
+    member: SetWebCookies
+    kind: method
+    domain: webview
+    item: ItemWebCookies
+    guards: [Env.HasWebView]
+  - package: core
+    symbol: Scope
+    member: SetWebCookiesIn
+    kind: method
+    domain: webview
+    item: ItemWebCookies
+    guards: [Env.HasWebView]
+  - package: core
+    symbol: Scope
+    member: ClearWebsiteData
+    kind: method
+    domain: webview
+    item: ItemWebCookies
+    guards: [Env.HasWebView]
+  - package: core
+    symbol: Scope
+    member: ClearWebsiteDataIn
+    kind: method
+    domain: webview
+    item: ItemWebCookies
+    guards: [Env.HasWebView]
+  - package: core
+    symbol: Scope
+    member: DeleteWebsiteDataStore
+    kind: method
+    domain: webview
+    item: ItemWebCookies
+    guards: [Env.HasWebView]
+  - package: core
+    symbol: Scope
+    member: ServeScheme
+    kind: method
+    domain: webview
+    item: ItemWeb
+    guards: [Env.HasWebView]
+  - package: core
+    symbol: Scope
+    member: ServeSchemeRequest
+    kind: method
+    domain: webview
+    item: ItemWeb
+    guards: [Env.HasWebView]
+  - package: core
+    symbol: Ref
+    member: Evaluate
+    kind: method
+    domain: webview
+    item: ItemWebCommand
+    guards: [Env.HasWebView]
+  - package: core
+    symbol: Ref
+    member: EvaluateContext
+    kind: method
+    domain: webview
+    item: ItemWebCommand
+    guards: [Env.HasWebView]
+  - package: core
+    symbol: Ref
+    member: InjectJavaScript
+    kind: method
+    domain: webview
+    item: ItemWebCommand
+    guards: [Env.HasWebView]
+  - package: core
+    symbol: Ref
+    member: SendInput
+    kind: method
+    domain: webview
+    item: ItemWebCommand
+    guards: [Env.HasWebView, Env.CanSendInput, Env.CanSendWebInput]
+  - package: core
+    symbol: Ref
+    member: Snapshot
+    kind: method
+    domain: webview
+    item: ItemWebCommand
+    guards: [Env.HasWebView]
+  - package: core
+    symbol: Ref
+    member: TrustCertificate
+    kind: method
+    domain: webview
+    item: ItemWebCommand
+    guards: [Env.HasWebView]
+
+  # --- gpu_and_shaders ---
+  - package: core
+    symbol: Shader
+    kind: type
+    domain: gpu_and_shaders
+    view_kind: KindShader
+    guards: [Env.SupportsGPU, Env.SupportsCanvasShaders]
+  - package: core
+    symbol: ShaderEffect
+    kind: type
+    domain: gpu_and_shaders
+    item: ItemShader
+    guards: [Env.SupportsGPU, Env.SupportsCanvasShaders]
+  - package: core
+    symbol: ShaderTransition
+    kind: type
+    domain: gpu_and_shaders
+    item: ItemShaderTransition
+    guards: [Env.SupportsGPU, Env.SupportsCanvasShaders]
+  - package: core
+    symbol: GPUView
+    kind: type
+    domain: gpu_and_shaders
+    view_kind: KindGPU
+    guards: [Env.SupportsGPU]
+  - package: core
+    symbol: GPUSurface
+    kind: type
+    domain: gpu_and_shaders
+    view_kind: KindGPU
+    guards: [Env.SupportsGPU]
+
+  # --- canvas ---
+  - package: core
+    symbol: Canvas
+    kind: type
+    domain: canvas
+    view_kind: KindCanvas
+    targets:
+      android: supported
+  - package: core
+    symbol: Scope
+    member: RenderDrawing
+    kind: method
+    domain: canvas
+    item: ItemRenderDrawing
+    guards: [Env.CanRenderDrawings]
+  - package: core
+    symbol: Scope
+    member: Capture
+    kind: method
+    domain: canvas
+    item: ItemCapture
+    guards: [Env.CanRenderDrawings]
+  - package: core
+    symbol: Scope
+    member: NewOffscreenImage
+    kind: method
+    domain: canvas
+    item: ItemRenderDrawing
+    guards: [Env.CanRenderDrawings]
+
+  # --- video_and_audio ---
+  - package: core
+    symbol: Video
+    kind: type
+    domain: video_and_audio
+    view_kind: KindVideo
+    targets:
+      tvos: supported
+      watchos: unsupported
+      windows: supported
+      linux: supported
+      web: supported
+      miniprogram: supported
+      minigame: unsupported
+      harmonyos: supported
+  - package: core
+    symbol: PictureInPicture
+    kind: type
+    domain: video_and_audio
+    item: ItemPictureInPicture
+    targets:
+      tvos: supported
+      watchos: unsupported
+      android: partial
+      windows: unsupported
+      linux: unsupported
+      web: partial
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: mobile
+    symbol: PictureInPicture
+    kind: type
+    domain: video_and_audio
+    item: ItemPictureInPicture
+    targets:
+      tvos: supported
+      watchos: unsupported
+      android: partial
+      windows: unsupported
+      linux: unsupported
+      web: partial
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Ref
+    member: StartPictureInPicture
+    kind: method
+    domain: video_and_audio
+    item: ItemPictureInPictureCommand
+    targets:
+      tvos: supported
+      watchos: unsupported
+      android: partial
+      windows: unsupported
+      linux: unsupported
+      web: partial
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: LoadSound
+    kind: method
+    domain: video_and_audio
+    item: ItemAudio
+    guards: [Env.CanPlayAudio]
+    targets:
+      tvos: unsupported
+      watchos: unsupported
+      windows: supported
+      linux: supported
+      web: partial
+      miniprogram: partial
+      minigame: partial
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: NewAudioPlayer
+    kind: method
+    domain: video_and_audio
+    item: ItemAudio
+    guards: [Env.CanPlayAudio]
+    targets:
+      tvos: unsupported
+      watchos: unsupported
+      windows: supported
+      linux: supported
+      web: partial
+      miniprogram: partial
+      minigame: partial
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: NewAudioOutput
+    kind: method
+    domain: video_and_audio
+    item: ItemAudio
+    guards: [Env.CanPlayAudio]
+    targets:
+      tvos: unsupported
+      watchos: unsupported
+      windows: supported
+      linux: supported
+      web: partial
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: SetNowPlaying
+    kind: method
+    domain: video_and_audio
+    item: ItemNowPlaying
+    guards: [Env.CanShowNowPlaying]
+    targets:
+      tvos: supported
+      watchos: unsupported
+      windows: supported
+      linux: partial
+      web: partial
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: StartSpeech
+    kind: method
+    domain: video_and_audio
+    item: ItemSpeech
+    guards: [Env.CanRecognizeSpeech]
+    targets:
+      tvos: unsupported
+      watchos: unsupported
+      windows: unsupported
+      linux: unsupported
+      web: partial
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: Speak
+    kind: method
+    domain: video_and_audio
+    item: ItemSpeak
+    guards: [Env.CanSpeak]
+    targets:
+      tvos: supported
+      watchos: supported
+      windows: supported
+      linux: supported
+      web: partial
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+
+  # --- desktop_windows_and_menus ---
+  - package: desktop
+    symbol: OpenWindow
+    kind: func
+    domain: desktop_windows_and_menus
+    item: ItemOpenSurface
+    guards: [desktop.IsAvailable, Env.Desktop]
+    targets:
+      ios: unsupported
+      android: unsupported
+      linux: supported
+      web: unsupported
+      tui: unsupported
+  - package: core
+    symbol: Scope
+    member: OpenWindow
+    kind: method
+    domain: desktop_windows_and_menus
+    item: ItemOpenSurface
+    guards: [desktop.IsAvailable, Env.Desktop]
+    targets:
+      ios: unsupported
+      android: unsupported
+      linux: supported
+      web: unsupported
+      tui: unsupported
+  - package: desktop
+    symbol: OpenPanel
+    kind: func
+    domain: desktop_windows_and_menus
+    item: ItemOpenSurface
+    guards: [desktop.IsAvailable, desktop.CanDockPanels, Env.Desktop, Env.CanDockPanels]
+    targets:
+      ios: unsupported
+      android: unsupported
+      linux: supported
+      web: unsupported
+      tui: unsupported
+  - package: core
+    symbol: Scope
+    member: OpenPanel
+    kind: method
+    domain: desktop_windows_and_menus
+    item: ItemOpenSurface
+    guards: [desktop.IsAvailable, desktop.CanDockPanels, Env.Desktop, Env.CanDockPanels]
+    targets:
+      ios: unsupported
+      android: unsupported
+      linux: supported
+      web: unsupported
+      tui: unsupported
+  - package: desktop
+    symbol: NewTray
+    kind: func
+    domain: desktop_windows_and_menus
+    item: ItemTray
+    guards: [desktop.IsAvailable, Env.Desktop]
+    targets:
+      ios: unsupported
+      android: unsupported
+      linux: supported
+      web: unsupported
+      tui: unsupported
+  - package: core
+    symbol: Scope
+    member: NewTray
+    kind: method
+    domain: desktop_windows_and_menus
+    item: ItemTray
+    guards: [desktop.IsAvailable, Env.Desktop]
+    targets:
+      ios: unsupported
+      android: unsupported
+      linux: supported
+      web: unsupported
+      tui: unsupported
+  - package: desktop
+    symbol: SetApplicationMenu
+    kind: func
+    domain: desktop_windows_and_menus
+    item: ItemMenu
+    guards: [desktop.IsAvailable, Env.Desktop]
+    targets:
+      ios: unsupported
+      android: unsupported
+      linux: supported
+      web: unsupported
+      tui: unsupported
+  - package: core
+    symbol: Scope
+    member: SetApplicationMenu
+    kind: method
+    domain: desktop_windows_and_menus
+    item: ItemMenu
+    guards: [desktop.IsAvailable, Env.Desktop]
+    targets:
+      ios: unsupported
+      android: unsupported
+      linux: supported
+      web: unsupported
+      tui: unsupported
+  - package: desktop
+    symbol: SetMenuBar
+    kind: func
+    domain: desktop_windows_and_menus
+    item: ItemMenu
+    guards: [desktop.IsAvailable, Env.Desktop]
+    targets:
+      ios: unsupported
+      android: unsupported
+      linux: supported
+      web: unsupported
+      tui: unsupported
+  - package: desktop
+    symbol: SetDockMenu
+    kind: func
+    domain: desktop_windows_and_menus
+    item: ItemDockMenu
+    guards: [desktop.IsAvailable, Env.Desktop]
+    targets:
+      ios: unsupported
+      android: unsupported
+      linux: supported
+      web: unsupported
+      tui: unsupported
+  - package: core
+    symbol: Scope
+    member: SetDockMenu
+    kind: method
+    domain: desktop_windows_and_menus
+    item: ItemDockMenu
+    guards: [desktop.IsAvailable, Env.Desktop]
+    targets:
+      ios: unsupported
+      android: unsupported
+      linux: supported
+      web: unsupported
+      tui: unsupported
+  - package: desktop
+    symbol: SetDockVisible
+    kind: func
+    domain: desktop_windows_and_menus
+    item: ItemDock
+    guards: [desktop.IsAvailable, Env.Desktop]
+    targets:
+      ios: unsupported
+      android: unsupported
+      windows: unsupported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+  - package: core
+    symbol: Scope
+    member: SetDockVisible
+    kind: method
+    domain: desktop_windows_and_menus
+    item: ItemDock
+    guards: [desktop.IsAvailable, Env.Desktop]
+    targets:
+      ios: unsupported
+      android: unsupported
+      windows: unsupported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+  - package: desktop
+    symbol: SetAppIcon
+    kind: func
+    domain: desktop_windows_and_menus
+    item: ItemAppIcon
+    guards: [desktop.CanSetAppIcon, Env.CanSetAppIcon]
+    targets:
+      ios: unsupported
+      android: unsupported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+  - package: core
+    symbol: Scope
+    member: SetAppIcon
+    kind: method
+    domain: desktop_windows_and_menus
+    item: ItemAppIcon
+    guards: [desktop.CanSetAppIcon, Env.CanSetAppIcon]
+    targets:
+      ios: unsupported
+      android: unsupported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+  - package: desktop
+    symbol: SetLaunchAtLogin
+    kind: func
+    domain: desktop_windows_and_menus
+    item: ItemSetLaunchAtLogin
+    guards: [desktop.IsAvailable, Env.Desktop]
+    targets:
+      ios: unsupported
+      android: unsupported
+      linux: supported
+      web: unsupported
+      tui: unsupported
+  - package: core
+    symbol: Scope
+    member: SetLaunchAtLogin
+    kind: method
+    domain: desktop_windows_and_menus
+    item: ItemSetLaunchAtLogin
+    guards: [desktop.IsAvailable, Env.Desktop]
+    targets:
+      ios: unsupported
+      android: unsupported
+      linux: supported
+      web: unsupported
+      tui: unsupported
+  - package: desktop
+    symbol: LaunchAtLogin
+    kind: func
+    domain: desktop_windows_and_menus
+    item: ItemLaunchAtLogin
+    guards: [desktop.IsAvailable, Env.Desktop]
+    targets:
+      ios: unsupported
+      android: unsupported
+      linux: supported
+      web: unsupported
+      tui: unsupported
+  - package: core
+    symbol: Scope
+    member: SetTaskProgress
+    kind: method
+    domain: desktop_windows_and_menus
+    item: ItemTaskProgress
+    guards: [desktop.IsAvailable, Env.Desktop]
+    targets:
+      ios: unsupported
+      android: unsupported
+      linux: supported
+      web: unsupported
+      tui: unsupported
+  - package: desktop
+    symbol: SetWindowFrame
+    kind: func
+    domain: desktop_windows_and_menus
+    item: ItemWindow
+    guards: [desktop.CanPlaceWindows, Env.CanPlaceWindows]
+    targets:
+      ios: unsupported
+      android: unsupported
+      linux: partial
+      web: unsupported
+      tui: unsupported
+  - package: desktop
+    symbol: SetWindowLevel
+    kind: func
+    domain: desktop_windows_and_menus
+    item: ItemWindow
+    guards: [desktop.CanSetWindowLevel, Env.CanSetWindowLevel]
+    targets:
+      ios: unsupported
+      android: unsupported
+      linux: partial
+      web: unsupported
+      tui: unsupported
+  - package: desktop
+    symbol: SetWindowWorkspaces
+    kind: func
+    domain: desktop_windows_and_menus
+    item: ItemWindow
+    guards: [desktop.CanSetWindowWorkspaces, Env.CanSetWindowWorkspaces]
+    targets:
+      ios: unsupported
+      android: unsupported
+      windows: unsupported
+      linux: partial
+      web: unsupported
+      tui: unsupported
+  - package: desktop
+    symbol: SetWindowExcludedFromCapture
+    kind: func
+    domain: desktop_windows_and_menus
+    item: ItemWindow
+    guards: [desktop.CanExcludeWindowsFromCapture, Env.CanExcludeWindowsFromCapture]
+    targets:
+      ios: unsupported
+      android: unsupported
+      linux: partial
+      web: unsupported
+      tui: unsupported
+  - package: desktop
+    symbol: SetWindowTransparent
+    kind: func
+    domain: desktop_windows_and_menus
+    item: ItemWindow
+    guards: [desktop.CanMakeWindowsTransparent, Env.CanMakeWindowsTransparent]
+    targets:
+      ios: unsupported
+      android: unsupported
+      linux: supported
+      web: unsupported
+      tui: unsupported
+  - package: desktop
+    symbol: SetSkipTaskbar
+    kind: func
+    domain: desktop_windows_and_menus
+    item: ItemWindow
+    guards: [desktop.CanSkipTaskbar, Env.CanSkipTaskbar]
+    targets:
+      ios: unsupported
+      android: unsupported
+      linux: partial
+      web: unsupported
+      tui: unsupported
+  - package: desktop
+    symbol: SetFullScreen
+    kind: func
+    domain: desktop_windows_and_menus
+    item: ItemWindow
+    guards: [desktop.CanFullScreen, Env.CanFullScreen]
+    targets:
+      ios: unsupported
+      android: unsupported
+      linux: supported
+      web: supported
+      tui: unsupported
+  - package: desktop
+    symbol: PopupMenu
+    kind: func
+    domain: desktop_windows_and_menus
+    item: ItemPopupMenu
+    targets:
+      ios: unsupported
+      android: supported
+      linux: supported
+      web: supported
+      tui: unsupported
+  - package: core
+    symbol: Scope
+    member: PopupMenu
+    kind: method
+    domain: desktop_windows_and_menus
+    item: ItemPopupMenu
+    targets:
+      ios: unsupported
+      android: supported
+      linux: supported
+      web: supported
+      tui: unsupported
+  - package: core
+    symbol: Scope
+    member: PopupMenuBelow
+    kind: method
+    domain: desktop_windows_and_menus
+    item: ItemPopupMenu
+    targets:
+      ios: unsupported
+      android: supported
+      linux: supported
+      web: supported
+      tui: unsupported
+  - package: base
+    symbol: MenuButton
+    kind: type
+    domain: desktop_windows_and_menus
+    item: ItemViewMenu
+    targets:
+      macos: supported
+      ios: supported
+      android: supported
+      windows: supported
+      linux: supported
+      web: supported
+      tui: unsupported
+
+  # --- files_clipboard_and_drag ---
+  - package: desktop
+    symbol: QuickLook
+    kind: func
+    domain: files_clipboard_and_drag
+    item: ItemQuickLook
+    guards: [desktop.CanQuickLook, Env.CanQuickLook]
+    targets:
+      ios: supported
+      android: unsupported
+      windows: unsupported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: QuickLook
+    kind: method
+    domain: files_clipboard_and_drag
+    item: ItemQuickLook
+    guards: [desktop.CanQuickLook, Env.CanQuickLook]
+    targets:
+      ios: supported
+      android: unsupported
+      windows: unsupported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: PickScreenColor
+    kind: method
+    domain: files_clipboard_and_drag
+    item: ItemPickScreenColor
+    guards: [Env.CanPickScreenColor]
+    targets:
+      ios: unsupported
+      android: unsupported
+      linux: partial
+      web: partial
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: base
+    symbol: ColorEyeDropper
+    kind: type
+    domain: files_clipboard_and_drag
+    item: ItemPickScreenColor
+    guards: [Env.CanPickScreenColor]
+    targets:
+      ios: unsupported
+      android: unsupported
+      linux: partial
+      web: partial
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: desktop
+    symbol: RevealFile
+    kind: func
+    domain: files_clipboard_and_drag
+    item: ItemRevealFile
+    guards: [desktop.IsAvailable, Env.Desktop]
+    targets:
+      ios: unsupported
+      android: unsupported
+      linux: supported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: RevealFile
+    kind: method
+    domain: files_clipboard_and_drag
+    item: ItemRevealFile
+    guards: [desktop.IsAvailable, Env.Desktop]
+    targets:
+      ios: unsupported
+      android: unsupported
+      linux: supported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: desktop
+    symbol: TrashFile
+    kind: func
+    domain: files_clipboard_and_drag
+    item: ItemTrashFile
+    guards: [desktop.IsAvailable, Env.Desktop]
+    targets:
+      ios: unsupported
+      android: unsupported
+      linux: supported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: TrashFile
+    kind: method
+    domain: files_clipboard_and_drag
+    item: ItemTrashFile
+    guards: [desktop.IsAvailable, Env.Desktop]
+    targets:
+      ios: unsupported
+      android: unsupported
+      linux: supported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: desktop
+    symbol: AddRecentFile
+    kind: func
+    domain: files_clipboard_and_drag
+    item: ItemRecentFile
+    guards: [desktop.IsAvailable, Env.Desktop]
+    targets:
+      ios: unsupported
+      android: unsupported
+      linux: supported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: ChooseSaveDestination
+    kind: method
+    domain: files_clipboard_and_drag
+    item: ItemSaveFile
+    guards: [desktop.IsAvailable, Env.Desktop]
+    targets:
+      ios: unsupported
+      android: unsupported
+      linux: supported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: desktop
+    symbol: UserDir
+    kind: func
+    domain: files_clipboard_and_drag
+    guards: [desktop.IsAvailable, Env.Desktop]
+    targets:
+      ios: unsupported
+      android: unsupported
+      linux: supported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: UserDir
+    kind: method
+    domain: files_clipboard_and_drag
+    guards: [desktop.IsAvailable, Env.Desktop]
+    targets:
+      ios: unsupported
+      android: unsupported
+      linux: supported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: TakePhoto
+    kind: method
+    domain: files_clipboard_and_drag
+    item: ItemTakePhoto
+    guards: [Env.CanTakePhoto]
+    targets:
+      macos: unsupported
+      ios: supported
+      android: supported
+      windows: unsupported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+      miniprogram: partial
+      minigame: unsupported
+      harmonyos: supported
+  - package: core
+    symbol: Scope
+    member: ScanCode
+    kind: method
+    domain: files_clipboard_and_drag
+    item: ItemScanCode
+    guards: [Env.CanScanCode]
+    targets:
+      macos: unsupported
+      ios: supported
+      android: supported
+      windows: unsupported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: mobile
+    symbol: SavePhoto
+    kind: func
+    domain: files_clipboard_and_drag
+    item: ItemSavePhoto
+    guards: [mobile.IsAvailable]
+    targets:
+      macos: unsupported
+      ios: supported
+      android: supported
+      windows: unsupported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: SavePhoto
+    kind: method
+    domain: files_clipboard_and_drag
+    item: ItemSavePhoto
+    guards: [mobile.IsAvailable]
+    targets:
+      macos: unsupported
+      ios: supported
+      android: supported
+      windows: unsupported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: mobile
+    symbol: SaveVideo
+    kind: func
+    domain: files_clipboard_and_drag
+    item: ItemSaveVideo
+    guards: [mobile.IsAvailable]
+    targets:
+      macos: unsupported
+      ios: supported
+      android: supported
+      windows: unsupported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: SaveVideo
+    kind: method
+    domain: files_clipboard_and_drag
+    item: ItemSaveVideo
+    guards: [mobile.IsAvailable]
+    targets:
+      macos: unsupported
+      ios: supported
+      android: supported
+      windows: unsupported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: ReadPrimarySelection
+    kind: method
+    domain: files_clipboard_and_drag
+    item: ItemReadClipboard
+    guards: [Env.PrimarySelection]
+    targets:
+      macos: unsupported
+      ios: unsupported
+      android: unsupported
+      windows: unsupported
+      linux: supported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: SetPrimarySelection
+    kind: method
+    domain: files_clipboard_and_drag
+    item: ItemSetClipboard
+    guards: [Env.PrimarySelection]
+    targets:
+      macos: unsupported
+      ios: unsupported
+      android: unsupported
+      windows: unsupported
+      linux: supported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: WriteClipboardFiles
+    kind: method
+    domain: files_clipboard_and_drag
+    item: ItemSetClipboardFiles
+    guards: [desktop.IsAvailable, Env.Desktop]
+    targets:
+      ios: unsupported
+      android: unsupported
+      linux: supported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: ReadClipboardFiles
+    kind: method
+    domain: files_clipboard_and_drag
+    item: ItemReadClipboard
+    guards: [desktop.IsAvailable, Env.Desktop]
+    targets:
+      ios: unsupported
+      android: unsupported
+      linux: supported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: WriteClipboardItems
+    kind: method
+    domain: files_clipboard_and_drag
+    item: ItemSetClipboardItems
+    targets:
+      ios: unsupported
+      android: unsupported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: ReadClipboardItems
+    kind: method
+    domain: files_clipboard_and_drag
+    item: ItemReadClipboard
+    targets:
+      ios: unsupported
+      android: unsupported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: PickFiles
+    kind: method
+    domain: files_clipboard_and_drag
+    item: ItemPickFiles
+    targets:
+      ios: supported
+      android: supported
+      linux: supported
+      web: partial
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: supported
+  - package: core
+    symbol: Scope
+    member: PickDirectories
+    kind: method
+    domain: files_clipboard_and_drag
+    item: ItemPickDirectories
+    targets:
+      ios: supported
+      android: supported
+      linux: supported
+      web: partial
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: SaveFile
+    kind: method
+    domain: files_clipboard_and_drag
+    item: ItemSaveFile
+    targets:
+      ios: supported
+      android: supported
+      linux: supported
+      web: partial
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: supported
+  - package: core
+    symbol: Scope
+    member: Share
+    kind: method
+    domain: files_clipboard_and_drag
+    item: ItemShare
+    targets:
+      ios: supported
+      android: supported
+      linux: unsupported
+      web: partial
+      tui: unsupported
+      miniprogram: partial
+      minigame: unsupported
+      harmonyos: supported
+
+  # --- gestures_and_input ---
+  - package: desktop
+    symbol: StartDrag
+    kind: func
+    domain: gestures_and_input
+    item: ItemStartDrag
+    guards: [desktop.CanStartDrag, Scope.CanStartDrag, Env.CanStartDrag]
+    targets:
+      ios: unsupported
+      tvos: unsupported
+      watchos: unsupported
+      android: unsupported
+      linux: supported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: StartDrag
+    kind: method
+    domain: gestures_and_input
+    item: ItemStartDrag
+    guards: [desktop.CanStartDrag, Scope.CanStartDrag, Env.CanStartDrag]
+    targets:
+      ios: unsupported
+      tvos: unsupported
+      watchos: unsupported
+      android: unsupported
+      linux: supported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: desktop
+    symbol: RegisterHotKey
+    kind: func
+    domain: gestures_and_input
+    item: ItemHotKeys
+    guards: [desktop.IsAvailable, Env.Desktop]
+    targets:
+      ios: unsupported
+      tvos: unsupported
+      watchos: unsupported
+      android: unsupported
+      linux: supported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: RegisterHotKey
+    kind: method
+    domain: gestures_and_input
+    item: ItemHotKeys
+    guards: [desktop.IsAvailable, Env.Desktop]
+    targets:
+      ios: unsupported
+      tvos: unsupported
+      watchos: unsupported
+      android: unsupported
+      linux: supported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: desktop
+    symbol: WatchPointer
+    kind: func
+    domain: gestures_and_input
+    item: ItemWatchPointer
+    guards: [desktop.CanWatchPointer, Scope.CanWatchPointer]
+    targets:
+      ios: unsupported
+      tvos: unsupported
+      watchos: unsupported
+      android: unsupported
+      linux: partial
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: WatchPointer
+    kind: method
+    domain: gestures_and_input
+    item: ItemWatchPointer
+    guards: [desktop.CanWatchPointer, Scope.CanWatchPointer]
+    targets:
+      ios: unsupported
+      tvos: unsupported
+      watchos: unsupported
+      android: unsupported
+      linux: partial
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: desktop
+    symbol: CursorPoint
+    kind: func
+    domain: gestures_and_input
+    item: ItemCursorPoint
+    guards: [desktop.CanWatchPointer, Scope.CanWatchPointer]
+    targets:
+      ios: unsupported
+      tvos: unsupported
+      watchos: unsupported
+      android: unsupported
+      linux: partial
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: CursorPoint
+    kind: method
+    domain: gestures_and_input
+    item: ItemCursorPoint
+    guards: [desktop.CanWatchPointer, Scope.CanWatchPointer]
+    targets:
+      ios: unsupported
+      tvos: unsupported
+      watchos: unsupported
+      android: unsupported
+      linux: partial
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: desktop
+    symbol: IdleTime
+    kind: func
+    domain: gestures_and_input
+    item: ItemIdleTime
+    guards: [desktop.CanReadIdleTime, Scope.CanReadIdleTime]
+    targets:
+      ios: unsupported
+      tvos: unsupported
+      watchos: unsupported
+      android: unsupported
+      linux: partial
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: desktop
+    symbol: WatchIdle
+    kind: func
+    domain: gestures_and_input
+    item: ItemIdleTime
+    guards: [desktop.CanReadIdleTime, Scope.CanReadIdleTime]
+    targets:
+      ios: unsupported
+      tvos: unsupported
+      watchos: unsupported
+      android: unsupported
+      linux: partial
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: IdleTime
+    kind: method
+    domain: gestures_and_input
+    item: ItemIdleTime
+    guards: [desktop.CanReadIdleTime, Scope.CanReadIdleTime]
+    targets:
+      ios: unsupported
+      tvos: unsupported
+      watchos: unsupported
+      android: unsupported
+      linux: partial
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Ref
+    member: LockPointer
+    kind: method
+    domain: gestures_and_input
+    item: ItemPointerLock
+    guards: [Env.CanLockPointer]
+    targets:
+      ios: unsupported
+      tvos: unsupported
+      watchos: unsupported
+      android: unsupported
+      linux: supported
+      web: supported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: mobile
+    symbol: PlayHaptic
+    kind: func
+    domain: gestures_and_input
+    item: ItemHaptic
+    guards: [mobile.IsAvailable]
+    targets:
+      tvos: unsupported
+      watchos: partial
+      windows: unsupported
+      linux: unsupported
+      web: partial
+      tui: unsupported
+      miniprogram: partial
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: PlayHaptic
+    kind: method
+    domain: gestures_and_input
+    item: ItemHaptic
+    guards: [mobile.IsAvailable]
+    targets:
+      tvos: unsupported
+      watchos: partial
+      windows: unsupported
+      linux: unsupported
+      web: partial
+      tui: unsupported
+      miniprogram: partial
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: mobile
+    symbol: PlayHapticPattern
+    kind: func
+    domain: gestures_and_input
+    item: ItemHapticPattern
+    guards: [Env.CanPlayHapticPattern, mobile.IsAvailable]
+    targets:
+      macos: unsupported
+      tvos: unsupported
+      watchos: unsupported
+      windows: unsupported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: PlayHapticPattern
+    kind: method
+    domain: gestures_and_input
+    item: ItemHapticPattern
+    guards: [Env.CanPlayHapticPattern, mobile.IsAvailable]
+    targets:
+      macos: unsupported
+      tvos: unsupported
+      watchos: unsupported
+      windows: unsupported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: mobile
+    symbol: DeferSystemGestures
+    kind: func
+    domain: gestures_and_input
+    item: ItemSystemGestures
+    guards: [mobile.IsAvailable]
+    targets:
+      macos: unsupported
+      tvos: unsupported
+      watchos: unsupported
+      windows: unsupported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: DeferSystemGestures
+    kind: method
+    domain: gestures_and_input
+    item: ItemSystemGestures
+    guards: [mobile.IsAvailable]
+    targets:
+      macos: unsupported
+      tvos: unsupported
+      watchos: unsupported
+      windows: unsupported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: base
+    symbol: ShortcutInput
+    kind: type
+    domain: gestures_and_input
+    item: ItemKeymap
+    guards: [Env.HardwareKeyboard]
+    targets:
+      ios: partial
+      tvos: partial
+      watchos: unsupported
+      android: partial
+      linux: supported
+      web: supported
+      tui: supported
+      miniprogram: unsupported
+      minigame: partial
+      harmonyos: partial
+  - package: ui
+    symbol: ShortcutInput
+    kind: type
+    domain: gestures_and_input
+    item: ItemKeymap
+    guards: [Env.HardwareKeyboard]
+    targets:
+      ios: partial
+      tvos: partial
+      watchos: unsupported
+      android: partial
+      linux: supported
+      web: supported
+      tui: supported
+      miniprogram: unsupported
+      minigame: partial
+      harmonyos: partial
+
+  # --- text_and_ime ---
+  - package: desktop
+    symbol: LookUp
+    kind: func
+    domain: text_and_ime
+    item: ItemLookUp
+    guards: [desktop.CanLookUp, Env.CanLookUp]
+    targets:
+      tvos: unsupported
+      watchos: unsupported
+      android: unsupported
+      windows: unsupported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: LookUp
+    kind: method
+    domain: text_and_ime
+    item: ItemLookUp
+    guards: [desktop.CanLookUp, Env.CanLookUp]
+    targets:
+      tvos: unsupported
+      watchos: unsupported
+      android: unsupported
+      windows: unsupported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: SelectInputSource
+    kind: method
+    domain: text_and_ime
+    item: ItemInputSource
+    targets:
+      ios: unsupported
+      tvos: unsupported
+      watchos: unsupported
+      android: unsupported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: RestoreInputSource
+    kind: method
+    domain: text_and_ime
+    item: ItemInputSource
+    targets:
+      ios: unsupported
+      tvos: unsupported
+      watchos: unsupported
+      android: unsupported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Ref
+    member: OpenEditMenu
+    kind: method
+    domain: text_and_ime
+    item: ItemEditMenu
+    targets:
+      macos: unsupported
+      tvos: unsupported
+      watchos: unsupported
+      windows: unsupported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Ref
+    member: ShowTextLoupe
+    kind: method
+    domain: text_and_ime
+    item: ItemTextLoupe
+    targets:
+      macos: unsupported
+      tvos: unsupported
+      watchos: unsupported
+      windows: unsupported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: View
+    member: SelectionActions
+    kind: field
+    domain: text_and_ime
+    item: ItemEditMenu
+    targets:
+      tvos: unsupported
+      watchos: unsupported
+      windows: unsupported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: View
+    member: SelectionActionsFunc
+    kind: field
+    domain: text_and_ime
+    item: ItemEditMenu
+    targets:
+      tvos: unsupported
+      watchos: unsupported
+      windows: unsupported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+
+  # --- system_services ---
+  - package: core
+    symbol: AlertConfig
+    member: Input
+    kind: field
+    domain: system_services
+    item: ItemAlert
+    targets:
+      tvos: supported
+      watchos: unsupported
+      android: supported
+      windows: supported
+      linux: supported
+      web: supported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: base
+    symbol: AlertDialog
+    member: Input
+    kind: field
+    domain: system_services
+    item: ItemAlert
+    targets:
+      tvos: supported
+      watchos: unsupported
+      android: supported
+      windows: supported
+      linux: supported
+      web: supported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: SignInWithApple
+    kind: method
+    domain: system_services
+    item: ItemSignInWithApple
+    guards: [Env.CanSignInWithApple]
+    targets:
+      tvos: supported
+      watchos: unsupported
+      android: unsupported
+      windows: unsupported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: AppleCredentialState
+    kind: method
+    domain: system_services
+    item: ItemAppleCredentialState
+    guards: [Env.CanSignInWithApple]
+    targets:
+      tvos: supported
+      watchos: unsupported
+      android: unsupported
+      windows: unsupported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: SignInMiniProgram
+    kind: method
+    domain: system_services
+    item: ItemMiniProgramSignIn
+    guards: [Env.CanSignInMiniProgram]
+    targets:
+      macos: unsupported
+      ios: unsupported
+      tvos: unsupported
+      watchos: unsupported
+      android: unsupported
+      windows: unsupported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+      miniprogram: supported
+      minigame: supported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: Purchase
+    kind: method
+    domain: system_services
+    item: ItemPurchase
+    guards: [Env.CanPurchase]
+    targets:
+      tvos: supported
+      watchos: unsupported
+      android: unsupported
+      windows: unsupported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: Products
+    kind: method
+    domain: system_services
+    item: ItemPurchase
+    guards: [Env.CanPurchase]
+    targets:
+      tvos: supported
+      watchos: unsupported
+      android: unsupported
+      windows: unsupported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: CurrentEntitlements
+    kind: method
+    domain: system_services
+    item: ItemPurchase
+    guards: [Env.CanPurchase]
+    targets:
+      tvos: supported
+      watchos: unsupported
+      android: unsupported
+      windows: unsupported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: AuthenticateBiometric
+    kind: method
+    domain: system_services
+    item: ItemBiometricAuthenticate
+    targets:
+      tvos: unsupported
+      watchos: unsupported
+      android: supported
+      windows: supported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: supported
+  - package: core
+    symbol: Scope
+    member: BiometricAvailability
+    kind: method
+    domain: system_services
+    item: ItemBiometricAvailability
+    targets:
+      tvos: unsupported
+      watchos: unsupported
+      android: supported
+      windows: supported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: supported
+  - package: core
+    symbol: Scope
+    member: ShowNotification
+    kind: method
+    domain: system_services
+    item: ItemShowNotification
+    targets:
+      tvos: unsupported
+      watchos: supported
+      android: supported
+      windows: supported
+      linux: supported
+      web: partial
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: supported
+  - package: core
+    symbol: Scope
+    member: RequestNotificationPermission
+    kind: method
+    domain: system_services
+    item: ItemNotificationPermission
+    targets:
+      tvos: unsupported
+      watchos: supported
+      android: supported
+      windows: supported
+      linux: supported
+      web: partial
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: supported
+  - package: core
+    symbol: Scope
+    member: SetBadge
+    kind: method
+    domain: system_services
+    item: ItemBadge
+    targets:
+      tvos: unsupported
+      watchos: supported
+      android: supported
+      windows: supported
+      linux: supported
+      web: partial
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: supported
+  - package: core
+    symbol: Notification
+    member: Icon
+    kind: field
+    domain: system_services
+    item: ItemShowNotification
+    guards: [Env.CanNotificationIcon]
+    targets:
+      macos: partial
+      ios: partial
+      tvos: unsupported
+      watchos: partial
+      android: supported
+      windows: supported
+      linux: supported
+      web: supported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Notification
+    member: Image
+    kind: field
+    domain: system_services
+    item: ItemShowNotification
+    guards: [Env.CanNotificationImage]
+    targets:
+      tvos: unsupported
+      watchos: supported
+      android: supported
+      windows: supported
+      linux: unsupported
+      web: supported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: AdvertiseService
+    kind: method
+    domain: system_services
+    item: ItemDiscovery
+    guards: [Env.CanDiscoverServices]
+    targets:
+      tvos: supported
+      watchos: unsupported
+      android: supported
+      windows: supported
+      linux: supported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: BrowseServices
+    kind: method
+    domain: system_services
+    item: ItemDiscovery
+    guards: [Env.CanDiscoverServices]
+    targets:
+      tvos: supported
+      watchos: unsupported
+      android: supported
+      windows: supported
+      linux: supported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: DiskSpace
+    kind: method
+    domain: system_services
+    item: ItemDiskSpace
+    targets:
+      tvos: supported
+      watchos: unsupported
+      android: supported
+      windows: supported
+      linux: supported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: supported
+  - package: core
+    symbol: Scope
+    member: RequestReview
+    kind: method
+    domain: system_services
+    item: ItemRequestReview
+    guards: [Env.CanRequestReview]
+    targets:
+      tvos: unsupported
+      watchos: unsupported
+      android: supported
+      windows: unsupported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: RequestAgeRange
+    kind: func
+    domain: system_services
+    item: ItemAgeRange
+    guards: [Env.CanRequestAgeRange]
+    targets:
+      macos: unsupported
+      tvos: unsupported
+      watchos: unsupported
+      android: supported
+      windows: unsupported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: mobile
+    symbol: InstallPackage
+    kind: func
+    domain: system_services
+    item: ItemInstallPackage
+    targets:
+      macos: unsupported
+      ios: unsupported
+      tvos: unsupported
+      watchos: unsupported
+      android: supported
+      windows: unsupported
+      linux: supported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: supported
+  - package: core
+    symbol: Scope
+    member: InstallPackage
+    kind: method
+    domain: system_services
+    item: ItemInstallPackage
+    targets:
+      macos: unsupported
+      ios: unsupported
+      tvos: unsupported
+      watchos: unsupported
+      android: supported
+      windows: unsupported
+      linux: supported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: supported
+  - package: mobile
+    symbol: OpenOverlay
+    kind: func
+    domain: desktop_windows_and_menus
+    item: ItemOpenSurface
+    targets:
+      macos: unsupported
+      ios: unsupported
+      android: supported
+      windows: unsupported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+  - package: core
+    symbol: Scope
+    member: OpenOverlay
+    kind: method
+    domain: desktop_windows_and_menus
+    item: ItemOpenSurface
+    targets:
+      macos: unsupported
+      ios: unsupported
+      android: supported
+      windows: unsupported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+  - package: mobile
+    symbol: OverlayPermission
+    kind: func
+    domain: system_services
+    item: ItemOverlayPermission
+    targets:
+      macos: unsupported
+      ios: unsupported
+      tvos: unsupported
+      watchos: unsupported
+      android: supported
+      windows: unsupported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: mobile
+    symbol: RequestOverlayPermission
+    kind: func
+    domain: system_services
+    item: ItemOverlayPermission
+    targets:
+      macos: unsupported
+      ios: unsupported
+      tvos: unsupported
+      watchos: unsupported
+      android: supported
+      windows: unsupported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: WatchMotion
+    kind: method
+    domain: system_services
+    item: ItemSensor
+    targets:
+      macos: unsupported
+      tvos: unsupported
+      watchos: unsupported
+      android: supported
+      windows: unsupported
+      linux: unsupported
+      web: partial
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: WatchSteps
+    kind: method
+    domain: system_services
+    item: ItemSensor
+    targets:
+      macos: unsupported
+      tvos: unsupported
+      watchos: unsupported
+      android: supported
+      windows: unsupported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: WatchActivity
+    kind: method
+    domain: system_services
+    item: ItemSensor
+    targets:
+      macos: unsupported
+      tvos: unsupported
+      watchos: unsupported
+      android: supported
+      windows: unsupported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: WatchPressure
+    kind: method
+    domain: system_services
+    item: ItemSensor
+    targets:
+      macos: unsupported
+      tvos: unsupported
+      watchos: unsupported
+      android: supported
+      windows: unsupported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: HoldBackgroundTime
+    kind: method
+    domain: system_services
+    item: ItemHoldBackgroundTime
+    targets:
+      tvos: supported
+      watchos: unsupported
+      android: supported
+      windows: unsupported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: CheckForUpdates
+    kind: method
+    domain: system_services
+    item: ItemCheckForUpdates
+    targets:
+      tvos: unsupported
+      watchos: unsupported
+      android: supported
+      windows: supported
+      linux: supported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: supported
+  - package: core
+    symbol: Scope
+    member: AuthSession
+    kind: method
+    domain: system_services
+    item: ItemAuthSession
+    targets:
+      tvos: unsupported
+      watchos: supported
+      android: supported
+      windows: supported
+      linux: supported
+      web: supported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+
+  # --- mount_lifecycle ---
+  - package: core
+    symbol: Native
+    kind: type
+    domain: mount_lifecycle
+    view_kind: KindNative
+    targets:
+      tvos: supported
+      watchos: unsupported
+      tui: partial
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: partial
+  - package: mobile
+    symbol: ShowAppClipOverlay
+    kind: func
+    domain: mount_lifecycle
+    item: ItemAppClipOverlay
+    guards: [mobile.IsAppClip, Env.AppClip]
+    targets:
+      macos: unsupported
+      tvos: unsupported
+      watchos: unsupported
+      android: unsupported
+      windows: unsupported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: ShowAppClipOverlay
+    kind: method
+    domain: mount_lifecycle
+    item: ItemAppClipOverlay
+    guards: [mobile.IsAppClip, Env.AppClip]
+    targets:
+      macos: unsupported
+      tvos: unsupported
+      watchos: unsupported
+      android: unsupported
+      windows: unsupported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: SetStatusBar
+    kind: method
+    domain: mount_lifecycle
+    item: ItemStatusBar
+    guards: [mobile.IsAvailable]
+    targets:
+      macos: unsupported
+      tvos: unsupported
+      watchos: unsupported
+      windows: unsupported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: RequestOrientation
+    kind: method
+    domain: mount_lifecycle
+    item: ItemOrientation
+    guards: [mobile.IsAvailable]
+    targets:
+      macos: unsupported
+      tvos: unsupported
+      watchos: unsupported
+      windows: unsupported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: BindWebHead
+    kind: method
+    domain: mount_lifecycle
+    item: ItemPageHead
+    targets:
+      macos: unsupported
+      ios: unsupported
+      tvos: unsupported
+      watchos: unsupported
+      android: unsupported
+      windows: unsupported
+      linux: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: mobile
+    symbol: TabBar
+    kind: type
+    domain: mount_lifecycle
+    guards: [mobile.IsAvailable]
+    targets:
+      macos: unsupported
+      tvos: supported
+      watchos: unsupported
+      windows: unsupported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+
+  # --- clipping_and_scroll ---
+  - package: core
+    symbol: Ref
+    member: ZoomTo
+    kind: method
+    domain: clipping_and_scroll
+    item: ItemZoomTo
+    targets:
+      tvos: unsupported
+      watchos: unsupported
+      tui: unsupported
+      miniprogram: partial
+      harmonyos: partial
+
+  # --- accessibility ---
+  - package: core
+    symbol: Scope
+    member: Announce
+    kind: method
+    domain: accessibility
+    item: ItemAnnounce
+    targets:
+      watchos: unsupported
+      tui: fallback
+      miniprogram: supported
+      minigame: fallback
+      harmonyos: supported
+  - package: core
+    symbol: Ref
+    member: SetAccessibilityFocus
+    kind: method
+    domain: accessibility
+    item: ItemAccessibilityFocus
+    targets:
+      watchos: unsupported
+      tui: fallback
+      miniprogram: unsupported
+      minigame: fallback
+      harmonyos: unsupported
+  - package: core
+    symbol: Ref
+    member: SetAccessibilityFocusNode
+    kind: method
+    domain: accessibility
+    item: ItemAccessibilityFocus
+    targets:
+      watchos: unsupported
+      tui: fallback
+      miniprogram: unsupported
+      minigame: fallback
+      harmonyos: unsupported

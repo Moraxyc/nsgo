@@ -17,7 +17,7 @@ type OutputRoute = core.AudioOutputRoute
 const (
 	// OutputRouteDefault lets the system pick the route (wired headset, Bluetooth headset, or earpiece during a voice call).
 	OutputRouteDefault = core.AudioOutputRouteDefault
-	// OutputRouteSpeaker routes voice-call audio to the built-in loudspeaker.
+	// OutputRouteSpeaker routes voice-call audio to the built-in loudspeaker instead of the earpiece. A connected wired, USB or Bluetooth headset goes before it, also one that connects during the call.
 	OutputRouteSpeaker = core.AudioOutputRouteSpeaker
 	// OutputRouteEarpiece routes voice-call audio to the built-in earpiece/receiver.
 	OutputRouteEarpiece = core.AudioOutputRouteEarpiece
@@ -36,7 +36,7 @@ var ErrRouteUnsupported = core.ErrAudioRouteUnsupported
 
 // NewOutput opens a paused stream on macOS, iOS, Android, Windows, Linux and the web. Start begins pulling samples. Other targets return ErrUnsupported.
 //
-// It returns once the device is open, and nothing else runs on the engine's goroutine until then. That usually takes some milliseconds, but a sleeping or Bluetooth output can take seconds. On Linux it waits 8 seconds at most, finding the Device included, then returns an error that says the output did not answer; other targets have no limit of their own.
+// It returns once the device is open, and nothing else runs on the engine's goroutine until then. That usually takes some milliseconds, but a sleeping or Bluetooth output can take seconds. On Linux, macOS, iOS and Windows it waits 8 seconds at most, finding the Device included, then returns an error that says the output did not answer.
 func NewOutput(cx *core.Scope, opts OutputConfig) (*Output, error) {
 	return cx.NewAudioOutput(opts)
 }
@@ -53,9 +53,9 @@ func OnOutputDevicesChange(cx *core.Scope, fn func([]OutputDevice)) {
 	cx.OnAudioOutputDevicesChange(fn)
 }
 
-// SetOutputDevice selects the preferred output device ID for the engine's sounds and players ("" resets to the system default). Unknown IDs fail with ErrNoDevice.
+// SetOutputDevice selects the preferred output device ID for the engine's sounds and players ("" resets to the system default). Unknown IDs fail with ErrNoDevice. Sounds and players that already play move to it. Videos stay on the system default, as does NewOutput without a Device.
 //
-// On Linux it changes nothing and returns another error if the sound server does not list its devices within 3 seconds.
+// On Linux it changes nothing and returns another error if the sound server does not list its devices within 3 seconds, or if GStreamer lacks the pulsesink element.
 func SetOutputDevice(cx *core.Scope, deviceID string) error {
 	return cx.SetAudioOutputDevice(deviceID)
 }

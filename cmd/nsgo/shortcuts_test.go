@@ -93,7 +93,7 @@ func TestDesktopShortcutsLdflagsAndLinuxDesktopActions(t *testing.T) {
 		t.Fatalf("decoded staticShortcuts = %+v", gotWire)
 	}
 
-	// Verify Linux .desktop Actions= and [Desktop Action <id>] sections across packaged and Flatpak forms.
+	// Verify Linux .desktop Actions= and [Desktop Action <id>] sections across packaged and staged forms.
 	entryBytes, err := p.linuxDesktopEntry("/opt/notes/Notes", nil)
 	if err != nil {
 		t.Fatalf("linuxDesktopEntry: %v", err)
@@ -114,19 +114,8 @@ func TestDesktopShortcutsLdflagsAndLinuxDesktopActions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("staged linuxDesktopEntry: %v", err)
 	}
-	flatpak := string(flatpakExportedDesktop(stagedBytes, p.ID, "x86_64", "Notes"))
-	for _, want := range []string{
-		"Actions=shortcut-1;notes-new;notes-new-2;\nX-Flatpak=dev.example.notes\n\n[Desktop Action shortcut-1]\n",
-		`Exec=/usr/bin/flatpak run --branch=stable --arch=x86_64 "--command=Notes" dev.example.notes "--nsgo-shortcut=notes://new?title=hello%%20world&blank=1"`,
-		`Exec=/usr/bin/flatpak run --branch=stable --arch=x86_64 "--command=Notes" dev.example.notes "--nsgo-shortcut=notes://draft"`,
-	} {
-		if !strings.Contains(flatpak, want) {
-			t.Errorf("Flatpak exported .desktop missing %q:\n%s", want, flatpak)
-		}
-	}
-
 	if validate, err := exec.LookPath("desktop-file-validate"); err == nil {
-		for name, content := range map[string]string{"deb": entry, "staged": string(stagedBytes), "flatpak": flatpak} {
+		for name, content := range map[string]string{"deb": entry, "staged": string(stagedBytes)} {
 			path := filepath.Join(t.TempDir(), p.ID+".desktop")
 			if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 				t.Fatal(err)

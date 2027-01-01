@@ -36,10 +36,13 @@ class CoverCheck {
         }
     }
     static class Bitmap {
-        int density;
+        int density, orientation;
         boolean prepared;
         void setDensity(int d) { density = d; }
         void prepareToDraw() { prepared = true; }
+    }
+    static class Upright {
+        static Bitmap turn(Bitmap b, int orientation) { b.orientation = orientation; return b; }
     }
     static class Decoded { int width, height; boolean reduced; }
     static class Encoded {
@@ -61,12 +64,20 @@ class CoverCheck {
     static void check(int w, int h, boolean cover, int sample, int from, int to, int density) throws IOException {
         Encoded source = new Encoded();
         Decoded result = new Decoded();
-        Bitmap bitmap = decode(source, 2, w, h, cover, result);
+        Bitmap bitmap = decode(source, 1, 2, w, h, cover, result);
         BitmapFactory.Options o = source.options;
         if (result.width != 720 || result.height != 1080 || o.inSampleSize != sample
                 || o.inDensity != from || o.inTargetDensity != to || bitmap.density != density
                 || result.reduced != (to != 0) || bitmap.prepared != result.reduced)
             throw new AssertionError("target " + w + "x" + h + " cover=" + cover);
+        // The same picture on its side in a view on its side asks the decoder for the same.
+        Encoded side = new Encoded();
+        Decoded turned = new Decoded();
+        bitmap = decode(side, 6, 2, h, w, cover, turned);
+        BitmapFactory.Options p = side.options;
+        if (turned.width != 1080 || turned.height != 720 || p.inSampleSize != sample || p.inDensity != from
+                || p.inTargetDensity != to || bitmap.density != density || bitmap.orientation != 6)
+            throw new AssertionError("turned target " + h + "x" + w + " cover=" + cover);
     }
     public static void main(String[] args) throws IOException {
         check(387, 580, true, 1, 720, 387, 172);
@@ -82,5 +93,5 @@ class CoverCheck {
             throw new AssertionError("restores");
         System.out.println("ok");
     }
-}`)
+}`, "Exif.java")
 }

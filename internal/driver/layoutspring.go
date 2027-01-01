@@ -94,36 +94,23 @@ func evalSpring1D(y0, v0, w0, zeta, t, eps float64) (y, v float64, settled bool)
 	return y, v, false
 }
 
-// springSettleDuration returns the time it takes a unit step from rest to settle under tr's spring physics.
-func (tr *LayoutTransition) springSettleDuration() time.Duration {
+// springSettleDuration returns the time it takes a unit step from rest to settle at eps under tr's spring physics.
+func (tr *LayoutTransition) springSettleDuration(eps float64) time.Duration {
 	respSec, zeta := tr.springParams()
 	w0 := 2 * math.Pi / respSec
-	var secs float64
-	switch {
-	case zeta < 1-springCritTol:
-		u1 := -math.Log(springUnitSettleEps * math.Sqrt(1-zeta*zeta))
-		const u2 = 9.23342
-		secs = min(u1, u2) / (zeta * w0)
-	case zeta <= 1+springCritTol:
-		const critU = 9.23342
-		secs = critU / w0
-	default:
-		s := math.Sqrt(zeta*zeta - 1)
-		r1 := -w0 / (zeta + s)
-		c1 := (zeta + s) / (2 * s)
-		hi := min(math.Log(c1/springUnitSettleEps)/(-r1), maxSpringSettle.Seconds())
-		lo := 0.0
-		for range 32 {
-			mid := (lo + hi) / 2
-			if _, _, ok := evalSpring1D(-1, 0, w0, zeta, mid, springUnitSettleEps); ok {
-				hi = mid
-			} else {
-				lo = mid
-			}
-		}
-		secs = hi
+	if _, _, ok := evalSpring1D(-1, 0, w0, zeta, 0, eps); ok {
+		return 0
 	}
-	secs = min(max(secs, 0), maxSpringSettle.Seconds())
+	lo, hi := 0.0, maxSpringSettle.Seconds()
+	for range 40 {
+		mid := (lo + hi) / 2
+		if _, _, ok := evalSpring1D(-1, 0, w0, zeta, mid, eps); ok {
+			hi = mid
+		} else {
+			lo = mid
+		}
+	}
+	secs := min(max(hi, 0), maxSpringSettle.Seconds())
 	return time.Duration(math.Ceil(secs * float64(time.Second)))
 }
 
@@ -131,6 +118,7 @@ func (tr *LayoutTransition) springSettleDuration() time.Duration {
 type LayoutMotion struct {
 	tr         LayoutTransition
 	start      time.Duration
+	at         time.Duration // when shown was evaluated
 	firstFrame bool
 	from       [4]float64
 	vel0       [4]float64
@@ -148,6 +136,7 @@ func StartLayoutMotion(from, to Bounds, tr LayoutTransition, now time.Duration) 
 	m := LayoutMotion{
 		tr:         tr,
 		start:      now,
+		at:         now,
 		firstFrame: !done && tr.Curve != LayoutKeyboard,
 		from:       fv,
 		to:         tv,
@@ -172,7 +161,7 @@ func (m *LayoutMotion) Retarget(to Bounds, tr LayoutTransition, now time.Duratio
 	}
 	m.to = boundsToVec(to)
 	m.tr = tr
-	m.start = now
+	m.start, m.at = now, now
 	m.shown = vecToBounds(m.from)
 	m.done = false
 	m.firstFrame = tr.Curve != LayoutKeyboard
@@ -197,6 +186,61 @@ func (m *LayoutMotion) Retarget(to Bounds, tr LayoutTransition, now time.Duratio
 		m.shown = to
 		m.done = true
 		m.firstFrame = false
+	}
+}
+
+// RedirectRest is the least of a timed curve that has to be left for Redirect to spread a change of target over it.
+const RedirectRest = 1e-3
+
+// Redirect gives m a new target frame without restarting it: it goes on from the frame it shows, on its own transition. A spring keeps its velocity and settles at to; a timed curve keeps its clock and ends when it would have. What stood flush against m and moves on the same transition stays flush, whether or not it was redirected too, as every view shows the same share of its change.
+func (m *LayoutMotion) Redirect(to Bounds) {
+	next := boundsToVec(to)
+	was := m.to
+	m.to = next
+	if m.done {
+		m.from, m.pos, m.shown = next, next, to
+		return
+	}
+	elapsed := m.at - m.start
+	if m.tr.Curve == LayoutSpring {
+		if elapsed > m.tr.Delay {
+			// The equation of motion has no clock, so a new start from the state it is in goes on as it would have.
+			m.from, m.vel0 = m.pos, m.vel
+			m.start = m.at - m.tr.Delay
+		}
+		return
+	}
+	p, _ := m.tr.At(elapsed)
+	rest := 1 - p
+	if rest < RedirectRest || m.tr.Overshoots() {
+		// Too little of the curve is left, or it goes past its end, which would throw the change far past too: the change lands at once and the rest of the motion goes on.
+		for i := range 4 {
+			m.from[i] += next[i] - was[i]
+			m.pos[i] += next[i] - was[i]
+		}
+		m.shown = vecToBounds(m.pos)
+		return
+	}
+	for i := range 4 {
+		m.from[i] = (m.pos[i] - next[i]*p) / rest
+	}
+}
+
+// Join redirects m to a new target frame to under tr, a timed curve that began at start, before the clock time now, as the software keyboard's does: m goes on from the frame it shows and reaches to when that curve ends. A target that changes again on the same curve is a Redirect.
+func (m *LayoutMotion) Join(to Bounds, tr LayoutTransition, start, now time.Duration) {
+	if !m.done && m.tr == tr && m.start == start {
+		m.Redirect(to)
+		return
+	}
+	m.Retarget(to, tr, now)
+	p, _ := tr.At(now - start)
+	if 1-p < RedirectRest {
+		m.from, m.pos, m.shown, m.done = m.to, m.to, to, true
+		return
+	}
+	m.start, m.firstFrame = start, false
+	for i := range 4 {
+		m.from[i] = (m.pos[i] - m.to[i]*p) / (1 - p)
 	}
 }
 
@@ -225,6 +269,7 @@ func (m *LayoutMotion) Step(now time.Duration) (Bounds, bool) {
 	if now > m.start {
 		m.firstFrame = false
 	}
+	m.at = now
 	elapsed := now - m.start
 	if m.tr.Curve == LayoutSpring {
 		if elapsed <= m.tr.Delay {
@@ -289,7 +334,13 @@ func (m *LayoutMotion) Velocity() [4]float64 { return m.vel }
 func (m *LayoutMotion) Done() bool { return m.done }
 
 // Deadline returns when m is expected to finish on its current start time.
-func (m *LayoutMotion) Deadline() time.Duration { return m.start + m.tr.End() }
+func (m *LayoutMotion) Deadline() time.Duration {
+	var d float64
+	for i := range 4 {
+		d = max(d, math.Abs(m.to[i]-m.from[i]))
+	}
+	return m.start + m.tr.EndFor(Points(d))
+}
 
 func boundsToVec(b Bounds) [4]float64 {
 	return [4]float64{float64(b.Origin.X), float64(b.Origin.Y), float64(b.Size.Width), float64(b.Size.Height)}

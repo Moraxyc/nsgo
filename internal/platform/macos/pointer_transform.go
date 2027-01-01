@@ -46,3 +46,22 @@ func (v *view) windowPoint(at apple.CGPoint) apple.CGPoint {
 	}
 	return apple.CGPoint{X: float64(local.X), Y: float64(local.Y)}
 }
+
+// outOfView maps a point of v into the window: windowPoint's inverse.
+func (v *view) outOfView(at apple.CGPoint) apple.CGPoint {
+	for {
+		x, y := v.pointerMatrix().Apply(at.X, at.Y)
+		at = apple.CGPoint{X: x, Y: y}
+		parent := v.up
+		if parent == nil {
+			return toWindow(v.native, at)
+		}
+		f := v.nativeFrame()
+		at.X += float64(f.Origin.X)
+		at.Y += float64(f.Origin.Y)
+		if !adopted(v) {
+			at = objc.Send[apple.CGPoint](parent.native, selConvertPoint, at, v.native.Send(selSuperview))
+		}
+		v = parent
+	}
+}

@@ -85,14 +85,58 @@ func TestRepairCode(t *testing.T) {
 func TestRepairMath(t *testing.T) {
 	checkRepair(t, [][2]string{
 		{"Formula $$x^2", "Formula $$x^2$$"},
+		{"Formula $${a+b}", "Formula $${a+b}$$"},
 		{"Inline $x^2", "Inline $x^2$"},
+		{"公式$x^2", "公式$x^2$"},
 		{"Costs $5 and more", "Costs $5 and more"},
 		{"$$\nx^2", "$$\nx^2"},
 		{"> $$\n> x **y", "> $$\n> x **y"},
 		{"$$\nx\n$$\nSo $y", "$$\nx\n$$\nSo $y$"},
 		{"Text $", "Text $"},
 		{"**bold $x", "**bold $x$**"},
+		// Single-dollar template interpolations and word-attached dollars stay literal.
+		{"Use ${task().id} here", "Use ${task().id} here"},
+		{"`testID={`task-progress-${task().id}`}` and `ui.Progress`", "`testID={`task-progress-${task().id}`}` and `ui.Progress`"},
+		{"Check foo$bar in code", "Check foo$bar in code"},
+		// An unclosed `$` before a code span must not close across the code span.
+		{"Set $HOME and `nsgo check`", "Set $HOME and `nsgo check`"},
+		{"Set $HOME and `nsgo", "Set $HOME and `nsgo`"},
+		{"**bold $HOME and `code`", "**bold $HOME and `code`**"},
+		// Already closed math before a code span stays intact.
+		{"Value $x^2$ and `code`", "Value $x^2$ and `code`"},
+		{"Set $HOME and `code` and $x^2", "Set $HOME and `code` and $x^2$"},
+		// Explicitly closed `${...}$` or word-attached `$...$` followed by punctuation or CJK stays closed.
+		{"Use ${a+b}$.", "Use ${a+b}$."},
+		{"Use ${a+b}$, and more", "Use ${a+b}$, and more"},
+		{"公式${a+b}$的", "公式${a+b}$的"},
+		{"Check foo$(a+1)$.", "Check foo$(a+1)$."},
+		{"Set $HOME and ${a+b}$.", "Set $HOME and ${a+b}$."},
 	})
+
+	// Explicit closed `${...}$` still parses as math even though streaming does
+	// not speculatively close `${...`, including before punctuation.
+	doc := ParseWith("Use ${a+b}$ here", Options{Streaming: true})
+	want := []Block{Paragraph{Content: []Inline{Text{"Use "}, Math{TeX: "{a+b}"}, Text{" here"}}}}
+	if !reflect.DeepEqual(doc.Blocks, want) {
+		t.Errorf("ParseWith(closed ${a+b}$) = %#v, want %#v", doc.Blocks, want)
+	}
+	docPunct := ParseWith("Use ${a+b}$.", Options{Streaming: true})
+	wantPunct := []Block{Paragraph{Content: []Inline{Text{"Use "}, Math{TeX: "{a+b}"}, Text{"."}}}}
+	if !reflect.DeepEqual(docPunct.Blocks, wantPunct) {
+		t.Errorf("ParseWith(closed ${a+b}$.) = %#v, want %#v", docPunct.Blocks, wantPunct)
+	}
+	if !isTableLineClean("| ${a+b}$. | ok |") {
+		t.Errorf("isTableLineClean(| ${a+b}$. | ok |) = false, want true")
+	}
+
+	// Regression: nested backticks with `${...}` and subsequent code spans must
+	// not swallow the rest of the paragraph into an inline Math node.
+	nested := "原因在于 `ProgressBar.TestID` 是静态 `string` 字段，而我们在 JSX 里写了 `testID={`task-progress-${task().id}`}`（之前 `ui.Progress` 也写了 `accessibilityLabel={task().name}`）；`nsgo-tsx` 看到静态字段读取了响应式 `task()`。"
+	streamDoc := ParseWith(nested, Options{Streaming: true})
+	plainDoc := ParseWith(nested, Options{Streaming: false})
+	if !reflect.DeepEqual(streamDoc, plainDoc) {
+		t.Errorf("streaming parse diverged from non-streaming:\n got %#v\nwant %#v", streamDoc, plainDoc)
+	}
 }
 
 func TestRepairTeX(t *testing.T) {

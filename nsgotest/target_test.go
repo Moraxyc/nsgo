@@ -312,6 +312,18 @@ func TestTargetPostsRunOnTheEngineAndSettleWhatTheyPost(t *testing.T) {
 	}
 }
 
+func TestTargetAdvanceRunsPostsInItsFirstFrame(t *testing.T) {
+	tg, _, _ := engineFixture(t)
+	tg.a.Clock = core.NewManualClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	var posted, seen atomic.Bool
+	tg.a.Clock.AfterFunc(time.Second, func() { seen.Store(posted.Load()) })
+	tg.a.Post(func() { posted.Store(true) })
+	tg.advance(2*time.Second, true)
+	if !seen.Load() {
+		t.Fatal("a timer a second later ran before the post")
+	}
+}
+
 func currentGoroutineForTest() uint64 {
 	var buf [64]byte
 	fields := strings.Fields(string(buf[:runtime.Stack(buf[:], false)]))
@@ -777,9 +789,8 @@ func TestAdvanceDeterministicFramesMatchHeadlessAndTarget(t *testing.T) {
 		shownX      core.Points
 	}
 
-	buildView := func(out *result, moveOut **core.Signal[bool], scopeOut **core.Scope) func(*core.Scope) core.Node {
+	buildView := func(out *result, moveOut **core.Signal[bool], box *core.Ref) func(*core.Scope) core.Node {
 		return func(cx *core.Scope) core.Node {
-			*scopeOut = cx
 			moved := core.NewSignal(cx, false)
 			*moveOut = moved
 
@@ -798,6 +809,7 @@ func TestAdvanceDeterministicFramesMatchHeadlessAndTarget(t *testing.T) {
 				Style: core.Style{Width: core.Pt(400), Height: core.Pt(200)},
 				Children: []core.Node{
 					core.View{
+						Ref:    box,
 						TestID: "box",
 						StyleFunc: func() core.Style {
 							left := core.Pt(0)
@@ -821,9 +833,9 @@ func TestAdvanceDeterministicFramesMatchHeadlessAndTarget(t *testing.T) {
 	// 1. Run headless baseline.
 	var headless result
 	var hMove *core.Signal[bool]
-	var hScope *core.Scope
-	hApp := Start(t, buildView(&headless, &hMove, &hScope), Clock(core.NewManualClock(t0)), Size(400, 200), ManualFrames())
-	hScope.AnimateLayout(core.LayoutAnimation{Update: &spring})
+	hBox := &core.Ref{}
+	hApp := Start(t, buildView(&headless, &hMove, hBox), Clock(core.NewManualClock(t0)), Size(400, 200), ManualFrames())
+	hBox.AnimateLayout(core.LayoutAnimation{Update: &spring})
 	hMove.Set(true)
 	hApp.Settle()
 	hApp.Advance(300 * time.Millisecond)
@@ -833,7 +845,7 @@ func TestAdvanceDeterministicFramesMatchHeadlessAndTarget(t *testing.T) {
 	// ManualClock + StepFrame + Observe (matching engine.Start + testhost).
 	var targeted result
 	var tMove *core.Signal[bool]
-	var tScope *core.Scope
+	tBox := &core.Ref{}
 	tClock := core.NewManualClock(t0)
 
 	tApp := &App{
@@ -868,7 +880,7 @@ func TestAdvanceDeterministicFramesMatchHeadlessAndTarget(t *testing.T) {
 		tree := core.NewTree(root, core.ApproxTextEngine{})
 		tree.SetViewPacing(false)
 		tree.Resize(driver.Size{Width: 400, Height: 200}, driver.Geometry{})
-		tree.Mount(buildView(&targeted, &tMove, &tScope))
+		tree.Mount(buildView(&targeted, &tMove, tBox))
 		if b := tree.Commit(); b != nil {
 			tg.observe(0, b)
 		}
@@ -922,7 +934,7 @@ func TestAdvanceDeterministicFramesMatchHeadlessAndTarget(t *testing.T) {
 	tg.drain()
 
 	queue <- engineCmd{fn: func() {
-		tScope.AnimateLayout(core.LayoutAnimation{Update: &spring})
+		tBox.AnimateLayout(core.LayoutAnimation{Update: &spring})
 		tMove.Set(true)
 	}}
 	syncEngine()

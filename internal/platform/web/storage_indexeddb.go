@@ -28,7 +28,19 @@ type indexedStorage struct {
 	mu      sync.Mutex
 	pending chan struct{}
 	closed  bool
+
+	// channel tells the app's other tabs which keys this one committed, as
+	// IndexedDB has no event of its own: an array of one key, or null for a
+	// cleared store. It carries no values: reports and commits can cross, so
+	// the tab told reads the key again.
+	channel   js.Value
+	listeners listeners
 }
+
+var (
+	_ driver.StorageBackendWithChanges = (*indexedStorage)(nil)
+	_ driver.StorageBackendWithErrors  = (*indexedStorage)(nil)
+)
 
 func newIndexedStorage(id string) *indexedStorage {
 	return &indexedStorage{name: "nsgo:" + webstorage.AppID(id), pending: make(chan struct{})}
@@ -61,14 +73,103 @@ func (b *indexedStorage) close() {
 	b.closed = true
 	db := b.db
 	b.db = js.Undefined()
+	channel := b.channel
+	b.channel = js.Undefined()
 	b.mu.Unlock()
+	b.listeners.release()
+	if channel.Truthy() {
+		channel.Call("close")
+	}
 	if db.Truthy() {
 		db.Call("close")
 	}
 }
 
+func (b *indexedStorage) Watch(changed func(keys ...string)) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return
+	}
+	watchPageRestored(&b.listeners, changed)
+	var err error
+	func() {
+		defer webstorage.Catch("BroadcastChannel", &err)
+		if api := webstorage.Global("BroadcastChannel"); api.Truthy() {
+			b.channel = api.New(b.name)
+		}
+	}()
+	if err != nil {
+		logging.Errorf("nsgo: the app's storage cannot follow other tabs: %v", err)
+	}
+	if !b.channel.Truthy() {
+		return
+	}
+	b.listeners.on(b.channel, "message", func(e js.Value) {
+		if keys := e.Get("data"); keys.Truthy() {
+			changed(keys.Index(0).String())
+		} else {
+			changed()
+		}
+	})
+}
+
+// announce tells the app's other tabs of the committed change c. Failing to
+// is not a failure of the change.
+func (b *indexedStorage) announce(c driver.StorageChange) {
+	b.mu.Lock()
+	channel := b.channel
+	b.mu.Unlock()
+	if !channel.Truthy() {
+		return
+	}
+	var err error
+	defer func() {
+		if err != nil {
+			logging.Errorf("nsgo: other tabs could not be told of a change to the app's storage: %v", err)
+		}
+	}()
+	defer webstorage.Catch("BroadcastChannel", &err)
+	if c.Op == driver.StorageClear {
+		channel.Call("postMessage", nil)
+	} else {
+		channel.Call("postMessage", []any{c.Key})
+	}
+}
+
+func (b *indexedStorage) Read(key string) (value string, ok bool, err error) {
+	defer webstorage.Catch("IndexedDB read", &err)
+	b.mu.Lock()
+	db := b.db
+	b.mu.Unlock()
+	if !db.Truthy() {
+		return "", false, fmt.Errorf("IndexedDB is closed")
+	}
+	tx := db.Call("transaction", indexedEntries, "readonly")
+	request := tx.Call("objectStore", indexedEntries).Call("get", key)
+	b.beginWait()
+	defer b.endWait()
+	if err := waitIndexedTransaction(tx); err != nil {
+		return "", false, err
+	}
+	v := request.Get("result")
+	if v.IsUndefined() {
+		return "", false, nil
+	}
+	return v.String(), true, nil
+}
+
 func (b *indexedStorage) Load() (entries map[string]string, err error) {
 	defer webstorage.Catch("IndexedDB load", &err)
+	b.mu.Lock()
+	db := b.db
+	b.mu.Unlock()
+	if db.Truthy() {
+		// Loading again after other tabs' changes.
+		b.beginWait()
+		defer b.endWait()
+		return loadIndexedEntries(db)
+	}
 	api := webstorage.Global("indexedDB")
 	if !api.Truthy() {
 		return nil, fmt.Errorf("IndexedDB is unavailable")
@@ -76,7 +177,7 @@ func (b *indexedStorage) Load() (entries map[string]string, err error) {
 	request := api.Call("open", b.name)
 	b.beginWait()
 	defer b.endWait()
-	db, err := openIndexedStorage(request)
+	db, err = openIndexedStorage(request)
 	if err != nil {
 		return nil, err
 	}
@@ -87,6 +188,19 @@ func (b *indexedStorage) Load() (entries map[string]string, err error) {
 		}
 	}()
 
+	if entries, err = loadIndexedEntries(db); err != nil {
+		return nil, err
+	}
+	b.mu.Lock()
+	if !b.closed {
+		b.db = db
+		loaded = true
+	}
+	b.mu.Unlock()
+	return entries, nil
+}
+
+func loadIndexedEntries(db js.Value) (map[string]string, error) {
 	// Both requests use the same readonly snapshot and enumerate the store
 	// in the same key order. Neither needs a round trip per entry.
 	tx := db.Call("transaction", indexedEntries, "readonly")
@@ -97,16 +211,10 @@ func (b *indexedStorage) Load() (entries map[string]string, err error) {
 	}
 	ks, vs := keys.Get("result"), values.Get("result")
 	n := ks.Length()
-	entries = make(map[string]string, n)
+	entries := make(map[string]string, n)
 	for i := range n {
 		entries[ks.Index(i).String()] = vs.Index(i).String()
 	}
-	b.mu.Lock()
-	if !b.closed {
-		b.db = db
-		loaded = true
-	}
-	b.mu.Unlock()
 	return entries, nil
 }
 
@@ -165,7 +273,11 @@ func (b *indexedStorage) WriteErr(c driver.StorageChange) (err error) {
 	}
 	b.beginWait()
 	defer b.endWait()
-	return waitIndexedTransaction(tx)
+	if err := waitIndexedTransaction(tx); err != nil {
+		return err
+	}
+	b.announce(c)
+	return nil
 }
 
 // A request's success event does not mean the transaction committed. A

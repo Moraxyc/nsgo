@@ -60,7 +60,7 @@ func App(app *core.Scope) {
 nsgo.Run(App, nsgo.WindowTitleBar(core.TitleBarHidden, 40))
 ```
 
-`desktop.TitleBar` 读取标题栏的高度和窗口按钮的位置。没有菜单栏时，在 Windows 和 Linux 上按 Alt 或 F10 打开应用菜单。
+`desktop.TitleBar` 读取标题栏的高度和窗口按钮的位置。没有菜单栏时，在 Windows 和 Linux 上按 Alt 或 F10 打开应用菜单。在 Linux 上，无论有没有菜单栏，Alt 加菜单标题的首字母都会打开该菜单；两个菜单首字母相同时，归前一个。
 
 ## 透明窗口
 

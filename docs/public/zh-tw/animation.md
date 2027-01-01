@@ -5,7 +5,7 @@ group: 核心概念
 order: 30
 ---
 
-動畫執行在平台自己的幀時鐘上，引擎每幀不需要做任何工作。系統開啟減弱動態效果時，動畫直接跳到終點。
+動畫執行在平台自己的幀時鐘上，引擎每幀不需要做任何工作。系統開啟減弱動態效果時，有限動畫直接跳到終點，無限動畫不會移動。
 
 ## 過渡
 
@@ -25,10 +25,11 @@ core.View{Style: core.Style{
 
 ## 版面配置動畫
 
-`cx.AnimateLayout` 讓下一次變化中的移動、插入和刪除帶上動畫，類似 React Native 的 `LayoutAnimation`：
+`Ref.AnimateLayout` 讓下一次變化在一個元素裡引起的移動、插入和刪除帶上動畫，被它推開或改變大小的周圍視圖也一起動：
 
 ```go
-cx.AnimateLayout(core.LayoutAnimation{
+panel := &core.Ref{} // core.View{Ref: panel, …}
+panel.AnimateLayout(core.LayoutAnimation{
 	Update: &core.LayoutTransition{
 		Curve:        core.LayoutSpring,
 		Response:     280 * time.Millisecond,
@@ -37,6 +38,8 @@ cx.AnimateLayout(core.LayoutAnimation{
 })
 open.Set(!open.Get())
 ```
+
+同時發生的其他變化直接到位。這次呼叫只對緊接著的一次變化有效，所以兩者要寫在同一輪裡。互相推動的視圖一起移動，用最後一次呼叫的 `Update`。
 
 `core.LayoutEaseInEaseOutPreset` 等預設覆蓋常用的曲線。
 
@@ -56,6 +59,7 @@ core.View{Style: core.Style{Animated: &core.AnimatedStyle{Opacity: fade}}}
 
 - `Timing`、`Spring` 和 `Decay` 推動一個值；`Sequence`、`Parallel`、`Stagger` 和 `Loop` 組合它們。
 - `cx.StartAnimation` 返回一次執行，可以 `Stop` 或 `Reset`。
+- 開啟減弱動態效果時，有限動畫會立刻到達終點並呼叫 `done(true)`；無限的執行不會移動，沒有 `Velocity` 的 `Decay` 會停在原地。若執行需要保留時間，請設定 `Animation.KeepTime`，如同 `ui.HoldToConfirm`。
 - `core.Interpolate` 把一個值對映到另一個範圍或顏色：
 
 ```go

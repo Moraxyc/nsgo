@@ -197,10 +197,8 @@ func watchAppleRoute(s *appleVoiceSession) func() {
 	}
 }
 
-func holdAppleSession(time.Duration, OutputRoute) (func(), error) {
-	return func() {}, nil
+func holdAppleSession(time.Duration, OutputRoute) (release func(), setRoute func(OutputRoute) error, err error) {
+	return func() {}, nil, nil
 }
 
-func setAppleOutputRoute(OutputRoute) error {
-	return ErrRouteUnsupported
-}
+func appleRouteUnsupported() bool { return true }

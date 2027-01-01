@@ -19,8 +19,9 @@ Setze den Innenabstand auf den Inhalt, nicht um die Scroll-View, damit die Scrol
 
 - `Behavior` setzt Paging, Einrasten, Federn und wann die Tastatur verschwindet.
 - `OnRefresh` und `Refreshing` fügen Ziehen zum Aktualisieren hinzu.
+- `OnLoadMore` läuft nahe dem Ende, um die nächste Seite zu laden, aber nicht, solange `LoadingMore` true zurückgibt.
 - `MinZoomScale` und `MaxZoomScale` erlauben Zoomen mit zwei Fingern.
-- `OnScroll` meldet den Versatz; `Ref` scrollt aus dem Code mit `ScrollTo`, `ScrollToEnd` und `ScrollBy`.
+- `OnScroll` meldet den Versatz; `Ref` scrollt aus dem Code mit `ScrollTo`, `ScrollToEnd` und `ScrollBy` und mit `RevealKey` zur Zeile eines `core.Each`.
 
 ```go
 page := core.Scroll{
@@ -64,6 +65,10 @@ Zeilen werden wiederverwendet: Lies `r.Index()` in Funktionen wie `ContentFunc`,
 core.List{Ref: list, Count: count, EstimatedSize: 64, Row: row, OnLoadMore: loadMore,
 	StickyHeaderIndices: headers(cx), Footer: core.View{Style: core.Style{Height: core.Pt(24)}}}
 ```
+
+## Gruppierte Listen
+
+`ui.FormList` zeigt Zeilen auf Karten, in Abschnitten mit Titeln, etwa Einstellungen oder Einträge nach Tagen, und auf iOS als eigene Tabelle des Systems, wenn `ui.Adapt.System` eingeschaltet ist: [eine Seite aus Zeilen](forms.md#eine-seite-aus-zeilen).
 
 ## Tabellen
 

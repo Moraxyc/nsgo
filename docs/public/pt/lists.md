@@ -19,8 +19,9 @@ Coloque o espaçamento interno no conteúdo, não em volta da scroll view, para 
 
 - `Behavior` define paginação, encaixe, ricochete e quando o teclado se esconde.
 - `OnRefresh` e `Refreshing` adicionam puxar para atualizar.
+- `OnLoadMore` roda perto do fim, para carregar a próxima página, mas não enquanto `LoadingMore` retorna true.
 - `MinZoomScale` e `MaxZoomScale` permitem zoom com pinça.
-- `OnScroll` informa o deslocamento; `Ref` rola pelo código com `ScrollTo`, `ScrollToEnd` e `ScrollBy`.
+- `OnScroll` informa o deslocamento; `Ref` rola pelo código com `ScrollTo`, `ScrollToEnd` e `ScrollBy`, e até a linha de um `core.Each` com `RevealKey`.
 
 ```go
 page := core.Scroll{
@@ -64,6 +65,10 @@ As linhas são recicladas: leia `r.Index()` dentro de funções como `ContentFun
 core.List{Ref: list, Count: count, EstimatedSize: 64, Row: row, OnLoadMore: loadMore,
 	StickyHeaderIndices: headers(cx), Footer: core.View{Style: core.Style{Height: core.Pt(24)}}}
 ```
+
+## Listas agrupadas
+
+`ui.FormList` mostra linhas em cartões, em seções com títulos, como configurações ou itens por dia, e no iOS como a tabela do próprio sistema quando `ui.Adapt.System` está ligado: [uma página de linhas](forms.md#uma-página-de-linhas).
 
 ## Tabelas
 

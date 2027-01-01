@@ -2,9 +2,9 @@ package textview
 
 import (
 	"math"
-	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -27,6 +27,7 @@ const (
 // keeps the fades of the one before.
 type fader struct {
 	cx       *core.Scope
+	ref      *core.Ref
 	duration time.Duration
 	step     time.Duration
 	// settled is set once the view's first texts are made: characters
@@ -34,7 +35,8 @@ type fader struct {
 	settled bool
 	texts   map[string]*fadeText
 	// now is the time of the frame the fades show, which the texts in
-	// flight follow.
+	// flight follow. It notifies for an equal time too, so settling a
+	// hidden fade refreshes its spans.
 	now *core.Signal[time.Time]
 	// last is when the latest character starts to fade in, and until when
 	// the last fade ends.
@@ -56,8 +58,38 @@ type fadeRun struct {
 	step  time.Duration
 }
 
-func newFader(cx *core.Scope, d time.Duration) *fader {
-	f := &fader{cx: cx, duration: d, step: fadeStep, texts: map[string]*fadeText{}, now: core.NewSignal(cx, cx.Now())}
+type fadeSeg struct {
+	spanIdx int
+	start   int
+	end     int
+	level   float32
+}
+
+type fadeCursor struct {
+	f       *fader
+	runs    []fadeRun
+	done    int
+	runIdx  int
+	runFrom int
+	now     time.Time
+}
+
+func (c *fadeCursor) alpha(unit int) float32 {
+	if unit < c.done {
+		return 1
+	}
+	for c.runIdx < len(c.runs) && unit >= c.runs[c.runIdx].end {
+		c.runFrom = c.runs[c.runIdx].end
+		c.runIdx++
+	}
+	if c.runIdx >= len(c.runs) {
+		return 1
+	}
+	return c.f.alphaInRun(c.runs[c.runIdx], c.runFrom, unit, c.now)
+}
+
+func newFader(cx *core.Scope, d time.Duration, ref *core.Ref) *fader {
+	f := &fader{cx: cx, ref: ref, duration: d, step: fadeStep, texts: map[string]*fadeText{}, now: core.NewSignalFunc(cx, cx.Now(), nil)}
 	if core.Untracked(cx, cx.Env().ReduceMotion) {
 		f.duration, f.step = min(d, fadeReduced), 0
 	}
@@ -76,9 +108,35 @@ func (f *fader) text(place TextRef) *fadeText {
 	return t
 }
 
+// shown reports whether the view is displayed. A fader without a ref is
+// always displayed.
+func (f *fader) shown() bool {
+	return f.ref == nil || f.ref.Displayed()
+}
+
+// complete shows every fade whole and stops its timing.
+func (f *fader) complete(at time.Time) {
+	changed := false
+	for _, t := range f.texts {
+		if t.done < t.units || len(t.runs) > 0 {
+			t.done, t.runs = t.units, nil
+			changed = true
+		}
+	}
+	f.last, f.until = time.Time{}, time.Time{}
+	if changed {
+		f.now.Set(at)
+	}
+}
+
 // grow records that t shows n units now, starting the fades of those it
 // gains.
 func (f *fader) grow(t *fadeText, n int) {
+	if !f.shown() {
+		f.complete(f.cx.Now())
+		t.units, t.done, t.runs = n, n, nil
+		return
+	}
 	if n < t.units {
 		// The text lost characters, as a held line was made again.
 		t.done = min(t.done, n)
@@ -131,7 +189,17 @@ func (f *fader) run() {
 	f.running = true
 	var frame func(at time.Time)
 	frame = func(at time.Time) {
+		if !f.shown() {
+			f.complete(at)
+			f.running = false
+			return
+		}
 		f.now.Set(at)
+		if !f.shown() {
+			f.complete(at)
+			f.running = false
+			return
+		}
 		if at.Before(f.until) {
 			f.cx.RequestAnimationFrame(frame)
 			return
@@ -139,7 +207,28 @@ func (f *fader) run() {
 		f.running = false
 	}
 	// Under the view's scope, as the text growing may be made again first.
-	f.cx.Post(func() { f.cx.RequestAnimationFrame(frame) })
+	f.cx.Post(func() {
+		if !f.shown() {
+			f.complete(f.cx.Now())
+			f.running = false
+			return
+		}
+		f.cx.RequestAnimationFrame(frame)
+	})
+}
+
+func (f *fader) alphaInRun(r fadeRun, from, i int, now time.Time) float32 {
+	start := r.start.Add(r.step * time.Duration(i-from))
+	p := float64(now.Sub(start)) / float64(f.duration)
+	if p <= 0 {
+		return 0
+	}
+	if p >= 1 {
+		return 1
+	}
+	// Ease out: quick to show, slow to settle. The product is rounded before the subtraction, so arm64 cannot fuse the two and the opacity matches amd64's (#6079).
+	e := 1 - float64((1-p)*(1-p)*(1-p))
+	return float32(math.Round(e*fadeLevels) / fadeLevels)
 }
 
 // alpha is unit i's opacity at now, in fadeLevels steps.
@@ -150,17 +239,7 @@ func (f *fader) alpha(t *fadeText, i int, now time.Time) float32 {
 	from := t.done
 	for _, r := range t.runs {
 		if i < r.end {
-			start := r.start.Add(r.step * time.Duration(i-from))
-			p := float64(now.Sub(start)) / float64(f.duration)
-			if p <= 0 {
-				return 0
-			}
-			if p >= 1 {
-				return 1
-			}
-			// Ease out: quick to show, slow to settle. The product is rounded before the subtraction, so arm64 cannot fuse the two and the opacity matches amd64's (#6079).
-			e := 1 - float64((1-p)*(1-p)*(1-p))
-			return float32(math.Round(e*fadeLevels) / fadeLevels)
+			return f.alphaInRun(r, from, i, now)
 		}
 		from = r.end
 	}
@@ -171,58 +250,162 @@ func (f *fader) alpha(t *fadeText, i int, now time.Time) float32 {
 // of one opacity each, those yet to fade in transparent. It reads the
 // frame's time while a fade in it is in flight.
 func (f *fader) spans(t *fadeText, spans []core.Span) []core.Span {
-	f.grow(t, spanUnits(spans))
+	var unitBuf [64]int
+	var unitCounts []int
+	if len(spans) <= len(unitBuf) {
+		unitCounts = unitBuf[:len(spans)]
+	} else {
+		unitCounts = make([]int, len(spans))
+	}
+	totalUnits := 0
+	for idx, sp := range spans {
+		if sp.Attachment != nil || sp.Content == "" {
+			continue
+		}
+		u := contentUnits(sp.Content)
+		unitCounts[idx] = u
+		totalUnits += u
+	}
+	f.grow(t, totalUnits)
 	if t.done == t.units {
 		return spans
 	}
 	now := f.now.Get()
 	// Runs whose fades are over show whole.
 	from := t.done
-	for len(t.runs) > 0 {
-		r := t.runs[0]
+	dropped := 0
+	for dropped < len(t.runs) {
+		r := t.runs[dropped]
 		lastStart := r.start.Add(r.step * time.Duration(r.end-from-1))
 		if now.Before(lastStart.Add(f.duration)) {
 			break
 		}
-		t.done, from, t.runs = r.end, r.end, t.runs[1:]
+		t.done, from = r.end, r.end
+		dropped++
+	}
+	if dropped > 0 {
+		rem := copy(t.runs, t.runs[dropped:])
+		t.runs = t.runs[:rem]
 	}
 	if t.done == t.units {
 		return spans
 	}
-	out := make([]core.Span, 0, len(spans)+4)
+
+	var segBuf [64]fadeSeg
+	segs := segBuf[:0]
+	modified := false
 	i := 0
-	for _, sp := range spans {
+	cur := fadeCursor{
+		f:       f,
+		runs:    t.runs,
+		done:    t.done,
+		runFrom: t.done,
+		now:     now,
+	}
+
+	for idx, sp := range spans {
 		if sp.Attachment != nil || sp.Content == "" {
-			out = append(out, sp)
+			segs = append(segs, fadeSeg{spanIdx: idx, start: 0, end: len(sp.Content), level: 1})
 			continue
 		}
-		var b strings.Builder
-		level := float32(-1)
-		flush := func() {
-			if b.Len() == 0 {
-				return
-			}
-			s := sp
-			s.Content = b.String()
-			if level < 1 {
-				s.Style.Opacity = core.Alpha(level)
-			}
-			out = append(out, s)
-			b.Reset()
+		u := unitCounts[idx]
+		endUnit := i + u
+		// Fast path 1: entire span is before t.done (already fully opaque).
+		if endUnit <= t.done {
+			segs = append(segs, fadeSeg{spanIdx: idx, start: 0, end: len(sp.Content), level: 1})
+			i = endUnit
+			continue
 		}
-		var prev rune
-		for _, r := range sp.Content {
-			if !joins(prev, r) {
-				if a := f.alpha(t, i, now); a != level {
-					flush()
+		// Fast path 2: entire span lies within one run (or past all runs) with uniform opacity.
+		if i >= t.done {
+			for cur.runIdx < len(cur.runs) && i >= cur.runs[cur.runIdx].end {
+				cur.runFrom = cur.runs[cur.runIdx].end
+				cur.runIdx++
+			}
+			if cur.runIdx >= len(cur.runs) {
+				segs = append(segs, fadeSeg{spanIdx: idx, start: 0, end: len(sp.Content), level: 1})
+				i = endUnit
+				continue
+			}
+			r := cur.runs[cur.runIdx]
+			if endUnit <= r.end && r.step >= 0 && f.duration > 0 {
+				firstA := f.alphaInRun(r, cur.runFrom, i, now)
+				if u == 1 || firstA == f.alphaInRun(r, cur.runFrom, endUnit-1, now) {
+					if firstA < 1 {
+						modified = true
+					}
+					segs = append(segs, fadeSeg{spanIdx: idx, start: 0, end: len(sp.Content), level: firstA})
+					i = endUnit
+					continue
+				}
+			}
+		}
+
+		// Split span directly by byte offsets without copying into a Builder.
+		content := sp.Content
+		runStart := 0
+		level := float32(-1)
+		if u == len(content) {
+			// Pure ASCII fast path: each byte is one unit and joins is always false.
+			pos := 0
+			if i < t.done {
+				skip := t.done - i
+				pos = skip
+				i = t.done
+				level = 1
+			}
+			for ; pos < len(content); pos++ {
+				if a := cur.alpha(i); a != level {
+					if pos > runStart {
+						if level < 1 || runStart != 0 || pos != len(content) {
+							modified = true
+						}
+						segs = append(segs, fadeSeg{spanIdx: idx, start: runStart, end: pos, level: level})
+						runStart = pos
+					}
 					level = a
 				}
 				i++
 			}
-			b.WriteRune(r)
-			prev = r
+		} else {
+			var prev rune
+			for pos, r := range content {
+				if !joins(prev, r) {
+					if a := cur.alpha(i); a != level {
+						if pos > runStart {
+							if level < 1 || runStart != 0 || pos != len(content) {
+								modified = true
+							}
+							segs = append(segs, fadeSeg{spanIdx: idx, start: runStart, end: pos, level: level})
+							runStart = pos
+						}
+						level = a
+					}
+					i++
+				}
+				prev = r
+			}
 		}
-		flush()
+		if runStart < len(content) {
+			if level < 1 || runStart != 0 {
+				modified = true
+			}
+			segs = append(segs, fadeSeg{spanIdx: idx, start: runStart, end: len(content), level: level})
+		}
+	}
+	if !modified {
+		return spans
+	}
+	out := make([]core.Span, len(segs))
+	for k, seg := range segs {
+		s := spans[seg.spanIdx]
+		if seg.start != 0 || seg.end != len(s.Content) {
+			s.Content = s.Content[seg.start:seg.end]
+		}
+		if seg.level < 1 {
+			s.Style.Opacity = core.Alpha(seg.level)
+		}
+		out[k] = s
 	}
 	return out
 }
@@ -250,6 +433,36 @@ func (r *renderer) faded(place TextRef, t core.Text) core.Text {
 	return t
 }
 
+// contentUnits counts the fade units of s, scanning pure-ASCII prefixes in
+// 8-byte chunks without rune decoding.
+func contentUnits(s string) int {
+	i := 0
+	for i+8 <= len(s) {
+		if (s[i] | s[i+1] | s[i+2] | s[i+3] | s[i+4] | s[i+5] | s[i+6] | s[i+7]) >= utf8.RuneSelf {
+			break
+		}
+		i += 8
+	}
+	for i < len(s) && s[i] < utf8.RuneSelf {
+		i++
+	}
+	if i == len(s) {
+		return i
+	}
+	n := i
+	var prev rune
+	if i > 0 {
+		prev = rune(s[i-1])
+	}
+	for _, r := range s[i:] {
+		if !joins(prev, r) {
+			n++
+		}
+		prev = r
+	}
+	return n
+}
+
 // spanUnits counts the characters of spans' content that fade alone.
 func spanUnits(spans []core.Span) int {
 	n := 0
@@ -257,13 +470,7 @@ func spanUnits(spans []core.Span) int {
 		if sp.Attachment != nil {
 			continue
 		}
-		var prev rune
-		for _, r := range sp.Content {
-			if !joins(prev, r) {
-				n++
-			}
-			prev = r
-		}
+		n += contentUnits(sp.Content)
 	}
 	return n
 }
@@ -272,10 +479,17 @@ func spanUnits(spans []core.Span) int {
 // marks, joiners, variation selectors and emoji modifiers do, so the two
 // fade as one.
 func joins(prev, r rune) bool {
-	switch {
-	case prev == 0:
+	if prev == 0 {
 		return false
-	case prev == '‍', r == '‍':
+	}
+	if prev == '\u200d' {
+		return true
+	}
+	if r < utf8.RuneSelf {
+		return false
+	}
+	switch {
+	case r == '\u200d':
 		return true
 	case unicode.Is(unicode.M, r):
 		return true

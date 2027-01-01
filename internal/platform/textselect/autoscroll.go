@@ -48,6 +48,10 @@ type ScrollTree[V comparable] struct {
 	ClampOffset func(V, driver.Point) driver.Point
 	Size        func(V) driver.Size
 	Into, Out   func(V, driver.Point) driver.Point
+	// Speed is how fast a drag at at scrolls a visible viewport of length, both
+	// along one axis, in points per second: negative back, 0 not at all. Nil is
+	// EdgeSpeed.
+	Speed func(at, length float32) float32
 }
 
 // ScrollPort clips scroll view v's viewport to the root window and any
@@ -99,6 +103,10 @@ func (t ScrollTree[V]) ScrollTarget(source V, p driver.Point, dt time.Duration) 
 		return zero, driver.Point{}
 	}
 	seconds := float32(dt.Seconds())
+	speed := t.Speed
+	if speed == nil {
+		speed = EdgeSpeed
+	}
 	for v, ok := source, true; ok; v, ok = t.Parent(v) {
 		if t.Deleted(v) || t.Style(v).Hidden {
 			return zero, driver.Point{}
@@ -121,10 +129,10 @@ func (t ScrollTree[V]) ScrollTarget(source V, p driver.Point, dt time.Duration) 
 		offset := t.Offset(v)
 		to := offset
 		if cfg.Horizontal || cfg.Zooms() {
-			to.X += driver.Points(EdgeSpeed(float32(at.X-port.Left), float32(port.Right-port.Left)) * seconds)
+			to.X += driver.Points(speed(float32(at.X-port.Left), float32(port.Right-port.Left)) * seconds)
 		}
 		if !cfg.Horizontal || cfg.Zooms() {
-			to.Y += driver.Points(EdgeSpeed(float32(at.Y-port.Top), float32(port.Bottom-port.Top)) * seconds)
+			to.Y += driver.Points(speed(float32(at.Y-port.Top), float32(port.Bottom-port.Top)) * seconds)
 		}
 		if to == offset {
 			continue

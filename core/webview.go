@@ -48,6 +48,8 @@ type WebView struct {
 	// pages from running scripts.
 	NoScroll     bool
 	NoJavaScript bool
+	// NoKeyboardToolbar leaves out the bar with the previous and next field and Done that iOS puts over the keyboard of a page's fields, for a page with its own controls there, such as a composer. Other platforms have none. It is read when the view is made.
+	NoKeyboardToolbar bool
 	// Muted silences the entire web view on Windows, Linux and HarmonyOS, including frames and Web Audio. macOS 12 and iOS 15 or later suspend media playback until cleared. Other hosts keep their usual playback. The setting persists across navigations. MutedFunc updates it in place.
 	Muted     bool
 	MutedFunc func() bool
@@ -88,14 +90,11 @@ type WebView struct {
 	// state as it starts loading, finishes and navigates.
 	OnLoadStart func(WebNavigation)
 	OnLoad      func(WebNavigation)
-	// OnNavigationStateChange also reports same-document history and title changes on macOS, iOS and Linux.
+	// OnNavigationStateChange also reports same-document history and title changes, everywhere but on the web.
 	OnNavigationStateChange func(WebNavigation)
-	// OnOpenWindow receives a page's new-window request on macOS, iOS,
-	// Windows and Linux. It may load the URL in this view or open it
-	// elsewhere. The platform creates no window, even without a callback, so
-	// window.open returns null to the page whatever the app does.
+	// OnOpenWindow receives a page's new-window request, everywhere but on the web. It may load the URL in this view or open it elsewhere. The platform creates no window, even without a callback, so window.open returns null to the page whatever the app does. On Android the page gets a window that closes at once, and without a callback a link to a new window opens in this view.
 	OnOpenWindow func(WebWindowRequest)
-	// OnFullScreenChange hears that a page put an element in full screen (Element.requestFullscreen, such as a video player's button), and that it left, by document.exitFullscreen, Escape or the system. The element covers the screen in a window of the engine's own on macOS and iOS. On Windows and Linux the app's window goes full screen while the element fills only the view, so make the view fill the window from true to false. On the web the browser shows it. HarmonyOS fills the view with the element and reports nothing, and Android refuses element full screen.
+	// OnFullScreenChange hears that a page put an element in full screen (Element.requestFullscreen, such as a video player's button), and that it left, by document.exitFullscreen, Escape or the system. The element covers the screen in a window of the engine's own on macOS and iOS. On Windows and Linux the app's window goes full screen while the element fills only the view, so make the view fill the window from true to false. On the web the browser shows it. On Android the element covers the activity's window with the system bars hidden, or the overlay the view is in, until the page, Back or Escape ends it, or the view hides, leaves or loses its process. HarmonyOS fills the view with the element and reports nothing.
 	OnFullScreenChange func(full bool)
 	// OnError receives a *WebError. A load cut short, by StopLoading, a new source, another navigation or a download it turned into, is no error. When the engine's process showing the page ends, as when the system reclaims its memory, on the platforms that report it ([web views](https://nsgo.dev/docs/web-views.md)), the error wraps ErrWebProcessGone, pending Evaluates end with it, and the view loads its page again, unless the process ended again before that page finished loading. Where the system lacks the engine, the error wraps ErrWebEngineMissing.
 	OnError func(err error)
@@ -163,6 +162,8 @@ type WebError struct {
 	Code   int
 	// Err is the underlying error when one applies, such as ErrWebProcessGone when the renderer process ended, ErrWebEngineMissing when the system has none, errors.ErrUnsupported on targets without a web view host, or ErrWebDataStoreUnsupported / ErrWebRestrictionUnsupported when a requested boundary is unavailable.
 	Err error
+	// Certificate is the server's certificate, in DER form, when the page failed to load because the platform does not trust it, as with a self-signed one on macOS, iOS, Linux and Windows. Show the user its fingerprint, and hand it to Ref.TrustCertificate to load the page all the same. It is empty for other failures and on other platforms.
+	Certificate []byte
 }
 
 func (e *WebError) Error() string { return e.Message }
@@ -202,6 +203,8 @@ type webNode struct {
 	// navigated-away evaluations so late page replies are swallowed rather
 	// than leaked to OnMessage or OnMessageFrom.
 	retiredEvals []string
+	// finds are the Finds the web view has not answered yet, by request, oldest first.
+	finds []uint32
 	// held is the button Ref.SendInput's last WebDown pressed and no WebUp has released.
 	held MouseButton
 	// hosts are AllowNavigation's patterns, nil when it is not set.
@@ -295,7 +298,7 @@ func (t *Tree) mountWebView(cx *Scope, parent *node, w WebView) {
 			InjectedJavaScriptBeforeContent: w.InjectedJavaScriptBeforeContent, UserAgent: w.UserAgent, UserAgentSuffix: w.UserAgentSuffix,
 			Headers: cloneWebHeaders(w.Headers), Incognito: w.Incognito, DataStore: w.DataStore, Proxy: w.Proxy.Clone(),
 			SchemeHandlers: webSchemesOf(cx),
-			NoScroll:       w.NoScroll, NoJavaScript: w.NoJavaScript, PinchZoom: w.PinchZoom, BackForwardGestures: w.BackForwardGestures,
+			NoScroll:       w.NoScroll, NoJavaScript: w.NoJavaScript, NoKeyboardToolbar: w.NoKeyboardToolbar, PinchZoom: w.PinchZoom, BackForwardGestures: w.BackForwardGestures,
 			Mobile: w.Mobile, Inspectable: w.Inspectable || inspectWebViews, RunInBackground: w.RunInBackground,
 			Media: w.Media, Muted: w.Muted, Subresources: cloneSubresources(w.Subresources), PreserveState: w.PreserveState},
 		loadStart: w.OnLoadStart, load: w.OnLoad, navigation: w.OnNavigationStateChange,
@@ -479,6 +482,7 @@ func (t *Tree) dispatchWeb(n *node, ev driver.Event) {
 		if errors.Is(failure.Err, driver.ErrWebProcessGone) {
 			// The page that would answer is gone.
 			t.endEvals(n, ErrWebProcessGone)
+			t.endFinds(n, ErrWebProcessGone)
 		}
 		if wn.loadError != nil {
 			errVal := failure.Err
@@ -486,7 +490,7 @@ func (t *Tree) dispatchWeb(n *node, ev driver.Event) {
 				errVal = ErrWebDataStoreUnsupported
 			}
 			t.within(n.owner, func() {
-				wn.loadError(&WebError{URL: nav.URL, Message: ev.Text, Domain: failure.Domain, Code: failure.Code, Err: errVal})
+				wn.loadError(&WebError{URL: nav.URL, Message: ev.Text, Domain: failure.Domain, Code: failure.Code, Err: errVal, Certificate: failure.Certificate})
 			})
 		}
 	case driver.EventDownload:
@@ -541,7 +545,7 @@ func (wn *webNode) events() driver.EventMask {
 	bit(driver.EventLoadStart, wn.loadStart != nil || len(wn.evals) > 0)
 	bit(driver.EventLoad, wn.load != nil)
 	bit(driver.EventNavigationStateChange, wn.navigation != nil)
-	bit(driver.EventError, wn.loadError != nil || len(wn.evals) > 0)
+	bit(driver.EventError, wn.loadError != nil || len(wn.evals) > 0 || len(wn.finds) > 0)
 	bit(driver.EventMessage, wn.message != nil || wn.messageFrom != nil || len(wn.evals) > 0)
 	bit(driver.EventDownload, wn.download != nil)
 	bit(driver.EventWebOpenWindow, wn.openWindow != nil)
@@ -607,6 +611,18 @@ func (r *Ref) Load(src WebSource) {
 	}
 	r.t.commands = append(r.t.commands, driver.MountItem{Kind: driver.ItemWebCommand, ID: r.n.id,
 		WebCommand: driver.WebLoad, Payload: &src})
+	r.t.changed = true
+}
+
+// TrustCertificate has the web view accept certificate, the DER form WebError.Certificate has, from host, a host name or an IP address without a port, although the platform does not trust it. Any other certificate of that host, and that certificate from another host, stay refused. It loads nothing itself: call Reload or Load next. Nothing is kept on disk, but the system's web engine shares the decision: every view with the same DataStore, and on Linux every view of the app, accepts the certificate until the app quits, so do not offer it as a choice for one view. Platforms that leave WebError.Certificate empty ignore it.
+//
+// Accepting a certificate the platform refuses gives up what protects the page from a server in between, so ask the user first, naming the host and the certificate's fingerprint.
+func (r *Ref) TrustCertificate(host string, certificate []byte) {
+	if r.n == nil || r.n.deleted || r.n.web == nil || host == "" || len(certificate) == 0 {
+		return
+	}
+	r.t.commands = append(r.t.commands, driver.MountItem{Kind: driver.ItemWebCommand, ID: r.n.id, WebCommand: driver.WebTrustCertificate,
+		Payload: &driver.WebTrust{Host: driver.WebTrustHost(host), Certificate: slices.Clone(certificate)}})
 	r.t.changed = true
 }
 
@@ -698,12 +714,12 @@ const WebEvaluateTimeout = 30 * time.Second
 var (
 	// ErrWebPageLeft ends a pending Ref.Evaluate when the web view navigates away
 	// before the script answers.
-	ErrWebPageLeft = errors.New("nsgo: the web view's page left before the script answered")
+	ErrWebPageLeft = errors.New("nsgo: the web view's page left before it answered")
 
-	// ErrWebViewClosed ends a pending Ref.Evaluate when the web view is unmounted
-	// or closed before the script answers, or when Evaluate is called on an
+	// ErrWebViewClosed ends a pending Ref.Evaluate or Ref.Find when the web view is unmounted
+	// or closed before it answers, or when either is called on an
 	// unmounted or closed ref.
-	ErrWebViewClosed = errors.New("nsgo: the web view closed before the script answered")
+	ErrWebViewClosed = errors.New("nsgo: the web view closed before it answered")
 
 	// ErrWebEvaluateTimeout ends a pending Ref.Evaluate when the script does not
 	// answer within WebEvaluateTimeout. It matches context.DeadlineExceeded via
@@ -956,8 +972,8 @@ func (r *Ref) EvaluateContext(ctx context.Context, script string, done func(json
 	}
 }
 
-// Snapshot renders the web view's page to a PNG at the surface's pixel scale, the whole document with opts.FullPage, else its viewport, and calls done on the engine's goroutine. The web view renders the page itself rather than the window's pixels, so it works while the view is covered or outside the window; a hidden or zero-sized view's support differs by target (docs/architecture/images.md). Targets that cannot render a page, the web, mini programs, HarmonyOS, watchOS and terminals among them, answer with CodeUnavailable. A web view held to Access or confined, as Scope.Capture's are, is refused.
-func (r *Ref) Snapshot(opts WebSnapshot, done func(png []byte, err error)) {
+// Snapshot renders the web view's page to a PNG at the surface's pixel scale, the whole document with opts.FullPage, else its viewport, or with opts.PDF to a PDF of the whole document on one page as large as it, and calls done on the engine's goroutine. The web view renders the page itself rather than the window's pixels, so it works while the view is covered or outside the window; a hidden or zero-sized view's support differs by target (docs/architecture/images.md). Targets that cannot render a page, the web, mini programs, HarmonyOS, watchOS and terminals among them, answer with CodeUnavailable, as Android does for a PDF. A web view held to Access or confined, as Scope.Capture's are, is refused.
+func (r *Ref) Snapshot(opts WebSnapshot, done func(data []byte, err error)) {
 	if done == nil {
 		return
 	}
@@ -978,7 +994,7 @@ func (r *Ref) Snapshot(opts WebSnapshot, done func(png []byte, err error)) {
 		case "":
 			data, _ := ev.Data.([]byte)
 			if len(data) == 0 {
-				done(nil, errors.New("nsgo: the web view rendered no pixels"))
+				done(nil, errors.New("nsgo: the web view rendered nothing"))
 				return
 			}
 			done(data, nil)
@@ -986,6 +1002,55 @@ func (r *Ref) Snapshot(opts WebSnapshot, done func(png []byte, err error)) {
 			done(nil, errors.New(ev.Text))
 		}
 	})
+}
+
+// Find selects a match of find.Text in the web view's page, scrolls it into sight and calls done, when it is not nil, on the engine's goroutine with what it found: the match after the page's selection, or the one before it with find.Backward, going on at the other end of the page past the last one. A search whose Text grows stays at its match while that still fits. A Find with no Text ends the search, taking away the marks the engine put on the page and leaving the match selected. Find moves no focus, so the field the user types the search into keeps it: focus the web view through its Ref to go on in the page.
+//
+// It answers once: with CodeUnavailable where the web view cannot find text (the web, Android, HarmonyOS, mini programs, tvOS, watchOS and terminals), and with ErrWebViewClosed or ErrWebProcessGone when the view closes or its process ends first.
+func (r *Ref) Find(find WebFind, done func(WebFindResult, error)) {
+	if done == nil {
+		done = func(WebFindResult, error) {}
+	}
+	if r.n == nil || r.n.deleted || r.n.web == nil {
+		done(WebFindResult{}, ErrWebViewClosed)
+		return
+	}
+	t, n := r.t, r.n
+	item := driver.MountItem{Kind: driver.ItemWebCommand, ID: n.id, WebCommand: driver.WebFindText, Payload: &find}
+	var id uint32
+	id = t.requestFor(n.owner, item, func(ev driver.Event) {
+		if wn := n.web; wn != nil {
+			if i := slices.Index(wn.finds, id); i >= 0 {
+				wn.finds = slices.Delete(wn.finds, i, i+1)
+				if len(wn.finds) == 0 && !n.deleted {
+					t.touch(n)
+				}
+			}
+		}
+		found, ok := ev.Data.(WebFindResult)
+		switch err, _ := ev.Data.(error); {
+		case ok:
+			done(found, nil)
+		case err != nil:
+			done(WebFindResult{}, err)
+		case ev.Text == driver.NoWebFind:
+			done(WebFindResult{}, Unavailable(ev.Text))
+		default:
+			done(WebFindResult{}, errors.New(ev.Text))
+		}
+	})
+	n.web.finds = append(n.web.finds, id)
+	t.touch(n)
+}
+
+// endFinds ends the Finds n's web view still owes an answer with err.
+func (t *Tree) endFinds(n *node, err error) {
+	if n.web == nil {
+		return
+	}
+	for _, id := range slices.Clone(n.web.finds) {
+		t.answer(driver.Event{Kind: driver.EventFiles, Count: id, Data: err})
+	}
 }
 
 // answerEval hands a page's answer to the Evaluate it is for, and
@@ -1143,6 +1208,7 @@ func (t *Tree) endDownloads(n *node) {
 
 func (t *Tree) closeWeb(n *node) {
 	t.endEvals(n, ErrWebViewClosed)
+	t.endFinds(n, ErrWebViewClosed)
 }
 
 // endEvals ends the Evaluates n waits for with err, in call order.

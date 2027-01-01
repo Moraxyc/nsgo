@@ -1,7 +1,9 @@
 package press_test
 
 import (
+	"fmt"
 	"maps"
+	"strings"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -50,28 +52,26 @@ func TestSelectionFollowsTheTextDrawn(t *testing.T) {
 		name  string
 		area  func(core.View) core.Node
 		ready func()
-		// notMacOS marks what macOS gets wrong: https://github.com/nsgo-dev/nsgo/issues/6834.
-		notMacOS bool
 	}{
 		{name: "plain", area: func(v core.View) core.Node {
 			v.Style, v.Children = at(40, 40, 200, 60, core.Transform{}), lines
 			return v
 		}},
-		{name: "scaled inside", notMacOS: true, area: func(v core.View) core.Node {
+		{name: "scaled inside", area: func(v core.View) core.Node {
 			v.Style = at(0, 0, 500, 400, core.Transform{})
 			v.Children = []core.Node{core.View{Style: at(150, 100, 160, 60, core.Transform{Scale: 2}), Children: lines}}
 			return v
 		}},
-		{name: "scaled around", notMacOS: true, area: func(v core.View) core.Node {
+		{name: "scaled around", area: func(v core.View) core.Node {
 			v.Children = lines
 			return core.View{Style: at(150, 100, 160, 60, core.Transform{Scale: 2}), Children: []core.Node{v}}
 		}},
-		{name: "turned inside", notMacOS: true, area: func(v core.View) core.Node {
+		{name: "turned inside", area: func(v core.View) core.Node {
 			v.Style = at(0, 0, 500, 400, core.Transform{})
 			v.Children = []core.Node{core.View{Style: at(150, 150, 160, 60, core.Transform{Rotate: 30}), Children: lines}}
 			return v
 		}},
-		{name: "turned around", notMacOS: true, area: func(v core.View) core.Node {
+		{name: "turned around", area: func(v core.View) core.Node {
 			v.Children = lines
 			return core.View{Style: at(150, 150, 160, 60, core.Transform{Rotate: 90}), Children: []core.Node{v}}
 		}},
@@ -79,7 +79,7 @@ func TestSelectionFollowsTheTextDrawn(t *testing.T) {
 			v.Children = lines
 			return core.Scroll{Ref: &scroll, MinZoomScale: 1, MaxZoomScale: 3, Style: at(20, 20, 460, 300, core.Transform{}), Children: []core.Node{v}}
 		}, ready: func() { scroll.ZoomTo(2.5, nil, false); scroll.ScrollTo(core.Point{}, false) }},
-		{name: "zoomed inside", notMacOS: true, area: func(v core.View) core.Node {
+		{name: "zoomed inside", area: func(v core.View) core.Node {
 			v.Style = at(0, 0, 500, 400, core.Transform{})
 			v.Children = []core.Node{core.Scroll{Ref: &scroll, MinZoomScale: 1, MaxZoomScale: 3, Style: at(20, 20, 460, 300, core.Transform{}), Children: lines}}
 			return v
@@ -95,9 +95,6 @@ func TestSelectionFollowsTheTextDrawn(t *testing.T) {
 		}, ready: func() { scroll.ScrollTo(core.Point{Y: 200}, false) }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if c.notMacOS && nsgotest.Target() == "macos" {
-				t.Skip("macOS selects by the layout here")
-			}
 			app, last := startSelection(t, c.area)
 			if c.ready != nil {
 				app.Post(c.ready)
@@ -124,6 +121,117 @@ func TestSelectionFollowsTheTextDrawn(t *testing.T) {
 	}
 }
 
+// numberedLines are n texts 20 points high, "line 00" on.
+func numberedLines(n int) []core.Node {
+	var lines []core.Node
+	for i := range n {
+		lines = append(lines, core.Text{Content: fmt.Sprintf("line %02d", i), Style: core.Style{FontSize: 16, LineHeight: 20, FlexShrink: core.NoShrink}})
+	}
+	return lines
+}
+
+// restingAt is a drag's path to end, where it rests for 40 frames.
+func restingAt(end core.Point) []core.Point {
+	path := []core.Point{end}
+	for i := range 40 {
+		path = append(path, core.Point{X: end.X, Y: end.Y + core.Points(i%2)})
+	}
+	return path
+}
+
+// TestSelectionScrollsAtTheEdgeDrawn drags past the edges of scroll views drawn elsewhere than their layout puts them, resting there while they scroll.
+func TestSelectionScrollsAtTheEdgeDrawn(t *testing.T) {
+	selectionTarget(t)
+	lines := numberedLines(40)
+	for _, c := range []struct {
+		name string
+		tr   core.Transform
+		// within ends a drag inside the viewport drawn, past the edge its layout has, and past one beyond the edge drawn.
+		within, past core.Point
+	}{
+		{"scaled", core.Transform{Scale: 2}, core.Point{Y: 62}, core.Point{Y: 140}},
+		{"turned", core.Transform{Rotate: 90}, core.Point{X: -30}, core.Point{X: -80}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var offset core.Points
+			app, last := startSelection(t, func(v core.View) core.Node {
+				v.Children = lines
+				return core.Scroll{OnScroll: func(e core.ScrollEvent) { offset = e.Offset.Y }, Children: []core.Node{v},
+					Style: core.Style{Position: core.Absolute, Left: core.Pt(180), Top: core.Pt(130), Width: core.Pt(120), Height: core.Pt(100), Transform: c.tr}}
+			})
+			start := core.Point{X: 4, Y: 10}
+			app.DragAt("text:line 02", start, restingAt(c.within)...)
+			app.Settle()
+			if offset != 0 || last.Text == "" {
+				t.Errorf("a drag inside the viewport scrolled to %v and selected %q", offset, last.Text)
+			}
+			app.DragAt("text:line 02", start, restingAt(c.past)...)
+			app.Settle()
+			if offset < 40 || !strings.Contains(last.Text, "line 07") {
+				t.Errorf("a drag past the edge scrolled to %v and selected %q", offset, last.Text)
+			}
+		})
+	}
+}
+
+// TestSelectionScrollsWhatItBeganIn drags past the edge of a scroll view inside the area, which scrolls before the one around it does.
+func TestSelectionScrollsWhatItBeganIn(t *testing.T) {
+	selectionTarget(t)
+	var inner, outer core.Point
+	app, last := startSelection(t, func(v core.View) core.Node {
+		v.Style = core.Style{FlexGrow: 1}
+		v.Children = []core.Node{core.Scroll{
+			OnScroll: func(e core.ScrollEvent) { outer = e.Offset },
+			Style:    core.Style{Position: core.Absolute, Left: core.Pt(20), Top: core.Pt(20), Width: core.Pt(300), Height: core.Pt(280)},
+			Children: []core.Node{
+				core.Scroll{TestID: "inner", OnScroll: func(e core.ScrollEvent) { inner = e.Offset },
+					Style: core.Style{Height: core.Pt(100), FlexShrink: core.NoShrink}, Children: numberedLines(12)},
+				core.View{Style: core.Style{Height: core.Pt(700), FlexShrink: core.NoShrink}},
+			},
+		}}
+		return v
+	})
+	// The pointer rests past the inner view's edge, 130 points above the outer's.
+	app.DragAt("text:line 01", core.Point{X: 4, Y: 10}, restingAt(core.Point{Y: 120})...)
+	app.Settle()
+	if inner.Y != 140 || outer.Y != 0 || !strings.Contains(last.Text, "line 11") {
+		t.Errorf("a drag past the inner view's edge scrolled it to %v and the outer one to %v, and selected %q", inner.Y, outer.Y, last.Text)
+	}
+	app.DragAt("text:line 09", core.Point{X: 4, Y: 10}, restingAt(core.Point{Y: 280})...)
+	app.Settle()
+	if inner.Y != 140 || outer.Y < 40 {
+		t.Errorf("a drag past the outer view's edge scrolled it to %v and the inner one to %v", outer.Y, inner.Y)
+	}
+}
+
+// TestSelectionScrollsAZoomedViewBothWays drags past the corner of a zoomed scroll view inside the area.
+func TestSelectionScrollsAZoomedViewBothWays(t *testing.T) {
+	selectionTarget(t)
+	var scroll core.Ref
+	var offset core.Point
+	app, last := startSelection(t, func(v core.View) core.Node {
+		v.Style = core.Style{FlexGrow: 1}
+		v.Children = []core.Node{core.Scroll{Ref: &scroll, MinZoomScale: 1, MaxZoomScale: 3, OnScroll: func(e core.ScrollEvent) { offset = e.Offset },
+			Style:    core.Style{Position: core.Absolute, Left: core.Pt(60), Top: core.Pt(60), Width: core.Pt(240), Height: core.Pt(160)},
+			Children: []core.Node{core.View{Style: core.Style{Width: core.Pt(400), AlignItems: core.AlignStart, FlexShrink: core.NoShrink}, Children: numberedLines(20)}},
+		}}
+		return v
+	})
+	app.Post(func() { scroll.ZoomTo(2, nil, false); scroll.ScrollTo(core.Point{}, false) })
+	app.Settle()
+	app.DragAt("text:line 01", core.Point{X: 4, Y: 10}, restingAt(core.Point{X: 270, Y: 140})...)
+	app.Settle()
+	if offset.X < 40 || offset.Y < 40 || !strings.Contains(last.Text, "line 05") {
+		t.Errorf("a drag past the corner scrolled to %v and selected %q", offset, last.Text)
+	}
+	was := offset
+	app.DragAt("text:line 01", core.Point{X: 4, Y: 10}, core.Point{X: 10})
+	app.Settle()
+	if offset.X > was.X || offset.Y > was.Y {
+		t.Errorf("a drag inside the view scrolled from %v to %v", was, offset)
+	}
+}
+
 // TestSelectionStartsFromWhatTakesPresses holds a press inside a selection area to what is under it until it drags past 10 points, which selects.
 func TestSelectionStartsFromWhatTakesPresses(t *testing.T) {
 	selectionTarget(t)
@@ -136,6 +244,7 @@ func TestSelectionStartsFromWhatTakesPresses(t *testing.T) {
 		}
 		return v
 	}
+	link := core.Text{Style: core.Style{FontSize: 16, FlexShrink: core.NoShrink}, Spans: []core.Span{{Content: "link", OnPress: press("link")}, {Content: " here"}}}
 	beside := core.Text{Content: "words beside it", Style: core.Style{FontSize: 16, FlexShrink: core.NoShrink}}
 	outer := button("outer", false, button("inner", false))
 	outer.Style = core.Style{Padding: core.All(10), FlexShrink: core.NoShrink}
@@ -149,7 +258,8 @@ func TestSelectionStartsFromWhatTakesPresses(t *testing.T) {
 		{"button", "id:button", 20, button("button", false), "button"},
 		{"disabled button", "id:disabled", 20, button("disabled", true), ""},
 		{"nested pressables", "id:inner", 20, outer, "inner"},
-		{"link", "text:link", 10, core.Text{Style: core.Style{FontSize: 16, FlexShrink: core.NoShrink}, Spans: []core.Span{{Content: "link", OnPress: press("link")}, {Content: " here"}}}, "link"},
+		{"link", "text:link", 10, link, "link"},
+		{"link drawn twice its size", "text:link", 10, core.View{Style: core.Style{FlexShrink: core.NoShrink, Transform: core.Transform{Scale: 2}}, Children: []core.Node{link}}, "link"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			app, last := startSelection(t, func(v core.View) core.Node {

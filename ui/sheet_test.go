@@ -364,3 +364,54 @@ func TestSheetsKeepClearOfSideSafeArea(t *testing.T) {
 		}
 	}
 }
+
+func TestSheetFinishesMotionWhenOpenReadsAnotherSignal(t *testing.T) {
+	t.Run("closing", func(t *testing.T) {
+		var open *core.Signal[bool]
+		var other *core.Signal[int]
+		app, _ := start(t, phoneEnv, func(cx *core.Scope) core.Node {
+			open, other = core.NewSignal(cx, true), core.NewSignal(cx, 0)
+			return Sheet{
+				TestID:   "sheet",
+				Open:     func() bool { other.Get(); return open.Get() },
+				OnClose:  func() {},
+				Children: []core.Node{core.Text{Content: "inside"}},
+			}
+		})
+		app.Advance(time.Second)
+		app.Post(func() { open.Set(false) })
+		app.Advance(100 * time.Millisecond) // halfway through 200 ms motion out
+		app.Post(func() { other.Set(1) })   // Open still returns false
+		app.Advance(5 * time.Second)
+		if app.Exists("id:sheet") {
+			t.Fatalf("still mounted, %v below its place", app.Find("id:sheet").Animated.TranslateY)
+		}
+	})
+
+	t.Run("reopening", func(t *testing.T) {
+		var open *core.Signal[bool]
+		var other *core.Signal[int]
+		app, _ := start(t, phoneEnv, func(cx *core.Scope) core.Node {
+			open, other = core.NewSignal(cx, true), core.NewSignal(cx, 0)
+			return Sheet{
+				TestID:   "sheet",
+				Open:     func() bool { other.Get(); return open.Get() },
+				OnClose:  func() {},
+				Children: []core.Node{core.Text{Content: "inside"}},
+			}
+		})
+		app.Advance(time.Second)
+		app.Post(func() { open.Set(false) })
+		app.Advance(150 * time.Millisecond)
+		app.Post(func() { open.Set(true) })
+		app.Advance(50 * time.Millisecond)
+		app.Post(func() { other.Set(1) }) // Open still returns true
+		app.Advance(5 * time.Second)
+		if !app.Exists("id:sheet") {
+			t.Fatal("reopened sheet unmounted")
+		}
+		if y := app.Find("id:sheet").Animated.TranslateY; y < -0.5 || y > 0.5 {
+			t.Fatalf("reopened sheet stalled %v below its place, want 0", y)
+		}
+	})
+}

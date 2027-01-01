@@ -4,7 +4,6 @@ package apple
 
 import (
 	"context"
-	"crypto/sha256"
 	"fmt"
 	"math"
 	"math/bits"
@@ -22,6 +21,7 @@ import (
 	"github.com/nsgo-dev/nsgo/internal/platform/objcblock"
 	"github.com/nsgo-dev/nsgo/internal/shaderir"
 	"github.com/nsgo-dev/nsgo/internal/shaderir/msl"
+	"github.com/nsgo-dev/nsgo/internal/sysdigest"
 )
 
 // Hot Metal render command encoder selectors cached once so draws and bind
@@ -503,6 +503,7 @@ func metalFormatUsages(dev objc.ID) map[driver.GPUTextureFormat]driver.GPUFormat
 	const all = driver.GPUFormatSampled | driver.GPUFormatFilterable | driver.GPUFormatRenderable | driver.GPUFormatBlendable | driver.GPUFormatMultisampled
 	r32 := driver.GPUFormatSampled | driver.GPUFormatRenderable | driver.GPUFormatBlendable
 	rgba32 := driver.GPUFormatSampled | driver.GPUFormatRenderable
+	unorm16 := all &^ driver.GPUFormatMultisampled
 	reports := func(name string) bool {
 		return dev != 0 && objc.Send[bool](dev, sel("respondsToSelector:"), sel(name)) && objc.Send[bool](dev, sel(name))
 	}
@@ -514,15 +515,21 @@ func metalFormatUsages(dev objc.ID) map[driver.GPUTextureFormat]driver.GPUFormat
 		r32 |= driver.GPUFormatMultisampled
 		rgba32 |= driver.GPUFormatMultisampled
 	}
-	// Apple GPUs do not blend into RGBA32Float unless they are also in the Mac 2 family.
+	// Apple GPUs do not blend into RGBA32Float, or resolve the 16-bit normalized formats, unless they are also in the Mac 2 family.
 	if dev != 0 && objc.Send[bool](dev, sel("respondsToSelector:"), sel("supportsFamily:")) && objc.Send[bool](dev, sel("supportsFamily:"), int(mtlGPUFamilyMac2)) {
 		rgba32 |= driver.GPUFormatBlendable
+		unorm16 |= driver.GPUFormatMultisampled
 	}
 	return map[driver.GPUTextureFormat]driver.GPUFormatUsage{
 		driver.GPUFormatBGRA8UnormSRGB: all,
 		driver.GPUFormatRG11B10Float:   all,
 		driver.GPUFormatR32Float:       r32,
 		driver.GPUFormatRGBA32Float:    rgba32,
+		driver.GPUFormatR16Unorm:       unorm16,
+		driver.GPUFormatRG16Unorm:      unorm16,
+		driver.GPUFormatRGBA16Unorm:    unorm16,
+		driver.GPUFormatR16Float:       all,
+		driver.GPUFormatRG16Float:      all,
 	}
 }
 
@@ -1059,16 +1066,23 @@ const (
 	mtlPixelFormatR8Unorm             = 10
 	mtlPixelFormatR32Float            = 55
 	mtlPixelFormatRG11B10Float        = 92
+	mtlPixelFormatR16Float            = 25
+	mtlPixelFormatRG16Float           = 65
+	mtlPixelFormatRGBA16Unorm         = 110
 	mtlPixelFormatRGBA16Float         = 115
 	mtlPixelFormatRGBA32Float         = 125
 	mtlPixelFormatBC1RGBA             = 130
 	mtlPixelFormatBC1RGBASRGB         = 131
 	mtlPixelFormatBC3RGBA             = 134
 	mtlPixelFormatBC3RGBASRGB         = 135
+	mtlPixelFormatBC4RUnorm           = 140
+	mtlPixelFormatBC5RGUnorm          = 142
 	mtlPixelFormatBC6HRGBFloat        = 150
 	mtlPixelFormatBC6HRGBUfloat       = 151
 	mtlPixelFormatBC7RGBAUnorm        = 152
 	mtlPixelFormatBC7RGBAUnormSRGB    = 153
+	mtlPixelFormatEACR11Unorm         = 170
+	mtlPixelFormatEACRG11Unorm        = 174
 	mtlPixelFormatEACRGBA8            = 178
 	mtlPixelFormatEACRGBA8SRGB        = 179
 	mtlPixelFormatETC2RGB8            = 180
@@ -1127,6 +1141,12 @@ func gpuPixelFormat(f driver.GPUTextureFormat) uint {
 		return mtlPixelFormatR16Unorm
 	case driver.GPUFormatRG16Unorm:
 		return mtlPixelFormatRG16Unorm
+	case driver.GPUFormatRGBA16Unorm:
+		return mtlPixelFormatRGBA16Unorm
+	case driver.GPUFormatR16Float:
+		return mtlPixelFormatR16Float
+	case driver.GPUFormatRG16Float:
+		return mtlPixelFormatRG16Float
 	case driver.GPUFormatRGBA16Float:
 		return mtlPixelFormatRGBA16Float
 	case driver.GPUFormatRGB10A2Unorm:
@@ -1145,6 +1165,10 @@ func gpuPixelFormat(f driver.GPUTextureFormat) uint {
 		return mtlPixelFormatBC3RGBA
 	case driver.GPUFormatBC3RGBAUnormSRGB:
 		return mtlPixelFormatBC3RGBASRGB
+	case driver.GPUFormatBC4RUnorm:
+		return mtlPixelFormatBC4RUnorm
+	case driver.GPUFormatBC5RGUnorm:
+		return mtlPixelFormatBC5RGUnorm
 	case driver.GPUFormatBC6HRGBUfloat:
 		return mtlPixelFormatBC6HRGBUfloat
 	case driver.GPUFormatBC6HRGBFloat:
@@ -1161,6 +1185,10 @@ func gpuPixelFormat(f driver.GPUTextureFormat) uint {
 		return mtlPixelFormatEACRGBA8
 	case driver.GPUFormatETC2RGBA8UnormSRGB:
 		return mtlPixelFormatEACRGBA8SRGB
+	case driver.GPUFormatEACR11Unorm:
+		return mtlPixelFormatEACR11Unorm
+	case driver.GPUFormatEACRG11Unorm:
+		return mtlPixelFormatEACRG11Unorm
 	case driver.GPUFormatASTC4x4Unorm:
 		return mtlPixelFormatASTC4x4LDR
 	case driver.GPUFormatASTC4x4UnormSRGB:
@@ -1219,6 +1247,10 @@ func gpuNewTexture(dev objc.ID, desc driver.GPUTextureDesc) objc.ID {
 	}
 	if desc.Usage&driver.GPUTextureStorage != 0 {
 		usage |= mtlTextureUsageShaderRead | mtlTextureUsageShaderWrite
+	}
+	// Metal on an AMD GPU keeps showing the depth a pass cleared after a blit into a depth texture that is a render target alone (#7368).
+	if desc.Format.IsDepth() && desc.Usage&driver.GPUTextureCopyDst != 0 {
+		usage |= mtlTextureUsageShaderRead
 	}
 	d.Send(sel("setUsage:"), usage)
 	// Uploads and readbacks blit through buffers, so no texture needs the CPU.
@@ -1468,7 +1500,9 @@ var (
 	mtlLibCacheGen   uint64
 	mtlLibCache      = map[mtlLibCacheKey]objc.ID{}
 	mtlLibCacheOrder []mtlLibCacheKey
-	selRetain        = sel("retain")
+	// mtlLibBusy holds the libraries being compiled, so that pipelines made at the same time from one source compile it once.
+	mtlLibBusy = map[mtlLibCacheKey]chan struct{}{}
+	selRetain  = sel("retain")
 )
 
 const mtlLibCacheMaxEntries = 256
@@ -1529,7 +1563,7 @@ func gpuGetMetalLibrary(dev objc.ID, devGen uint64, source string, preciseMath b
 	if dev == 0 {
 		return 0, fmt.Errorf("no active Metal device")
 	}
-	key := mtlLibCacheKey{hash: sha256.Sum256([]byte(source)), preciseMath: preciseMath}
+	key := mtlLibCacheKey{hash: sysdigest.Sum256([]byte(source)), preciseMath: preciseMath}
 	mtlLibCacheMu.Lock()
 	if mtlLibCacheDev != dev || mtlLibCacheGen != devGen {
 		for k, lib := range mtlLibCache {
@@ -1540,12 +1574,29 @@ func gpuGetMetalLibrary(dev objc.ID, devGen uint64, source string, preciseMath b
 		mtlLibCacheDev = dev
 		mtlLibCacheGen = devGen
 	}
-	if cached, ok := mtlLibCache[key]; ok && cached != 0 {
-		cached.Send(selRetain)
+	for {
+		if cached, ok := mtlLibCache[key]; ok && cached != 0 {
+			cached.Send(selRetain)
+			mtlLibCacheMu.Unlock()
+			return cached, nil
+		}
+		busy := mtlLibBusy[key]
+		if busy == nil {
+			break
+		}
 		mtlLibCacheMu.Unlock()
-		return cached, nil
+		<-busy
+		mtlLibCacheMu.Lock()
 	}
+	busy := make(chan struct{})
+	mtlLibBusy[key] = busy
 	mtlLibCacheMu.Unlock()
+	defer func() {
+		mtlLibCacheMu.Lock()
+		delete(mtlLibBusy, key)
+		mtlLibCacheMu.Unlock()
+		close(busy)
+	}()
 
 	compileSource := source
 	opts := gpuMetalCompileOptions(preciseMath)
@@ -1721,6 +1772,15 @@ func (p *gpuPipeline) state(depth uint) (objc.ID, error) {
 	if s, ok := p.states[depth]; ok {
 		return s, nil
 	}
+	s, err := p.makeState(depth)
+	if err == nil {
+		p.states[depth] = s
+	}
+	return s, err
+}
+
+// makeState compiles p's Metal state for a depth attachment of pixel format depth. It changes nothing of p, so several may be made at once.
+func (p *gpuPipeline) makeState(depth uint) (objc.ID, error) {
 	d := objc.ID(Class("MTLRenderPipelineDescriptor")).Send(selNew)
 	defer d.Send(selRelease)
 	d.Send(sel("setVertexFunction:"), p.vertex)
@@ -1806,7 +1866,6 @@ func (p *gpuPipeline) state(depth uint) (objc.ID, error) {
 			_ = p.desc.BlobCache.PutBackendBlob(blobKey, "metal", data)
 		}
 	}
-	p.states[depth] = s
 	return s, nil
 }
 
@@ -1897,6 +1956,7 @@ type gpuReadback struct {
 // frameRun is one frame's command buffer and the blit encoder its uploads and copies share.
 type frameRun struct {
 	r             *gpuRender
+	compiled      map[*driver.GPUResourceOp]compiledPipeline // the pipelines of the frame's operations, compiled ahead of them
 	cb, blit      objc.ID
 	accel         objc.ID // the MTLAccelerationStructureCommandEncoder open, if any
 	readbacks     []gpuReadback
@@ -1984,9 +2044,11 @@ func (r *gpuRender) run(frame driver.GPUFrame) {
 			f.sampleBuf = r.acquireSampleBuffer(timedCount * mtlTimestampSamplesPerPass)
 		}
 	}
+	f.compilePipelines(frame.Ops)
 	for i := range frame.Ops {
 		r.op(f, &frame.Ops[i])
 	}
+	r.compileStates(frame.Passes)
 	copyIdx, accelIdx := 0, 0
 	// before encodes the copies and acceleration structure builds recorded before pass passIdx, or all that are left for -1, in the order the encoder recorded them.
 	before := func(passIdx int) {
@@ -2212,7 +2274,7 @@ func (r *gpuRender) op(f *frameRun, op *driver.GPUResourceOp) {
 		if op.Pipeline == nil {
 			return
 		}
-		p, err := gpuNewPipeline(r.device, r.deviceGen, op.Pipeline)
+		p, err := f.newPipeline(op)
 		if err != nil {
 			r.fail(driver.GPUErrorShaderCompile, "Metal could not compile pipeline %q: %v", op.Pipeline.Label, err)
 			return
@@ -2403,7 +2465,8 @@ func (r *gpuRender) readTexture(f *frameRun, op *driver.GPUResourceOp) {
 	// Metal stores these as the software GPU reads them back, a pixel at a time, little-endian, so they copy as they are; BGRA swaps to RGBA once read.
 	switch t.desc.Format {
 	case driver.GPUFormatRGBA8Unorm, driver.GPUFormatRGBA8UnormSRGB, driver.GPUFormatBGRA8Unorm, driver.GPUFormatBGRA8UnormSRGB,
-		driver.GPUFormatRGBA16Float, driver.GPUFormatRGBA32Float, driver.GPUFormatR32Float, driver.GPUFormatRG11B10Float, driver.GPUFormatRGB10A2Unorm:
+		driver.GPUFormatRGBA16Float, driver.GPUFormatRGBA32Float, driver.GPUFormatR32Float, driver.GPUFormatRG11B10Float, driver.GPUFormatRGB10A2Unorm,
+		driver.GPUFormatR16Unorm, driver.GPUFormatRG16Unorm, driver.GPUFormatRGBA16Unorm, driver.GPUFormatR16Float, driver.GPUFormatRG16Float:
 	default:
 		rb.failure = fmt.Sprintf("Metal cannot read back a %s texture", t.desc.Format)
 		return

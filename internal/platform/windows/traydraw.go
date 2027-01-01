@@ -116,6 +116,7 @@ func (w *window) drawTray() {
 	}
 	if op == nimAdd {
 		tr.added = true
+		owner.reportTrayUnseen(tr, false)
 		data.Version = notifyIconVersion
 		shellNotifyIcon.Call(nimSetVersion, uintptr(unsafe.Pointer(&data)))
 	}

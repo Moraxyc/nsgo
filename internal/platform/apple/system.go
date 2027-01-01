@@ -14,6 +14,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
 	"github.com/nsgo-dev/nsgo/internal/platform/objcblock"
+	"github.com/nsgo-dev/nsgo/internal/syslocale"
 )
 
 var (
@@ -330,81 +331,23 @@ var (
 
 // Locale returns the user's locale as a BCP 47 tag, and whether their
 // first preferred language is written right to left.
-//
-// NSLocale keeps the launch language. Read the user's languages from
-// defaults instead, so following them again takes effect at once, even
-// if the process launched while a language was pinned.
 func Locale() (tag string, rtl bool) {
-	nsLocale := objc.ID(Class("NSLocale"))
-	current := nsLocale.Send(sel("currentLocale"))
-	id := GoString(current.Send(sel("localeIdentifier")))
-	if i := strings.IndexByte(id, '@'); i >= 0 {
-		id = id[:i]
-	}
-	tag = strings.ReplaceAll(id, "_", "-")
-	var first objc.ID
-	if lang := userLanguage(); lang != "" {
-		tag = localeTag(lang, GoString(current.Send(sel("countryCode"))))
-		first = NSString(lang)
-	} else if langs := nsLocale.Send(sel("preferredLanguages")); objc.Send[uint](langs, selCount) > 0 {
-		first = langs.Send(selObjectAtIndex, uint(0))
-	}
-	if first != 0 {
+	tag, first := syslocale.Preferred()
+	if first != "" {
 		const rightToLeft = 2
-		rtl = objc.Send[int](nsLocale, sel("characterDirectionForLanguage:"), first) == rightToLeft
+		rtl = objc.Send[int](objc.ID(Class("NSLocale")), sel("characterDirectionForLanguage:"), NSString(first)) == rightToLeft
 	}
 	return tag, rtl
 }
 
-func userLanguage() string {
-	id := objc.ID(Class("NSBundle")).Send(sel("mainBundle")).Send(sel("bundleIdentifier"))
-	if id == 0 {
-		return ""
-	}
-	defaults := objc.ID(Class("NSUserDefaults")).Send(sel("standardUserDefaults"))
-	return preferredLanguage(defaults, id, NSString("NSGlobalDomain"))
-}
-
-func preferredLanguage(defaults, appID, globalID objc.ID) string {
-	prefs := readLanguagePreferences(defaults, appID)
-	langs := prefs.languages
-	if prefs.isPinned() {
-		langs = prefs.saved
-	}
-	if lang := firstLanguage(langs); lang != "" {
-		return lang
-	}
-	global := defaults.Send(sel("persistentDomainForName:"), globalID)
-	return firstLanguage(global.Send(selObjectForKey, NSString(appleLanguagesKey)))
-}
-
-func firstLanguage(langs objc.ID) string {
-	if objc.Send[uint](langs, selCount) == 0 {
-		return ""
-	}
-	return GoString(langs.Send(selObjectAtIndex, uint(0)))
-}
-
-// localeTag returns the locale of lang, a preferred language such as
-// zh-Hans-CN, in region, the user's region, as NSLocale forms it: the
-// language's own region gives way to the user's.
-func localeTag(lang, region string) string {
-	parts := strings.Split(strings.ReplaceAll(lang, "_", "-"), "-")
-	out := parts[:1]
-	for _, p := range parts[1:] {
-		if len(p) == 2 || len(p) == 3 && p[0] >= '0' && p[0] <= '9' {
-			if region == "" {
-				region = p
-			}
-			continue
-		}
-		out = append(out, p)
-	}
-	if region != "" {
-		out = append(out, region)
-	}
-	return strings.Join(out, "-")
-}
+// PinLanguage keeps lang, the language the app forces, for what the
+// system says in the app from its next launch: the bundle's name in the
+// menu bar, the items it adds to menus, its panels and its controls'
+// words, which follow the languages of the launch and not the app's.
+// "" restores the user's app languages, or leaves a newer choice from
+// System Settings alone. A pseudo locale has no system localization and
+// pins nothing; neither does a process outside a bundle.
+func PinLanguage(lang string) { syslocale.PinLanguage(lang) }
 
 // LocaleSettings reads the user's calendar, short date, hour cycle and measurement preferences from Language & Region.
 func LocaleSettings() driver.LocaleSettings {
@@ -495,89 +438,6 @@ func KeyNames(name string, flags uint) []string {
 		strings.Join(append(append([]string{"mod"}, mods...), name), "+"),
 		strings.Join(append(append([]string{}, mods...), "meta", name), "+"),
 	}
-}
-
-const (
-	appleLanguagesKey = "AppleLanguages"     // the app's launch languages
-	pinnedLanguageKey = "NSGoLanguage"       // the single language NSGo last wrote
-	savedLanguagesKey = "NSGoSavedLanguages" // the user's app languages before the pin
-)
-
-type languagePreferences struct {
-	languages, pinned, saved objc.ID
-}
-
-func readLanguagePreferences(defaults, id objc.ID) languagePreferences {
-	// The defaults search list would mistake the global languages for an
-	// app-specific choice when the app has none.
-	domain := defaults.Send(sel("persistentDomainForName:"), id)
-	return languagePreferences{
-		languages: domain.Send(selObjectForKey, NSString(appleLanguagesKey)),
-		pinned:    domain.Send(selObjectForKey, NSString(pinnedLanguageKey)),
-		saved:     domain.Send(selObjectForKey, NSString(savedLanguagesKey)),
-	}
-}
-
-func (p languagePreferences) isPinned() bool {
-	// Settings can write a list starting with the same language as the pin.
-	return p.pinned != 0 && objc.Send[uint](p.languages, selCount) == 1 &&
-		objc.Send[bool](p.languages.Send(selObjectAtIndex, uint(0)), sel("isEqualToString:"), p.pinned)
-}
-
-// PinLanguage keeps lang, the language the app forces, for what the
-// system says in the app from its next launch: the bundle's name in the
-// menu bar, the items it adds to menus, its panels and its controls'
-// words, which follow the languages of the launch and not the app's.
-// "" restores the user's app languages, or leaves a newer choice from
-// System Settings alone. A pseudo locale has no system localization and
-// pins nothing; neither does a process outside a bundle.
-func PinLanguage(lang string) {
-	id := objc.ID(Class("NSBundle")).Send(sel("mainBundle")).Send(sel("bundleIdentifier"))
-	if id == 0 {
-		return
-	}
-	defaults := objc.ID(Class("NSUserDefaults")).Send(sel("standardUserDefaults"))
-	pinLanguage(defaults, id, lang)
-}
-
-func pinLanguage(defaults, id objc.ID, lang string) {
-	if lang == "en-XA" || lang == "ar-XB" { // i18n's pseudo locales
-		lang = ""
-	}
-	prefs := readLanguagePreferences(defaults, id)
-	owned := prefs.isPinned()
-	set := sel("setObject:forKey:")
-	remove := sel("removeObjectForKey:")
-	if lang == "" {
-		if prefs.pinned == 0 {
-			return
-		}
-		if owned {
-			if prefs.saved != 0 {
-				defaults.Send(set, prefs.saved, NSString(appleLanguagesKey))
-			} else {
-				defaults.Send(remove, NSString(appleLanguagesKey))
-			}
-		}
-		defaults.Send(remove, NSString(pinnedLanguageKey))
-		if prefs.saved != 0 {
-			defaults.Send(remove, NSString(savedLanguagesKey))
-		}
-		return
-	}
-	if owned {
-		if lang == GoString(prefs.pinned) {
-			return
-		}
-	} else if prefs.languages != 0 {
-		defaults.Send(set, prefs.languages, NSString(savedLanguagesKey))
-	} else if prefs.saved != 0 {
-		defaults.Send(remove, NSString(savedLanguagesKey))
-	}
-	pin := NSString(lang)
-	langs := objc.ID(Class("NSArray")).Send(sel("arrayWithObject:"), pin)
-	defaults.Send(set, langs, NSString(appleLanguagesKey))
-	defaults.Send(set, pin, NSString(pinnedLanguageKey))
 }
 
 // BundleName returns the app's name in lang as its bundle's

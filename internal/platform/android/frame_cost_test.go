@@ -258,6 +258,11 @@ func TestCanvasSplitAndPathKeyOnJVM(t *testing.T) {
 	strokeShadow.SetShadow(driver.RGBA(0x000000, 0.8), 2, 2, 8).
 		SetStrokeColor(driver.RGB(0xffffff)).BeginPath().MoveTo(0, 0).LineTo(50, 50).Stroke()
 
+	// 9. Images that declare a Size before the animated value.
+	sizedImages := imageSizeDrawing(driver.Size{Width: 64, Height: 24})
+	sizedImages.SetFillColor(driver.RGB(0xff0000)).BeginPath().
+		Arc(50, 50, 8, 0, 2*math.Pi, false).Bind(driver.ArgX, splitTestNode(6)).Fill()
+
 	cases := []splitCase{
 		{"plain", plain, false, false, false, true, false, false, false},
 		{"sparkline", spark, true, true, false, false, true, true, false},
@@ -267,12 +272,13 @@ func TestCanvasSplitAndPathKeyOnJVM(t *testing.T) {
 		{"suffix_clear", suffixClear, true, false, false, true, false, false, false},
 		{"solid_shadow", solidShadow, false, false, true, true, false, false, false},
 		{"stroke_shadow", strokeShadow, false, false, true, false, false, false, false},
+		{"sized_images", sizedImages, false, false, false, false, true, true, true},
 	}
 
 	var input writer
 	input.u32(uint32(len(cases)))
 	for _, tc := range cases {
-		var dw writer
+		dw := writer{imageSize: true}
 		writeDrawing(&dw, tc.drawing, true)
 		opsLen := int(binary.BigEndian.Uint32(dw.buf[:4]))
 		ops := dw.buf[4 : 4+opsLen]

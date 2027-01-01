@@ -4,13 +4,13 @@ package apple
 
 import (
 	"container/list"
-	"crypto/sha256"
 	"math"
 	"os"
 	"sync"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
 	"github.com/nsgo-dev/nsgo/internal/platform/imageload"
+	"github.com/nsgo-dev/nsgo/internal/sysdigest"
 )
 
 const decodedCacheMaxEntries = 256
@@ -115,7 +115,7 @@ func makeDecodedKeyHashed(src driver.ImageSource, r request, sum *[32]byte) (dec
 		if sum != nil {
 			key.dataHash = *sum
 		} else {
-			key.dataHash = sha256.Sum256(src.Data)
+			key.dataHash = sysdigest.Sum256(src.Data)
 		}
 	} else {
 		key.uri = src.URI

@@ -13,6 +13,7 @@ order: 32
 - `Role`: what it is, such as `core.RoleButton`, `RoleHeader`, `RoleCheckbox` or `RoleAdjustable`.
 - `Hint`: what activating it does.
 - `LabelFunc` and `HintFunc` follow signals, such as a language change.
+- `KeyShortcuts` (`KeyShortcutsFunc`) tells a screen reader which keys activate the control, spelled as `cx.OnKey` spells them with a space between alternatives, such as `"mod+k"` or `"3 f5"`. It binds nothing: call `cx.OnKey` too. `base.Button`, `base.Toggle`, `base.Checkbox` and `base.MenuItem` take it, and `ui`'s controls with a `Shortcut` report that one. macOS, Windows, Linux (GTK 4.18 and later) and the web report it; iOS, Android and the other platforms have no property for it.
 
 ```go
 core.View{
@@ -88,6 +89,8 @@ core.Input{
 
 ## Actions
 
+A [context menu](ui/menu.md#context-menus), or your own `OnContextMenu`, needs no action of yours: a screen reader's own command opens it on the element, or on the canvas node, that it reads (VO-Shift-M in VoiceOver on macOS, UI Automation's `ShowContextMenu` on Windows, the `menu.popup` action on Linux, `context.menu` on a multi-line field, and the context click and long click actions on Android). In TalkBack a double tap and hold is a touch hold, which opens a `ContextMenu` as a finger does. Linux has no such action on canvas nodes and single-line text fields, where the Menu key opens the field's menu.
+
 `AccessibilityActions` lists what a screen reader can do on an element, such as increment and decrement; `OnAccessibilityAction` handles them.
 
 ```go
@@ -131,7 +134,7 @@ On desktops, the web and Apple TV, views that take presses and text fields, read
 - `Style.FocusVisible` draws a focus ring only for keyboard focus.
 - A code editor keeps Tab for indenting until Ctrl+M, or Ctrl+Shift+M on Apple platforms, gives it to the focus ([Code editing](text.md#code-editing)).
 - `Ref.Focus()` moves focus; `core.FocusedRef(cx)` and `Ref.HoldsFocus()` reflect pending focus changes within the same step so you can inspect or restore focus immediately.
-- A `ui.Dialog` or `base.Dialog` focuses its first enabled control as it opens on desktops, unless you focus another (`AutoFocus`), it has an `OnConfirm`, or you set `NoAutoFocus`.
+- A `ui.Dialog` or `base.Dialog` focuses its first enabled control as it opens on desktops, unless you focus another (`AutoFocus`), it has an `OnConfirm`, or you set `NoAutoFocus`; so does a sheet, whose panel keeps Tab and Shift+Tab inside it and gives the focus back as it closes.
 - `OnFocusIn` and `OnFocusOut`, on `core.View` and on `base` and `ui` controls, hear the focus come to the control or a part of it and leave, such as to scroll it clear of a floating bar.
 - Phones with a hardware keyboard can focus pressables too.
 
@@ -149,7 +152,7 @@ Text is drawn at the size the app sets, the same on every device, and follows th
 
 ## Canvas accessibility
 
-Custom-drawn `core.Canvas` controls expose semantic children to screen readers and `nsgotest` through `Drawing.Node(core.CanvasNode{...})`. Each node carries an `ID`, `Bounds`, `Role`, `Label`, `Hint`, numeric range (`Value`, `Min`, `Max`, `Step`) and `ValueText`, states (`Selected`, `Disabled`, `Expanded`, tri-state `Checked`, `Busy`), `Live` region, and `Actions`. Handle screen-reader actions on `core.Canvas.OnAccessibilityAction` and move focus programmatically with `Ref.SetAccessibilityFocusNode(id)`.
+Custom-drawn `core.Canvas` controls expose semantic children to screen readers and `nsgotest` through `Drawing.Node(core.CanvasNode{...})`. Each node carries an `ID`, `Bounds`, `Role`, `Label`, `Hint`, numeric range (`Value`, `Min`, `Max`, `Step`) and `ValueText`, states (`Selected`, `Disabled`, `Expanded`, tri-state `Checked`, `Busy`), `Orientation` as a view's `AccessibilityOrientation`, `Live` region, and `Actions`. Handle screen-reader actions on `core.Canvas.OnAccessibilityAction` and move focus programmatically with `Ref.SetAccessibilityFocusNode(id)`.
 
 A canvas is an image to assistive technology, named by its `Label`; one without a label is an unlabelled image, which accessibility audits report. Set `ElementsHidden` on a canvas that only decorates, or draws a scene whose meaning other views carry, to hide it and its nodes on every platform (`aria-hidden` on the web).
 

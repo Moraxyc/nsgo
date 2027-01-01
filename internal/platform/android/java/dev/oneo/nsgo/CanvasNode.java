@@ -26,8 +26,6 @@ import android.graphics.SweepGradient;
 import android.graphics.Typeface;
 import android.icu.lang.UCharacter;
 import android.icu.lang.UProperty;
-import android.icu.text.Bidi;
-import android.icu.text.BidiRun;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.MotionEvent;
@@ -38,6 +36,7 @@ import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityNodeProvider;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.text.Bidi;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -118,6 +117,18 @@ class CanvasNode extends View {
         boolean pressAt(float rawX, float rawY);
     }
 
+    /** Opens the context menu assistive technology asks for on a canvas node. */
+    interface MenuListener {
+        /** Whether there is a context menu to ask for. */
+        boolean offers();
+
+        /** Offers it in the info of a part, where that leaves TalkBack's stops as they are. */
+        void offer(AccessibilityNodeInfo info);
+
+        /** Opens it on the part at x and y, of width and height, in the canvas's points. */
+        void open(float x, float y, float width, float height);
+    }
+
     /** Reports an assistive-technology action performed on a canvas node. */
     interface ActionListener {
         boolean onAction(String nodeID, String action, float value, boolean hasValue);
@@ -146,6 +157,8 @@ class CanvasNode extends View {
     private CanvasPart[] parts = new CanvasPart[0];
     Presser presser;
     ActionListener actionListener;
+    /** Asks for the context menu on a part, or is null when the canvas has none. */
+    MenuListener menuListener;
     // The first drawing can arrive before the vocabulary, and a language change need not redraw it.
     private final Supplier<String[]> spoken;
     boolean handlesActions;
@@ -665,6 +678,8 @@ class CanvasNode extends View {
             float density = getResources().getDisplayMetrics().density;
             if (id == View.NO_ID) {
                 AccessibilityNodeInfo info = AccessibilityNodeInfo.obtain(CanvasNode.this);
+                // First, as what the canvas offers depends on whether it has any.
+                for (int i = 0; i < parts.length; i++) info.addChild(CanvasNode.this, i);
                 onInitializeAccessibilityNodeInfo(info);
                 // A canvas is an image until it has nodes, and then a group of them, as on Apple's targets.
                 if (parts.length > 0) {
@@ -672,7 +687,6 @@ class CanvasNode extends View {
                     String group = Accessibility.spokenWord(spoken.get(), Protocol.SPOKEN_GROUP);
                     if (group != null) info.getExtras().putCharSequence("AccessibilityNodeInfo.roleDescription", group);
                 }
-                for (int i = 0; i < parts.length; i++) info.addChild(CanvasNode.this, i);
                 return info;
             }
             if (id < 0 || id >= parts.length) return null;
@@ -731,6 +745,7 @@ class CanvasNode extends View {
                 if ((p.actions & CanvasPart.ACTION_DISMISS) != 0) {
                     info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_DISMISS);
                 }
+                if (menuListener != null) menuListener.offer(info);
             }
             Rect parent = new Rect((int) (p.x * density), (int) (p.y * density), (int) ((p.x + p.w) * density),
                     (int) ((p.y + p.h) * density));
@@ -780,6 +795,12 @@ class CanvasNode extends View {
                     postDelayed(settleClick, CLICK_SETTLE_MS);
                 }
                 return clicked;
+            }
+            if (action == AccessibilityNodeInfo.ACTION_LONG_CLICK
+                    || action == AccessibilityNodeInfo.AccessibilityAction.ACTION_CONTEXT_CLICK.getId()) {
+                if (menuListener == null || !menuListener.offers()) return false;
+                menuListener.open(p.x, p.y, p.w, p.h);
+                return true;
             }
             if (!handlesActions || actionListener == null) return false;
             if (action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) {
@@ -950,7 +971,9 @@ class CanvasNode extends View {
             PorterDuff.Mode.XOR, PorterDuff.Mode.MULTIPLY, PorterDuff.Mode.SCREEN, PorterDuff.Mode.OVERLAY,
             PorterDuff.Mode.DARKEN, PorterDuff.Mode.LIGHTEN};
 
-    private static final class Player {
+    static final class Player {
+        /** The pixels a point of the image being drawn has across and down (scaleImage): fields, as a Picture for each op would be garbage on every replay. */
+        private float imageScaleX, imageScaleY;
         /** Four times the 1/4096 under which Skia counts a transform axis-aligned (shearText). */
         private static final float TEXT_SHEAR = 1f / 1024f;
         /** Maximum fills and strokes per replay whose unchanged paths are kept for Skia mask reuse. */
@@ -1518,16 +1541,8 @@ class CanvasNode extends View {
                 draw.run();
                 return;
             }
-            Paint mix = new Paint();
-            if (Build.VERSION.SDK_INT >= 29) {
-                mix.setBlendMode(blendMode(c));
-            } else if (c < PORTER_DUFF.length) {
-                mix.setXfermode(new PorterDuffXfermode(PORTER_DUFF[c]));
-            }
-            boolean unbounded = c == SOURCE_IN || c == SOURCE_OUT || c == DESTINATION_IN || c == DESTINATION_ATOP
-                    || c == COPY;
-            if (unbounded) {
-                int layer = canvas.saveLayer(null, mix);
+            if (unbounded(c)) {
+                int layer = canvas.saveLayer(null, mix(c));
                 draw.run();
                 canvas.restoreToCount(layer);
                 return;
@@ -1538,6 +1553,22 @@ class CanvasNode extends View {
                 paint.setXfermode(new PorterDuffXfermode(PORTER_DUFF[c]));
             }
             draw.run();
+        }
+
+        /** Whether operator c clears the canvas around what is drawn. */
+        private static boolean unbounded(int c) {
+            return c == SOURCE_IN || c == SOURCE_OUT || c == DESTINATION_IN || c == DESTINATION_ATOP || c == COPY;
+        }
+
+        /** The paint of a layer that operator c mixes. */
+        private static Paint mix(int c) {
+            Paint mix = new Paint();
+            if (Build.VERSION.SDK_INT >= 29) {
+                mix.setBlendMode(blendMode(c));
+            } else if (c < PORTER_DUFF.length) {
+                mix.setXfermode(new PorterDuffXfermode(PORTER_DUFF[c]));
+            }
+            return mix;
         }
 
         private static BlendMode blendMode(int c) {
@@ -1879,12 +1910,19 @@ class CanvasNode extends View {
          */
         private ArrayList<GlyphRun> glyphRuns(String text, int[] emoji, float x) {
             ArrayList<GlyphRun> out = new ArrayList<>();
-            Bidi bidi = new Bidi();
-            bidi.setPara(text, Bidi.LEVEL_DEFAULT_LTR, null);
-            for (int i = 0; i < bidi.countRuns(); i++) {
-                BidiRun part = bidi.getVisualRun(i);
-                int start = part.getStart(), limit = part.getLimit();
-                boolean rtl = part.isOddRun();
+            // android.icu's Bidi is public only from Android 10: an app that uses it crashes on 9.
+            Bidi bidi = new Bidi(text, Bidi.DIRECTION_DEFAULT_LEFT_TO_RIGHT);
+            byte[] levels = new byte[bidi.getRunCount()];
+            Integer[] order = new Integer[levels.length];
+            for (int i = 0; i < levels.length; i++) {
+                levels[i] = (byte) bidi.getRunLevel(i);
+                order[i] = i;
+            }
+            Bidi.reorderVisually(levels, 0, order, 0, order.length);
+            float left = x;
+            for (int i : order) {
+                int start = bidi.getRunStart(i), limit = bidi.getRunLimit(i);
+                boolean rtl = (levels[i] & 1) != 0;
                 float width = advance(text, start, limit, rtl, limit);
                 for (int e = 0; e < emoji.length; e += 2) {
                     int from = Math.max(emoji[e], start), to = Math.min(emoji[e + 1], limit);
@@ -1892,11 +1930,29 @@ class CanvasNode extends View {
                     // From the side the direction starts at.
                     float before = advance(text, start, limit, rtl, from);
                     float after = advance(text, start, limit, rtl, to);
-                    out.add(new GlyphRun(from, to, rtl, x + (rtl ? width - after : before), after - before));
+                    float slip = 0;
+                    if (Build.VERSION.SDK_INT < 29) {
+                        // Android 9 draws each word from the whole unit below where it starts.
+                        int word = rtl ? to : from;
+                        while (word > start && word < limit && !startsWord(text, word)) word += rtl ? 1 : -1;
+                        float at = advance(text, start, limit, rtl, word);
+                        slip = (x - left + (rtl ? width - at : at)) % 1;
+                    }
+                    out.add(new GlyphRun(from, to, rtl, x + (rtl ? width - after : before) - slip, after - before));
                 }
                 x += width;
             }
             return out;
+        }
+
+        /** Whether Android 9 lays text out in a word of its own from i, as it does around spaces and before Han. */
+        private static boolean startsWord(String text, int i) {
+            char c = text.charAt(i);
+            return spaces(c) || spaces(text.charAt(i - 1)) || c >= 0x3400 && c <= 0x9FFF;
+        }
+
+        private static boolean spaces(char c) {
+            return c == ' ' || c >= 0x2000 && c <= 0x200A || c == 0x3000;
         }
 
         private float advance(String text, int start, int end, boolean rtl, int to) {
@@ -1951,36 +2007,46 @@ class CanvasNode extends View {
             float x = b.getFloat(), y = b.getFloat(), w = b.getFloat(), h = b.getFloat();
             float sx = b.getFloat(), sy = b.getFloat(), sw = b.getFloat(), sh = b.getFloat();
             byte flags = b.get();
-            boolean nearest = (flags & 1) != 0, tinted = (flags & 2) != 0;
+            boolean nearest = (flags & Protocol.DRAW_IMAGE_NEAREST) != 0, tinted = (flags & Protocol.DRAW_IMAGE_TINTED) != 0;
+            boolean sized = (flags & Protocol.DRAW_IMAGE_SIZED) != 0;
+            float pw = sized ? b.getFloat() : 0, ph = sized ? b.getFloat() : 0;
             int tint = tinted ? Text.argb(b.getInt()) : 0;
             if (transparent()) return;
             if (pixels.containsKey(key)) {
                 Picture picture = pixels.get(key);
-                if (picture != null) image(picture, x, y, w, h, sx, sy, sw, sh, nearest, tinted, tint);
+                if (picture != null) image(picture, pw, ph, x, y, w, h, sx, sy, sw, sh, nearest, tinted, tint);
             } else if (pictures != null && !key.isEmpty()) {
                 try (CanvasImages<Picture>.Lease lease = pictures.acquire(key)) {
-                    if (lease != null) image(lease.value, x, y, w, h, sx, sy, sw, sh, nearest, tinted, tint);
+                    if (lease != null) image(lease.value, pw, ph, x, y, w, h, sx, sy, sw, sh, nearest, tinted, tint);
                 }
             }
         }
 
-        private void image(Picture p, float x, float y, float w, float h, float sx, float sy, float sw, float sh,
-                boolean nearest, boolean tinted, int tint) {
+        /** Sets the scales of the image op being drawn, whose source declares its picture w by h points large, or no size with 0 by 0. */
+        private void scaleImage(Picture p, float w, float h) {
+            boolean sized = w > 0 && h > 0;
+            imageScaleX = sized ? p.width() / w : p.scale;
+            imageScaleY = sized ? p.height() / h : p.scale;
+        }
+
+        private void image(Picture p, float pw, float ph, float x, float y, float w, float h,
+                float sx, float sy, float sw, float sh, boolean nearest, boolean tinted, int tint) {
+            scaleImage(p, pw, ph);
             if (p.compressed != null) {
                 final float fw = w, fh = h;
                 paint.reset();
                 paint.setAntiAlias(true);
                 paint.setFilterBitmap(!nearest);
-                draw(() -> CompressedCanvasBlitter.drawImage(canvas, scaleX, scaleY, width, height, state.ctm, p,
+                draw(() -> CompressedCanvasBlitter.drawImage(canvas, scaleX, scaleY, width, height, state.ctm, p, imageScaleX, imageScaleY,
                         x, y, fw, fh, sx, sy, sw, sh, state.alpha, nearest, tinted, tint, paint), false);
                 return;
             }
             if (w == 0 && h == 0) {
-                w = p.bitmap.getWidth() / p.scale;
-                h = p.bitmap.getHeight() / p.scale;
+                w = p.bitmap.getWidth() / imageScaleX;
+                h = p.bitmap.getHeight() / imageScaleY;
             }
-            Rect from = sw == 0 && sh == 0 ? null : new Rect(Math.round(sx * p.scale), Math.round(sy * p.scale),
-                    Math.round((sx + sw) * p.scale), Math.round((sy + sh) * p.scale));
+            Rect from = sw == 0 && sh == 0 ? null : new Rect(Math.round(sx * imageScaleX), Math.round(sy * imageScaleY),
+                    Math.round((sx + sw) * imageScaleX), Math.round((sy + sh) * imageScaleY));
             paint.reset();
             paint.setAntiAlias(true);
             paint.setFilterBitmap(!nearest);
@@ -2000,7 +2066,9 @@ class CanvasNode extends View {
 
         private void vertices(ByteBuffer b) {
             String key = string(b);
-            boolean nearest = b.get() != 0;
+            byte flags = b.get();
+            boolean nearest = (flags & Protocol.DRAW_IMAGE_NEAREST) != 0, sized = (flags & Protocol.DRAW_IMAGE_SIZED) != 0;
+            float pw = sized ? b.getFloat() : 0, ph = sized ? b.getFloat() : 0;
             int count = b.getInt();
             int end = b.position() + count * 20;
             if (transparent()) {
@@ -2009,21 +2077,22 @@ class CanvasNode extends View {
             }
             if (pixels.containsKey(key)) {
                 Picture picture = pixels.get(key);
-                if (picture != null) vertices(b, count, picture, nearest);
+                if (picture != null) vertices(b, count, picture, pw, ph, nearest);
             } else if (pictures != null && !key.isEmpty()) {
                 try (CanvasImages<Picture>.Lease lease = pictures.acquire(key)) {
-                    if (lease != null) vertices(b, count, lease.value, nearest);
+                    if (lease != null) vertices(b, count, lease.value, pw, ph, nearest);
                 }
             }
             b.position(end);
         }
 
-        private void vertices(ByteBuffer b, int count, Picture picture, boolean nearest) {
+        private void vertices(ByteBuffer b, int count, Picture picture, float pw, float ph, boolean nearest) {
+            scaleImage(picture, pw, ph);
             if (picture.compressed != null) {
                 paint.reset();
                 paint.setFilterBitmap(!nearest);
                 draw(() -> CompressedCanvasBlitter.drawVertices(canvas, scaleX, scaleY, width, height, state.ctm,
-                        picture, b, count, state.alpha, nearest, paint), false);
+                        picture, imageScaleX, imageScaleY, b, count, state.alpha, nearest, paint), false);
                 return;
             }
             float[] verts = new float[count * 2], tex = new float[count * 2];
@@ -2031,8 +2100,8 @@ class CanvasNode extends View {
             for (int i = 0; i < count; i++) {
                 verts[i * 2] = b.getFloat();
                 verts[i * 2 + 1] = b.getFloat();
-                tex[i * 2] = b.getFloat() * picture.scale;
-                tex[i * 2 + 1] = b.getFloat() * picture.scale;
+                tex[i * 2] = b.getFloat() * imageScaleX;
+                tex[i * 2 + 1] = b.getFloat() * imageScaleY;
                 int color = b.getInt();
                 colors[i] = color == 0 ? Color.WHITE : Text.argb(color);
             }
@@ -2049,34 +2118,51 @@ class CanvasNode extends View {
 
         private void atlas(ByteBuffer ops) {
             String key = string(ops);
-            boolean nearest = ops.get() != 0;
+            byte flags = ops.get();
+            boolean nearest = (flags & Protocol.DRAW_IMAGE_NEAREST) != 0, sized = (flags & Protocol.DRAW_IMAGE_SIZED) != 0;
+            float pw = sized ? ops.getFloat() : 0, ph = sized ? ops.getFloat() : 0;
             int count = ops.getInt();
             ByteBuffer sprites = ops.slice();
             ops.position(ops.position() + count * AtlasMesh.SPRITE_BYTES);
             if (count == 0 || transparent()) return;
             if (pixels.containsKey(key)) {
                 Picture picture = pixels.get(key);
-                if (picture != null) atlas(picture, sprites, count, nearest);
+                if (picture != null) atlas(picture, pw, ph, sprites, count, nearest);
             } else if (pictures != null && !key.isEmpty()) {
                 try (CanvasImages<Picture>.Lease lease = pictures.acquire(key)) {
-                    if (lease != null) atlas(lease.value, sprites, count, nearest);
+                    if (lease != null) atlas(lease.value, pw, ph, sprites, count, nearest);
                 }
             }
         }
 
-        private void atlas(Picture p, ByteBuffer sprites, int count, boolean nearest) {
+        /**
+         * Draws sprites of p. Under an operator that clears around what is
+         * drawn they draw over each other in a layer, which meets the canvas
+         * once; under a shadow each sprite meets the canvas by itself.
+         */
+        private void atlas(Picture p, float pw, float ph, ByteBuffer sprites, int count, boolean nearest) {
+            int composite = state.composite;
+            if (p.compressed == null && unbounded(composite) && !shadowed()) {
+                int layer = canvas.saveLayer(null, mix(composite));
+                state.composite = SOURCE_OVER;
+                atlas(p, pw, ph, sprites, count, nearest);
+                state.composite = composite;
+                canvas.restoreToCount(layer);
+                return;
+            }
+            scaleImage(p, pw, ph);
             if (p.compressed != null) {
                 paint.reset();
                 paint.setAntiAlias(true);
                 paint.setFilterBitmap(!nearest);
-                draw(() -> CompressedCanvasBlitter.drawAtlas(canvas, scaleX, scaleY, width, height, state.ctm, p,
+                draw(() -> CompressedCanvasBlitter.drawAtlas(canvas, scaleX, scaleY, width, height, state.ctm, p, imageScaleX, imageScaleY,
                         sprites, count, state.alpha, nearest, paint), false);
                 return;
             }
             canvas.save();
             canvas.concat(state.ctm);
             boolean simple = state.composite == SOURCE_OVER && Color.alpha(state.shadowColor) == 0;
-            if (simple && AtlasMesh.draw(canvas, p, sprites, count, state.alpha, nearest)) {
+            if (simple && AtlasMesh.draw(canvas, p, imageScaleX, imageScaleY, sprites, count, state.alpha, nearest)) {
                 canvas.restore();
                 return;
             }
@@ -2095,8 +2181,8 @@ class CanvasNode extends View {
                 int argb = rawColor == 0 ? Color.WHITE : Text.argb(rawColor);
                 int alpha255 = Math.round(Color.alpha(argb) * state.alpha);
                 if (alpha255 == 0) continue;
-                from.set(Math.round(x * p.scale), Math.round(y * p.scale),
-                        Math.round((x + w) * p.scale), Math.round((y + h) * p.scale));
+                from.set(Math.round(x * imageScaleX), Math.round(y * imageScaleY),
+                        Math.round((x + w) * imageScaleX), Math.round((y + h) * imageScaleY));
                 paint.setAlpha(alpha255);
                 int rgb = argb & 0x00ffffff;
                 if (rgb != lastTintRGB) {

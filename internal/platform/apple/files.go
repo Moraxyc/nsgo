@@ -32,17 +32,24 @@ func UTType() objc.ID {
 // ContentTypes returns the UTTypes of the files r offers, for
 // NSOpenPanel and UIDocumentPickerViewController: every file, as
 // public.data, when r names none or one the system has no type for.
-func ContentTypes(r driver.FilesRequest) objc.ID {
+// With packages, an extension also offers the folders the system shows as one file, such as .app: their types do not conform to public.data, among which typeWithFilenameExtension: looks.
+func ContentTypes(r driver.FilesRequest, packages bool) objc.ID {
 	class := UTType()
 	types := objc.ID(Class("NSMutableArray")).Send(sel("array"))
 	byExtension := func(ext string) objc.ID {
 		return class.Send(sel("typeWithFilenameExtension:"), NSString(ext))
 	}
+	packageType := class.Send(sel("typeWithIdentifier:"), NSString("com.apple.package"))
 	every := len(r.Types) == 0
 	for _, t := range r.Types {
 		var found []objc.ID
 		if ext, ok := strings.CutPrefix(t, "."); ok {
 			found = append(found, byExtension(ext))
+			if packages {
+				if ut := class.Send(sel("typeWithFilenameExtension:conformingToType:"), NSString(ext), packageType); ut != 0 && !objc.Send[bool](ut, sel("isDynamic")) {
+					found = append(found, ut)
+				}
+			}
 		} else if family, ok := strings.CutSuffix(t, "/*"); ok {
 			if id := families[family]; id != "" {
 				found = append(found, class.Send(sel("typeWithIdentifier:"), NSString(id)))

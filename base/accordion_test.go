@@ -2,6 +2,7 @@ package base_test
 
 import (
 	"testing"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
@@ -61,5 +62,41 @@ func TestAccordionArrowsMoveBetweenItsTriggers(t *testing.T) {
 	app.Key("Tab")
 	if got := focused(app, ids...); got != "b" {
 		t.Fatalf("Tab went to %q, want the next trigger", got)
+	}
+}
+
+func TestAccordionRevealKeepsContentUntilClosed(t *testing.T) {
+	var open *core.Signal[bool]
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		open = core.NewSignal(cx, false)
+		value := func() []string {
+			if open.Get() {
+				return []string{"a"}
+			}
+			return nil
+		}
+		return core.View{Children: []core.Node{
+			base.Accordion{Value: value, Children: []core.Node{
+				base.AccordionItem{Value: "a", Children: []core.Node{
+					base.AccordionHeader{Children: []core.Node{base.AccordionTrigger{Children: []core.Node{core.Text{Content: "A"}}}}},
+					base.AccordionPanel{Reveal: func() bool { return true }, TestID: "panel", Children: []core.Node{
+						core.View{TestID: "inside", Style: core.Style{Height: core.Pt(3000)}},
+					}},
+				}},
+			}},
+		}}
+	})
+	open.Set(true)
+	app.Settle()
+	app.Advance(time.Second)
+	open.Set(false)
+	app.Settle()
+	app.Advance(300 * time.Millisecond)
+	if len(app.QueryMounted("id:inside")) != 1 {
+		t.Fatal("panel content left before the region closed")
+	}
+	app.Advance(200 * time.Millisecond)
+	if len(app.QueryMounted("id:inside")) != 0 {
+		t.Fatal("panel content stayed after the region closed")
 	}
 }

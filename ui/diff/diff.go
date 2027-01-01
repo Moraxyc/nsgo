@@ -19,6 +19,7 @@ var (
 	diffSeparatorActiveStyle = core.Style{Background: core.ColorText.Faded(0.14)}
 	diffActionHoverStyle     = core.Style{Background: core.ColorSurfaceHover}
 	diffActionActiveStyle    = core.Style{Background: core.ColorSurfacePressed}
+	lineFocusStyle           = ui.FocusRing(-2)
 )
 
 // View is diff.DiffView in ui's look: 12 point text on 18
@@ -85,6 +86,10 @@ func (v View) Render(cx *core.Scope) core.Node {
 		}
 		if unified {
 			s.Side = core.Style{}
+		}
+		if v.OnLinePress != nil {
+			// The line the keyboard focus is on.
+			s.Content.FocusVisible = lineFocusStyle
 		}
 		if v.StylesFunc != nil {
 			return merge(s, v.StylesFunc())

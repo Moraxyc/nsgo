@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/draw"
 	"math"
+	"reflect"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
 )
@@ -21,20 +22,100 @@ func NoCanvasShaders() Option {
 	return func(a *App) { a.noCanvasShaders = true }
 }
 
-// NoGPUCompute disables compute shader, storage buffer and storage texture capabilities (Device.SupportsCompute() == false) to simulate WebGL 2 / OpenGL ES 3.0 targets in headless tests.
+// NoGPUCompute gives GPU views the features and limits that WebGL 2 and OpenGL ES 3.0 both have without extensions, to test in headless runs what an app does on such devices: no compute shaders, storage buffers, storage textures or ray queries, no compressed or 16-bit normalized textures, stencil tests, timestamps or mipmap generation, one color target, textures of 2048 pixels a side, and 32-bit float textures that shaders only read with textureLoad (Device.SupportsFormatUsage). EditGPUFeatures turns single features back on; the limits, such as the texture size and the one color target, are fixed.
 func NoGPUCompute() Option {
 	return func(a *App) { a.noGPUCompute = true }
 }
 
-func (a *App) gpuFeatures() driver.GPUFeatures {
-	f := driver.DefaultSoftwareGPUFeatures()
+// GPUFeatures are the features of a headless GPU view's device, which EditGPUFeatures changes. They are gpu.Features, field for field, so either converts to the other. This package never imports gpu, which would tell the nsgo tool that every tested app needs shaders.
+type GPUFeatures struct {
+	ComputeOnly            bool
+	StorageBuffers         bool
+	StorageTextures        bool
+	Compute                bool
+	MSAA4x                 bool
+	Depth32Float           bool
+	Anisotropy             bool
+	TimestampQueries       bool
+	TextureCompressionBC   bool
+	TextureCompressionETC2 bool
+	TextureCompressionASTC bool
+	ExtendedFormats        bool
+	StencilTest            bool
+	StorageSubresources    bool
+	MipmapGeneration       bool
+	InstanceStepRate       bool
+	ImportD3D11Shared      bool
+	ImportDMABuf           bool
+	ImportIOSurface        bool
+	ImportCUDA             bool
+	Texture3D              bool
+	RayQuery               bool
+	RayQueryHardware       bool
+	PresentMailbox         bool
+	PresentImmediate       bool
+	IndirectFirstInstance  bool
+}
+
+// EditGPUFeatures has edit change the features GPU views report and have in headless tests, such as turning ExtendedFormats off to test an app's fallback for it with compute left on. It starts from every feature of the software GPU, or from NoGPUCompute's, wherever that stands among the options; several edits run in order. What no device has without another feature goes with it: Compute without StorageBuffers, StorageTextures and RayQuery without Compute, StorageSubresources without StorageTextures, and RayQueryHardware without RayQuery. Start fails the test when edit turns on what the software GPU cannot do: ComputeOnly, the imports and the present modes. Under nsgo test -target the device's features stay.
+func EditGPUFeatures(edit func(*GPUFeatures)) Option {
+	return func(a *App) { a.gpuEdits = append(a.gpuEdits, edit) }
+}
+
+// resolveGPU sets the features and limits of the app's GPU views from its options.
+func (a *App) resolveGPU() {
+	f, l := driver.DefaultSoftwareGPUFeatures(), driver.DefaultSoftwareGPULimits()
 	if a.noGPUCompute {
-		f.StorageBuffers = false
-		f.StorageTextures = false
-		f.StorageSubresources = false
-		f.Compute = false
+		f, l = driver.BaselineGLES3GPUFeatures(), driver.BaselineGLES3GPULimits()
 	}
-	return f
+	if len(a.gpuEdits) > 0 {
+		var edited GPUFeatures
+		pub, all := reflect.ValueOf(&edited).Elem(), reflect.ValueOf(&f).Elem()
+		for field := range pub.Type().Fields() {
+			pub.FieldByIndex(field.Index).Set(all.FieldByName(field.Name))
+		}
+		for _, edit := range a.gpuEdits {
+			edit(&edited)
+		}
+		for field := range pub.Type().Fields() {
+			all.FieldByName(field.Name).Set(pub.FieldByIndex(field.Index))
+		}
+	}
+	for _, no := range []struct {
+		name string
+		on   bool
+	}{
+		{"ComputeOnly", f.ComputeOnly},
+		{"ImportD3D11Shared", f.ImportD3D11Shared},
+		{"ImportDMABuf", f.ImportDMABuf},
+		{"ImportIOSurface", f.ImportIOSurface},
+		{"ImportCUDA", f.ImportCUDA},
+		{"PresentMailbox", f.PresentMailbox},
+		{"PresentImmediate", f.PresentImmediate},
+	} {
+		if no.on {
+			a.t.Fatalf("nsgotest: EditGPUFeatures turned on %s, which the software GPU cannot do", no.name)
+		}
+	}
+	f.Compute = f.Compute && f.StorageBuffers
+	f.StorageTextures = f.StorageTextures && f.Compute
+	f.StorageSubresources = f.StorageSubresources && f.StorageTextures
+	f.RayQuery = f.RayQuery && f.Compute
+	f.RayQueryHardware = f.RayQueryHardware && f.RayQuery
+	if !f.RayQuery {
+		l.MaxBLASGeometries, l.MaxBLASTriangles, l.MaxTLASInstances = 0, 0, 0
+	}
+	a.gpuFeatures, a.gpuLimits = f, l
+}
+
+// newGPUDevice makes the software device of a view configured with cfg, which draws w x h pixels.
+func (a *App) newGPUDevice(w, h int, cfg driver.GPUViewConfig) *driver.GPUSoftwareDevice {
+	if !a.gpuFeatures.MSAA4x {
+		cfg.SampleCount = 1
+	}
+	soft := driver.NewGPUSoftwareDevice(w, h, cfg)
+	soft.Restrict(a.gpuFeatures, a.gpuLimits)
+	return soft
 }
 
 // GPUFrameRecord summarizes one off-commit GPUFrame submitted by a gpu.View.
@@ -114,7 +195,7 @@ func (a *App) syncGPUViews(configured []*View, resized []*View) {
 		st := a.ensureGPUState(v.ID)
 		w, h := a.gpuPixelSize(v)
 		if st.soft == nil {
-			st.soft = driver.NewGPUSoftwareDevice(w, h, st.cfg)
+			st.soft = a.newGPUDevice(w, h, st.cfg)
 		} else {
 			st.soft.Resize(w, h)
 		}
@@ -135,9 +216,9 @@ func (a *App) syncGPUViews(configured []*View, resized []*View) {
 					SurfaceFormat:     surfFmt,
 					SurfaceColorSpace: surfCS,
 					FramesInFlight:    driver.NormalizeFramesInFlight(st.cfg.FramesInFlight),
-					Limits:            driver.DefaultSoftwareGPULimits(),
-					Features:          a.gpuFeatures(),
-					Adapter:           driver.GPUAdapterInfo{API: driver.GPUAPISoftware, Vendor: "nsgo", Architecture: "software", Description: "NSGo Software Renderer"},
+					Limits:            a.gpuLimits,
+					Features:          a.gpuFeatures,
+					Adapter:           driver.GPUAdapterInfo{API: driver.GPUAPISoftware, Vendor: "nsgo", Architecture: "software", Description: "NSGo Software Renderer", Software: true},
 				},
 			})
 		}
@@ -408,7 +489,7 @@ func (a *App) RestoreGPUDevice(selector string) {
 	st.lost = false
 	st.ready = true
 	st.generation++
-	st.soft = driver.NewGPUSoftwareDevice(w, h, st.cfg)
+	st.soft = a.newGPUDevice(w, h, st.cfg)
 	surfFmt, surfCS := resolveTestSurface(st.cfg)
 	a.post(driver.Event{
 		Kind: driver.EventGPU,
@@ -421,9 +502,9 @@ func (a *App) RestoreGPUDevice(selector string) {
 			SurfaceFormat:     surfFmt,
 			SurfaceColorSpace: surfCS,
 			FramesInFlight:    driver.NormalizeFramesInFlight(st.cfg.FramesInFlight),
-			Limits:            driver.DefaultSoftwareGPULimits(),
-			Features:          a.gpuFeatures(),
-			Adapter:           driver.GPUAdapterInfo{API: driver.GPUAPISoftware, Vendor: "nsgo", Architecture: "software", Description: "NSGo Software Renderer"},
+			Limits:            a.gpuLimits,
+			Features:          a.gpuFeatures,
+			Adapter:           driver.GPUAdapterInfo{API: driver.GPUAPISoftware, Vendor: "nsgo", Architecture: "software", Description: "NSGo Software Renderer", Software: true},
 		},
 	})
 	a.Settle()

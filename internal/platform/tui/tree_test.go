@@ -578,3 +578,30 @@ func TestCellTextDecorationStylesAndColors(t *testing.T) {
 		}
 	}
 }
+
+func TestInputSaysWhatItShowed(t *testing.T) {
+	tr, events := fixture()
+	v := tr.views[2]
+	tr.setFocus(v)
+	set := func(text string, count uint32, at int) {
+		tr.apply(&driver.MountBatch{Root: 1, Items: []driver.MountItem{
+			{Kind: driver.ItemInputValue, ID: 2, Value: text, Count: count},
+			{Kind: driver.ItemSelection, ID: 2, Selection: driver.TextRange{Start: at, End: at}, Count: count + 1},
+		}})
+	}
+	tr.key("a", "a", driver.Modifiers{}, false)
+	tr.key("b", "b", driver.Modifiers{}, false)
+	set("", 1, 0) // too late, and its selection with it
+	tr.key("c", "c", driver.Modifiers{}, false)
+	set("x", 3, 0)
+	tr.key("d", "d", driver.Modifiers{}, false)
+	var shown []string
+	for _, ev := range *events {
+		if ev.Kind == driver.EventChangeText {
+			shown = append(shown, *ev.Shown)
+		}
+	}
+	if want := []string{"", "a", "ab", "x"}; !slices.Equal(shown, want) || v.value != "dx" {
+		t.Fatalf("shown %q and left %q, want %q and dx", shown, v.value, want)
+	}
+}

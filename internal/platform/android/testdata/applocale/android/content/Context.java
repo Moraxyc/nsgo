@@ -14,6 +14,13 @@ public class Context {
         this.localeManager = localeManager;
     }
 
+    /** The app's context in the process after this one, which ends now. */
+    public Context restarted() {
+        Context next = new Context(localeManager);
+        prefs.forEach((name, p) -> next.prefs.put(name, ((SharedPreferences.InMemory) p).reopened()));
+        return next;
+    }
+
     @SuppressWarnings("unchecked")
     public <T> T getSystemService(Class<T> serviceClass) {
         if (serviceClass == LocaleManager.class) return (T) localeManager;

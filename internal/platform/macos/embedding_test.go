@@ -91,6 +91,7 @@ func TestEmbeddedViewCloseIsIdempotent(t *testing.T) {
 
 // embeddedScrollFixture mounts an embedded NSGo view inside a real AppKit NSScrollView in an NSWindow, with a plain region, a scrollable vertical Scroll, a scrollable horizontal Scroll and a non-overflowing Scroll.
 type embeddedScrollFixture struct {
+	t          *testing.T
 	window     objc.ID
 	hostScroll objc.ID
 	hostClip   objc.ID
@@ -127,7 +128,7 @@ func newEmbeddedScrollFixture(t *testing.T) *embeddedScrollFixture {
 	onMain(func() {
 		loadAppKit()
 		loadTestScrollCG()
-		f = &embeddedScrollFixture{}
+		f = &embeddedScrollFixture{t: t}
 		const titled, backingBuffered = 1, 2
 		f.window = objc.ID(apple.Class("NSWindow")).Send(selAlloc).Send(
 			sel("initWithContentRect:styleMask:backing:defer:"),
@@ -306,16 +307,26 @@ func (f *embeddedScrollFixture) dispatchTrackpadGesture(x, y float64, deltas [][
 	if len(momentum) > 0 {
 		add(0, 0, 0, cgMomEnd)
 	}
+	// The queue can answer empty before it hands out what was just posted, and the events left there would reach the next gesture. A marker behind them says when they all came.
+	const typeScrollWheel, typeApplicationDefined, marker = 22, 15, 6353
+	end := objc.ID(apple.Class("NSEvent")).Send(
+		sel("otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:"),
+		uint(typeApplicationDefined), apple.CGPoint{}, uint(0), uptime(), 0, objc.ID(0), int16(marker), 0, 0)
+	app.Send(sel("postEvent:atStart:"), end, false)
 	const anyEventMask = ^uint64(0)
 	const modeDefault = "kCFRunLoopDefaultMode"
-	distantPast := objc.ID(apple.Class("NSDate")).Send(sel("distantPast"))
+	deadline := objc.ID(apple.Class("NSDate")).Send(sel("dateWithTimeIntervalSinceNow:"), 5.0)
 	for {
-		ev := app.Send(sel("nextEventMatchingMask:untilDate:inMode:dequeue:"), anyEventMask, distantPast, apple.NSString(modeDefault), true)
+		ev := app.Send(sel("nextEventMatchingMask:untilDate:inMode:dequeue:"), anyEventMask, deadline, apple.NSString(modeDefault), true)
 		if ev == 0 {
+			f.t.Error("the events of the trackpad gesture did not all come within 5 seconds")
 			break
 		}
-		const typeScrollWheel = 22
-		if objc.Send[uint](ev, sel("type")) == typeScrollWheel {
+		typ := objc.Send[uint](ev, sel("type"))
+		if typ == typeApplicationDefined && objc.Send[int16](ev, sel("subtype")) == marker {
+			break
+		}
+		if typ == typeScrollWheel {
 			f.deliverScroll(x, y, ev)
 		} else {
 			app.Send(sel("sendEvent:"), ev)

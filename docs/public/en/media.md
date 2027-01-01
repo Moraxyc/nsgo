@@ -35,7 +35,7 @@ audio.LoadSound(cx, audio.Source{URI: "asset:sounds/click.wav"}, func(click *aud
 
 ### Authenticated and seekable streams
 
-On native targets, `stream.Open` from `github.com/nsgo-dev/nsgo/audio/stream` provides an `Input.Source` for `audio.NewPlayer`. Give it an HTTP `URI` with `Headers` or an `OpenReader` that opens a new seekable reader for each request. When using a reader, set `Name` to include the audio extension and let reads observe their context. Close the input after the player closes or cancel its context. On Android enable `android.loopback_cleartext: true`. The web and mini programs return `stream.ErrUnsupported`.
+On native targets, `stream.Open` from `github.com/nsgo-dev/nsgo/audio/stream` provides an `Input.Source` for `audio.NewPlayer`. Give it an HTTP `URI` with `Headers` or an `OpenReader` that opens a new seekable reader for each request, such as [`cx.OpenAsset`](files.md#bundled-assets) for a bundled file. When using a reader, set `Name` to include the audio extension and let reads observe their context. Close the input after the player closes or cancel its context. On Android enable `android.loopback_cleartext: true`. The web and mini programs return `stream.ErrUnsupported`.
 
 ## Looping audio
 
@@ -49,13 +49,31 @@ On native targets, `stream.Open` from `github.com/nsgo-dev/nsgo/audio/stream` pr
 
 By default a sound holds up to 5 seconds and 8 MiB, with 64 sounds and 32 overlapping playbacks. Raise them with `audio.SetSoundLimits` before loading.
 
+## Replacing a sound
+
+`Sound.Replace` moves a loaded sound to other audio, for whoever holds it, such as when a game reloads its assets as their files change:
+
+```go
+click.Replace(audio.Source{URI: "/path/to/click.wav"}, func(err error) {
+	if err != nil {
+		log.Print(err) // the sound keeps the audio it had
+	}
+})
+```
+
+- A file or URL is read again even when it is the one the sound has. The next `Play` after it decodes plays the new audio, and what already plays, loops included, finishes on the old, except where `Play` returns no live handle, which stops it: call `Stop` and `Play` to switch at once.
+- `Duration` is the new audio's, and each `Play`'s regions are held to it: an `Offset` past its end plays nothing unless it loops, a `LoopEnd` past it loops at the end, and a `LoopStart` past it loops from the start.
+- Only that `Sound` changes, not others loaded from the same source.
+- When two replacements overlap, the later wins and the earlier fails with `audio.Superseded`. Closing the sound fails it with `audio.Closed`.
+- The old and the new audio count against the [sound limits](#sound-limits) while both are in memory.
+
 ## Pull PCM audio and voice-call routing
 
 `audio.NewOutput` plays Float32 samples your app makes, such as from a decoder, synthesizer, or WebRTC voice track. Its `Render` function runs on the audio thread: fill the buffer quickly, without blocking or allocating.
 
 - Set `OutputConfig.Session` to control the platform audio session (`core.AudioSessionDefault`, `core.AudioSessionMixWithOthers`, `core.AudioSessionPlayback` for iOS background playback, or `core.AudioSessionVoiceChat` for bidirectional voice calls with system echo cancellation).
-- Set `OutputConfig.Device` to target a specific output from `audio.OutputDevices(cx)` without changing the system default (supported on macOS, Windows, Linux, Android, and browsers with `AudioContext.setSinkId`). `audio.OnOutputDevicesChange(cx, fn)` watches hot-plug changes, and `audio.SetOutputDevice(cx, id)` directs engine sounds and players.
-- On iOS and Android, call `audio.SetOutputRoute(cx, route)` with `audio.OutputRouteDefault`, `audio.OutputRouteSpeaker`, `audio.OutputRouteEarpiece`, or `audio.OutputRouteBluetooth` to switch voice-call output routes; other targets return `audio.ErrRouteUnsupported`.
+- Set `OutputConfig.Device` to target a specific output from `audio.OutputDevices(cx)` without changing the system default (supported on macOS, Windows, Linux, Android, and browsers with `AudioContext.setSinkId`). `audio.OnOutputDevicesChange(cx, fn)` watches hot-plug changes, and `audio.SetOutputDevice(cx, id)` directs engine sounds and players, those already playing included; videos and outputs without a `Device` stay on the system default.
+- On iOS and Android, call `audio.SetOutputRoute(cx, route)` with `audio.OutputRouteDefault`, `audio.OutputRouteSpeaker`, `audio.OutputRouteEarpiece`, or `audio.OutputRouteBluetooth` to switch voice-call output routes. The speaker replaces only the earpiece: a connected headset goes before it. Other targets return `audio.ErrRouteUnsupported`.
 
 `audio/sequence` prepares the current and next stereo PCM tracks for one `audio.Output`. Set `OutputConfig.Render` to `Mixer.Render` and use `Mixer.Set` to choose gapless playback or an equal-power crossfade in frames, at most half of either track (requiring a known current `Source.Frames`; zero turns a crossfade into a gapless join). If the next track stalls during a fade, the outgoing track holds its level. Use `Track.EnteredFrame` (recorded at the end of a crossfade) with `Output.Position()` to update the current track, and pause the output once the last track ends so later renders do not count as underruns. `sequence.WAV` makes a source from a seekable WAV reader using linear resampling without a low-pass filter.
 

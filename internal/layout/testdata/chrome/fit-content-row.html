@@ -1,0 +1,60 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>A row that is not stretched, wider than the space it is offered</title>
+<style>
+  div { box-sizing: border-box; }
+</style>
+<body>
+<script>
+// Prints each case as a fixture of ../README.md: a row that a 200px column does not stretch, whose 16px box and second item, boxes that can wrap, are together longer than the column.
+function box(style, ...nodes) {
+  const div = document.createElement("div");
+  div.style.cssText = style;
+  div.append(...nodes);
+  return div;
+}
+
+// Each longhand of the inline style is an attribute of the same name.
+function input(e, indent) {
+  let attrs = ` position="${getComputedStyle(e).position}"`;
+  for (const name of e.style) {
+    attrs += ` ${name}="${e.style.getPropertyValue(name)}"`;
+  }
+  const inner = [...e.children].map(c => input(c, indent + "  ")).join("");
+  return `${indent}<div${attrs}` + (inner ? `>\n${inner}${indent}</div>\n` : "/>\n");
+}
+
+function output(e, parent, indent) {
+  const r = e.getBoundingClientRect();
+  const attrs = ` x="${r.x - parent.x}" y="${r.y - parent.y}" width="${r.width}" height="${r.height}"`;
+  const inner = [...e.children].map(c => output(c, r, indent + "  ")).join("");
+  return `${indent}<node${attrs}` + (inner ? `>\n${inner}${indent}</node>\n` : "/>\n");
+}
+
+let xml = "";
+for (const [name, align, widths, style = ""] of [
+  ["shrinks", "flex-start", [100, 100, 100]],
+  ["centered", "center", [100, 100, 100]],
+  ["keeps_its_minimum", "flex-start", [250, 50]],
+  ["fits", "flex-start", [50, 50]],
+  ["wraps", "flex-start", [100, 80], "flex-wrap: wrap"],
+]) {
+  for (const nested of [false, true]) {
+    const wrapping = style => box("display: flex; flex-wrap: wrap;" + style, ...widths.map(w => box(`width: ${w}px; height: 10px; flex-shrink: 0`)));
+    const inner = nested ? box(`display: flex; flex-shrink: 1`, wrapping(`flex-shrink: 1`)) : wrapping(`flex-shrink: 1`);
+    const row = box(`display: flex; column-gap: 4px; padding-left: 2px; padding-right: 8px; ${style}`, box("width: 16px; height: 10px; flex-shrink: 0"), inner);
+    const column = box(`display: flex; flex-direction: column; align-items: ${align}; width: 200px`, row);
+    document.body.append(column);
+    xml += `<test name="fit_content_row_${name}${nested ? "_nested" : ""}" use-rounding="false">
+  <viewport width="max-content" height="max-content"/>
+  <input>
+${input(column, "    ")}  </input>
+  <expectations>
+${output(column, column.getBoundingClientRect(), "    ")}  </expectations>
+</test>
+`;
+    column.remove();
+  }
+}
+document.body.textContent = xml;
+</script>

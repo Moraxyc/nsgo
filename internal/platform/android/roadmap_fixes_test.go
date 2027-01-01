@@ -70,7 +70,7 @@ func TestAndroidRoadmapFixesJavaWiring(t *testing.T) {
 
 	// 6. WebView HTML fullscreen.
 	webNode := read("WebNode.java")
-	for _, want := range []string{"onShowCustomView(", "onHideCustomView(", "void leaveFullScreen()", "void fullScreen(boolean active)", "boolean hasFullScreenWeb()"} {
+	for _, want := range []string{"onShowCustomView(", "onHideCustomView(", "void leaveFullScreen(", "void fullScreen(boolean active)", "boolean hasFullScreenWeb()"} {
 		if !strings.Contains(webNode, want) {
 			t.Errorf("WebNode.java missing %q", want)
 		}

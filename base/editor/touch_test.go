@@ -217,3 +217,42 @@ func TestTouchEditMenuActionsCopyAndSelectAll(t *testing.T) {
 		t.Fatalf("did not expect EditSelectAll when entire document is already selected")
 	}
 }
+
+// Around a short selection the handles overlap, the end's on top: a finger takes the one whose middle is nearer.
+func TestTouchHandlesOfAShortSelection(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("sets the touch selection headless, as a long press makes it")
+	}
+	for _, start := range []bool{false, true} {
+		var ref Ref
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			return Editor{Ref: &ref, DefaultValue: "one hi two\n", NoLineNumbers: true,
+				Style: core.Style{Width: core.Pt(400), Height: core.Pt(300), FontSize: 16}}
+		}, nsgotest.Environment(core.Environment{OS: core.OSIOS}), nsgotest.Size(400, 300))
+		app.WaitFor("id:editor-text", 3*time.Second)
+		e := ref.e
+		app.Post(func() {
+			sel := selection{anchor: pos{0, 4}, head: pos{0, 6}, goal: -1}
+			e.st.setSels([]selection{sel})
+			e.touchSel = &sel
+			e.selRev.Update(inc)
+			e.sinkRef.Focus()
+		})
+		app.Settle()
+		top, under := app.Find("id:selection-handle-end").Frame, app.Find("id:selection-handle-start").Frame
+		// On the caret, where the editor's field, a point wide, lies under the handles.
+		at := core.Point{X: top.Size.Width / 2, Y: top.Size.Height / 2}
+		want, from, to := "hi two", pos{0, 6}, pos{0, 10}
+		if start {
+			at.X += under.Origin.X - top.Origin.X
+			at.Y += under.Origin.Y - top.Origin.Y
+			want, from, to = "one hi", pos{0, 4}, pos{0, 0}
+		}
+		finger := app.Touch("id:selection-handle-end", at)
+		finger.Move(core.Point{X: at.X + core.Points(e.xOf(to)-e.xOf(from)), Y: at.Y})
+		finger.Lift()
+		if got := ref.SelectedText(); got != want {
+			t.Errorf("the finger on the start's middle %v selected %q, want %q", start, got, want)
+		}
+	}
+}

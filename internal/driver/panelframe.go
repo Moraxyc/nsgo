@@ -30,6 +30,13 @@ func (m *PanelFrameMotion) Active() bool { return !m.started.IsZero() }
 // Stop leaves the panel where it was last placed.
 func (m *PanelFrameMotion) Stop() { m.started = time.Time{} }
 
+// Finish stops the motion and returns the frame it was going to, or false if idle.
+func (m *PanelFrameMotion) Finish() (Bounds, bool) {
+	moving := m.Active()
+	m.Stop()
+	return m.to, moving
+}
+
 // Step returns the frame at now, or false if idle. The last sample is exactly
 // the requested destination even when the display skipped frames.
 func (m *PanelFrameMotion) Step(now time.Time, reducedMotion bool) (Bounds, bool) {

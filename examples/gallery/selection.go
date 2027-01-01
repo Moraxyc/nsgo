@@ -51,7 +51,7 @@ func selectPlayground(cx *core.Scope) core.Node {
 	value := core.NewSignal(cx, "")
 	searchable, cleanable := core.NewSignal(cx, false), core.NewSignal(cx, false)
 	choices := []ui.Option[string]{{Value: "apple", Label: tr.LibApple()}, {Value: "banana", Label: tr.LibBanana()}, {Value: "cherry", Label: tr.LibCherry()}}
-	return Playground{Title: "Select", Adapt: adaptTouch | adaptCompact, Base: baseSelectForm(cx, value, searchable, cleanable), Stage: func() core.Node {
+	return Playground{Title: "Select", Adapt: adaptTouch | adaptCompact | adaptSystem, Base: baseSelectForm(cx, value, searchable, cleanable), Stage: func() core.Node {
 		return core.Dynamic(func(*core.Scope) core.Node {
 			s := ui.Select[string]{Label: tr.LibFruit(), Placeholder: tr.LibPickFruit(), Options: choices, Value: value.Get, Searchable: searchable.Get(),
 				OnChange: value.Set}

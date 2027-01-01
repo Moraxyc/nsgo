@@ -490,6 +490,66 @@ func TestResizableDoubleClickRestoresTheTwoPanelsBesideTheHandle(t *testing.T) {
 	}
 }
 
+func TestResizableDoubleClickAsksForTheDefaultOfASizeTheAppKeeps(t *testing.T) {
+	var reports [][]core.Points
+	resets := 0
+	var room *core.Signal[core.Points]
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		kept := core.NewSignal(cx, core.Points(200))
+		room = core.NewSignal(cx, core.Points(600))
+		return base.ResizablePanelGroup{TestID: "group", Style: core.Style{Height: core.Pt(100)},
+			StyleFunc: func() core.Style { return core.Style{Width: core.Pt(room.Get())} },
+			OnResize:  func(sizes []core.Points) { reports = append(reports, sizes) },
+			Panels: []base.ResizablePanel{
+				{TestID: "a"},
+				{TestID: "b", Size: kept.Get, OnResize: kept.Set, OnReset: func() { resets++; kept.Set(200) }},
+			}}
+	}, nsgotest.Size(900, 400))
+	width := func(id string) core.Points { return app.Find("id:" + id).Frame.Size.Width }
+	app.Pan("id:group-handle-0", core.Point{X: -50})
+	if a, b := width("a"), width("b"); a != 350 || b != 250 {
+		t.Fatalf("after the drag: %v %v, want 350 250", a, b)
+	}
+	reports = nil
+	app.DoublePress("id:group-handle-0")
+	app.Settle()
+	if a, b := width("a"), width("b"); a != 400 || b != 200 || resets != 1 {
+		t.Errorf("after a double click: %v %v and %d resets, want 400 200 and 1", a, b, resets)
+	}
+	if len(reports) != 1 || !slices.Equal(reports[0], []core.Points{400, 200}) {
+		t.Errorf("reports %v, want the restored sizes once", reports)
+	}
+
+	// A reset that changes nothing is not reported, not with the next change of the group either.
+	app.DoublePress("id:group-handle-0")
+	app.Settle()
+	app.Post(func() { room.Set(700) })
+	app.Settle()
+	if resets != 2 || len(reports) != 1 {
+		t.Errorf("a reset at the default: %d resets and the reports %v, want 2 and no new one", resets, reports[1:])
+	}
+}
+
+func TestResizableResetKeepsADefaultThatSharesTheRoom(t *testing.T) {
+	var kept *core.Signal[core.Points]
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		kept = core.NewSignal(cx, core.Points(0))
+		return base.ResizablePanelGroup{TestID: "group", Style: core.Style{Width: core.Pt(600), Height: core.Pt(100)}, Panels: []base.ResizablePanel{
+			{TestID: "a"},
+			{TestID: "b", Size: kept.Get, OnResize: kept.Set, OnReset: func() { kept.Set(0) }},
+		}}
+	}, nsgotest.Size(900, 400))
+	app.Pan("id:group-handle-0", core.Point{X: -50})
+	if got := kept.GetUntracked(); got != 350 {
+		t.Fatalf("the drag stored %v, want 350", got)
+	}
+	app.DoublePress("id:group-handle-0")
+	app.Settle()
+	if b := app.Find("id:b").Frame.Size.Width; b != 300 || kept.GetUntracked() != 0 {
+		t.Errorf("after a double click: width %v and %v stored, want 300 and the default 0", b, kept.GetUntracked())
+	}
+}
+
 func TestResizableDoubleClickSharesTheRoomBetweenUnsizedPanels(t *testing.T) {
 	var reports [][]core.Points
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {

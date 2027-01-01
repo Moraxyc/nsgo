@@ -137,10 +137,10 @@ func (t *Tree) setViewDrag(n *node, v *View) {
 }
 
 // A browser or system drag takes ownership of the session when it cancels the pointer stream. Keep the original value and any cached target decisions.
-func (t *Tree) nativeViewDrag(ev driver.Event) {
+func (t *Tree) nativeViewDrag(ev driver.Event) driver.ViewDragProposal {
 	n := t.node(ev.ID)
-	if !n.alive() || n.drop == nil || n.drop.value == nil || n.props.Disabled {
-		return
+	if !n.alive() || n.drop == nil || n.drop.value == nil || disabledWithin(n) {
+		return driver.ViewDragCancel
 	}
 	if ev.Phase == GestureBegan {
 		if t.drag == nil || t.drag.source != n {
@@ -150,17 +150,17 @@ func (t *Tree) nativeViewDrag(ev driver.Event) {
 	}
 	d := t.drag
 	if d == nil || d.source != n || !d.native {
-		return
+		return driver.ViewDragCancel
 	}
 	if ev.Phase == GestureCancelled {
 		t.finishViewDrag(false)
-		return
+		return driver.ViewDragCancel
 	}
 	if ev.Phase == GestureChanged && ev.Index == driver.ViewDragExit {
 		d.outside = true
 		n.drop.show.Set(nil)
 		t.leaveViewDrag(d, false)
-		return
+		return driver.ViewDragCancel
 	}
 	if d.outside {
 		d.outside = false
@@ -169,10 +169,11 @@ func (t *Tree) nativeViewDrag(ev driver.Event) {
 	moved := ev.Point != d.at
 	d.at = ev.Point
 	d.point.Set(d.at)
-	t.moveViewDrag(d, moved)
+	proposal := t.moveViewDrag(d, moved)
 	if ev.Phase == GestureEnded && t.drag == d {
 		t.finishViewDrag(true)
 	}
+	return proposal
 }
 
 func (t *Tree) beginViewDrag(n *node, at Point) {
@@ -236,12 +237,13 @@ func (t *Tree) dragScroll(at Point, dt time.Duration) bool {
 	return false
 }
 
-func (t *Tree) moveViewDrag(d *viewDrag, over bool) {
-	if !d.source.alive() || d.source.props.Disabled {
+func (t *Tree) moveViewDrag(d *viewDrag, over bool) driver.ViewDragProposal {
+	if !d.source.alive() || disabledWithin(d.source) {
 		t.finishViewDrag(false)
-		return
+		return driver.ViewDragCancel
 	}
 	var next *node
+	var refused bool
 	for n := t.hitLeafAt(d.at); n != nil; n = n.nativeParent() {
 		if n.drop == nil || n.drop.drop == nil || !n.alive() || disabledWithin(n) || !t.labelActive(n) {
 			continue
@@ -253,6 +255,7 @@ func (t *Tree) moveViewDrag(d *viewDrag, over bool) {
 				d.checked[n] = accepted
 			}
 			if !accepted {
+				refused = true
 				continue
 			}
 		}
@@ -260,17 +263,20 @@ func (t *Tree) moveViewDrag(d *viewDrag, over bool) {
 		break
 	}
 	if t.drag != d {
-		return
+		return driver.ViewDragCancel
 	}
 	changed := next != d.target
 	if changed {
 		t.leaveViewDrag(d, false)
 		if t.drag != d {
-			return
+			return driver.ViewDragCancel
 		}
 	}
 	if !next.alive() {
-		return
+		if refused {
+			return driver.ViewDragForbidden
+		}
+		return driver.ViewDragCancel
 	}
 	d.event = DragEvent{Value: d.value, Position: next.surfacePoint(d.at), Size: next.frame.Size}
 	if changed {
@@ -286,6 +292,10 @@ func (t *Tree) moveViewDrag(d *viewDrag, over bool) {
 			t.within(next.owner, func() { fn(d.event) })
 		}
 	}
+	if t.drag != d || !next.alive() || d.target != next || disabledWithin(next) {
+		return driver.ViewDragCancel
+	}
+	return driver.ViewDragAccept
 }
 
 func (t *Tree) leaveViewDrag(d *viewDrag, drop bool) {

@@ -222,6 +222,10 @@ func (d *appStoreDeclarations) resolveAndValidate() error {
 			!*enc.ContainsProprietaryCryptography && !*enc.ContainsThirdPartyCryptography {
 			addErr("encryption", "at least one of contains_proprietary_cryptography or contains_third_party_cryptography must be true (exempt apps should set apple.info.ITSAppUsesNonExemptEncryption: false in nsgo.yaml)")
 		}
+		if enc.ContainsProprietaryCryptography != nil && enc.ContainsThirdPartyCryptography != nil && enc.AvailableOnFrenchStore != nil &&
+			!*enc.ContainsProprietaryCryptography && *enc.ContainsThirdPartyCryptography && !*enc.AvailableOnFrenchStore {
+			addErr("encryption", "App Store Connect takes no declaration for an app that has only third-party cryptography and is not available on the French store; remove this section and set apple.testflight.uses_non_exempt_encryption: false or apple.info.ITSAppUsesNonExemptEncryption: false in nsgo.yaml")
+		}
 		if doc := strings.TrimSpace(enc.Document); doc != "" {
 			resolved, err := resolveDeclarationFile(d.ListingsDir, declDir, doc)
 			if err != nil {
@@ -656,7 +660,7 @@ func (c *appStoreClient) syncContentRightsDeclaration(ctx context.Context, appID
 
 func (c *appStoreClient) syncEncryptionDeclaration(ctx context.Context, appID string, desired *appStoreEncryptionConfig, docPath string, dryRun bool) ([]string, error) {
 	var listResp ascListResponse
-	if err := c.doJSON(ctx, http.MethodGet, fmt.Sprintf("/v1/apps/%s/appEncryptionDeclarations", url.PathEscape(appID)), nil, &listResp); err != nil {
+	if err := c.doJSON(ctx, http.MethodGet, "/v1/appEncryptionDeclarations?"+url.Values{"filter[app]": {appID}}.Encode(), nil, &listResp); err != nil {
 		return nil, err
 	}
 

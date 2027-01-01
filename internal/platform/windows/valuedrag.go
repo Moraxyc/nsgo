@@ -362,7 +362,16 @@ func attachWinDragImage(dataObj *valueDataObject, src driver.ImageSource, hotspo
 		}
 		return
 	}
-	copy(unsafe.Slice((*byte)(bits), w*h*4), srcPix[:w*h*4])
+	// The helper premultiplies the picture itself: premultiplied colors would come out too dark.
+	pix := unsafe.Slice((*byte)(bits), w*h*4)
+	for i := 0; i < len(pix); i += 4 {
+		if a := int(srcPix[i+3]); a > 0 {
+			for c := range 3 {
+				pix[i+c] = byte(min((int(srcPix[i+c])*255+a/2)/a, 255))
+			}
+			pix[i+3] = byte(a)
+		}
+	}
 
 	var helper *comObject
 	if hr, _, _ := coCreateInstance.Call(

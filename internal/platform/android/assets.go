@@ -9,6 +9,9 @@ import (
 	"io"
 	"io/fs"
 	"sync"
+
+	"github.com/nsgo-dev/nsgo/internal/driver"
+	"github.com/nsgo-dev/nsgo/internal/platform/imageload"
 )
 
 // errAssetsUnsupported is readAsset's error for a runtime built before extended messages, which cannot read bundled assets for Go.
@@ -110,6 +113,21 @@ func (s *surface) readAssetProgress(ctx context.Context, path string, progress f
 			return data, nil
 		}
 	}
+}
+
+// openAsset opens an asset for ranged reads. The app's process reads its own
+// APK, so ranges cross no pipe. What it does not find there, such as an asset
+// in a split APK or any with the app on the developer's computer, AssetManager
+// reads whole, whose answer is also the final one for a missing file.
+func (s *surface) openAsset(ctx context.Context, path string) (driver.AssetFile, error) {
+	if f, err := imageload.OpenAPKAsset(path); err == nil {
+		return f, nil
+	}
+	data, err := s.readAsset(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	return driver.AssetBytes(data), nil
 }
 
 func (a *assetReads) reply(reply *reader) {

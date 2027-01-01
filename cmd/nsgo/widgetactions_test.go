@@ -93,6 +93,7 @@ func TestWidgetConfigurationNative(t *testing.T) {
 		}
 	}
 	const harness = `import Foundation
+import SwiftUI
 
 @main struct Verify {
     static func main() throws {
@@ -103,13 +104,23 @@ func TestWidgetConfigurationNative(t *testing.T) {
         let data = Data(#"{"v":1,"options":[{"id":"prod","title":"Production"},{"id":"staging","title":"staging"}]}"#.utf8)
         let options = try JSONDecoder().decode(WOptions.self, from: data)
         precondition(options.options.map(\.id) == ["prod", "staging"] && options.options[0].title == "Production")
-        let timeline = Data(#"{"v":1,"entries":[{"date":1,"view":{"t":"row","children":[{"t":"symbol","symbol":"star","effect":"bounce"},{"t":"text","text":"3","transition":"numericText"},{"t":"gauge","start":0,"end":3.5,"value":0.2},{"t":"progress","value":0.4}]}}]}"#.utf8)
+        let timeline = Data(#"{"v":1,"entries":[{"date":1,"view":{"t":"row","children":[{"t":"symbol","symbol":"star","effect":"bounce"},{"t":"text","text":"3","transition":"numericText"},{"t":"gauge","start":0,"end":3.5,"value":0.2},{"t":"progress","value":0.4},{"t":"image","image":"img-00000000000000000000000000000001","darkImage":"img-00000000000000000000000000000002","cover":true,"accentedRendering":"accentedDesaturated"},{"t":"image","image":"img-00000000000000000000000000000003"}]},"bg":{"t":"image","image":"img-00000000000000000000000000000004","cover":true},"familyBgs":{"medium":{"t":"image","image":"img-00000000000000000000000000000005","darkImage":"img-00000000000000000000000000000006","cover":true,"accentedRendering":"fullColor"}}}]}"#.utf8)
         let decoded = try JSONDecoder().decode(WTimeline.self, from: timeline)
         precondition(decoded.v == timelineVersion)
-        let nodes = decoded.entries[0].view!.children!
+        let entry = decoded.entries[0]
+        let nodes = entry.view!.children!
         precondition(nodes[0].effect == "bounce" && nodes[1].transition == "numericText")
         precondition(nodes[2].start == 0 && nodes[2].end == 3.5 && nodes[2].value == 0.2)
         precondition(nodes[3].start == nil && nodes[3].end == nil && nodes[3].value == 0.4)
+        precondition(nodes[4].imageName(for: .light) == "img-00000000000000000000000000000001")
+        precondition(nodes[4].imageName(for: .dark) == "img-00000000000000000000000000000002")
+        precondition(nodes[4].accentedRendering == "accentedDesaturated")
+        precondition(nodes[5].imageName(for: .light) == "img-00000000000000000000000000000003")
+        precondition(nodes[5].imageName(for: .dark) == "img-00000000000000000000000000000003")
+        precondition(entry.background(for: "small")?.image == "img-00000000000000000000000000000004")
+        precondition(entry.background(for: "medium")?.imageName(for: .light) == "img-00000000000000000000000000000005")
+        precondition(entry.background(for: "medium")?.imageName(for: .dark) == "img-00000000000000000000000000000006")
+        precondition(entry.background(for: "medium")?.accentedRendering == "fullColor")
         print("configurations, options and timelines read as package widget writes them")
     }
 }

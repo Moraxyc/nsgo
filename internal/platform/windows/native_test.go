@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -36,7 +37,6 @@ var (
 
 	findWindowW         = user32.NewProc("FindWindowW")
 	sendMessageTimeoutW = user32.NewProc("SendMessageTimeoutW")
-	findWindowExW       = user32.NewProc("FindWindowExW")
 	printWindow         = user32.NewProc("PrintWindow")
 )
 
@@ -858,7 +858,10 @@ window.nsgo.postMessage('ready');
 // onMain runs fn on the window's thread and waits for it.
 func onMain(t *testing.T, hwnd uintptr, fn func(w *window)) {
 	t.Helper()
-	w := windows[hwnd]
+	w := lookupTestWindow(hwnd)
+	if w == nil {
+		w = windows[hwnd]
+	}
 	if w == nil {
 		t.Fatal("no such window")
 	}
@@ -871,11 +874,13 @@ var getWindowDC = getDC
 
 // screenPixels reads the window's client area from the screen, where the
 // system composed it with its DirectComposition content: B, G, R, A
-// pixels, top to bottom. The window must be on top.
+// pixels, top to bottom. It uncovers the window first where another
+// process's window is over it.
 func screenPixels(hwnd uintptr) (pix []byte, width, height int32, ok bool) {
 	var client rect
 	getClientRect.Call(hwnd, uintptr(unsafe.Pointer(&client)))
 	width, height = client.Right, client.Bottom
+	uncover(hwnd, width, height)
 	origin := point{}
 	clientToScreen.Call(hwnd, uintptr(unsafe.Pointer(&origin)))
 	screen, _, _ := getWindowDC.Call(0)
@@ -901,6 +906,28 @@ func screenPixels(hwnd uintptr) (pix []byte, width, height int32, ok bool) {
 		return nil, 0, 0, false
 	}
 	return pix, width, height, true
+}
+
+// uncover puts hwnd over a window of another process that covers part of its client area. Windows refuses SetForegroundWindow while another program holds the foreground, such as the console a CI runner shows, and the order of the windows is the only thing a process may always change. A test's own windows stay in the order the test gave them.
+func uncover(hwnd uintptr, width, height int32) {
+	for _, at := range [...]point{{width / 2, height / 2}, {1, 1}, {width - 2, 1}, {1, height - 2}, {width - 2, height - 2}} {
+		clientToScreen.Call(hwnd, uintptr(unsafe.Pointer(&at)))
+		var process uint32
+		// The page of a web view belongs to another process, inside the window.
+		over, _, _ := getAncestor.Call(windowAtScreenPoint(at), 2) // GA_ROOT
+		windowThread.Call(over, uintptr(unsafe.Pointer(&process)))
+		if process == 0 || process == uint32(os.Getpid()) {
+			continue
+		}
+		style, _, _ := getWindowLongPtrW.Call(hwnd, gwlExStyle)
+		setWindowPos.Call(hwnd, hwndTopmost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
+		if style&wsExTopmost == 0 {
+			setWindowPos.Call(hwnd, hwndNoTopmost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
+		}
+		// The compositor shows the new order with its next frames.
+		time.Sleep(100 * time.Millisecond)
+		return
+	}
 }
 
 // waitForPixel waits until the screen shows want (#rrggbb) at client
@@ -932,6 +959,59 @@ func waitForPixel(t *testing.T, hwnd uintptr, x, y int32, want uint32, timeout t
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+}
+
+// TestScreenPixelsUncoverTheWindow puts another program's window over a test's window, as a CI runner's terminal can lie there, and reads the window all the same.
+func TestScreenPixelsUncoverTheWindow(t *testing.T) {
+	if testing.Short() {
+		t.Skip("opens a window")
+	}
+	hwnd := startApp(t, "nsgo-covered", func(cx *core.Scope) core.Node {
+		return core.View{Style: core.Style{Width: driver.Pt(320), Height: driver.Pt(200), Background: driver.RGB(0x2244aa)}}
+	}, 320, 200)
+	const noConsole = 0x08000000 // CREATE_NO_WINDOW
+	other := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "Add-Type -AssemblyName System.Windows.Forms; $f = New-Object Windows.Forms.Form; $f.Text = 'nsgo-cover'; $f.BackColor = 'Black'; [void]$f.ShowDialog()")
+	other.SysProcAttr = &syscall.SysProcAttr{CreationFlags: noConsole}
+	if err := other.Start(); err != nil {
+		t.Skip(err)
+	}
+	t.Cleanup(func() {
+		other.Process.Kill()
+		other.Wait()
+	})
+	var cover uintptr
+	find := syscall.NewCallback(func(hwnd, _ uintptr) uintptr {
+		if shown, _, _ := isWindowVisible.Call(hwnd); shown != 0 && windowText(hwnd) == "nsgo-cover" {
+			cover = hwnd
+			return 0
+		}
+		return 1
+	})
+	for deadline := time.Now().Add(20 * time.Second); cover == 0 && time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		user32.NewProc("EnumWindows").Call(find, 0)
+	}
+	if cover == 0 {
+		t.Skip("the other program opened no window")
+	}
+	var frame rect
+	getWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&frame)))
+	setWindowPos.Call(cover, hwndTopmost, uintptr(frame.Left-20), uintptr(frame.Top-20), uintptr(frame.Right-frame.Left+40), uintptr(frame.Bottom-frame.Top+40), swpNoActivate)
+	setWindowPos.Call(cover, hwndNoTopmost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
+	middle := point{(frame.Left + frame.Right) / 2, (frame.Top + frame.Bottom) / 2}
+	if over := windowAtScreenPoint(middle); over == hwnd {
+		t.Skip("the other program did not cover the window")
+	}
+	// waitForPixel asks for the foreground, which Windows sometimes grants, so this reads without it.
+	var got uint32
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		if pix, w, h, ok := screenPixels(hwnd); ok && w > 100 && h > 100 {
+			at := (100*int(w) + 100) * 4
+			if got = uint32(pix[at+2])<<16 | uint32(pix[at+1])<<8 | uint32(pix[at]); got == 0x2244aa {
+				return
+			}
+		}
+	}
+	t.Errorf("the covered window shows %06x, want 2244aa", got)
 }
 
 // TestClientAreaIsTheAppsSize opens a window whose root ends with a bar:
@@ -1083,48 +1163,33 @@ func startAppWith(t *testing.T, app engine.App, opts Options) uintptr {
 	return hwnd
 }
 
-// openApp is startAppWith without the wait for the first batch, for tests of what comes before it.
+// openApp is startAppWith without the wait for the first batch, for tests of
+// what comes before it. Every test app runs on testThread so concurrent
+// windows share the backend's single UI thread, window registry and Direct2D
+// devices rather than drawing from separate threads (#6857).
 func openApp(t *testing.T, app engine.App, opts Options) uintptr {
 	t.Helper()
-	done := make(chan struct{})
-	started := make(chan struct{}, 1)
-	// The app waits until its window is found by the title, which it can change at once.
-	found := make(chan struct{})
-	defer close(found)
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(func(cx *core.Scope) core.Node {
-			select {
-			case started <- struct{}{}:
-			default:
-			}
-			<-found
-			return app(cx)
-		}, opts)
-	}()
-	// FindWindow can see the HWND before Run registers it. The engine's root starts after registration, before native-thread work is posted.
-	select {
-	case <-started:
-	case <-done:
+	w, done := startTestApp(app, opts)
+	if w == nil {
 		t.Skip("no desktop could start the test app")
-	case <-time.After(5 * time.Second):
-		t.Fatal("the test app's engine did not start")
 	}
-	hwnd := rootWindow(t, waitForWindow(t, opts.Title, done))
+	hwnd := w.hwnd
+	if hwnd == 0 {
+		closeTestApp(w, done)
+		t.Skip("no desktop could start the test app")
+	}
 	t.Cleanup(func() {
+		select {
+		case <-done:
+			return
+		default:
+		}
 		if opts.test != nil {
 			// A test host's window ignores quit requests (finishQuit), so WM_CLOSE cannot end it: destroy it as the test host does (closeTestApp).
-			onMain(t, hwnd, func(w *window) {
-				if !w.destroyed {
-					w.destroying = true
-					destroyWindowFn(hwnd)
-					w.onDestroy(hwnd)
-				}
-			})
-		} else {
-			postMessageW.Call(hwnd, wmClose, 0, 0)
+			closeTestApp(w, done)
+			return
 		}
+		postMessageW.Call(hwnd, wmClose, 0, 0)
 		select {
 		case <-done:
 		case <-time.After(5 * time.Second):

@@ -31,3 +31,31 @@ func NotifyKeyboardFrameForTest(frame core.Bounds) {
 		runner.keyboardChanged(note, false, frame.Size.Width <= 0 || frame.Size.Height <= 0)
 	})
 }
+
+// ViewBoundsForTest is where UIKit shows view testID in the surface, and whether it is in the window.
+func ViewBoundsForTest(testID string) (b core.Bounds, ok bool) {
+	onMainSync(func() {
+		v := viewForTest(testID)
+		if v == nil || v.native.Send(sel("window")) == 0 {
+			return
+		}
+		r := objc.Send[apple.CGRect](runner.native, sel("convertRect:fromView:"), objc.Send[apple.CGRect](v.native, selBounds), v.native)
+		b = core.Bounds{Origin: core.Point{X: core.Points(r.Origin.X), Y: core.Points(r.Origin.Y)}, Size: core.Size{Width: core.Points(r.Size.Width), Height: core.Points(r.Size.Height)}}
+		ok = true
+	})
+	return
+}
+
+// FocusedFieldForTest is where the focused field and the scroll view that keeps it clear of the keyboard are in the surface, and the room the keyboard takes of that scroll view.
+func FocusedFieldForTest() (field, scroll core.Bounds, room core.Points, ok bool) {
+	onMainSync(func() {
+		in := func(v *view) core.Bounds {
+			r := objc.Send[apple.CGRect](runner.native, sel("convertRect:fromView:"), objc.Send[apple.CGRect](v.native, selBounds), v.native)
+			return core.Bounds{Origin: core.Point{X: core.Points(r.Origin.X), Y: core.Points(r.Origin.Y)}, Size: core.Size{Width: core.Points(r.Size.Width), Height: core.Points(r.Size.Height)}}
+		}
+		if v, around := runner.focusedInput(), runner.keyboardScroll; v != nil && around != nil {
+			field, scroll, room, ok = in(v), in(around), around.sc.keyboard, true
+		}
+	})
+	return
+}

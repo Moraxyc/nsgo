@@ -9,12 +9,15 @@ import (
 	"image/draw"
 	"image/jpeg"
 	"image/png"
+	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gpu"
+	"github.com/nsgo-dev/nsgo/internal/driver"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
@@ -202,7 +205,7 @@ func TestCreateTextureFromSourceSoftware(t *testing.T) {
 		t.Fatal(err)
 	}
 	var fileTex *gpu.Texture
-	dev.CreateTextureFromSource(nil, core.Src("file://"+tmpFile), gpu.TextureDesc{
+	dev.CreateTextureFromSource(nil, core.Src(driver.CanonicalFileURL(tmpFile, runtime.GOOS == "windows")), gpu.TextureDesc{
 		Usage: gpu.TextureSampled | gpu.TextureCopySrc | gpu.TextureCopyDst,
 	}, func(got *gpu.Texture, err error) {
 		if err != nil {
@@ -212,6 +215,18 @@ func TestCreateTextureFromSourceSoftware(t *testing.T) {
 	})
 	dev.ReadTexture(fileTex, gpu.TextureRegion{}, func(rgba []byte, err error) {
 		assertPixelsClose(t, "software file URI", rgba, wantPremul.Pix, 0)
+	})
+
+	// A URL naming another host must not open the file of that path here. Windows reads it as a share, which the reserved .invalid host never has.
+	local, err := url.Parse(driver.CanonicalFileURL(tmpFile, runtime.GOOS == "windows"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	local.Host = "server.invalid"
+	dev.CreateTextureFromSource(nil, core.Src(local.String()), gpu.TextureDesc{}, func(got *gpu.Texture, err error) {
+		if got != nil || !errors.Is(err, core.ImageNetwork) {
+			t.Errorf("CreateTextureFromSource of %s = %v, %v, want ImageNetwork", local, got, err)
+		}
 	})
 
 	// 6. Pixels source keeps synchronous path and supports mipmap generation.

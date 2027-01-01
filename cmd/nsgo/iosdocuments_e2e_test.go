@@ -24,6 +24,7 @@ func TestIOSDocumentTypesEndToEnd(t *testing.T) {
 		t.Skip("set NSGO_SIMULATOR_E2E=1 on an Apple silicon Mac to test native document delivery")
 	}
 	ctx := t.Context()
+	keyOnNSGo(t, "ios/arm64", "testdata/iosdocuments", "internal/platform/ios")
 	p, err := load(filepath.Join("..", "..", "testdata", "iosdocuments"))
 	if err != nil {
 		t.Fatal(err)

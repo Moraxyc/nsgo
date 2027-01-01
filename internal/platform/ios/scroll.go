@@ -37,6 +37,7 @@ func registerScrollGestures() {
 			{Cmd: sel("gestureRecognizerShouldBegin:"), Fn: zoomPanYieldShouldBegin},
 			{Cmd: sel("canPreventGestureRecognizer:"), Fn: no},
 			{Cmd: sel("canBePreventedByGestureRecognizer:"), Fn: no},
+			{Cmd: sel("nsgoZoomPanYielded:"), Fn: zoomPanYielded},
 		})
 }
 
@@ -47,6 +48,7 @@ func registerScrollGestures() {
 // only to fail its own scroll pan, never to scroll or cancel touches.
 func addZoomPanYield(scroll objc.ID) objc.ID {
 	r := objc.ID(classZoomPanYield).Send(selAlloc).Send(sel("initWithTarget:action:"), objc.ID(0), objc.SEL(0))
+	r.Send(sel("addTarget:action:"), r, sel("nsgoZoomPanYielded:"))
 	r.Send(selSetDeleg, r)
 	r.Send(sel("setMaximumNumberOfTouches:"), 1)
 	r.Send(sel("setCancelsTouchesInView:"), false)
@@ -65,6 +67,19 @@ func zoomPanYieldRequired(self objc.ID, _ objc.SEL, other objc.ID) bool {
 
 func zoomPanYieldShouldBegin(self objc.ID, _ objc.SEL, r objc.ID) bool {
 	return scrollPanYields(self.Send(selView), r, true)
+}
+
+// zoomPanYielded fails the scroll view's own pan for this drag. The dependency alone does not: UIKit can leave the pan possible until the finger lifts, as in content zoomed out to fit, and the scroll views around it wait that long.
+func zoomPanYielded(self objc.ID, _ objc.SEL, r objc.ID) {
+	const stateBegan, statePossible = 1, 0
+	s := self.Send(selView)
+	if s == 0 || objc.Send[int](r, sel("state")) != stateBegan {
+		return
+	}
+	if pan := s.Send(selPanRecognizer); objc.Send[bool](pan, sel("isEnabled")) && objc.Send[int](pan, sel("state")) == statePossible {
+		pan.Send(sel("setEnabled:"), false)
+		pan.Send(sel("setEnabled:"), true)
+	}
 }
 
 func scrollMethods() []objc.MethodDef {
@@ -136,7 +151,7 @@ func scrollPanWaits(self objc.ID, cmd objc.SEL, r, other objc.ID) bool {
 			return true
 		}
 		if inner != 0 && objc.Send[bool](other, selIsKindOf, apple.Class("UIScreenEdgePanGestureRecognizer")) &&
-			objc.Send[bool](self, selIsDescendant, inner) {
+			!isContentPopGesture(other) && objc.Send[bool](self, selIsDescendant, inner) {
 			return true
 		}
 	}

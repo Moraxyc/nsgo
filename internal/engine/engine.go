@@ -290,10 +290,14 @@ type Options struct {
 	Environment driver.Environment
 	// NetworkWatcher reads and follows the system route on the app's first network read.
 	NetworkWatcher driver.NetworkWatcher
+	// RemovableStorageWatcher reads and follows removable storage volumes on the app's first removable storage read.
+	RemovableStorageWatcher driver.RemovableStorageWatcher
 	// EnvProbe resolves deferred environment groups (driver.EnvLazy) on first read.
 	EnvProbe driver.EnvProbe
 	// Updater is known before the app runs, without a network request.
 	Updater driver.UpdaterState
+	// TestUpdater is a test host's whole updater snapshot, for what Updater has no fields for as no platform reports it when the app starts: a check, a download or an install that runs, or one that is ready. Nil outside a test.
+	TestUpdater *core.UpdaterState
 	// Clock runs the app's timers; the system's when nil.
 	Clock core.Clock
 	// TransitionEnds is a test host's (testhost.Options.TransitionEnds): it takes, as the app starts, whether a view of any of its surfaces waits for its style transition to end.
@@ -314,6 +318,8 @@ type Options struct {
 	ReadAsset func(context.Context, string) ([]byte, error)
 	// ReadAssetProgress supplies core's progress-reporting bundled file reader.
 	ReadAssetProgress func(context.Context, string, func(loaded, total int64)) ([]byte, error)
+	// OpenAsset supplies core's ranged bundled file reader; nil reads whole files.
+	OpenAsset func(context.Context, string) (driver.AssetFile, error)
 	// DataDir, CacheDir and LogsDir are the app's directories, made when the engine starts; "" where the target has none.
 	DataDir, CacheDir, LogsDir string
 	// ConfigDir is the app's configuration directory, made when the engine starts: AppConfigDir on Linux, DataDir elsewhere.
@@ -460,8 +466,8 @@ func (h HostEnvironment) over(env driver.Environment) driver.Environment {
 type Engine struct {
 	*runner
 	surface uint32
-	// modality is the input modality last reported (InputModality).
-	modality atomic.Uint32
+	// modality is the input modality last reported and the modalityEpoch it was reported in (InputModality).
+	modality atomic.Uint64
 	// frameWindow is the window state last queued (SetFrameWindow).
 	// The runner's mutex protects it.
 	frameWindow frameWindow
@@ -477,9 +483,13 @@ type runner struct {
 	host        HostEnvironment
 	messageQueue
 	stopped bool // protected by mu; stopped engines reject new messages
-	wake    chan struct{}
-	done    chan struct{}
-	exited  chan struct{}
+	// modalityEpoch changes for the surfaces to report their next input whatever they reported last (InputModality).
+	modalityEpoch atomic.Uint32
+	// focusTimer is whether a timer will wake the engine for a blur that waits for its focus (heldBlur), protected by mu.
+	focusTimer bool
+	wake       chan struct{}
+	done       chan struct{}
+	exited     chan struct{}
 	// app is the engine's part in syswait.Quitting.
 	app *syswait.App
 	// quitted is closed once the OnQuit handlers returned.
@@ -510,19 +520,20 @@ const (
 )
 
 type message struct {
-	// surface identifies the surface a frame, environment, resize, or
-	// event came from.
-	surface uint32
-	frame   bool
+	event driver.Event
 	// frameAt is the display's time for the frame, zero where the platform gave none.
-	frameAt     time.Time
-	frameWindow frameWindow
-	event       driver.Event
-	resize      *driver.Size
+	frameAt time.Time
+	// enqueuedAt records when this message entered the queue, for wait-time metrics.
+	enqueuedAt time.Time
 	// geometry is the fold geometry measured at resize, which travels with it.
 	geometry driver.Geometry
 	// resized are closed once the commit after the resize is mounted.
 	resized []chan struct{}
+	// attach is the platform of an opened surface; detach ends it.
+	attach Platform
+	// surfaceErr reports a localized platform error on surface (ReportSurfaceError).
+	surfaceErr error
+	resize     *driver.Size
 	// synced is closed once this pass's commits have been mounted.
 	synced chan struct{}
 	// stepFrame runs one deterministic display frame on the engine's clock and
@@ -531,20 +542,20 @@ type message struct {
 	env       *driver.Environment
 	at        *driver.Event // a press to hit test
 	keyDown   *keyDownRequest
+	viewDrag  *viewDragRequest
 	tokens    *core.Tokens
 	fn        func()
-	fonts     bool
-	// attach is the platform of an opened surface; detach ends it.
-	attach Platform
-	detach bool
 	// remount runs just before this surface's next complete native tree.
 	remount func()
-	// surfaceErr reports a localized platform error on surface (ReportSurfaceError).
-	surfaceErr error
 	// hidden is closed once the OnQuit handlers ran for a hidden app.
 	hidden chan struct{}
-	// enqueuedAt records when this message entered the queue, for wait-time metrics.
-	enqueuedAt time.Time
+	// surface identifies the surface a frame, environment, resize, or
+	// event came from.
+	surface     uint32
+	frameWindow frameWindow
+	frame       bool
+	fonts       bool
+	detach      bool
 	// coalescedOwned reports whether event.Coalesced was allocated by the queue
 	// for this slot and may be appended to in place on subsequent merges.
 	coalescedOwned bool
@@ -564,7 +575,7 @@ func isProgressEventMessage(m *message) bool {
 	if m.synced != nil || m.stepFrame != nil || m.frame || m.fn != nil || m.hidden != nil ||
 		m.tokens != nil || m.fonts || m.attach != nil || m.remount != nil || m.surfaceErr != nil ||
 		m.detach || m.frameWindow != frameWindowUnknown || m.resize != nil || m.env != nil ||
-		m.at != nil || m.keyDown != nil {
+		m.at != nil || m.keyDown != nil || m.viewDrag != nil {
 		return false
 	}
 	switch m.event.Kind {
@@ -594,6 +605,14 @@ type keyDownRequest struct {
 	done       chan bool
 	enqueuedAt time.Time
 	state      atomic.Uint32
+}
+
+// viewDragRequest is an EventViewDrag whose drop proposal a platform waits on
+// (DispatchViewDrag / DispatchViewDragAsync): done receives the tree's proposal
+// once, or ViewDragCancel if the surface or engine ends first.
+type viewDragRequest struct {
+	event driver.Event
+	done  chan driver.ViewDragProposal
 }
 
 // stepFrameRequest is a deterministic display frame step (StepFrame): done hears
@@ -961,27 +980,26 @@ func (e *Engine) run(p Platform, app App, opts Options, tokens Tokens) {
 				})
 			}
 		},
-		Storage:           opts.Storage,
-		Secrets:           opts.Secrets,
-		ReadAsset:         opts.ReadAsset,
-		ReadAssetProgress: opts.ReadAssetProgress,
-		DataDir:           opts.DataDir,
-		CacheDir:          opts.CacheDir,
-		LogsDir:           opts.LogsDir,
-		ConfigDir:         opts.ConfigDir,
-		UserDir:           opts.UserDir,
-		Host:              opts.Host.Channel,
-		Windows:           opts.Windows,
-		PlatformMain:      opts.PlatformMain,
-		HotKeys:           opts.HotKeys,
-		Tray:              opts.Tray,
-		Updater: core.UpdaterState{Managed: core.UpdaterManaged(opts.Updater.Managed), Store: opts.Updater.Store,
-			NativePreferences: opts.Updater.NativePreferences, ReadsManifest: opts.Updater.ReadsManifest, AutomaticChecks: opts.Updater.AutomaticChecks,
-			AutomaticDownloads: opts.Updater.AutomaticDownloads, Channel: opts.Updater.Channel, Releases: coreReleases(opts.Updater.Releases),
-			LastCheck: opts.Updater.LastCheck, CheckInterval: opts.Updater.CheckInterval, Origin: opts.Updater.Origin, Legacy: (*core.UpdaterPreferences)(opts.Updater.Legacy)},
-		UpdaterMirrors: opts.Updater.Mirrors,
-		NetworkWatcher: opts.NetworkWatcher,
-		EnvProbe:       e.wrapEnvProbe(opts.EnvProbe),
+		Storage:                 opts.Storage,
+		Secrets:                 opts.Secrets,
+		ReadAsset:               opts.ReadAsset,
+		ReadAssetProgress:       opts.ReadAssetProgress,
+		OpenAsset:               opts.OpenAsset,
+		DataDir:                 opts.DataDir,
+		CacheDir:                opts.CacheDir,
+		LogsDir:                 opts.LogsDir,
+		ConfigDir:               opts.ConfigDir,
+		UserDir:                 opts.UserDir,
+		Host:                    opts.Host.Channel,
+		Windows:                 opts.Windows,
+		PlatformMain:            opts.PlatformMain,
+		HotKeys:                 opts.HotKeys,
+		Tray:                    opts.Tray,
+		Updater:                 opts.updaterState(),
+		UpdaterMirrors:          opts.Updater.Mirrors,
+		NetworkWatcher:          opts.NetworkWatcher,
+		RemovableStorageWatcher: opts.RemovableStorageWatcher,
+		EnvProbe:                e.wrapEnvProbe(opts.EnvProbe),
 	})
 	tree := core.NewTree(root, p)
 	e.tree = tree
@@ -1017,9 +1035,9 @@ func (e *Engine) run(p Platform, app App, opts Options, tokens Tokens) {
 		commit := s.commit
 		s.commit = func() *driver.MountBatch {
 			b := commit()
-			if t.TakeFocusStarted() {
-				// The next press is reported even after another: it ends the place Tab goes on from.
-				e.modality.Store(0)
+			if started, own := t.TakeFocusStarted(), t.TakeOwnModality(); started || own {
+				// The next press is reported even after another: it ends the place Tab goes on from, and a focus the app moved as the keyboard does.
+				e.modalityEpoch.Add(1)
 			}
 			return b
 		}
@@ -1348,6 +1366,10 @@ func (e *Engine) run(p Platform, app App, opts Options, tokens Tokens) {
 						req.done <- false
 					}
 				}
+				if m.viewDrag != nil {
+					m.viewDrag.done <- driver.ViewDragCancel
+					m.viewDrag = nil
+				}
 				continue
 			}
 			t := s.tree
@@ -1403,6 +1425,11 @@ func (e *Engine) run(p Platform, app App, opts Options, tokens Tokens) {
 				m.keyDown = nil
 				e.recordKeyDownWait(time.Since(req.enqueuedAt))
 				req.done <- consumed
+			case m.viewDrag != nil:
+				req := m.viewDrag
+				m.viewDrag = nil
+				// The platform waits for the proposal, not for the commit.
+				req.done <- t.ViewDrag(req.event)
 			default:
 				t.Dispatch(m.event)
 			}
@@ -1467,6 +1494,12 @@ func discardMessage(m *message) {
 		default:
 		}
 	}
+	if m.viewDrag != nil {
+		select {
+		case m.viewDrag.done <- driver.ViewDragCancel:
+		default:
+		}
+	}
 	if m.attach != nil {
 		faultCleanup(func() { m.attach.Mount(destroyed()) })
 	}
@@ -1482,6 +1515,7 @@ func (e *Engine) stop() {
 	e.queue = nil
 	e.head = 0
 	e.fenceCount = 0
+	e.blurCount = 0
 	e.carryDepth = 0
 	e.backpressureActive = false
 	e.coalesceIndex = nil
@@ -1519,9 +1553,6 @@ func (e *Engine) push(m message) bool {
 // of them.
 func (e *Engine) enqueue(m message) bool {
 	class, key, barrier := classifyMessage(&m)
-	if m.enqueuedAt.IsZero() {
-		m.enqueuedAt = time.Now()
-	}
 	contended, waited := e.lockQueue()
 	if contended {
 		e.stats.lockContentions++
@@ -1549,10 +1580,16 @@ func (e *Engine) enqueue(m message) bool {
 	if key.kind != coalesceNone && e.mergeLocked(key, &m) {
 		e.stats.coalesced++
 	} else {
+		if m.enqueuedAt.IsZero() {
+			m.enqueuedAt = time.Now()
+		}
 		seq := e.headSeq + uint64(len(e.queue)-e.head)
 		e.queue = append(e.queue, m)
 		if m.isFence() {
 			e.fenceCount++
+		}
+		if m.event.Kind == driver.EventBlur {
+			e.blurCount++
 		}
 		if !barrier && key.kind != coalesceNone {
 			if e.coalesceIndex == nil {
@@ -1623,11 +1660,25 @@ func (e *Engine) takeBatch(dst []message) (batch []message, more bool) {
 			}
 		}
 	}
+	now := time.Now()
+	waiting := false
 	if hitFence {
 		e.fenceCount--
+	} else if e.blurCount > 0 {
+		if i := e.heldBlur(now); i < n {
+			n, waiting = i, true
+			hitCountBudget = false
+			if !e.focusTimer {
+				e.focusTimer = true
+				time.AfterFunc(focusMoveWait, e.endFocusWait)
+			}
+			if n == 0 {
+				e.mu.Unlock()
+				return dst[:0], false
+			}
+		}
 	}
 
-	now := time.Now()
 	var maxWait time.Duration
 	hasWait := false
 	for i := range n {
@@ -1650,6 +1701,7 @@ func (e *Engine) takeBatch(dst []message) (batch []message, more bool) {
 		}
 		e.queue = dst[:0]
 		e.head = 0
+		e.blurCount = 0
 		e.headSeq += uint64(n)
 		e.resetIndexLocked()
 	} else {
@@ -1659,6 +1711,13 @@ func (e *Engine) takeBatch(dst []message) (batch []message, more bool) {
 			dst = dst[:n]
 		}
 		copy(dst, e.queue[e.head:e.head+n])
+		if e.blurCount > 0 {
+			for i := range n {
+				if dst[i].event.Kind == driver.EventBlur {
+					e.blurCount--
+				}
+			}
+		}
 		clear(e.queue[e.head : e.head+n])
 		batch = dst
 		e.head += n
@@ -1670,6 +1729,7 @@ func (e *Engine) takeBatch(dst []message) (batch []message, more bool) {
 				e.queue = e.queue[:0]
 			}
 			e.head = 0
+			e.blurCount = 0
 			e.resetIndexLocked()
 		} else if e.head >= 256 && e.head >= len(e.queue)-e.head {
 			rem := copy(e.queue, e.queue[e.head:])
@@ -1679,7 +1739,8 @@ func (e *Engine) takeBatch(dst []message) (batch []message, more bool) {
 		}
 	}
 
-	more = len(e.queue)-e.head > 0
+	// What a blur holds back has its own wake: the focus that follows it, or the timer.
+	more = len(e.queue)-e.head > 0 && !waiting
 	if hitCountBudget && more {
 		e.stats.budgetSplits++
 	}
@@ -1689,6 +1750,37 @@ func (e *Engine) takeBatch(dst []message) (batch []message, more bool) {
 	}
 	e.mu.Unlock()
 	return batch, more
+}
+
+// focusMoveWait is how long a blur waits in the queue for the focus that a move reports right after it. It is far shorter than anyone sees, and far longer than a platform takes from one to the other.
+const focusMoveWait = 10 * time.Millisecond
+
+// heldBlur returns the index from the queue's head of the first blur that still waits for its focus, or the queue's length. A platform reports a move of the keyboard focus as a blur and then a focus. A commit between the two would see the focus nowhere: the views around both would hear OnFocusOut and OnFocusIn, and a control that shows only while they hold the focus would leave the tree with it. The caller holds mu.
+func (e *Engine) heldBlur(now time.Time) int {
+	queued := e.queue[e.head:]
+	held := len(queued)
+	for i, q := range slices.Backward(queued) {
+		switch q.event.Kind {
+		case driver.EventFocus:
+			return held
+		case driver.EventBlur:
+			if now.Sub(q.enqueuedAt) < focusMoveWait {
+				held = i
+			}
+		}
+	}
+	return held
+}
+
+// endFocusWait wakes the engine for a blur no focus followed.
+func (e *Engine) endFocusWait() {
+	e.mu.Lock()
+	e.focusTimer = false
+	e.mu.Unlock()
+	select {
+	case e.wake <- struct{}{}:
+	default:
+	}
 }
 
 // Dispatch reports a platform event.
@@ -1814,6 +1906,71 @@ func (e *Engine) DispatchWheelAsync(ev driver.Event) <-chan bool {
 	return e.DispatchKeyDownAsync(ev)
 }
 
+// DispatchViewDrag reports EventViewDrag ev and waits at most timeout for the
+// tree's drop proposal at the drag's point, returning the proposal and whether
+// the engine answered before timeout or shutdown. Even on timeout the event
+// stays queued so the drag's preview and target state still follow the pointer.
+// It must not be called from the engine goroutine.
+func (e *Engine) DispatchViewDrag(ev driver.Event, timeout time.Duration) (driver.ViewDragProposal, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return e.DispatchViewDragContext(ctx, ev)
+}
+
+// DispatchViewDragContext is DispatchViewDrag waiting until ctx ends or the
+// engine stops.
+func (e *Engine) DispatchViewDragContext(ctx context.Context, ev driver.Event) (driver.ViewDragProposal, bool) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	req := e.enqueueViewDrag(ev)
+	if req == nil {
+		return driver.ViewDragCancel, false
+	}
+	select {
+	case proposal := <-req.done:
+		return proposal, true
+	case <-ctx.Done():
+		select {
+		case proposal := <-req.done:
+			return proposal, true
+		default:
+			return driver.ViewDragCancel, false
+		}
+	case <-e.exited:
+		select {
+		case proposal := <-req.done:
+			return proposal, true
+		default:
+			return driver.ViewDragCancel, false
+		}
+	}
+}
+
+// DispatchViewDragAsync queues EventViewDrag ev before returning a buffered
+// channel that receives the tree's drop proposal once the engine has processed
+// it, or ViewDragCancel if the engine stops first.
+func (e *Engine) DispatchViewDragAsync(ev driver.Event) <-chan driver.ViewDragProposal {
+	req := e.enqueueViewDrag(ev)
+	if req == nil {
+		done := make(chan driver.ViewDragProposal, 1)
+		done <- driver.ViewDragCancel
+		return done
+	}
+	return req.done
+}
+
+func (e *Engine) enqueueViewDrag(ev driver.Event) *viewDragRequest {
+	if e.event != nil {
+		e.event(e.surface, ev)
+	}
+	req := &viewDragRequest{event: ev, done: make(chan driver.ViewDragProposal, 1)}
+	if !e.push(message{surface: e.surface, viewDrag: req, enqueuedAt: time.Now()}) {
+		return nil
+	}
+	return req
+}
+
 func (e *Engine) enqueueKeyDown(ev driver.Event) *keyDownRequest {
 	if e.event != nil {
 		e.event(e.surface, ev)
@@ -1830,7 +1987,10 @@ func (e *Engine) enqueueKeyDown(ev driver.Event) *keyDownRequest {
 // (driver.ModalityKeyboard or ModalityPointer), as it changes: a backend
 // calls it for every key and press, before the focus moves they cause.
 func (e *Engine) InputModality(m uint32) {
-	if e != nil && e.modality.Swap(m) != m {
+	if e == nil {
+		return
+	}
+	if now := uint64(e.modalityEpoch.Load())<<32 | uint64(m); e.modality.Swap(now) != now {
 		e.Dispatch(driver.Event{Kind: driver.EventInputModality, Count: m})
 	}
 }
@@ -1846,6 +2006,14 @@ type Launch struct {
 	Links []string `json:"links,omitempty"`
 	Data  []byte   `json:"data,omitempty"`
 	Token string   `json:"token,omitempty"`
+	// AtLogin records the launching process's reason separately from app arguments.
+	AtLogin bool `json:"atLogin,omitempty"`
+}
+
+// LoginOnly reports a login item with nothing to open. Its activation
+// token alone is no reason to bring the running app forward.
+func (l Launch) LoginOnly() bool {
+	return l.AtLogin && len(l.Data) == 0 && len(l.Files) == 0 && len(l.Links) == 0
 }
 
 // Launched returns what this process's command line asks the app to open,
@@ -1854,8 +2022,10 @@ type Launch struct {
 // bytes from all remaining arguments (including "--" and what follows it).
 // Returning a non-nil error from parseData fails the launch without handing
 // off to a running instance.
-func Launched(parseFiles func([]string) []string, parseData func([]string) ([]byte, error)) (Launch, error) {
-	return parseLaunch(os.Args[1:], parseFiles, parseData, runtime.GOOS == "windows")
+func Launched(parseFiles func([]string) []string, parseData func([]string) ([]byte, error), atLogin bool) (Launch, error) {
+	l, err := parseLaunch(os.Args[1:], parseFiles, parseData, runtime.GOOS == "windows")
+	l.AtLogin = atLogin
+	return l, err
 }
 
 // FailLaunch reports a launch-argument parse error to stderr and exits the
@@ -2294,4 +2464,16 @@ func driverReleases(releases []core.UpdateRelease) []driver.UpdateRelease {
 		out = append(out, driver.UpdateRelease(r))
 	}
 	return out
+}
+
+// updaterState is the updater's state the app starts with.
+func (o *Options) updaterState() core.UpdaterState {
+	s := core.UpdaterState{Managed: core.UpdaterManaged(o.Updater.Managed), Store: o.Updater.Store,
+		NativePreferences: o.Updater.NativePreferences, ReadsManifest: o.Updater.ReadsManifest, AutomaticChecks: o.Updater.AutomaticChecks,
+		AutomaticDownloads: o.Updater.AutomaticDownloads, Channel: o.Updater.Channel, Releases: coreReleases(o.Updater.Releases),
+		LastCheck: o.Updater.LastCheck, CheckInterval: o.Updater.CheckInterval, Origin: o.Updater.Origin, Legacy: (*core.UpdaterPreferences)(o.Updater.Legacy)}
+	if t := o.TestUpdater; t != nil {
+		s.Checking, s.Phase, s.Loaded, s.Total = t.Checking, t.Phase, t.Loaded, t.Total
+	}
+	return s
 }

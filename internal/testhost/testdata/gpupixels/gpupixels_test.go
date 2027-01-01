@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	_ "github.com/nsgo-dev/nsgo"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gpu"
+	"github.com/nsgo-dev/nsgo/internal/testhost"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
@@ -274,18 +276,23 @@ fn fs_main() -> @location(0) vec4<f32> {
 }
 `
 
-// TestViewFloatTexturesKeepTheirBits copies an RGBA32F data texture with textureLoad to each float format the device of a view draws to, and reads it back. It is the only such check of Android's renderer.
+// TestViewFloatTexturesKeepTheirBits copies an RGBA32F data texture with textureLoad to each float and 16-bit format the device of a view draws to, and reads it back. It is the only such check of Android's renderer.
 func TestViewFloatTexturesKeepTheirBits(t *testing.T) {
 	mod := gpu.MustCompileWGSL(floatWGSL)
 	src := make([]byte, 16)
-	for i, v := range []float32{1.0000001, 2.25, 0.5, 1} {
+	for i, v := range []float32{1.0000001, 2.25, 0.25, 1} {
 		binary.LittleEndian.PutUint32(src[i*4:], math.Float32bits(v))
 	}
 	want := map[gpu.TextureFormat][]byte{
-		gpu.FormatRGBA16F:  {0x00, 0x3c, 0x80, 0x40, 0x00, 0x38, 0x00, 0x3c},
-		gpu.FormatR32F:     src[:4],
-		gpu.FormatRGBA32F:  src,
-		gpu.FormatRG11B10F: {0xc0, 0x43, 0x20, 0x70}, // 0x3c0 | 0x408<<11 | 0x1c0<<22
+		gpu.FormatRGBA16F:     {0x00, 0x3c, 0x80, 0x40, 0x00, 0x34, 0x00, 0x3c},
+		gpu.FormatR32F:        src[:4],
+		gpu.FormatRGBA32F:     src,
+		gpu.FormatRG11B10F:    {0xc0, 0x43, 0x20, 0x68}, // 0x3c0 | 0x408<<11 | 0x1a0<<22
+		gpu.FormatR16Float:    {0x00, 0x3c},
+		gpu.FormatRG16Float:   {0x00, 0x3c, 0x80, 0x40},
+		gpu.FormatR16Unorm:    {0xff, 0xff},
+		gpu.FormatRG16Unorm:   {0xff, 0xff, 0xff, 0xff},
+		gpu.FormatRGBA16Unorm: {0xff, 0xff, 0xff, 0xff, 0x00, 0x40, 0xff, 0xff}, // 0.25 is 16383.75
 	}
 	type result struct {
 		format gpu.TextureFormat
@@ -678,6 +685,109 @@ func TestViewDrawsAddTheirBases(t *testing.T) {
 			t.Logf("%s: the emulator's driver lost the first vertex: vertex, instance and step %v, want %v", d.name, got, want)
 		default:
 			t.Errorf("%s: vertex, instance and step %v, want %v", d.name, got, want)
+		}
+	}
+}
+
+// TestViewSamplesTexels samples each 16-bit format and each one- and two-channel compressed format the device of a view has, and draws it to an RGBA16F texture it reads back. It is the only such check of Android's renderer.
+func TestViewSamplesTexels(t *testing.T) {
+	mod := gpu.MustCompileWGSL(testhost.GPUTexelsWGSL)
+	cases := slices.Concat(testhost.GPUChannelBlocks(), testhost.GPU16BitTexels())
+	results := make(chan error, 2*len(cases))
+	drawn := make(chan int, 1)
+	var supported bool
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		supported = cx.Env().SupportsGPU()
+		var draw func(f *gpu.Frame)
+		return gpu.View(cx, gpu.ViewProps{
+			Style:   core.Style{Width: core.Pt(50), Height: core.Pt(50)},
+			OnError: func(err gpu.Error) { t.Errorf("GPU error: %v", err) },
+			OnReady: func(dev *gpu.Device) {
+				check := func(err error) {
+					if err != nil {
+						t.Error(err)
+					}
+				}
+				if features := dev.Features(); !dev.SupportsFormatUsage(gpu.FormatRGBA16F, gpu.FormatUsageRenderable) {
+					t.Log("RGBA16F cannot be drawn to")
+					cases = nil
+				} else {
+					t.Logf("BC %t, ETC2 %t", features.TextureCompressionBC, features.TextureCompressionETC2)
+				}
+				bgl, err := dev.CreateBindGroupLayout(nil, []gpu.BindGroupLayoutEntry{{Visibility: gpu.StageFragment, Type: gpu.BindingTexture}})
+				check(err)
+				pipe, err := dev.CreatePipeline(nil, gpu.PipelineDesc{
+					Vertex:   gpu.ShaderStage{Module: mod, EntryPoint: "vs_main"},
+					Fragment: gpu.ShaderStage{Module: mod, EntryPoint: "fs_main"},
+					Layouts:  []*gpu.BindGroupLayout{bgl},
+					Targets:  []gpu.ColorTargetState{{Format: gpu.FormatRGBA16F}},
+				})
+				check(err)
+				draw = func(f *gpu.Frame) {
+					type copied struct {
+						want testhost.GPUTexels
+						tex  *gpu.Texture
+					}
+					var copies []copied
+					uploads := 0
+					for _, c := range cases {
+						format := gpu.TextureFormat(c.Format)
+						if !dev.SupportsFormat(format) {
+							t.Logf("no %s on this device", format)
+							continue
+						}
+						t.Logf("sampling %s", format)
+						src, err := dev.CreateTexture(nil, gpu.TextureDesc{Width: c.Width, Height: c.Height, Format: format, Usage: gpu.TextureSampled | gpu.TextureCopyDst | gpu.TextureCopySrc})
+						check(err)
+						dev.WriteTexture(src, gpu.TextureCopy{}, c.Data, gpu.DataLayout{BytesPerRow: c.BytesPerRow})
+						if !format.IsCompressed() && dev.SupportsFormatUsage(format, gpu.FormatUsageRenderable) {
+							uploads++
+							dev.ReadTexture(src, gpu.TextureRegion{Width: c.Width, Height: c.Height}, func(data []byte, err error) {
+								if err == nil && !bytes.Equal(data, c.Data) {
+									err = fmt.Errorf("%s = %x, want the upload %x", format, data, c.Data)
+								}
+								results <- err
+							})
+						}
+						group, err := dev.CreateBindGroup(nil, bgl, []gpu.BindGroupEntry{{Texture: src}})
+						check(err)
+						tex, err := dev.CreateTexture(nil, gpu.TextureDesc{Width: c.Width, Height: c.Height, Format: gpu.FormatRGBA16F, Usage: gpu.TextureRenderAttachment | gpu.TextureCopySrc})
+						check(err)
+						p := f.BeginRenderPass(gpu.RenderPassDesc{ColorAttachments: []gpu.ColorAttachment{{Texture: tex, LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore}}})
+						p.SetPipeline(pipe)
+						p.SetBindGroup(0, group)
+						p.Draw(3, 0)
+						p.End()
+						copies = append(copies, copied{c, tex})
+					}
+					f.Submit()
+					for _, c := range copies {
+						dev.ReadTexture(c.tex, gpu.TextureRegion{Width: c.want.Width, Height: c.want.Height}, func(data []byte, err error) {
+							if err == nil {
+								err = c.want.Check(data, c.want.Tolerance)
+							}
+							results <- err
+						})
+					}
+					drawn <- len(copies) + uploads
+				}
+			},
+			OnFrame: func(f *gpu.Frame) {
+				if d := draw; d != nil {
+					draw = nil
+					d(f)
+				}
+			},
+		})
+	}, nsgotest.Size(300, 200), nsgotest.Measure())
+	if !supported {
+		t.Skip("GPUView does not draw in this environment")
+	}
+	app.WaitUntil(10*time.Second, func() bool { return len(drawn) == 1 })
+	for range <-drawn {
+		app.WaitUntil(10*time.Second, func() bool { return len(results) > 0 })
+		if err := <-results; err != nil {
+			t.Error(err)
 		}
 	}
 }

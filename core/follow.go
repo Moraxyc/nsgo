@@ -16,8 +16,7 @@ type following struct {
 	// laid is the frame layout gave it, and shown whether it gave one.
 	laid  Bounds
 	shown bool
-	// at is the node it was last placed on, and moved the transition of
-	// the frame the next batch sends.
+	// at is the node it was last placed on, and moved the transition of the frames this commit sends (resolveLayoutMotion).
 	at    *node
 	moved *LayoutTransition
 }

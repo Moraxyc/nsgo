@@ -168,6 +168,60 @@ func TestSelectionGeometryUsesAreaCoordinates(t *testing.T) {
 	})
 }
 
+// TestSelectionMenuOpensOnTheHighlightDrawn holds the selection's menu, and the look-up that shares its box, to where a transform draws the highlight.
+func TestSelectionMenuOpensOnTheHighlightDrawn(t *testing.T) {
+	onMain(func() {
+		pool := objc.ID(apple.Class("NSAutoreleasePool")).Send(selNew)
+		defer pool.Send(sel("drain"))
+		for _, on := range []string{"text", "area"} {
+			func() {
+				h := newSelectionHarness(t, "hello world")
+				defer h.cleanup()
+				v := h.textView
+				size := v.box.Size
+				middle := apple.CGPoint{X: 20 + float64(size.Width)/2, Y: 20 + float64(size.Height)/2}
+				if on == "area" {
+					// Its middle is the window's, so the text's moves from there too.
+					v = h.area
+					middle = apple.CGPoint{X: 200 + 2*(middle.X-200), Y: 100 + 2*(middle.Y-100)}
+					h.area.native.Send(selSetFrame, apple.Rect(150, 60, 400, 200))
+					middle.X, middle.Y = middle.X+150, middle.Y+60
+				}
+				layer := v.native.Send(selLayer)
+				if layer == 0 {
+					v.native.Send(selSetWantsLayer, true)
+					layer = v.native.Send(selLayer)
+				}
+				v.transformed = true
+				apple.SetTransform(layer, driver.Transform{Scale: 2})
+				defer apple.ForgetTransform(layer)
+				h.selectAll()
+
+				// The right end of the text drawn, which its layout does not reach.
+				w, hh := float64(size.Width), float64(size.Height)
+				end := apple.CGPoint{X: middle.X + w - 4, Y: middle.Y}
+				box, ok := h.surface.selecting.rectAt(h.rightClickInSurface(end))
+				if !ok {
+					t.Fatalf("%s: a click at %v is off the highlight", on, end)
+				}
+				if math.Abs(box.Origin.X-(middle.X-w)) > 3 || math.Abs(box.Size.Width-2*w) > 6 || math.Abs(box.Origin.Y+box.Size.Height/2-middle.Y) > hh/2 || math.Abs(box.Size.Height-2*hh) > 6 {
+					t.Errorf("%s: highlight drawn in %v, want %vx%v around %v", on, box, 2*w, 2*hh, middle)
+				}
+				if h.textView.native.Send(sel("menuForEvent:"), h.rightClickInSurface(end)) == 0 {
+					t.Errorf("%s: no menu over the highlight drawn", on)
+				}
+				if f := objc.Send[apple.CGRect](h.surface.selHelper, selFrame); f.Origin != box.Origin || f.Size.Width != box.Size.Width { // its height follows its own text
+					t.Errorf("%s: menu's text at %v, want %v", on, f, box)
+				}
+				off := apple.CGPoint{X: middle.X, Y: middle.Y + hh + 12}
+				if _, ok := h.surface.selecting.rectAt(h.rightClickInSurface(off)); ok {
+					t.Errorf("%s: a click under the text drawn is on the highlight", on)
+				}
+			}()
+		}
+	})
+}
+
 func TestSelectionMenuOffersTextServices(t *testing.T) {
 	onMain(func() {
 		pool := objc.ID(apple.Class("NSAutoreleasePool")).Send(selNew)

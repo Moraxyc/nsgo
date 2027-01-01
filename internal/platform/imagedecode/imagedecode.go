@@ -35,6 +35,8 @@ import (
 	"golang.org/x/image/webp"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
+	"github.com/nsgo-dev/nsgo/internal/exif"
+	"github.com/nsgo-dev/nsgo/internal/imageframes"
 	"github.com/nsgo-dev/nsgo/internal/platform/svgdecode"
 )
 
@@ -169,7 +171,8 @@ func Sniff(data []byte) Format {
 	return Unknown
 }
 
-// Decode decodes an image in any format Sniff tells.
+// Decode decodes an image in any format Sniff tells, upright by its EXIF
+// orientation (exif.Orientation).
 func Decode(data []byte, opts Options) (img *Image, err error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -210,6 +213,9 @@ func Decode(data []byte, opts Options) (img *Image, err error) {
 		return nil, err
 	}
 	img.Format = format
+	if format == JPEG || format == PNG || format == WebP {
+		img.orient(exif.Orientation(bytes.NewReader(data)))
+	}
 	if opts.Layout == BGRA {
 		for _, f := range img.Frames {
 			swapRB(f.Pix)
@@ -219,8 +225,8 @@ func Decode(data []byte, opts Options) (img *Image, err error) {
 }
 
 // Size returns an image's size as an image view's EventLoad reports it,
-// read from its header without decoding its pixels: a bitmap's pixels,
-// an SVG's intrinsic size in whole points.
+// read from its header without decoding its pixels: a bitmap's pixels once
+// upright, an SVG's intrinsic size in whole points.
 func Size(data []byte) (size driver.Size, err error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -254,7 +260,68 @@ func Size(data []byte) (size driver.Size, err error) {
 	if err != nil {
 		return driver.Size{}, err
 	}
-	return driver.Size{Width: driver.Points(cfg.Width), Height: driver.Points(cfg.Height)}, nil
+	return uprightSize(cfg, bytes.NewReader(data)), nil
+}
+
+// uprightSize returns cfg's size turned by the EXIF orientation src gives.
+func uprightSize(cfg image.Config, src io.ReaderAt) driver.Size {
+	w, h := exif.UprightSize(cfg.Width, cfg.Height, exif.Orientation(src))
+	return driver.Size{Width: driver.Points(w), Height: driver.Points(h)}
+}
+
+// orient turns img's frames upright from EXIF orientation turn.
+func (img *Image) orient(turn int) {
+	if turn == 1 {
+		return
+	}
+	w, h := img.Width, img.Height
+	for i, f := range img.Frames {
+		pix := make([]byte, len(f.Pix))
+		exif.OrientPixels(pix, f.Pix, w, h, w*4, turn)
+		img.Frames[i].Pix = pix
+	}
+	img.Width, img.Height = exif.UprightSize(w, h, turn)
+	if turn >= 5 {
+		img.Size.Width, img.Size.Height = img.Size.Height, img.Size.Width
+	}
+}
+
+// Upright returns an encoded image other programs show upright whether they
+// read its EXIF orientation or not: data itself unless it has one, else its
+// first frame turned, as a PNG.
+func Upright(data []byte) []byte {
+	if exif.Orientation(bytes.NewReader(data)) == 1 {
+		return data
+	}
+	img, err := Decode(data, Options{Layout: RGBA, Still: true})
+	if err != nil {
+		return data
+	}
+	out, err := EncodePNG(img.Frames[0].Pix, img.Width, img.Height, RGBA)
+	if err != nil {
+		return data
+	}
+	return out
+}
+
+// headReader reads a file from its start, keeping what it has read so that
+// ReadAt does not read it from the disk or network again.
+type headReader struct {
+	f    *os.File
+	head []byte
+}
+
+func (r *headReader) Read(p []byte) (int, error) {
+	n, err := r.f.Read(p)
+	r.head = append(r.head, p[:n]...)
+	return n, err
+}
+
+func (r *headReader) ReadAt(p []byte, off int64) (int, error) {
+	if off >= 0 && off+int64(len(p)) <= int64(len(r.head)) {
+		return copy(p, r.head[off:]), nil
+	}
+	return r.f.ReadAt(p, off)
 }
 
 // SizeFile returns an image file's size as Size does, streaming only its
@@ -272,8 +339,9 @@ func SizeFile(path string) (size driver.Size, err error) {
 		return driver.Size{}, err
 	}
 	defer f.Close()
-	var hdr [4096]byte
-	n, rerr := io.ReadFull(f, hdr[:])
+	r := &headReader{f: f}
+	hdr := make([]byte, 4096)
+	n, rerr := io.ReadFull(r, hdr)
 	if rerr != nil && !errors.Is(rerr, io.EOF) && !errors.Is(rerr, io.ErrUnexpectedEOF) {
 		return driver.Size{}, rerr
 	}
@@ -281,15 +349,15 @@ func SizeFile(path string) (size driver.Size, err error) {
 	var cfg image.Config
 	switch Sniff(head) {
 	case PNG:
-		cfg, err = png.DecodeConfig(io.MultiReader(bytes.NewReader(head), f))
+		cfg, err = png.DecodeConfig(io.MultiReader(bytes.NewReader(head), r))
 	case BMP:
-		cfg, err = bmp.DecodeConfig(io.MultiReader(bytes.NewReader(head), f))
+		cfg, err = bmp.DecodeConfig(io.MultiReader(bytes.NewReader(head), r))
 	case JPEG:
-		cfg, err = jpeg.DecodeConfig(io.MultiReader(bytes.NewReader(head), f))
+		cfg, err = jpeg.DecodeConfig(io.MultiReader(bytes.NewReader(head), r))
 	case GIF:
-		cfg, err = gif.DecodeConfig(io.MultiReader(bytes.NewReader(head), f))
+		cfg, err = gif.DecodeConfig(io.MultiReader(bytes.NewReader(head), r))
 	case WebP:
-		cfg, err = webp.DecodeConfig(io.MultiReader(bytes.NewReader(head), f))
+		cfg, err = webp.DecodeConfig(io.MultiReader(bytes.NewReader(head), r))
 	case KTX2:
 		return driver.KTX2Size(head)
 	default:
@@ -298,7 +366,7 @@ func SizeFile(path string) (size driver.Size, err error) {
 	if err != nil {
 		return driver.Size{}, err
 	}
-	return driver.Size{Width: driver.Points(cfg.Width), Height: driver.Points(cfg.Height)}, nil
+	return uprightSize(cfg, r), nil
 }
 
 // decodeStill decodes a PNG, JPEG or BMP.
@@ -353,6 +421,28 @@ func still(m image.Image, straight bool) *Image {
 	}
 }
 
+// unpremulEntry holds 24-bit fixed-point reciprocal constants so that for every
+// alpha in [1..254] and channel c in [0..255],
+// uint8(min((uint64(c)*mul+bias)>>24, 255)) matches
+// uint8(min((uint32(c)*255+uint32(a)/2)/uint32(a), 255)) bit-for-bit.
+type unpremulEntry struct {
+	mul  uint64
+	bias uint64
+}
+
+var unpremulLUT = func() [256]unpremulEntry {
+	var t [256]unpremulEntry
+	for a := 1; a < 255; a++ {
+		au := uint64(a)
+		t[a] = unpremulEntry{
+			mul:  ((255 << 24) + au - 1) / au,
+			bias: ((uint64(a>>1) << 24) + au - 1) / au,
+		}
+	}
+	t[255] = unpremulEntry{mul: 1 << 24}
+	return t
+}()
+
 func straightRGBA(m image.Image) []byte {
 	b := m.Bounds()
 	w, h := b.Dx(), b.Dy()
@@ -377,6 +467,33 @@ func straightRGBA(m image.Image) []byte {
 			}
 		}
 		return out
+	case *image.YCbCr:
+		// YCbCr images are always opaque (A = 255), so premultiplied RGBA equals straight RGBA.
+		dst := &image.RGBA{Pix: out, Stride: w * 4, Rect: image.Rect(0, 0, w, h)}
+		draw.Draw(dst, dst.Rect, img, b.Min, draw.Src)
+		return out
+	case *image.RGBA:
+		row := w * 4
+		for y := range h {
+			off := img.PixOffset(b.Min.X, b.Min.Y+y)
+			src := img.Pix[off : off+row]
+			dst := out[y*row : (y+1)*row]
+			for i := 0; i+3 < row; i += 4 {
+				s := src[i : i+4 : i+4]
+				d := dst[i : i+4 : i+4]
+				a := s[3]
+				if a == 255 {
+					d[0], d[1], d[2], d[3] = s[0], s[1], s[2], 255
+				} else if a > 0 {
+					e := unpremulLUT[a]
+					d[0] = uint8(min((uint64(s[0])*e.mul+e.bias)>>24, 255))
+					d[1] = uint8(min((uint64(s[1])*e.mul+e.bias)>>24, 255))
+					d[2] = uint8(min((uint64(s[2])*e.mul+e.bias)>>24, 255))
+					d[3] = a
+				}
+			}
+		}
+		return out
 	default:
 		for y := range h {
 			for x := range w {
@@ -395,12 +512,16 @@ func straightRGBA(m image.Image) []byte {
 func unpremultiplyFrames(frames []Frame) {
 	for _, f := range frames {
 		pix := f.Pix
-		for i := 0; i+3 < len(pix); i += 4 {
-			a := pix[i+3]
+		n := len(pix) &^ 3
+		pix = pix[:n]
+		for i := 0; i < n; i += 4 {
+			p := pix[i : i+4 : i+4]
+			a := p[3]
 			if a > 0 && a < 255 {
-				pix[i+0] = uint8(min((uint32(pix[i+0])*255+uint32(a)/2)/uint32(a), 255))
-				pix[i+1] = uint8(min((uint32(pix[i+1])*255+uint32(a)/2)/uint32(a), 255))
-				pix[i+2] = uint8(min((uint32(pix[i+2])*255+uint32(a)/2)/uint32(a), 255))
+				e := unpremulLUT[a]
+				p[0] = uint8(min((uint64(p[0])*e.mul+e.bias)>>24, 255))
+				p[1] = uint8(min((uint64(p[1])*e.mul+e.bias)>>24, 255))
+				p[2] = uint8(min((uint64(p[2])*e.mul+e.bias)>>24, 255))
 			}
 		}
 	}
@@ -423,12 +544,7 @@ func swapRB(pix []byte) { svgdecode.SwapRB(pix) }
 
 // FrameDelay returns how long a frame of an animation shows, as browsers
 // time them.
-func FrameDelay(d time.Duration) time.Duration {
-	if d <= 10*time.Millisecond {
-		return 100 * time.Millisecond
-	}
-	return d
-}
+func FrameDelay(d time.Duration) time.Duration { return imageframes.FrameDelay(d) }
 
 // AnimationOutputSize returns the frame dimensions (outW, outH) that fit
 // keep frames within MaxAnimationBytes while preserving aspect ratio.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -251,4 +252,55 @@ func TestReadAssetWithDiskResources(t *testing.T) {
 	if !progressBeforeDone {
 		t.Fatalf("progress before done failed: count=%d last=(%d, %d)", progressCount, lastLoaded, lastTotal)
 	}
+}
+
+func TestReadAssetFromSharedResources(t *testing.T) {
+	if runtime.GOOS == "js" || nsgotest.Target() != "" {
+		t.Skip("reads resources from the local headless filesystem")
+	}
+	dir := t.TempDir()
+	app, shared := filepath.Join(dir, "app"), filepath.Join(dir, "shared", "resources")
+	for name, data := range map[string]string{
+		filepath.Join(app, "nsgo.yaml"):              "name: App\nresources: [resources, ../shared/resources]\n",
+		filepath.Join(app, "resources", "own.txt"):   "own",
+		filepath.Join(shared, "sounds", "chime.wav"): "chime",
+	} {
+		if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(t *testing.T) {
+		t.Helper()
+		var scope *core.Scope
+		nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			scope = cx
+			return core.Text{}
+		})
+		for name, want := range map[string]string{"own.txt": "own", "sounds/chime.wav": "chime"} {
+			f, err := scope.OpenAsset(t.Context(), "asset:"+name)
+			if err != nil {
+				t.Errorf("OpenAsset(%s) = %v", name, err)
+				continue
+			}
+			if got, err := io.ReadAll(f); err != nil || string(got) != want {
+				t.Errorf("%s = %q, %v; want %q", name, got, err, want)
+			}
+			f.Close()
+		}
+		if _, err := scope.OpenAsset(t.Context(), "asset:none"); !errors.Is(err, core.ErrAssetNotFound) {
+			t.Errorf("OpenAsset(none) = %v, want ErrAssetNotFound", err)
+		}
+	}
+	t.Run("nsgo test", func(t *testing.T) {
+		t.Setenv("NSGO_TEST_RESOURCES", filepath.Join(app, "resources")+"\n"+shared)
+		read(t)
+	})
+	t.Run("go test", func(t *testing.T) {
+		t.Setenv("NSGO_TEST_RESOURCES", "")
+		t.Chdir(app)
+		read(t)
+	})
 }

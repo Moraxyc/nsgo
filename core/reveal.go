@@ -35,6 +35,10 @@ type reveal struct {
 	n    *node
 	opts RevealOptions
 	box  *Bounds
+	// key, when set, names the row of an Each in n to reveal in its place.
+	key any
+	// focused marks the reveal of a view that took the focus. The platform keeps a focused input clear of the keyboard by itself, with a margin and its own motion, which a scroll of the core's would cut short.
+	focused bool
 }
 
 // Reveal scrolls every scroll view around the element until it shows,
@@ -59,22 +63,63 @@ func (r *Ref) RevealBox(box Bounds, opts RevealOptions) {
 	r.t.changed = true
 }
 
+// RevealKey scrolls the element, a Scroll or SystemList, until the row whose key in an Each inside it is key shows, as Reveal shows an element, whether that row has scrolled in before or not. A key no Each has scrolls nothing.
+func (r *Ref) RevealKey(key any, opts RevealOptions) {
+	if !r.placed() {
+		return
+	}
+	r.t.reveals = append(r.t.reveals, reveal{n: r.n, opts: opts, key: key})
+	r.t.changed = true
+}
+
+// rowOfKey is the row in n of an Each with key, or nil.
+func (t *Tree) rowOfKey(n *node, key any) *node {
+	if rowOf := t.eachRows[n]; rowOf != nil {
+		if row := rowOf(key); row != nil {
+			return row
+		}
+	}
+	for _, c := range n.children {
+		if row := t.rowOfKey(c, key); row != nil {
+			return row
+		}
+	}
+	return nil
+}
+
 // revealViews turns the reveals asked for into scrolls of the scroll
 // views around each view, from this commit's layout.
 func (t *Tree) revealViews() {
 	for _, rv := range t.reveals {
 		if rv.n != nil && !rv.n.deleted && !t.detached(rv.n) {
+			if rv.key != nil {
+				within := rv.n
+				if rv.n = t.rowOfKey(within, rv.key); rv.n == nil {
+					continue
+				}
+				if within.table != nil {
+					t.revealRow(within, rv.n, rv.opts)
+					continue
+				}
+				if rv.n.kind == 0 {
+					kids := rv.n.flatChildren()
+					if len(kids) == 0 {
+						continue
+					}
+					rv.n = kids[0]
+				}
+			}
 			box := Bounds{Size: rv.n.frame.Size}
 			if rv.box != nil {
 				box = *rv.box
 			}
-			t.revealNode(rv.n, box, rv.opts)
+			t.revealNode(rv.n, box, rv.opts, rv.focused)
 		}
 	}
 }
 
-// revealNode scrolls the scroll views around n so box, in n's frame, shows: the box, in each one's content, goes where opts say, and on to the next one out as that scroll leaves it. The outermost one, up to an overlay, a modal or a fixed view, keeps opts.Margin clear around it.
-func (t *Tree) revealNode(n *node, box Bounds, opts RevealOptions) {
+// revealNode scrolls the scroll views around n so box, in n's frame, shows: the box, in each one's content, goes where opts say, and on to the next one out as that scroll leaves it. The outermost one, up to an overlay, a modal or a fixed view, keeps opts.Margin clear around it. focused is reveal.focused.
+func (t *Tree) revealNode(n *node, box Bounds, opts RevealOptions, focused bool) {
 	var outer *node
 	for c := n; c.parent != nil && c.hoist == nil; c = c.parent {
 		if p := c.parent; p.scroll != nil && !p.deleted {
@@ -102,6 +147,11 @@ func (t *Tree) revealNode(n *node, box Bounds, opts RevealOptions) {
 		// into p's own box.
 		in := t.scrollInsets(p)
 		size, content := p.frame.Size, sc.content
+		shownHeight := size.Height
+		if !focused {
+			// What the keyboard covers shows nothing.
+			shownHeight = max(size.Height-t.keyboardRoom(p), 0)
+		}
 		xLo, xHi := scrollAxisRange(content.Width, size.Width, in.Left, in.Right, float32(z))
 		yLo, yHi := scrollAxisRange(content.Height, size.Height, in.Top, in.Bottom, float32(z))
 		at := t.projectedScrollOffset(p, xLo, xHi, yLo, yHi)
@@ -117,7 +167,7 @@ func (t *Tree) revealNode(n *node, box Bounds, opts RevealOptions) {
 				orDefault(opts.Horizontal, ScrollAlignNearest))
 		}
 		if !sc.config.Horizontal || sc.config.Zooms() {
-			to.Y = revealAtRange(shown.Origin.Y, shown.Size.Height, at.Y, size.Height, yLo, yHi,
+			to.Y = revealAtRange(shown.Origin.Y, shown.Size.Height, at.Y, shownHeight, yLo, yHi,
 				orDefault(opts.Vertical, ScrollAlignStart))
 		}
 		if to != at {

@@ -20,7 +20,7 @@ func Root(cx *core.Scope) core.Node {
 
 - `Touch`는 버튼 높이를 40, 44, 48포인트, 필드를 기본 버튼과 같은 높이, 폼 행을 48포인트 이상으로 만듭니다. `ui.TouchAuto`는 터치스크린에서, 휴대폰 브라우저에서도 적용합니다.
 - `Compact`는 대화상자, 메뉴, 피커를 아래에서 올라오는 시트로 엽니다. `ui.CompactAuto`는 창 너비가 600포인트보다 좁은 동안 적용합니다.
-- `System`은 플랫폼 자체 스위치를 보여 줍니다. `ui.SystemAuto`는 macOS와 iOS에서, `ui.SystemOn`은 Android에서도 적용합니다.
+- `System`은 플랫폼 자체 스위치를 보여 줍니다. `ui.SystemAuto`는 macOS와 iOS에서, `ui.SystemOn`은 Android에서도 적용합니다. iOS에서는 버튼, 메뉴, 셀렉트, 세그먼트 탭, 진행률 막대, 미터, 스피너도 UIKit의 컨트롤이 되고(iOS 26부터 Liquid Glass), `ui.FormList`는 UIKit의 테이블이 되며([행으로 된 페이지](forms.md#행으로-된-페이지)), 그 밖의 폼 섹션은 시스템의 치수를 따릅니다. 검색 가능한 셀렉트처럼 UIKit에 없는 기능을 쓰는 컨트롤은 ui의 외형을 유지합니다. `Icon`과 함께 `Symbol`을 지정하면 그 자리에 SF Symbol을 보여 줍니다. 예: `ui.Button{Icon: lucide.Share, Symbol: "square.and.arrow.up"}`.
 - 각 방식은 설정하지 않으면 꺼져 있습니다. `ui.TouchOn`과 `ui.CompactOn`은 모든 기기에서 적용합니다. 더 깊은 `SetAdapt`는 자신의 하위 트리에만 적용되며, 한 방식만 바꾸려면 `ui.AdaptOf(cx)`를 바꿉니다.
 
 ## 동작

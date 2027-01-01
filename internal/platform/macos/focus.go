@@ -9,6 +9,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
 	"github.com/nsgo-dev/nsgo/internal/platform/apple"
+	"github.com/nsgo-dev/nsgo/internal/platform/viewtree"
 )
 
 // Keyboard focus for pressable views, as NSH's macOS backend gives it: a
@@ -87,7 +88,75 @@ func focusMethods() []objc.MethodDef {
 				apple.Super(self, cmd, event)
 			}
 		}},
+		// AppKit gives a view Control+Return here first, from macOS 15. A pressable view keeps it, as Return presses it with any modifiers.
+		{Cmd: sel("contextMenuKeyDown:"), Fn: func(self objc.ID, cmd objc.SEL, event objc.ID) {
+			if v := views[self]; v != nil && v.pressable() && activates(event) {
+				self.Send(sel("keyDown:"), event)
+				return
+			}
+			apple.Super(self, cmd, event)
+		}},
+		{Cmd: selShowContextMenu, Fn: func(self objc.ID, cmd objc.SEL, sender objc.ID) {
+			if !contextMenuKey(self, currentKeyDown()) {
+				apple.Super(self, cmd, sender)
+			}
+		}},
 	}
+}
+
+// selShowContextMenu is what AppKit asks of the first responder for the context menu key, Control+Return from macOS 15, before it sends the key itself. AppKit's own answer looks for a menu around the view and, finding none, lets the key go on as keyDown:.
+var selShowContextMenu = sel("showContextMenuForSelection:")
+
+// contextMenuKey opens the menu of the view or input whose native view first has the focus, or of the nearest view around it that has one, once per press, and reports whether it took event, the key press asking for it, 0 when something else asks. App bindings and OnKeyDown have had the key by now (filterEvent).
+func contextMenuKey(first, event objc.ID) bool {
+	v := views[first]
+	switch {
+	case v != nil && v.input != nil:
+		return v.input.reportMenuKey(event)
+	case v == nil && objc.Send[bool](first, sel("isKindOfClass:"), apple.Class("NSTextView")):
+		return pasteInput(first).reportMenuKey(event)
+	}
+	if v == nil || v.native != first || !v.focusable() || !v.offersContextMenu() {
+		return false
+	}
+	if event == 0 || !objc.Send[bool](event, sel("isARepeat")) {
+		v.surface.engine.Dispatch(driver.Event{Kind: driver.EventContextMenu, ID: v.id, Modifiers: keyModifiers(event), Keyboard: true})
+	}
+	return true
+}
+
+// passContextMenuKey is contextMenuKey for a key event that goes straight to first rather than through NSApplication, which would ask for the menu.
+func passContextMenuKey(first, event objc.ID) bool {
+	const returnKey, held = 36, flagShift | flagControl | flagOption | flagCommand
+	if v := views[first]; v != nil && v.pressable() {
+		return false // it presses the view
+	}
+	return objc.Send[bool](objc.ID(apple.Class("NSView")), sel("instancesRespondToSelector:"), selShowContextMenu) &&
+		objc.Send[uint16](event, sel("keyCode")) == returnKey && objc.Send[uint](event, sel("modifierFlags"))&held == flagControl &&
+		contextMenuKey(first, event)
+}
+
+// currentKeyDown is the key press AppKit is handling, 0 for none.
+func currentKeyDown() objc.ID {
+	event := nsApp().Send(sel("currentEvent"))
+	if event == 0 || objc.Send[uint](event, sel("type")) != evKeyDown {
+		return 0
+	}
+	return event
+}
+
+// keyModifiers are the modifiers held with key event event, none for 0.
+func keyModifiers(event objc.ID) driver.Modifiers {
+	if event == 0 {
+		return driver.Modifiers{}
+	}
+	return apple.Modifiers(objc.Send[uint](event, sel("modifierFlags")))
+}
+
+// offersContextMenu is viewtree.OffersContextMenu of v.
+func (v *view) offersContextMenu() bool {
+	return viewtree.OffersContextMenu(v, func(v *view) *view { return v.up }, (*view).treeChildren,
+		func(v *view) driver.Role { return v.viewProps().Role }, (*view).activeDescendantView, func(v *view) bool { return v.input == nil && v.events.Has(driver.EventContextMenu) })
 }
 
 // activates reports whether a key event is Return, the keypad's Enter or Space, with any modifiers: the keymap has already had the key.
@@ -474,6 +543,12 @@ func (v *view) focus() {
 	if v.input != nil {
 		if !v.input.fs.Config.Disabled && !v.isDisabledInTree() {
 			v.input.focus()
+		}
+		return
+	}
+	if v.web != nil {
+		if !v.isDisabledInTree() {
+			v.surface.makeFirstResponder(v.web.View())
 		}
 		return
 	}

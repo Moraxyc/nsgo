@@ -665,6 +665,7 @@ func (w *window) frame() {
 	if all {
 		p.setTransform(identity)
 		dc.call(rtClear, uintptr(unsafe.Pointer(&clear)))
+		p.pushClipRect(rectF{0, 0, float32(size.Width), float32(size.Height)}) // for clipBounds
 		drawScene()
 	} else {
 		p.drawAreas(drawn, clear, drawScene)

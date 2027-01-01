@@ -18,7 +18,7 @@ type tabBar struct {
 	canvasTextLanguage *atomic.Bool
 }
 
-// tabBarHeight is Material 3's navigation bar's content height. The runtime reports a taller natural size only where the bar overlaps system navigation.
+// tabBarHeight is Material 3's navigation bar's minimum content height. The runtime reports a taller natural size when scaled labels need more room or where the bar overlaps system navigation.
 const tabBarHeight driver.Points = 80
 
 func newTabBar(cx *driver.NativeContext) driver.NativeComponent {

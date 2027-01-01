@@ -257,6 +257,116 @@ func TestBackgroundWindowDoesNotOrderOverlay(t *testing.T) {
 	})
 }
 
+// A secondary click opens its menu past the window without activating the
+// app. The panel must not be a child window, which would raise the window,
+// until the app becomes active, and what opens after the menu waits again.
+func TestInactiveSecondaryClickOrdersMenuPanel(t *testing.T) {
+	onMain(func() {
+		loadAppKit()
+		if objc.Send[bool](nsApp(), sel("isActive")) {
+			t.Skip("the test's app is active")
+		}
+		pool := objc.ID(apple.Class("NSAutoreleasePool")).Send(selNew)
+		defer pool.Send(sel("drain"))
+		window := newTestNSWindow()
+		defer window.Send(selRelease)
+		defer window.Send(sel("close"))
+		s := newSurface(Options{Width: 200, Height: 100}, false)
+		s.engine = engine.Start(actionEngine{}, func(*core.Scope) core.Node { return core.View{} }, engine.Options{})
+		s.window = window
+		window.Send(sel("setContentView:"), s.native)
+		defer func() {
+			s.close()
+			delete(views, s.native)
+			s.native.Send(selRelease)
+		}()
+		window.Send(sel("orderFrontRegardless"))
+		if !s.onScreen() {
+			t.Skip("no space shows the window")
+		}
+		s.env.Lifecycle = driver.LifecycleInactive
+		root := s.create(driver.KindView, 1)
+		menu, submenu := s.create(driver.KindView, 2), s.create(driver.KindView, 3)
+		s.views, s.root = []*view{nil, root, menu, submenu}, 1
+		defer s.delete(root, false)
+		defer s.delete(menu, false)
+		defer s.delete(submenu, false)
+		defer s.closeOverlayPanels()
+		s.native.Send(selAddSubview, root.native)
+		root.native.Send(selSetFrame, apple.Rect(0, 0, 200, 100))
+		root.frame, root.framed = driver.Bounds{Size: driver.Size{Width: 200, Height: 100}}, true
+		root.setEvents(1 << driver.EventContextMenu)
+		show := func(v *view, on bool) {
+			v.up = root
+			v.props = &driver.ViewProps{BeyondWindow: on}
+			if on {
+				s.beyondCount++
+			} else {
+				s.beyondCount--
+			}
+			if v.native.Send(selSuperview) == 0 {
+				root.childHost().Send(selAddSubview, v.native)
+			}
+			s.syncOverlayPanels()
+		}
+		click := func() {
+			const rightMouseDownType = 3
+			event := objc.ID(apple.Class("NSEvent")).Send(
+				sel("mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:"),
+				uint(rightMouseDownType), apple.CGPoint{X: 20, Y: 20}, uint(0), float64(0), objc.Send[int](window, sel("windowNumber")), objc.ID(0), 0, 1, float32(1))
+			s.pressOutside(event)
+			rightMouseDown(root.native, sel("rightMouseDown:"), event)
+		}
+
+		click()
+		show(menu, true)
+		show(submenu, true)
+		for _, v := range []*view{menu, submenu} {
+			p := overlayPanelOf(v)
+			if p == nil {
+				t.Fatal("the inactive app's menu stayed in its window")
+			}
+			if p.panel.Send(sel("parentWindow")) != 0 {
+				t.Error("the inactive app's menu is a child window, which raises its window")
+			}
+			if !objc.Send[bool](p.panel, sel("isVisible")) || objc.Send[int](p.panel, sel("level")) <= objc.Send[int](window, sel("level")) {
+				t.Error("the menu does not show over other windows")
+			}
+		}
+		if objc.Send[bool](nsApp(), sel("isActive")) {
+			t.Error("the menu activated the app")
+		}
+
+		// Active again, the panel is a child window at its window's level.
+		p := overlayPanelOf(menu)
+		p.attach()
+		if p.panel.Send(sel("parentWindow")) != window || objc.Send[int](p.panel, sel("level")) != objc.Send[int](window, sel("level")) {
+			t.Error("the attached panel did not join its window")
+		}
+
+		// The click allows its own menu only.
+		show(submenu, false)
+		show(menu, false)
+		show(menu, true)
+		if overlayPanelOf(menu) != nil {
+			t.Error("an overlay after the menu took a panel without a click")
+		}
+		show(menu, false)
+
+		// A window off screen takes its menu with it.
+		click()
+		show(menu, true)
+		if overlayPanelOf(menu) == nil {
+			t.Fatal("the second click's menu stayed in its window")
+		}
+		window.Send(sel("orderOut:"), objc.ID(0))
+		s.syncOverlayPanels()
+		if overlayPanelOf(menu) != nil {
+			t.Error("the menu outlived its window on screen")
+		}
+	})
+}
+
 // Deleting a view while a mouse button is held on it must not message the released NSView on mouse-up.
 func TestMouseUpAfterHeldViewDeleted(t *testing.T) {
 	onMain(func() {

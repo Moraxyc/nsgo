@@ -130,13 +130,16 @@ func startBrowserProcess(path string, args []string, log *os.File, pipes browser
 	}, closeChildPipes)
 }
 
-func startWatchedServiceProcess(run, dir string, stdout, stderr io.Writer) (watchedProcess, error) {
+func startWatchedServiceProcess(run, dir string, env []string, stdout, stderr io.Writer) (watchedProcess, error) {
 	self, err := os.Executable()
 	if err != nil {
 		return watchedProcess{}, err
 	}
 	watch := exec.Command(self, serviceWatchdogCommand, run)
 	watch.Dir = dir
+	if len(env) > 0 {
+		watch.Env = append(os.Environ(), env...)
+	}
 	watch.Stdout, watch.Stderr = stdout, stderr
 	return startWatchedProcess(watch, nil, nil)
 }

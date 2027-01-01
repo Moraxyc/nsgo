@@ -5,6 +5,7 @@ package ios
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/ebitengine/purego/objc"
 	"github.com/nsgo-dev/nsgo/core"
@@ -46,7 +47,12 @@ func TestAppClipOverlayStoreKitConfiguration(t *testing.T) {
 
 // A recording Objective-C overlay exercises the real purego message ABI and scene/engine ownership without claiming an App Store presentation.
 func TestAppClipOverlaySceneOwnership(t *testing.T) {
-	nsgotest.Start(t, func(*core.Scope) core.Node { return core.View{} })
+	a := nsgotest.Start(t, func(*core.Scope) core.Node { return core.View{} })
+	// A scene is inactive for its first moments, before which no user can have asked for the overlay.
+	a.WaitUntil(5*time.Second, func() (active bool) {
+		onMainSync(func() { active = runner.activeWindowScene() != 0 })
+		return active
+	})
 	onMainSync(func() {
 		configClass, _ := appClipOverlayClasses()
 		if configClass == 0 || runner.activeWindowScene() == 0 {

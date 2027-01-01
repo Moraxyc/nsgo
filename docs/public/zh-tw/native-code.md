@@ -38,7 +38,7 @@ core.Native{
 }
 ```
 
-自身控制項會取得鍵盤焦點的元件（如文字欄位）實作 `core.NativeFocuser`。設定 `Focusable` 後，Tab 會到達該元素，`Focus` 收到 `core.NativeFocusForward`、`NativeFocusBackward` 或 `NativeFocusProgrammatic`，並回傳是否把焦點交給了自己的控制項。焦點離開元件的視圖前，元素一直保持 `OnFocus`，離開時執行 `Blur`；首尾控制項用 `NativeContext.FocusNext` 和 `FocusPrevious` 把焦點交出去。目前由 macOS、Windows、Linux、iOS 和 Android 路由。
+自身控制項會取得鍵盤焦點的元件（如文字欄位）實作 `core.NativeFocuser`。設定 `Focusable` 後，Tab 會到達該元素，`Focus` 收到 `core.NativeFocusForward`、`NativeFocusBackward` 或 `NativeFocusProgrammatic`，並回傳是否把焦點交給了自己的控制項。焦點離開元件的視圖前，元素一直保持 `OnFocus`，離開時執行 `Blur`；首尾控制項用 `NativeContext.FocusNext` 和 `FocusPrevious` 把焦點交出去。目前由 macOS、Windows、Linux、iOS、Android 和 Web 路由。
 
 ### 視窗控制代碼
 

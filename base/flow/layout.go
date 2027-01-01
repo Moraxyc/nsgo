@@ -417,6 +417,12 @@ func rank(n int, edges []layoutEdge, valid []bool, from func(int) (int, int)) []
 	return ranks
 }
 
+type baryItem struct {
+	center float64
+	order  int
+	v      int
+}
+
 // order arranges each rank by the barycenters of its neighbours, sweeping
 // down and up, and keeps the arrangement with the fewest crossings.
 func order(vertices []vertex) [][]int {
@@ -430,11 +436,15 @@ func order(vertices []vertex) [][]int {
 	}
 	layerSlab := make([]int, len(vertices))
 	layers := make([][]int, ranks)
+	maxLayer := 0
 	maxLower := 0
 	off := 0
 	for r, c := range counts {
 		layers[r] = layerSlab[off : off : off+c]
 		off += c
+		if c > maxLayer {
+			maxLayer = c
+		}
 		if r > 0 && c > maxLower {
 			maxLower = c
 		}
@@ -442,13 +452,11 @@ func order(vertices []vertex) [][]int {
 	for i, v := range vertices {
 		layers[v.rank] = append(layers[v.rank], i)
 	}
-	reindex := func(layer []int) {
-		for k, v := range layer {
-			vertices[v].index = k
-		}
-	}
+	vIndex := make([]int, len(vertices))
 	for _, layer := range layers {
-		reindex(layer)
+		for k, v := range layer {
+			vIndex[v] = k
+		}
 	}
 	bestSlab := make([]int, len(vertices))
 	copy(bestSlab, layerSlab)
@@ -459,29 +467,55 @@ func order(vertices []vertex) [][]int {
 		off += c
 	}
 	tree := make([]int, maxLower+1)
-	bestCrossings := crossingsWithTree(vertices, layers, tree)
-	centers := make([]float64, len(vertices))
+	bestCrossings := crossingsWithIndex(vertices, layers, tree, vIndex)
+	baryBuf := make([]baryItem, 0, maxLayer)
 	sweep := func(r int, useUp bool) {
 		layer := layers[r]
-		for _, v := range layer {
+		if len(layer) <= 1 {
+			return
+		}
+		bary := baryBuf[:0]
+		sorted := true
+		prevCenter := math.Inf(-1)
+		for k, v := range layer {
 			var adjacent []int
 			if useUp {
 				adjacent = vertices[v].up
 			} else {
 				adjacent = vertices[v].down
 			}
+			var c float64
 			if len(adjacent) == 0 {
-				centers[v] = float64(vertices[v].index)
-				continue
+				c = float64(k)
+			} else {
+				sum := 0
+				for _, u := range adjacent {
+					sum += vIndex[u]
+				}
+				c = float64(sum) / float64(len(adjacent))
 			}
-			sum := 0.0
-			for _, u := range adjacent {
-				sum += float64(vertices[u].index)
+			if c < prevCenter {
+				sorted = false
 			}
-			centers[v] = sum / float64(len(adjacent))
+			prevCenter = c
+			bary = append(bary, baryItem{center: c, order: k, v: v})
 		}
-		slices.SortStableFunc(layer, func(a, b int) int { return cmp.Compare(centers[a], centers[b]) })
-		reindex(layer)
+		if sorted {
+			return
+		}
+		slices.SortFunc(bary, func(a, b baryItem) int {
+			if a.center < b.center {
+				return -1
+			}
+			if a.center > b.center {
+				return 1
+			}
+			return a.order - b.order
+		})
+		for k, item := range bary {
+			layer[k] = item.v
+			vIndex[item.v] = k
+		}
 	}
 	for iteration := range 12 {
 		if iteration%2 == 0 {
@@ -493,7 +527,7 @@ func order(vertices []vertex) [][]int {
 				sweep(r, false)
 			}
 		}
-		if c := crossingsWithTree(vertices, layers, tree); c < bestCrossings {
+		if c := crossingsWithIndex(vertices, layers, tree, vIndex); c < bestCrossings {
 			copy(bestSlab, layerSlab)
 			bestCrossings = c
 			if c == 0 {
@@ -502,7 +536,9 @@ func order(vertices []vertex) [][]int {
 		}
 	}
 	for _, layer := range best {
-		reindex(layer)
+		for k, v := range layer {
+			vertices[v].index = k
+		}
 	}
 	return best
 }
@@ -523,12 +559,12 @@ func crossings(vertices []vertex, layers [][]int) int {
 	return crossingsWithTree(vertices, layers, tree)
 }
 
-func crossingsWithTree(vertices []vertex, layers [][]int, tree []int) int {
+func crossingsWithIndex(vertices []vertex, layers [][]int, tree, vIndex []int) int {
 	total := 0
 	for r := 0; r+1 < len(layers); r++ {
 		upper, lower := layers[r], layers[r+1]
-		m := len(lower)
-		if len(upper) <= 1 || m <= 1 {
+		uLen, m := len(upper), len(lower)
+		if uLen <= 1 || m <= 1 {
 			continue
 		}
 		if cap(tree) < m+1 {
@@ -538,14 +574,36 @@ func crossingsWithTree(vertices []vertex, layers [][]int, tree []int) int {
 			clear(tree)
 		}
 		inserted := 0
-		for _, u := range upper {
+		lastU := uLen - 1
+		for ui, u := range upper {
 			down := vertices[u].down
-			if len(down) == 0 {
+			dLen := len(down)
+			if dLen == 0 {
+				continue
+			}
+			if dLen == 1 {
+				b := vIndex[down[0]]
+				if inserted > 0 && b < m-1 {
+					sum := 0
+					for idx := b + 1; idx > 0; idx &= idx - 1 {
+						sum += tree[idx]
+					}
+					total += inserted - sum
+				}
+				if ui < lastU {
+					for idx := b + 1; idx <= m; idx += idx & -idx {
+						tree[idx]++
+					}
+					inserted++
+				}
 				continue
 			}
 			if inserted > 0 {
 				for _, v := range down {
-					b := vertices[v].index
+					b := vIndex[v]
+					if b == m-1 {
+						continue
+					}
 					sum := 0
 					for idx := b + 1; idx > 0; idx &= idx - 1 {
 						sum += tree[idx]
@@ -553,11 +611,78 @@ func crossingsWithTree(vertices []vertex, layers [][]int, tree []int) int {
 					total += inserted - sum
 				}
 			}
-			for _, v := range down {
-				for idx := vertices[v].index + 1; idx <= m; idx += idx & -idx {
-					tree[idx]++
+			if ui < lastU {
+				for _, v := range down {
+					for idx := vIndex[v] + 1; idx <= m; idx += idx & -idx {
+						tree[idx]++
+					}
+					inserted++
 				}
-				inserted++
+			}
+		}
+	}
+	return total
+}
+
+func crossingsWithTree(vertices []vertex, layers [][]int, tree []int) int {
+	total := 0
+	for r := 0; r+1 < len(layers); r++ {
+		upper, lower := layers[r], layers[r+1]
+		uLen, m := len(upper), len(lower)
+		if uLen <= 1 || m <= 1 {
+			continue
+		}
+		if cap(tree) < m+1 {
+			tree = make([]int, m+1)
+		} else {
+			tree = tree[:m+1]
+			clear(tree)
+		}
+		inserted := 0
+		lastU := uLen - 1
+		for ui, u := range upper {
+			down := vertices[u].down
+			dLen := len(down)
+			if dLen == 0 {
+				continue
+			}
+			if dLen == 1 {
+				b := vertices[down[0]].index
+				if inserted > 0 && b < m-1 {
+					sum := 0
+					for idx := b + 1; idx > 0; idx &= idx - 1 {
+						sum += tree[idx]
+					}
+					total += inserted - sum
+				}
+				if ui < lastU {
+					for idx := b + 1; idx <= m; idx += idx & -idx {
+						tree[idx]++
+					}
+					inserted++
+				}
+				continue
+			}
+			if inserted > 0 {
+				for _, v := range down {
+					b := vertices[v].index
+					if b == m-1 {
+						continue
+					}
+					sum := 0
+					for idx := b + 1; idx > 0; idx &= idx - 1 {
+						sum += tree[idx]
+					}
+					total += inserted - sum
+				}
+			}
+			if ui < lastU {
+				for _, v := range down {
+					for idx := vertices[v].index + 1; idx <= m; idx += idx & -idx {
+						tree[idx]++
+					}
+					inserted++
+				}
 			}
 		}
 	}
@@ -912,23 +1037,27 @@ func assignTracks(vertices []vertex, numRanks int, chains [][]int, lines [][]flo
 	var orderIdx []int
 	var ends []float64
 	var lasts []int
-	ownerToGroup := make(map[int]int)
+	maxOwner := 3*real + len(chains)
+	ownerGroup := make([]int, maxOwner)
+	ownerStamp := make([]int, maxOwner)
+	stamp := 0
 	for r := range numRanks {
 		runs := allRuns[rankOff[r]:rankOff[r+1]]
 		if len(runs) == 0 {
 			continue
 		}
 		groups = groups[:0]
-		clear(ownerToGroup)
+		stamp++
 		for idx := range runs {
 			rr := &runs[idx]
-			gi, ok := ownerToGroup[rr.owner]
-			if !ok {
-				gi = len(groups)
-				ownerToGroup[rr.owner] = gi
-				groups = append(groups, group{owner: rr.owner, lo: rr.lo, hi: rr.hi, head: idx})
+			o := rr.owner
+			if ownerStamp[o] != stamp {
+				gi := len(groups)
+				ownerStamp[o] = stamp
+				ownerGroup[o] = gi
+				groups = append(groups, group{owner: o, lo: rr.lo, hi: rr.hi, head: idx})
 			} else {
-				g := &groups[gi]
+				g := &groups[ownerGroup[o]]
 				g.lo, g.hi = min(g.lo, rr.lo), max(g.hi, rr.hi)
 				rr.next = g.head
 				g.head = idx

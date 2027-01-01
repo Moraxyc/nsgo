@@ -305,6 +305,7 @@ func (e *ed) byteAtShownColComp(line, from, to, target int, rc rowComp) int {
 // replacement is a Decoration.Replace drawn in its range's columns on a row.
 type replacement struct {
 	deco      *Decoration
+	gen       uint64
 	row, line int
 	x, w      float32
 }
@@ -369,6 +370,7 @@ func (e *ed) replacementList() []replacement {
 			}
 			out = append(out, replacement{
 				deco: sh.deco,
+				gen:  e.marksGen,
 				row:  row,
 				line: dr.line,
 				x:    x,
@@ -383,7 +385,7 @@ func (e *ed) replacementList() []replacement {
 // box as wide as the columns it took and as tall as the line.
 func (e *ed) replacementLayer() core.Node {
 	list := core.NewMemoFunc(e.cx, e.replacementList, slices.Equal[[]replacement])
-	return core.Each(list.Get, func(r replacement) *Decoration { return r.deco }, func(cx *core.Scope, rep func() replacement, _ func() int) core.Node {
+	return core.Each(list.Get, func(r replacement) decoKey { return decoKey{r.deco, r.gen} }, func(cx *core.Scope, rep func() replacement, _ func() int) core.Node {
 		deco := rep().deco
 		return core.View{
 			StyleFunc: func() core.Style {

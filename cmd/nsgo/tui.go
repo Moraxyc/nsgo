@@ -89,7 +89,10 @@ func buildTUI(ctx context.Context, p *project, dir, target string) error {
 	if err := copyResources(p, dir); err != nil {
 		return err
 	}
-	return addTUILibraries(ctx, p, dir, target)
+	if err := addTUILibraries(ctx, p, dir, target); err != nil {
+		return err
+	}
+	return p.checkBuiltDesktopCgoDeps(target, dir, tuiBinary(p, dir, target))
 }
 
 // tuiDevStage builds each TUI dev iteration into a fresh staging directory so a

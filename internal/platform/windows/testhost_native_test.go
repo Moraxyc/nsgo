@@ -654,3 +654,36 @@ func TestTestHostRunsTwoAppsOnOneThread(t *testing.T) {
 		}
 	}
 }
+
+// TestAlertFieldComposes has the system's input method compose in an alert's field: Return and a press on a button first commit what it composes, which is in the answer.
+func TestAlertFieldComposes(t *testing.T) {
+	const title = "nsgo-alert-ime"
+	hwnd := startAlertField(t, title, core.AlertInput{Value: "去"})
+	var ts *testSurface
+	var before uintptr
+	onMain(t, hwnd, func(w *window) {
+		ts = &testSurface{w: w}
+		before, _, _ = activeKeyboardLayout.Call(0)
+	})
+	defer onMain(t, hwnd, func(w *window) { activateKeyboardLayout.Call(before, 0) })
+	compose := func(text string) {
+		t.Helper()
+		if err := ts.Compose(text); errors.Is(err, testhost.ErrNoInputMethod) && !testhost.RequireInputMethod() {
+			t.Skip(err)
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		waitForAlert(t, hwnd, "the field composes nothing", func(w *window) bool { return w.alertField().isComposing() })
+	}
+	compose("旅行")
+	onMain(t, hwnd, func(w *window) {
+		w.alertKey(vkReturn, false, false, false)
+		if w.alert == nil {
+			t.Fatal("the Return that commits a composition answered the alert")
+		}
+	})
+	waitForAlertText(t, hwnd, "去旅行")
+	compose("吧")
+	onMain(t, hwnd, func(w *window) { w.chooseAlert(2) })
+	waitForTitle(t, hwnd, title+"|2 去旅行吧", 5*time.Second)
+}

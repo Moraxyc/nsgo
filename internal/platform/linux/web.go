@@ -3,8 +3,10 @@
 package linux
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/hex"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"maps"
@@ -59,6 +61,10 @@ var (
 	webkitNetworkSessionNewEphemeral               func() uintptr
 	webkitNetworkSessionGetCookieManager           func(uintptr) uintptr
 	webkitNetworkSessionSetProxySettings           func(uintptr, int32, uintptr)
+	webkitNetworkSessionAllowTLSCertificate        func(uintptr, uintptr, *byte)
+	webkitWebViewGetNetworkSession                 func(uintptr) uintptr
+	gTLSCertificateNewFromPEM                      func(*byte, int, *uintptr) uintptr
+	gByteArrayUnref                                func(uintptr)
 	webkitNetworkProxySettingsNew                  func(*byte, uintptr) uintptr
 	webkitNetworkProxySettingsFree                 func(uintptr)
 	webkitDownloadGetWebView                       func(uintptr) uintptr
@@ -85,6 +91,9 @@ var (
 	webkitWebViewStopLoading                       func(uintptr)
 	webkitWebViewEvaluateJavascript                func(uintptr, *byte, int, *byte, *byte, uintptr, uintptr, uintptr)
 	webkitWebViewEvaluateJavascriptFinish          func(view, result, gerr uintptr) uintptr
+	webkitWebViewGetFindController                 func(view uintptr) uintptr
+	webkitFindControllerSearch                     func(controller uintptr, text *byte, options, maxMatches uint32)
+	webkitFindControllerSearchFinish               func(controller uintptr)
 	webkitWebViewGetSnapshot                       func(view uintptr, region, options int32, cancellable, callback, data uintptr)
 	webkitWebViewGetSnapshotFinish                 func(view, result, gerr uintptr) uintptr
 	webkitWebViewExecuteEditingCommand             func(uintptr, *byte)
@@ -200,6 +209,10 @@ func bindWebKit(webkit, jsc, soup uintptr) {
 	reg(&webkitNetworkSessionNewEphemeral, "webkit_network_session_new_ephemeral")
 	reg(&webkitNetworkSessionGetCookieManager, "webkit_network_session_get_cookie_manager")
 	reg(&webkitNetworkSessionSetProxySettings, "webkit_network_session_set_proxy_settings")
+	reg(&webkitNetworkSessionAllowTLSCertificate, "webkit_network_session_allow_tls_certificate_for_host")
+	reg(&webkitWebViewGetNetworkSession, "webkit_web_view_get_network_session")
+	purego.RegisterLibFunc(&gTLSCertificateNewFromPEM, gioLib, "g_tls_certificate_new_from_pem")
+	purego.RegisterLibFunc(&gByteArrayUnref, glibLib, "g_byte_array_unref")
 	reg(&webkitNetworkProxySettingsNew, "webkit_network_proxy_settings_new")
 	reg(&webkitNetworkProxySettingsFree, "webkit_network_proxy_settings_free")
 	reg(&webkitDownloadGetWebView, "webkit_download_get_web_view")
@@ -218,6 +231,7 @@ func bindWebKit(webkit, jsc, soup uintptr) {
 	reg(&webkitFilterStoreSaveFinish, "webkit_user_content_filter_store_save_finish")
 	reg(&webkitFilterStoreRemove, "webkit_user_content_filter_store_remove")
 	reg(&webkitContentAddFilter, "webkit_user_content_manager_add_filter")
+	reg(&webkitContentRemoveFilter, "webkit_user_content_manager_remove_filter")
 	reg(&webkitFilterUnref, "webkit_user_content_filter_unref")
 	reg(&webkitWebViewGetSettings, "webkit_web_view_get_settings")
 	reg(&webkitWebViewSetBackgroundColor, "webkit_web_view_set_background_color")
@@ -232,8 +246,15 @@ func bindWebKit(webkit, jsc, soup uintptr) {
 	reg(&webkitWebViewStopLoading, "webkit_web_view_stop_loading")
 	reg(&webkitWebViewEvaluateJavascript, "webkit_web_view_evaluate_javascript")
 	reg(&webkitWebViewEvaluateJavascriptFinish, "webkit_web_view_evaluate_javascript_finish")
+	reg(&webkitWebViewGetFindController, "webkit_web_view_get_find_controller")
+	reg(&webkitFindControllerSearch, "webkit_find_controller_search")
+	reg(&webkitFindControllerSearchFinish, "webkit_find_controller_search_finish")
 	reg(&webkitWebViewGetSnapshot, "webkit_web_view_get_snapshot")
 	reg(&webkitWebViewGetSnapshotFinish, "webkit_web_view_get_snapshot_finish")
+	reg(&webkitPrintOperationNew, "webkit_print_operation_new")
+	reg(&webkitPrintOperationSetPrintSettings, "webkit_print_operation_set_print_settings")
+	reg(&webkitPrintOperationSetPageSetup, "webkit_print_operation_set_page_setup")
+	reg(&webkitPrintOperationPrint, "webkit_print_operation_print")
 	reg(&webkitWebViewExecuteEditingCommand, "webkit_web_view_execute_editing_command")
 	reg(&webkitWebViewExecuteEditingCommandWithArgument, "webkit_web_view_execute_editing_command_with_argument")
 	reg(&webkitWebViewGetZoomLevel, "webkit_web_view_get_zoom_level")
@@ -351,8 +372,13 @@ type web struct {
 	pointer       driver.Point                 // where the pointer is in the page
 	scroll        uintptr                      // capture scroll controller for NoScroll pages
 	ruling        bool                         // WebKit compiles WebConfig.Subresources' filter, which loads wait for
+	refusedCert   []byte                       // the certificate WebKit refused, until load-failed reports it
+	topFilter     uintptr                      // the filter holding the top level to the config's hosts (restrictTopLevel), or 0
+	topFilters    int                          // counts restrictTopLevel's calls, so that only the last one's filter is added
+	topRuling     bool                         // WebKit compiles topFilter, which loads wait for
 	proxyErr      error                        // non-nil when WebConfig.Proxy is invalid; loadWeb reports OnError instead of connecting directly
 	recovery      driver.WebRecovery           // whether the page loads again when the web process ends
+	finds         []uint32                     // the searches WebKit has not answered yet (findWeb), oldest first
 	terminated    bool                         // the web process ended; drop stale callbacks until a new load starts
 	processGen    uint64                       // incremented on process termination and close to drop queued callbacks
 
@@ -451,6 +477,9 @@ func (w *window) configureWeb(v *view, c *driver.WebConfig) {
 		if wv.scroll != 0 {
 			gtkEventControllerScrollSetFlags(wv.scroll, scrollFlags)
 		}
+	}
+	if first && c.Restricted || !first && (c.Restricted != old.Restricted || c.Hosts != old.Hosts) {
+		w.restrictTopLevel(v)
 	}
 	settings := webkitWebViewGetSettings(wv.widget)
 	// Markup's scripts only: injected ones still run, as WebKit's
@@ -577,10 +606,14 @@ func (w *window) makeWeb(v *view) {
 	w.host(v, &wv.hosted, wv.widget, true)
 	w.connect(v, wv.widget, "load-changed", cbWebLoadChanged)
 	w.connect(v, wv.widget, "load-failed", cbWebLoadFailed)
+	w.connect(v, wv.widget, "load-failed-with-tls-errors", cbWebCertificateRefused)
 	w.connect(v, wv.widget, "web-process-terminated", cbWebProcessTerminated)
 	w.connect(v, wv.widget, "notify::uri", cbWebNavigationChanged)
 	w.connect(v, wv.widget, "notify::title", cbWebNavigationChanged)
 	w.connect(v, webkitWebViewGetBackForwardList(wv.widget), "changed", cbWebHistoryChanged)
+	finder := webkitWebViewGetFindController(wv.widget)
+	w.connect(v, finder, "found-text", cbWebFound)
+	w.connect(v, finder, "failed-to-find-text", cbWebNotFound)
 	w.connect(v, wv.widget, "resource-load-started", cbWebResourceStarted)
 	w.connect(v, wv.widget, "decide-policy", cbWebPolicy)
 	w.connect(v, wv.widget, "create", cbWebCreate)
@@ -1026,7 +1059,7 @@ func (w *window) loadWeb(v *view) {
 		})
 		return
 	}
-	if gtkWidgetGetMapped(wv.widget) == 0 || wv.ruling {
+	if gtkWidgetGetMapped(wv.widget) == 0 || wv.ruling || wv.topRuling {
 		wv.pending = true
 		if !w.applying { // or once the batch is applied, when v is in the tree and has its style
 			w.loadHiddenPages()
@@ -1118,7 +1151,7 @@ func (w *window) loadedHidden(v *view) {
 // loadHiddenPages starts the loads that wait in hidden pages.
 func (w *window) loadHiddenPages() {
 	for _, page := range webPages {
-		if v := page.view; page.window == w && !v.deleted && v.web != nil && v.web.pending && !v.web.ruling {
+		if v := page.view; page.window == w && !v.deleted && v.web != nil && v.web.pending && !v.web.ruling && !v.web.topRuling {
 			w.loadHidden(v)
 		}
 	}
@@ -1128,6 +1161,10 @@ func (w *window) loadHiddenPages() {
 func (w *window) webCommand(v *view, c driver.WebCommand, value string, data any) {
 	if req, ok := data.(*webSnapshotRequest); ok && c == driver.WebSnapshotPage {
 		w.snapshotWeb(v, req)
+		return
+	}
+	if req, ok := data.(*webFindRequest); ok && c == driver.WebFindText {
+		w.findWeb(v, req)
 		return
 	}
 	if v.web == nil || v.web.widget == 0 {
@@ -1169,6 +1206,10 @@ func (w *window) webCommand(v *view, c driver.WebCommand, value string, data any
 			v.web.recovery.Loaded()
 			v.web.source = *src
 			w.loadWeb(v)
+		}
+	case driver.WebTrustCertificate:
+		if trust, ok := data.(*driver.WebTrust); ok && trust != nil {
+			trustCertificate(page, *trust)
 		}
 	}
 }
@@ -1236,6 +1277,10 @@ func (w *window) closeWeb(v *view) {
 	for item := range wv.ownHistory {
 		gObjectUnref(item)
 	}
+	if wv.topFilter != 0 {
+		webkitFilterUnref(wv.topFilter)
+	}
+	wv.topFilter, wv.topRuling = 0, false
 	v.web = nil
 	w.keyframeChanged(v)
 	cancelDownloads(v)
@@ -1541,6 +1586,7 @@ func webProcessTerminatedCallback(page uintptr, reason uint32, data uintptr) {
 	}
 	wv := v.web
 	wv.terminated = true
+	wv.finds = nil // core answers them with the event below
 	w.loadedHidden(v)
 	wv.processGen++
 	wv.failed = false
@@ -1572,11 +1618,54 @@ type gError struct {
 	message uintptr
 }
 
+// webCertificateRefusedCallback keeps the certificate WebKit refused for load-failed, which WebKit emits next as this one leaves the failure unhandled.
+func webCertificateRefusedCallback(page, _, certificate uintptr, _ uint32, data uintptr) int32 {
+	if _, v := webOf(data, page); v != nil {
+		v.web.refusedCert = tlsCertificateDER(certificate)
+	}
+	return 0
+}
+
+// gByteArray is GLib's GByteArray.
+type gByteArray struct {
+	data uintptr
+	len  uint32
+}
+
+// tlsCertificateDER returns the DER form of a GTlsCertificate.
+func tlsCertificateDER(certificate uintptr) []byte {
+	var p uintptr
+	gObjectGet(certificate, cstr("certificate"), &p, uintptr(0))
+	if p == 0 {
+		return nil
+	}
+	defer gByteArrayUnref(p)
+	array := (*gByteArray)(cPointer(p))
+	return bytes.Clone(unsafe.Slice((*byte)(cPointer(array.data)), array.len))
+}
+
+// trustCertificate has the network session of page accept t's certificate from its host.
+func trustCertificate(page uintptr, t driver.WebTrust) {
+	text := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: t.Certificate})
+	certificate := gTLSCertificateNewFromPEM(cstr(string(text)), len(text), nil)
+	if certificate == 0 {
+		return
+	}
+	defer gObjectUnref(certificate)
+	host := t.Host
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]" // as WebKit writes the host of a URL
+	}
+	webkitNetworkSessionAllowTLSCertificate(webkitWebViewGetNetworkSession(page), certificate, cstr(host))
+}
+
 func webLoadFailedCallback(page uintptr, event uint32, uri, gerr uintptr, data uintptr) int32 {
 	w, v := webOf(data, page)
 	if v == nil {
 		return 0
 	}
+	certificate := v.web.refusedCert
+	v.web.refusedCert = nil
 	if v.web.terminated {
 		return 1
 	}
@@ -1595,13 +1684,16 @@ func webLoadFailedCallback(page uintptr, event uint32, uri, gerr uintptr, data u
 		cancelled := e.domain == webkitNetworkErrorQuark() && e.code == webkitNetworkCancelled ||
 			e.domain == webkitPolicyErrorQuark() && e.code == webkitPolicyInterrupt
 		v.web.stopped = cancelled
-		if !cancelled {
+		if url := goString(uri); !cancelled && !pageScheme(url) && !v.web.config.Navigable(url) {
+			// restrictTopLevel's filter blocked it before its resource started.
+			w.refuse(v, url)
+		} else if !cancelled {
 			domain := ""
 			if name := gQuarkToString(e.domain); name != 0 {
 				domain = goString(name)
 			}
 			w.report(v, driver.Event{Kind: driver.EventError, ID: v.id, Text: goString(e.message),
-				Data: &driver.WebFailure{Domain: domain, Code: int(e.code)}, Navigation: &driver.WebNavigation{URL: goString(uri)}})
+				Data: &driver.WebFailure{Domain: domain, Code: int(e.code), Certificate: certificate}, Navigation: &driver.WebNavigation{URL: goString(uri)}})
 		}
 	}
 	return 1 // the app shows failures itself, without WebKit's error page

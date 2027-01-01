@@ -23,6 +23,23 @@ func TestViewShowsAChangeInUIsLook(t *testing.T) {
 	}
 }
 
+// A line whose text takes presses shows the keyboard focus.
+func TestViewRingsTheFocusedLine(t *testing.T) {
+	var pressed []diff.Line
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return View{Unified: true, OldValue: func() string { return "one\n" }, NewValue: func() string { return "two\n" },
+			OnLinePress: func(l diff.Line) { pressed = append(pressed, l) }, Style: core.Style{FlexGrow: 1}}
+	}, nsgotest.Size(600, 400), nsgotest.Environment(core.Environment{OS: core.OSLinux, Idiom: core.IdiomDesktop}))
+	app.Focus("label:1 one")
+	if w := app.Find("label:1 one").Style.Outline.Width; w != ui.FocusRing(-2).OutlineWidth {
+		t.Errorf("the focused line's ring is %v wide", w)
+	}
+	app.Press("label:1 two")
+	if len(pressed) != 1 || pressed[0] != (diff.Line{Side: diff.New}) {
+		t.Errorf("pressed %+v", pressed)
+	}
+}
+
 func TestMergeKeepsUIsPartsUnderTheApps(t *testing.T) {
 	red := core.Color(0xff0000ff)
 	got := merge(diff.Styles{LineAdded: core.Style{Background: red, FontSize: 12}}, diff.Styles{LineAdded: core.Style{FontSize: 14}})

@@ -5,7 +5,7 @@ group: Konsep inti
 order: 30
 ---
 
-Animasi berjalan pada jam frame milik platform, sehingga tidak membebani mesin setiap frame. Dengan pengaturan sistem kurangi gerakan, animasi langsung melompat ke akhir.
+Animasi berjalan pada jam frame milik platform, sehingga tidak membebani mesin setiap frame. Dengan pengaturan sistem kurangi gerakan, animasi terbatas langsung melompat ke akhir dan yang tak berujung tetap diam.
 
 ## Transisi
 
@@ -25,10 +25,11 @@ core.View{Style: core.Style{
 
 ## Animasi tata letak
 
-`cx.AnimateLayout` menganimasikan perpindahan, penyisipan, dan penghapusan pada perubahan berikutnya, seperti `LayoutAnimation` di React Native:
+`Ref.AnimateLayout` menganimasikan apa yang dipindahkan, disisipkan, dan dihapus perubahan berikutnya di dalam sebuah elemen, serta apa yang terdorong atau berubah ukuran di sekitarnya:
 
 ```go
-cx.AnimateLayout(core.LayoutAnimation{
+panel := &core.Ref{} // core.View{Ref: panel, …}
+panel.AnimateLayout(core.LayoutAnimation{
 	Update: &core.LayoutTransition{
 		Curve:        core.LayoutSpring,
 		Response:     280 * time.Millisecond,
@@ -37,6 +38,8 @@ cx.AnimateLayout(core.LayoutAnimation{
 })
 open.Set(!open.Get())
 ```
+
+Hal lain yang berubah pada saat yang sama langsung berada di tempatnya. Panggilan ini hanya berlaku untuk perubahan berikutnya, jadi lakukan keduanya dalam giliran yang sama. View yang saling mendorong bergerak bersama, dengan `Update` dari panggilan terakhir.
 
 `core.LayoutEaseInEaseOutPreset` dan preset lain mencakup kurva umum.
 
@@ -56,6 +59,7 @@ core.View{Style: core.Style{Animated: &core.AnimatedStyle{Opacity: fade}}}
 
 - `Timing`, `Spring`, dan `Decay` menggerakkan nilai; `Sequence`, `Parallel`, `Stagger`, dan `Loop` menggabungkannya.
 - `cx.StartAnimation` mengembalikan run yang bisa Anda `Stop` atau `Reset`.
+- Dengan pengurangan gerakan, animasi terbatas langsung mendarat dan memanggil `done(true)`; run tak berujung tetap diam, dan `Decay` tanpa `Velocity` berhenti di tempatnya. Setel `Animation.KeepTime` jika sebuah run harus mempertahankan waktunya, seperti `ui.HoldToConfirm`.
 - `core.Interpolate` memetakan nilai ke rentang lain atau ke warna:
 
 ```go

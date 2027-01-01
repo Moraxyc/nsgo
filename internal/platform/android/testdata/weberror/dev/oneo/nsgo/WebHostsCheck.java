@@ -1,8 +1,10 @@
 package dev.oneo.nsgo;
 
 import android.content.Context;
+import android.net.Uri;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebBackForwardList;
+import android.webkit.WebResourceRequest;
 import android.webkit.WebView;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -17,6 +19,7 @@ import java.util.function.Consumer;
 public final class WebHostsCheck {
     private static final String OK = "https://ok.example/", OLD = "https://old.example/page";
     private static final List<String> refused = new ArrayList<>();
+    private static final List<Integer> kinds = new ArrayList<>();
 
     public static void main(String[] args) throws Exception {
         WebNode node = node();
@@ -63,7 +66,33 @@ public final class WebHostsCheck {
         check(node.view.steps.equals(List.of("-1", "back", "forward")), "allowed steps went " + node.view.steps);
         refusals();
 
+        // What WebView starts without asking: the request is answered here, the page left for about:blank, and neither its load nor a script reaches the app or the page.
+        node = shown();
+        configure(node, "ok.example", OK, "", "", false, null);
+        node.view.loadUrlCalls = 0;
+        kinds.clear();
+        check(node.view.client.shouldInterceptRequest(node.view, request(OLD, true)).statusCode == 403, "the page's request went out");
+        check(node.view.client.shouldInterceptRequest(node.view, request(OLD, false)) == null, "a frame's request was held");
+        check(node.view.client.shouldInterceptRequest(node.view, request(OK, true)) == null, "an allowed request was held");
+        node.view.lastEvaluatedScript = "";
+        node.view.client.onPageStarted(node.view, OLD, null);
+        node.view.client.onReceivedError(node.view, request(OLD, true), null);
+        node.command(Protocol.WEB_INJECT_JAVASCRIPT, "x", null, null);
+        node.view.client.onPageFinished(node.view, OLD);
+        check(node.view.loadUrlCalls == 1 && node.view.lastLoadedUrl.equals("about:blank"), "the page stayed at " + node.view.lastLoadedUrl);
+        check(kinds.isEmpty() && node.view.lastEvaluatedScript.isEmpty(), "the page was reported " + kinds + " or ran " + node.view.lastEvaluatedScript);
+        refusals(OLD);
+        node.view.client.onPageStarted(node.view, "about:blank", null);
+        node.view.client.onPageFinished(node.view, "about:blank");
+        check(kinds.contains(Protocol.EVENT_LOAD), "about:blank did not load");
+        node.view.history = new WebBackForwardList(Arrays.asList(OK, OLD, "about:blank"), 2);
+        node.command(Protocol.WEB_GO_BACK, "", null, null);
+        check(node.view.steps.equals(List.of("-2")), "back from about:blank went " + node.view.steps);
+        refusals();
+
         // Its renderer process gone, the page does not load again, nor when asked to, but an allowed source does.
+        node = shown();
+        configure(node, "ok.example", OK, "", "", false, null);
         WebView dead = node.view;
         dead.currentUrl = OLD;
         dead.client.onRenderProcessGone(dead, new RenderProcessGoneDetail() {
@@ -112,7 +141,7 @@ public final class WebHostsCheck {
 
     private static WebNode node() {
         return new WebNode(new Context(), new WebNode.Reporter() {
-            @Override public void report(int kind, String text, WebNode.Navigation navigation) {}
+            @Override public void report(int kind, String text, WebNode.Navigation navigation) { kinds.add(kind); }
             @Override public void error(String text, WebNode.Navigation nav, String domain, int code) {
                 boolean gone = domain.equals(WebNode.GONE_DOMAIN);
                 check(gone || domain.isEmpty() && text.equals("nsgo: the web view may not navigate to " + nav.url + " (the webview capability's hosts or schemes)"), "reported " + text);
@@ -122,6 +151,13 @@ public final class WebHostsCheck {
             @Override public void download(String data) {}
             @Override public void askPermissions(String[] permissions, Consumer<Boolean> answer) { answer.accept(false); }
         });
+    }
+
+    private static WebResourceRequest request(String url, boolean mainFrame) {
+        return new WebResourceRequest() {
+            @Override public Uri getUrl() { return Uri.parse(url); }
+            @Override public boolean isForMainFrame() { return mainFrame; }
+        };
     }
 
     private static void refusals(String... want) {

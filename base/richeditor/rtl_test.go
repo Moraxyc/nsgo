@@ -30,7 +30,7 @@ func TestCaretRightToLeft(t *testing.T) {
 		return View{Editor: s, AutoFocus: true, Style: core.Style{Width: core.Pt(500), Height: core.Pt(300)}}
 	}, nsgotest.Size(800, 600), rtlDesktop())
 	app.Settle()
-	r, ok := s.CoordsAtPos(s.State().Selection.Head(), 1)
+	r, ok := CoordsIn(app, s, s.State().Selection.Head(), 1)
 	caret := app.Find("id:rich-editor-caret").Frame
 	if !ok || caret.Origin.X != core.Points(r.X) {
 		t.Fatalf("CoordsAtPos says x = %v, the caret is drawn at %v", r.X, caret)
@@ -93,7 +93,7 @@ func TestDropCursorRightToLeft(t *testing.T) {
 		return View{Editor: s, Ref: &ref, Style: core.Style{Width: core.Pt(500), Height: core.Pt(300)}}
 	}, rtlDesktop())
 	app.Settle()
-	start, ok := s.PageCoordsAtPos(2, 1)
+	start, ok := PageCoordsIn(app, s, 2, 1)
 	if !ok {
 		t.Fatal("no page coordinates")
 	}
@@ -102,7 +102,7 @@ func TestDropCursorRightToLeft(t *testing.T) {
 			t.Error("the drag did not start")
 		}
 		end := s.State().Doc.Content.Size - 1
-		last, _ := s.PageCoordsAtPos(end, 1)
+		last, _ := PageCoordsIn(app, s, end, 1)
 		s.DragTo(last.X-20, last.Y+last.Height-1)
 	})
 	app.Settle()
@@ -120,7 +120,7 @@ func TestSelectionHandlesRightToLeft(t *testing.T) {
 		return View{Editor: s, Ref: &ref, AutoFocus: true, Style: core.Style{Width: core.Pt(500), Height: core.Pt(300)}}
 	}, rtlPhone())
 	app.Settle()
-	r, ok := s.PageCoordsAtPos(9, 1)
+	r, ok := PageCoordsIn(app, s, 9, 1)
 	if !ok {
 		t.Fatal("no page coordinates")
 	}

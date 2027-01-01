@@ -273,6 +273,7 @@ type messageQueue struct {
 	headSeq       uint64
 	segmentEpoch  uint64
 	fenceCount    int
+	blurCount     int
 	coalesceIndex map[coalesceKey]coalesceEntry
 
 	maxBatchMessages int
@@ -377,6 +378,8 @@ func classifyMessage(m *message) (MessageClass, coalesceKey, bool) {
 		return MessageStateUpdate, coalesceKey{}, true
 	case m.keyDown != nil:
 		return MessageDiscreteInput, coalesceKey{}, true
+	case m.viewDrag != nil:
+		return MessageDiscreteInput, coalesceKey{}, true
 	case m.at != nil:
 		return MessageDiscreteInput, coalesceKey{}, true
 	case m.frame:
@@ -442,35 +445,39 @@ func (q *messageQueue) mergeLocked(key coalesceKey, m *message) bool {
 // mergeMessage folds m into an existing queued slot q of the same coalesceKind
 // while preserving q's original arrival timestamp and any resize wait channels.
 func mergeMessage(q, m *message, kind coalesceKind) {
-	enqueuedAt := q.enqueuedAt
 	switch kind {
 	case coalesceResizeEnv:
 		if m.resize != nil {
 			if q.resize != nil {
 				// The commit at the newest size answers the waits for both.
-				m.resized = append(q.resized, m.resized...)
+				q.resized = append(q.resized, m.resized...)
+			} else {
+				q.resized = m.resized
 			}
-			if m.env == nil {
-				m.env = q.env
+			q.resize = m.resize
+			q.geometry = m.geometry
+			if m.env != nil {
+				q.env = m.env
 			}
-			*q = *m
-		} else if q.resize != nil {
+		} else {
 			// An environment arriving after a queued resize travels in the same batch.
 			q.env = m.env
-		} else {
-			*q = *m
 		}
+	case coalesceFrame:
+		q.frameAt = m.frameAt
+	case coalesceTokens:
+		q.tokens = m.tokens
+	case coalesceFonts:
 	case coalesceWheel:
 		// Wheel turns add up, where other continuous moves replace each other.
 		m.event.Delta.X += q.event.Delta.X
 		m.event.Delta.Y += q.event.Delta.Y
-		*q = *m
+		q.event = m.event
 	default:
 		owned := coalesceSamples(&m.event, &q.event, q.coalescedOwned)
-		*q = *m
+		q.event = m.event
 		q.coalescedOwned = owned
 	}
-	q.enqueuedAt = enqueuedAt
 }
 
 // maxCoalesced bounds the samples a move keeps of the moves merged into it,

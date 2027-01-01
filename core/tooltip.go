@@ -217,6 +217,12 @@ type tooltipHooks struct {
 	cachedText  string
 	cachedPlain bool
 	targets     []*node
+	targetBuf   [1]*node
+}
+
+type tooltipDesc struct {
+	text  string
+	plain bool
 }
 
 // clearTooltip removes n's mounted tooltip, disposing its scope if it owns one.
@@ -387,51 +393,56 @@ func (m *tooltipWordMatcher) equal() bool {
 	return !m.mismatch && !hasTooltipWords(m.target)
 }
 
+type tooltipTextReader struct {
+	root  *node
+	first string
+	text  strings.Builder
+}
+
+func (r *tooltipTextReader) read(n *node, bubble bool) {
+	if n.deleted || n != r.root && n.tooltipOwner != nil {
+		return
+	}
+	if !bubble && (n.props.ElementsHidden || n.style.Display == DisplayNone || n.style.Visibility == VisibilityHidden) {
+		return
+	}
+	if n.kind != 0 {
+		var part string
+		switch {
+		case n.props.Label != "":
+			part = n.props.Label
+		case n.text != nil:
+			part = driver.ShownText(n.text.text.Text, n.text.text.Spans, n.text.attachmentLabels())
+		}
+		if words := tooltipWords(part); words != "" {
+			switch {
+			case r.text.Len() > 0:
+				r.text.WriteByte(' ')
+				r.text.WriteString(words)
+			case r.first != "":
+				r.text.Grow(len(r.first) + 1 + len(words))
+				r.text.WriteString(r.first)
+				r.text.WriteByte(' ')
+				r.text.WriteString(words)
+			default:
+				r.first = words
+			}
+			return
+		}
+	}
+	for _, c := range n.children {
+		r.read(c, bubble && n.kind == 0)
+	}
+}
+
 // tooltipText reads the content of each bubble even while the bubble itself is hidden. Visibility and accessibility choices inside it still apply.
 func tooltipText(root *node) string {
-	var first string
-	var text strings.Builder
-	var read func(*node, bool)
-	read = func(n *node, bubble bool) {
-		if n.deleted || n != root && n.tooltipOwner != nil {
-			return
-		}
-		if !bubble && (n.props.ElementsHidden || n.style.Display == DisplayNone || n.style.Visibility == VisibilityHidden) {
-			return
-		}
-		if n.kind != 0 {
-			var part string
-			switch {
-			case n.props.Label != "":
-				part = n.props.Label
-			case n.text != nil:
-				part = driver.ShownText(n.text.text.Text, n.text.text.Spans, n.text.attachmentLabels())
-			}
-			if words := tooltipWords(part); words != "" {
-				switch {
-				case text.Len() > 0:
-					text.WriteByte(' ')
-					text.WriteString(words)
-				case first != "":
-					text.Grow(len(first) + 1 + len(words))
-					text.WriteString(first)
-					text.WriteByte(' ')
-					text.WriteString(words)
-				default:
-					first = words
-				}
-				return
-			}
-		}
-		for _, c := range n.children {
-			read(c, bubble && n.kind == 0)
-		}
+	r := tooltipTextReader{root: root}
+	r.read(root, true)
+	if r.text.Len() > 0 {
+		return r.text.String()
 	}
-	read(root, true)
-	if text.Len() > 0 {
-		return text.String()
-	}
-	return first
+	return r.first
 }
 
 // plainTooltip reports whether the tooltip under root says all it shows in text: views and texts alone, without an image, a field or a view placed in a text.
@@ -447,31 +458,38 @@ func plainTooltip(root *node) bool {
 	return true
 }
 
+func isTooltipTarget(n *node) bool {
+	return n.kind != 0 && n.props.Accessible != driver.AccessibleNo &&
+		(n.props.Accessible == AccessibleYes || n.props.Role != RoleNone || n.props.Label != "" || n.props.Focusable ||
+			n.text != nil || n.input != nil || n.native != nil || n.h.press != nil || n.h.longPress != nil ||
+			n.h.pressDown != nil || n.h.pressUp != nil)
+}
+
+func appendTooltipTargets(dst []*node, anchor, n *node) []*node {
+	if n.deleted || n.tooltipOwner != nil || n.hoist != nil || n.props.ElementsHidden ||
+		n.style.Display == DisplayNone || n.style.Visibility == VisibilityHidden || n != anchor && n.tip != nil {
+		return dst
+	}
+	if isTooltipTarget(n) {
+		return append(dst, n)
+	}
+	for _, c := range n.children {
+		dst = appendTooltipTargets(dst, anchor, c)
+	}
+	return dst
+}
+
+func collectTooltipTargets(dst []*node, anchor *node) []*node {
+	dst = appendTooltipTargets(dst[:0], anchor, anchor)
+	if len(dst) == 0 && labelVisible(anchor) {
+		dst = append(dst, anchor)
+	}
+	return dst
+}
+
 // tooltipTargets unwraps a trigger's decorative containers, so a tooltip around a button describes that button, rather than an anonymous wrapper.
 func tooltipTargets(anchor *node) []*node {
-	var targets []*node
-	var visit func(*node)
-	visit = func(n *node) {
-		if n.deleted || n.tooltipOwner != nil || n.hoist != nil || n.props.ElementsHidden ||
-			n.style.Display == DisplayNone || n.style.Visibility == VisibilityHidden || n != anchor && n.tip != nil {
-			return
-		}
-		if n.kind != 0 && n.props.Accessible != driver.AccessibleNo &&
-			(n.props.Accessible == AccessibleYes || n.props.Role != RoleNone || n.props.Label != "" || n.props.Focusable ||
-				n.text != nil || n.input != nil || n.native != nil || n.h.press != nil || n.h.longPress != nil ||
-				n.h.pressDown != nil || n.h.pressUp != nil) {
-			targets = append(targets, n)
-			return
-		}
-		for _, c := range n.children {
-			visit(c)
-		}
-	}
-	visit(anchor)
-	if len(targets) == 0 && labelVisible(anchor) {
-		targets = append(targets, anchor)
-	}
-	return targets
+	return collectTooltipTargets(nil, anchor)
 }
 
 // markTooltipAncestors marks n and its logical ancestors with flagHasTooltip
@@ -542,14 +560,13 @@ func (t *Tree) updateTooltipDescriptions() {
 			}
 		}
 		if !t.tooltipsDirty {
+			var scratch [4]*node
 			for _, anchor := range t.dirtyTooltips {
 				tip := anchor.tip
 				if tip == nil {
 					continue
 				}
 				tip.dirty = false
-				oldTargets := tip.targets
-				tip.targets = nil
 				var newTargets []*node
 				var text string
 				if !anchor.deleted && t.labelMounted(anchor) && labelVisible(anchor) {
@@ -560,11 +577,10 @@ func (t *Tree) updateTooltipDescriptions() {
 					}
 					text = tip.cachedText
 					if text != "" {
-						newTargets = tooltipTargets(anchor)
-						tip.targets = newTargets
+						newTargets = collectTooltipTargets(scratch[:0], anchor)
 					}
 				}
-				for _, old := range oldTargets {
+				for _, old := range tip.targets {
 					if old.deleted || old.tooltipDescription == "" {
 						continue
 					}
@@ -572,6 +588,14 @@ func (t *Tree) updateTooltipDescriptions() {
 						old.nodeExtra.tooltipDescription, old.nodeExtra.tooltipNames = "", false
 						t.touch(old)
 					}
+				}
+				if tip.targets == nil {
+					tip.targets = tip.targetBuf[:0]
+				}
+				prevLen := len(tip.targets)
+				tip.targets = append(tip.targets[:0], newTargets...)
+				if len(tip.targets) < prevLen {
+					clear(tip.targets[len(tip.targets):prevLen])
 				}
 				plain := len(newTargets) == 1 && tip.cachedPlain
 				for _, n := range newTargets {
@@ -625,12 +649,11 @@ func (t *Tree) updateTooltipDescriptions() {
 	live := t.tooltips[:0]
 	next := t.tooltipNext
 	if next == nil {
-		next = make(map[*node]string, len(t.tooltips))
+		next = make(map[*node]tooltipDesc, len(t.tooltips))
 		t.tooltipNext = next
 	} else {
 		clear(next)
 	}
-	names := make(map[*node]bool, len(t.tooltips))
 	for _, anchor := range t.tooltips {
 		if anchor.deleted || anchor.tip == nil {
 			continue
@@ -638,8 +661,12 @@ func (t *Tree) updateTooltipDescriptions() {
 		live = append(live, anchor)
 		tip := anchor.tip
 		tip.dirty = false
-		tip.targets = nil
+		if tip.targets == nil {
+			tip.targets = tip.targetBuf[:0]
+		}
 		if !t.labelMounted(anchor) || !labelVisible(anchor) {
+			clear(tip.targets)
+			tip.targets = tip.targets[:0]
 			continue
 		}
 		if tip.textDirty || t.fullRound {
@@ -648,29 +675,37 @@ func (t *Tree) updateTooltipDescriptions() {
 			tip.textDirty = false
 		}
 		if text := tip.cachedText; text != "" {
-			targets := tooltipTargets(anchor)
+			prevLen := len(tip.targets)
+			targets := collectTooltipTargets(tip.targets, anchor)
+			if len(targets) < prevLen {
+				clear(targets[len(targets):prevLen])
+			}
 			tip.targets = targets
 			// A tooltip around several controls names none of them.
 			plain := len(targets) == 1 && tip.cachedPlain
+			desc := tooltipDesc{text: text, plain: plain}
 			for _, target := range targets {
-				next[target], names[target] = text, plain
+				next[target] = desc
 			}
+		} else {
+			clear(tip.targets)
+			tip.targets = tip.targets[:0]
 		}
 	}
 	clear(t.tooltips[len(live):])
 	t.tooltips = live
 	for _, n := range t.described {
-		if !n.deleted && next[n] == "" && n.tooltipDescription != "" {
+		if !n.deleted && next[n].text == "" && n.tooltipDescription != "" {
 			n.nodeExtra.tooltipDescription, n.nodeExtra.tooltipNames = "", false
 			t.touch(n)
 		}
 	}
 	clear(t.described)
 	t.described = t.described[:0]
-	for n, text := range next {
-		changed := text != n.tooltipDescription || names[n] != n.tooltipNames
+	for n, desc := range next {
+		changed := desc.text != n.tooltipDescription || desc.plain != n.tooltipNames
 		if changed {
-			n.ownExtra().tooltipDescription, n.ownExtra().tooltipNames = text, names[n]
+			n.ownExtra().tooltipDescription, n.ownExtra().tooltipNames = desc.text, desc.plain
 			t.touch(n)
 		}
 		// The tooltip can stay unchanged while the trigger's visible name changes to or from the same words.

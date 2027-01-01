@@ -2,6 +2,7 @@ package android
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -87,4 +88,26 @@ func onGpuView(t *testing.T, check func(*testing.T, gputest.Renderer)) {
 		t.Fatal(err)
 	}
 	check(t, r)
+}
+
+// TestGpuViewWritesFromAnOffset writes texels that follow others in their array, which ended the app on Android 9 (#7054).
+func TestGpuViewWritesFromAnOffset(t *testing.T) {
+	onGpuView(t, func(t *testing.T, r gputest.Renderer) {
+		dev := r.Device()
+		tex, err := dev.CreateTexture(nil, gpu.TextureDesc{Width: 2, Height: 2, Format: gpu.FormatRGBA8Unorm, Usage: gpu.TextureCopySrc | gpu.TextureCopyDst})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []byte{255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255}
+		dev.WriteTexture(tex, gpu.TextureCopy{Texture: tex}, append(make([]byte, 20), want...), gpu.DataLayout{Offset: 20, BytesPerRow: 8, RowsPerImage: 2})
+		var got []byte
+		dev.ReadTexture(tex, gpu.TextureRegion{}, func(rgba []byte, e error) { got, err = slices.Clone(rgba), e })
+		r.WaitIdle()
+		if err := errors.Join(err, r.LastError()); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("the texture holds %v, want %v", got, want)
+		}
+	})
 }

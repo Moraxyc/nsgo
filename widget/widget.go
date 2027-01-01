@@ -60,8 +60,11 @@ type Entry struct {
 	Families map[Family]View
 	// Background fills the widget behind its view, past the margins the
 	// system keeps around the view: a Rectangle of a color, or an Image
-	// that covers. Without one, the widget has the system's background.
-	Background View
+	// that covers. FamilyBackgrounds gives each family its own background
+	// in place of Background. Without one, the widget has the system's
+	// background.
+	Background        View
+	FamilyBackgrounds map[Family]View
 	// URL opens with the app when the widget is tapped; without it, a tap
 	// only opens the app.
 	URL string

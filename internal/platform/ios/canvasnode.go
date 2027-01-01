@@ -73,6 +73,10 @@ func (v *view) setCanvasNodes(nodes []driver.CanvasNode) {
 	if len(nodes) > 0 && canvasNodeClass == 0 {
 		registerCanvasNodes()
 	}
+	var lang string
+	if v.surface != nil {
+		lang = v.surface.language
+	}
 	matches := driver.MatchCanvasNodes(prev, nodes, nil)
 	reused := make([]bool, len(prevEls))
 	nextEls := make([]objc.ID, len(nodes))
@@ -81,14 +85,14 @@ func (v *view) setCanvasNodes(nodes []driver.CanvasNode) {
 			el := prevEls[j]
 			reused[j] = true
 			if prev[j] != n {
-				applyCanvasNode(el, n)
+				applyCanvasNode(el, n, lang)
 			}
 			axNodes[el] = axNode{v: v, node: n}
 			nextEls[i] = el
 			continue
 		}
 		el := objc.ID(canvasNodeClass).Send(sel("alloc")).Send(sel("initWithAccessibilityContainer:"), v.native)
-		applyCanvasNode(el, n)
+		applyCanvasNode(el, n, lang)
 		axNodes[el] = axNode{v: v, node: n}
 		nextEls[i] = el
 	}
@@ -110,13 +114,13 @@ func (v *view) setCanvasNodes(nodes []driver.CanvasNode) {
 	}
 }
 
-func applyCanvasNode(el objc.ID, n driver.CanvasNode) {
+func applyCanvasNode(el objc.ID, n driver.CanvasNode, lang string) {
 	el.Send(selSetIsAccessibilityElement, true)
 	el.Send(sel("setAccessibilityLabel:"), nsOrNil(n.Label))
 	el.Send(selSetAccessibilityHint, nsOrNil(n.Hint))
 	el.Send(selSetAccessibilityIdentifier, nsOrNil(cmp.Or(n.TestID, n.ID)))
 	vp := driver.CanvasNodeViewProps(n)
-	el.Send(selSetAccessibilityValue, nsOrNil(spokenValue(&vp)))
+	el.Send(selSetAccessibilityValue, nsOrNil(spokenValueIn(&vp, lang)))
 	var t uint64
 	switch n.Role {
 	case driver.RoleButton, driver.RoleCheckbox, driver.RoleSwitch, driver.RoleRadio, driver.RoleTab,

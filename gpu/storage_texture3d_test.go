@@ -150,7 +150,7 @@ func TestStorageTexture3DValidation(t *testing.T) {
 			}
 		})
 	}
-	noStorage := gpu.NewSoftwareRendererWithFeatures(4, 4, gpu.FormatUndefined, gpu.Features{Texture3D: true, Compute: true}).Device()
+	noStorage := gpu.NewSoftwareRendererFromConfig(4, 4, gpu.SoftwareRendererConfig{Features: &gpu.Features{Texture3D: true, Compute: true}}).Device()
 	if _, err := noStorage.CreateTexture(nil, gpu.TextureDesc{Dimension: gpu.Dim3D, Width: 4, Height: 4, Depth: 4, Format: gpu.FormatRGBA16Float, Usage: gpu.TextureStorageBinding}); !errors.Is(err, gpu.ErrUnsupported) {
 		t.Fatalf("CreateTexture without StorageTextures = %v, want ErrUnsupported", err)
 	}

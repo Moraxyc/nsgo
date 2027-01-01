@@ -78,6 +78,7 @@ func TestNativeComponentTakesTheFocus(t *testing.T) {
 		act()
 		deadline := time.Now().Add(5 * time.Second)
 		for {
+			app.Settle()
 			var h []string
 			var in bool
 			onMainSync(func() { h, in = slices.Clone(box.heard), objc.Send[bool](box.field, sel("isFirstResponder")) })
@@ -100,6 +101,7 @@ func TestNativeComponentTakesTheFocus(t *testing.T) {
 	app.Post(ref.Blur)
 	deadline := time.Now().Add(5 * time.Second)
 	for {
+		app.Settle()
 		var h []string
 		var in bool
 		onMainSync(func() { h, in = slices.Clone(box.heard), objc.Send[bool](box.field, sel("isFirstResponder")) })

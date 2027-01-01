@@ -492,9 +492,7 @@ func (t *Tree) tryReuseSharedLayout(tn *textNode, box Bounds) bool {
 	return true
 }
 
-func (t *Tree) canShareLayout(tn *textNode) bool {
-	return tn.attachments == 0 && len(tn.text.Attachments) == 0 && !tn.fit && (tn.fitState == nil || tn.fitState.fitted == nil)
-}
+func (t *Tree) canShareLayout(tn *textNode) bool { return tn.shares() }
 
 func (t *Tree) applyLayoutBatch(nodes []*node, boxes []Bounds, reqs []driver.TextLayoutRequest) {
 	if len(reqs) <= 1 {

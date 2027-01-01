@@ -159,7 +159,7 @@ func TestSelectionFormatPlainStyledTextsAndFallback(t *testing.T) {
 		t.Errorf("HTML = %q, want %q", got[0].HTML, "a &lt; b <strong>bold</strong> <code>code</code>")
 	}
 
-	// Fallback when platform reports no Ranges (e.g. Android).
+	// Fallback when a platform reports no Ranges, as an older Android runtime does.
 	h.tree.Dispatch(driver.Event{
 		Kind:  driver.EventSelectionChange,
 		ID:    area.id,
@@ -173,6 +173,20 @@ func TestSelectionFormatPlainStyledTextsAndFallback(t *testing.T) {
 	}
 	if last.HTML != "<p>Line 1 &lt;tag&gt;</p>\n<p>Line 2 &amp; more</p>" {
 		t.Errorf("fallback HTML = %q", last.HTML)
+	}
+
+	// Where the platform measured no lines, as of a line break alone, Bounds is the box of the texts.
+	h.tree.Dispatch(driver.Event{
+		Kind:              driver.EventSelectionChange,
+		ID:                area.id,
+		Point:             Point{X: 5, Y: 10},
+		Size:              Size{Width: 100, Height: 20},
+		Text:              "\n",
+		Ranges:            []driver.SelectedRange{{ID: txt.id, Start: 5, End: 6}},
+		SelectionGeometry: &driver.SelectionGeometry{Focus: Bounds{Origin: Point{X: 55, Y: 10}, Size: Size{Height: 20}}},
+	})
+	if last, want := got[len(got)-1], (Bounds{Origin: Point{X: 5, Y: 10}, Size: Size{Width: 100, Height: 20}}); last.Bounds != want {
+		t.Errorf("Bounds of a line break = %+v, want %+v", last.Bounds, want)
 	}
 
 	// Clearing selection clears Text, Markdown, and HTML.

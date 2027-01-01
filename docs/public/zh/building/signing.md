@@ -60,7 +60,7 @@ sign:
   notarize: hello   # 上面的钥匙串配置；也可用 -notarize hello
 ```
 
-`build` 用强化运行时签名，提交磁盘映像（不打包 DMG 时提交压缩后的应用），等待几分钟后装订票据，并在生成发布签名前验证最终产物。对于 DMG 构建，`build` 采用 Apple 的单阶段分发流程：票据装订在外层 `.dmg` 以及构建输出目录中并列的独立 `.app` 上，`.dmg` 内部只读的 `.app` 副本不单独携带装订票据；`build` 会验证外层 `.dmg` 的票据，将其只读挂载，并校验挂载出的 `.app` 副本的代码签名（不打包 DMG 时则直接验证独立 `.app` 的票据与代码签名）。在 CI 中改为设置 App Store Connect API 密钥的 `NSGO_NOTARY_KEY`、`NSGO_NOTARY_KEY_ID` 和 `NSGO_NOTARY_ISSUER`。`apple.info` 中的使用说明（比如麦克风的）会添加强化运行时需要的权限。
+`build` 用强化运行时签名，提交磁盘映像（不打包 DMG 时提交压缩后的应用），等待几分钟后装订票据，并在生成发布签名前验证最终产物。对于 DMG 构建，`build` 采用 Apple 的单阶段分发流程：票据装订在外层 `.dmg` 以及构建输出目录中并列的独立 `.app` 上，`.dmg` 内部只读的 `.app` 副本不单独携带装订票据；`build` 会验证外层 `.dmg` 的票据，将其只读挂载，并校验挂载出的 `.app` 副本的代码签名（不打包 DMG 时则直接验证独立 `.app` 的票据与代码签名）。在 CI 中改为设置 App Store Connect API 密钥的 `NSGO_NOTARY_KEY`、`NSGO_NOTARY_KEY_ID` 和 `NSGO_NOTARY_ISSUER`。不含 macOS 目标的构建会忽略这些凭据，也不需要 `sign.identity`。`apple.info` 中的使用说明（比如麦克风的）会添加强化运行时需要的权限。
 
 ## macOS 授权
 

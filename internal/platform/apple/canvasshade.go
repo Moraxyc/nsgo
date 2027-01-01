@@ -214,7 +214,7 @@ func (p *player) shadeImage(src driver.ImageSource) *shadeImage {
 			return nil
 		}
 	}
-	return &shadeImage{tex: im.metal, w: w, h: h, points: im.points}
+	return &shadeImage{tex: im.metal, w: w, h: h, points: im.pointsAs(src)}
 }
 
 // renderCanvasPass draws count vertices with state into a transparent

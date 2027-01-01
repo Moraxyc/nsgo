@@ -498,23 +498,29 @@ func (e *Encoder) RefitBLAS(blas *BLAS) error {
 	return e.recordBLASOp(driver.GPUAccelRefitBLAS, blas)
 }
 
-func isFiniteTransform(m [3][4]float32) bool {
-	for r := range 3 {
-		for c := range 4 {
-			v := float64(m[r][c])
-			if math.IsNaN(v) || math.IsInf(v, 0) {
-				return false
-			}
-		}
-	}
-	return true
+func isFiniteTransform(m *[3][4]float32) bool {
+	const expMask = 0x7f800000
+	return math.Float32bits(m[0][0])&expMask != expMask &&
+		math.Float32bits(m[0][1])&expMask != expMask &&
+		math.Float32bits(m[0][2])&expMask != expMask &&
+		math.Float32bits(m[0][3])&expMask != expMask &&
+		math.Float32bits(m[1][0])&expMask != expMask &&
+		math.Float32bits(m[1][1])&expMask != expMask &&
+		math.Float32bits(m[1][2])&expMask != expMask &&
+		math.Float32bits(m[1][3])&expMask != expMask &&
+		math.Float32bits(m[2][0])&expMask != expMask &&
+		math.Float32bits(m[2][1])&expMask != expMask &&
+		math.Float32bits(m[2][2])&expMask != expMask &&
+		math.Float32bits(m[2][3])&expMask != expMask
 }
 
 func (e *Encoder) recordTLASOp(kind driver.GPUAccelOpKind, tlas *TLAS, instances []TLASInstance) error {
 	if err := e.checkAccelOp(); err != nil {
 		return err
 	}
-	if !tlas.Valid() || tlas.dev.Load() != e.dev || tlas.epoch.Load() != e.epoch {
+	dev := e.dev
+	epoch := e.epoch
+	if tlas == nil || tlas.closed.Load() || tlas.dev.Load() != dev || tlas.epoch.Load() != epoch {
 		return Error{Code: ErrInvalidDescriptor, Message: "requires a live TLAS from this device"}
 	}
 	if kind == driver.GPUAccelRefitTLAS && tlas.flags&AccelBuildAllowUpdate == 0 {
@@ -523,13 +529,22 @@ func (e *Encoder) recordTLASOp(kind driver.GPUAccelOpKind, tlas *TLAS, instances
 	if uint32(len(instances)) > tlas.maxInstances {
 		return Error{Code: ErrInvalidDescriptor, Message: fmt.Sprintf("instance count %d exceeds TLAS MaxInstances %d", len(instances), tlas.maxInstances)}
 	}
-	if e.dev.limits.MaxTLASInstances > 0 && uint32(len(instances)) > e.dev.limits.MaxTLASInstances {
-		return Error{Code: ErrInvalidDescriptor, Message: fmt.Sprintf("instance count %d exceeds limit %d", len(instances), e.dev.limits.MaxTLASInstances)}
+	if dev.limits.MaxTLASInstances > 0 && uint32(len(instances)) > dev.limits.MaxTLASInstances {
+		return Error{Code: ErrInvalidDescriptor, Message: fmt.Sprintf("instance count %d exceeds limit %d", len(instances), dev.limits.MaxTLASInstances)}
 	}
 	dInsts := make([]driver.GPUTLASInstance, len(instances))
-	for i, inst := range instances {
-		if !inst.BLAS.Valid() || inst.BLAS.dev.Load() != e.dev || inst.BLAS.epoch.Load() != e.epoch {
+	var lastBLAS *BLAS
+	for i := range instances {
+		inst := &instances[i]
+		b := inst.BLAS
+		if b == nil {
 			return Error{Code: ErrInvalidDescriptor, Message: fmt.Sprintf("instance %d references a closed or invalid BLAS", i)}
+		}
+		if b != lastBLAS {
+			if b.closed.Load() || b.dev.Load() != dev || b.epoch.Load() != epoch {
+				return Error{Code: ErrInvalidDescriptor, Message: fmt.Sprintf("instance %d references a closed or invalid BLAS", i)}
+			}
+			lastBLAS = b
 		}
 		if inst.CustomIndex > maxAccelCustomIndex {
 			return Error{Code: ErrInvalidDescriptor, Message: fmt.Sprintf("instance %d CustomIndex 0x%x exceeds 24-bit maximum 0x%x", i, inst.CustomIndex, maxAccelCustomIndex)}
@@ -540,11 +555,11 @@ func (e *Encoder) recordTLASOp(kind driver.GPUAccelOpKind, tlas *TLAS, instances
 		if inst.Flags&(AccelInstanceForceOpaque|AccelInstanceForceNonOpaque) == (AccelInstanceForceOpaque | AccelInstanceForceNonOpaque) {
 			return Error{Code: ErrInvalidDescriptor, Message: fmt.Sprintf("instance %d AccelInstanceForceOpaque and AccelInstanceForceNonOpaque are mutually exclusive", i)}
 		}
-		if !isFiniteTransform(inst.Transform) {
+		if !isFiniteTransform(&inst.Transform) {
 			return Error{Code: ErrInvalidDescriptor, Message: fmt.Sprintf("instance %d Transform contains non-finite value", i)}
 		}
 		dInsts[i] = driver.GPUTLASInstance{
-			BLAS:        inst.BLAS.id,
+			BLAS:        b.id,
 			Transform:   inst.Transform,
 			CustomIndex: inst.CustomIndex,
 			Mask:        inst.Mask,

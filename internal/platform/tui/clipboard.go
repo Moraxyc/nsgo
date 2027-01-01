@@ -89,7 +89,7 @@ func (t *tree) copyText(text string) {
 // where it answers.
 func (t *tree) pasteFromClipboard(v *view) {
 	paste := func() {
-		if t.views[v.id] == v {
+		if t.views[v.id] == v || t.alertField() == v {
 			t.pasteText(v, t.clipboard.Text)
 		}
 	}

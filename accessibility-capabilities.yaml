@@ -46,6 +46,7 @@ contract:
     - Expanded
     - Checked
     - Busy
+    - Orientation
     - Live
     - Actions
 
@@ -55,7 +56,7 @@ targets:
     standard_views:
       roles_labels_hints:
         status: supported
-        notes: Maps roles/subroles, dynamic spokenLabel, accessibilityHelp (HelpText), LabelFor/LabelledBy title relations, AXLinkedUIElements (Controls), AXActiveElement (ActiveDescendant), and AccessibilityLevel (AXValue on AXHeading, AXDisclosureLevel on nested items); per-item set position remains partial (tracked in GitHub issues).
+        notes: Maps roles/subroles, dynamic spokenLabel, accessibilityHelp (HelpText), LabelFor/LabelledBy title relations, AXLinkedUIElements (Controls), AXActiveElement (ActiveDescendant), AXKeyShortcutsValue (KeyShortcuts), and AccessibilityLevel (AXValue on AXHeading, AXDisclosureLevel on nested items); per-item set position remains partial (tracked in GitHub issues).
       values_and_states:
         status: supported
         notes: Exposes numeric/range/text values, AXValueDescription, Disabled, Selected, Expanded, tri-state Checked, Busy, AXOrientation, AXARIACurrent with AXCurrentStateChanged notifications, and AXInvalid with AXInvalidStatusChanged notifications.
@@ -64,7 +65,7 @@ targets:
         notes: Integrates with AppKit key-view loop, logical tree-ordered VoiceOver traversal under ItemTreeOrder (ZIndex and recycled List rows), modal focus restoration, and ItemAccessibilityFocus.
       actions:
         status: supported
-        notes: Maps AXPress, AXIncrement, AXDecrement, AXCancel, and custom NSAccessibilityCustomAction items.
+        notes: Maps AXPress, AXIncrement, AXDecrement, AXCancel, AXShowMenu (context menus), and custom NSAccessibilityCustomAction items.
       live_regions_and_announcements:
         status: supported
         notes: Posts NSAccessibilityAnnouncementRequestedNotification for ItemAnnounce, polite/assertive live-region updates, and active-descendant changes without moving keyboard focus.
@@ -81,7 +82,7 @@ targets:
         on-demand accessibilityFrame converted through the flipped canvas and
         window (#4123), role/subrole, label, help,
         identifier, min/max/value/valueDescription, tri-state checked, enabled,
-        selected, expanded, AXElementBusy, NSAccessibilityValueChangedNotification
+        selected, expanded, AXOrientation, AXElementBusy, NSAccessibilityValueChangedNotification
         on value/checked updates, press/increment/decrement/cancel plus
         NSAccessibilityCustomAction for scroll, live announcements via
         driver.CanvasLiveChanges, and VoiceOver focus via focusAccessibilityNode.
@@ -134,7 +135,7 @@ targets:
         identifier, spoken values/states via CanvasNodeViewProps, activate (with
         center-tap fallback), increment, decrement, scroll, and escape actions,
         live announcements via driver.CanvasLiveChanges, and VoiceOver focus via
-        focusAccessibilityNode.
+        focusAccessibilityNode. UIKit has no orientation to report, for views or nodes.
     verification:
       automated_tests:
         - internal/driver/canvas_node_test.go
@@ -243,7 +244,7 @@ targets:
         notes: Supports importantForAccessibility, explore-by-touch, tree-ordered child traversal behind CAP_TREE_ORDER, and ItemAccessibilityFocus.
       actions:
         status: supported
-        notes: Maps click, long-click, scroll forward/backward, expand, collapse, set-progress, and stable-ID custom AccessibilityAction entries (no escape/magicTap on Android).
+        notes: Maps click, long-click, context-click (context menus), scroll forward/backward, expand, collapse, set-progress, and stable-ID custom AccessibilityAction entries (no escape/magicTap on Android).
       live_regions_and_announcements:
         status: supported
         notes: Maps ACCESSIBILITY_LIVE_REGION_POLITE / ASSERTIVE and ItemAnnounce. The bundled runtime advertises CAP_ACTIVE_DESCENDANT for TalkBack announcements when the active option changes. Android AccessibilityNodeInfo has no native controls or active-descendant relation API.
@@ -265,7 +266,8 @@ targets:
         (CanvasPart.java), TYPE_VIEW_CLICKED once an ACTION_CLICK's new state arrives,
         live regions spoken once from the node's own live-region event, a canvas host
         with nodes reported as a group, and programmatic focusPart with NodeID
-        focus/hover reconciliation across redraws.
+        focus/hover reconciliation across redraws. AccessibilityNodeInfo has no
+        orientation to report, for views or nodes.
     verification:
       automated_tests:
         - internal/driver/canvas_node_test.go
@@ -287,7 +289,7 @@ targets:
     standard_views:
       roles_labels_hints:
         status: supported
-        notes: Maps UIA control types, Name, HelpText, FullDescription, AutomationId, LabeledBy, ControllerFor (Controls), HeadingLevel/Level, and PositionInSet/SizeOfSet (GridItem row pattern remains partial; tracked in GitHub issues).
+        notes: Maps UIA control types, Name, HelpText, FullDescription, AutomationId, LabeledBy, ControllerFor (Controls), AcceleratorKey (KeyShortcuts), HeadingLevel/Level, and PositionInSet/SizeOfSet (GridItem row pattern remains partial; tracked in GitHub issues).
       values_and_states:
         status: supported
         notes: Maps Value, RangeValue, Toggle (tri-state), ExpandCollapse, SelectionItem, IsEnabled, IsDataValidForForm, AriaProperties (current and invalid), Busy, Orientation, and property-changed notifications.
@@ -296,7 +298,7 @@ targets:
         notes: Integrates native keyboard Tab focus and UIA SetFocus / FocusChanged events.
       actions:
         status: partial
-        notes: Supports standard UIA patterns (Invoke, Toggle, ExpandCollapse, RangeValue, SelectionItem); UI Automation has no arbitrary custom-action menu.
+        notes: Supports standard UIA patterns (Invoke, Toggle, ExpandCollapse, RangeValue, SelectionItem) and ShowContextMenu; UI Automation has no arbitrary custom-action menu.
         fallback: Non-standard custom action names remain inspectable in nsgotest without failing UIA queries.
       live_regions_and_announcements:
         status: supported
@@ -310,7 +312,7 @@ targets:
       geometry_updates: supported
       notes: >
         Exposes child UIA providers (uia.go) with control types, Name, HelpText,
-        AutomationId, BoundingRectangle, IsEnabled, Busy, LiveSetting/LiveRegionChanged
+        AutomationId, BoundingRectangle, IsEnabled, Busy, Orientation, LiveSetting/LiveRegionChanged
         (canvasLiveChanged), Invoke (with center-press fallback), Toggle,
         ExpandCollapse, SelectionItem, RangeValue (increment/decrement with Value),
         and focusCanvasNode with NodeID focus reconciliation across redraws,
@@ -338,7 +340,7 @@ targets:
     standard_views:
       roles_labels_hints:
         status: partial
-        notes: Maps GTK 4 roles at widget creation, label, description (HelpText), TestID name, labelled-by, controls, active-descendant, level, and row/set relations; GTK 4 has no Accessible grouping API (access.go).
+        notes: Maps GTK 4 roles at widget creation, label, description (HelpText), TestID name, labelled-by, controls, active-descendant, key-shortcuts (KeyShortcuts, on AT-SPI from GTK 4.18), level, and row/set relations; GTK 4 has no Accessible grouping API (access.go).
       values_and_states:
         status: supported
         notes: Maps GtkAccessible properties/states (disabled, selected, checked/mixed, expanded, busy, invalid, multiselectable, orientation, spoken current state in description) and GtkAccessibleRange numeric values.
@@ -347,7 +349,7 @@ targets:
         notes: Keeps active Tab stops focusable in GTK/AT-SPI, orders AT-SPI accessible sibling chains by ItemTreeOrder on GTK 4.10+, and supports modal focus restoration and ItemAccessibilityFocus.
       actions:
         status: partial
-        notes: Supports GtkAccessibleRange.set_current_value and keyboard activation/standard key actions; GTK 4 has no custom accessibility actions API (access.go).
+        notes: Supports GtkAccessibleRange.set_current_value and keyboard activation/standard key actions, and opens context menus through the menu.popup action, context.menu on a multi-line field that listens (none on a single-line one); GTK 4 has no custom accessibility actions API (access.go).
         fallback: Custom accessibility action menus are omitted cleanly while standard keyboard and range actions work.
       live_regions_and_announcements:
         status: supported
@@ -362,7 +364,7 @@ targets:
       notes: >
         Reconciles NsgoView child accessible widgets implementing
         GtkAccessibleRange in place by NodeID and role at node bounds
-        (setCanvasParts), propagating CanvasNodeViewProps states and ranges,
+        (setCanvasParts), propagating CanvasNodeViewProps states, orientation and ranges,
         AT-SPI range updates (rangeSetCurrentValueCallback), keyboard action
         routing for both Tab/AT-SPI-focused and programmatically focused parts
         (Arrow increment/decrement, Return/Space activate with center-press
@@ -389,7 +391,7 @@ targets:
     standard_views:
       roles_labels_hints:
         status: supported
-        notes: Maps WAI-ARIA roles, h1-h6 headings, aria-label, aria-labelledby, aria-description, aria-activedescendant, aria-controls, and aria-rowindex/colindex/posinset/setsize.
+        notes: Maps WAI-ARIA roles, h1-h6 headings, aria-label, aria-labelledby, aria-description, aria-activedescendant, aria-controls, aria-keyshortcuts, and aria-rowindex/colindex/posinset/setsize.
       values_and_states:
         status: supported
         notes: Maps aria-valuemin/max/now/valuetext, aria-disabled, aria-selected, aria-multiselectable, aria-checked (tri-state), aria-pressed, aria-busy, aria-invalid, aria-current, aria-expanded, aria-orientation, and aria-modal.
@@ -415,7 +417,7 @@ targets:
         applyCanvasNodeAttrs) positioned at node bounds with role, aria-label,
         aria-description, data-testid, data-canvas-node-id, aria-selected,
         aria-disabled, aria-expanded, aria-checked (tri-state), aria-busy,
-        aria-valuemin/max/now/valuetext, aria-live, tabindex="0" for interactive
+        aria-valuemin/max/now/valuetext, aria-orientation, aria-live, tabindex="0" for interactive
         nodes, click/Enter/Space activation (with center-press fallback),
         Arrow/Escape/PageUp/PageDown action dispatch (canvasNodeKeyDown), and
         programmatic focus (focusAccessibilityNode).

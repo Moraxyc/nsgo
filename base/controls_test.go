@@ -205,6 +205,33 @@ func TestCollapsibleRevealsMeasured(t *testing.T) {
 	}
 }
 
+func TestCollapsibleRevealKeepsContentUntilClosed(t *testing.T) {
+	var open *core.Signal[bool]
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		open = core.NewSignal(cx, false)
+		return core.View{Style: core.Style{Width: core.Pt(200)}, Children: []core.Node{
+			base.Collapsible{Open: open.Get, Reveal: func() bool { return true }, TestID: "more",
+				Content: core.View{TestID: "tall", Style: core.Style{Height: core.Pt(3000)}}},
+		}}
+	})
+	open.Set(true)
+	app.Settle()
+	app.Advance(time.Second)
+	open.Set(false)
+	app.Settle()
+	app.Advance(600 * time.Millisecond)
+	if len(app.QueryMounted("id:tall")) != 1 {
+		t.Fatal("content left before the region closed")
+	}
+	if h := app.FindMounted("id:more").ShownFrame.Size.Height; h <= 0 {
+		t.Fatalf("region shown height at 600ms = %v, want still closing", h)
+	}
+	app.Advance(300 * time.Millisecond)
+	if len(app.QueryMounted("id:tall")) != 0 {
+		t.Fatal("content stayed after the region closed")
+	}
+}
+
 // TestNumberInputSpinButtonAndLevels checks that NumberInput exposes RoleSpinButton with increment and decrement actions on phones too, and that AccordionHeader and Tree report their AccessibilityLevel (#1594).
 func TestNumberInputSpinButtonAndLevels(t *testing.T) {
 	start, minV, maxV := 5.0, 0.0, 20.0

@@ -50,7 +50,7 @@ func TestMenuItemSFSymbolAndIconFallback(t *testing.T) {
 	})
 }
 
-func TestMultilineInputKeepsTextKit2AndPlaceholderCell(t *testing.T) {
+func TestMultilineInputKeepsTextKit2(t *testing.T) {
 	onMain(func() {
 		loadAppKit()
 		registerInput()
@@ -59,10 +59,10 @@ func TestMultilineInputKeepsTextKit2AndPlaceholderCell(t *testing.T) {
 		if textKit2(tv) == 0 {
 			t.Fatal("NsgoTextView fell back from TextKit 2 to TextKit 1")
 		}
-		label := objc.ID(classPlaceholderLabel).Send(sel("labelWithString:"), apple.NSString("Hint"))
-		if apple.ClassOf(label.Send(sel("cell"))) != classPlaceholderCell {
-			t.Fatalf("NsgoPlaceholderLabel cell class = %v, want NsgoPlaceholderCell (%v)",
-				apple.ClassOf(label.Send(sel("cell"))), classPlaceholderCell)
+		placeholder := newPlaceholder()
+		defer placeholder.Send(selRelease)
+		if textKit2(placeholder) == 0 {
+			t.Fatal("NsgoPlaceholder fell back from TextKit 2 to TextKit 1")
 		}
 	})
 }

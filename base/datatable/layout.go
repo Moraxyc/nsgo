@@ -216,13 +216,13 @@ func newTableColumns(specs []columnSpec) *tableColumns {
 	return c
 }
 
-// updated is the columns of specs, keeping the widths a user dragged and
-// the order they moved to for the columns that stay; oldOf gives a new
-// column's old def, or -1.
+// updated is the columns of specs, keeping the widths a user dragged and the order they moved to for the columns that stay. A column that was not there goes after the one before it in specs, within its zone. oldOf gives a new column's old def, or -1.
 func (c *tableColumns) updated(specs []columnSpec, oldOf func(def int) int) *tableColumns {
 	n := len(specs)
 	next := &tableColumns{specs: specs, widths: make([]float32, n), order: make([]int, n)}
-	position := make([]int, n)
+	// A column that was not there shares the position of the column it follows, -1 at the start of its zone, and comes after it.
+	position, added := make([]int, n), make([]int, n)
+	previous := [3]int{-1, -1, -1}
 	for def, s := range specs {
 		next.order[def] = def
 		switch s.group() {
@@ -241,13 +241,15 @@ func (c *tableColumns) updated(specs []columnSpec, oldOf func(def int) int) *tab
 			position[def] = c.shown[old]
 		} else {
 			next.widths[def] = s.clamp(s.width)
-			position[def] = math.MaxInt
+			position[def], added[def] = previous[s.group()], 1
 		}
+		previous[s.group()] = position[def]
 	}
 	slices.SortStableFunc(next.order, func(da, db int) int {
 		return cmp.Or(
 			cmp.Compare(specs[da].group(), specs[db].group()),
 			cmp.Compare(position[da], position[db]),
+			cmp.Compare(added[da], added[db]),
 			cmp.Compare(da, db),
 		)
 	})

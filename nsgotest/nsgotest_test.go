@@ -845,12 +845,14 @@ func TestWebCommandsRecordAppActions(t *testing.T) {
 		ref.InjectJavaScript("document.title")
 		ref.SendInput(input)
 		ref.Load(source)
+		ref.TrustCertificate("localhost", []byte{1})
 	})
 	app.Settle()
 	commands := app.Find("id:web").WebCommands
 	want := []WebCommandKind{
 		WebReload, WebGoBack, WebGoForward, WebStopLoading,
 		WebPostMessage, WebInjectJavaScript, WebSendInput, WebLoad,
+		WebTrustCertificate,
 	}
 	if len(commands) != len(want) {
 		t.Fatalf("recorded %d commands, want %d", len(commands), len(want))

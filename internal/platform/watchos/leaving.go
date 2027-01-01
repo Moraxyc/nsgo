@@ -93,14 +93,6 @@ type motion struct {
 	fade *layoutFade
 }
 
-// layoutBatch is what applying a commit with a LayoutAnimation keeps.
-type layoutBatch struct {
-	anim       *driver.LayoutAnimation
-	now        time.Time
-	created    map[*watchNode]bool
-	matchedOld map[*watchNode]bool
-}
-
 // hostIDs allocates unique host node IDs for SwiftUI's Store.nodes so a
 // leaving ghost never shares an ID or SwiftUI ForEach identity with a new view
 // that reuses its logical driver.NodeID.
@@ -165,6 +157,7 @@ type watchNode struct {
 	moving   *motion
 	trans    *transition
 	kfStart  time.Time
+	kfPacer  *driver.KeyframePacer
 	hasKF    bool
 
 	// A scroll view's config, content size, offset, the app's scrolls applied
@@ -255,10 +248,15 @@ func (n *watchNode) shownStyle() driver.ViewStyle {
 
 // keyframeAt is n's keyframe at now, and whether it has keyframes.
 func (n *watchNode) keyframeAt(now time.Time) (driver.Keyframe, bool) {
-	if !n.hasKF || !n.viewStyle().Animation.Active() {
+	a := n.viewStyle().Animation
+	if !n.hasKF || !a.Active() {
 		return driver.Keyframe{Opacity: 1, Scale: 1}, false
 	}
-	k, _ := n.viewStyle().Animation.At(now.Sub(n.kfStart))
+	if n.kfPacer != nil {
+		k, _ := n.kfPacer.AtElapsed(a, now.Sub(n.kfStart))
+		return k, true
+	}
+	k, _ := a.At(now.Sub(n.kfStart))
 	return k, true
 }
 
@@ -413,17 +411,18 @@ func (t *watchTree) removeNodeBatched(n *watchNode, detached *driver.DetachBatch
 	t.w.op(opRemove, n.hostID)
 }
 
-func (t *watchTree) deleteNodeBatched(n *watchNode, lb *layoutBatch, detached *driver.DetachBatch[watchNode], onRetire, onDestroy func(*watchNode)) bool {
-	if (lb != nil && lb.anim.Delete != nil) || (n.parent != nil && n.parent.retired) || len(n.leaving) > 0 || n.leftFrom != nil {
+func (t *watchTree) deleteNodeBatched(n *watchNode, tr *driver.LayoutTransition, now time.Time, detached *driver.DetachBatch[watchNode], onRetire, onDestroy func(*watchNode)) bool {
+	if tr != nil || (n.parent != nil && n.parent.retired) || len(n.leaving) > 0 || n.leftFrom != nil {
 		t.flushDetaches(detached)
-		return t.deleteNode(n, lb, onRetire, onDestroy)
+		return t.deleteNode(n, tr, now, onRetire, onDestroy)
 	}
 	detached.Detach(&n.parent)
 	t.destroyNode(n, onRetire, onDestroy)
 	return false
 }
 
-func (t *watchTree) insertNode(n, p, before *watchNode, lb *layoutBatch) {
+// insertNode puts n into p below before, on top when nil, appearing on tr unless nil.
+func (t *watchTree) insertNode(n, p, before *watchNode, tr *driver.LayoutTransition, now time.Time) {
 	t.detachNode(n)
 	at := len(p.children)
 	var beforeHost driver.NodeID
@@ -439,8 +438,9 @@ func (t *watchTree) insertNode(n, p, before *watchNode, lb *layoutBatch) {
 	n.parent = p
 	t.recull = true
 	t.w.op(opInsert, n.hostID, p.hostID, beforeHost)
-	if lb != nil && lb.created[n] {
-		t.appearNode(n, lb)
+	if tr != nil {
+		t.motionOfNode(n).fade = newAppearFade(*tr, now)
+		t.touchedNode(n)
 	}
 }
 
@@ -458,18 +458,6 @@ func (t *watchTree) setRootNode(id driver.NodeID) {
 		t.root = id
 		t.rootHost = rootHost
 		t.w.op(opRoot, rootHost)
-	}
-}
-
-func (t *watchTree) newLayoutBatch(anim *driver.LayoutAnimation, now time.Time, reduced bool) *layoutBatch {
-	if anim == nil || reduced {
-		return nil
-	}
-	return &layoutBatch{
-		anim:       anim,
-		now:        now,
-		created:    map[*watchNode]bool{},
-		matchedOld: map[*watchNode]bool{},
 	}
 }
 
@@ -502,10 +490,19 @@ func (t *watchTree) setNodeStyle(n *watchNode, st *driver.ViewStyle, now time.Ti
 		if st.Animation.Active() && !reduced {
 			n.kfStart = now
 			n.hasKF = true
+			if driver.KeyframeRate(st.Animation) > 0 {
+				if n.kfPacer == nil {
+					n.kfPacer = &driver.KeyframePacer{}
+				}
+				n.kfPacer.Reset()
+			} else {
+				n.kfPacer = nil
+			}
 			t.ensureMaps()
 			t.motions[n] = true
 		} else {
 			n.hasKF = false
+			n.kfPacer = nil
 		}
 	}
 	n.style, n.styled, n.trans = st, true, nil
@@ -530,9 +527,19 @@ func (t *watchTree) setNodeStyle(n *watchNode, st *driver.ViewStyle, now time.Ti
 	t.motions[n] = true
 }
 
-// setNodeFrame applies frame to n, moving to it with the batch's Update when n
-// existed before the batch.
-func (t *watchTree) setNodeFrame(n *watchNode, frame driver.Bounds, lb *layoutBatch, now time.Time) {
+// redirectNode turns n, when it is moving, toward frame on the transition it moves on, and reports whether it was.
+func (t *watchTree) redirectNode(n *watchNode, frame driver.Bounds) bool {
+	if n.moving == nil || n.moving.move == nil {
+		return false
+	}
+	n.frame = frame
+	t.touchedNode(n)
+	n.moving.move.Redirect(frame)
+	return true
+}
+
+// setNodeFrame applies frame to n, moving to it on tr unless nil.
+func (t *watchTree) setNodeFrame(n *watchNode, frame driver.Bounds, tr *driver.LayoutTransition, now time.Time) {
 	old := n.shownFrame()
 	target := n.frame
 	if n.moving != nil && n.moving.move != nil {
@@ -540,7 +547,7 @@ func (t *watchTree) setNodeFrame(n *watchNode, frame driver.Bounds, lb *layoutBa
 	}
 	n.frame = frame
 	t.touchedNode(n)
-	if lb == nil || lb.anim.Update == nil || lb.created[n] || n.kind == driver.KindModal {
+	if tr == nil {
 		if m := n.moving; m != nil {
 			m.move = nil
 			t.dropMotionNode(n)
@@ -552,7 +559,7 @@ func (t *watchTree) setNodeFrame(n *watchNode, frame driver.Bounds, lb *layoutBa
 		if frame == target {
 			return
 		}
-		n.moving.move.Retarget(frame, *lb.anim.Update, stamp)
+		n.moving.move.Retarget(frame, *tr, stamp)
 		if n.moving.move.Done() {
 			n.moving.move = nil
 			t.dropMotionNode(n)
@@ -563,19 +570,8 @@ func (t *watchTree) setNodeFrame(n *watchNode, frame driver.Bounds, lb *layoutBa
 		return
 	}
 	m := t.motionOfNode(n)
-	lm := driver.StartLayoutMotion(old, frame, *lb.anim.Update, stamp)
+	lm := driver.StartLayoutMotion(old, frame, *tr, stamp)
 	m.move = &lm
-}
-
-// appearNode brings n in with the batch's Create when the batch made it and
-// inserted it into a view that existed before.
-func (t *watchTree) appearNode(n *watchNode, lb *layoutBatch) {
-	if lb.anim.Create == nil || n.parent == nil || lb.created[n.parent] || n.kind == driver.KindModal {
-		return
-	}
-	m := t.motionOfNode(n)
-	m.fade = newAppearFade(*lb.anim.Create, lb.now)
-	t.touchedNode(n)
 }
 
 // contentAtNode returns where n's content shows on the screen: its placed
@@ -592,10 +588,9 @@ func (t *watchTree) contentAtNode(n *watchNode) driver.Point {
 }
 
 // matchNode moves n, which the batch made, from where old, which it deletes,
-// shows, with the batch's Update rather than appearing, and hides old at once
-// so old does not linger as a leaving ghost.
-func (t *watchTree) matchNode(n, old *watchNode, lb *layoutBatch) {
-	if lb == nil || lb.anim.Update == nil || old == nil || n.parent == nil || old.parent == nil {
+// shows, on tr rather than appearing, and hides old at once.
+func (t *watchTree) matchNode(n, old *watchNode, tr *driver.LayoutTransition, now time.Time) {
+	if tr == nil || old == nil || n.parent == nil || old.parent == nil {
 		return
 	}
 	was, in := t.contentAtNode(old.parent), t.contentAtNode(n.parent)
@@ -605,11 +600,10 @@ func (t *watchTree) matchNode(n, old *watchNode, lb *layoutBatch) {
 		Size:   o.Size,
 	}
 	old.ownStyle().Hidden = true
-	lb.matchedOld[old] = true
 	t.touchedNode(old)
 	m := t.motionOfNode(n)
 	m.fade = nil
-	lm := driver.StartLayoutMotion(from, n.frame, *lb.anim.Update, lb.now.Sub(t.epoch))
+	lm := driver.StartLayoutMotion(from, n.frame, *tr, now.Sub(t.epoch))
 	m.move = &lm
 	t.touchedNode(n)
 }
@@ -631,15 +625,9 @@ func (t *watchTree) visibleInTree(n *watchNode) bool {
 }
 
 // canLeave reports whether n should stay on the host as a leaving ghost while
-// lb.anim.Delete runs.
-func (t *watchTree) canLeave(n *watchNode, lb *layoutBatch) bool {
-	if lb == nil || lb.anim.Delete == nil || lb.anim.Delete.End() <= 0 {
-		return false
-	}
-	if lb.created[n] || lb.matchedOld[n] || n.kind == driver.KindModal {
-		return false
-	}
-	if !t.visibleInTree(n) {
+// tr runs.
+func (t *watchTree) canLeave(n *watchNode, tr *driver.LayoutTransition) bool {
+	if tr.End() <= 0 || !t.visibleInTree(n) {
 		return false
 	}
 	sz := n.shownFrame().Size
@@ -656,6 +644,7 @@ func (t *watchTree) retireNode(n *watchNode, onRetire func(*watchNode)) {
 	n.trans = nil
 	n.animated = nil
 	n.hasKF = false
+	n.kfPacer = nil
 	if onRetire != nil {
 		onRetire(n)
 	}
@@ -667,11 +656,11 @@ func (t *watchTree) retireNode(n *watchNode, onRetire func(*watchNode)) {
 	t.w.op(opRetire, n.hostID)
 }
 
-// deleteNode deletes n: when lb carries an active Delete transition for a
+// deleteNode deletes n: when tr, unless nil, takes time and n is the top of a
 // mounted visible subtree, it keeps the subtree alive on the host as a
 // non-interactive leaving ghost while freeing n's driver.NodeID immediately.
 // It reports whether n was retained as a leaving ghost.
-func (t *watchTree) deleteNode(n *watchNode, lb *layoutBatch, onRetire, onDestroy func(*watchNode)) bool {
+func (t *watchTree) deleteNode(n *watchNode, tr *driver.LayoutTransition, now time.Time, onRetire, onDestroy func(*watchNode)) bool {
 	if n.parent != nil && n.parent.retired {
 		// Goes with the leaving subtree it is inside.
 		n.moving = nil
@@ -680,12 +669,12 @@ func (t *watchTree) deleteNode(n *watchNode, lb *layoutBatch, onRetire, onDestro
 		t.touchedNode(n)
 		return true
 	}
-	if !t.canLeave(n, lb) {
+	if !t.canLeave(n, tr) {
 		t.destroyNode(n, onRetire, onDestroy)
 		return false
 	}
 	from := 1.0
-	if n.moving != nil && n.moving.fade != nil && n.moving.fade.tr.Property == lb.anim.Delete.Property {
+	if n.moving != nil && n.moving.fade != nil && n.moving.fade.tr.Property == tr.Property {
 		from = min(max(n.moving.fade.part, 0), 1)
 	}
 	p := n.parent
@@ -694,7 +683,7 @@ func (t *watchTree) deleteNode(n *watchNode, lb *layoutBatch, onRetire, onDestro
 	n.leftFrom = p
 	t.leaving = append(t.leaving, n)
 	t.retireNode(n, onRetire)
-	n.moving = &motion{fade: newLeaveFade(*lb.anim.Delete, lb.now, from)}
+	n.moving = &motion{fade: newLeaveFade(*tr, now, from)}
 	t.ensureMaps()
 	t.motions[n] = true
 	t.touchedNode(n)
@@ -745,6 +734,7 @@ func (t *watchTree) destroyNode(n *watchNode, onRetire, onDestroy func(*watchNod
 	n.trans = nil
 	n.animated = nil
 	n.hasKF = false
+	n.kfPacer = nil
 
 	delete(t.dirty, n)
 	delete(t.redraw, n)
@@ -789,10 +779,24 @@ func (t *watchTree) stepNodes(now time.Time, onDestroy func(*watchNode)) {
 			t.touchedNode(n)
 		}
 		if n.hasKF {
-			if _, running := n.viewStyle().Animation.At(now.Sub(n.kfStart)); running {
+			a := n.viewStyle().Animation
+			var due, running bool
+			if driver.KeyframeRate(a) > 0 {
+				if n.kfPacer == nil {
+					n.kfPacer = &driver.KeyframePacer{}
+				}
+				due, running = n.kfPacer.Step(a, now.Sub(n.kfStart))
+			} else {
+				n.kfPacer = nil
+				_, running = a.At(now.Sub(n.kfStart))
+				due = true
+			}
+			if running {
 				keep = true
 			}
-			t.touchedNode(n)
+			if due {
+				t.touchedNode(n)
+			}
 		}
 		if m := n.moving; m != nil {
 			if m.move != nil {

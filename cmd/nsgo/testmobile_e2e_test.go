@@ -21,6 +21,7 @@ func TestSimulatorProcessResults(t *testing.T) {
 	}
 	for _, fixture := range []string{"simulator", "simulatorplain", "simulatornohost"} {
 		t.Run(fixture, func(t *testing.T) {
+			keyOnNSGo(t, "ios/arm64", "testdata/"+fixture)
 			p, err := loadForTest(filepath.Join("..", "..", "testdata", fixture), nil)
 			if err != nil {
 				t.Fatal(err)
@@ -68,6 +69,7 @@ func TestSimulatorFastRunsKeepTheirResults(t *testing.T) {
 	if runtime.GOOS != "darwin" || os.Getenv("NSGO_SIMULATOR_E2E") != "1" {
 		t.Skip("set NSGO_SIMULATOR_E2E=1 to run tests in an iPhone simulator")
 	}
+	keyOnNSGo(t, "ios/arm64", "testdata/simulator")
 	p, err := loadForTest(filepath.Join("..", "..", "testdata", "simulator"), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -105,6 +107,7 @@ func TestIOSSimulatorDevEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	keyOnNSGo(t, "ios/arm64", "testdata/simulatordev")
 	p, err := load(filepath.Join("..", "..", "testdata", "simulatordev"))
 	if err != nil {
 		t.Fatal(err)

@@ -6,13 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ebitengine/purego"
-
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/internal/driver"
 )
-
-var gtkWidgetHasCSSClass func(widget uintptr, class *byte) int32
 
 // TestCaretBlinksOnTheNamedEditor focuses a single-line and a multiline
 // input and checks the caret blinks on the widget the editor's style names:
@@ -22,7 +18,7 @@ func TestCaretBlinksOnTheNamedEditor(t *testing.T) {
 	if testing.Short() {
 		t.Skip("opens a window")
 	}
-	purego.RegisterLibFunc(&gtkWidgetHasCSSClass, gtkLib, "gtk_widget_has_css_class")
+	bindDecorationQuery()
 	title := "nsgo-caret-blink"
 	app := func(cx *core.Scope) core.Node {
 		cx.SetTitle(title)

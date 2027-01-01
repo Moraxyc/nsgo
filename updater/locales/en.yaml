@@ -36,3 +36,49 @@ ok: "OK"
 updateDevelopment: "This is a development build. It does not update itself."
 updateChannel: "This build is updated through its distribution channel, not this app."
 updateStore: "{store} installed this app and manages its updates."
+
+windowTitle:
+  message: "Software Update"
+  description: The title of the update window.
+checking:
+  message: "Checking for updates…"
+  description: The title of the update window while a check runs.
+cancel:
+  message: "Cancel"
+  description: The button of the update window that closes it while a check or download runs.
+unavailable:
+  message: "Updates Unavailable"
+  description: The title of the update window saying this copy does not update itself.
+installUpdate:
+  message: "Install Update"
+  description: The button of the update window offering a newer version, which downloads and installs it.
+skipVersion:
+  message: "Skip This Version"
+  description: The button of the update window offering a newer version that hides it from later background checks.
+remindLater:
+  message: "Remind Me Later"
+  description: The button of the update window offering a newer version that closes it without installing.
+automaticDownloads:
+  message: "Automatically download and install updates in the future"
+  description: The checkbox of the update window offering a newer version that downloads and installs later releases in the background.
+releaseNotes:
+  message: "Release Notes"
+  description: The heading of the release notes in the update window.
+downloading:
+  message: "Downloading update…"
+  description: The title of the update window while the update downloads.
+progress:
+  message: "{downloaded} of {total}"
+  description: The progress of a download in the update window, in formatted byte sizes.
+installing:
+  message: "Installing update…"
+  description: The title of the update window while the update installs.
+ready:
+  message: "Ready to Relaunch"
+  description: The title of the update window once the update is installed.
+readyMessage:
+  message: "{app} {version} is installed and starts the next time you open {app}. Relaunch now to start using it."
+  description: The update window once the update is installed, saying relaunching starts it.
+relaunch:
+  message: "Relaunch Now"
+  description: The button of the update window once the update is installed, which restarts the app.

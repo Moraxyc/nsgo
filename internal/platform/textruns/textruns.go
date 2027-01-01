@@ -27,27 +27,51 @@ type Run struct {
 // the text's style; a span starting before the text or inside the one before
 // is clipped to what is left, and one ending past the text to its end.
 func Split(in Input) []Run {
-	if in.Text == "" || len(in.Spans) == 0 && in.Text == "" {
+	textLen := len(in.Text)
+	if textLen == 0 {
 		return nil
 	}
-	var out []Run
-	at := 0
-	for _, sp := range in.Spans {
-		start, end := max(sp.Start, at), min(sp.End, len(in.Text))
+	if len(in.Spans) == 0 {
+		return []Run{{Start: 0, End: textLen, Text: in.Text, Style: in.Style}}
+	}
+	count, at := 0, 0
+	for i := range in.Spans {
+		sp := &in.Spans[i]
+		start, end := max(sp.Start, at), min(sp.End, textLen)
 		if start >= end {
 			continue
 		}
 		if start > at {
-			out = append(out, Run{Start: at, End: start, Text: in.Text[at:start], Style: in.Style})
+			count++
 		}
-		out = append(out, Run{
-			Start: start, End: end, Text: in.Text[start:end],
-			Style: sp.Style, Link: sp.Link, Hidden: sp.Hidden, Background: sp.Background,
-		})
+		count++
 		at = end
 	}
-	if at < len(in.Text) {
-		out = append(out, Run{Start: at, End: len(in.Text), Text: in.Text[at:], Style: in.Style})
+	if at < textLen {
+		count++
+	}
+	out := make([]Run, count)
+	idx := 0
+	at = 0
+	for i := range in.Spans {
+		sp := &in.Spans[i]
+		start, end := max(sp.Start, at), min(sp.End, textLen)
+		if start >= end {
+			continue
+		}
+		if start > at {
+			out[idx] = Run{Start: at, End: start, Text: in.Text[at:start], Style: in.Style}
+			idx++
+		}
+		out[idx] = Run{
+			Start: start, End: end, Text: in.Text[start:end],
+			Style: sp.Style, Link: sp.Link, Hidden: sp.Hidden, Background: sp.Background,
+		}
+		idx++
+		at = end
+	}
+	if at < textLen {
+		out[idx] = Run{Start: at, End: textLen, Text: in.Text[at:], Style: in.Style}
 	}
 	return out
 }

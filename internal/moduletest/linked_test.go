@@ -3,6 +3,7 @@ package moduletest
 import (
 	"bufio"
 	"bytes"
+	"fmt"
 	"go/build"
 	"os"
 	"os/exec"
@@ -132,6 +133,9 @@ var serviceSymbols = map[string][]string{
 		"github.com/nsgo-dev/nsgo/core.gateScopes",
 		// A tray icon's clicks, menus and panels, which NewTray sets.
 		"github.com/nsgo-dev/nsgo/core.(*Tray).clicked",
+		// The decoders of core.DecodeImageFrames.
+		"github.com/nsgo-dev/nsgo/internal/imageframes.Parse",
+		"github.com/nsgo-dev/nsgo/internal/imageframes.gifPicture",
 	},
 	"darwin": {
 		"github.com/nsgo-dev/nsgo/internal/platform/macos.(*surface).authSession",
@@ -384,6 +388,52 @@ func TestMinimalAppLinks(t *testing.T) {
 	}
 }
 
+// TestAppsLinkNoShaderConstants verifies that an app drawing precompiled shaders, like one showing a text, evaluates no go/constant value, which would link math/big: only the compilers in internal/shader do. Their import leaves go/constant's init, whose one math/big call is allowed.
+func TestAppsLinkNoShaderConstants(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("needs the go command")
+	}
+	t.Parallel()
+	for _, target := range linkTargets {
+		t.Run(target[0]+"_"+target[1], func(t *testing.T) {
+			t.Parallel()
+			for _, app := range []string{"minimal", "shaderir"} {
+				linked, syms := linkedPackagesAndSymbolsOf(t, moduleRoot+"/testdata/"+app, target[0], target[1], "")
+				if linked["go/constant"] {
+					t.Errorf("testdata/%s links go/constant", app)
+				}
+				for sym := range syms {
+					// go/constant's initializer keeps math/big's (*Float).SetPrec and what it calls, as core imports the WGSL compiler.
+					if strings.HasPrefix(sym, "math/big.(*Int)") || strings.HasPrefix(sym, "math/big.(*Rat)") || strings.HasPrefix(sym, "math/big.nat") {
+						t.Errorf("testdata/%s links %s", app, sym)
+					}
+				}
+			}
+		})
+	}
+}
+
+// TestReleasesImportNoPNG verifies that a release for iOS or the web of an app that decodes no image frames leaves image/png out: its init registers the decoder with package image, so the linker keeps it in every app that imports it, and a linked symbol shows no caller. Android's backend imports it for itself.
+func TestReleasesImportNoPNG(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("needs the go command")
+	}
+	for _, target := range [][3]string{{"ios", "arm64", "1"}, {"js", "wasm", "0"}} {
+		t.Run(target[0]+"_"+target[1], func(t *testing.T) {
+			t.Parallel()
+			packages, err := fullmatrix.Inputs(moduleRoot, append(os.Environ(), "GOOS="+target[0], "GOARCH="+target[1], "CGO_ENABLED="+target[2]), "-tags=nsgo_noimageframes", "./testdata/shaderir")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, p := range packages {
+				if slices.Contains(p.Imports, "image/png") {
+					t.Errorf("%s imports image/png", p.ImportPath)
+				}
+			}
+		})
+	}
+}
+
 func TestNetworkWatchersLinkOnUse(t *testing.T) {
 	t.Parallel()
 	for _, target := range []struct{ os, arch, backend, loader string }{
@@ -565,18 +615,13 @@ func TestPrecompiledShaderWebLinksNoParser(t *testing.T) {
 	})
 	t.Run("deps_nsgo_nokage", func(t *testing.T) {
 		t.Parallel()
-		cmd := exec.Command("go", "list", "-deps", "-tags=nsgo_nokage", "-f", "{{.ImportPath}}", "./testdata/shaderir", modulePath+"/core", modulePath+"/gpu")
-		cmd.Dir = moduleRoot
-		cmd.Env = append(os.Environ(), "GOOS=js", "GOARCH=wasm", "CGO_ENABLED=0")
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
-		out, err := cmd.Output()
+		packages, err := fullmatrix.Inputs(moduleRoot, append(os.Environ(), "GOOS=js", "GOARCH=wasm", "CGO_ENABLED=0"), "-tags=nsgo_nokage", "./testdata/shaderir", modulePath+"/core", modulePath+"/gpu")
 		if err != nil {
-			t.Fatalf("go list: %v\n%s", err, stderr.Bytes())
+			t.Fatal(err)
 		}
 		deps := map[string]bool{}
-		for pkg := range strings.FieldsSeq(string(out)) {
-			deps[pkg] = true
+		for _, p := range packages {
+			deps[p.ImportPath] = true
 		}
 		for _, pkg := range []string{"go/parser", "go/ast", "go/scanner", "github.com/nsgo-dev/nsgo/internal/shader"} {
 			if deps[pkg] {
@@ -605,16 +650,11 @@ func TestCoreImportsNoNet(t *testing.T) {
 	for _, target := range linkTargets {
 		t.Run(target[0]+"_"+target[1], func(t *testing.T) {
 			t.Parallel()
-			cmd := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}", modulePath+"/core")
-			cmd.Dir = moduleRoot
-			cmd.Env = append(os.Environ(), "GOOS="+target[0], "GOARCH="+target[1], "CGO_ENABLED=0")
-			var stderr bytes.Buffer
-			cmd.Stderr = &stderr
-			out, err := cmd.Output()
+			packages, err := fullmatrix.Inputs(moduleRoot, append(os.Environ(), "GOOS="+target[0], "GOARCH="+target[1], "CGO_ENABLED=0"), modulePath+"/core")
 			if err != nil {
-				t.Fatalf("go list: %v\n%s", err, stderr.Bytes())
+				t.Fatal(err)
 			}
-			if slices.Contains(strings.Fields(string(out)), "net") {
+			if slices.ContainsFunc(packages, func(p fullmatrix.Package) bool { return p.ImportPath == "net" }) {
 				t.Errorf("core imports net on %s/%s", target[0], target[1])
 			}
 		})
@@ -751,7 +791,6 @@ type linkedBuildResult struct {
 	linked  map[string]bool
 	symbols map[string]bool
 	err     error
-	output  string
 }
 
 var (
@@ -787,11 +826,13 @@ func linkedPackagesAndSymbolsOf(t *testing.T, dir, goos, goarch, tags string) (m
 		// -s -w skips DWARF and symbol table emission on the discarded output binary while keeping -dumpdep identical.
 		cmd := exec.Command("go", "build", "-p=2", "-buildvcs=false", "-tags="+tags, "-ldflags=-s -w -dumpdep", "-o", os.DevNull, dir)
 		cmd.Env = append(os.Environ(), "GOOS="+goos, "GOARCH="+goarch, "CGO_ENABLED=0")
+		if _, entry.err = fullmatrix.Inputs(cmd.Dir, cmd.Env, "-tags="+tags, dir); entry.err != nil {
+			return
+		}
 		var dump bytes.Buffer
 		cmd.Stderr = &dump
 		if err := cmd.Run(); err != nil {
-			entry.err = err
-			entry.output = dump.String()
+			entry.err = fmt.Errorf("go build: %v\n%s", err, dump.Bytes())
 			return
 		}
 		linked := map[string]bool{}
@@ -816,7 +857,7 @@ func linkedPackagesAndSymbolsOf(t *testing.T, dir, goos, goarch, tags string) (m
 		entry.symbols = symbols
 	})
 	if entry.err != nil {
-		t.Fatalf("go build: %v\n%s", entry.err, entry.output)
+		t.Fatal(entry.err)
 	}
 	return entry.linked, entry.symbols
 }
@@ -1167,6 +1208,9 @@ func TestSoftwareGPUNeedsNoLinkedTranslator(t *testing.T) {
 	cmd.Dir = moduleRoot
 	// An empty -tags after the caller's GOFLAGS drops their tags, nsgotest's among them, and keeps the rest, such as -trimpath.
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOFLAGS="+strings.TrimSpace(os.Getenv("GOFLAGS")+" -tags="))
+	if _, err := fullmatrix.Inputs(cmd.Dir, cmd.Env, "./testdata/softgpucache"); err != nil {
+		t.Fatal(err)
+	}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("go run ./testdata/softgpucache: %v\n%s", err, out)
 	}
@@ -1278,9 +1322,12 @@ func TestReleaseBuildsExcludeDevReloadHandoff(t *testing.T) {
 				t.Skipf("this run does not build %s/%s; %s names what it builds", target[0], target[1], fullmatrix.Env)
 			}
 			outBin := filepath.Join(t.TempDir(), "minimal")
-			linkedBuildSem <- struct{}{}
 			cmd := exec.Command("go", "build", "-p=2", "-buildvcs=false", "-ldflags=-s -w", "-o", outBin, moduleRoot+"/testdata/minimal")
 			cmd.Env = append(os.Environ(), "GOOS="+target[0], "GOARCH="+target[1], "CGO_ENABLED=0")
+			if _, err := fullmatrix.Inputs(cmd.Dir, cmd.Env, moduleRoot+"/testdata/minimal"); err != nil {
+				t.Fatal(err)
+			}
+			linkedBuildSem <- struct{}{}
 			out, err := cmd.CombinedOutput()
 			<-linkedBuildSem
 			if err != nil {
@@ -1293,6 +1340,34 @@ func TestReleaseBuildsExcludeDevReloadHandoff(t *testing.T) {
 			for _, s := range forbiddenStrings {
 				if bytes.Contains(raw, []byte(s)) {
 					t.Errorf("production binary (%s/%s) contains dev reload/handoff string %q", target[0], target[1], s)
+				}
+			}
+		})
+	}
+}
+
+// TestIOSGalleryCrypto checks the device dependency graph without linking a simulator binary or requiring an Apple SDK.
+func TestIOSGalleryCrypto(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("needs the go command")
+	}
+	// The store channel enables update checks even when the project's default build omits them.
+	for _, tc := range []struct{ name, tags string }{
+		{"default", "nsgo_noupdates"},
+		{"store", "nsgo_release,nsgo_nocustomcursor,nsgo_noscancode,nsgo_nobuttonbusy"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.Command("go", "list", "-deps", "-tags="+tc.tags, "-f", "{{.ImportPath}}", modulePath+"/examples/gallery")
+			cmd.Dir = moduleRoot
+			cmd.Env = append(os.Environ(), "GOOS=ios", "GOARCH=arm64", "CGO_ENABLED=1")
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("go list: %v\n%s", err, out)
+			}
+			deps := strings.Fields(string(out))
+			for _, pkg := range []string{"crypto/internal/fips140/aes", "crypto/aes", "crypto/tls", "crypto/rand", "crypto/sha256"} {
+				if slices.Contains(deps, pkg) {
+					t.Errorf("iOS Gallery imports %s", pkg)
 				}
 			}
 		})

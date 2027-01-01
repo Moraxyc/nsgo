@@ -331,6 +331,17 @@ func TestCompileWorkersStayWithinTheCPUs(t *testing.T) {
 	}
 }
 
+func TestBuildRefusesAPackageThatIsNotMain(t *testing.T) {
+	p := checkFixture(t) // package fixture
+	out := filepath.Join(t.TempDir(), "app")
+	if err := goBuild(t.Context(), p, out, []string{"CGO_ENABLED=0"}); err == nil || !strings.Contains(err.Error(), "package main") {
+		t.Errorf("building a library: %v, want an error that names package main", err)
+	}
+	if _, err := os.Stat(out); err == nil {
+		t.Error("the library's archive stayed where the app would be")
+	}
+}
+
 func TestGoBuildCommandUsesBuildParallel(t *testing.T) {
 	p := checkFixture(t)
 	p.buildParallel = 3

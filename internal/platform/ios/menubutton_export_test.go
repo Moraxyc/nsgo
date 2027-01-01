@@ -6,10 +6,12 @@ import (
 	"cmp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/objc"
 
+	"github.com/nsgo-dev/nsgo/internal/driver"
 	"github.com/nsgo-dev/nsgo/internal/platform/apple"
 )
 
@@ -42,6 +44,45 @@ func MenuButtonForTest(testID string) (titles []string, primary, fixed, front, o
 				})
 			}
 			walk(b.Send(sel("menu")))
+			return
+		}
+	})
+	return
+}
+
+// MenuImage is an entry's image in a menu button's menu: its size in points and whether the menu tints it.
+type MenuImage struct {
+	Title         string
+	Width, Height float64
+	Template      bool
+}
+
+// MenuButtonImagesForTest returns the images of the menu of the view testID names, submenus' included, in order, each entry without one with no size.
+func MenuButtonImagesForTest(testID string) (images []MenuImage) {
+	onMainSync(func() {
+		for _, v := range runner.views {
+			if v == nil || v.menuButton == 0 || v.viewProps().TestID != testID {
+				continue
+			}
+			var walk func(menu objc.ID)
+			walk = func(menu objc.ID) {
+				apple.ForEach(menu.Send(sel("children")), func(el objc.ID) {
+					submenu := objc.Send[bool](el, sel("isKindOfClass:"), apple.Class("UIMenu"))
+					if !submenu || objc.Send[uint](el, sel("options"))&menuOptionsDisplayInline == 0 {
+						m := MenuImage{Title: apple.GoString(el.Send(sel("title")))}
+						if img := el.Send(sel("image")); img != 0 {
+							size := objc.Send[apple.CGSize](img, sel("size"))
+							m.Width, m.Height = size.Width, size.Height
+							m.Template = objc.Send[int](img, sel("renderingMode")) == uiImageRenderingModeAlwaysTemplate
+						}
+						images = append(images, m)
+					}
+					if submenu {
+						walk(el)
+					}
+				})
+			}
+			walk(v.menuButton.Send(sel("menu")))
 			return
 		}
 	})
@@ -117,6 +158,76 @@ func CloseMenuForTest(testID string) {
 	})
 }
 
+// Control event constants exported for native tests.
+const (
+	ControlTouchDownForTest      = controlTouchDown
+	ControlTouchUpInsideForTest  = controlTouchUpInside
+	ControlTouchUpOutsideForTest = controlTouchUpOutside
+	ControlTouchCancelForTest    = controlTouchCancel
+)
+
+// SendMenuButtonControlEventForTest sends a UIControlEvent to the overlay UIButton of testID.
+func SendMenuButtonControlEventForTest(testID string, event uint) bool {
+	var ok bool
+	onMainSync(func() {
+		if v := viewForTest(testID); v != nil && v.menuButton != 0 {
+			v.menuButton.Send(sel("sendActionsForControlEvents:"), event)
+			ok = true
+		}
+	})
+	return ok
+}
+
+// MenuButtonPressStateForTest returns whether testID's overlay menu button is currently pressed and its current drawn background color.
+func MenuButtonPressStateForTest(testID string) (pressed bool, bg driver.Color, ok bool) {
+	onMainSync(func() {
+		if v := viewForTest(testID); v != nil && v.menuButton != 0 {
+			pressed = v.menuPressed
+			bg = v.viewStyle().Background
+			ok = true
+		}
+	})
+	return
+}
+
+// TouchMenuButtonForTest sends a real HID touch down at the center of testID, invokes during once UIKit delivers it, and lifts the finger.
+func TouchMenuButtonForTest(testID string, during func()) bool {
+	var (
+		w  objc.ID
+		at driver.Point
+		ok bool
+	)
+	onMainSync(func() {
+		v := viewForTest(testID)
+		if v == nil || v.menuButton == 0 || v.surface == nil {
+			return
+		}
+		w = v.native.Send(sel("window"))
+		if w == 0 {
+			return
+		}
+		b := objc.Send[apple.CGRect](v.native, selBounds)
+		mid := objc.Send[apple.CGPoint](v.native, sel("convertPoint:toView:"),
+			apple.CGPoint{X: b.Size.Width / 2, Y: b.Size.Height / 2}, w)
+		at = driver.Point{X: driver.Points(mid.X), Y: driver.Points(mid.Y)}
+		ok = true
+	})
+	if !ok {
+		return false
+	}
+	before := hidTouchDown.Load()
+	touch(w, at, down)
+	deadline := time.Now().Add(2 * time.Second)
+	for hidTouchDown.Load() == before && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if during != nil {
+		during()
+	}
+	touch(w, at, up)
+	return true
+}
+
 // viewForTest returns the view testID names, nil without one. The main thread runs it.
 func viewForTest(testID string) *view {
 	for _, v := range runner.views {
@@ -158,4 +269,40 @@ func ShownMenuLabelsForTest() []string {
 		out[i] = l.text
 	}
 	return out
+}
+
+// TapShownMenuItemForTest sends a real HID tap to the UILabel with text inside UIKit's open context menu, returning whether it was found and tapped.
+func TapShownMenuItemForTest(text string) bool {
+	var (
+		w  objc.ID
+		at driver.Point
+		ok bool
+	)
+	onMainSync(func() {
+		var visit func(objc.ID, objc.ID, bool)
+		visit = func(win, view objc.ID, menu bool) {
+			if ok || objc.Send[bool](view, sel("isHidden")) || objc.Send[float64](view, sel("alpha")) <= 0 {
+				return
+			}
+			menu = menu || strings.Contains(apple.GoString(objc.ID(view.Class()).Send(sel("description"))), "ContextMenu")
+			if menu && objc.Send[bool](view, sel("isKindOfClass:"), apple.Class("UILabel")) &&
+				apple.GoString(view.Send(sel("text"))) == text {
+				b := objc.Send[apple.CGRect](view, selBounds)
+				mid := objc.Send[apple.CGPoint](view, sel("convertPoint:toView:"),
+					apple.CGPoint{X: b.Size.Width / 2, Y: b.Size.Height / 2}, win)
+				w, at, ok = win, driver.Point{X: driver.Points(mid.X), Y: driver.Points(mid.Y)}, true
+				return
+			}
+			apple.ForEach(view.Send(sel("subviews")), func(child objc.ID) { visit(win, child, menu) })
+		}
+		app := objc.ID(apple.Class("UIApplication")).Send(sel("sharedApplication"))
+		apple.ForEach(app.Send(sel("windows")), func(window objc.ID) { visit(window, window, false) })
+	})
+	if !ok {
+		return false
+	}
+	touch(w, at, down)
+	time.Sleep(50 * time.Millisecond)
+	touch(w, at, up)
+	return true
 }

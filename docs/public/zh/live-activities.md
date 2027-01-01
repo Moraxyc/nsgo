@@ -13,6 +13,7 @@ order: 75
 live_activities:
   enabled: true
   # frequent_updates: true   # iOS：在用户允许时，可超出系统的更新额度
+  # push: false              # iOS：活动只由应用自己更新、不由服务器推送时设置，这样 nsgo sign 不申请推送能力
 ```
 
 ## 开始、更新与结束

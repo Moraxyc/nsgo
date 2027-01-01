@@ -317,13 +317,20 @@ final class CanvasSplit {
     private static void skipImage(ByteBuffer b) {
         skipString(b); // key
         skip(b, 36); // density + x,y,w,h + sx,sy,sw,sh
+        int flags = skipImageFlags(b);
+        if ((flags & Protocol.DRAW_IMAGE_TINTED) != 0) skip(b, 4); // tint
+    }
+
+    /** Skips an image op's flags, which it returns, and the size that may follow them. */
+    private static int skipImageFlags(ByteBuffer b) {
         int flags = b.get() & 0xff;
-        if ((flags & 2) != 0) skip(b, 4); // tint
+        if ((flags & Protocol.DRAW_IMAGE_SIZED) != 0) skip(b, 8);
+        return flags;
     }
 
     private static void skipVertices(ByteBuffer b) {
         skipString(b); // key
-        skip(b, 1); // nearest
+        skipImageFlags(b);
         int count = b.getInt();
         if (count < 0 || count > b.remaining() / 20) throw new IllegalArgumentException("negative vertex count");
         skip(b, count * 20);
@@ -331,7 +338,7 @@ final class CanvasSplit {
 
     private static void skipAtlas(ByteBuffer b) {
         skipString(b); // key
-        skip(b, 1); // nearest
+        skipImageFlags(b);
         int count = b.getInt();
         if (count < 0 || count > b.remaining() / 44) throw new IllegalArgumentException("negative atlas count");
         skip(b, count * 44);

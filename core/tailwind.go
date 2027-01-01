@@ -6,6 +6,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
 )
@@ -159,22 +162,80 @@ func (a classKey) compare(b classKey) int {
 
 // classRank orders rules as Tailwind sorts them by their variants: the
 // highest variant decides, then the next; plain utilities come first.
-type classRank []classKey // highest first
+// Up to two variants (e.g. dark:hover:) are stored inline without allocating.
+type classRank struct {
+	n      uint8
+	inline [2]classKey
+	extra  []classKey // used when n > 2; highest first
+}
+
+func (r *classRank) len() int {
+	if r.n <= 2 {
+		return int(r.n)
+	}
+	return len(r.extra)
+}
+
+func (r *classRank) slice() []classKey {
+	if r.n <= 2 {
+		return r.inline[:r.n]
+	}
+	return r.extra
+}
 
 func (r *classRank) add(k classKey) {
-	i, found := slices.BinarySearchFunc(*r, k, func(a, b classKey) int { return b.compare(a) })
+	switch r.n {
+	case 0:
+		r.inline[0] = k
+		r.n = 1
+		return
+	case 1:
+		c := k.compare(r.inline[0])
+		if c == 0 {
+			return
+		}
+		if c > 0 {
+			r.inline[1] = r.inline[0]
+			r.inline[0] = k
+		} else {
+			r.inline[1] = k
+		}
+		r.n = 2
+		return
+	case 2:
+		c0 := k.compare(r.inline[0])
+		if c0 == 0 {
+			return
+		}
+		c1 := k.compare(r.inline[1])
+		if c1 == 0 {
+			return
+		}
+		r.extra = make([]classKey, 3)
+		if c0 > 0 {
+			r.extra[0], r.extra[1], r.extra[2] = k, r.inline[0], r.inline[1]
+		} else if c1 > 0 {
+			r.extra[0], r.extra[1], r.extra[2] = r.inline[0], k, r.inline[1]
+		} else {
+			r.extra[0], r.extra[1], r.extra[2] = r.inline[0], r.inline[1], k
+		}
+		r.n = 3
+		return
+	}
+	i, found := slices.BinarySearchFunc(r.extra, k, func(a, b classKey) int { return b.compare(a) })
 	if !found {
-		*r = slices.Insert(*r, i, k)
+		r.extra = slices.Insert(r.extra, i, k)
 	}
 }
 
 func (a classRank) compare(b classRank) int {
-	for i := range min(len(a), len(b)) {
-		if c := a[i].compare(b[i]); c != 0 {
+	as, bs := a.slice(), b.slice()
+	for i := range min(len(as), len(bs)) {
+		if c := as[i].compare(bs[i]); c != 0 {
 			return c
 		}
 	}
-	return cmp.Compare(len(a), len(b))
+	return cmp.Compare(len(as), len(bs))
 }
 
 // The places of the variants in Tailwind's order.
@@ -575,7 +636,10 @@ type classList struct {
 	// tokens is the host token set the string was parsed with.
 	tokens uint64
 	class  string
-	rules  []classRule
+	// plain holds variant-free, non-important rules in source order. They always
+	// precede all rules in rules (which carry variants, !important, or relations).
+	plain []classDecl
+	rules []classRule
 	// env is set when the rules depend on the environment: the
 	// appearance, the window, the direction, the platform, the pointer,
 	// the motion or contrast setting or the theme's colors.
@@ -595,6 +659,8 @@ type classList struct {
 	unknown       []string
 	// hasImportant is set when any rule carries the ! important modifier.
 	hasImportant bool
+	// hasStates is set when any rule targets a state, data, or group slot.
+	hasStates bool
 	// spacing is set when the view gives its children margins.
 	spacing    bool
 	relational bool
@@ -680,22 +746,45 @@ func (t *tailwindTheme) parseFor(s string, theme *Theme, host hostColors) *class
 	parser.palette, parser.hostColors = theme, host
 	l := &classList{tw: t, theme: theme, tokens: host.id, class: s}
 	if s != "" {
-		l.rules = make([]classRule, 0, strings.Count(s, " ")+1)
+		l.plain = make([]classDecl, 0, strings.Count(s, " ")+1)
 	}
-	needsSort := false
-	for token := range strings.FieldsSeq(s) {
-		before := len(l.rules)
+	for i := 0; i < len(s); {
+		b := s[i]
+		if b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\v' || b == '\f' {
+			i++
+			continue
+		}
+		if b >= utf8.RuneSelf {
+			r, sz := utf8.DecodeRuneInString(s[i:])
+			if unicode.IsSpace(r) {
+				i += sz
+				continue
+			}
+		}
+		start := i
+		for i < len(s) {
+			b = s[i]
+			if b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\v' || b == '\f' {
+				break
+			}
+			if b >= utf8.RuneSelf {
+				r, sz := utf8.DecodeRuneInString(s[i:])
+				if unicode.IsSpace(r) {
+					break
+				}
+				i += sz
+				continue
+			}
+			i++
+		}
+		token := s[start:i]
 		if !parser.parseToken(l, token) {
 			l.unknown = append(l.unknown, token)
-		} else if len(l.rules) > before {
-			r := &l.rules[len(l.rules)-1]
-			if r.important || len(r.rank) > 0 {
-				needsSort = true
-			}
 		}
 	}
 	// Stable: equal ranks keep the order of the string.
-	if needsSort && len(l.rules) > 1 {
+	// Plain rules (no variants, not important) always precede variant/important rules.
+	if len(l.rules) > 1 {
 		slices.SortStableFunc(l.rules, func(a, b classRule) int {
 			if a.important != b.important {
 				if a.important {
@@ -832,11 +921,21 @@ func (t *tailwindTheme) parseToken(l *classList, token string) bool {
 	if decl == nil {
 		return false
 	}
+	if len(variants) == 0 && !important {
+		l.plain = append(l.plain, decl)
+		l.env = l.env || env
+		l.stepTokens = l.stepTokens || step
+		l.spacing = l.spacing || strings.HasPrefix(strings.TrimPrefix(utility, "-"), "space-")
+		return true
+	}
 	if (cond.placeholder || cond.selection) && !colorOnly(utility, cond.placeholder) {
 		return false
 	}
 	if important {
 		l.hasImportant = true
+	}
+	if cond.states != 0 || cond.data != "" || cond.group != nil {
+		l.hasStates = true
 	}
 	l.rules = append(l.rules, classRule{cond: cond, decl: decl, rank: rank, important: important, relations: relations})
 	// The states a rule reads of the view with the classes are its own; the others are read of views its selectors reach.
@@ -1223,22 +1322,74 @@ func (l *classList) resolve(env *classEnv) (normal, important Style, p classProp
 	return normal, important, p
 }
 
+type statePropsEntry struct {
+	s *Style
+	p classProps
+}
+
+type classStateScratch struct {
+	buf    [4]statePropsEntry
+	styles [4]Style
+	used   int
+}
+
+var classStateScratchPool = sync.Pool{New: func() any { return &classStateScratch{} }}
+
+func (sc *classStateScratch) release() {
+	if sc == nil {
+		return
+	}
+	clear(sc.styles[:sc.used])
+	sc.used = 0
+	classStateScratchPool.Put(sc)
+}
+
 // resolveInto resolves l into caller-owned scratch styles and props so
 // indirect rule declarations do not force local Styles to escape to the heap.
 func (l *classList) resolveInto(env *classEnv, normal, important *Style, normalProps, importantProps *classProps) (p classProps) {
+	p, _ = l.resolveIntoPooled(env, normal, important, normalProps, importantProps, false)
+	return p
+}
+
+// resolveIntoPooled is resolveInto that, when reuseStateStyles is true and the
+// caller interns normal/important immediately before calling release, borrows
+// temporary state *Style slots from classStateScratchPool instead of heap-allocating.
+func (l *classList) resolveIntoPooled(env *classEnv, normal, important *Style, normalProps, importantProps *classProps, reuseStateStyles bool) (p classProps, sc *classStateScratch) {
 	if !tailwindEnabled {
 		return
 	}
 	*normal = Style{}
-	*important = Style{}
 	*normalProps = classProps{}
-	*importantProps = classProps{}
-	type statePropsEntry struct {
-		s *Style
-		p classProps
+	for _, decl := range l.plain {
+		decl(normal, normalProps, env)
 	}
-	var stateBuf [4]statePropsEntry
+	if len(l.rules) == 0 {
+		*important = Style{}
+		*importantProps = classProps{}
+		normalProps.finish(normal)
+		return *normalProps, nil
+	}
+	*important = Style{}
+	*importantProps = classProps{}
+	if l.hasStates {
+		sc = classStateScratchPool.Get().(*classStateScratch)
+	}
 	stateN := 0
+	var allocState func() *Style
+	if reuseStateStyles {
+		allocState = func() *Style {
+			if sc == nil {
+				sc = classStateScratchPool.Get().(*classStateScratch)
+			}
+			if sc.used < len(sc.styles) {
+				s := &sc.styles[sc.used]
+				sc.used++
+				*s = Style{}
+				return s
+			}
+			return &Style{}
+		}
+	}
 	var extraParts map[*Style]*classProps
 	var extraOrder []*Style
 	type stateFill struct{ background, gradient bool }
@@ -1251,16 +1402,19 @@ func (l *classList) resolveInto(env *classEnv, normal, important *Style, normalP
 		if s == important {
 			return importantProps
 		}
+		if sc == nil {
+			sc = classStateScratchPool.Get().(*classStateScratch)
+		}
 		for i := range stateN {
-			if stateBuf[i].s == s {
-				return &stateBuf[i].p
+			if sc.buf[i].s == s {
+				return &sc.buf[i].p
 			}
 		}
-		if stateN < len(stateBuf) {
+		if stateN < len(sc.buf) {
 			idx := stateN
 			stateN++
-			stateBuf[idx] = statePropsEntry{s: s, p: classProps{state: true}}
-			return &stateBuf[idx].p
+			sc.buf[idx] = statePropsEntry{s: s, p: classProps{state: true}}
+			return &sc.buf[idx].p
 		}
 		if extraParts == nil {
 			extraParts = map[*Style]*classProps{}
@@ -1310,9 +1464,9 @@ func (l *classList) resolveInto(env *classEnv, normal, important *Style, normalP
 				}
 				base.GroupStyle = gs
 			}
-			target = stateStyle(c.group.states, c.group.data, base.GroupStyle.states())
+			target = stateStyleWith(c.group.states, c.group.data, base.GroupStyle.states(), allocState)
 		case c.states != 0 || c.data != "":
-			target = stateStyle(c.states, c.data, base.states())
+			target = stateStyleWith(c.states, c.data, base.states(), allocState)
 		}
 		tp := propsOf(target)
 		if r.resolvedState {
@@ -1351,14 +1505,21 @@ func (l *classList) resolveInto(env *classEnv, normal, important *Style, normalP
 		}
 	}
 	for i := range stateN {
-		s := stateBuf[i].s
-		cp := &stateBuf[i].p
+		s := sc.buf[i].s
+		cp := &sc.buf[i].p
 		cp.gradient.inherit(normalProps.gradient)
 		cp.finish(s)
 		if resolvedFills != nil {
 			if fill := resolvedFills[s]; fill.background && !fill.gradient {
 				s.Gradients = []Gradient{}
 			}
+		}
+	}
+	if sc != nil {
+		clear(sc.buf[:stateN])
+		if !reuseStateStyles || sc.used == 0 {
+			classStateScratchPool.Put(sc)
+			sc = nil
 		}
 	}
 	for _, s := range extraOrder {
@@ -1392,20 +1553,28 @@ func (l *classList) resolveInto(env *classEnv, normal, important *Style, normalP
 		}
 		p.spaceImportant = true
 	}
-	return p
+	return p, sc
 }
 
 // stateStyle returns the style of the state core merges last among
 // states, made when missing: a rule needing several states applies in
 // the one that decides. Disabled is merged after data, the others before.
 func stateStyle(states uint16, data string, styles stateSet) *Style {
+	return stateStyleWith(states, data, styles, nil)
+}
+
+func stateStyleWith(states uint16, data string, styles stateSet, alloc func() *Style) *Style {
 	if states&classDisabled == 0 && data != "" {
 		return styles.dataStyle(data)
 	}
 	for i := stateCount - 1; i >= 0; i-- {
 		if states&classStates[i] != 0 {
 			if *styles.slots[i] == nil {
-				*styles.slots[i] = &Style{}
+				if alloc != nil {
+					*styles.slots[i] = alloc()
+				} else {
+					*styles.slots[i] = &Style{}
+				}
 			}
 			return *styles.slots[i]
 		}

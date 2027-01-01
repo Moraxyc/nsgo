@@ -50,8 +50,10 @@ type winAudioPlayer struct {
 	loopStart, loopEnd time.Duration
 	// ticked is when the ticker last reported progress, or started.
 	ticked time.Time
-	// downmix is the engine's audio effect that mixes it down to mono while the surface's output is.
+	// downmix is the engine's audio effect that mixes it down to mono while the surface's output is, nil in an engine opened while it was not.
 	downmix *monoTransform
+	// reopening says that the source loads again, in an engine with a downmix.
+	reopening bool
 }
 
 func (p *winAudioPlayer) apply(r *driver.AudioRequest) {
@@ -166,7 +168,9 @@ func (p *winAudioPlayer) open(uri string, data []byte, serial uint64) {
 	p.media = media
 	media.call(meSetPreload, mePreloadAuto)
 	p.applySettings()
-	p.insertDownmix()
+	if p.a.mono {
+		p.insertDownmix()
+	}
 	if err := setAudioSource(media, uri, data); err != nil {
 		p.fail(p.sourceError(), err.Error())
 	}
@@ -229,11 +233,27 @@ func (p *winAudioPlayer) insertDownmix() {
 	p.downmix = t
 }
 
-// setMono mixes the player down to mono, or not, from its next buffer.
+// setMono mixes the player down to mono, or not: from its next buffer with a downmix, and otherwise, as an engine takes effects only before its source, in a new engine from where the player is.
 func (p *winAudioPlayer) setMono(on bool) {
 	if p.downmix != nil {
 		p.downmix.mono.Store(on)
+	} else if on && p.media != nil {
+		p.reopen()
 	}
+}
+
+// reopen opens the player's source again in a new engine, from where it is. A source that cannot seek, such as a live one, starts over.
+func (p *winAudioPlayer) reopen() {
+	if p.opened {
+		if !p.seekQueued && !p.seeking && !p.ended {
+			p.position = max(0, seconds(finite(p.media.getDouble(meGetCurrentTime))))
+		}
+		p.seekQueued = !p.ended && (p.seekQueued || p.seeking || p.position > 0)
+		p.reopening = true
+	}
+	p.dropEngine()
+	p.setBuffering(p.wanted)
+	p.preload()
 }
 
 func setAudioSource(media *mediaEngine, uri string, data []byte) error {
@@ -340,8 +360,11 @@ func (p *winAudioPlayer) notified(event uint32, param1, param2 uintptr) {
 		p.opened = true
 		p.stopLoading()
 		p.duration = max(0, seconds(finite(p.media.getDouble(meGetDuration))))
-		p.report(driver.AudioEvent{Phase: driver.AudioOpened, Duration: p.duration})
-		p.seekQueued = p.seekQueued || p.position > 0
+		if !p.reopening {
+			p.report(driver.AudioEvent{Phase: driver.AudioOpened, Duration: p.duration})
+			p.seekQueued = p.seekQueued || p.position > 0
+		}
+		p.reopening = false
 		p.seek()
 		if p.wanted {
 			p.start()
@@ -506,6 +529,12 @@ func (p *winAudioPlayer) stopTicker() {
 }
 
 func (p *winAudioPlayer) close() {
+	p.dropEngine()
+	p.wanted, p.buffering, p.reopening = false, false, false
+}
+
+// dropEngine closes the engine, or stops loading its source, and keeps what the app asked of the player.
+func (p *winAudioPlayer) dropEngine() {
 	p.serial++
 	p.stopLoading()
 	p.stopTicker()
@@ -515,6 +544,5 @@ func (p *winAudioPlayer) close() {
 		p.downmix.release()
 		p.downmix = nil
 	}
-	p.opened, p.playing, p.playSent, p.wanted = false, false, false, false
-	p.buffering, p.seeking = false, false
+	p.opened, p.playing, p.playSent, p.seeking = false, false, false, false
 }

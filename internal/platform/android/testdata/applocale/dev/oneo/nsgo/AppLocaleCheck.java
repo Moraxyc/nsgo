@@ -105,5 +105,127 @@ public final class AppLocaleCheck {
         AppLocale.pin(userCtx, "");
         check(userLm.setCalls == callsBefore, "clearing after user override must not wipe user's choice");
         check("es".equals(userLm.getApplicationLocales().toLanguageTags()), "user's es preserved");
+
+        restores();
+    }
+
+    /** An Android 13 app whose system is English and for which the user chose app, "" for nothing, in Android Settings. */
+    private static LocaleManager chosen(String app) {
+        LocaleManager lm = new LocaleManager();
+        lm.setSystemLocalesForTest(LocaleList.forLanguageTags("en-US"));
+        lm.setApplicationLocalesByUserForTest(LocaleList.forLanguageTags(app));
+        return lm;
+    }
+
+    private static void holds(LocaleManager lm, String want, String when) {
+        String got = lm.getApplicationLocales().toLanguageTags();
+        check(want.equals(got), when + ": the app's languages are \"" + got + "\", want \"" + want + "\"");
+    }
+
+    private static void reports(Context ctx, LocaleManager lm, String want, String when) {
+        String got = AppLocale.userLocale(ctx, new Configuration(lm.getApplicationLocales()), true).toLanguageTag();
+        check(want.equals(got), when + ": the user's locale is " + got + ", want " + want);
+    }
+
+    /** The user's own per-app languages come back when the override is cleared (#5667). */
+    private static void restores() {
+        // Through a second pin, which is not taken for the user's choice, a pin again and a process that ends in between.
+        for (String user : new String[] {"fr", "zh-Hans-CN,ja,pt-BR", ""}) {
+            LocaleManager lm = chosen(user);
+            Context ctx = new Context(lm);
+            String first = user.isEmpty() ? "en-US" : user.split(",")[0];
+            AppLocale.pin(ctx, "de");
+            holds(lm, "de", "pinned over " + user);
+            reports(ctx, lm, first, "pinned over " + user);
+            ctx = ctx.restarted();
+            check(AppLocale.isOwnPin(ctx), "the next process does not know the pin over " + user);
+            reports(ctx, lm, first, "restarted, pinned over " + user);
+            AppLocale.pin(ctx, "it");
+            AppLocale.pin(ctx, "it");
+            ctx = ctx.restarted();
+            holds(lm, "it", "pinned twice over " + user);
+            AppLocale.pin(ctx, "");
+            holds(lm, user, "cleared");
+            check(!AppLocale.isOwnPin(ctx), "a pin is left once cleared");
+            int calls = lm.setCalls;
+            AppLocale.pin(ctx, "");
+            check(lm.setCalls == calls, "clearing again set the languages");
+            // The next pin saves what the user has by then, not what it saved before.
+            lm.setApplicationLocalesByUserForTest(LocaleList.forLanguageTags("sv"));
+            AppLocale.pin(ctx, "de");
+            AppLocale.pin(ctx, "en-XA");
+            holds(lm, "sv", "a later choice, cleared by a pseudo locale");
+        }
+
+        // The process ends as the pin is set.
+        LocaleManager lm = chosen("fr");
+        Context ctx = new Context(lm);
+        lm.endsProcess = true;
+        try {
+            AppLocale.pin(ctx, "de");
+            throw new AssertionError("the pin was not set");
+        } catch (LocaleManager.ProcessEnded expected) {
+        }
+        lm.endsProcess = false;
+        ctx = ctx.restarted();
+        check(AppLocale.isOwnPin(ctx), "a process that ended as it pinned left a pin the next one does not know");
+        AppLocale.pin(ctx, "");
+        holds(lm, "fr", "cleared after a process that ended as it pinned");
+
+        // The user's newer choice wins, the system's language included, and is what a pin after it saves.
+        for (String newer : new String[] {"es", "de,fr", ""}) {
+            lm = chosen("fr");
+            ctx = new Context(lm);
+            AppLocale.pin(ctx, "de");
+            lm.setApplicationLocalesByUserForTest(LocaleList.forLanguageTags(newer));
+            int calls = lm.setCalls;
+            AppLocale.pin(ctx, "");
+            holds(lm, newer, "cleared after a newer choice");
+            check(lm.setCalls == calls, "clearing after a newer choice set the languages");
+
+            lm = chosen("fr");
+            ctx = new Context(lm);
+            AppLocale.pin(ctx, "de");
+            lm.setApplicationLocalesByUserForTest(LocaleList.forLanguageTags(newer));
+            AppLocale.pin(ctx, "de");
+            holds(lm, "de", "pinned again over a newer choice");
+            AppLocale.pin(ctx, "");
+            holds(lm, newer, "cleared after a pin over a newer choice");
+        }
+
+        // The user had chosen the pinned language already.
+        lm = chosen("de");
+        ctx = new Context(lm);
+        AppLocale.pin(ctx, "de");
+        check(lm.setCalls == 0, "pinning what the user chose set the languages");
+        reports(ctx, lm, "de", "pinned to what the user chose");
+        AppLocale.pin(ctx, "");
+        holds(lm, "de", "cleared, the user's choice being the pin");
+        AppLocale.pin(ctx, "de");
+        AppLocale.pin(ctx, "it");
+        AppLocale.pin(ctx, "");
+        holds(lm, "de", "cleared after a second pin, the user's choice being the first");
+
+        // An app updated from a version that pinned and saved nothing: what was there is lost, and its pin is not the user's.
+        for (String next : new String[] {"", "it"}) {
+            lm = chosen("de");
+            ctx = new Context(lm);
+            ctx.getSharedPreferences(AppLocale.PREFS, Context.MODE_PRIVATE).edit().putString("pinned", "de").commit();
+            check(AppLocale.isOwnPin(ctx), "an older version's pin is not known");
+            reports(ctx, lm, "en-US", "pinned by an older version");
+            AppLocale.pin(ctx, next);
+            AppLocale.pin(ctx, "");
+            holds(lm, "", "cleared after a pin by an older version");
+        }
+
+        // Android 12 and below have no per-app languages.
+        Build.VERSION.SDK_INT = 32;
+        lm = chosen("fr");
+        ctx = new Context(lm);
+        AppLocale.pin(ctx, "de");
+        AppLocale.pin(ctx, "");
+        check(lm.setCalls == 0, "Android 12 set the app's languages");
+        check(ctx.getSharedPreferences(AppLocale.PREFS, Context.MODE_PRIVATE).getString("saved", "none").equals("none"), "Android 12 saved a language");
+        Build.VERSION.SDK_INT = 33;
     }
 }

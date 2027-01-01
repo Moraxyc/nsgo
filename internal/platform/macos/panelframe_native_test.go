@@ -243,6 +243,71 @@ func TestPanelFrameMotionUsesElapsedTimeAndCancels(t *testing.T) {
 	})
 }
 
+// TestPanelPlacedInMotionTakesItsRequestedSize places a panel again before its motion ends, with the frames under the test's control: it has the size it was going to at once (#7379).
+func TestPanelPlacedInMotionTakesItsRequestedSize(t *testing.T) {
+	want := apple.CGSize{Width: 260, Height: 140}
+	motion := func(t *testing.T, s *surface) {
+		t.Helper()
+		s.envPin = func(env driver.Environment) driver.Environment { env.ReduceMotion = false; return env }
+		s.showPanel(0, driver.Bounds{}, driver.WindowPlaceDefault, driver.WindowAlignCenter)
+		frame := nativePanelFrame(s)
+		now := time.Now()
+		s.setPanelFrame(apple.Rect(frame.Origin.X, frame.Origin.Y, want.Width, want.Height), true, now)
+		s.stepPanelFrame(now.Add(40 * time.Millisecond))
+		if got := nativePanelFrame(s).Size; got.Width <= frame.Size.Width || got.Width >= want.Width {
+			t.Fatalf("the panel is not in motion: %+v", got)
+		}
+	}
+	placed := func(t *testing.T, s *surface, origin apple.CGPoint) {
+		t.Helper()
+		got := nativePanelFrame(s)
+		if got.Size != want || math.Abs(got.Origin.X-origin.X) > 1 || math.Abs(got.Origin.Y-origin.Y) > 1 {
+			t.Errorf("native frame = %+v, want %+v at %+v", got, want, origin)
+		}
+		if s.panelMotion.Active() {
+			t.Error("placing the panel left its motion running")
+		}
+	}
+	t.Run("displays change", func(t *testing.T) {
+		withFramePanel(t, core.PanelOptions{Width: 100, Height: 80, Dock: core.PanelDock{Edge: core.PlaceRight, Margin: 10}}, core.View{}, func(s *surface) {
+			motion(t, s)
+			s.env.Displays = nil
+			s.refresh()
+			origin, ok := s.dockOrigin(want)
+			if !ok {
+				t.Fatal("no display to dock on")
+			}
+			placed(t, s, origin)
+		})
+	})
+	t.Run("anchor", func(t *testing.T) {
+		withFramePanel(t, core.PanelOptions{Width: 100, Height: 80}, core.View{}, func(s *surface) {
+			motion(t, s)
+			at := driver.Bounds{Origin: driver.Point{X: 300, Y: 200}, Size: driver.Size{Width: 40, Height: 20}}
+			s.command(&driver.WindowCommand{Action: driver.WindowSetAnchor, AnchorBounds: at, Placement: driver.WindowPlaceBottom})
+			placed(t, s, placePanel(at, want, driver.WindowPlaceBottom, driver.WindowAlignCenter))
+		})
+	})
+	t.Run("show beside", func(t *testing.T) {
+		withFramePanel(t, core.PanelOptions{Width: 100, Height: 80}, core.View{}, func(s *surface) {
+			motion(t, s)
+			at := driver.Bounds{Origin: driver.Point{X: 300, Y: 200}, Size: driver.Size{Width: 40, Height: 20}}
+			s.showPanel(0, at, driver.WindowPlaceBottom, driver.WindowAlignCenter)
+			placed(t, s, placePanel(at, want, driver.WindowPlaceBottom, driver.WindowAlignCenter))
+		})
+	})
+	t.Run("show in its frame", func(t *testing.T) {
+		withFramePanel(t, core.PanelOptions{Width: 100, Height: 80, Frame: core.WindowFrame{X: 300, Y: 200, Width: 100, Height: 80, Move: true}}, core.View{}, func(s *surface) {
+			motion(t, s)
+			origin := nativePanelFrame(s).Origin
+			s.showPanel(0, driver.Bounds{}, driver.WindowPlaceDefault, driver.WindowAlignCenter)
+			// Nothing places it elsewhere, so it goes on to its frame.
+			s.stepPanelFrame(time.Now().Add(time.Second))
+			placed(t, s, origin)
+		})
+	})
+}
+
 func TestPanelFrameRepicksStationaryNativeHover(t *testing.T) {
 	events := make(chan driver.EventKind, 8)
 	withFramePanel(t, core.PanelOptions{Width: 6, Height: 100}, core.View{
@@ -254,7 +319,6 @@ func TestPanelFrameRepicksStationaryNativeHover(t *testing.T) {
 		// Same window-local point throughout: the left and bottom edges
 		// stay fixed. No test NSEvent or physical mouse movement is needed.
 		at := apple.CGPoint{X: 70, Y: 45}
-		s.testPointer = &at
 		var target *view
 		for _, v := range s.views {
 			if v != nil && v.viewProps().TestID == "panel-hover" {
@@ -266,6 +330,7 @@ func TestPanelFrameRepicksStationaryNativeHover(t *testing.T) {
 			t.Fatal("the panel's hover target did not mount")
 		}
 		s.showPanel(0, driver.Bounds{}, driver.WindowPlaceDefault, driver.WindowAlignCenter)
+		s.setTestPointer(at)
 		point := objc.Send[apple.CGPoint](s.window, sel("convertPointToScreen:"), at)
 		front := func() int {
 			return objc.Send[int](objc.ID(apple.Class("NSWindow")), sel("windowNumberAtPoint:belowWindowWithWindowNumber:"), point, 0)
@@ -288,6 +353,22 @@ func TestPanelFrameRepicksStationaryNativeHover(t *testing.T) {
 		if target.over || len(events) != 0 {
 			t.Fatal("covered panel hovered through the window above it")
 		}
+		// A test host's pointer reaches the panel whatever window, such as another app's or the lock screen, is above it (#5175).
+		s.test = &testWindow{}
+		s.pickHere()
+		if !target.over {
+			t.Fatal("a window above the panel took a test host's pointer")
+		}
+		s.test = nil
+		s.pickHere()
+		if target.over {
+			t.Fatal("covered panel stayed hovered by the pointer of the system")
+		}
+		if !panelTestPump(func() bool { return len(events) == 2 }, time.Second) {
+			t.Fatalf("the panel reported %d events, want an enter and a leave", len(events))
+		}
+		<-events
+		<-events
 		s.setWindowFrame(driver.WindowFrame{Width: 6})
 		cover.Send(sel("orderOut:"), objc.ID(0))
 		// AppKit can still route hits to a panel while it orders out.

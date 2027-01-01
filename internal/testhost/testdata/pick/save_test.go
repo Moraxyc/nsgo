@@ -96,3 +96,60 @@ func TestSaveFileAnswersTheApp(t *testing.T) {
 		}
 	}
 }
+
+// TestSetPickErrorReachesTheApp checks that the file, media, folder and save pickers fail with App.SetPickError's error headless and on desktop targets, without opening a system panel, and answer again without it (#6760).
+func TestSetPickErrorReachesTheApp(t *testing.T) {
+	skipOtherTargets(t)
+	var scope *core.Scope
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		scope = cx
+		return core.View{}
+	})
+	type result struct {
+		picker string
+		picked int
+		err    string
+	}
+	var answers []result
+	answer := func(picker string, picked int, err error) {
+		r := result{picker: picker, picked: picked}
+		if err != nil {
+			r.err = err.Error()
+		}
+		app.PostTest(func() { answers = append(answers, r) })
+	}
+	pickers := []struct {
+		name string
+		pick func()
+	}{
+		{"files", func() {
+			scope.PickFiles(core.PickFilesOptions{}, func(files []core.File, err error) { answer("files", len(files), err) })
+		}},
+		{"media", func() {
+			scope.PickMedia(core.PickMediaOptions{}, func(files []core.File, err error) { answer("media", len(files), err) })
+		}},
+		{"folders", func() {
+			scope.PickDirectories(core.PickDirectoriesOptions{}, func(dirs []core.Directory, err error) { answer("folders", len(dirs), err) })
+		}},
+		{"save", func() {
+			scope.SaveFile(core.SaveOptions{Name: "report.txt", Data: []byte("new")}, func(_ bool, path string, err error) { answer("save", len(path), err) })
+		}},
+	}
+	for _, message := range []string{"the picker failed", ""} {
+		app.SetPickError(nil)
+		if message != "" {
+			app.SetPickError(errors.New(message))
+		}
+		for _, p := range pickers {
+			answers = nil
+			app.Post(p.pick)
+			app.WaitUntil(5*time.Second, func() bool { return len(answers) > 0 })
+			if want := (result{picker: p.name, err: message}); len(answers) != 1 || answers[0] != want {
+				t.Errorf("answered %+v, want one %+v", answers, want)
+			}
+		}
+	}
+	if len(app.FilePicks) != 2 || len(app.MediaPicks) != 2 || len(app.DirectoryPicks) != 2 || len(app.Saves) != 2 {
+		t.Errorf("recorded %d file, %d media and %d folder picks and %d saves, want two each", len(app.FilePicks), len(app.MediaPicks), len(app.DirectoryPicks), len(app.Saves))
+	}
+}

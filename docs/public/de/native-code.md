@@ -38,7 +38,7 @@ core.Native{
 }
 ```
 
-Eine Komponente, deren eigene Steuerelemente den Tastaturfokus nehmen, etwa ein Textfeld, implementiert `core.NativeFocuser`. Mit gesetztem `Focusable` erreicht Tab das Element, und `Focus` erhält `core.NativeFocusForward`, `NativeFocusBackward` oder `NativeFocusProgrammatic` und meldet, ob es ein eigenes Steuerelement fokussiert hat. Das Element behält `OnFocus`, bis der Fokus die Views der Komponente verlässt; dann läuft `Blur`. Ihr erstes und letztes Steuerelement geben den Fokus mit `NativeContext.FocusNext` und `FocusPrevious` weiter. Bisher leiten macOS, Windows, Linux, iOS und Android ihn so.
+Eine Komponente, deren eigene Steuerelemente den Tastaturfokus nehmen, etwa ein Textfeld, implementiert `core.NativeFocuser`. Mit gesetztem `Focusable` erreicht Tab das Element, und `Focus` erhält `core.NativeFocusForward`, `NativeFocusBackward` oder `NativeFocusProgrammatic` und meldet, ob es ein eigenes Steuerelement fokussiert hat. Das Element behält `OnFocus`, bis der Fokus die Views der Komponente verlässt; dann läuft `Blur`. Ihr erstes und letztes Steuerelement geben den Fokus mit `NativeContext.FocusNext` und `FocusPrevious` weiter. Bisher leiten macOS, Windows, Linux, iOS, Android und das Web ihn so.
 
 ### Das Handle eines Fensters
 

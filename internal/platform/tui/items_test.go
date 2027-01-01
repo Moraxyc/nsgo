@@ -49,7 +49,7 @@ var unsupportedItems = map[string]string{
 		ItemPictureInPictureCommand ItemPointerLock ItemQuickLook
 		ItemQuitResponse ItemRecentFile ItemReleaseAwake ItemReleaseBackgroundTime ItemReleaseImage
 		ItemReleaseOffscreen ItemRequestReview ItemSaveFilePreflight
-		ItemSavePhoto ItemSavePreflightAnswer ItemScreen ItemSetLaunchAtLogin
+		ItemSavePhoto ItemSaveVideo ItemSavePreflightAnswer ItemScreen ItemSetLaunchAtLogin
 		ItemShader ItemShaderInput ItemShaderTransition ItemStatusBar
 		ItemSystemGestures ItemTaskProgress ItemTray ItemTrimMemory ItemVideo
 		ItemVideoSeek ItemWatchPointer ItemWeb ItemZoomTo`,

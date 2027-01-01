@@ -48,8 +48,8 @@ d.Save().SetDither(true).SetShadow(core.RGBA(0x1e1b4b, 0.1), 0, 20, 60).
 | --- | --- | --- | --- |
 | Linux | はい | はい | はい |
 | Apple プラットフォーム | はい | システムがすでに行います | はい |
-| Windows | いいえ | いいえ | はい |
-| Web | いいえ | ブラウザーによります | はい |
+| Windows | はい | はい | はい |
+| Web | はい | 半透明のもの（不透明はブラウザーによります） | はい |
 | Android、HarmonyOS、ミニプログラム | いいえ | いいえ | いいえ |
 
 - 単色は正確なままです。グラデーションやシェーダーが一定に保つ半透明の色は、最も近い 2 つの段階を交互にとることがあります。
@@ -79,16 +79,17 @@ d.DrawSVGIn(badge, 12, 12, 180, 60)
 
 ```go
 d.Node(core.CanvasNode{
-	ID:        "volume",
-	Bounds:    core.Bounds{Origin: core.Point{X: x, Y: y}, Size: core.Size{Width: w, Height: h}},
-	Role:      core.RoleAdjustable,
-	Label:     "Volume",
-	Hint:      "Swipe up or down to adjust",
-	Value:     level,
-	Min:       0,
-	Max:       100,
-	Step:      10,
-	ValueText: fmt.Sprintf("%.0f%%", level),
+	ID:          "volume",
+	Bounds:      core.Bounds{Origin: core.Point{X: x, Y: y}, Size: core.Size{Width: w, Height: h}},
+	Role:        core.RoleAdjustable,
+	Label:       "Volume",
+	Hint:        "Swipe up or down to adjust",
+	Value:       level,
+	Min:         0,
+	Max:         100,
+	Step:        10,
+	ValueText:   fmt.Sprintf("%.0f%%", level),
+	Orientation: core.AccessibilityVertical,
 })
 ```
 
@@ -162,6 +163,7 @@ core.Shader{
 ```
 
 - `RenderScale` はビューのピクセルの一辺あたりの割合（0 より大きく 1 以下）でフレームを描き、ボックスに引き伸ばします。グラデーションや雲のような柔らかい背景なら、半分のピクセルでも見た目は同じで、GPU の仕事は 4 分の 1 になります。
+- `FrameRate` は WGSL プログラムの `nsh.time` が 1 秒間に進む回数の上限を決め、ゆっくり動く背景の再描画を減らします。アニメーションの速さは変わらず、サイズ、uniform、画像の変更はすぐに描画されます。時間はディスプレイのフレームに合わせて進むため、60 Hz の画面で 24 を指定すると毎秒 20 回の描画になります。
 - キャンバスでもシェーダーを使えます。`d.DrawShader` は矩形を塗り、`d.SetShader` はそのあとに描く画像（距離場アトラスのグリフなど）を塗ります。
 
 ```go

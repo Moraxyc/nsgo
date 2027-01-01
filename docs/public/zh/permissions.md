@@ -101,7 +101,7 @@ cx.RequestPermission(core.PermissionTracking, func(s core.PermissionStatus) {
 
 ## 引导用户
 
-在 macOS 上，`desktop.GuidePermission` 打开系统设置，并在旁边显示一个小面板，里面放着应用，供用户拖进列表；从 macOS 27.3 起，面板改为说明列表的 + App 选择器，并复制应用路径供其使用。授权完成或用户关闭时结束：
+在 macOS 上，`desktop.GuidePermission` 打开系统设置，并在旁边显示一个小面板，里面放着应用，供用户拖进列表；从 macOS 27.3 起，面板改为说明如何点按列表的 + 添加应用。授权完成或用户关闭时结束：
 
 ```go
 stop := desktop.GuidePermission(cx, core.PermissionAccessibility, desktop.GuideOptions{}, func(s core.PermissionStatus) {

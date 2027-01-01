@@ -13,7 +13,7 @@ func TestRequestQuitDistinguishesSystemAndUser(t *testing.T) {
 	if target := nsgotest.Target(); target != "" && target != "macos" && target != "windows" && target != "linux" {
 		t.Skip("quit requests run on desktop targets")
 	}
-	var forced, canceled atomic.Bool
+	var forced, canceled, restart atomic.Bool
 	app := nsgotest.StartApp(t, func(cx *core.Scope) {
 		cx.SetMainView(func(*core.Scope) core.Node { return core.Text{Content: "Quit requests"} })
 		desktop.OnQuitRequest(cx, func(q *desktop.QuitRequest) {
@@ -21,15 +21,20 @@ func TestRequestQuitDistinguishesSystemAndUser(t *testing.T) {
 			q.Defer()(false)
 			forced.Store(q.Forced())
 			canceled.Store(q.Canceled())
+			restart.Store(q.Restart())
 		})
 	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS}))
 	app.RequestQuit(false)
-	if forced.Load() || !canceled.Load() || app.Quits != 0 {
-		t.Fatalf("user quit: forced=%v canceled=%v quits=%d", forced.Load(), canceled.Load(), app.Quits)
+	if forced.Load() || restart.Load() || !canceled.Load() || app.Quits != 0 {
+		t.Fatalf("user quit: forced=%v restart=%v canceled=%v quits=%d", forced.Load(), restart.Load(), canceled.Load(), app.Quits)
+	}
+	app.RequestRestart()
+	if forced.Load() || !restart.Load() || !canceled.Load() || app.Quits != 0 || app.Restarts != 0 {
+		t.Fatalf("restart: forced=%v restart=%v canceled=%v quits=%d restarts=%d", forced.Load(), restart.Load(), canceled.Load(), app.Quits, app.Restarts)
 	}
 	app.RequestQuit(true)
-	if !forced.Load() || canceled.Load() || app.Quits != 1 {
-		t.Fatalf("session quit: forced=%v canceled=%v quits=%d", forced.Load(), canceled.Load(), app.Quits)
+	if !forced.Load() || restart.Load() || canceled.Load() || app.Quits != 1 {
+		t.Fatalf("session quit: forced=%v restart=%v canceled=%v quits=%d", forced.Load(), restart.Load(), canceled.Load(), app.Quits)
 	}
 }
 

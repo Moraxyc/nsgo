@@ -99,3 +99,29 @@ func TestLinuxAudioSilenceBetweenPlaysIsNotAGap(t *testing.T) {
 		t.Fatal("the silence between plays is a gap, which a sink drops and which cuts the start of the next play")
 	}
 }
+
+// TestLinuxAudioMixerOutlivesALateSource holds the source's first buffer back past the mixer's timeouts, as a busy machine can: the mixer plays silence and goes on, where it would end its stream and leave the app without sound.
+func TestLinuxAudioMixerOutlivesALateSource(t *testing.T) {
+	requireAudio(t, loadSound())
+	pipeline, message := soundPipeline(soundMixerDesc("appsrc is-live=true format=time", "appsink name=output sync=false"))
+	if pipeline == 0 {
+		t.Fatalf("the mixer's pipeline did not open: %v", message)
+	}
+	defer gstObjectUnref(pipeline)
+	defer gstElementSetState(pipeline, gstStateNull)
+	sink := gstBinGetByName(pipeline, cstr("output"))
+	if sink == 0 {
+		t.Fatal("the mixer has no test output")
+	}
+	defer gstObjectUnref(sink)
+	if gstElementSetState(pipeline, gstStatePlaying) == gstStateChangeFail {
+		t.Fatal("the mixer did not start")
+	}
+	for i := range 5 {
+		sample := gstAppSinkTryPullSample(sink, uint64(5*time.Second))
+		if sample == 0 {
+			t.Fatalf("the mixer gave %d buffers of silence and no more; its stream ended: %v", i, gstAppSinkIsEOS(sink) != 0)
+		}
+		gstMiniObjectUnref(sample)
+	}
+}

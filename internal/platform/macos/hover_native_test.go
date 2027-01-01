@@ -131,6 +131,17 @@ func hoverEntersViewsInsidePressables(t *testing.T) {
 	if !pump(counts(2, 2, 2, 2)) {
 		report("hovering out")
 	}
+
+	// A press picks the views under the pointer before the first explicit hover on a test surface.
+	ts = &testSurface{s: ev.s, fixed: true}
+	ev.s.pickHit(icon.native, ev.s.native.Send(selSuperview), ts.windowPoint(at), false, false)
+	if !pump(counts(3, 2, 3, 2)) {
+		report("picking the icon")
+	}
+	hover(driver.Point{X: -1, Y: -1})
+	if !pump(counts(3, 3, 3, 3)) {
+		report("leaving after a press")
+	}
 }
 
 // A test's hover enters a view again that the window left since the last one, though the test hovered it then: a press elsewhere moves the test's pointer, and the window picks again from there when its content moves, as a sidebar a press opens moves it. The pointer coming back enters the view and its moves reach it.
@@ -223,7 +234,7 @@ func hoverEntersAViewThePickLeft(t *testing.T) {
 		report("hovering the stage")
 	}
 	// A press elsewhere leaves the test's pointer there, and the window picks from it when its content moves next.
-	*ev.s.testPointer = ts.windowPoint(middle(away))
+	ev.s.setTestPointer(ts.windowPoint(middle(away)))
 	ev.s.pickHere()
 	if stage.over {
 		t.Error("the pick left the stage hovered")

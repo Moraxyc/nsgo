@@ -12,7 +12,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
+
+	"github.com/ebitengine/purego/objc"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
 )
@@ -49,6 +53,43 @@ func TestNotificationCallsWaitForNoOne(t *testing.T) {
 	q.do(func() { done <- 4 })
 	if got := <-done; got != 4 {
 		t.Fatalf("call %d ran after the queue was empty", got)
+	}
+}
+
+// testBadges gets what a center of testBadgeCenter is told to show.
+var testBadges = make(chan int, 1)
+
+// testBadgeCenter makes a notification center that only sets badges. Its class registers once, however often the test runs.
+var testBadgeCenter = sync.OnceValue(func() objc.ID {
+	return objc.ID(RegisterClass("NsgoTestBadgeCenter", Class("NSObject"), nil, []objc.MethodDef{
+		{Cmd: sel("setBadgeCount:withCompletionHandler:"), Fn: func(_ objc.ID, _ objc.SEL, count int, _ objc.ID) { testBadges <- count }},
+	})).Send(sel("new"))
+})
+
+// The badge waits its turn behind a call that is stuck, and whoever sets it goes on at once.
+func TestCenterBadgeWaitsForNoOne(t *testing.T) {
+	real := notificationCenter()
+	notificationCenterVal = testBadgeCenter()
+	defer func() { notificationCenterVal = real }()
+
+	stuck := make(chan struct{})
+	notificationCalls.do(func() { <-stuck })
+	if !SetCenterBadge(3) {
+		t.Error("the center can set a badge, and SetCenterBadge says it cannot")
+	}
+	select {
+	case <-testBadges:
+		t.Error("the badge was set ahead of the call that is stuck")
+	default:
+	}
+	close(stuck)
+	select {
+	case got := <-testBadges:
+		if got != 3 {
+			t.Errorf("the badge is %d, want 3", got)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("the badge was never set")
 	}
 }
 

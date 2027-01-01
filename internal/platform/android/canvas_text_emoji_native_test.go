@@ -8,6 +8,8 @@ import (
 	"image"
 	"image/png"
 	"math"
+	"os/exec"
+	"strings"
 	"testing"
 	"time"
 
@@ -64,11 +66,18 @@ func TestTextRPCCanvasEmojiKeepsLetters(t *testing.T) {
 			setup: func(d *core.Drawing) { black(d); d.SetShadow(core.RGBA(0x2266cc, 0.8), 2, 2, 3) }},
 		{name: "emoji first", text: thumb + "  Go", emoji: thumb + " ", font: plain, setup: black},
 		{name: "right to left", text: "שלום  " + thumb, emoji: thumb + " ", font: plain, setup: black},
+		{name: "both directions", text: "אב Go  " + thumb, emoji: thumb + " ", font: plain, setup: black},
 		// A font whose © has color layers, and an outline too.
 		{name: "layered", text: "Go  ©", letters: "Go", font: layered, setup: black},
 		// An emoji the text font draws, in one color, whose ink at half alpha would show it drawn twice.
 		{name: "text style", text: "Go  ©", letters: "Go", font: plain, setup: half, gray: true},
 		{name: "layered stroke", text: "Go  ©", letters: "Go", font: layered, stroke: true, setup: stroked},
+	}
+	// Android 9 draws the layered font in one color.
+	if sdk, _ := exec.Command("/system/bin/getprop", "ro.build.version.sdk").Output(); strings.TrimSpace(string(sdk)) == "28" {
+		for i := range rows {
+			rows[i].gray = rows[i].gray || rows[i].font.Family == layeredFamily
+		}
 	}
 	ttf, err := canvastest.ColorFont(goregular.TTF, layeredFamily, '©')
 	if err != nil {

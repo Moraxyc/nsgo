@@ -183,6 +183,8 @@ func RasterizeDrawing(d *driver.Drawing, width, height, scale float64) uintptr {
 		math.IsNaN(width) || math.IsNaN(height) || math.IsInf(width, 0) || math.IsInf(height, 0) {
 		return 0
 	}
+	// A menu's icon can be the first thing an app draws.
+	ensureCanvas()
 	if scale <= 0 || math.IsNaN(scale) || math.IsInf(scale, 0) {
 		scale = 1
 	}

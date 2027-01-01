@@ -516,7 +516,7 @@ func (s *surface) presentDocuments(picker objc.ID, req documentRequest) {
 // directory; picking needs no permission.
 func (s *surface) pickFiles(r driver.FilesRequest, id uint32) {
 	picker := objc.ID(apple.Class("UIDocumentPickerViewController")).Send(selAlloc).
-		Send(sel("initForOpeningContentTypes:asCopy:"), apple.ContentTypes(r), true)
+		Send(sel("initForOpeningContentTypes:asCopy:"), apple.ContentTypes(r, false), true)
 	picker.Send(sel("setAllowsMultipleSelection:"), r.Limit > 1)
 	setDocumentStart(picker, r.Start)
 	s.presentDocuments(picker, documentRequest{id: id, limit: r.Limit})
@@ -579,17 +579,35 @@ func (s *surface) saveFile(r driver.SaveRequest, id uint32) {
 		s.engine.Dispatch(driver.Event{Kind: driver.EventFiles, Count: id, Text: driver.NoSavePreflight})
 		return
 	}
-	path, err := r.Stage(filepath.Join(os.TempDir(), "nsgo-save"))
-	if err != nil {
-		s.engine.Dispatch(driver.Event{Kind: driver.EventFiles, Count: id, Text: err.Error()})
+	present := func(path string, err error) {
+		if err != nil {
+			s.engine.Dispatch(driver.Event{Kind: driver.EventFiles, Count: id, Text: err.Error()})
+			return
+		}
+		urls := objc.ID(apple.Class("NSMutableArray")).Send(sel("array"))
+		urls.Send(sel("addObject:"), objc.ID(apple.Class("NSURL")).Send(sel("fileURLWithPath:"), apple.NSString(path)))
+		picker := objc.ID(apple.Class("UIDocumentPickerViewController")).Send(selAlloc).
+			Send(sel("initForExportingURLs:asCopy:"), urls, true)
+		setDocumentStart(picker, r.Start)
+		s.presentDocuments(picker, documentRequest{id: id, staged: filepath.Dir(path)})
+	}
+	if r.Opener != nil {
+		go func() {
+			path, err := r.Stage(filepath.Join(os.TempDir(), "nsgo-save"))
+			apple.OnMain(func() {
+				if s.window == 0 {
+					if path != "" {
+						os.RemoveAll(filepath.Dir(path))
+					}
+					return
+				}
+				present(path, err)
+			})
+		}()
 		return
 	}
-	urls := objc.ID(apple.Class("NSMutableArray")).Send(sel("array"))
-	urls.Send(sel("addObject:"), objc.ID(apple.Class("NSURL")).Send(sel("fileURLWithPath:"), apple.NSString(path)))
-	picker := objc.ID(apple.Class("UIDocumentPickerViewController")).Send(selAlloc).
-		Send(sel("initForExportingURLs:asCopy:"), urls, true)
-	setDocumentStart(picker, r.Start)
-	s.presentDocuments(picker, documentRequest{id: id, staged: filepath.Dir(path)})
+	path, err := r.Stage(filepath.Join(os.TempDir(), "nsgo-save"))
+	present(path, err)
 }
 
 // setAppearance shows a standalone app's windows, one a scene, and the system views in them, in a, or in the system's appearance: the app forces one for all its scenes.

@@ -212,11 +212,15 @@ func (w *window) closeStream(v *view) {
 	}
 	h.signals = kept
 	delete(w.natives, vd.stream)
-	gtkMediaStreamSetPlaying(vd.stream, 0)
 	if vd.player != nil {
+		// Detach and retire GstPlay before clearing GTK's playing flag so
+		// NsgoMediaStream's pause vfunc does not queue a late gst_play_pause
+		// onto the retiring player.
 		vd.player.close()
 		vd.player = nil
+		gtkMediaStreamSetPlaying(vd.stream, 0)
 	} else {
+		gtkMediaStreamSetPlaying(vd.stream, 0)
 		gtkMediaFileClear(vd.stream)
 	}
 	if vd.child != 0 {

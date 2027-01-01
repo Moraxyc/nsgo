@@ -66,7 +66,7 @@ var ariaOrientations = [...]string{
 
 // accessJSON encodes v's accessibility attributes for the render layer's ax
 // field, or nil when all attributes are empty/default.
-func accessJSON(kind driver.ViewKind, p *driver.ViewProps) []byte {
+func accessJSON(kind driver.ViewKind, p *driver.ViewProps, covered bool) []byte {
 	role := ariaRoles[p.Role]
 	grouped := p.Accessible == driver.AccessibleYes && kind != driver.KindText && kind != driver.KindInput
 	if role == "" && grouped {
@@ -120,8 +120,13 @@ func accessJSON(kind driver.ViewKind, p *driver.ViewProps) []byte {
 	if p.Invalid {
 		o.boolean("inv", true)
 	}
-	if p.ElementsHidden {
+	hidden := p.ElementsHidden || covered
+	if hidden {
 		o.boolean("hd", true)
+	}
+	if kind == driver.KindText && p.Accessible == driver.AccessibleNo && !hidden {
+		// Hide the drawn text alone; its attachment children stay reachable.
+		o.boolean("nt", true)
 	}
 	if checked != "" {
 		o.str("ck", checked)

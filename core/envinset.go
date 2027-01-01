@@ -89,7 +89,7 @@ func (t *Tree) readEnv(cx *Scope, n *node, styles ...*Style) {
 		}
 		if was := n.env.keyboard; was >= 0 && was != k && (keyboard || n.env.insets.Bottom != prevBottom) {
 			d := Untracked(cx, cx.Env().KeyboardDuration)
-			cx.AnimateLayout(LayoutAnimation{Update: &LayoutTransition{Curve: LayoutKeyboard, Duration: d}})
+			t.animateLayout(n, LayoutAnimation{Update: &LayoutTransition{Curve: LayoutKeyboard, Duration: d}})
 		}
 		n.env.keyboard = k
 	}

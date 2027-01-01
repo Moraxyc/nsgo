@@ -218,7 +218,7 @@ func (m *Manifest) Marshal() ([]byte, error) {
 	if err := m.validate(); err != nil {
 		return nil, err
 	}
-	var w writer
+	w := writer{b: make([]byte, 0, 1024)}
 	w.int("", "format", Format)
 	if m.Name != "" {
 		w.value("", "name", m.Name)
@@ -234,7 +234,7 @@ func (m *Manifest) Marshal() ([]byte, error) {
 			r.write(&w, "  - ", "    ")
 		}
 	}
-	return []byte(w.b.String()), nil
+	return w.b, nil
 }
 
 // write writes the release's fields, the first after first and the others after indent.
@@ -324,7 +324,7 @@ func (m *Manifest) validate() error {
 }
 
 func (r *Release) validate() error {
-	for _, s := range []string{r.Version, r.Build, r.Page, r.Channel} {
+	for _, s := range [4]string{r.Version, r.Build, r.Page, r.Channel} {
 		if !utf8.ValidString(s) {
 			return errors.New("text that is not UTF-8")
 		}
@@ -747,15 +747,15 @@ func Sign(signed []byte, have []Signature, keys ...updatekey.SecretKey) ([]byte,
 	if len(sigs) == 0 {
 		return slices.Clone(signed), nil
 	}
-	var w writer
-	w.b.Write(signed)
+	w := writer{b: make([]byte, 0, len(signed)+128*len(sigs)+16)}
+	w.b = append(w.b, signed...)
 	w.open("", "signatures")
 	for _, sig := range sigs {
 		w.value("  - ", "algorithm", string(sig.Algorithm))
 		w.value("    ", "key", sig.Key)
 		w.value("    ", "signature", base64.StdEncoding.EncodeToString(sig.Value))
 	}
-	return []byte(w.b.String()), nil
+	return w.b, nil
 }
 
 // Errors Verify returns.

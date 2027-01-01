@@ -75,30 +75,12 @@ func ReadAssetFile(ctx context.Context, root, name string) ([]byte, error) {
 // outside root, calling progress (when non-nil) as chunks are read with the
 // cumulative bytes loaded and the file's total size.
 func ReadAssetFileProgress(ctx context.Context, root, name string, progress func(loaded, total int64)) ([]byte, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if !ValidAssetPath(name) {
-		return nil, fmt.Errorf("invalid asset path %q", name)
-	}
-	dir, err := os.OpenRoot(root)
-	if err != nil {
-		return nil, err
-	}
-	defer dir.Close()
-	f, err := dir.Open(name)
+	f, size, err := openAssetFile(ctx, root, name)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("asset %q is not a regular file", name)
-	}
-	return readAssetContext(ctx, f, info.Size(), progress)
+	return readAssetContext(ctx, f, size, progress)
 }
 
 func readAssetContext(ctx context.Context, r io.Reader, total int64, progress func(loaded, total int64)) ([]byte, error) {
@@ -142,4 +124,33 @@ func readAssetContext(ctx context.Context, r io.Reader, total int64, progress fu
 			return nil, err
 		}
 	}
+}
+
+// openAssetFile opens a regular resource file and returns its size, without
+// following symlinks outside root.
+func openAssetFile(ctx context.Context, root, name string) (*os.File, int64, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+	if !ValidAssetPath(name) {
+		return nil, 0, fmt.Errorf("invalid asset path %q", name)
+	}
+	dir, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer dir.Close()
+	f, err := dir.Open(name)
+	if err != nil {
+		return nil, 0, err
+	}
+	info, err := f.Stat()
+	if err == nil && !info.Mode().IsRegular() {
+		err = fmt.Errorf("asset %q is not a regular file", name)
+	}
+	if err != nil {
+		f.Close()
+		return nil, 0, err
+	}
+	return f, info.Size(), nil
 }

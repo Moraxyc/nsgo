@@ -17,6 +17,12 @@ func TestSplit(t *testing.T) {
 		{"Mod + +", []string{"Mod"}, "+"},
 		{"ctrl+shift+left", []string{"ctrl", "shift"}, "left"},
 		{"mod+", []string{"mod"}, ""},
+		{" ", nil, ""},
+		{" + ", nil, "+"},
+		{" + + ", []string{""}, "+"},
+		{"mod + ", []string{"mod"}, ""},
+		{"Ctrl + Shift + Alt + K", []string{"Ctrl", "Shift", "Alt"}, "K"},
+		{"c t r l + s h i f t", []string{"ctrl"}, "shift"},
 	} {
 		mods, name := Split(c.in)
 		if !slices.Equal(mods, c.mods) || name != c.name {

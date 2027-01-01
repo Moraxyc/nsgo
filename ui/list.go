@@ -17,8 +17,9 @@ func NewSelection(cx *core.Scope, multiple bool) *Selection { return base.NewSel
 // ringed. Give it a height, or let it fill what the app sizes.
 type List struct {
 	Count func() int
-	// Key, Row, Selection, OnSelectionChange, OnActivate, TapSelects, RowLabel and Columns are base.List's.
+	// Key, RowType, Row, Selection, OnSelectionChange, OnActivate, TapSelects, RowLabel and Columns are base.List's.
 	Key               func(i int) any
+	RowType           func(i int) any
 	Row               func(cx *core.Scope, row core.ListRow) core.Node
 	Selection         *Selection
 	OnSelectionChange func(s *Selection)
@@ -38,6 +39,9 @@ type List struct {
 	// OnRefresh and Refreshing add pull to refresh, as core.Scroll's do.
 	OnRefresh  func()
 	Refreshing func() bool
+	// OnLoadMoreAtStart and LoadMoreAtStartThreshold are base.List's.
+	OnLoadMoreAtStart        func()
+	LoadMoreAtStartThreshold float32
 	// Label names the list for assistive technology.
 	Label     string
 	LabelFunc func() string
@@ -86,9 +90,9 @@ func (l List) Render(cx *core.Scope) core.Node {
 		size = RowHeight
 	}
 	label, labelFunc := textPair(l.Label, l.LabelFunc)
-	return base.List{Count: l.Count, Key: l.Key, Row: l.Row, Selection: l.Selection, OnSelectionChange: l.OnSelectionChange, OnActivate: l.OnActivate, TapSelects: l.TapSelects,
+	return base.List{Count: l.Count, Key: l.Key, RowType: l.RowType, Row: l.Row, Selection: l.Selection, OnSelectionChange: l.OnSelectionChange, OnActivate: l.OnActivate, TapSelects: l.TapSelects,
 		RowLabel: l.RowLabel, Columns: l.Columns, EstimatedSize: size, Gap: l.Gap, Header: l.Header, Footer: l.Footer, Empty: l.Empty,
-		OnLoadMore: l.OnLoadMore, OnRefresh: l.OnRefresh, Refreshing: l.Refreshing, Label: label, LabelFunc: labelFunc, Ref: l.Ref, TestID: l.TestID,
+		OnLoadMore: l.OnLoadMore, OnRefresh: l.OnRefresh, Refreshing: l.Refreshing, OnLoadMoreAtStart: l.OnLoadMoreAtStart, LoadMoreAtStartThreshold: l.LoadMoreAtStartThreshold, Label: label, LabelFunc: labelFunc, Ref: l.Ref, TestID: l.TestID,
 		Style:         mergeStyle(listBaseStyle, l.Style),
 		ListStyle:     mergeStyle(listPaddingStyle, l.ListStyle),
 		ListStyleFunc: l.ListStyleFunc,

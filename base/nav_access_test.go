@@ -5,7 +5,6 @@ import (
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/internal/driver"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
@@ -32,14 +31,6 @@ func TestTitledScreenExposesControls(t *testing.T) {
 	}, nsgotest.Environment(core.Environment{OS: core.OSIOS, HeaderHeight: 44, LargeHeaderHeight: 96}))
 	app.Press("id:open")
 
-	// UIKit reads a named plain view as one item, but traverses a semantic
-	// group. Model that distinction when walking from each button to the root.
-	leaf := func(v *nsgotest.View) bool {
-		p := v.Props
-		return p.Role != core.RoleGroup && p.Accessible != core.AccessibleNo &&
-			(p.Role != core.RoleNone || p.Label != "" || p.Accessible == core.AccessibleYes ||
-				v.Kind == nsgotest.KindText || v.Events.Has(driver.EventPress) || v.Events.Has(driver.EventLongPress))
-	}
 	check := func(title, back string) {
 		t.Helper()
 		app.Settle()
@@ -49,16 +40,10 @@ func TestTitledScreenExposesControls(t *testing.T) {
 		}
 		for _, id := range []string{"edit", "share"} {
 			button := app.Find("id:" + id)
-			if !leaf(button) {
-				t.Errorf("%s is not an accessibility element", id)
-			}
+			checkVoiceOverReaches(t, id, button)
 			insidePage := false
 			for p := button.Parent; p != nil; p = p.Parent {
 				insidePage = insidePage || p.ID == page.ID
-				if p.Style.Hidden || p.Props.ElementsHidden || leaf(p) {
-					t.Errorf("%s is hidden from VoiceOver by ancestor %q", id, p.Props.TestID)
-					break
-				}
 			}
 			if !insidePage {
 				t.Errorf("%s is outside its navigation page", id)

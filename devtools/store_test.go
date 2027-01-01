@@ -99,3 +99,95 @@ func TestCommitOriginScopeAndSurfaceMatching(t *testing.T) {
 		t.Fatal("graph 2 surface 0 must match active graph 2 surface 0")
 	}
 }
+
+func TestPanelStoreRingBuffersAndErrorCount(t *testing.T) {
+	ps := &panelStore{
+		cfg:       defaultConfig(),
+		state:     map[string]any{},
+		listeners: map[*panelListener]struct{}{},
+	}
+
+	// Fill past maxBufferedCommits and verify chronological order.
+	totalCommits := maxBufferedCommits + 37
+	for i := 1; i <= totalCommits; i++ {
+		ps.appendCommit(idev.CommitRecord{Graph: 1, Surface: i, Items: i})
+	}
+	commits := ps.commitsSnapshot()
+	if len(commits) != maxBufferedCommits {
+		t.Fatalf("len(commits) = %d, want %d", len(commits), maxBufferedCommits)
+	}
+	wantFirst := totalCommits - maxBufferedCommits + 1
+	for i, c := range commits {
+		if c.surface != wantFirst+i {
+			t.Fatalf("commits[%d].surface = %d, want %d", i, c.surface, wantFirst+i)
+		}
+	}
+
+	// Fill past maxBufferedLogs with mixed error/info levels and verify order + errorCount.
+	totalLogs := maxBufferedLogs + 73
+	for i := 1; i <= totalLogs; i++ {
+		lvl := LogInfo
+		if i%5 == 0 {
+			lvl = LogError
+		}
+		ps.appendLog(lvl, "msg")
+	}
+	logs := ps.logsSnapshot()
+	if len(logs) != maxBufferedLogs {
+		t.Fatalf("len(logs) = %d, want %d", len(logs), maxBufferedLogs)
+	}
+	wantErrs := 0
+	wantFirstID := uint64(totalLogs - maxBufferedLogs + 1)
+	for i, l := range logs {
+		if l.id != wantFirstID+uint64(i) {
+			t.Fatalf("logs[%d].id = %d, want %d", i, l.id, wantFirstID+uint64(i))
+		}
+		if l.level == LogError {
+			wantErrs++
+		}
+	}
+	if ps.errorCount != wantErrs {
+		t.Fatalf("errorCount = %d, want %d", ps.errorCount, wantErrs)
+	}
+}
+
+func BenchmarkPanelStoreAppendCommit(b *testing.B) {
+	ps := &panelStore{
+		cfg:       defaultConfig(),
+		state:     map[string]any{},
+		listeners: map[*panelListener]struct{}{},
+	}
+	for i := range maxBufferedCommits {
+		ps.appendCommit(idev.CommitRecord{Graph: 1, Surface: 0, Items: i})
+	}
+	rec := idev.CommitRecord{Graph: 1, Surface: 0, Items: 3, Took: time.Millisecond}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		ps.appendCommit(rec)
+	}
+}
+
+func BenchmarkPanelStoreAppendLog(b *testing.B) {
+	ps := &panelStore{
+		cfg:       defaultConfig(),
+		state:     map[string]any{},
+		listeners: map[*panelListener]struct{}{},
+	}
+	for i := range maxBufferedLogs {
+		lvl := LogInfo
+		if i%10 == 0 {
+			lvl = LogError
+		}
+		ps.appendLog(lvl, "log entry")
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := range b.N {
+		lvl := LogInfo
+		if i%10 == 0 {
+			lvl = LogError
+		}
+		ps.appendLog(lvl, "log entry")
+	}
+}

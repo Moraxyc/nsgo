@@ -80,6 +80,177 @@ func TestTouchGeometryFollowsNestedBoundTransforms(t *testing.T) {
 	}
 }
 
+func TestHitTestFollowsTransitioningClipPath(t *testing.T) {
+	h := &fakeHost{}
+	m := newMounter(h)
+	var now time.Duration
+	m.clock = func() time.Duration { return now }
+
+	full := driver.DefaultViewStyle
+	full.Effects = &driver.Effects{ClipPath: &driver.ClipPath{}}
+	m.mount(&driver.MountBatch{Root: 1, Items: []driver.MountItem{
+		{Kind: driver.ItemCreate, ID: 1, View: driver.KindView},
+		{Kind: driver.ItemCreate, ID: 2, View: driver.KindView},
+		{Kind: driver.ItemInsert, ID: 2, Parent: 1},
+		frame(1, 0, 0, 200, 200),
+		frame(2, 0, 0, 100, 100),
+		{Kind: driver.ItemViewStyle, ID: 2, ViewStyle: &full},
+		{Kind: driver.ItemEvents, ID: 2, Events: 1 << driver.EventPress},
+	}})
+	hit := func(x, y driver.Points) driver.NodeID {
+		if v := m.hitAt(driver.Point{X: x, Y: y}); v != nil {
+			return v.id
+		}
+		return 0
+	}
+
+	// Shrink the clip from [0, 100) to [0, 20) over 1s.
+	narrow := driver.DefaultViewStyle
+	narrow.Transition = driver.Transition{Duration: time.Second, Easing: driver.Linear}
+	narrow.Effects = &driver.Effects{ClipPath: &driver.ClipPath{Insets: driver.Edges{Right: 80}}}
+	m.mount(&driver.MountBatch{Items: []driver.MountItem{{Kind: driver.ItemViewStyle, ID: 2, ViewStyle: &narrow}}})
+
+	if got := hit(75, 50); got != 2 {
+		t.Fatalf("shrink start hit(75,50) = %d, want 2", got)
+	}
+	now = 500 * time.Millisecond
+	if got := hit(45, 50); got != 2 {
+		t.Fatalf("shrink halfway hit(45,50) = %d, want 2", got)
+	}
+	if got := hit(75, 50); got != 1 {
+		t.Fatalf("shrink halfway hit(75,50) = %d, want 1", got)
+	}
+	now = time.Second
+	if got := hit(45, 50); got != 1 {
+		t.Fatalf("shrink settled hit(45,50) = %d, want 1", got)
+	}
+	if got := hit(10, 50); got != 2 {
+		t.Fatalf("shrink settled hit(10,50) = %d, want 2", got)
+	}
+
+	// Grow the clip from [0, 20) back to [0, 100) over 1s.
+	grown := driver.DefaultViewStyle
+	grown.Transition = driver.Transition{Duration: time.Second, Easing: driver.Linear}
+	grown.Effects = &driver.Effects{ClipPath: &driver.ClipPath{}}
+	m.mount(&driver.MountBatch{Items: []driver.MountItem{{Kind: driver.ItemViewStyle, ID: 2, ViewStyle: &grown}}})
+
+	if got := hit(45, 50); got != 1 {
+		t.Fatalf("grow start hit(45,50) = %d, want 1", got)
+	}
+	now = 1500 * time.Millisecond
+	if got := hit(45, 50); got != 2 {
+		t.Fatalf("grow halfway hit(45,50) = %d, want 2", got)
+	}
+	if got := hit(75, 50); got != 1 {
+		t.Fatalf("grow halfway hit(75,50) = %d, want 1", got)
+	}
+	now = 2 * time.Second
+	if got := hit(75, 50); got != 2 {
+		t.Fatalf("grow settled hit(75,50) = %d, want 2", got)
+	}
+}
+
+func TestTouchAndPressFollowTransitioningTransformAndOpacity(t *testing.T) {
+	h := &fakeHost{}
+	m := newMounter(h)
+	var now time.Duration
+	m.clock = func() time.Duration { return now }
+
+	base := driver.DefaultViewStyle
+	m.mount(&driver.MountBatch{Root: 1, Items: []driver.MountItem{
+		{Kind: driver.ItemCreate, ID: 1, View: driver.KindView},
+		{Kind: driver.ItemCreate, ID: 2, View: driver.KindView},
+		{Kind: driver.ItemInsert, ID: 2, Parent: 1},
+		frame(1, 0, 0, 300, 200),
+		frame(2, 0, 0, 60, 60),
+		{Kind: driver.ItemViewStyle, ID: 2, ViewStyle: &base},
+		{Kind: driver.ItemEvents, ID: 1, Events: 1 << driver.EventTouch},
+		{Kind: driver.ItemEvents, ID: 2, Events: (1 << driver.EventPress) | (1 << driver.EventTouch)},
+	}})
+	hit := func(x, y driver.Points) driver.NodeID {
+		if v := m.hitAt(driver.Point{X: x, Y: y}); v != nil {
+			return v.id
+		}
+		return 0
+	}
+	tap := func(x, y driver.Points) (driver.NodeID, driver.Point) {
+		h.events = nil
+		pt := driver.Point{X: x, Y: y}
+		target := m.hitAt(pt)
+		if target == nil {
+			return 0, driver.Point{}
+		}
+		m.press(target.id, driver.EventPress, pt)
+		for _, ev := range h.events {
+			if ev.Kind == driver.EventPress {
+				return ev.ID, ev.Point
+			}
+		}
+		return target.id, driver.Point{}
+	}
+	seq := 0
+	touchLocal := func(x, y driver.Points) (driver.NodeID, driver.Point) {
+		h.events = nil
+		f := []finger{{id: 0, page: driver.Point{X: x, Y: y}}}
+		seq++
+		m.touch(1, seq, driver.GestureBegan, f, f, now)
+		seq++
+		m.touch(1, seq, driver.GestureEnded, f, nil, now)
+		for _, ev := range h.events {
+			if ev.Kind == driver.EventTouch && ev.Phase == driver.GestureBegan && ev.TouchGeometry != nil {
+				target := ev.TouchGeometry.Targets[0]
+				if pts := ev.TouchGeometry.Positions[2]; len(pts) > 0 {
+					return target, pts[0]
+				}
+				return target, driver.Point{}
+			}
+		}
+		return 0, driver.Point{}
+	}
+
+	// Move view 2 from TranslateX=0 to 120 over 1s.
+	shifted := driver.DefaultViewStyle
+	shifted.Transition = driver.Transition{Duration: time.Second, Easing: driver.Linear}
+	shifted.Transform = driver.Transform{TranslateX: 120}
+	m.mount(&driver.MountBatch{Items: []driver.MountItem{{Kind: driver.ItemViewStyle, ID: 2, ViewStyle: &shifted}}})
+
+	now = 500 * time.Millisecond
+	if got := hit(30, 30); got != 1 {
+		t.Fatalf("transform halfway hit(30,30) = %d, want 1", got)
+	}
+	if id, local := tap(85, 30); id != 2 || !nearPoint(local, driver.Point{X: 25, Y: 30}) {
+		t.Fatalf("transform halfway tap(85,30) = %d, %v, want 2, (25,30)", id, local)
+	}
+	if target, local := touchLocal(85, 30); target != 2 || !nearPoint(local, driver.Point{X: 25, Y: 30}) {
+		t.Fatalf("transform halfway touch(85,30) = %d, %v, want 2, (25,30)", target, local)
+	}
+
+	now = time.Second
+	if got := hit(85, 30); got != 1 {
+		t.Fatalf("transform settled hit(85,30) = %d, want 1", got)
+	}
+	if id, local := tap(150, 30); id != 2 || !nearPoint(local, driver.Point{X: 30, Y: 30}) {
+		t.Fatalf("transform settled tap(150,30) = %d, %v, want 2, (30,30)", id, local)
+	}
+	if target, local := touchLocal(150, 30); target != 2 || !nearPoint(local, driver.Point{X: 30, Y: 30}) {
+		t.Fatalf("transform settled touch(150,30) = %d, %v, want 2, (30,30)", target, local)
+	}
+
+	// Fade view 2 from opacity 1 to 0 over 1s at TranslateX=120.
+	faded := shifted
+	faded.Opacity = 0
+	m.mount(&driver.MountBatch{Items: []driver.MountItem{{Kind: driver.ItemViewStyle, ID: 2, ViewStyle: &faded}}})
+
+	now = 1500 * time.Millisecond
+	if got := hit(150, 30); got != 2 {
+		t.Fatalf("opacity halfway hit(150,30) = %d, want 2", got)
+	}
+	now = 2 * time.Second
+	if got := hit(150, 30); got != 1 {
+		t.Fatalf("opacity settled hit(150,30) = %d, want 1", got)
+	}
+}
+
 func TestTouchGeometryMultiTouchScrollStickyAndBlockNative(t *testing.T) {
 	h := &fakeHost{}
 	m := newMounter(h)
@@ -403,22 +574,18 @@ func TestPointerKeyframeFillDelayReinsertAndAppear(t *testing.T) {
 		})
 	}
 
-	// LayoutAnimation.Create (LayoutScale) and ModalSlide also run via op "ka" in the render layer.
+	// An insert's transition (LayoutScale) and ModalSlide also run via op "ka" in the render layer.
 	h := &fakeHost{}
 	m := newMounter(h)
 	clock := 10 * time.Millisecond
 	m.clock = func() time.Duration { return clock }
+	m.mount(&driver.MountBatch{Root: 1, Items: []driver.MountItem{{Kind: driver.ItemCreate, ID: 1, View: driver.KindView}, frame(1, 0, 0, 300, 300)}})
 	m.mount(&driver.MountBatch{
 		Root: 1,
-		LayoutAnimation: &driver.LayoutAnimation{
-			Create: &driver.LayoutTransition{Property: driver.LayoutScale, Duration: 200 * time.Millisecond},
-		},
 		Items: []driver.MountItem{
-			{Kind: driver.ItemCreate, ID: 1, View: driver.KindView},
 			{Kind: driver.ItemCreate, ID: 2, View: driver.KindView},
-			frame(1, 0, 0, 300, 300),
 			frame(2, 50, 50, 100, 100),
-			{Kind: driver.ItemInsert, ID: 2, Parent: 1},
+			{Kind: driver.ItemInsert, ID: 2, Parent: 1, Payload: &driver.LayoutTransition{Property: driver.LayoutScale, Duration: 200 * time.Millisecond}},
 		},
 	})
 	// At start (scale 0), the collapsed view cannot be hit.

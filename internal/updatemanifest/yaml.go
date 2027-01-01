@@ -1,6 +1,7 @@
 package updatemanifest
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"strconv"
@@ -72,19 +73,32 @@ func parseYAML(data []byte) (*node, error) {
 	if len(data) == 0 || data[len(data)-1] != '\n' {
 		return nil, errors.New("does not end with a line feed")
 	}
-	p := &parser{data: data}
+	body := data[:len(data)-1]
+	lineCount := bytes.Count(body, []byte{'\n'}) + 1
+	p := &parser{
+		data:    data,
+		lines:   make([]string, 0, lineCount),
+		offsets: make([]int, 0, lineCount),
+	}
+	s := string(body)
 	off := 0
-	for line := range strings.SplitSeq(string(data[:len(data)-1]), "\n") {
+	for {
+		nl := strings.IndexByte(s[off:], '\n')
+		var line string
+		if nl < 0 {
+			line = s[off:]
+		} else {
+			line = s[off : off+nl]
+		}
+		if err := checkPrintableLine(line, len(p.lines)+1); err != nil {
+			return nil, err
+		}
 		p.lines = append(p.lines, line)
 		p.offsets = append(p.offsets, off)
-		off += len(line) + 1
-	}
-	for i, line := range p.lines {
-		for _, r := range line {
-			if !printable(r) && r != '\t' {
-				return nil, &syntaxError{i + 1, fmt.Sprintf("character %U", r)}
-			}
+		if nl < 0 {
+			break
 		}
+		off += nl + 1
 	}
 	root, err := p.mapping(0, 0, 1)
 	if err != nil {
@@ -96,13 +110,36 @@ func parseYAML(data []byte) (*node, error) {
 	return root, nil
 }
 
+func checkPrintableLine(line string, lineNum int) error {
+	for i := 0; i < len(line); {
+		c := line[i]
+		if c < utf8.RuneSelf {
+			if (c < 0x20 && c != '\t') || c == 0x7f {
+				return &syntaxError{lineNum, fmt.Sprintf("character %U", rune(c))}
+			}
+			i++
+			continue
+		}
+		r, sz := utf8.DecodeRuneInString(line[i:])
+		if !printable(r) {
+			return &syntaxError{lineNum, fmt.Sprintf("character %U", r)}
+		}
+		i += sz
+	}
+	return nil
+}
+
 func (p *parser) errorf(format string, args ...any) error {
 	return &syntaxError{p.i + 1, fmt.Sprintf(format, args...)}
 }
 
 // indent counts line's leading spaces.
 func indent(line string) int {
-	return len(line) - len(strings.TrimLeft(line, " "))
+	i := 0
+	for i < len(line) && line[i] == ' ' {
+		i++
+	}
+	return i
 }
 
 // mapping reads a block mapping whose keys are at column col. Its first key is at first on the current line, which a sequence item's "- " may precede.
@@ -261,7 +298,8 @@ func validKey(key string) bool {
 	if key == "" || !(key[0] >= 'a' && key[0] <= 'z' || key[0] >= 'A' && key[0] <= 'Z') || specialWord(key) {
 		return false
 	}
-	for _, c := range []byte(key) {
+	for i := 1; i < len(key); i++ {
+		c := key[i]
 		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
 			return false
 		}
@@ -274,8 +312,10 @@ func plainString(s string) bool {
 	if s == "" || !(s[0] >= 'a' && s[0] <= 'z' || s[0] >= 'A' && s[0] <= 'Z') || specialWord(s) {
 		return false
 	}
-	for _, c := range []byte(s) {
-		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("._/+=-", c) >= 0) {
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
+			c == '.' || c == '_' || c == '/' || c == '+' || c == '=' || c == '-') {
 			return false
 		}
 	}
@@ -287,8 +327,8 @@ func plainInt(s string) bool {
 	if s == "" || len(s) > 18 || (s[0] == '0' && len(s) > 1) {
 		return false
 	}
-	for _, c := range []byte(s) {
-		if c < '0' || c > '9' {
+	for i := range len(s) {
+		if s[i] < '0' || s[i] > '9' {
 			return false
 		}
 	}
@@ -297,7 +337,18 @@ func plainInt(s string) bool {
 
 // specialWord reports whether YAML reads s as a boolean or null.
 func specialWord(s string) bool {
-	switch strings.ToLower(s) {
+	if len(s) == 0 || len(s) > 5 {
+		return false
+	}
+	var low [5]byte
+	for i := range len(s) {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		low[i] = c
+	}
+	switch string(low[:len(s)]) {
 	case "y", "n", "yes", "no", "on", "off", "true", "false", "null":
 		return true
 	}
@@ -319,16 +370,32 @@ func printable(r rune) bool {
 
 // unquote reads a double-quoted scalar that is all of text.
 func unquote(text string) (string, error) {
+	// Fast path for double-quoted strings with no escapes or tabs.
+	if len(text) >= 2 && text[len(text)-1] == '"' {
+		inner := text[1 : len(text)-1]
+		simple := true
+		for i := range len(inner) {
+			c := inner[i]
+			if c == '"' || c == '\\' || c == '\t' {
+				simple = false
+				break
+			}
+		}
+		if simple {
+			return inner, nil
+		}
+	}
 	var b strings.Builder
+	b.Grow(len(text))
 	for i := 1; i < len(text); {
-		r, size := utf8.DecodeRuneInString(text[i:])
-		switch {
-		case r == '"':
+		c := text[i]
+		switch c {
+		case '"':
 			if i+1 != len(text) {
 				return "", errors.New("text after a quoted string")
 			}
 			return b.String(), nil
-		case r == '\\':
+		case '\\':
 			if i+1 == len(text) {
 				return "", errors.New("unterminated quoted string")
 			}
@@ -361,90 +428,175 @@ func unquote(text string) (string, error) {
 			default:
 				return "", fmt.Errorf("escape \\%c", text[i+1])
 			}
-		case r == '\t':
+		case '\t':
 			return "", errors.New("a tab in a quoted string")
 		default:
-			b.WriteString(text[i : i+size])
-			i += size
+			start := i
+			i++
+			for i < len(text) {
+				d := text[i]
+				if d == '"' || d == '\\' || d == '\t' {
+					break
+				}
+				i++
+			}
+			b.WriteString(text[start:i])
 		}
 	}
 	return "", errors.New("unterminated quoted string")
 }
 
-// quote writes s as a scalar: plain if it can be, else double-quoted.
-func quote(s string) string {
+// appendQuoted appends s as a scalar (plain if it can be, else double-quoted) to dst.
+func appendQuoted(dst []byte, s string) []byte {
 	if plainString(s) {
-		return s
+		return append(dst, s...)
 	}
-	var b strings.Builder
-	b.WriteByte('"')
-	for _, r := range s {
-		switch {
-		case r == '"' || r == '\\':
-			b.WriteByte('\\')
-			b.WriteRune(r)
-		case r == '\n':
-			b.WriteString(`\n`)
-		case r == '\t':
-			b.WriteString(`\t`)
-		case !printable(r):
-			fmt.Fprintf(&b, `\u%04x`, r)
-		default:
-			b.WriteRune(r)
-		}
-	}
-	b.WriteByte('"')
-	return b.String()
-}
-
-// literalLines splits s into the lines of a |- block, if it can be one: text of several lines whose first starts with neither a space nor a tab, none starting with a tab, of spaces alone or ending in one, and all printable.
-func literalLines(s string) ([]string, bool) {
-	if !strings.Contains(s, "\n") || !utf8.ValidString(s) {
-		return nil, false
-	}
-	lines := strings.Split(s, "\n")
-	if lines[0] == "" || lines[len(lines)-1] == "" || lines[0][0] == ' ' {
-		return nil, false
-	}
-	for _, line := range lines {
-		if line == "" {
+	dst = append(dst, '"')
+	start := 0
+	for i := 0; i < len(s); {
+		c := s[i]
+		if c < utf8.RuneSelf {
+			if c >= 0x20 && c < 0x7f && c != '"' && c != '\\' {
+				i++
+				continue
+			}
+			dst = append(dst, s[start:i]...)
+			switch c {
+			case '"', '\\':
+				dst = append(dst, '\\', c)
+			case '\n':
+				dst = append(dst, '\\', 'n')
+			case '\t':
+				dst = append(dst, '\\', 't')
+			default:
+				dst = appendHexEscape(dst, rune(c))
+			}
+			i++
+			start = i
 			continue
 		}
-		if line[0] == '\t' || strings.TrimLeft(line, " \t") == "" || strings.HasSuffix(line, " ") || strings.HasSuffix(line, "\t") {
-			return nil, false
+		r, sz := utf8.DecodeRuneInString(s[i:])
+		if printable(r) {
+			i += sz
+			continue
 		}
-		for _, r := range line {
-			if !printable(r) && r != '\t' {
-				return nil, false
-			}
-		}
+		dst = append(dst, s[start:i]...)
+		dst = appendHexEscape(dst, r)
+		i += sz
+		start = i
 	}
-	return lines, true
+	dst = append(dst, s[start:]...)
+	return append(dst, '"')
 }
 
+func appendHexEscape(dst []byte, r rune) []byte {
+	const hex = "0123456789abcdef"
+	if r <= 0xffff {
+		return append(dst, '\\', 'u',
+			hex[(r>>12)&0xf], hex[(r>>8)&0xf], hex[(r>>4)&0xf], hex[r&0xf])
+	}
+	return fmt.Appendf(dst, `\u%04x`, r)
+}
+
+// canWriteLiteral reports whether s can be written as a |- literal block: text of several lines whose first starts with neither a space nor a tab, none starting with a tab, of spaces alone or ending in one, and all printable.
+func canWriteLiteral(s string) bool {
+	if strings.IndexByte(s, '\n') < 0 || !utf8.ValidString(s) {
+		return false
+	}
+	if s[0] == '\n' || s[len(s)-1] == '\n' || s[0] == ' ' {
+		return false
+	}
+	for rest := s; ; {
+		line, after, hasNL := strings.Cut(rest, "\n")
+		if line != "" {
+			if line[0] == '\t' || line[len(line)-1] == ' ' || line[len(line)-1] == '\t' {
+				return false
+			}
+			allSpace := true
+			for i := 0; i < len(line); {
+				c := line[i]
+				if c < utf8.RuneSelf {
+					if c != ' ' && c != '\t' {
+						allSpace = false
+					}
+					if (c < 0x20 && c != '\t') || c == 0x7f {
+						return false
+					}
+					i++
+					continue
+				}
+				allSpace = false
+				r, sz := utf8.DecodeRuneInString(line[i:])
+				if !printable(r) {
+					return false
+				}
+				i += sz
+			}
+			if allSpace {
+				return false
+			}
+		}
+		if !hasNL {
+			break
+		}
+		rest = after
+	}
+	return true
+}
+
+const spaces32 = "                                "
+
 // writer writes a document of the subset.
-type writer struct{ b strings.Builder }
+type writer struct{ b []byte }
+
+func (w *writer) writeSpaces(n int) {
+	for n > len(spaces32) {
+		w.b = append(w.b, spaces32...)
+		n -= len(spaces32)
+	}
+	if n > 0 {
+		w.b = append(w.b, spaces32[:n]...)
+	}
+}
 
 // value writes key's scalar on a line at indent, after prefix ("- " for a sequence item's first key, else spaces).
 func (w *writer) value(prefix, key, value string) {
-	if lines, ok := literalLines(value); ok {
-		w.b.WriteString(prefix + key + ": |-\n")
-		pad := strings.Repeat(" ", len(prefix)+2)
-		for _, line := range lines {
+	if canWriteLiteral(value) {
+		w.b = append(w.b, prefix...)
+		w.b = append(w.b, key...)
+		w.b = append(w.b, ": |-\n"...)
+		pad := len(prefix) + 2
+		for rest := value; ; {
+			line, after, hasNL := strings.Cut(rest, "\n")
 			if line != "" {
-				w.b.WriteString(pad + line)
+				w.writeSpaces(pad)
+				w.b = append(w.b, line...)
 			}
-			w.b.WriteByte('\n')
+			w.b = append(w.b, '\n')
+			if !hasNL {
+				break
+			}
+			rest = after
 		}
 		return
 	}
-	w.b.WriteString(prefix + key + ": " + quote(value) + "\n")
+	w.b = append(w.b, prefix...)
+	w.b = append(w.b, key...)
+	w.b = append(w.b, ": "...)
+	w.b = appendQuoted(w.b, value)
+	w.b = append(w.b, '\n')
 }
 
 func (w *writer) int(prefix, key string, v int64) {
-	w.b.WriteString(prefix + key + ": " + strconv.FormatInt(v, 10) + "\n")
+	w.b = append(w.b, prefix...)
+	w.b = append(w.b, key...)
+	w.b = append(w.b, ": "...)
+	w.b = strconv.AppendInt(w.b, v, 10)
+	w.b = append(w.b, '\n')
 }
 
 func (w *writer) open(prefix, key string) {
-	w.b.WriteString(prefix + key + ":\n")
+	w.b = append(w.b, prefix...)
+	w.b = append(w.b, key...)
+	w.b = append(w.b, ":\n"...)
 }

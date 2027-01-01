@@ -15,16 +15,30 @@ func (t *Tree) focusModal(n *node) {
 	h.focusing = true
 	n.owner.Post(func() {
 		h.focusing = false
-		if n.deleted || t.activeModalHost() != n || n.holds(t.effectiveFocus()) ||
-			n.holds(t.focusAsked) && takesAskedFocus(t.focusAsked) {
-			return
-		}
-		if stops := t.focusStopsFrom(n); len(stops) > 0 {
-			t.focusNoReveal = stops[0].n
-			t.command(driver.ItemFocus, stops[0].n)
-			t.modalFocus = stops[0].n
+		if !n.deleted && t.activeModalHost() == n {
+			t.focusOpened(n)
 		}
 	})
+}
+
+// focusOpened gives n, which the app opened, the focus at its first control, unless it has the focus or the app asked for one in it, and reports whether it did.
+func (t *Tree) focusOpened(n *node) bool {
+	if n.holds(t.effectiveFocus()) || n.holds(t.focusAsked) && takesAskedFocus(t.focusAsked) {
+		return false
+	}
+	return t.focusFirst(n)
+}
+
+// focusFirst focuses n's first enabled Tab stop as the app does, not the keyboard: it shows only after a key, scrolls nothing and shows no tooltip.
+func (t *Tree) focusFirst(n *node) bool {
+	stops := t.focusStopsFrom(n)
+	if len(stops) == 0 {
+		return false
+	}
+	t.focusNoReveal = stops[0].n
+	t.command(driver.ItemFocus, stops[0].n)
+	t.modalFocus = stops[0].n
+	return true
 }
 
 // modalFocusBack is a view the app asked to focus in the commit that opened a modal over it.

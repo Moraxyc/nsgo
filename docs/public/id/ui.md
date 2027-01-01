@@ -20,7 +20,7 @@ func Root(cx *core.Scope) core.Node {
 
 - `Touch` membuat tombol setinggi 40, 44, dan 48 poin, field setinggi tombol bawaan, dan baris formulir minimal 48 poin. `ui.TouchAuto` menerapkannya di layar sentuh, di browser ponsel juga.
 - `Compact` membuka dialog, menu, dan pemilih sebagai sheet dari bawah. `ui.CompactAuto` menerapkannya selama jendela lebih sempit dari 600 poin.
-- `System` menampilkan switch milik platform. `ui.SystemAuto` menerapkannya di macOS dan iOS; `ui.SystemOn` menambahkan Android.
+- `System` menampilkan switch milik platform. `ui.SystemAuto` menerapkannya di macOS dan iOS; `ui.SystemOn` menambahkan Android. Di iOS, tombol, menu, pilihan, tab tersegmen, bilah kemajuan, pengukur, dan spinner juga milik UIKit, dengan Liquid Glass sejak iOS 26, `ui.FormList` adalah tabelnya ([halaman berisi baris](forms.md#halaman-berisi-baris)), dan bagian formulir di tempat lain memakai ukuran sistem; kontrol yang meminta hal yang tidak dimiliki UIKit, seperti pilihan dengan pencarian, tetap bertampilan ui. `Symbol` di samping `Icon` menamai SF Symbol yang ditampilkan di sana sebagai gantinya, seperti `ui.Button{Icon: lucide.Share, Symbol: "square.and.arrow.up"}`.
 - Tiap cara mati sampai diatur; `ui.TouchOn` dan `ui.CompactOn` menerapkannya di setiap perangkat. `SetAdapt` yang lebih dalam berlaku untuk subtree-nya; untuk mengubah satu cara, ubah `ui.AdaptOf(cx)`.
 
 ## Aksi

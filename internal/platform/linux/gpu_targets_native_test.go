@@ -3,6 +3,7 @@
 package linux
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
@@ -21,7 +22,7 @@ func TestLinuxOpenGLColorTargetsKeepTheirOwnState(t *testing.T) {
 	}{{"opengl", false}, {"opengles", true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			var events []*driver.GPUEvent
-			h, err := newGPUHeadlessWithOptions(driver.GPUViewConfig{SampleCount: 1}, 4, 4, func(ev *driver.GPUEvent) { events = append(events, ev) }, headlessOptions{allowSoftware: true, forceES: tc.forceES})
+			h, err := newAnyGPUHeadless(driver.GPUViewConfig{SampleCount: 1}, 4, 4, func(ev *driver.GPUEvent) { events = append(events, ev) }, tc.forceES)
 			if err != nil {
 				t.Skipf("EGL context unavailable: %v", err)
 			}
@@ -51,7 +52,7 @@ func TestLinuxOpenGLFloatTexturesKeepTheirBits(t *testing.T) {
 	}{{"opengl", false}, {"opengles", true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			var events []*driver.GPUEvent
-			h, err := newGPUHeadlessWithOptions(driver.GPUViewConfig{SampleCount: 1}, 4, 4, func(ev *driver.GPUEvent) { events = append(events, ev) }, headlessOptions{allowSoftware: true, forceES: tc.forceES})
+			h, err := newAnyGPUHeadless(driver.GPUViewConfig{SampleCount: 1}, 4, 4, func(ev *driver.GPUEvent) { events = append(events, ev) }, tc.forceES)
 			if err != nil {
 				t.Skipf("EGL context unavailable: %v", err)
 			}
@@ -61,6 +62,34 @@ func TestLinuxOpenGLFloatTexturesKeepTheirBits(t *testing.T) {
 			h.Submit(testhost.FloatCopyFrame(ready.Generation, ready.Features, driver.GPUShaderStage{IR: prog.IR}))
 			h.Wait()
 			if err := testhost.CheckFloatCopies(ready.Features, events); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}
+
+func TestLinuxOpenGLSamplesTexels(t *testing.T) {
+	prog, err := wgsl.CompilePipeline(testhost.GPUTexelsWGSL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		forceES bool
+	}{{"opengl", false}, {"opengles", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			var events []*driver.GPUEvent
+			h, err := newAnyGPUHeadless(driver.GPUViewConfig{SampleCount: 1}, 4, 4, func(ev *driver.GPUEvent) { events = append(events, ev) }, tc.forceES)
+			if err != nil {
+				t.Skipf("EGL context unavailable: %v", err)
+			}
+			defer h.Release()
+			ready := h.Ready()
+			cases := testhost.SupportedGPUTexels(t.Logf, ready.Features, slices.Concat(testhost.GPUChannelBlocks(), testhost.GPU16BitTexels()))
+			t.Logf("%s, %d formats", ready.Adapter.Description, len(cases))
+			h.Submit(testhost.GPUTexelsFrame(ready.Generation, cases, driver.GPUShaderStage{IR: prog.IR}))
+			h.Wait()
+			if err := testhost.CheckGPUTexels(cases, events); err != nil {
 				t.Error(err)
 			}
 		})
@@ -78,7 +107,7 @@ func TestLinuxOpenGLDrawsAddTheirBases(t *testing.T) {
 	}{{"opengl", false}, {"opengles", true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			var events []*driver.GPUEvent
-			h, err := newGPUHeadlessWithOptions(driver.GPUViewConfig{SampleCount: 1}, 4, 4, func(ev *driver.GPUEvent) { events = append(events, ev) }, headlessOptions{allowSoftware: true, forceES: tc.forceES})
+			h, err := newAnyGPUHeadless(driver.GPUViewConfig{SampleCount: 1}, 4, 4, func(ev *driver.GPUEvent) { events = append(events, ev) }, tc.forceES)
 			if err != nil {
 				t.Skipf("EGL context unavailable: %v", err)
 			}

@@ -302,6 +302,13 @@ func cloneWidgetEntries(entries []widget.Entry) []widget.Entry {
 			}
 			entry.Families = families
 		}
+		if entry.FamilyBackgrounds != nil {
+			backgrounds := make(map[widget.Family]widget.View, len(entry.FamilyBackgrounds))
+			for family, view := range entry.FamilyBackgrounds {
+				backgrounds[family] = cloneWidgetView(view)
+			}
+			entry.FamilyBackgrounds = backgrounds
+		}
 	}
 	return out
 }
@@ -347,6 +354,7 @@ func cloneWidgetView(view widget.View) widget.View {
 		return v
 	case widget.Image:
 		v.Data = slices.Clone(v.Data)
+		v.DarkData = slices.Clone(v.DarkData)
 		return v
 	default:
 		return view

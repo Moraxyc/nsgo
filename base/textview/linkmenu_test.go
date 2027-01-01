@@ -2,6 +2,7 @@ package textview_test
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/base/textview"
@@ -11,6 +12,22 @@ import (
 )
 
 var desktop = nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop})
+
+// needsMouse skips t on a phone target, which has no right click: a test's environment leaves a target its OS and idiom.
+func needsMouse(t *testing.T) {
+	t.Helper()
+	if target := nsgotest.Target(); target == "android" || strings.HasPrefix(target, "ios") {
+		t.Skipf("a mouse's right click: %s has none", target)
+	}
+}
+
+// needsIOS skips t on any other target: only iOS gives a span and a view the system's menu, where the others hear the click.
+func needsIOS(t *testing.T) {
+	t.Helper()
+	if target := nsgotest.Target(); target != "" && !strings.HasPrefix(target, "ios") {
+		t.Skipf("iOS's context menus: %s has none", target)
+	}
+}
 
 func popupLabels(app *nsgotest.App) []string {
 	var out []string
@@ -23,6 +40,7 @@ func popupLabels(app *nsgotest.App) []string {
 // A secondary click on a link, inside its formatting too, opens its menu:
 // Open Link does what a press does, and Copy Link copies its URL.
 func TestLinkMenuOpensAndCopiesTheLink(t *testing.T) {
+	needsMouse(t)
 	var pressed []string
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		return textview.TextView{Markdown: "[**Docs**](https://nsgo.dev/guide) and more",
@@ -47,6 +65,7 @@ func TestLinkMenuOpensAndCopiesTheLink(t *testing.T) {
 // Without a press that does anything, the menu only copies; LinkMenu gets
 // the link's URL and the built-in items, and returns the menu.
 func TestLinkMenuTakesTheAppsItems(t *testing.T) {
+	needsMouse(t)
 	var chosen string
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		return textview.TextView{Markdown: "[Docs](https://nsgo.dev/)",
@@ -92,6 +111,7 @@ func TestLinkMenuSkipsBlankLinks(t *testing.T) {
 // An image in a link, alone in its paragraph or in a line of text, has
 // the link's menu; one outside links has none.
 func TestLinkedImageHasTheLinksMenu(t *testing.T) {
+	needsMouse(t)
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		return textview.TextView{Markdown: "[![Logo](logo.png)](https://nsgo.dev/)\n\nSee [![Icon](icon.png)](https://nsgo.dev/icon) and ![Plain](plain.png) here",
 			Styles: textview.Styles{textview.PartImage: {Width: core.Pt(40), Height: core.Pt(40)}}}
@@ -112,6 +132,7 @@ func TestLinkedImageHasTheLinksMenu(t *testing.T) {
 
 // The web draws the menu, and a web build that runs as another OS does too.
 func TestLinkMenuShowsOnTheWeb(t *testing.T) {
+	needsMouse(t)
 	for _, env := range []core.Environment{
 		{OS: core.OSWeb, Idiom: core.IdiomDesktop},
 		{OS: core.OSIOS, Idiom: core.IdiomPhone, Simulated: true},
@@ -133,6 +154,7 @@ var iosPhone = nsgotest.Environment(core.Environment{OS: core.OSIOS, Idiom: core
 // system's menu of its span, which hears no click itself; text around the
 // link, blank links and links whose LinkMenu returns nil have none.
 func TestLinkMenuIsTheSpansOnIOS(t *testing.T) {
+	needsIOS(t)
 	var pressed []string
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		return core.View{Children: []core.Node{
@@ -183,6 +205,7 @@ func TestLinkMenuIsTheSpansOnIOS(t *testing.T) {
 
 // A linked image's view has the system's menu on iOS.
 func TestLinkedImageHasTheLinksMenuOnIOS(t *testing.T) {
+	needsIOS(t)
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		return textview.TextView{Markdown: "[![Logo](logo.png)](https://nsgo.dev/)\n\nSee [![Icon](icon.png)](https://nsgo.dev/icon) and ![Plain](plain.png) here",
 			Styles: textview.Styles{textview.PartImage: {Width: core.Pt(40), Height: core.Pt(40)}}}
@@ -204,6 +227,7 @@ func TestLinkedImageHasTheLinksMenuOnIOS(t *testing.T) {
 // An update that leaves the menu
 // as it was keeps the one on screen working.
 func TestOpenSpanMenuOutlivesAnUpdateOnIOS(t *testing.T) {
+	needsIOS(t)
 	url := "https://nsgo.dev/1"
 	var again *core.Signal[int]
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
@@ -217,8 +241,10 @@ func TestOpenSpanMenuOutlivesAnUpdateOnIOS(t *testing.T) {
 		}}
 	}, iosPhone)
 	app.LongPress("text:Docs")
-	url = "https://nsgo.dev/2"
-	again.Set(1)
+	app.Post(func() {
+		url = "https://nsgo.dev/2"
+		again.Set(1)
+	})
 	app.Settle()
 	app.ChoosePopup("Copy Link")
 	if app.Clipboard != "https://nsgo.dev/2" {

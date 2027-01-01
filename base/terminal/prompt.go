@@ -23,8 +23,22 @@ const (
 	CommandEnd
 )
 
+// CommandID identifies a command block of a Terminal: a prompt, the command
+// entered at it and its output. The terminal never uses one again; 0 is none.
+//
+// It lasts while the row the prompt starts on is on the screen or in the
+// scrollback, through scrolling, reflow and the alternate screen, and a prompt
+// drawn again on its row keeps it. It ends when that row is trimmed, cleared,
+// deleted or reset, or scrolls within left and right margins. A prompt that
+// follows text on its line has no mark while a reflow keeps it on that text's
+// row, and none after another prompt is drawn there.
+type CommandID uint64
+
 // CommandMark is an OSC 133 prompt or command boundary reported by the shell.
 type CommandMark struct {
+	// ID is the mark's command block, 0 when the shell reported no prompt
+	// start before it, or none since the terminal was reset.
+	ID CommandID
 	// Kind is the OSC 133 boundary (prompt start, input start, output start, or command end).
 	Kind CommandMarkKind
 	// Command is the command text when available: from OSC 133;C's cmdline
@@ -38,23 +52,298 @@ type CommandMark struct {
 	Row int
 }
 
-// trackedMark pairs a CommandMark with whether it represents a primary prompt.
-// Non-primary OSC 133;A variants (such as k=r) that libghostty-vt places on a
-// PromptStart row keep trackedMark aligned 1-to-1 with libghostty-vt's rows
-// without appearing as separate commands.
-type trackedMark struct {
-	mark    CommandMark
+// refBlocks is how many command blocks, the newest, have a reference that
+// follows their row. A reflow takes time by the rows times the references.
+const refBlocks = 1024
+
+// commandBlock is a prompt and the command entered at it.
+type commandBlock struct {
+	mark CommandMark
+	// primary is false for a row another variant of OSC 133;A, such as a
+	// right prompt's (k=r), made a prompt's, which is not a command's.
 	primary bool
+	ref     vt.TrackedRef // follows its first row, of a block in commandTracker.blocks
+
+	// Of a block in commandTracker.past: how many rows it has down to the
+	// next block's first, and how many of them start a prompt.
+	rows, prompts int
 }
 
-// commandTracker tracks OSC 133 command marks for a Terminal; guarded by Terminal.mu.
+// commandTracker tracks the command blocks of a Terminal; guarded by Terminal.mu.
 type commandTracker struct {
-	marks     []trackedMark
-	active    int
-	hasActive bool
-	inputRow  int
-	hasInput  bool
-	hasAux    bool
+	blocks []*commandBlock // the refBlocks lowest ones, from the top down
+	// past are the blocks before them. Their rows are in the scrollback,
+	// where rows only go from the top or are reflowed, so they are found by
+	// how far above blocks[0] they are, counted again after a reflow.
+	past     []*commandBlock
+	pastRows int // from past[0] to blocks[0]
+	pastCols int // the columns the rows of past are counted for
+
+	lastID   CommandID
+	active   *commandBlock // the newest primary one
+	inputRow int
+	hasInput bool
+
+	rows []int // reused by moveRows
+}
+
+// untrack frees the reference of a block that is dropped.
+func (t *Terminal) untrack(b *commandBlock) {
+	t.term.UntrackRow(b.ref)
+	b.ref = 0
+}
+
+// clearMarks drops every block, as the terminal is reset or freed, and what the
+// shell reported of a command.
+func (t *Terminal) clearMarks() {
+	for _, b := range t.marks.blocks {
+		t.untrack(b)
+	}
+	t.marks = commandTracker{lastID: t.marks.lastID}
+}
+
+// startBlock adds the block of the prompt that starts on row, unless it is the
+// active one, redrawn; the primary screen is active and Terminal.mu is held.
+func (t *Terminal) startBlock(row int, primary bool) *commandBlock {
+	tr := &t.marks
+	t.dropGone()
+	screen := t.term.ScrollbackRows()
+	at := len(tr.blocks) // before the blocks below row, when a program moved the cursor up
+	var redrawn *commandBlock
+	for n, b := range slices.Backward(tr.blocks) {
+		y, ok := t.term.TrackedRow(b.ref)
+		if ok && y < screen {
+			break
+		}
+		if ok && y == row && (!primary || b == tr.active && b.mark.Kind <= CommandInputStart) {
+			redrawn = b
+			continue
+		}
+		// One on an erased row must not come back with what is drawn there,
+		// nor may one a reflow joined to the row have the new prompt's place.
+		if !ok || y == row || !t.startsPrompt(y) {
+			t.untrack(b)
+			tr.blocks = slices.Delete(tr.blocks, n, n+1)
+			at--
+		} else if y > row {
+			at = n
+		}
+	}
+	if redrawn != nil {
+		if x, _, _ := t.term.TrackedCell(redrawn.ref); x > 0 && primary {
+			t.untrack(redrawn)
+			redrawn.ref = t.term.TrackRow(row)
+		}
+		return redrawn
+	}
+	if len(tr.blocks) == 0 {
+		tr.past, tr.pastRows = nil, 0
+	}
+	b := &commandBlock{primary: primary, ref: t.term.TrackRow(row)}
+	tr.blocks = slices.Insert(tr.blocks, at, b)
+	for len(tr.blocks) > refBlocks && t.passBlock() {
+	}
+	return b
+}
+
+func (t *Terminal) startsPrompt(y int) bool {
+	p, _ := t.term.ScreenRowInfo(y)
+	return p == vt.PromptStart
+}
+
+// moveRows takes the blocks along as write, output, moves rows of the screen as
+// m tells, which their references do not follow, and drops those whose rows are
+// lost. Terminal.mu is held.
+func (t *Terminal) moveRows(m vt.RowMove, write func()) {
+	tr := &t.marks
+	first, rows := len(tr.blocks), tr.rows[:0] // the blocks from m.Top down, and their rows on the screen
+	for ; first > 0; first-- {
+		ref := tr.blocks[first-1].ref
+		x, y, ok := t.term.TrackedScreenCell(ref)
+		if !ok {
+			if _, scrolled := t.term.TrackedRow(ref); scrolled {
+				break
+			}
+			y = -1 // gone
+		} else if y < m.Top {
+			break
+		} else if x > 0 {
+			tr.blocks[first-1].ref = 0 // joined to another's row, which is what moves
+			tr.blocks[first-1] = &commandBlock{ref: ref}
+		}
+		rows = append(rows, y)
+	}
+	tr.rows = rows
+	write()
+	if len(rows) == 0 {
+		return
+	}
+	slices.Reverse(rows)
+	move := func(b *commandBlock, y int) {
+		t.untrack(b)
+		b.ref = t.term.TrackScreenRow(y)
+	}
+	if m.By == 0 && !m.Scrollback && !m.Partial {
+		// The references follow, but for those of the rows that are lost,
+		// which stay at the top or a row above it.
+		lost := !t.startsPrompt(t.term.ScrollbackRows() + m.Top)
+		next, before := -1, -1 // the row of the block after, now and before
+		for i, b := range slices.Backward(tr.blocks[first:]) {
+			y := rows[i]
+			if y < m.Top || y > m.Bottom {
+				continue
+			}
+			was := y
+			_, y, _ = t.term.TrackedScreenCell(b.ref)
+			// Another prompt that came to the top took this one's place.
+			lost = lost || y == m.Top && next == y && before != was
+			next, before = y, was
+			if rows[i] = y; y < m.Top || y == m.Top && lost {
+				rows[i] = -1
+			}
+		}
+	}
+	left := tr.blocks[:first]
+	for i, b := range tr.blocks[first:] {
+		y := rows[i]
+		switch {
+		case y < 0:
+			t.untrack(b)
+			continue
+		case y > m.Bottom:
+			if m.Scrollback {
+				move(b, y)
+			}
+		case m.Partial:
+			// Part of the prompt went, but its row is still marked.
+			b = &commandBlock{ref: b.ref}
+			tr.blocks[first+i].ref = 0
+		case m.By != 0 && !m.Scrollback:
+			if y += m.By; y < m.Top || y > m.Bottom {
+				t.untrack(b)
+				continue
+			}
+			move(b, y)
+		}
+		left = append(left, b)
+	}
+	clear(tr.blocks[len(left):])
+	tr.blocks = left
+}
+
+// dropGone drops the oldest blocks, whose rows the terminal no longer has, and
+// finds the rows of tr.past.
+func (t *Terminal) dropGone() {
+	tr := &t.marks
+	first := -1
+	for len(tr.blocks) > 0 {
+		if y, ok := t.term.TrackedRow(tr.blocks[0].ref); ok {
+			first = y
+			break
+		}
+		t.untrack(tr.blocks[0])
+		tr.blocks = tr.blocks[1:]
+		tr.past, tr.pastRows = nil, 0
+	}
+	if first < 0 || len(tr.past) == 0 {
+		tr.past, tr.pastRows = nil, 0
+		return
+	}
+	if cols, _ := t.term.Size(); cols != tr.pastCols {
+		tr.pastCols, tr.pastRows = cols, 0
+		next, y := first, first
+		for i, b := range slices.Backward(tr.past) {
+			for left := b.prompts; left > 0; {
+				if y--; y < 0 {
+					tr.past = tr.past[i+1:]
+					return
+				}
+				if t.startsPrompt(y) {
+					left--
+				}
+			}
+			b.rows = next - y
+			tr.pastRows += b.rows
+			next = y
+		}
+	}
+	for len(tr.past) > 0 && tr.pastRows > first {
+		tr.pastRows -= tr.past[0].rows
+		tr.past = tr.past[1:]
+	}
+}
+
+// passBlock moves the oldest of tr.blocks to tr.past, and reports whether it
+// did: only the rows of the scrollback stay as they are. A prompt right after a
+// soft-wrapped row, which a reflow joins, makes the rows that start a prompt
+// uncertain, so that the blocks up to it are dropped instead.
+func (t *Terminal) passBlock() bool {
+	tr := &t.marks
+	b := tr.blocks[0]
+	y, _ := t.term.TrackedRow(b.ref)
+	next, ok := t.term.TrackedRow(tr.blocks[1].ref)
+	if !ok || next > t.term.ScrollbackRows() {
+		return false
+	}
+	erased := !t.startsPrompt(y)
+	b.rows, b.prompts = next-y, 0
+	_, wraps := t.term.ScreenRowInfo(max(y-1, 0))
+	joined := false
+	for ; y < next; y++ {
+		p, wrap := t.term.ScreenRowInfo(y)
+		if p == vt.PromptStart {
+			b.prompts++
+			joined = joined || wraps
+		}
+		wraps = wrap
+	}
+	switch n := len(tr.past); {
+	case joined || wraps:
+		tr.past, tr.pastRows = nil, 0
+	case !erased:
+		if n == 0 {
+			tr.pastCols, _ = t.term.Size()
+		}
+		tr.past = append(tr.past, b)
+		tr.pastRows += b.rows
+	case n > 0:
+		tr.past[n-1].rows += b.rows
+		tr.past[n-1].prompts += b.prompts
+		tr.pastRows += b.rows
+	}
+	t.untrack(b)
+	tr.blocks = tr.blocks[1:]
+	return true
+}
+
+// commandBlocks calls f with each block the terminal still has and its first row,
+// from the top down, until f returns false. Terminal.mu is held.
+func (t *Terminal) commandBlocks(f func(b *commandBlock, row int) bool) {
+	if t.term == nil || t.term.AltScreen() {
+		return
+	}
+	tr := &t.marks
+	t.dropGone()
+	if len(tr.past) > 0 {
+		first, _ := t.term.TrackedRow(tr.blocks[0].ref)
+		y := first - tr.pastRows
+		for _, b := range tr.past {
+			if !f(b, y) {
+				return
+			}
+			y += b.rows
+		}
+	}
+	last := -1
+	for _, b := range tr.blocks {
+		// A reflow may join a prompt to the row above, which it does not start.
+		x, y, ok := t.term.TrackedCell(b.ref)
+		if ok && x == 0 && y != last && t.startsPrompt(y) {
+			if last = y; !f(b, y) {
+				return
+			}
+		}
+	}
 }
 
 // handleSemanticPrompt records an OSC 133 boundary during vt.Terminal.Write; Terminal.mu is held.
@@ -65,67 +354,71 @@ func (t *Terminal) handleSemanticPrompt(sp vt.SemanticPrompt) {
 	_, y := t.term.Cursor()
 	row := t.term.ScrollbackRows() + y
 	tr := &t.marks
+	var id CommandID
+	if tr.active != nil {
+		id = tr.active.mark.ID
+	}
 	switch sp.Kind {
 	case vt.SemanticPromptStart:
 		if sp.PromptKind != vt.SemanticPromptPrimary {
-			if p, _ := t.term.ScreenRowInfo(row); p == vt.PromptStart {
-				if n := len(tr.marks); n == 0 || tr.marks[n-1].mark.Row != row {
-					tr.marks = append(tr.marks, trackedMark{mark: CommandMark{Row: row}, primary: false})
-					tr.hasAux = true
-				}
+			if t.startsPrompt(row) {
+				t.startBlock(row, false)
 			}
 			return
 		}
-		mark := CommandMark{Kind: CommandPromptStart, Row: row}
-		if n := len(tr.marks); n > 0 && tr.marks[n-1].mark.Row == row && tr.marks[n-1].primary && tr.marks[n-1].mark.Kind == CommandPromptStart {
-			tr.marks[n-1].mark = mark
-		} else {
-			tr.marks = append(tr.marks, trackedMark{mark: mark, primary: true})
+		b := t.startBlock(row, true)
+		if b.mark.ID == 0 {
+			tr.lastID++
+			b.mark.ID = tr.lastID
 		}
-		tr.active = len(tr.marks) - 1
-		tr.hasActive = true
-		tr.hasInput = false
-		if len(tr.marks) > 1024 {
-			t.syncMarks()
-		}
-		t.events.marks = append(t.events.marks, mark)
+		b.mark = CommandMark{ID: b.mark.ID, Kind: CommandPromptStart, Row: row}
+		tr.active, tr.hasInput = b, false
+		t.events.marks = append(t.events.marks, b.mark)
 	case vt.SemanticInputStart:
 		if !tr.hasInput {
 			tr.inputRow = row
 			tr.hasInput = true
 		}
-		if tr.hasActive && tr.active < len(tr.marks) {
-			tr.marks[tr.active].mark.Kind = CommandInputStart
+		if tr.active != nil {
+			tr.active.mark.Kind = CommandInputStart
 		}
-		t.events.marks = append(t.events.marks, CommandMark{Kind: CommandInputStart, Row: row})
+		t.events.marks = append(t.events.marks, CommandMark{ID: id, Kind: CommandInputStart, Row: row})
 	case vt.SemanticOutputStart:
 		cmd := sp.Command
 		if cmd == "" && tr.hasInput {
-			start := tr.inputRow
-			if tr.hasActive && tr.active < len(tr.marks) && tr.marks[tr.active].mark.Row < start {
-				start = tr.marks[tr.active].mark.Row
+			if tr.active == nil {
+				cmd = t.extractCommandInput(tr.inputRow, row)
+			} else if start, ok := t.term.TrackedRow(tr.active.ref); ok {
+				end := row
+				for _, b := range slices.Backward(tr.blocks) {
+					if b == tr.active {
+						break
+					}
+					if y, ok := t.term.TrackedRow(b.ref); ok && b.primary {
+						end = min(end, y-1) // an older prompt below
+					}
+				}
+				cmd = t.extractCommandInput(start, end)
 			}
-			cmd = t.extractCommandInput(start, row)
 		}
 		tr.hasInput = false
-		if tr.hasActive && tr.active < len(tr.marks) {
-			tr.marks[tr.active].mark.Kind = CommandOutputStart
-			tr.marks[tr.active].mark.Command = cmd
+		if tr.active != nil {
+			tr.active.mark.Kind = CommandOutputStart
+			tr.active.mark.Command = cmd
 		}
-		t.events.marks = append(t.events.marks, CommandMark{Kind: CommandOutputStart, Command: cmd, Row: row})
+		t.events.marks = append(t.events.marks, CommandMark{ID: id, Kind: CommandOutputStart, Command: cmd, Row: row})
 	case vt.SemanticCommandEnd:
 		cmd := sp.Command
-		if cmd == "" && tr.hasActive && tr.active < len(tr.marks) {
-			cmd = tr.marks[tr.active].mark.Command
+		if cmd == "" && tr.active != nil {
+			cmd = tr.active.mark.Command
 		}
 		tr.hasInput = false
-		if tr.hasActive && tr.active < len(tr.marks) {
-			tr.marks[tr.active].mark.Kind = CommandEnd
-			tr.marks[tr.active].mark.Command = cmd
-			tr.marks[tr.active].mark.ExitCode = sp.ExitCode
-			tr.marks[tr.active].mark.HasExitCode = sp.HasExitCode
+		if tr.active != nil {
+			m := &tr.active.mark
+			m.Kind, m.Command, m.ExitCode, m.HasExitCode = CommandEnd, cmd, sp.ExitCode, sp.HasExitCode
 		}
 		t.events.marks = append(t.events.marks, CommandMark{
+			ID:          id,
 			Kind:        CommandEnd,
 			Command:     cmd,
 			ExitCode:    sp.ExitCode,
@@ -193,75 +486,33 @@ func (t *Terminal) extractCommandInput(startRow, endRow int) string {
 	return strings.TrimRight(b.String(), " \n")
 }
 
-// promptRows returns the 0-based screen+scrollback row indices of all rows marked
-// PromptStart by libghostty-vt; Terminal.mu is held.
-func (t *Terminal) promptRows() []int {
-	if t.term == nil || t.term.AltScreen() {
-		return nil
-	}
-	_, rows := t.term.Size()
-	total := t.term.ScrollbackRows() + rows
-	var out []int
-	for y := range total {
-		if p, _ := t.term.ScreenRowInfo(y); p == vt.PromptStart {
-			out = append(out, y)
+// commandMarks is CommandMarks with Terminal.mu held.
+func (t *Terminal) commandMarks() []CommandMark {
+	var marks []CommandMark
+	t.commandBlocks(func(b *commandBlock, row int) bool {
+		if b.primary {
+			m := b.mark
+			m.Row = row
+			marks = append(marks, m)
 		}
-	}
-	return out
+		return true
+	})
+	return marks
 }
 
-// syncMarks reconciles tracked marks against libghostty-vt's live PromptStart rows
-// after reflow, scrollback eviction or clears; Terminal.mu is held.
-func (t *Terminal) syncMarks() []CommandMark {
-	if t.term == nil || t.term.AltScreen() {
-		return nil
-	}
-	rows := t.promptRows()
-	tr := &t.marks
-	if len(rows) == 0 {
-		tr.marks = nil
-		tr.active = 0
-		tr.hasActive = false
-		tr.hasAux = false
-		return nil
-	}
-	if len(tr.marks) > len(rows) {
-		drop := len(tr.marks) - len(rows)
-		tr.marks = slices.Clone(tr.marks[drop:])
-		if tr.hasActive {
-			if tr.active < drop {
-				tr.hasActive = false
-				tr.active = 0
-			} else {
-				tr.active -= drop
-			}
-		}
-	}
-	out := make([]CommandMark, 0, len(rows))
-	offset := len(rows) - len(tr.marks)
-	for i := range offset {
-		out = append(out, CommandMark{Kind: CommandPromptStart, Row: rows[i]})
-	}
-	hasAux := false
-	for i := range tr.marks {
-		tr.marks[i].mark.Row = rows[offset+i]
-		if tr.marks[i].primary {
-			out = append(out, tr.marks[i].mark)
-		} else {
-			hasAux = true
-		}
-	}
-	tr.hasAux = hasAux
-	return out
+// hasAuxBlock reports whether a row that starts a prompt is not a command's.
+func (tr *commandTracker) hasAuxBlock() bool {
+	aux := func(b *commandBlock) bool { return !b.primary }
+	return slices.ContainsFunc(tr.blocks, aux) || slices.ContainsFunc(tr.past, aux)
 }
 
 // CommandMarks returns the OSC 133 command marks currently present in the scrollback
-// and screen, oldest first, with their live row positions, command text and exit
+// and screen, from the top down, with their live row positions, command text and exit
 // status when available. It returns nil while the alternate screen is active.
 func (t *Terminal) CommandMarks() []CommandMark {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.syncMarks()
+	return t.commandMarks()
 }
 
 // PreviousCommandMark scrolls the viewport up to the previous OSC 133 command
@@ -287,8 +538,8 @@ func (t *Terminal) jumpCommandMark(dir int) bool {
 	offset := int(sb.Offset)
 	maxOffset := max(total-int(sb.Len), 0)
 	moved := false
-	if t.marks.hasAux {
-		marks := t.syncMarks()
+	if t.marks.hasAuxBlock() {
+		marks := t.commandMarks()
 		if dir < 0 {
 			for _, mark := range slices.Backward(marks) {
 				if mark.Row < offset {

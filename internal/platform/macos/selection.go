@@ -6,7 +6,6 @@ import (
 	"math"
 	"slices"
 	"strings"
-	"time"
 	"unicode/utf16"
 
 	"github.com/ebitengine/purego/objc"
@@ -15,6 +14,7 @@ import (
 	"github.com/nsgo-dev/nsgo/internal/driver"
 	"github.com/nsgo-dev/nsgo/internal/platform/apple"
 	"github.com/nsgo-dev/nsgo/internal/platform/menutext"
+	"github.com/nsgo-dev/nsgo/internal/platform/textselect"
 )
 
 // A selection area (a view with SelectionArea, or a selectable text
@@ -23,14 +23,15 @@ import (
 // surface takes the focus while an area has a selection, for Copy and
 // Select All (the Edit menu, Cmd-C and Cmd-A) and Escape, which clears
 // it; a press anywhere else clears it, so the window shows one selection.
-// A drag past the edge of the scroll view around the area scrolls it on
-// the frame clock, held still too, as NSH's does.
+// A drag past the edge of the scroll view it began in scrolls it on the
+// frame clock, held still too, then the ones around it (selection_scroll.go).
 
 // selection is the surface's selection: an area's model over its texts.
 type selection struct {
 	area    *view
 	texts   []*view
-	frames  []driver.Bounds // the texts' content boxes in the area
+	frames  []driver.Bounds     // the texts' content boxes where the layout puts them in the area
+	planes  []*textselect.Plane // the planes the texts are drawn in
 	model   driver.SelectionModel
 	applied apple.SelectionSync[*view, *apple.Layout]
 	// down says the button pressed in the area is down, and dragging that
@@ -42,6 +43,8 @@ type selection struct {
 	from           apple.CGPoint
 	// at is where the drag is, in the window.
 	at apple.CGPoint
+	// scroll is the innermost scroll view around the press, if any.
+	scroll *view
 	// told, toldText, toldRanges and toldGeometry are the extent, the
 	// text, the per-text ranges and the geometry the area last reported.
 	told         driver.Bounds
@@ -51,11 +54,6 @@ type selection struct {
 }
 
 const (
-	// selectionScroll is how far a drag past a scroll view's edge scrolls
-	// it a 60 Hz frame, per point past the edge, and selectionScrollMax
-	// the most.
-	selectionScroll    = 0.4
-	selectionScrollMax = 40
 	// selectPressSlop is how far a press on a press target in an area
 	// drags before it selects instead, as NSH's does.
 	selectPressSlop = 10
@@ -139,42 +137,100 @@ func boxRect(b driver.Bounds) apple.CGRect {
 	return apple.BoundsRect(b)
 }
 
-// list finds the area's texts again, in document order, with their frames,
-// which AppKit converts once the scroll offsets are committed.
-func (s *selection) list() {
-	s.area.surface.commitPending()
-	s.texts, s.frames = s.texts[:0], s.frames[:0]
-	var walk func(n objc.ID)
-	walk = func(n objc.ID) {
-		v := views[n]
-		if v != nil && v.native == n && v.kind == driver.KindText {
-			if v.layout != nil && v.selectable != driver.SelectableOff &&
-				!objc.Send[bool](n, sel("isHiddenOrHasHiddenAncestor")) {
-				r := objc.Send[apple.CGRect](s.area.native, sel("convertRect:fromView:"), boxRect(v.box), n)
-				s.texts = append(s.texts, v)
-				s.frames = append(s.frames, driver.Bounds{
-					Origin: driver.Point{X: driver.Points(r.Origin.X), Y: driver.Points(r.Origin.Y)},
-					Size:   driver.Size{Width: driver.Points(r.Size.Width), Height: driver.Points(r.Size.Height)},
-				})
-			}
-			return
-		}
-		for _, c := range apple.Subviews(n) {
-			walk(c)
-		}
-	}
-	walk(s.area.native)
+// textPlane is a plane of the area's texts and the native view whose coordinates it is in.
+type textPlane struct {
+	*textselect.Plane
+	native objc.ID
 }
 
-// point returns event's location in the area.
+// frame returns where the layout puts r, in n's coordinates, in the area. AppKit converts between n and the plane's view, as no transform or zoom is between them.
+func (pl textPlane) frame(r apple.CGRect, n objc.ID) driver.Bounds {
+	r = objc.Send[apple.CGRect](pl.native, sel("convertRect:fromView:"), r, n)
+	return driver.Bounds{
+		Origin: driver.Point{X: driver.Points(r.Origin.X) + pl.Origin.X, Y: driver.Points(r.Origin.Y) + pl.Origin.Y},
+		Size:   driver.Size{Width: driver.Points(r.Size.Width), Height: driver.Points(r.Size.Height)},
+	}
+}
+
+// textPlane returns the plane v draws its texts in, v's top left at origin in the area.
+func (v *view) textPlane(origin driver.Point) textPlane {
+	return textPlane{native: v.native, Plane: &textselect.Plane{
+		Origin: origin,
+		Into:   func(p driver.Point) driver.Point { return driverPoint(v.windowPoint(cgPoint(p))) },
+		Out:    func(p driver.Point) driver.Point { return driverPoint(v.outOfView(cgPoint(p))) },
+	}}
+}
+
+// zoomPlane returns the plane of what scroll view v, whose top left is at origin in the area, shows zoomed: its content's own points, which the container's bounds scale.
+func (v *view) zoomPlane(origin driver.Point) textPlane {
+	origin.X -= v.sc.committed.X
+	origin.Y -= v.sc.committed.Y
+	return textPlane{native: v.content, Plane: &textselect.Plane{
+		Origin: origin,
+		Into: func(p driver.Point) driver.Point {
+			return driverPoint(objc.Send[apple.CGPoint](v.content, selConvertPoint, v.windowPoint(cgPoint(p)), v.native))
+		},
+		Out: func(p driver.Point) driver.Point {
+			return driverPoint(v.outOfView(objc.Send[apple.CGPoint](v.native, selConvertPoint, cgPoint(p), v.content)))
+		},
+	}}
+}
+
+func cgPoint(p driver.Point) apple.CGPoint { return apple.CGPoint{X: float64(p.X), Y: float64(p.Y)} }
+
+func driverPoint(p apple.CGPoint) driver.Point {
+	return driver.Point{X: driver.Points(p.X), Y: driver.Points(p.Y)}
+}
+
+// list finds the area's texts again, in document order, with the planes
+// they are drawn in and their frames, which AppKit converts once the scroll
+// offsets are committed.
+func (s *selection) list() {
+	s.area.surface.commitPending()
+	s.texts, s.frames, s.planes = s.texts[:0], s.frames[:0], s.planes[:0]
+	var walk func(n objc.ID, in textPlane)
+	walk = func(n objc.ID, in textPlane) {
+		v := views[n]
+		if v != nil && v.native == n {
+			if v != s.area && v.transformed {
+				f := v.nativeFrame()
+				in = v.textPlane(in.frame(apple.BoundsRect(f), n.Send(selSuperview)).Origin)
+			}
+			if v.kind == driver.KindText {
+				if v.layout != nil && v.selectable != driver.SelectableOff &&
+					!objc.Send[bool](n, sel("isHiddenOrHasHiddenAncestor")) {
+					s.texts = append(s.texts, v)
+					s.frames = append(s.frames, in.frame(boxRect(v.box), n))
+					s.planes = append(s.planes, in.Plane)
+				}
+				return
+			}
+			if v.sc != nil && v.sc.zoomed != 1 {
+				in = v.zoomPlane(in.frame(apple.CGRect{}, n).Origin)
+			}
+		}
+		for _, c := range apple.Subviews(n) {
+			walk(c, in)
+		}
+	}
+	walk(s.area.native, s.area.textPlane(driver.Point{}))
+}
+
+// point returns event's location where the layout has what is drawn there,
+// in the area.
 func (s *selection) point(event objc.ID) driver.Point {
 	return s.pointAt(eventLocation(event))
 }
 
-// pointAt returns a point of the window in the area.
+// pointAt returns a point of the window where the layout has what is drawn
+// there, in the area.
 func (s *selection) pointAt(loc apple.CGPoint) driver.Point {
-	p := fromWindow(s.area.native, loc)
-	return driver.Point{X: driver.Points(p.X), Y: driver.Points(p.Y)}
+	if len(s.texts) == 0 {
+		return driverPoint(s.area.windowPoint(loc))
+	}
+	return textselect.LayoutPoint(driverPoint(loc), len(s.texts), func(i int) (*textselect.Plane, driver.Bounds) {
+		return s.planes[i], s.frames[i]
+	})
 }
 
 func (s *selection) sameApplied() bool {
@@ -190,16 +246,6 @@ func (s *selection) drag() {
 		return
 	}
 	s.show()
-}
-
-// scroller returns the scroll view around the area, if any.
-func (s *selection) scroller() *view {
-	for n := s.area; n != nil; n = n.up {
-		if n.surface.alive(n) {
-			return n
-		}
-	}
-	return nil
 }
 
 // show updates only texts whose selected range changed and reports the
@@ -270,7 +316,7 @@ func (s *surface) areaAt(event objc.ID) (area, press *view) {
 			continue
 		}
 		if area == nil && press == nil && !taken && v.native == n &&
-			v.pressableAt(fromWindow(n, at)) {
+			v.pressableAt(v.windowPoint(at)) {
 			press = v
 		}
 		switch {
@@ -315,14 +361,15 @@ func (s *surface) selectPress(event objc.ID) bool {
 	// before the first drag event, from where the last drag ended.
 	sl.from = eventLocation(event)
 	sl.at = sl.from
+	sl.scroll = s.scrollAround(sl.from)
 	sl.show()
 	s.window.Send(selMakeFirstResponer, s.native)
 	return press == nil
 }
 
 // selectDrag follows a drag of the press that started a selection; the
-// frame clock scrolls the scroll view around the area while the drag is
-// past its edge (autoscrollSelection).
+// frame clock scrolls the scroll views it began in while the drag is past
+// their edges (autoscrollSelection).
 func (s *surface) selectDrag(event objc.ID) bool {
 	sl := s.selecting
 	if sl == nil || !sl.down {
@@ -344,49 +391,9 @@ func (s *surface) selectDrag(event objc.ID) bool {
 		}
 	}
 	sl.drag()
-	if sl.scroller() != nil {
+	if sl.scroll != nil {
 		s.startTicking()
 	}
-	return true
-}
-
-// autoscrollSelection scrolls the scroll view around a selection's area
-// for a frame of dt while the drag is past its edge, extending the
-// selection, and reports whether it does.
-func (s *surface) autoscrollSelection(dt time.Duration) bool {
-	sl := s.selecting
-	if sl == nil || !sl.dragging {
-		return false
-	}
-	v := sl.scroller()
-	if v == nil || v.sc.phase.kind != atRest {
-		return false
-	}
-	p := fromWindow(v.native, sl.at)
-	along, length := p.Y, float64(v.frame.Size.Height)
-	if v.sc.config.Horizontal {
-		along, length = p.X, float64(v.frame.Size.Width)
-	}
-	var over float64
-	switch {
-	case along < 0:
-		over = along
-	case along > length:
-		over = along - length
-	default:
-		return false
-	}
-	step := min(max(over*selectionScroll, -selectionScrollMax), selectionScrollMax) * dt.Seconds() * 60
-	lo, hi := v.restLimits()
-	to := min(max(v.pos()+driver.Points(step), lo), hi)
-	if to == v.pos() {
-		return false
-	}
-	v.cancelScrollFollow()
-	v.showIndicator() // the user's drag moves the view
-	v.moveTo(to)
-	v.commit()
-	sl.drag()
 	return true
 }
 
@@ -709,41 +716,31 @@ func (s *selection) selectedText() string {
 }
 
 // rectAt reports whether event lands on the selection's highlight, and returns
-// the union of the selection's highlight rectangles in the surface's flipped
+// the box around the selection's highlight as drawn, in the surface's flipped
 // coordinates.
 func (s *selection) rectAt(event objc.ID) (apple.CGRect, bool) {
 	if s.model.IsEmpty() || s.area == nil || s.area.surface == nil {
 		return apple.CGRect{}, false
 	}
-	surfaceView := s.area.surface.native
-	loc := objc.Send[apple.CGPoint](surfaceView, selConvertPoint, eventLocation(event), objc.ID(0))
+	at := eventLocation(event)
 	hit := false
-	hasRect := false
-	var minX, minY, maxX, maxY float64
+	minX, minY, maxX, maxY := math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)
 	for _, r := range s.model.Ranges(s) {
 		v := s.texts[r.Text]
 		if v.layout == nil {
 			continue
 		}
+		p := v.windowPoint(at)
 		for _, b := range v.layout.SelectionRects(r.Start, r.End, boxRect(v.box)) {
-			sr := objc.Send[apple.CGRect](surfaceView, sel("convertRect:fromView:"), b, v.native)
-			if !hasRect {
-				minX, minY = sr.Origin.X, sr.Origin.Y
-				maxX, maxY = sr.Origin.X+sr.Size.Width, sr.Origin.Y+sr.Size.Height
-				hasRect = true
-			} else {
-				minX = min(minX, sr.Origin.X)
-				minY = min(minY, sr.Origin.Y)
-				maxX = max(maxX, sr.Origin.X+sr.Size.Width)
-				maxY = max(maxY, sr.Origin.Y+sr.Size.Height)
-			}
-			if loc.X >= sr.Origin.X && loc.X <= sr.Origin.X+sr.Size.Width &&
-				loc.Y >= sr.Origin.Y && loc.Y <= sr.Origin.Y+sr.Size.Height {
-				hit = true
+			x0, y0, x1, y1 := b.Origin.X, b.Origin.Y, b.Origin.X+b.Size.Width, b.Origin.Y+b.Size.Height
+			hit = hit || p.X >= x0 && p.X <= x1 && p.Y >= y0 && p.Y <= y1
+			for _, c := range [...]apple.CGPoint{{X: x0, Y: y0}, {X: x1, Y: y0}, {X: x1, Y: y1}, {X: x0, Y: y1}} {
+				c = fromWindow(s.area.surface.native, v.outOfView(c))
+				minX, minY, maxX, maxY = min(minX, c.X), min(minY, c.Y), max(maxX, c.X), max(maxY, c.Y)
 			}
 		}
 	}
-	if !hit || !hasRect {
+	if !hit {
 		return apple.CGRect{}, false
 	}
 	return apple.Rect(minX, minY, maxX-minX, maxY-minY), true

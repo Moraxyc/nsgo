@@ -166,20 +166,23 @@ func (st TransformStep) matrix(size Size) driver.Matrix3D {
 // nothing else set, goes in those fields, which transitions move one by
 // one and every platform has; any other goes as a matrix.
 func (s *Style) frameTransform(size Size) Transform {
-	t := s.Transform
+	return resolveFrameTransform(s.Transform, s.Transforms, size)
+}
+
+func resolveFrameTransform(t Transform, steps []TransformStep, size Size) Transform {
 	t.TranslateX += Points(t.TranslateXPercent) * size.Width / 100
 	t.TranslateY += Points(t.TranslateYPercent) * size.Height / 100
 	t.TranslateXPercent, t.TranslateYPercent = 0, 0
-	if len(s.Transforms) == 0 {
+	if len(steps) == 0 {
 		return t
 	}
 	if t == (Transform{}) {
-		if f, ok := transformFields(s.Transforms, size); ok {
+		if f, ok := transformFields(steps, size); ok {
 			return f
 		}
 	}
 	m := driver.Identity3D
-	for _, st := range s.Transforms {
+	for _, st := range steps {
 		m = m.Mul(st.matrix(size))
 	}
 	t.Then = m

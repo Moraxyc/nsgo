@@ -442,7 +442,7 @@ func TestInstancedDrawing10000Instances(t *testing.T) {
 		}
 
 		// A device that cannot share an element between instances refuses the rate, and only that.
-		without := gpu.NewSoftwareRendererWithFeatures(4, 4, gpu.FormatUndefined, gpu.Features{}).Device()
+		without := gpu.NewSoftwareRendererFromConfig(4, 4, gpu.SoftwareRendererConfig{Features: &gpu.Features{}}).Device()
 		for _, rate := range []uint32{0, 1, 2} {
 			_, err := without.CreatePipeline(nil, gpu.PipelineDesc{
 				Vertex:   gpu.ShaderStage{Module: srMod, EntryPoint: "vs_main"},
@@ -473,9 +473,9 @@ func TestFramesInFlightClamping(t *testing.T) {
 		{16, 3},
 	}
 	for _, tc := range cases {
-		sr := gpu.NewSoftwareRendererWithFrames(16, 16, gpu.FormatUndefined, tc.req)
+		sr := gpu.NewSoftwareRendererFromConfig(16, 16, gpu.SoftwareRendererConfig{FramesInFlight: tc.req})
 		if got := sr.Device().FramesInFlight(); got != tc.want {
-			t.Errorf("NewSoftwareRendererWithFrames(%d).FramesInFlight() = %d, want %d", tc.req, got, tc.want)
+			t.Errorf("SoftwareRendererConfig{FramesInFlight: %d}: FramesInFlight() = %d, want %d", tc.req, got, tc.want)
 		}
 
 		var viewFIF int
@@ -500,7 +500,7 @@ func TestRingBuffer10000ObjectsAndDynamicOffsets(t *testing.T) {
 
 	for _, framesInFlight := range []int{2, 3} {
 		t.Run(fmt.Sprintf("FramesInFlight_%d", framesInFlight), func(t *testing.T) {
-			sr := gpu.NewSoftwareRendererWithFrames(64, 64, gpu.FormatUndefined, framesInFlight)
+			sr := gpu.NewSoftwareRendererFromConfig(64, 64, gpu.SoftwareRendererConfig{FramesInFlight: framesInFlight})
 			dev := sr.Device()
 			if dev.FramesInFlight() != framesInFlight {
 				t.Fatalf("FramesInFlight = %d, want %d", dev.FramesInFlight(), framesInFlight)
@@ -672,7 +672,7 @@ func TestPipelinedRingBufferZeroCorruption(t *testing.T) {
 
 	for _, framesInFlight := range []int{2, 3} {
 		t.Run(fmt.Sprintf("FramesInFlight_%d", framesInFlight), func(t *testing.T) {
-			sr := gpu.NewSoftwareRendererWithFrames(64, 64, gpu.FormatUndefined, framesInFlight)
+			sr := gpu.NewSoftwareRendererFromConfig(64, 64, gpu.SoftwareRendererConfig{FramesInFlight: framesInFlight})
 			defer sr.Close()
 			sr.SetPipelined(true)
 			dev := sr.Device()

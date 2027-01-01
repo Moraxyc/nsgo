@@ -73,7 +73,7 @@ core.Text{Spans: []core.Span{
 
 Teks mengikuti ukuran teks pengguna kecuali `NoFontScaling` diatur; `MaxFontSizeMultiplier` membatasinya.
 
-`FontSmoothing: core.FontSmoothingAntialiased`, atau kelas `antialiased`, menggambar glyph yang lebih ringan dengan antialiasing skala abu-abu di macOS dan web, seperti `-webkit-font-smoothing: antialiased` di CSS, meski input di macOS tetap memakai rendering sistem; teks mewarisinya, dan `FontSmoothingAuto` (`subpixel-antialiased`) mengembalikan rendering platform.
+`FontSmoothing: core.FontSmoothingAntialiased`, atau kelas `antialiased`, menggambar glyph yang lebih ringan dengan antialiasing skala abu-abu di macOS (termasuk input) dan web, seperti `-webkit-font-smoothing: antialiased` di CSS; teks dan input mewarisinya, dan `FontSmoothingAuto` (`subpixel-antialiased`) mengembalikan rendering platform.
 
 ## Seleksi
 

@@ -91,7 +91,43 @@ ui.NumberInput{Value: gravity.Get, OnChange: gravity.Set, Min: 0, Max: 100, Step
 
 - `CardStyle` ändert die Karte; `DividerInset` passt Trennlinien an.
 - `LeadingWidth`, `TileSize` und `MinHeight` bemessen eine Zeile.
-- Für eine Einfachauswahl umschließe den Abschnitt mit `base.RadioGroup` und gib Zeilen `Role: core.RoleRadio`.
+- `TileColor` und `IconColor` färben ein Symbol und seine Kachel, mit `SymbolFunc` und `IconColorFunc` folgt es einem Zustand, `TitleMaxLines` und `DetailMaxLines` begrenzen die Zeilenzahl, `ValueStyle` gestaltet den Wert, und `Accessory: ui.FormRowAccessoryExternal` beendet eine Zeile, die die App verlässt, mit einem Pfeil.
+- `IconVariant: ui.FormRowIconPlain` zeigt das Symbol in seiner Farbe ohne Kachel, etwa für einen Zustand.
+- `Menu` ist das Kontextmenü der Zeile; `SwipeLeading` und `SwipeTrailing` sind die Aktionen, die ein Wischen freilegt und die auch Screenreader anbieten. Ein vollständiges Wischen führt die erste aus, wenn sie ein `ui.SwipeActionDanger` ist.
+- Für eine Einfachauswahl umschließe den Abschnitt mit `base.RadioGroup` und gib Zeilen `Role: core.RoleRadio` und `Accessory: ui.FormRowAccessoryCheck`, einen Haken an der Zeile, die `Checked` ist. In einer `ui.FormList` lässt du die Gruppe weg.
+
+## Eine Seite aus Zeilen
+
+`ui.FormList` ist eine scrollende Seite aus Abschnitten: Einstellungen, ein Formular oder Tausende nach Tagen gruppierte Zeilen. Mit `ui.Adapt{System: ui.SystemAuto}` ist sie auf iOS die eigene Tabelle des Systems, ein `UITableView`, mit dessen Zellen, Wischaktionen, Menüs und großer Schrift. Anderswo hat sie das Aussehen von `ui` und baut die Zeilen eines langen `core.Each` erst, wenn sie ins Bild scrollen.
+
+```go
+ui.FormList{
+	OnRefresh: reload, Refreshing: refreshing.Get,
+	OnLoadMore: nextPage, LoadingMore: loading.Get,
+	Children: []core.Node{
+		core.Each(days.Get, func(d Day) string { return d.Name }, func(cx *core.Scope, day func() Day, _ func() int) core.Node {
+			return ui.FormSection{TitleFunc: func() string { return day().Name }, Children: []core.Node{
+				core.Each(func() []Build { return day().Builds }, func(b Build) int { return b.ID }, func(cx *core.Scope, build func() Build, _ func() int) core.Node {
+					return ui.FormRow{
+						Icon: lucide.CircleCheck, Symbol: "checkmark.circle.fill", IconVariant: ui.FormRowIconPlain, IconColor: core.ColorSuccess,
+						TitleFunc: func() string { return build().Title }, DetailFunc: func() string { return build().Branch },
+						Value:         func() string { return build().Took },
+						OnPress:       func() { open(build().ID) },
+						Menu:          []core.Node{ui.MenuItem{Text: "Copy link", Symbol: "link", OnSelect: func() { copyLink(build()) }}},
+						SwipeTrailing: []ui.SwipeAction{{Label: "Delete", Symbol: "trash", Variant: ui.SwipeActionDanger, OnPress: func() { remove(build().ID) }}},
+					}
+				}),
+			}}
+		}),
+	},
+}
+```
+
+- Ihre Kinder sind `ui.FormSection`s, `ui.FormRow`s, beliebige andere Ansichten und die Bereiche, die sie hinzufügen und entfernen, etwa `core.Each` und `core.Show`. Eine Ansicht, die keine `ui.FormRow` ist, etwa ein `ui.FormField` oder ein Auszug aus einem Protokoll, erscheint auf iOS in einer Zelle, so breit wie die Karte und so hoch, wie sie selbst ist. Mit `ui.FormRowMargin(cx)` als seitlichem Innenabstand beginnen und enden die Texte einer eigenen Zeile dort, wo die der anderen Zeilen es tun.
+- Übergib `Ref` an `Scroll` eines `ui.NavHeader`, um einen großen Titel zu erhalten. `Ref.RevealKey(id, core.RevealOptions{})` scrollt anhand des Schlüssels zur Zeile eines `core.Each`.
+- `OnLoadMore` läuft nahe dem Ende, aber nicht, solange `LoadingMore` true zurückgibt; dann erscheint dort ein Spinner.
+- Sie hält ihr Ende von sicherem Bereich, schwebender Leiste einer `ui.TabShell` und Tastatur frei: Füge dafür keinen Innenabstand hinzu.
+- Eine Zeile, die verlangt, was der Zelle des Systems fehlt, etwa `Leading`, `Below` oder ein `Style`, behält in ihrer Zelle das Aussehen von `ui`.
 
 ## Validierung
 
@@ -120,4 +156,4 @@ core.VStack(core.Style{Gap: 4},
 )
 ```
 
-`cx.AnimateLayout` animiert das Einblenden der Meldung.
+`AnimateLayout` auf dem `Ref` der umgebenden Ansicht animiert das Einblenden der Meldung.

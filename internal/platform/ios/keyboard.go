@@ -89,6 +89,15 @@ func (s *surface) keyboardLayoutGuideFrame() keyboardRect {
 	return toKeyboardRect(objc.Send[apple.CGRect](guide, sel("layoutFrame")))
 }
 
+// screenPlace is where the surface is on its screen.
+func (s *surface) screenPlace() apple.CGRect {
+	w := s.uiWindow()
+	if w == 0 || s.native == 0 {
+		return apple.CGRect{}
+	}
+	return objc.Send[apple.CGRect](s.native, sel("convertRect:toCoordinateSpace:"), objc.Send[apple.CGRect](s.native, selBounds), w.Send(sel("screen")).Send(sel("coordinateSpace")))
+}
+
 func (s *surface) dockedGuideInset() driver.Points {
 	if s.native == 0 {
 		return 0
@@ -98,9 +107,63 @@ func (s *surface) dockedGuideInset() driver.Points {
 	return dockedGuideInset(bounds, s.keyboardLayoutGuideFrame(), safeBottom)
 }
 
+// keyboardNote is a notification of the keyboard's, as keyboardChanged takes it.
+type keyboardNote struct {
+	note              objc.ID
+	completed, hiding bool
+}
+
+// holdKeyboard keeps the page where it is while a tap that puts the keyboard away is delivered: the keyboard's room leaves the scroll view and the app hears the new height right after it, or a view near the end of the page would move from under the finger and its press end outside it.
+func (s *surface) holdKeyboard() {
+	if s.keyboardHeld {
+		return
+	}
+	s.keyboardHeld = true
+	apple.OnMain(func() {
+		notes := s.keyboardNotes
+		s.keyboardHeld, s.keyboardNotes = false, nil
+		live := !s.closed && s.native != 0
+		for _, n := range notes {
+			if live && n.completed {
+				s.keyboardChanged(n.note, true, n.hiding)
+			} else if live {
+				alongKeyboard(n.note, func() { s.keyboardChanged(n.note, false, n.hiding) })
+			}
+			n.note.Send(selRelease)
+		}
+		if live && len(notes) == 0 {
+			s.keepFocusedClear()
+		}
+	})
+}
+
+// alongKeyboard runs change in the animation of the keyboard that note tells of, as UIKit posts note.
+func alongKeyboard(note objc.ID, change func()) {
+	const (
+		curveLinear = 3 // UIViewAnimationCurveLinear
+		curveShift  = 16
+	)
+	seconds, curve := 0.0, curveLinear
+	if info := note.Send(sel("userInfo")); info != 0 {
+		if n := info.Send(sel("objectForKey:"), apple.Global(uikitPath, "UIKeyboardAnimationDurationUserInfoKey")); n != 0 {
+			seconds = objc.Send[float64](n, sel("doubleValue"))
+		}
+		if n := info.Send(sel("objectForKey:"), apple.Global(uikitPath, "UIKeyboardAnimationCurveUserInfoKey")); n != 0 {
+			curve = objc.Send[int](n, sel("integerValue"))
+		}
+	}
+	animations := objcblock.New(func(objc.Block) { change() })
+	objc.ID(apple.Class("UIView")).Send(sel("animateWithDuration:delay:options:animations:completion:"), seconds, 0.0, uint(curve)<<curveShift, animations, objc.ID(0))
+	animations.Release()
+}
+
 // keyboardChanged follows the software keyboard's frame, animation, and
 // UIKeyboardLayoutGuide reconciliation in the window receiving input.
 func (s *surface) keyboardChanged(note objc.ID, completed, hiding bool) {
+	if s.keyboardHeld {
+		s.keyboardNotes = append(s.keyboardNotes, keyboardNote{note.Send(sel("retain")), completed, hiding})
+		return
+	}
 	if completed && s.keyboardState.phase == keyboardHidden {
 		return
 	}
@@ -127,15 +190,36 @@ func (s *surface) keyboardChanged(note objc.ID, completed, hiding bool) {
 		target driver.Points
 		ok     bool
 	)
+	if hiding && duration == 0 && s.keyboardTurn.id != 0 {
+		s.keyboardTurn.held = true
+		return
+	}
+	s.keyboardAhead = false
 	if !hiding && hasFrame && (s.embedded || len(scenes) < 2 || w == activeKeyboardWindow()) {
 		screenFrame := objc.Send[apple.CGRect](frameObj, sel("CGRectValue"))
-		space := w.Send(sel("screen")).Send(sel("coordinateSpace"))
+		screen := w.Send(sel("screen"))
+		// Turning to landscape, UIKit can post the frame there before it turns the screen, which is then narrower than the keyboard.
+		s.keyboardAhead = screenFrame.Origin.X+screenFrame.Size.Width > objc.Send[apple.CGRect](screen, selBounds).Size.Width+1
+		// The surface's own controller hears of the turn, which reads the height as it ends. A host's does not pass it on.
+		if s.keyboardAhead && !s.embedded {
+			s.keyboardTurn.held = true
+			return
+		}
+		space := screen.Send(sel("coordinateSpace"))
 		localFrame := toKeyboardRect(objc.Send[apple.CGRect](s.native, sel("convertRect:fromCoordinateSpace:"), screenFrame, space))
 		winBounds := objc.Send[apple.CGRect](w, selBounds)
 		localWindow := toKeyboardRect(objc.Send[apple.CGRect](s.native, sel("convertRect:fromView:"), winBounds, w))
 		bounds := toKeyboardRect(objc.Send[apple.CGRect](s.native, selBounds))
 		safeBottom := objc.Send[edgeInsets](s.native, sel("safeAreaInsets")).Bottom
-		target, ok = keyboardInset(localWindow, bounds, localFrame, duration, s.keyboardLayoutGuideFrame(), safeBottom)
+		if !s.keyboardTurn.takes(bounds, localFrame) {
+			s.keyboardTurn.held = true
+			return
+		}
+		guide := s.keyboardLayoutGuideFrame()
+		if !s.keyboardTurn.takes(bounds, guide) {
+			guide = keyboardRect{}
+		}
+		target, ok = keyboardInset(localWindow, bounds, localFrame, duration, guide, safeBottom)
 	}
 
 	if completed {
@@ -178,7 +262,17 @@ func (s *surface) reconcileKeyboardState(completed bool) bool {
 	if !s.keyboardState.shouldReconcile(completed, now) {
 		return false
 	}
+	if s.keyboardTurn.id != 0 && !s.keyboardTurn.takes(toKeyboardRect(objc.Send[apple.CGRect](s.native, selBounds)), s.keyboardLayoutGuideFrame()) {
+		s.keyboardTurn.held = true
+		return false
+	}
 	settled := s.keyboardState.settle(s.dockedGuideInset)
+	place := s.screenPlace()
+	if !completed && settled.height() == 0 && s.keyboardState.height() > 0 && place == s.keyboardPlace {
+		// UIKit posts a notification for a keyboard that goes. With none, and the surface where it was, the guide has let go of one that comes back, as right before a turn.
+		return false
+	}
+	s.keyboardPlace = place
 	if settled.height() == s.keyboardState.height() {
 		s.keyboardState = settled
 		return false
@@ -189,6 +283,38 @@ func (s *surface) reconcileKeyboardState(completed bool) bool {
 	return true
 }
 
+// turnKeyboard holds the keyboard's height while coordinator takes the surface to size, and reads it from the layout guide as that ends, when a keyboard was passed over on the way.
+func (s *surface) turnKeyboard(size apple.CGSize, coordinator objc.ID) {
+	if coordinator == 0 {
+		return
+	}
+	s.keyboardTurns++
+	id := s.keyboardTurns
+	s.keyboardTurn = keyboardTurn{id: id, width: size.Width, height: size.Height, held: s.keyboardTurn.held}
+	end := func() {
+		if s.closed || s.native == 0 || s.keyboardTurn.id != id {
+			return
+		}
+		held := s.keyboardTurn.held
+		s.keyboardTurn = keyboardTurn{}
+		if !held {
+			return
+		}
+		next := keyboardState{}
+		if inset := s.dockedGuideInset(); inset > 0 {
+			next = keyboardState{phase: keyboardShown, inset: inset}
+		}
+		if next != s.keyboardState {
+			s.publishKeyboard(next, 0)
+		}
+	}
+	done := objcblock.New(func(objc.Block, objc.ID) { end() })
+	if !objc.Send[bool](coordinator, sel("animateAlongsideTransition:completion:"), objc.ID(0), done) {
+		end()
+	}
+	done.Release()
+}
+
 func (s *surface) publishKeyboard(state keyboardState, duration time.Duration) {
 	if state.phase == keyboardHidden && s.keyboardState.phase == keyboardHidden {
 		return
@@ -196,30 +322,87 @@ func (s *surface) publishKeyboard(state keyboardState, duration time.Duration) {
 	s.keyboardState = state
 	s.keyboardDuration = duration
 	s.keyboardStart = s.clock()
+	s.keyboardPlace = s.screenPlace()
 	s.refresh()
 	s.keepFocusedClear()
 }
 
-// keepFocusedClear follows the keyboard and the focus.
-func (s *surface) keepFocusedClear() {
-	var field *view
-	kbHeight := s.keyboardState.height()
-	if kbHeight > 0 {
-		for _, v := range s.views {
-			if v != nil && v.input != nil && v.input.focused {
-				field = v
-				break
+// laidOut reports whether the core's layout is for the size the surface has, which its root view fills: not between a new size and the batch that answers it.
+func (s *surface) laidOut() bool {
+	root := s.viewOf(s.root)
+	if root == nil || !root.framed {
+		return true
+	}
+	size := objc.Send[apple.CGRect](s.native, selBounds).Size
+	return root.frame.Size == driver.Size{Width: driver.Points(size.Width), Height: driver.Points(size.Height)}
+}
+
+// turnedScroll is the offset, from, at which the core's layout for a new size left the scroll view around the focused input, until the user or the app scrolls it. While a screen turns, UIKit posts frames the keyboard never takes, and a scroll for one must not stay: each measures from here.
+type turnedScroll struct {
+	field, scroll *view
+	from          apple.CGPoint
+}
+
+// scrolled forgets the offset as the user or the app scrolls v.
+func (t *turnedScroll) scrolled(v *view) {
+	if t.scroll == v {
+		*t = turnedScroll{}
+	}
+}
+
+// clearResized keeps the focused input clear of the keyboard once the views, and any layout animation of it or a view around it, are where the core's layout for a new size puts them.
+func (s *surface) clearResized() {
+	if !s.rootResized || !s.laidOut() {
+		return
+	}
+	if v := s.focusedInput(); v != nil {
+		for n := v.native; n != 0 && n != s.native; n = n.Send(selSuperview) {
+			if s.motions[views[n]] != nil {
+				return
 			}
 		}
 	}
+	s.turned = turnedScroll{}
+	if v := s.focusedInput(); v != nil {
+		if scroll := s.scrollAround(v); scroll != nil {
+			s.turned = turnedScroll{field: v, scroll: scroll, from: objc.Send[apple.CGPoint](scroll.native, selContentOffset)}
+		}
+	}
+	s.rootResized = false
+	s.keepFocusedClear()
+}
+
+// scrollAround is the innermost vertical scroll view around v, or nil.
+func (s *surface) scrollAround(v *view) *view {
+	for n := v.native.Send(selSuperview); n != 0 && n != s.native; n = n.Send(selSuperview) {
+		if v := views[n]; v != nil && v.native == n && v.sc != nil && !v.sc.config.Horizontal {
+			return v
+		}
+	}
+	return nil
+}
+
+func (s *surface) focusedInput() *view {
+	for _, v := range s.views {
+		if v != nil && v.input != nil && v.input.focused {
+			return v
+		}
+	}
+	return nil
+}
+
+// keepFocusedClear follows the keyboard and the focus. From the keyboard's frame for a new size to the batch laid out for that size, the input is where the old size put it: clearResized measures it then.
+func (s *surface) keepFocusedClear() {
+	if s.keyboardHeld || s.keyboardAhead || s.rootResized || !s.laidOut() {
+		return
+	}
+	var field *view
+	if s.keyboardState.height() > 0 {
+		field = s.focusedInput()
+	}
 	var scroll *view
 	if field != nil {
-		for n := field.native.Send(selSuperview); n != 0 && n != s.native; n = n.Send(selSuperview) {
-			if v := views[n]; v != nil && v.native == n && v.sc != nil && !v.sc.config.Horizontal {
-				scroll = v
-				break
-			}
-		}
+		scroll = s.scrollAround(field)
 	}
 	if old := s.keyboardScroll; old != nil && old != scroll && s.views[old.id] == old {
 		old.sc.keyboard = 0
@@ -233,7 +416,13 @@ func (s *surface) keepFocusedClear() {
 	scroll.setInset(scroll.sc.config.Behavior.ContentInset)
 	r := objc.Send[apple.CGRect](scroll.native, sel("convertRect:fromView:"), objc.Send[apple.CGRect](field.native, selBounds), field.native)
 	r.Size.Height += keyboardMargin
+	if s.turned.field != field || s.turned.scroll != scroll {
+		s.turned = turnedScroll{}
+	}
 	animations := objcblock.New(func(objc.Block) {
+		if s.turned.scroll != nil && objc.Send[apple.CGPoint](scroll.native, selContentOffset) != s.turned.from {
+			scroll.native.Send(sel("setContentOffset:"), s.turned.from)
+		}
 		scroll.native.Send(sel("scrollRectToVisible:animated:"), r, false)
 	})
 	objc.ID(apple.Class("UIView")).Send(sel("animateWithDuration:animations:"), s.keyboardDuration.Seconds(), animations)

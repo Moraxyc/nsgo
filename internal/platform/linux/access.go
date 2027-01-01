@@ -123,6 +123,7 @@ var accEnums struct {
 	propLabel       int32
 	propDescription int32
 	propValueText   int32
+	propShortcuts   int32
 	propLevel       int32
 	propMultiSel    int32
 	propValueMin    int32
@@ -141,6 +142,7 @@ func initAccessEnums() {
 	accEnums.propLabel = enumValue("property", "label")
 	accEnums.propDescription = enumValue("property", "description")
 	accEnums.propValueText = enumValue("property", "value-text")
+	accEnums.propShortcuts = enumValue("property", "key-shortcuts")
 	accEnums.propLevel = enumValue("property", "level")
 	accEnums.propMultiSel = enumValue("property", "multi-selectable")
 	accEnums.propValueMin = enumValue("property", "value-min")
@@ -242,12 +244,16 @@ var roleNicks = [...]string{
 	driver.RoleTabPanel: "tab-panel", driver.RoleList: "list", driver.RoleListItem: "list-item", driver.RoleTimer: "timer",
 }
 
-// roleNick returns the GTK role of a view: its Role's, else a text's
-// label, a pressable view's button, a labelled image's img, another
-// labelled view's group, and generic for the rest.
+// roleNick returns the GTK role of a view: its Role's, else generic for
+// an AccessibleNo view with no role, a text's label, a pressable view's
+// button, a labelled image's img, another labelled view's group, and
+// generic for the rest.
 func roleNick(kind driver.ViewKind, p *driver.ViewProps, pressable bool) string {
 	if int(p.Role) < len(roleNicks) && roleNicks[p.Role] != "" {
 		return roleNicks[p.Role]
+	}
+	if presentational(p) {
+		return "generic"
 	}
 	switch {
 	case kind == driver.KindText:
@@ -262,6 +268,27 @@ func roleNick(kind driver.ViewKind, p *driver.ViewProps, pressable bool) string 
 		return "group"
 	}
 	return "generic"
+}
+
+// presentational reports whether p hides a view with no role of its own from
+// assistive technology, keeping what is inside it exposed.
+func presentational(p *driver.ViewProps) bool {
+	return p.Accessible == driver.AccessibleNo && p.Role == driver.RoleNone
+}
+
+// accessLabel returns v's label, or its text when it is a text view.
+func accessLabel(v *view) string {
+	p := v.viewProps()
+	if presentational(p) {
+		return ""
+	}
+	if p.Label != "" {
+		return p.Label
+	}
+	if v.kind == driver.KindText {
+		return v.plain
+	}
+	return ""
 }
 
 // accessDescription combines any localized current-item state word with p's
@@ -392,14 +419,14 @@ func newAccessibleWidget(t uintptr, role int32) uintptr {
 // accessState is what was last given to GTK of a view.
 type accessState struct {
 	label, description, valueText string
-	level                         int
+	shortcuts, testID             string
 	position                      driver.AccessibilityPosition
+	level                         int32
+	min, max, now                 float32
 	multiSelectable               bool
 	orientation                   driver.AccessibilityOrientation
-	min, max, now                 float32
 	ranged, noNow                 bool
 	states                        [8]int8 // disabled, selected, checked, pressed, expanded, hidden, busy, invalid: -1 unset, 0, 1, 2 mixed
-	testID                        string
 	set                           bool
 }
 
@@ -410,12 +437,9 @@ func (w *window) updateAccess(v *view) bool {
 		return false
 	}
 	p := v.viewProps()
-	label := p.Label
-	if label == "" && v.kind == driver.KindText {
-		label = v.plain
-	}
+	label := accessLabel(v)
 	old := v.access
-	n := accessState{label: label, description: accessDescription(p, w.language), valueText: p.Value.Text, level: max(p.Level, 0), position: p.Position, multiSelectable: p.MultiSelectable, orientation: p.Orientation, set: true, testID: p.TestID}
+	n := accessState{label: label, description: accessDescription(p, w.language), valueText: p.Value.Text, shortcuts: driver.SpellKeyShortcuts(p.KeyShortcuts, nil), level: int32(max(p.Level, 0)), position: p.Position, multiSelectable: p.MultiSelectable, orientation: p.Orientation, set: true, testID: p.TestID}
 	if p.Value.IsRange() {
 		n.ranged, n.noNow, n.min, n.max, n.now = true, p.Value.NoNow, p.Value.Min, p.Value.Max, p.Value.Now
 	}
@@ -467,13 +491,15 @@ func (w *window) updateAccess(v *view) bool {
 	setString(accEnums.propLabel, n.label, old.label)
 	setString(accEnums.propDescription, n.description, old.description)
 	setString(accEnums.propValueText, n.valueText, old.valueText)
+	// GTK takes ARIA's spelling, and gives AT-SPI its keyshortcuts attribute from 4.18 on.
+	setString(accEnums.propShortcuts, n.shortcuts, old.shortcuts)
 	if n.level != old.level {
 		// GTK_ACCESSIBLE_PROPERTY_LEVEL takes a 1-based int, reset when 0.
 		if prop := accEnums.propLevel; prop >= 0 {
 			if n.level > 0 {
 				var val gValue
 				gValueInit(&val, gTypeInt)
-				gValueSetInt(&val, int32(n.level))
+				gValueSetInt(&val, n.level)
 				gtkAccessibleUpdatePropertyValue(acc, 1, &prop, &val)
 				gValueUnset(&val)
 			} else {
@@ -643,7 +669,12 @@ func (w *window) updateLabelRelation(v *view) {
 	if v.deleted || v.widget == 0 {
 		return
 	}
-	w.setAccessibleListRelation(v.widget, enumValue("relation", "labelled-by"), v.viewProps().LabelledBy)
+	p := v.viewProps()
+	var labelledBy *[]driver.NodeID
+	if !presentational(p) {
+		labelledBy = p.LabelledBy
+	}
+	w.setAccessibleListRelation(v.widget, enumValue("relation", "labelled-by"), labelledBy)
 	w.updateActiveAndControlsRelations(v)
 }
 

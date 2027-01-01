@@ -183,6 +183,11 @@ type MenuIconEnabler interface {
 	EnableMenuIcons()
 }
 
+// ViewMenuIconEnabler is MenuIconEnabler for the menus views open (ItemViewMenu), which iOS alone has: any app may show one, so other backends leave it out to keep their menu icons unlinked.
+type ViewMenuIconEnabler interface {
+	EnableViewMenuIcons()
+}
+
 // DownloadEnabler is implemented by backends whose background download host links on demand.
 type DownloadEnabler interface {
 	EnableDownloads()

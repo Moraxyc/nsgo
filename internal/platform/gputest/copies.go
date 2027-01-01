@@ -33,7 +33,8 @@ func CheckCopies(t *testing.T, r Renderer) {
 		}
 	}
 	if r.Device().SupportsRenderPasses() {
-		t.Run("depth", func(t *testing.T) { copyDepth(t, r, 1) })
+		t.Run("depth", func(t *testing.T) { copyDepth(t, r, gpu.TextureDesc{}) })
+		t.Run("depth array", func(t *testing.T) { copyDepth(t, r, gpu.TextureDesc{Dimension: gpu.Dim2DArray, Layers: 2}) })
 	}
 	// Last, as a device that cannot copy between compressed or multisampled textures leaves its error behind.
 	u := &unsupportedCopies{Renderer: r}
@@ -104,17 +105,17 @@ func copyMultisampled(t *testing.T, u *unsupportedCopies) {
 	if edge := want.pixels[(3*attachmentSize)*4+2]; edge == 0 || edge == 255 {
 		t.Errorf("the edge's blue is %d, so no pixel mixes samples", edge)
 	}
-	copyDepth(t, u, 4)
+	copyDepth(t, u, gpu.TextureDesc{SampleCount: 4})
 }
 
-// copyDepth holds a depth buffer copied from another, and its stencil, to what the software device draws with it.
-func copyDepth(t *testing.T, r Renderer, samples int) {
+// copyDepth holds a depth buffer of shape copied from another over what a pass cleared, and its stencil, to what the software device draws with it.
+func copyDepth(t *testing.T, r Renderer, shape gpu.TextureDesc) {
 	sr := gpu.NewSoftwareRenderer(Width, Height, gpu.FormatUndefined)
 	defer sr.Close()
 	for _, format := range []gpu.TextureFormat{gpu.FormatDepth32Float, gpu.FormatDepth24PlusStencil8} {
 		t.Run(format.String(), func(t *testing.T) {
 			stencil := format == gpu.FormatDepth24PlusStencil8 && r.Device().Capabilities().Features.StencilTest
-			got, want := drawnWithCopiedDepth(t, r, format, samples, stencil), drawnWithCopiedDepth(t, sr, format, samples, stencil)
+			got, want := drawnWithCopiedDepth(t, r, format, shape, stencil), drawnWithCopiedDepth(t, sr, format, shape, stencil)
 			for i := range want {
 				compare(t, got[i], want[i])
 			}
@@ -123,15 +124,11 @@ func copyDepth(t *testing.T, r Renderer, samples int) {
 }
 
 // drawnWithCopiedDepth draws where a copied depth buffer lets it, then, if asked, where its stencil does.
-func drawnWithCopiedDepth(t *testing.T, r Renderer, format gpu.TextureFormat, samples int, stencil bool) []picture {
+func drawnWithCopiedDepth(t *testing.T, r Renderer, format gpu.TextureFormat, desc gpu.TextureDesc, stencil bool) []picture {
 	s := newAttachmentScene(t, r)
-	desc := gpu.TextureDesc{
-		Dimension: gpu.Dim2DArray, Layers: 2, Width: attachmentSize, Height: attachmentSize, Format: format,
-		Usage: gpu.TextureRenderAttachment | gpu.TextureCopySrc | gpu.TextureCopyDst,
-	}
-	if samples > 1 {
-		desc.Dimension, desc.Layers, desc.SampleCount = gpu.Dim2D, 1, samples
-	}
+	samples := max(desc.SampleCount, 1)
+	desc.Width, desc.Height, desc.Format = attachmentSize, attachmentSize, format
+	desc.Usage = gpu.TextureRenderAttachment | gpu.TextureCopySrc | gpu.TextureCopyDst
 	var depth [2]*gpu.Texture
 	for i := range depth {
 		var err error
@@ -154,7 +151,7 @@ func drawnWithCopiedDepth(t *testing.T, r Renderer, format gpu.TextureFormat, sa
 	}
 	pass(gpu.RenderPassDesc{DepthStencil: &gpu.DepthStencilAttachment{Texture: depth[0]}}, s.pipeline("corner", "", samples, &write), 6)
 	s.pass(gpu.RenderPassDesc{DepthStencil: &gpu.DepthStencilAttachment{Texture: depth[1]}}, nil)
-	s.enc.CopyTextureToTexture(gpu.TextureCopy{Texture: depth[0]}, gpu.TextureCopy{Texture: depth[1]}, attachmentSize, attachmentSize, desc.Layers)
+	s.enc.CopyTextureToTexture(gpu.TextureCopy{Texture: depth[0]}, gpu.TextureCopy{Texture: depth[1]}, attachmentSize, attachmentSize, max(desc.Layers, 1))
 	var pictures []picture
 	for i := range tests {
 		out := s.texture(gpu.TextureDesc{Width: attachmentSize, Height: attachmentSize}, gpu.FormatRGBA8Unorm)

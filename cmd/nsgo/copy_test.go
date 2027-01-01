@@ -25,6 +25,7 @@ import (
 // checkoutRoot returns the repository root (two levels above cmd/nsgo).
 func checkoutRoot(t *testing.T) string {
 	t.Helper()
+	keyOnNSGo(t, "")
 	wd, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)

@@ -3,7 +3,9 @@
 package android
 
 import (
+	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -266,6 +268,87 @@ func TestCompositionEndsBeforeBlur(t *testing.T) {
 	}
 }
 
+// TestIMEReportsTheCompositionsSelectionAndClauses composes through a field's InputConnection as a converting input method does, with the caret inside the text and a clause filled, then moves the selection alone.
+func TestIMEReportsTheCompositionsSelectionAndClauses(t *testing.T) { composesInDetail(t, false) }
+
+func TestIMEReportsAMultilineCompositionsSelectionAndClauses(t *testing.T) { composesInDetail(t, true) }
+
+func composesInDetail(t *testing.T, multiline bool) {
+	t.Helper()
+	var mu sync.Mutex
+	var last core.Composition
+	focused := make(chan struct{}, 1)
+	s, err := testhost.Current().Open(func(cx *core.Scope) core.Node {
+		return core.Input{AutoFocus: true, Multiline: multiline, DefaultValue: "x", Style: core.Style{Width: core.Pt(240), Height: core.Pt(60)},
+			OnFocus: func() {
+				select {
+				case focused <- struct{}{}:
+				default:
+				}
+			},
+			OnCompositionChange: func(c core.Composition) {
+				mu.Lock()
+				last = c
+				mu.Unlock()
+			}}
+	}, testhost.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := s.(*testSurface)
+	select {
+	case <-focused:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the native input did not take the focus")
+	}
+	const text = "日😀本" // 1, 2 and 1 UTF-16 units
+	for _, step := range []struct {
+		op   map[string]any
+		want core.Composition
+	}{
+		{map[string]any{"text": text}, core.Composition{Composing: true, Text: text, HasSelection: true, Selection: core.TextRange{Start: 4, End: 4}}},
+		{map[string]any{"text": text, "selection": []int{1, 1}, "highlight": []int{1, 3, -3618576}}, core.Composition{Composing: true, Text: text, HasSelection: true, Selection: core.TextRange{Start: 1, End: 1},
+			Clauses: []core.CompositionClause{{Range: core.TextRange{Start: 0, End: 1}}, {Range: core.TextRange{Start: 1, End: 3}, Background: 0xc8c8f0ff}, {Range: core.TextRange{Start: 3, End: 4}}}}},
+		{map[string]any{"text": text, "selection": []int{1, 3}}, core.Composition{Composing: true, Text: text, HasSelection: true, Selection: core.TextRange{Start: 1, End: 3}}},
+		{map[string]any{"text": "日", "selection": []int{0, 0}}, core.Composition{Composing: true, Text: "日", HasSelection: true}},
+		{map[string]any{"text": ""}, core.Composition{}},
+	} {
+		step.op["op"] = "compose"
+		if err := ts.do(step.op); err != nil {
+			t.Fatal(err)
+		}
+		ts.Sync()
+		mu.Lock()
+		got := last
+		mu.Unlock()
+		if !reflect.DeepEqual(got, step.want) {
+			t.Errorf("%v: %+v, want %+v", step.op, got, step.want)
+		}
+	}
+}
+
+// The device's keyboard connects to a field a press focuses, and leaves what the test composes there alone when it connects anew, as the changed Return key has it do.
+func TestIMEComposingInAPressedField(t *testing.T) {
+	var submit *core.Signal[core.SubmitBehavior]
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		submit = core.NewSignal(cx, core.SubmitBehaviorNewline)
+		text := core.NewSignal(cx, "")
+		return core.View{Style: core.Style{Padding: core.All(40), Gap: 10}, Children: []core.Node{
+			core.Input{TestID: "field", Multiline: true, SubmitBehaviorFunc: submit.Get, OnChange: text.Set, Style: core.Style{Width: core.Pt(240), Height: core.Pt(60)}},
+			core.Text{ContentFunc: func() string { return "Holds " + text.Get() }},
+		}}
+	})
+	app.Press("id:field")
+	app.Compose("id:field", "ni")
+	app.WaitFor("text:Holds ni", 2*time.Second)
+	app.Post(func() { submit.Set(core.SubmitBehaviorSubmit) })
+	app.Settle()
+	app.Compose("id:field", "nihao")
+	app.WaitFor("text:Holds nihao", 2*time.Second)
+	app.Commit("id:field", "你好")
+	app.WaitFor("text:Holds 你好", 2*time.Second)
+}
+
 // A held touch selects a word in a read-only field as in an editable one, no key changes it, and it keeps the selection once editable again.
 func TestIMEReadonlyInputSelectsByTouch(t *testing.T) {
 	var readonly *core.Signal[bool]
@@ -409,4 +492,131 @@ func TestIMEDecimalFollowsTheLanguage(t *testing.T) {
 	app.Commit("id:field", ",")
 	app.Commit("id:field", "5")
 	app.WaitFor("text:Holds 1,5", 2*time.Second)
+}
+
+// TestIMETypingAfterSending sends a text and types on while the app is still busy, so all that is typed reaches a field that shows the text sent. The app hears it made to the value it cleared.
+func TestIMETypingAfterSending(t *testing.T) { sendsAndGoesOn(t, false, "type", "there") }
+
+func TestIMEMultilineTypingAfterSending(t *testing.T) { sendsAndGoesOn(t, true, "type", "there") }
+
+func TestIMEComposingAfterSending(t *testing.T) { sendsAndGoesOn(t, false, "commit", "你好") }
+
+func TestIMEMultilineComposingAfterSending(t *testing.T) { sendsAndGoesOn(t, true, "commit", "你好") }
+
+func sendsAndGoesOn(t *testing.T, multiline bool, op, want string) {
+	t.Helper()
+	var mu sync.Mutex
+	var sent, draft string
+	focused, sending, release := make(chan struct{}, 1), make(chan struct{}), make(chan struct{})
+	s, err := testhost.Current().Open(func(cx *core.Scope) core.Node {
+		value := core.NewSignal(cx, "")
+		return core.Input{AutoFocus: true, Multiline: multiline, SubmitBehavior: core.SubmitBehaviorSubmit, Value: value.Get,
+			Style: core.Style{Width: core.Pt(240), Height: core.Pt(60)},
+			OnFocus: func() {
+				select {
+				case focused <- struct{}{}:
+				default:
+				}
+			},
+			OnChange: func(s string) {
+				value.Set(s)
+				mu.Lock()
+				draft = s
+				mu.Unlock()
+			},
+			OnSubmit: func(s string) {
+				value.Set("")
+				mu.Lock()
+				sent, draft = s, ""
+				mu.Unlock()
+				close(sending)
+				<-release
+			}}
+	}, testhost.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := s.(*testSurface)
+	select {
+	case <-focused:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the native input did not take the focus")
+	}
+	ts.Sync()
+	do := func(op map[string]any) {
+		t.Helper()
+		if err := ts.do(op); err != nil {
+			t.Fatal(err)
+		}
+	}
+	do(map[string]any{"op": "type", "text": "hello"})
+	do(map[string]any{"op": "key", "parts": []string{"enter"}})
+	select {
+	case <-sending:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Return sent nothing")
+	}
+	if op == "commit" {
+		do(map[string]any{"op": "compose", "text": "nihao"})
+	}
+	do(map[string]any{"op": op, "text": want})
+	close(release)
+	ts.Sync()
+	ts.Sync()
+	mu.Lock()
+	defer mu.Unlock()
+	if sent != "hello" || draft != want {
+		t.Errorf("sent %q and the draft is %q, want %q and %q", sent, draft, "hello", want)
+	}
+}
+
+// TestIMESecureAlertField hides the text of an alert's secure field from the screen, copy and cut, accessibility services and the keyboard's suggestions and learning, which a plain field does not.
+func TestIMESecureAlertField(t *testing.T) {
+	const (
+		password          = 0x81    // TYPE_CLASS_TEXT | TYPE_TEXT_VARIATION_PASSWORD
+		noSuggestions     = 0x80000 // TYPE_TEXT_FLAG_NO_SUGGESTIONS
+		noPersonalization = 0x1000000
+	)
+	secure, got := false, ""
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return core.View{TestID: "ask", Style: core.Style{Height: core.Pt(200)}, OnPress: func(core.PressEvent) {
+			in := &core.AlertInput{Value: "hunter2", Placeholder: "Password", Secure: secure}
+			cx.ShowAlert(core.AlertConfig{Title: "Unlock", Input: in, Actions: []core.AlertAction{{Label: "Unlock"}}}, func(int) { got = in.Value })
+		}}
+	}, nsgotest.PendingAlerts())
+	live := testhost.Current().(*host).live
+	for _, secure = range []bool{false, true} {
+		app.Press("id:ask")
+		var f struct {
+			Shown, Read         string
+			InputType           int
+			ImeOptions          int
+			Password, Copy, Cut bool
+		}
+		var data string
+		var err error
+		for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+			if data, err = live.ask(map[string]any{"op": "alert-field", "id": app.Alerts()[0].ID}); err == nil {
+				break
+			}
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal([]byte(data), &f); err != nil {
+			t.Fatal(err)
+		}
+		if secure {
+			if f.Shown != "•••••••" || strings.Contains(f.Read, "hunter2") || !f.Password || f.Copy || f.Cut ||
+				f.InputType != password|noSuggestions || f.ImeOptions&noPersonalization == 0 {
+				t.Errorf("the secure field is %s", data)
+			}
+		} else if f.Shown != "hunter2" || f.Password || !f.Copy || !f.Cut || f.InputType != 1 || f.ImeOptions&noPersonalization != 0 {
+			t.Errorf("the plain field is %s", data)
+		}
+		app.AnswerInput("swordfish", 0)
+		if got != "swordfish" {
+			t.Errorf("secure %v: the app read %q, want what was typed", secure, got)
+		}
+	}
 }

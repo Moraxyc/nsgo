@@ -16,5 +16,5 @@ func run(root engine.App, app func(*core.Scope), o Options) {
 	updates.Store = ios.InstalledBy()
 	root, app = withUpdateChecks(root, app, updates, true)
 	ios.Run(rootOf(root, app), ios.Options{ID: id, Components: o.Components, OnError: o.OnError, Fonts: o.Fonts, Appearance: o.Appearance, Perf: o.Monitor,
-		Updates: updates})
+		Updates: updates, MinimalControls: o.MinimalControls})
 }

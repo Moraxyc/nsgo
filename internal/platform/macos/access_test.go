@@ -848,6 +848,50 @@ func TestAccessibilityCurrent(t *testing.T) {
 	})
 }
 
+// TestAccessibilityKeyShortcuts checks that a view's shortcuts are its AXKeyShortcutsValue, listed only while it has some, and never its help, and that a hidden view has none.
+func TestAccessibilityKeyShortcuts(t *testing.T) {
+	onMain(func() {
+		loadAppKit()
+		v := &view{id: 1, kind: driver.KindView, native: objc.ID(classView).Send(selNew)}
+		views[v.native] = v
+		defer func() {
+			delete(views, v.native)
+			v.native.Send(selRelease)
+		}()
+		for _, c := range []struct {
+			keys   string
+			hidden bool
+			want   string
+		}{
+			{"3", false, "3"},
+			{"meta+k alt+left", false, "Command+K Option+ArrowLeft"},
+			{"meta+k", true, ""},
+			{"", false, ""},
+		} {
+			v.setProps(&driver.ViewProps{Role: driver.RoleButton, Label: "Search", Hint: "Opens the search", KeyShortcuts: c.keys, ElementsHidden: c.hidden})
+			if listed := slices.Contains(axAttrNames(v.native), axAttrKeyShortcuts); listed != (c.want != "") {
+				t.Errorf("%q, hidden %v: %s listed = %v", c.keys, c.hidden, axAttrKeyShortcuts, listed)
+			}
+			if c.hidden {
+				continue
+			}
+			got := ""
+			if raw := v.native.Send(sel("accessibilityAttributeValue:"), apple.NSString(axAttrKeyShortcuts)); raw != 0 {
+				got = apple.GoString(raw)
+			}
+			if got != c.want {
+				t.Errorf("%q: %s = %q, want %q", c.keys, axAttrKeyShortcuts, got, c.want)
+			}
+			if help := apple.GoString(v.native.Send(sel("accessibilityHelp"))); help != "Opens the search" {
+				t.Errorf("%q: help = %q, want the hint alone", c.keys, help)
+			}
+			if objc.Send[bool](v.native, sel("accessibilityIsAttributeSettable:"), apple.NSString(axAttrKeyShortcuts)) {
+				t.Errorf("%q: %s reported settable", c.keys, axAttrKeyShortcuts)
+			}
+		}
+	})
+}
+
 // TestAccessibilityLevel checks, through the NSAccessibility properties VoiceOver reads, that a heading exposes ViewProps.Level as a 1-based accessibilityValue without disclosure level, that a tree item exposes it as a 0-based accessibilityDisclosureLevel, and that clearing Level removes both (#1594).
 func TestAccessibilityLevel(t *testing.T) { onMain(func() { accessibilityLevel(t) }) }
 

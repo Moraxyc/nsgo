@@ -168,8 +168,8 @@ func TestInstallerOfAnotherApp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if in.Version() != "1.10" || in.Kind() != "deb" || in.Size() != int64(len(content)) {
-		t.Fatalf("selected %s %s of %d bytes", in.Version(), in.Kind(), in.Size())
+	if in.Version() != "1.10" || in.Build() != "10" || in.Kind() != "deb" || in.Size() != int64(len(content)) {
+		t.Fatalf("selected %s (build %s) %s of %d bytes", in.Version(), in.Build(), in.Kind(), in.Size())
 	}
 	for name, change := range map[string]func(*App){
 		"another app":        func(a *App) { a.ID = "dev.example.other" },

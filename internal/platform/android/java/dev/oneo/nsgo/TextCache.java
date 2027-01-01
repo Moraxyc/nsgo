@@ -288,10 +288,11 @@ final class TextCache {
                 spans.get(i).link = Protocol.flag(flags, 1);
             }
         }
-        // A first-line indent in points comes last, only when the text has one.
+        // A first-line indent in points, then where lines break, come last, only when the text has either.
         float indent = in.available() >= suffix + Float.BYTES ? in.readFloat() * density : 0;
+        int lineBreak = in.available() > suffix ? in.readUnsignedByte() : 0;
         if (in.available() != suffix) throw new IOException("invalid text prepare surface");
-        Prepared prepared = new Prepared(new Text.Prepared(text, style, maxLines, ellipsize, shadow, spans, attachments, indent), density, !scoped);
+        Prepared prepared = new Prepared(new Text.Prepared(text, style, maxLines, ellipsize, shadow, spans, attachments, indent, lineBreak), density, !scoped);
         return () -> owner.prepared.put(id, prepared);
     }
 

@@ -13,6 +13,7 @@ A Live Activity follows something as it happens, such as a delivery or a timer: 
 live_activities:
   enabled: true
   # frequent_updates: true   # iOS: more updates than the system's budget, as the user allows
+  # push: false              # iOS: only the app updates its activities, no server does, so nsgo sign leaves the push capability out
 ```
 
 ## Start, update and end

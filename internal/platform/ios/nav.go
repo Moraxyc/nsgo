@@ -31,6 +31,10 @@ type navBar struct {
 	stack            *navStack
 	hosted, titled   bool
 	config           driver.ScreenConfig
+	// follower carries the large title over the page from iOS 26, which followLargeTitle scrolls as the page scrolls, 0 for none.
+	follower objc.ID
+	// titleAt is how far the large title is scrolled in follower.
+	titleAt driver.Points
 	// backShown and backTitle are the back item the bar has, its screen's
 	// own or a split's way back to a column (setSplitItems), and backLabel
 	// the title the screen above gives its back button, empty for this
@@ -41,6 +45,7 @@ type navBar struct {
 	// sidebar button the bar has beside it, and leftSet that the bar has
 	// them.
 	left, button    objc.ID
+	edges           [2]*uiButton // the system's buttons at the bar's edges (flushHeaders)
 	leftSet         bool
 	styled          bool
 	styledCollapsed bool
@@ -391,6 +396,9 @@ func (s *surface) configureScreen(v *view, c *driver.ScreenConfig) {
 	if b == nil {
 		b = s.newNavBar(v)
 		v.bar = b
+		if c.LargeTitle && hasGlass() && !onTV() {
+			b.carryTitle()
+		}
 		// Core already lays out a new screen using s.headers[0]/[1]; only
 		// dispatch EventScreenHeader if UIKit's measured bar height differs.
 		if c.LargeTitle {
@@ -498,6 +506,61 @@ func (s *surface) setSplitItems(v *view, animated bool) {
 func (s *surface) setLeftItem(v *view) {
 	b := v.bar
 	b.left, b.leftSet = s.barItem(v, b.config.Left), false
+}
+
+// flushHeaders has a text button of the system's at the bar's edge in each header view of s that changed leave out the room it keeps on that side, so that its text stands at the bar's margin as the system's own bar buttons and the large title do. The bar's glass needs the room. The batch's frames are set by then.
+func (s *surface) flushHeaders() {
+	for h := range s.headersMoved {
+		delete(s.headersMoved, h)
+		v := h.header
+		if s.viewOf(h.id) != h || v == nil || v.bar == nil || s.viewOf(v.id) != v {
+			continue
+		}
+		c, edge := &v.bar.config, 1
+		switch n := len(c.RightItems); {
+		case h.id == c.Left:
+			edge = 0
+		case n > 0 && h.id != c.RightItems[n-1].View || n == 0 && h.id != c.Right:
+			continue
+		}
+		was, now := v.bar.edges[edge], s.buttonAtEdge(h, edge)
+		if now == was {
+			continue
+		}
+		v.bar.edges[edge] = now
+		for _, b := range []*uiButton{was, now} {
+			if b != nil && uiButtons[b.view] == b {
+				b.barEdge[edge] = b == now
+				b.applyProps()
+			}
+		}
+	}
+}
+
+// headerMoved has flushHeaders look at header view h, which came or has a new size.
+func (s *surface) headerMoved(h *view) {
+	if onTV() || !classicTabBar() {
+		return
+	}
+	if s.headersMoved == nil {
+		s.headersMoved = map[*view]struct{}{}
+	}
+	s.headersMoved[h] = struct{}{}
+}
+
+// buttonAtEdge returns the system's button that starts where h does, or ends there for edge 1, nil when there is none.
+func (s *surface) buttonAtEdge(h *view, edge int) *uiButton {
+	left := (edge == 0) != s.rtl
+	for native, b := range uiButtons {
+		if b.s != s || !objc.Send[bool](native, selIsDescendant, h.native) {
+			continue
+		}
+		at := objc.Send[apple.CGRect](native, sel("convertRect:toView:"), objc.Send[apple.CGRect](native, selBounds), h.native)
+		if left && at.Origin.X < 1 || !left && at.Origin.X+at.Size.Width > float64(h.frame.Size.Width)-1 {
+			return b
+		}
+	}
+	return nil
 }
 
 // headerSized follows header view h, one of a screen's Left and Right, as it
@@ -728,6 +791,76 @@ func (s *surface) styleBar(b *navBar, c *driver.ScreenConfig) {
 	a.Send(selRelease)
 }
 
+// carryTitle has UIKit draw the screen's large title in a scroll view over the page. From iOS 26 UIKit moves the large title from the bar into the scroll view it follows, where it scrolls as content does. The page's own cannot be that one: UIKit would lay it out by its safe area, and the core lays it out by the header's height. This one takes no touches and only holds the title.
+func (b *navBar) carryTitle() {
+	const top, never, flexibleSize = 1, 2, 2 | 16
+	host := b.host()
+	f := objc.ID(apple.Class("UIScrollView")).Send(selNew)
+	f.Send(sel("setContentInsetAdjustmentBehavior:"), never)
+	f.Send(sel("setUserInteractionEnabled:"), false)
+	f.Send(sel("setShowsVerticalScrollIndicator:"), false)
+	// A status bar's tap scrolls to the top only where one scroll view takes it.
+	f.Send(sel("setScrollsToTop:"), false)
+	f.Send(sel("setAutoresizingMask:"), uint(flexibleSize))
+	f.Send(selSetFrame, objc.Send[apple.CGRect](host, selBounds))
+	host.Send(selAddSubview, f)
+	b.controller.Send(sel("setContentScrollView:forEdge:"), f, uint(top))
+	f.Send(selRelease)
+	b.follower = f
+}
+
+// titleRow is how far the page scrolls until the large title of bar b left with it, 0 when the title does not scroll with the page: before iOS 26, and with a search field, whose row under the title only the bar moves.
+func (s *surface) titleRow(b *navBar) driver.Points {
+	if b.follower == 0 || !b.config.LargeTitle || b.searchBar != 0 {
+		return 0
+	}
+	return s.headers[1] - s.headers[0]
+}
+
+// moveTitle scrolls bar b's large title as far as the page around sv. A page that refreshes when pulled shows its indicator right under the title, which therefore stays.
+func (s *surface) moveTitle(b *navBar, sv *view, scrolled, row driver.Points) {
+	if sv.sc.config.Refreshable {
+		scrolled = max(scrolled, 0)
+	}
+	// UIKit collapses the bar by itself once the whole row left, and then opens it again only past the top. followLargeTitle does both.
+	b.titleAt = min(scrolled, row-1)
+	b.placeTitle()
+}
+
+// placeTitle keeps the large title where the page has it, as UIKit scrolls it back to its start when its screen shows again.
+func (b *navBar) placeTitle() {
+	if b.follower == 0 {
+		return
+	}
+	if at := (apple.CGPoint{Y: float64(b.titleAt)}); objc.Send[apple.CGPoint](b.follower, selContentOffset) != at {
+		b.follower.Send(sel("setContentOffset:"), at)
+	}
+}
+
+// openBar has bar b make room for its large title again while the title is still partly scrolled away. UIKit does so only for a page pulled past its top, which the title's scroll view is for as long as the bar lays out.
+func (s *surface) openBar(b *navBar) {
+	b.follower.Send(sel("setContentOffset:"), apple.CGPoint{Y: -1})
+	s.showLargeTitle(b)
+	b.stack.bar.Send(sel("sizeToFit"))
+	b.stack.nav.Send(sel("view")).Send(sel("layoutIfNeeded"))
+	b.placeTitle()
+}
+
+// settleTitle keeps a drag that ends at to from resting with half a large title: it goes on to the nearer end of the title's row, as UIKit's own do.
+func (v *view) settleTitle(to *apple.CGPoint) {
+	if v.sc.config.HeaderInset <= 0 || v.sc.config.Horizontal || v.sc.room > 0 {
+		return
+	}
+	screen := v.screenAround()
+	if screen == nil {
+		return
+	}
+	row := v.surface.titleRow(screen.bar)
+	start := -float64(v.sc.config.Behavior.ContentInset.Top)
+	end := objc.Send[apple.CGSize](v.native, sel("contentSize")).Height + objc.Send[edgeInsets](v.native, sel("contentInset")).Bottom - objc.Send[apple.CGRect](v.native, selBounds).Size.Height
+	to.Y = start + float64(settledTitle(driver.Points(to.Y-start), row, driver.Points(end-start)))
+}
+
 // showLargeTitle sets whether bar b shows its large title.
 func (s *surface) showLargeTitle(b *navBar) {
 	const always, never = 1, 2
@@ -778,6 +911,7 @@ func (s *surface) layoutBar(v *view) {
 			b.fit = height
 		}
 	}
+	b.placeTitle()
 	top := s.barTop(v)
 	if onBar {
 		st.placeBar(v, float64(top), float64(s.shownBar(v)))
@@ -857,6 +991,9 @@ func (s *surface) expandedBar(v *view) driver.Points {
 	}
 	if st := v.bar.stack; st != nil {
 		h += st.drop
+		if v.bar.config.LargeTitle {
+			h += st.taller
+		}
 	}
 	return h
 }
@@ -896,6 +1033,9 @@ func (s *surface) shownBar(v *view) driver.Points {
 	}
 	if b.stack != nil {
 		h += b.stack.drop
+		if b.config.LargeTitle {
+			h += b.stack.taller
+		}
 	}
 	return h
 }
@@ -919,10 +1059,7 @@ func (s *surface) barTop(v *view) driver.Points {
 	return max(v.bar.config.HeaderHeight-s.expandedBar(v), 0)
 }
 
-// followLargeTitle collapses the large title of the screen around scroll
-// view sv into its bar once the content scrolled half the title's row
-// under the header, and brings it back nearer the top, as UIKit's
-// navigation controller does.
+// followLargeTitle scrolls the large title of the screen around scroll view sv with it, and has the bar show its own once the large one left (titleRow). Where the title does not scroll with the page, it collapses into the bar once the content scrolled half the title's row under the header, and comes back nearer the top.
 func (s *surface) followLargeTitle(sv *view, offset driver.Points) {
 	if sv.sc == nil || sv.sc.config.HeaderInset <= 0 {
 		return
@@ -942,7 +1079,16 @@ func (s *surface) followLargeTitle(sv *view, offset driver.Points) {
 	scrolled := offset + sv.sc.config.Behavior.ContentInset.Top
 	collapsed := b.collapsed
 	if hasLarge {
-		collapsed = scrolled > (s.headers[1]-s.headers[0])/2
+		if row := s.titleRow(b); row > 0 {
+			s.moveTitle(b, sv, scrolled, row)
+			// Within half a point, as UIKit rounds offsets to pixels.
+			collapsed = scrolled > row-0.5
+		} else {
+			// The title stands still, also where a search field came to a scrolled page.
+			b.titleAt = 0
+			b.placeTitle()
+			collapsed = scrolled > (s.headers[1]-s.headers[0])/2
+		}
 	}
 	scrolledUnder := b.scrolledUnder
 	if hasBgOnScroll {
@@ -956,9 +1102,13 @@ func (s *surface) followLargeTitle(sv *view, offset driver.Points) {
 	if collapsed == b.collapsed && scrolledUnder == b.scrolledUnder && searchCollapsed == b.searchCollapsed {
 		return
 	}
+	opens := b.collapsed && !collapsed && s.titleRow(b) > 0
 	b.collapsed = collapsed
 	b.scrolledUnder = scrolledUnder
 	b.searchCollapsed = searchCollapsed
+	if opens && b.stack != nil {
+		apple.WithoutAnimation(func() { s.openBar(b) })
+	}
 	animations := objcblock.New(func(objc.Block) {
 		if hasLarge {
 			s.showLargeTitle(b)
@@ -1120,6 +1270,11 @@ func (s *surface) symbolItems(v *view, c *driver.ScreenConfig) objc.ID {
 	}
 	b.symbols = array
 	b.symbolButtons = buttons
+	if s.symbolScreens == nil {
+		s.symbolScreens = map[*view]struct{}{}
+	}
+	s.symbolScreens[v] = struct{}{}
+	s.symbolTargetsMoved = true
 	b.shownSymbols = slices.Clone(c.RightSymbols)
 	b.shownSymbolsLang = s.language
 	return array
@@ -1160,17 +1315,63 @@ func headerItemPressed(self objc.ID, _ objc.SEL, sender objc.ID) {
 	}
 	skip := objc.Send[int](sender, sel("tag"))
 	if p := pressableAt(s.views[id].native, &skip); p != nil {
+		if b, ok := p.component.(*uiButton); ok {
+			b.Command("activate", nil)
+			return
+		}
 		p.report(driver.Event{Kind: driver.EventPress, Index: -1})
 	}
 }
 
-// pressableAt returns the view under native, depth first, that takes presses
-// after *skip others.
+// settleSymbols has each bar button of RightSymbols that stands for one of the system's buttons open that button's menu and be disabled with it, once a batch that may have changed either is mounted.
+func (s *surface) settleSymbols() {
+	if !s.symbolTargetsMoved {
+		return
+	}
+	s.symbolTargetsMoved = false
+	for v := range s.symbolScreens {
+		if v.bar == nil || int(v.id) >= len(s.views) || s.views[v.id] != v || len(v.bar.config.RightSymbols) == 0 {
+			delete(s.symbolScreens, v)
+			continue
+		}
+		right := s.viewOf(v.bar.config.Right)
+		if right == nil {
+			continue
+		}
+		for i, item := range v.bar.symbolButtons {
+			menu, target, enabled := objc.ID(0), v.native, true
+			if p := pressableAt(right.native, &i); p != nil {
+				if b, ok := p.component.(*uiButton); ok {
+					enabled = objc.Send[bool](b.view, sel("isEnabled"))
+					if b.opensMenu() {
+						// UIKit opens an item's menu at a tap only while it has no action.
+						menu, target = b.view.Send(sel("menu")), 0
+					}
+				}
+			}
+			action := objc.SEL(0)
+			if target != 0 {
+				action = selHeaderItem
+			}
+			item.Send(sel("setTarget:"), target)
+			item.Send(sel("setAction:"), action)
+			item.Send(sel("setEnabled:"), enabled)
+			if objc.Send[objc.ID](item, sel("menu")) != menu {
+				item.Send(sel("setMenu:"), menu)
+				if menu != 0 {
+					keepMenuOrder(item)
+				}
+			}
+		}
+	}
+}
+
+// pressableAt returns the view under native, depth first, that takes presses, the system's buttons among them, after *skip others.
 func pressableAt(native objc.ID, skip *int) *view {
 	subs := native.Send(sel("subviews"))
 	for i, n := 0, objc.Send[int](subs, sel("count")); i < n; i++ {
 		sub := subs.Send(sel("objectAtIndex:"), i)
-		if v := views[sub]; v != nil && v.native == sub && v.events.Has(driver.EventPress) {
+		if v := views[sub]; v != nil && v.native == sub && v.takesPress() {
 			if *skip == 0 {
 				return v
 			}
@@ -1182,6 +1383,12 @@ func pressableAt(native objc.ID, skip *int) *view {
 		}
 	}
 	return nil
+}
+
+// takesPress reports whether a header's bar button can stand for v.
+func (v *view) takesPress() bool {
+	_, button := v.component.(*uiButton)
+	return button || v.events.Has(driver.EventPress)
 }
 
 // barItem returns the bar button item showing header view id of screen v,
@@ -1196,6 +1403,7 @@ func (s *surface) barItem(v *view, id driver.NodeID) objc.ID {
 	if h.empty() {
 		return 0
 	}
+	s.headerMoved(h)
 	if h.headerItem == 0 {
 		h.headerItem = objc.ID(apple.Class("UIBarButtonItem")).Send(selAlloc).Send(sel("initWithCustomView:"), wrap)
 	}
@@ -1215,6 +1423,7 @@ func (s *surface) setRunItems(v *view, animated bool) {
 		if h.empty() {
 			continue
 		}
+		s.headerMoved(h)
 		fill := it.Fill && !classicTabBar()
 		if n := len(want); n > 0 && !fill && !want[n-1].fill {
 			want[n-1].views = append(want[n-1].views, it.View)
@@ -1518,6 +1727,11 @@ func (s *surface) isControllerTransitionActive(c objc.ID) bool {
 	return false
 }
 
+// sheetPresenter is the controller that shows sheet controller ctrl over itself, or 0 when it does not show.
+func (s *surface) sheetPresenter(ctrl objc.ID) objc.ID {
+	return presenterOf(s.uiWindow().Send(sel("rootViewController")), ctrl, func(c objc.ID) objc.ID { return c.Send(sel("presentedViewController")) })
+}
+
 // requeueOrphanedSheets re-presents any still-open sheet whose underlying
 // presenting sheet was dismissed beneath it.
 func (s *surface) requeueOrphanedSheets() {
@@ -1535,7 +1749,7 @@ func (s *surface) requeueOrphanedSheets() {
 		if s.sheets.hasPendingPresent(ctrl) || s.sheets.hasPendingDismiss(ctrl) {
 			continue
 		}
-		if ctrl.Send(sel("presentingViewController")) != 0 || objc.Send[bool](ctrl, sel("isBeingPresented")) {
+		if s.sheetPresenter(ctrl) != 0 || objc.Send[bool](ctrl, sel("isBeingPresented")) {
 			continue
 		}
 		delete(sheets, ctrl)
@@ -1589,12 +1803,7 @@ func (s *surface) stepSheets() {
 				func(c objc.ID) objc.ID { return c.Send(sel("transitionCoordinator")) },
 			)
 		},
-		presentingOf: func(ctrl objc.ID) objc.ID {
-			if ctrl == 0 {
-				return 0
-			}
-			return ctrl.Send(sel("presentingViewController"))
-		},
+		presentingOf: s.sheetPresenter,
 		controllerBusy: func(ctrl objc.ID) (bool, objc.ID) {
 			if ctrl == 0 {
 				return false, 0

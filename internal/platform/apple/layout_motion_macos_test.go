@@ -35,8 +35,7 @@ func TestLayoutGhostFadesAndLeavesItsSuperview(t *testing.T) {
 			Disable: func(objc.ID) { disabled++ },
 			Tick:    func() { ticks++ },
 		}
-		batch := &LayoutBatch{Animation: &driver.LayoutAnimation{Delete: transition}, Deleted: map[objc.ID]bool{}}
-		if !host.Vanish(deleted, batch) || host.Vanish(descendant, batch) || disabled != 1 || ticks != 1 {
+		if !host.Vanish(deleted, transition) || host.Vanish(descendant, nil) || disabled != 1 || ticks != 1 {
 			t.Fatal("the exit did not retain only the deleted subtree root")
 		}
 		if !InLayoutGhost(ghosts, descendant) {
@@ -84,7 +83,7 @@ func TestLayoutMatchUsesTheNewParentAndKeepsTheDestination(t *testing.T) {
 			Tick:    func() { ticks++ },
 		}
 		transition := &driver.LayoutTransition{Curve: driver.LayoutLinear, Duration: time.Second}
-		host.Match(next, old, &LayoutBatch{Animation: &driver.LayoutAnimation{Update: transition}})
+		host.Match(next, old, transition)
 		m := motions[next]
 		want := driver.Bounds{Origin: driver.Point{X: 48, Y: 47}, Size: driver.Size{Width: 20, Height: 25}}
 		if m.Frame == nil || m.Frame.From() != want || moved != want || m.Frame.Target() != destination || m.Appear != nil || m.Frame.Transition() != *transition {

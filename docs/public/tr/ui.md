@@ -20,7 +20,7 @@ func Root(cx *core.Scope) core.Node {
 
 - `Touch` düğmeleri 40, 44 ve 48 nokta, alanları varsayılan bir düğme kadar, form satırlarını en az 48 nokta yüksek yapar. `ui.TouchAuto` bunu dokunmatik ekranlarda, telefon tarayıcısında da uygular.
 - `Compact` iletişim kutularını, menüleri ve seçicileri alttan sayfa olarak açar. `ui.CompactAuto` bunu pencere 600 noktadan dar olduğu sürece uygular.
-- `System` platformun kendi anahtarını gösterir. `ui.SystemAuto` bunu macOS ve iOS'ta uygular; `ui.SystemOn` Android'i de ekler.
+- `System` platformun kendi anahtarını gösterir. `ui.SystemAuto` bunu macOS ve iOS'ta uygular; `ui.SystemOn` Android'i de ekler. iOS'ta düğmeler, menüler, seçim kutuları, bölmeli sekmeler, ilerleme çubukları, göstergeler ve dönen yükleme göstergeleri de UIKit'in kendi denetimleridir (iOS 26'dan itibaren Liquid Glass), `ui.FormList` onun tablosudur ([satırlardan oluşan bir sayfa](forms.md#satırlardan-oluşan-bir-sayfa)) ve başka yerlerdeki form bölümleri sistemin ölçülerini alır; aranabilir seçim kutusu gibi UIKit'te olmayanı isteyen denetim ui görünümünü korur. `Icon` yanındaki `Symbol`, orada onun yerine gösterilen SF Symbol'ü belirtir, örneğin `ui.Button{Icon: lucide.Share, Symbol: "square.and.arrow.up"}`.
 - Her yön ayarlanana kadar kapalıdır; `ui.TouchOn` ve `ui.CompactOn` onu her cihazda uygular. Daha derindeki bir `SetAdapt` kendi alt ağacında geçerlidir; tek bir yönü değiştirmek için `ui.AdaptOf(cx)` değerini değiştirin.
 
 ## Eylemler

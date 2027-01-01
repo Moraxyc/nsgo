@@ -193,11 +193,19 @@ func TestSelectingReportsTheText(t *testing.T) {
 				mu.Unlock()
 			}, Children: []core.Node{
 				core.Text{TestID: "line", Ref: &line, Content: "serendipity happens every day", Style: core.Style{FontSize: 20}},
+				core.View{TestID: "start", PointerEvents: core.PointerEventsNone, Style: core.Style{Position: core.Absolute, Left: core.Pt(1), Top: core.Pt(11), Width: core.Pt(2), Height: core.Pt(2)}},
 			}},
 		}}
 	}, nsgotest.Size(400, 200))
 	box := app.Find("id:line").Bounds().Size
-	app.DragAt("id:line", core.Point{X: 2, Y: box.Height / 2}, core.Point{X: 60}, core.Point{X: 120}, core.Point{X: box.Width - 4})
+	path := []core.Point{{X: 60}, {X: 120}, {X: box.Width - 4}}
+	touch := nsgotest.Target() == "android"
+	if touch {
+		// A finger selects only after a long press: moving sooner scrolls.
+		app.LongPressDrag("id:start", path...)
+	} else {
+		app.DragAt("id:line", core.Point{X: 2, Y: box.Height / 2}, path...)
+	}
 	app.Settle()
 	mu.Lock()
 	got := slices.Clone(heard)
@@ -217,17 +225,21 @@ func TestSelectingReportsTheText(t *testing.T) {
 	}
 	// The platforms that report each text's range give the whole line's, by its Ref.
 	switch last := got[len(got)-1]; nsgotest.Target() {
-	case "macos", "linux", "windows":
+	case "macos", "linux", "windows", "android":
 		if want := []core.SelectedText{{Ref: &line, Start: 0, End: len("serendipity happens every day")}}; !slices.Equal(last.Ranges, want) {
 			t.Errorf("heard ranges %+v, want %+v", last.Ranges, want)
 		}
 	}
-	app.Key("Escape")
+	if touch {
+		app.DragAt("id:line", core.Point{X: box.Width / 2, Y: box.Height / 2}, core.Point{}) // a tap
+	} else {
+		app.Key("Escape")
+	}
 	app.Settle()
 	mu.Lock()
 	last := heard[len(heard)-1]
 	mu.Unlock()
 	if last.Text != "" || last.Bounds.Size != (core.Size{}) || last.Ranges != nil {
-		t.Errorf("after Escape heard %+v, want no selection", last)
+		t.Errorf("after clearing it heard %+v, want no selection", last)
 	}
 }

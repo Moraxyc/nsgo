@@ -238,7 +238,10 @@ public class AppWidgets extends AppWidgetProvider {
                 if (view == null) view = new JSONObject().put("t", "column").put("gap", 4).put("children", new JSONArray()
                         .put(new JSONObject().put("t", "text").put("text", receiver.loadLabel(context.getPackageManager())))
                         .put(new JSONObject().put("t", "text").put("text", context.getText(receiver.metaData.getInt("dev.oneo.nsgo.widget.description")))));
-                WidgetRenderer.Result rendered = WidgetRenderer.render(context, dir, view, entry == null ? null : entry.optJSONObject("bg"), width, height, now);
+                JSONObject bg = entry == null ? null : entry.optJSONObject("bg");
+                JSONObject familyBgs = entry == null ? null : entry.optJSONObject("familyBgs");
+                if (familyBgs != null && familyBgs.optJSONObject(family) != null) bg = familyBgs.optJSONObject(family);
+                WidgetRenderer.Result rendered = WidgetRenderer.render(context, dir, view, bg, width, height, now);
                 RemoteViews remote = remote(context, id, entry, rendered, width, height);
                 manager.updateAppWidget(id, remote);
                 if (rendered.nextRefresh > now && (next == 0 || rendered.nextRefresh < next)) next = rendered.nextRefresh;

@@ -184,6 +184,8 @@ const (
 	msgClipboardReply = 59
 	// msgSystemProxyReply answers extSystemProxy: its request ID, an error ("" for none), then the proxies' URLs in the order to try them (systemproxy.go).
 	msgSystemProxyReply = 60
+	// msgRemovableStorage reports attached removable storage volumes and USB mass-storage devices after extRemovableStorage starts watching (removablestorage.go, RemovableStorage.java).
+	msgRemovableStorage = 61
 )
 
 // Extended Go-to-Java message kinds, the sub-kind byte of a msgExtended message, kept in sync with Protocol.java's EXT_* constants (TestJavaExtendedKindsMatchGo). Each is extName = n, with n from 1 up: 0 is never a kind, so a msgExtended message whose sub-kind was left out is refused rather than read as one.
@@ -246,6 +248,10 @@ const (
 	extDecoders = 32
 	// extSystemProxy asks the runtime's ProxySelector (SystemProxy.java) for the proxies of a URL for package systemproxy: request ID and URL, answered by msgSystemProxyReply (systemproxy.go).
 	extSystemProxy = 33
+	// extRemovableStorage starts or stops watching removable storage volumes and USB mass-storage devices (RemovableStorage.java), answered by msgRemovableStorage (removablestorage.go).
+	extRemovableStorage = 34
+	// extViewDragReply answers an EventViewDrag carrying a nonzero request Count with the tree's drop proposal: surface, request and proposal byte (viewdrag.go, ViewDrag.java).
+	extViewDragReply = 35
 	// extDownload carries a process-wide background download command as JSON, which NsgoEngine hands to BackgroundDownloadService.
 	extDownload = 5
 	// extGPUFrame submits an off-commit 3D GPU frame to GpuView.java, gpu.go's encoding.
@@ -294,6 +300,8 @@ type surface struct {
 	pendingScenes map[uint32]*overlay
 	// fence tracks each surface's active 64-bit attachment generation and detach boundary so stale events are dropped.
 	fence *surfaceFence
+	// shown is what the runtime's fields showed as they last told.
+	shown shownTexts
 	// Handshake state negotiated from msgEngineHandshake (or degraded v1).
 	handshakeMu         sync.Mutex
 	engineID            string
@@ -452,6 +460,7 @@ func Run(app engine.App, opts Options) {
 		}
 		defer lock.Close()
 	}
+	startBinderThreads()
 	updateConfig = opts.Updates
 	s := connect(opts)
 	setLiveSurface(s)
@@ -635,6 +644,7 @@ func (s *surface) serve(app engine.App, opts Options, test *testOpen) {
 			driver.ConnectCamera(nil)
 			if s.background != nil {
 				driver.ConnectBackgroundRefresh(nil)
+				driver.ConnectPush(nil)
 				s.background.close()
 			}
 			if s.shortcuts != nil {
@@ -789,6 +799,7 @@ func (s *surface) serve(app engine.App, opts Options, test *testOpen) {
 			if ev.Kind == driver.EventTouch {
 				ev.Touches, ev.TouchGeometry = readTouchEvent(data, ev.Phase)
 			}
+			s.shown.read(from, &ev, data)
 			switch ev.Kind {
 			case driver.EventOpenLinks:
 				ev.Data, ev.Text = []string{ev.Text}, ""
@@ -803,6 +814,8 @@ func (s *surface) serve(app engine.App, opts Options, test *testOpen) {
 				ev.Data, ev.Text = readPaste(ev.Text, data), ""
 			case driver.EventClipboard:
 				readClipboard(&ev, data)
+			case driver.EventFileDrop:
+				ev.URIs, ev.Text = readDropped(ev.Text, s.pickCacheDir()), ""
 			case driver.EventPick:
 				ev.Data, ev.Index = readPicked(data, s.pickCacheDir(), ev.Index), 0
 			case driver.EventSpeak:
@@ -836,6 +849,8 @@ func (s *surface) serve(app engine.App, opts Options, test *testOpen) {
 						ev.Data = request
 					}
 				}
+			case driver.EventWebOpenWindow:
+				ev.Data, ev.Text, ev.Finished = driver.WebWindowRequest{URL: ev.Text, UserInitiated: ev.Finished}, "", false
 			case driver.EventMessage:
 				// WebNode takes only the top frame's, with the URL of its page.
 				ev.Origin, ev.URL, ev.MainFrame = driver.WebOrigin(data), data, true
@@ -847,7 +862,9 @@ func (s *surface) serve(app engine.App, opts Options, test *testOpen) {
 				// A pan's start and end carry its bound values as the size.
 				ev.Values, ev.Size = driver.Point{X: ev.Size.Width, Y: ev.Size.Height}, driver.Size{}
 			}
-			if ev.Kind == driver.EventScroll && s.awaitingFrame(from) {
+			if ev.Kind == driver.EventViewDrag && ev.Count != 0 {
+				s.answerViewDrag(target, from, ev.Count, ev)
+			} else if ev.Kind == driver.EventScroll && s.awaitingFrame(from) {
 				// The runtime reports the offsets the app's commits set as
 				// it applies them: while the app waits for a frame, the
 				// report rides with it, where it cost a pass of its own
@@ -1027,6 +1044,8 @@ func (s *surface) serve(app engine.App, opts Options, test *testOpen) {
 			deliverDecoders(payload)
 		case msgSystemProxyReply:
 			deliverSystemProxy(payload)
+		case msgRemovableStorage:
+			deliverRemovableStorage(payload)
 		case msgAssetPacks:
 			playPacks.report(payload)
 		case msgGPUEvent:
@@ -1107,7 +1126,8 @@ func (s *surface) startEngine(app engine.App, size driver.Size, g driver.Geometr
 		}
 	}
 	eopts := engine.Options{Updater: updateConfig.State(false), Size: size, Geometry: g, Environment: initialEnv, Appearance: opts.Appearance,
-		Host: host, Secrets: keystore{s}, ReadAsset: s.readAsset, ReadAssetProgress: s.readAssetProgress}
+		RemovableStorageWatcher: removableStorageWatcher{s: s},
+		Host:                    host, Secrets: keystore{s}, ReadAsset: s.readAsset, ReadAssetProgress: s.readAssetProgress, OpenAsset: s.openAsset}
 	eopts.SetDirs(engine.AppDirs(""))
 	if test != nil {
 		eopts.UseTest(test.options, &test.pin)
@@ -1200,10 +1220,21 @@ func (s *surface) stage(id uint32, b *driver.MountBatch) {
 		it := &b.Items[i]
 		switch it.Kind {
 		case driver.ItemSaveFile:
-			if it.Save().Path != "" {
+			if it.Save().SourceURI != "" || it.Save().Path != "" {
 				continue
 			}
 			r := *it.Save()
+			if r.Opener != nil {
+				// Stage streaming sources off the engine goroutine so Mount never blocks;
+				// Java skips an ItemSaveFile with an empty path, and stageAsyncSave sends
+				// the staged request once copying finishes.
+				placeholder := r
+				placeholder.Path = ""
+				placeholder.Opener = nil
+				it.Payload = &placeholder
+				go s.stageAsyncSave(id, it.Count, r)
+				continue
+			}
 			path, err := r.Stage(filepath.Join(os.Getenv("NSGO_CACHE_DIR"), "nsgo-save"))
 			if err != nil {
 				ev := driver.Event{Kind: driver.EventFiles, Count: it.Count, Text: err.Error()}
@@ -1253,6 +1284,40 @@ func (s *surface) unstage(save uint64) {
 	s.smu.Unlock()
 	if ok {
 		os.RemoveAll(dir)
+	}
+}
+
+func (s *surface) stageAsyncSave(id, count uint32, r driver.SaveRequest) {
+	path, err := r.Stage(filepath.Join(os.Getenv("NSGO_CACHE_DIR"), "nsgo-save"))
+	if err != nil {
+		s.dispatchTo(id, driver.Event{Kind: driver.EventFiles, Count: count, Text: err.Error()})
+		return
+	}
+	key := answerKey(id, count)
+	s.smu.Lock()
+	if s.staged == nil {
+		s.staged = map[uint64]string{}
+	}
+	s.staged[key] = filepath.Dir(path)
+	s.smu.Unlock()
+	r.Path = path
+	r.Opener = nil
+	batch := &driver.MountBatch{
+		Items: []driver.MountItem{{
+			Kind:    driver.ItemSaveFile,
+			Count:   count,
+			Payload: &r,
+		}},
+	}
+	if err := s.sendBatch(nil, func(w *writer) {
+		w.u32(id)
+		feats := s.protocolFeatures.Load()
+		w.audioMicros = feats&featAudioMicros != 0
+		w.popupAnchor = feats&featPopupAnchor != 0
+		encodeBatchWithCanvasTextLanguage(w, batch, false, s.scrollTargetCap.Load(), s.panScrollHandoffCap.Load(), s.activeDescendantCap.Load(), s.documentCap.Load(), s.scrollFadingAndPinCap.Load(), s.nativeCheckpointCap.Load(), s.imageStillCap.Load(), s.deviceCredentialCap.Load(), s.headerSearchCap.Load(), feats&featSelectionHighlight != 0, feats&featKeyframeFrameRate != 0, feats&featWheelActivation != 0, feats&featMaskImage != 0, feats&featModalBackPreview != 0, feats&featKeyframeFill != 0, feats&featSoundRegion != 0, feats&featStyleShadow != 0, feats&featClipPath != 0, s.accessibilityCurrentCap.Load(), s.canvasTextLanguageCap.Load(), s.eventIDs.Load(), "", nil, nil, nil, nil)
+	}); err != nil {
+		s.unstage(key)
+		s.dispatchTo(id, driver.Event{Kind: driver.EventFiles, Count: count, Text: err.Error()})
 	}
 }
 
@@ -1421,6 +1486,10 @@ func (s *surface) Prepare(t *driver.AttributedText) driver.PreparedText {
 
 func (s *surface) prepare(owner uint32, t *driver.AttributedText) preparedText {
 	p := preparedText{s: s, owner: owner, text: *t}
+	if t.Style.LineBreak != 0 && s.protocolFeatures.Load()&featLineBreak == 0 {
+		p.text.Style.LineBreak = 0
+		t = &p.text
+	}
 	// StaticLayout ellipsizes a head or a middle on one line only.
 	p.cut = (t.Ellipsize == driver.EllipsizeHead || t.Ellipsize == driver.EllipsizeMiddle) && t.MaxLines > 1
 	for _, a := range t.Attachments {
@@ -2203,6 +2272,7 @@ func (s *surface) mount(v *treeView, b *driver.MountBatch) error {
 	popupMenuCap := s.protocolFeatures.Load()&featPopupMenu != 0
 	commitCompositionCap := s.protocolFeatures.Load()&featCommitComposition != 0
 	clearTextSelectionCap := s.protocolFeatures.Load()&featClearTextSelection != 0
+	textLoupeCap := s.protocolFeatures.Load()&featTextLoupe != 0
 	treeOrderCap := s.treeOrderCap.Load()
 	outsideBatch := func(it driver.MountItem) bool {
 		return it.Kind == driver.ItemRevealFile || it.Kind == driver.ItemTrashFile ||
@@ -2213,6 +2283,7 @@ func (s *surface) mount(v *treeView, b *driver.MountBatch) error {
 			it.Kind == driver.ItemPurchase || it.Kind == driver.ItemTrimMemory ||
 			it.Kind == driver.ItemHoldBackgroundTime || it.Kind == driver.ItemReleaseBackgroundTime ||
 			it.Kind == driver.ItemClearTextSelection && !clearTextSelectionCap ||
+			it.Kind == driver.ItemTextLoupe && !textLoupeCap ||
 			it.Kind == driver.ItemInsertText && !insertTextCap ||
 			it.Kind == driver.ItemEditCommand && !editCommandCap ||
 			it.Kind == driver.ItemPopupMenu && !popupMenuCap ||
@@ -2329,8 +2400,11 @@ func (s *surface) mount(v *treeView, b *driver.MountBatch) error {
 		nativeItems = nh.track(s, v.id, b)
 	}
 	for i := range b.Items {
-		if b.Items[i].Kind == driver.ItemDirection {
+		switch b.Items[i].Kind {
+		case driver.ItemDirection:
 			v.language = b.Items[i].Language
+		case driver.ItemDelete:
+			s.shown.forget(v.id, b.Items[i].ID)
 		}
 	}
 	first := !v.defaultsSent
@@ -2342,14 +2416,20 @@ func (s *surface) mount(v *treeView, b *driver.MountBatch) error {
 		if sh := shaders.Load(); sh != nil {
 			shaderItems, pending = sh.track(s, v, batch)
 		}
-		sent := batch
-		if !s.alertInputCap.Load() {
-			sent = withoutAlertInputs(batch)
-		}
+		sent := withoutAlertInputs(batch, s.alertInputCap.Load(), s.protocolFeatures.Load()&featSecureAlertInput != 0)
 		err := s.sendBatch(frames, func(w *writer) {
 			w.u32(v.id)
 			feats := s.protocolFeatures.Load()
 			w.audioMicros = feats&featAudioMicros != 0
+			w.popupAnchor = feats&featPopupAnchor != 0
+			w.layoutContinue = feats&featLayoutContinue != 0
+			w.itemMotion = feats&featItemMotion != 0
+			w.selectionActions = feats&featSelectionActions != 0
+			if feats&featMenuIcons != 0 {
+				w.menuIcon = s.menuIcon
+			}
+			w.selectionCount = feats&featShownText != 0
+			w.imageSize = feats&featImageSize != 0
 			encodeBatchWithCanvasTextLanguage(w, sent, first, s.scrollTargetCap.Load(), s.panScrollHandoffCap.Load(), s.activeDescendantCap.Load(), s.documentCap.Load(), s.scrollFadingAndPinCap.Load(), s.nativeCheckpointCap.Load(), s.imageStillCap.Load(), s.deviceCredentialCap.Load(), s.headerSearchCap.Load(), feats&featSelectionHighlight != 0, feats&featKeyframeFrameRate != 0, feats&featWheelActivation != 0, feats&featMaskImage != 0, feats&featModalBackPreview != 0, feats&featKeyframeFill != 0, feats&featSoundRegion != 0, feats&featStyleShadow != 0, feats&featClipPath != 0, s.accessibilityCurrentCap.Load(), s.canvasTextLanguageCap.Load(), s.eventIDs.Load(), v.language, requests, nativeItems, shaderItems, canvasesMap)
 		})
 		if err != nil {
@@ -2894,8 +2974,8 @@ func readMessageInto(r *bufio.Reader, scratch *[]byte) (byte, []byte, error) {
 }
 
 var (
-	defaultsOnce [2048]sync.Once
-	defaultsVal  [2048][]byte
+	defaultsOnce [4096]sync.Once
+	defaultsVal  [4096][]byte
 )
 
 // defaults are a new view's style and props as writeViewStyle and
@@ -2919,10 +2999,10 @@ func defaultsWithAllFeatures(sendScrollTarget, sendPanScrollHandoff, sendActiveD
 }
 
 func defaultsWithClipPath(sendScrollTarget, sendPanScrollHandoff, sendActiveDescendant, sendDocument, sendKeyframeFrameRate, sendWheelActivation, sendMaskImage, sendKeyframeFill, sendStyleShadow, sendClipPath bool) []byte {
-	return defaultsWithCurrent(sendScrollTarget, sendPanScrollHandoff, sendActiveDescendant, sendDocument, sendKeyframeFrameRate, sendWheelActivation, sendMaskImage, sendKeyframeFill, sendStyleShadow, sendClipPath, false)
+	return defaultsWithCurrent(sendScrollTarget, sendPanScrollHandoff, sendActiveDescendant, sendDocument, sendKeyframeFrameRate, sendWheelActivation, sendMaskImage, sendKeyframeFill, sendStyleShadow, sendClipPath, false, false)
 }
 
-func defaultsWithCurrent(sendScrollTarget, sendPanScrollHandoff, sendActiveDescendant, sendDocument, sendKeyframeFrameRate, sendWheelActivation, sendMaskImage, sendKeyframeFill, sendStyleShadow, sendClipPath, sendAccessibilityCurrent bool) []byte {
+func defaultsWithCurrent(sendScrollTarget, sendPanScrollHandoff, sendActiveDescendant, sendDocument, sendKeyframeFrameRate, sendWheelActivation, sendMaskImage, sendKeyframeFill, sendStyleShadow, sendClipPath, sendAccessibilityCurrent, sendSelectionActions bool) []byte {
 	idx := 0
 	if sendScrollTarget {
 		idx |= 1
@@ -2957,9 +3037,13 @@ func defaultsWithCurrent(sendScrollTarget, sendPanScrollHandoff, sendActiveDesce
 	if sendAccessibilityCurrent {
 		idx |= 1024
 	}
+	if sendSelectionActions {
+		idx |= 2048
+	}
 	defaultsOnce[idx].Do(func() {
 		style, props := driver.DefaultViewStyle, driver.ViewProps{}
-		var sw, pw writer
+		var sw writer
+		pw := writer{selectionActions: sendSelectionActions}
 		writeViewStyleWithClipPath(&sw, &style, sendKeyframeFrameRate, sendMaskImage, sendKeyframeFill, sendStyleShadow, sendClipPath)
 		writeViewPropsWithCurrent(&pw, &props, sendScrollTarget, sendPanScrollHandoff, sendActiveDescendant, sendDocument, sendWheelActivation, sendAccessibilityCurrent)
 		var w writer
@@ -3011,10 +3095,14 @@ func encodeBatchWithCurrent(w *writer, b *driver.MountBatch, first, sendScrollTa
 
 func encodeBatchWithCanvasTextLanguage(w *writer, b *driver.MountBatch, first, sendScrollTarget, sendPanScrollHandoff, sendActiveDescendant, sendDocument, sendScrollFadingAndPin, sendCheckpoint, sendImageStill, sendDeviceCredential, sendHeaderSearch, sendSelectionHighlight, sendKeyframeFrameRate, sendWheelActivation, sendMaskImage, sendModalBackPreview, sendKeyframeFill, sendSoundRegion, sendStyleShadow, sendClipPath, sendAccessibilityCurrent, sendCanvasTextLanguage bool, ids *eventIDs, lang string, requests []uint32, nativeItems []nativeItem, shaderItems []shaderItem, canvasesMap map[int][]string) {
 	w.u32(uint32(b.Root))
-	writeLayoutAnimation(w, b.LayoutAnimation)
+	if w.itemMotion {
+		writeLayoutAnimation(w, nil)
+	} else {
+		writeLayoutAnimation(w, batchAnimation(b.Items))
+	}
 	w.flags(first)
 	if first {
-		w.buf = append(w.buf, defaultsWithCurrent(sendScrollTarget, sendPanScrollHandoff, sendActiveDescendant, sendDocument, sendKeyframeFrameRate, sendWheelActivation, sendMaskImage, sendKeyframeFill, sendStyleShadow, sendClipPath, sendAccessibilityCurrent)...)
+		w.buf = append(w.buf, defaultsWithCurrent(sendScrollTarget, sendPanScrollHandoff, sendActiveDescendant, sendDocument, sendKeyframeFrameRate, sendWheelActivation, sendMaskImage, sendKeyframeFill, sendStyleShadow, sendClipPath, sendAccessibilityCurrent, w.selectionActions)...)
 	}
 	w.u32(uint32(len(b.Items)))
 	for i := range b.Items {
@@ -3025,6 +3113,9 @@ func encodeBatchWithCanvasTextLanguage(w *writer, b *driver.MountBatch, first, s
 		}
 		if kind == driver.ItemSaveFile && it.Save().Photo {
 			kind = driver.ItemSavePhoto
+		}
+		if kind == driver.ItemSaveFile && it.Save().Video {
+			kind = driver.ItemSaveVideo
 		}
 		if kind == driver.ItemPictureInPictureCommand {
 			// Existing runtimes safely consume and ignore this native command.
@@ -3041,6 +3132,13 @@ func encodeBatchWithCanvasTextLanguage(w *writer, b *driver.MountBatch, first, s
 		case driver.ItemInsert:
 			w.u32(uint32(it.Parent))
 			w.u32(uint32(it.Before))
+			if w.itemMotion {
+				writeLayoutTransition(w, it.Transition())
+			}
+		case driver.ItemDelete:
+			if w.itemMotion {
+				writeLayoutTransition(w, it.Transition())
+			}
 		case driver.ItemTreeOrder:
 			order := it.TreeOrder()
 			w.u32(uint32(len(order)))
@@ -3049,9 +3147,16 @@ func encodeBatchWithCanvasTextLanguage(w *writer, b *driver.MountBatch, first, s
 			}
 		case driver.ItemFrame:
 			w.bounds(it.Frame)
-			writeLayoutTransition(w, it.Transition())
+			if w.layoutContinue && it.Continues() {
+				w.byte(frameContinues)
+			} else {
+				writeLayoutTransition(w, it.Transition())
+			}
 		case driver.ItemMatch:
 			w.u32(uint32(it.Before))
+			if w.itemMotion {
+				writeLayoutTransition(w, it.Transition())
+			}
 		case driver.ItemHistory:
 			w.flags(it.BackTaken)
 		case driver.ItemBackPreview:
@@ -3087,6 +3192,9 @@ func encodeBatchWithCanvasTextLanguage(w *writer, b *driver.MountBatch, first, s
 		case driver.ItemSelection:
 			w.u32(uint32(max(it.Selection.Start, 0)))
 			w.u32(uint32(max(it.Selection.End, 0)))
+			if w.selectionCount {
+				w.u32(it.Count)
+			}
 		case driver.ItemInsertText:
 			w.str(it.Value)
 		case driver.ItemEditCommand:
@@ -3094,10 +3202,21 @@ func encodeBatchWithCanvasTextLanguage(w *writer, b *driver.MountBatch, first, s
 		case driver.ItemEditMenu:
 			w.bounds(it.Frame)
 			w.u32(it.Count)
+		case driver.ItemTextLoupe:
+			w.flags(it.On)
+			if it.On {
+				w.points(it.Point.X)
+				w.points(it.Point.Y)
+				w.bounds(it.Frame)
+			}
 		case driver.ItemPopupMenu:
 			w.u32(it.Count)
 			w.points(it.Point.X)
 			w.points(it.Point.Y)
+			if w.popupAnchor {
+				w.points(it.Frame.Size.Width)
+				w.points(it.Frame.Size.Height)
+			}
 			writeMenuEntries(w, it.Menu())
 		case driver.ItemScrollBy:
 			w.points(it.Point.X)
@@ -3129,7 +3248,7 @@ func encodeBatchWithCanvasTextLanguage(w *writer, b *driver.MountBatch, first, s
 			requests = requests[1:]
 			w.byte(byte(c.ResizeMode - driver.Cover)) // Java's are 0-based
 			w.points(c.BlurRadius)
-			w.u32(uint32(max(c.FadeDuration.Milliseconds(), 0))) // 0: the platform's
+			w.u32(uint32(max(c.FadeDuration.Milliseconds(), 0))) // 0: no fade
 			writeImageFlags(w, c, sendImageStill)
 			// Each axis of the position as a fraction of the free space
 			// plus points, which is what any position resolves to.
@@ -3317,10 +3436,15 @@ func encodeBatchWithCanvasTextLanguage(w *writer, b *driver.MountBatch, first, s
 			}
 			w.u32(flags)
 		case driver.ItemSaveFile:
-			// The file Java copies to where the user chose, "" for a save
-			// that failed already, then the name and type suggested.
+			// The file path or content:// URI Java copies to where the user chose
+			// or the media library, "" for a save that failed or stages
+			// asynchronously, then the name and type suggested.
 			w.u32(it.Count)
-			w.str(it.Save().Path)
+			from := it.Save().Path
+			if it.Save().SourceURI != "" {
+				from = it.Save().SourceURI
+			}
+			w.str(from)
 			w.str(it.Save().Name)
 			w.str(it.Save().MIME)
 		case driver.ItemSavePreflightAnswer:
@@ -3808,11 +3932,12 @@ func (s *surface) supportsCompressedCanvas(format driver.CompressedFormat) bool 
 	return supportsCompressedCanvasFormat(format, s.compressedETC2.Load(), s.compressedASTC.Load())
 }
 
-// connectBackgroundRefresh connects the refresh and/or processing hosts where the runtime says the manifest declares them.
+// connectBackgroundRefresh connects the refresh, processing and push hosts where the runtime says the manifest declares them.
 func (s *surface) connectBackgroundRefresh() {
 	wantRefresh := os.Getenv(backgroundRefreshEnv) == "1"
 	wantProcessing := os.Getenv(backgroundProcessingEnv) == "1"
-	if !wantRefresh && !wantProcessing {
+	wantPush := os.Getenv(pushEnv) == "1"
+	if !wantRefresh && !wantProcessing && !wantPush {
 		return
 	}
 	// A runtime that sets NSGO_BACKGROUND_REFRESH or NSGO_BACKGROUND_PROCESSING reads msgExtended; a headless run started by BackgroundRefreshService sends msgBackgroundRefresh without a surface's msgEnvironment or msgEngineHandshake.
@@ -3843,6 +3968,9 @@ func (s *surface) connectBackgroundRefresh() {
 	}
 	if wantProcessing {
 		driver.ConnectBackgroundProcessing(s.background.processingHost())
+	}
+	if wantPush {
+		driver.ConnectPush(s.background.pushHost())
 	}
 }
 

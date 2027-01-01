@@ -50,6 +50,39 @@ func TestMenuShortcutEditing(t *testing.T) {
 	}
 }
 
+// A window on Windows and Linux looks each spelling up in its own menu, then in its opener's.
+func TestWindowMenuShortcut(t *testing.T) {
+	ctrlR := []string{"mod+r", "ctrl+r"}
+	run := []MenuEntry{{Label: "Run", Shortcut: "mod+r"}}
+	for _, os := range []OS{OSWindows, OSLinux} {
+		for _, c := range []struct {
+			name        string
+			own, opener []MenuEntry
+			names       []string
+			editing     bool
+			want        string // the label of the item that takes the key, "" for none
+			openers     bool
+		}{
+			{"no menu of its own", nil, run, ctrlR, false, "Run", true},
+			{"own item first", []MenuEntry{{Label: "Own", Shortcut: "mod+r"}}, run, ctrlR, false, "Own", false},
+			{"own disabled item takes nothing", []MenuEntry{{Label: "Own", Shortcut: "mod+r", Disabled: true}}, run, ctrlR, false, "Run", true},
+			{"opener's disabled item takes nothing", nil, []MenuEntry{{Label: "Run", Shortcut: "mod+r", Disabled: true}}, ctrlR, false, "", false},
+			{"own item leaves the key to the field", []MenuEntry{{Label: "Own", Shortcut: "mod+r", NotInText: true}}, run, ctrlR, true, "", false},
+			{"which keeps only its spelling", []MenuEntry{{Label: "Own", Shortcut: "ctrl+r", NotInText: true}}, run, ctrlR, true, "Run", true},
+			{"opener's item leaves the key to the field", nil, []MenuEntry{{Label: "Run", Shortcut: "mod+r", NotInText: true}}, ctrlR, true, "", false},
+			{"opener's first spelling beats the own second", []MenuEntry{{Label: "Own", Shortcut: "ctrl+r"}}, run, ctrlR, false, "Run", true},
+		} {
+			e, openers, ok := WindowMenuShortcut(c.own, c.opener, c.names, os, c.editing, true)
+			if got := map[bool]string{true: e.Label}[ok]; got != c.want || openers != c.openers {
+				t.Errorf("%s: %s: item %q (the opener's: %v), want %q (%v)", os, c.name, got, openers, c.want, c.openers)
+			}
+		}
+	}
+	if e, _, ok := WindowMenuShortcut(nil, run, []string{"mod+r", "meta+r"}, OSMacOS, false, true); ok {
+		t.Errorf("macos: the one menu bar has no item, yet %q took the key", e.Label)
+	}
+}
+
 func TestMenuShortcutSkipsUnsupportedRoles(t *testing.T) {
 	for _, c := range []struct {
 		name string
@@ -115,6 +148,10 @@ func TestNormalizeKeySequence(t *testing.T) {
 		{"   ", nil},
 		{"ctrl+", nil},
 		{"ctrl+k ctrl+", nil},
+		{"ctrl+shfit+q", nil},
+		{"ctrl++q", nil},
+		{"+q", nil},
+		{"ctrl+k bad+q", nil},
 		{"ctrl+k ctrl", nil},
 		{"shift ctrl+k", nil},
 	} {

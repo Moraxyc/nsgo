@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/base/internal/syntax"
 	"github.com/nsgo-dev/nsgo/core"
@@ -70,6 +71,35 @@ func BenchmarkEditorSearch5kLines(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+func BenchmarkEditorSearch5kLinesUnicode(b *testing.B) {
+	var sb strings.Builder
+	sb.Grow(5000 * 72)
+	for i := range 5000 {
+		switch i % 4 {
+		case 0:
+			fmt.Fprintf(&sb, "// 行 %d — 处理记录并校验字段\n", i)
+		case 1:
+			fmt.Fprintf(&sb, "func item%d(name string) string { return name } // 状态 ✓\n", i)
+		case 2:
+			fmt.Fprintf(&sb, "\t// note: needle_%d — 匹配测试\n", i%50)
+		case 3:
+			fmt.Fprintf(&sb, "\treturn \"ok — %d\"\n", i)
+		}
+	}
+	r := newRope(sb.String())
+	re, err := compile(Search{Query: "needle_14"})
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		m := findAll(r, re, nil)
+		if len(m) == 0 {
+			b.Fatal("expected matches")
+		}
 	}
 }
 
@@ -149,4 +179,41 @@ func BenchmarkEditorTypingAndUndoRedo5kLines(b *testing.B) {
 			e.run(Undo)
 		}
 	})
+}
+
+func BenchmarkEditorLiveFind5kLines(b *testing.B) {
+	doc := buildGoFile(5000)
+	queries := []string{"e", "re", "ret", "retu", "retur", "return", "needle", "needle_1", "needle_13", ""}
+	styles := Styles{
+		SearchMatch:        core.Style{Background: core.RGBA(0xfbbf24, 0.25)},
+		CurrentSearchMatch: core.Style{Background: core.RGBA(0xfbbf24, 0.55)},
+	}
+	var q *core.Signal[Search]
+	ref := &Ref{}
+	app := nsgotest.Start(b, func(cx *core.Scope) core.Node {
+		q = core.NewSignal(cx, Search{})
+		return Editor{
+			Ref:            ref,
+			DefaultValue:   doc,
+			Search:         q.Get,
+			Styles:         styles,
+			NoHighlighting: true,
+			Style:          core.Style{Width: core.Pt(600), Height: core.Pt(480)},
+		}
+	}, nsgotest.Size(600, 480))
+	app.Settle()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := range b.N {
+		term := queries[i%len(queries)]
+		app.Post(func() { q.Set(Search{Query: term}) })
+		app.Settle()
+		if term != "" {
+			app.WaitUntil(5*time.Second, func() bool {
+				return ref.e != nil && ref.e.searchComplete
+			})
+			app.Settle()
+		}
+	}
 }

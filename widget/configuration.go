@@ -1,7 +1,6 @@
 package widget
 
 import (
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -13,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/nsgo-dev/nsgo/internal/sysdigest"
 )
 
 // Option is a value the user can pick for a parameter of a kind of widgets.
@@ -136,7 +137,7 @@ func (c Configuration) dir() (string, error) {
 	if len(picked) == 0 {
 		return "", nil
 	}
-	sum := sha256.New()
+	sum := sysdigest.New()
 	for _, name := range slices.Sorted(maps.Keys(picked)) {
 		if err := checkParameter(name); err != nil {
 			return "", err

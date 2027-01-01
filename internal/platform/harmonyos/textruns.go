@@ -4,7 +4,6 @@ package harmonyos
 
 import (
 	"encoding/json"
-	"strings"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
 	"github.com/nsgo-dev/nsgo/internal/platform/textruns"
@@ -158,9 +157,6 @@ func textRunsJSON(t *driver.TextContent, locale string) string {
 	}
 	return string(b)
 }
-
-// drawnText is a text as ArkUI draws and measures it: without the attachment runes, which ArkUI would draw as boxes. The attachments' views are not drawn yet (#811).
-func drawnText(s string) string { return strings.ReplaceAll(s, string(driver.AttachmentRune), "") }
 
 // baseFont is t's font, with the size and weight a text has by default.
 func baseFont(t *driver.TextContent) driver.Font {

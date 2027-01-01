@@ -572,37 +572,74 @@ const (
 	TextureStorage3D
 )
 
-func descendantLocalVars(block, target *Block) ([]Type, bool) {
-	if block == target {
-		return block.LocalVars, true
+func blockContainsTarget(cur, target *Block) bool {
+	if cur == target {
+		return true
 	}
-
-	var ts []Type
-	for _, s := range block.Stmts {
-		for _, b := range s.Blocks {
-			if ts2, found := descendantLocalVars(b, target); found {
-				n := b.LocalVarIndexOffset - block.LocalVarIndexOffset
-				ts = append(ts, block.LocalVars[:n]...)
-				ts = append(ts, ts2...)
-				return ts, true
+	for i := range cur.Stmts {
+		for _, b := range cur.Stmts[i].Blocks {
+			if blockContainsTarget(b, target) {
+				return true
 			}
 		}
 	}
-	return nil, false
+	return false
+}
+
+func descendantLocalVarAt(block, target *Block, idx int) (Type, bool, bool) {
+	if block == target {
+		if idx >= 0 && idx < len(block.LocalVars) {
+			return block.LocalVars[idx], true, true
+		}
+		return Type{}, true, false
+	}
+	for i := range block.Stmts {
+		for _, b := range block.Stmts[i].Blocks {
+			n := b.LocalVarIndexOffset - block.LocalVarIndexOffset
+			if idx < n {
+				if blockContainsTarget(b, target) {
+					if idx >= 0 && idx < len(block.LocalVars) {
+						return block.LocalVars[idx], true, true
+					}
+					return Type{}, true, false
+				}
+				continue
+			}
+			if t, foundTarget, ok := descendantLocalVarAt(b, target, idx-n); foundTarget {
+				return t, true, ok
+			}
+		}
+	}
+	return Type{}, false, false
 }
 
 func localVariableType(p *Program, topBlock, block *Block, absidx int) Type {
-	// TODO: Rename this function (truly-local variable?)
-	var ts []Type
-	for _, f := range p.Funcs {
+	rem := absidx
+	for i := range p.Funcs {
+		f := &p.Funcs[i]
 		if f.Block == topBlock {
-			ts = append(f.InParams, f.OutParams...)
+			if rem < len(f.InParams) {
+				return f.InParams[rem]
+			}
+			rem -= len(f.InParams)
+			if rem < len(f.OutParams) {
+				return f.OutParams[rem]
+			}
+			rem -= len(f.OutParams)
 			break
 		}
 	}
-
-	ts2, _ := descendantLocalVars(topBlock, block)
-	ts = append(ts, ts2...)
+	if t, _, ok := descendantLocalVarAt(topBlock, block, rem); ok {
+		return t
+	}
+	var ts []Type
+	for i := range p.Funcs {
+		if p.Funcs[i].Block == topBlock {
+			ts = append(ts, p.Funcs[i].InParams...)
+			ts = append(ts, p.Funcs[i].OutParams...)
+			break
+		}
+	}
 	return ts[absidx]
 }
 

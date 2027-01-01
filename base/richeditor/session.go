@@ -388,6 +388,25 @@ func (v *Session) takesEscape() bool {
 	})
 }
 
+// bindsKey says whether a keymap plugin in the session claims name.
+func (v *Session) bindsKey(name string) bool {
+	for _, p := range v.state.Plugins {
+		if p.boundKeys == nil {
+			continue
+		}
+		if _, ok := p.boundKeys[name]; ok {
+			return true
+		}
+		mods, char, ok := splitChar(name)
+		if ok && strings.Contains(mods, "Shift-") {
+			if _, ok := p.boundKeys[strings.Replace(mods, "Shift-", "", 1)+char]; ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Paste pastes text, HTML when html is not empty, as the plugins allow.
 func (v *Session) Paste(text, html string) {
 	st := v.state

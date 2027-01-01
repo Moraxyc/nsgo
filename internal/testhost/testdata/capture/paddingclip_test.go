@@ -2,6 +2,8 @@ package capture_test
 
 import (
 	"image"
+	"os/exec"
+	"strings"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -46,6 +48,13 @@ func TestClipStaysInsideTheBorder(t *testing.T) {
 			return true
 		}
 	}
+	// On Android 9 the sides of a border with different widths, which meet in the view's center, leave a trace of its color in that one pixel (#7055).
+	center := exactly(0xff0000)
+	if nsgotest.Target() == "android" {
+		if sdk, _ := exec.Command("/system/bin/getprop", "ro.build.version.sdk").Output(); strings.TrimSpace(string(sdk)) == "28" {
+			center = func(c uint32) bool { return c>>16 >= 0xe0 && c>>8&0xff <= 0x20 && c&0xff <= 8 }
+		}
+	}
 	for _, c := range []struct {
 		label string
 		x, y  core.Points
@@ -55,7 +64,11 @@ func TestClipStaysInsideTheBorder(t *testing.T) {
 		{"top border", 60, 2, border},
 		{"right border", 116, 40, border},
 		{"bottom border", 60, 74, border},
-		{"inside", 60, 40, exactly(0xff0000)},
+		{"inside, in the center", 60, 40, center},
+		{"inside, left of the center", 59, 40, exactly(0xff0000)},
+		{"inside, right of the center", 61, 40, exactly(0xff0000)},
+		{"inside, above the center", 60, 39, exactly(0xff0000)},
+		{"inside, below the center", 60, 41, exactly(0xff0000)},
 		// Inside the padding box's square corner but outside its rounded one, whose radii are 8 across and 20 down.
 		{"padding box's corner", 18, 6, border},
 		{"outside", 130, 40, exactly(0xffffff)},

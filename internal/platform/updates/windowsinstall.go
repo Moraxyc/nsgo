@@ -3,7 +3,6 @@
 package updates
 
 import (
-	"crypto/sha256"
 	"crypto/subtle"
 	"errors"
 	"fmt"
@@ -13,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
+	"github.com/nsgo-dev/nsgo/internal/sysdigest"
 )
 
 // OldSuffix is what a portable Windows executable's name takes while the version replacing it waits at its own path (ReplaceExecutable); the next launch removes it (RemoveOldExecutable).
@@ -88,7 +88,7 @@ func ReplaceExecutable(staged, exe, expectedSHA256 string) error {
 			os.Remove(tmpName)
 		}
 	}()
-	sum := sha256.New()
+	sum := sysdigest.New()
 	_, err = io.Copy(tmp, io.TeeReader(src, sum))
 	if err == nil {
 		err = tmp.Chmod(info.Mode().Perm() | 0o100)

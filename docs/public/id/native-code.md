@@ -38,7 +38,7 @@ core.Native{
 }
 ```
 
-Komponen yang kontrolnya sendiri mengambil fokus keyboard, seperti kolom teks, mengimplementasikan `core.NativeFocuser`. Dengan `Focusable`, Tab mencapai elemen, dan `Focus` menerima `core.NativeFocusForward`, `NativeFocusBackward`, atau `NativeFocusProgrammatic` serta melaporkan apakah ia memfokuskan kontrolnya sendiri. Elemen tetap memegang `OnFocus` sampai fokus meninggalkan view komponen, saat `Blur` berjalan; kontrol pertama dan terakhirnya meneruskan fokus dengan `NativeContext.FocusNext` dan `FocusPrevious`. Sejauh ini macOS, Windows, Linux, iOS, dan Android yang merutekannya.
+Komponen yang kontrolnya sendiri mengambil fokus keyboard, seperti kolom teks, mengimplementasikan `core.NativeFocuser`. Dengan `Focusable`, Tab mencapai elemen, dan `Focus` menerima `core.NativeFocusForward`, `NativeFocusBackward`, atau `NativeFocusProgrammatic` serta melaporkan apakah ia memfokuskan kontrolnya sendiri. Elemen tetap memegang `OnFocus` sampai fokus meninggalkan view komponen, saat `Blur` berjalan; kontrol pertama dan terakhirnya meneruskan fokus dengan `NativeContext.FocusNext` dan `FocusPrevious`. Sejauh ini macOS, Windows, Linux, iOS, Android, dan web yang merutekannya.
 
 ### Handle jendela
 

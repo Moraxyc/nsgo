@@ -273,6 +273,16 @@ func TestRichEditFormatsAndRTL(t *testing.T) {
 			longCF.mask, longCF.lcid, longCF.charSet)
 	}
 
+	// Only a multiline input with a LineHeight is in rich text mode, with plain text mode's fallback fonts.
+	plain := cfg
+	plain.Style.LineHeight = 0
+	if richEditPropertyBits(cfg)&txtBitRichText == 0 || richEditLangOptions(cfg)&imfUIFonts == 0 {
+		t.Error("a multiline input with a LineHeight is in plain text mode")
+	}
+	if richEditPropertyBits(plain)&txtBitRichText != 0 || richEditLangOptions(plain)&imfUIFonts != 0 {
+		t.Error("a multiline input without a LineHeight is in rich text mode")
+	}
+
 	pf := buildParaFormat2(cfg)
 	if pf.cbSize != 188 {
 		t.Fatalf("pf.cbSize = %d, want 188", pf.cbSize)
@@ -332,12 +342,16 @@ func TestRichEditTextNormalizationAndUnits(t *testing.T) {
 }
 
 func TestRichEditYOffsetAndClientHeight(t *testing.T) {
-	// Multiline with explicit LineHeight adds half-leading and cancels any per-font line0Top inset (#3261).
-	if got := richEditYOffset(true, 64, 23.68, 21.28, 0); got < 1.19 || got > 1.21 {
-		t.Errorf("multiline Segoe UI yOffset = %v, want ~1.20", got)
+	// Multiline without a LineHeight only cancels a per-font line0Top inset (#3261).
+	if got := richEditYOffset(true, 64, 0, 19.34, 16); got != -16 {
+		t.Errorf("multiline Sarasa yOffset = %v, want -16", got)
 	}
-	if got := richEditYOffset(true, 64, 23.68, 19.34, 16); got < -13.84 || got > -13.82 {
-		t.Errorf("multiline Sarasa yOffset = %v, want ~-13.83", got)
+	// With one, the editor is in rich text mode, which leaves all of the leading above the glyphs and rounds the descent up (#6810).
+	if got := richTextYOffset(40, 21.28, 4.02, 1, 0); got < -8.39 || got > -8.37 {
+		t.Errorf("rich text Segoe UI yOffset = %v, want ~-8.38", got)
+	}
+	if got := richTextYOffset(40, 21.28, 4.02, 2, 16); got < -24.89 || got > -24.87 {
+		t.Errorf("rich text yOffset at 200 %% with an inset = %v, want ~-24.88", got)
 	}
 	// Single-line centers the line box, adds half-leading, and cancels line0Top.
 	if got := richEditYOffset(false, 32, 20, 17.29, 0); got < 7.35 || got > 7.36 {
@@ -667,5 +681,64 @@ func TestClampRichEditPressX(t *testing.T) {
 	// Empty RTL left-aligned line: entire [0, 240) is margin -> clamps to 0.
 	if gotX, gotM := clampRichEditPressX(200, 240, true, allMargin); gotX != 0 || !gotM {
 		t.Errorf("RTL empty line: got (%d, %v), want (0, true)", gotX, gotM)
+	}
+}
+
+// TestRichEditZoomKeepsHalfPixels checks that RichEdit's own rounding, to twips and then to pixels, never makes a font's lines smaller than its size in the window's pixels rounds to (#7025).
+func TestRichEditZoomKeepsHalfPixels(t *testing.T) {
+	for _, c := range []struct {
+		size           float64
+		scale, started float64
+		want           zoomRatio
+	}{
+		{13, 1, 1, zoomRatio{96, 96}},
+		{13, 1.5, 1.5, zoomRatio{144, 144}},
+		{13, 1, 2, zoomRatio{96, 192}},
+		{13, 1.5, 1, zoomRatio{144, 96}},
+		{13, 1.5, 2, zoomRatio{147, 195}},
+		{13, 1.5, 1.25, zoomRatio{235, 195}},
+		{14, 1.25, 2, zoomRatio{132, 210}},
+	} {
+		if got := richEditZoom(dipsToTwips(c.size), c.scale, c.started); got != c.want {
+			t.Errorf("%v points at %v, started at %v: %v, want %v", c.size, c.scale, c.started, got, c.want)
+		}
+	}
+	scales := []float64{1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 3}
+	for _, started := range scales {
+		for _, scale := range scales {
+			for size := int32(8 * 15); size <= 40*15; size++ {
+				z := richEditZoom(size, scale, started)
+				zoomed := math.Round(float64(size) * float64(z.num) / float64(z.den))
+				if z.num == z.den {
+					continue
+				}
+				want := float64(size) * scale / 15
+				if got := zoomed * started / 15; math.Ceil(got-0.5) < math.Floor(want+0.5) || math.Abs(got-want) > 1.5*started/15+1e-9 {
+					t.Fatalf("%v twips at %v, started at %v: %v pixels, want %v", size, scale, started, got, want)
+				}
+			}
+		}
+	}
+}
+
+func TestRichEditTextAlphaOverSolidBackground(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		fg, bg  driver.Color
+		want    driver.Color
+		wantRef uint32
+	}{
+		{"thirty percent black", 0x0000004d, 0xffffffff, 0xb2b2b2ff, 0xb2b2b2},
+		{"white on dark", 0xffffff80, 0x202020ff, 0x8f8f8fff, 0x8f8f8f},
+		{"colored", 0xff000080, 0x0000ffff, 0x80007fff, 0x7f0080},
+		{"opaque", 0x123456ff, 0xffffffff, 0x123456ff, 0x563412},
+		{"transparent sentinel", 0x00000100, 0x123456ff, 0x123456ff, 0x563412},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := blendOverOpaque(tc.fg, tc.bg)
+			if got != tc.want || colorToColorRef(got) != tc.wantRef {
+				t.Fatalf("blended = %08x (COLORREF %06x), want %08x (%06x)", got, colorToColorRef(got), tc.want, tc.wantRef)
+			}
+		})
 	}
 }

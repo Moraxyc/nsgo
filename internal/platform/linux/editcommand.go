@@ -36,11 +36,10 @@ func editorWidget(v *view) uintptr {
 	return v.entry
 }
 
-// inputEdits is the edit actions v's editor can take, which its
-// EventContextMenu reports: Cut and Copy with a selection, Paste with text
+// inputEdits is the edit actions v's editor can take: Cut and Copy with a selection, Paste with text
 // on the clipboard, or files, an image or HTML for one that hears pastes, Undo and Redo as a text view's buffer has them, or
 // whenever a one-line entry is editable, as GtkText does not say what its
-// history holds, and Select All with text.
+// history holds (menuEdits), and Select All with text.
 func (w *window) inputEdits(v *view) driver.EditAction {
 	widget := editorWidget(v)
 	if widget == 0 {
@@ -72,6 +71,21 @@ func (w *window) inputEdits(v *view) driver.EditAction {
 		set(driver.EditUndo|driver.EditRedo, editable)
 	}
 	set(driver.EditSelectAll, w.editorText(v) != "")
+	return acts
+}
+
+// menuEdits is inputEdits for a menu to offer: Undo and Redo of a one-line entry only as its history has them (entryHistory).
+func (w *window) menuEdits(v *view) driver.EditAction {
+	acts := w.inputEdits(v)
+	if v.buffer == 0 && acts&(driver.EditUndo|driver.EditRedo) != 0 {
+		undo, redo := w.entryHistory(v)
+		if !undo {
+			acts &^= driver.EditUndo
+		}
+		if !redo {
+			acts &^= driver.EditRedo
+		}
+	}
 	return acts
 }
 
@@ -161,7 +175,7 @@ func (w *window) inputSelectionBounds(v *view) driver.Bounds {
 // inputMenuAt reports the secondary click at the input under at, in place
 // of GTK's menu, when the input asks for its menus; the field takes the
 // focus first, as it would for GTK's menu.
-func (w *window) inputMenuAt(at driver.Point, mods driver.Modifiers) bool {
+func (w *window) inputMenuAt(at driver.Point, mods driver.Modifiers, pointer driver.PointerKind) bool {
 	root := w.view(w.root)
 	if root == nil {
 		return false
@@ -175,21 +189,42 @@ func (w *window) inputMenuAt(at driver.Point, mods driver.Modifiers) bool {
 	}
 	w.pressOutside(at)
 	w.engine.Dispatch(driver.Event{Kind: driver.EventContextMenu, ID: v.id, Point: v.surfacePoint(at), Page: at,
-		Bounds: w.inputSelectionBounds(v), Modifiers: mods, Count: uint32(w.inputEdits(v))})
+		Bounds: w.inputSelectionBounds(v), Modifiers: mods, Count: uint32(w.menuEdits(v)), Pointer: pointer})
+	return true
+}
+
+// contextMenuKey takes the menu key and Shift+F10, once what else uses keys left them: the focused input's menu, or the one of the view with the focus or the nearest around it, once per press. It reports whether it took the key.
+func (w *window) contextMenuKey(keyval, state uint32, repeat bool) bool {
+	other := uint32(gdkControl | gdkAlt | gdkSuper | gdkMeta)
+	if !(keyval == gdkMenuKey && state&(other|gdkShift) == 0 || keyval == gdkF10 && state&gdkShift != 0 && state&other == 0) {
+		return false
+	}
+	if w.inputMenuKey(state) {
+		return true
+	}
+	v := w.controlFocus
+	if !w.focusableView(v) {
+		return false
+	}
+	if !repeat {
+		w.engine.Dispatch(driver.Event{Kind: driver.EventContextMenu, ID: v.id, Modifiers: modifiers(state), Keyboard: true})
+	}
 	return true
 }
 
 // inputMenuKey reports the menu key or Shift+F10 in the focused input at
 // its caret, in place of GTK's menu, when the input asks for its menus.
-func (w *window) inputMenuKey(keyval, state uint32) bool {
+func (w *window) inputMenuKey(state uint32) bool {
 	v := w.focus
 	if v == nil || v.entry == 0 || !v.events.Has(driver.EventContextMenu) {
 		return false
 	}
-	other := uint32(gdkControl | gdkAlt | gdkSuper | gdkMeta)
-	if !(keyval == gdkMenuKey && state&(other|gdkShift) == 0 || keyval == gdkF10 && state&gdkShift != 0 && state&other == 0) {
-		return false
-	}
+	w.inputMenuAtCaret(v, modifiers(state))
+	return true
+}
+
+// inputMenuAtCaret reports that the keyboard, or assistive technology, asked for the menu of the input v at its caret.
+func (w *window) inputMenuAtCaret(v *view, mods driver.Modifiers) {
 	var page driver.Point
 	var caret graphenePoint
 	if v.textView != 0 {
@@ -206,6 +241,5 @@ func (w *window) inputMenuKey(keyval, state uint32) bool {
 	page = driver.Point{X: driver.Points(caret.x), Y: driver.Points(caret.y)}
 	w.pressOutside(page)
 	w.engine.Dispatch(driver.Event{Kind: driver.EventContextMenu, ID: v.id, Point: v.surfacePoint(page), Page: page,
-		Bounds: w.inputSelectionBounds(v), Modifiers: modifiers(state), Count: uint32(w.inputEdits(v))})
-	return true
+		Bounds: w.inputSelectionBounds(v), Modifiers: mods, Count: uint32(w.menuEdits(v)), Keyboard: true})
 }

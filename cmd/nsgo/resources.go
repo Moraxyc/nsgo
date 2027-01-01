@@ -17,8 +17,8 @@ import (
 )
 
 // resourcesDir is the directory beside nsgo.yaml whose files packages
-// carry. Files the project keeps but does not ship, such as its icons, go
-// in assets instead.
+// carry, unless nsgo.yaml's resources lists others. Files the project keeps
+// but does not ship, such as its icons, go in assets instead.
 const resourcesDir = "resources"
 
 // copyResources copies the app's resources directory into root, the
@@ -41,9 +41,9 @@ func copyQuickLookResources(p *project, ql *projectcfg.QuickLook, root string) e
 	if ql != nil && ql.Resources != nil && len(ql.Resources) == 0 {
 		return nil
 	}
-	var excluded func(string) bool
+	var excluded func(root, rel string) bool
 	if ql != nil && ql.Resources != nil {
-		excluded = func(rel string) bool { return !ql.IncludesResource(rel) }
+		excluded = func(_, rel string) bool { return !ql.IncludesResource(rel) }
 	}
 	return walkResourcesFiltered(p, excluded, func(rel string, data []byte, mode fs.FileMode) error {
 		if (p.channel() == channelSteam || p.steamDevelopment()) && strings.EqualFold(path.Base(rel), steamAppIDFile) {
@@ -87,8 +87,8 @@ func walkMobileResources(p *project, f func(rel string, data []byte) error) erro
 	})
 }
 
-func (p *project) excludeMobileResource(rel string) bool {
-	if p.inAssetPack(filepath.Join(p.resourceRoot(), filepath.FromSlash(rel))) {
+func (p *project) excludeMobileResource(root, rel string) bool {
+	if p.inAssetPack(filepath.Join(root, filepath.FromSlash(rel))) {
 		return true
 	}
 	for _, out := range p.Mobile.ExcludeResources {
@@ -104,29 +104,40 @@ func (p *project) excludeMobileResource(rel string) bool {
 	return false
 }
 
-func (p *project) resourceRoot() string {
-	if p.resourceDir != "" {
-		return p.resourceDir
+// resourceRoots are the directories whose files the app's packages carry.
+func (p *project) resourceRoots() []string {
+	if p.Resources != nil {
+		return p.Resources
 	}
-	return filepath.Join(p.Dir, resourcesDir)
+	if p.resourceDir != "" {
+		return []string{p.resourceDir}
+	}
+	return []string{filepath.Join(p.Dir, resourcesDir)}
+}
+
+// checkResources refuses resources that no package could carry, without
+// reading the files, for commands that package nothing. Only a list in
+// nsgo.yaml can hold a file twice.
+func (p *project) checkResources() error {
+	if p.Resources == nil {
+		return nil
+	}
+	return walkResourcesFiltered(p, func(_, _ string) bool { return true }, func(string, []byte, fs.FileMode) error { return nil })
 }
 
 // walkResources calls f with each file under the app's resources
-// directory, by its slash-separated path inside it.
+// directories, by its slash-separated path inside its own.
 func walkResources(p *project, f func(rel string, data []byte) error) error {
 	return walkResourcesFiltered(p, nil, func(rel string, data []byte, _ fs.FileMode) error {
 		return f(rel, data)
 	})
 }
 
-func walkResourcesFiltered(p *project, excluded func(string) bool, f func(string, []byte, fs.FileMode) error) error {
-	filter := func(rel string) (bool, error) {
-		if rel == noticesName && p.thirdPartyNotices != "" {
-			return false, fmt.Errorf("resources/%s is reserved for generated license notices", noticesName)
-		}
-		return excluded != nil && excluded(rel), nil
-	}
-	err := p.walkResourceDir(p.resourceRoot(), true, filter, func(rel, name string, file *os.File, info fs.FileInfo, allowed bool) error {
+// walkResourcesFiltered is walkResources without the files excluded names by
+// their directory and path inside it. Two directories with the same file are
+// an error even if it is excluded, so every target refuses the same lists.
+func walkResourcesFiltered(p *project, excluded func(root, rel string) bool, f func(string, []byte, fs.FileMode) error) error {
+	visit := func(rel, name string, file *os.File, info fs.FileInfo, allowed bool) error {
 		var buf bytes.Buffer
 		if size := info.Size(); size > 0 && size <= int64(math.MaxInt-bytes.MinRead) {
 			buf.Grow(int(size) + bytes.MinRead)
@@ -139,9 +150,25 @@ func walkResourcesFiltered(p *project, excluded func(string) bool, f func(string
 			return credentialResourceError(name, "contains a PEM private-key header")
 		}
 		return f(rel, data, resourceMode(info))
-	})
-	if err != nil {
-		return err
+	}
+	type source struct{ root, name string }
+	sources := map[string]source{}
+	for _, root := range p.resourceRoots() {
+		filter := func(rel, name string) (bool, error) {
+			if rel == noticesName && p.thirdPartyNotices != "" {
+				return false, fmt.Errorf("%s is reserved for generated license notices", name)
+			}
+			// macOS and Windows keep one of two names that differ only in case.
+			key := strings.ToLower(rel)
+			if other, ok := sources[key]; ok && other.root != root {
+				return false, fmt.Errorf("resources %q and %q ship at the same path; rename or remove one", other.name, name)
+			}
+			sources[key] = source{root, name}
+			return excluded != nil && excluded(root, rel), nil
+		}
+		if err := p.walkResourceDir(root, p.Resources == nil, filter, visit); err != nil {
+			return err
+		}
 	}
 	if p.thirdPartyNotices != "" {
 		return f(noticesName, []byte(p.thirdPartyNotices), 0o644)
@@ -151,16 +178,21 @@ func walkResourcesFiltered(p *project, excluded func(string) bool, f func(string
 
 // walkResourceDir visits vetted regular files through an open directory
 // tree. Names in errors and the allowlist are relative to nsgo.yaml.
-func (p *project) walkResourceDir(src string, optional bool, filter func(string) (bool, error), visit func(rel, name string, file *os.File, info fs.FileInfo, allowed bool) error) error {
+func (p *project) walkResourceDir(src string, optional bool, filter func(rel, name string) (bool, error), visit func(rel, name string, file *os.File, info fs.FileInfo, allowed bool) error) error {
 	base := p.Dir
 	if p.resourceDir != "" {
 		base = filepath.Dir(p.resourceDir)
 	}
 	prefix, err := filepath.Rel(base, src)
 	allow := p.Build.AllowResources
+	name := "."
 	if err != nil || !filepath.IsLocal(prefix) {
-		// Explicit asset pack directories may be outside the project, but
-		// project-relative exceptions never apply to them.
+		// Explicit resource and asset pack directories may be outside the
+		// project, but project-relative exceptions never apply to them.
+		name = filepath.ToSlash(filepath.Dir(src))
+		if up, err := filepath.Rel(base, filepath.Dir(src)); err == nil {
+			name = filepath.ToSlash(up)
+		}
 		base, prefix = filepath.Dir(src), filepath.Base(src)
 		allow = nil
 	}
@@ -169,7 +201,6 @@ func (p *project) walkResourceDir(src string, optional bool, filter func(string)
 		return err
 	}
 	defer func() { root.Close() }()
-	name := "."
 	for part := range strings.SplitSeq(filepath.ToSlash(prefix), "/") {
 		if part == "." {
 			continue
@@ -185,7 +216,10 @@ func (p *project) walkResourceDir(src string, optional bool, filter func(string)
 		root.Close()
 		root = next
 		if hiddenResource(part) && !allowsResource(allow, name, true) {
-			return nil
+			if optional {
+				return nil
+			}
+			return fmt.Errorf("resource %q is a dot-directory, which packages leave out", name)
 		}
 	}
 	return walkResourceTree(root, name, "", allow, filter, visit)
@@ -217,7 +251,7 @@ func openResourceDir(root *os.Root, part, name string) (*os.Root, error) {
 	return child, nil
 }
 
-func walkResourceTree(root *os.Root, prefix, dir string, allow []string, filter func(string) (bool, error), visit func(rel, name string, file *os.File, info fs.FileInfo, allowed bool) error) error {
+func walkResourceTree(root *os.Root, prefix, dir string, allow []string, filter func(rel, name string) (bool, error), visit func(rel, name string, file *os.File, info fs.FileInfo, allowed bool) error) error {
 	entries, err := fs.ReadDir(root.FS(), ".")
 	if err != nil {
 		return fmt.Errorf("reading resource directory %q: %w", path.Join(prefix, dir), err)
@@ -246,7 +280,7 @@ func walkResourceTree(root *os.Root, prefix, dir string, allow []string, filter 
 			continue
 		}
 		if filter != nil {
-			skip, err := filter(rel)
+			skip, err := filter(rel, name)
 			if err != nil {
 				return err
 			}
@@ -321,5 +355,9 @@ func resourceLinkError(name string) error {
 }
 
 func credentialResourceError(name, reason string) error {
+	if !fs.ValidPath(name) {
+		// build.allow_resources takes only paths inside the project.
+		return fmt.Errorf("resource %q %s; move it out of the packaged directory", name, reason)
+	}
 	return fmt.Errorf("resource %q %s; move it out of the packaged directory or, only if safe to ship, list the exact file under build.allow_resources in nsgo.yaml", name, reason)
 }

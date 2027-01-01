@@ -26,10 +26,13 @@ type padRect struct {
 	c          core.Color
 }
 
-func (f *frame) paddingRow(dst []padRect, y, rows, cols int, cells []vt.Cell, styleOf func(vt.Cell, int) resolved, size core.Size) []padRect {
+// paddingRow appends to dst the colors of the room beside row y, which scrolls
+// with it, and to edges those of the room above the first row and below the
+// last, which stays in place.
+func (f *frame) paddingRow(dst, edges []padRect, rs rowCells, y, rows, cols int, cells []vt.Cell, styleOf func(vt.Cell, int) resolved, size core.Size) (beside, around []padRect) {
 	v := f.v
 	if v.p.PaddingColor == PaddingBackground || len(cells) == 0 {
-		return dst
+		return dst, edges
 	}
 	cols = min(cols, len(cells))
 	bg := color(f.colors.Background)
@@ -52,25 +55,25 @@ func (f *frame) paddingRow(dst []padRect, y, rows, cols int, cells []vt.Cell, st
 		}
 		return s.bg
 	}
-	fill := func(c core.Color, x, y, w, h float32) {
+	fill := func(to *[]padRect, c core.Color, x, y, w, h float32) {
 		if w > 0 && h > 0 && (!v.p.Transparent || c != bg) {
-			dst = append(dst, padRect{x: x, y: y, w: w, h: h, c: c})
+			*to = append(*to, padRect{x: x, y: y, w: w, h: h, c: c})
 		}
 	}
 	ry := v.padY + float32(y)*v.cellH
-	fill(cellColor(0), 0, ry, v.padX, v.cellH)
+	fill(&dst, cellColor(0), 0, ry, v.padX, v.cellH)
 	rx := v.padX + float32(cols)*v.cellW
-	fill(cellColor(cols-1), rx, ry, float32(size.Width)-rx, v.cellH)
+	fill(&dst, cellColor(cols-1), rx, ry, float32(size.Width)-rx, v.cellH)
 	if y != 0 && y != rows-1 {
-		return dst
+		return dst, edges
 	}
 	if v.p.PaddingColor != PaddingExtendAlways && !f.altScreen {
-		if f.rs.RowPrompt() != vt.NoPrompt {
-			return dst
+		if rs.RowPrompt() != vt.NoPrompt {
+			return dst, edges
 		}
 		for x, c := range cells[:cols] {
 			if c.Codepoint >= 0xe0b0 && c.Codepoint <= 0xe0b7 || cellColor(x) == bg {
-				return dst
+				return dst, edges
 			}
 		}
 	}
@@ -83,14 +86,14 @@ func (f *frame) paddingRow(dst []padRect, y, rows, cols int, cells []vt.Cell, st
 			right = float32(size.Width)
 		}
 		if y == 0 {
-			fill(cellColor(x), left, 0, right-left, v.padY)
+			fill(&edges, cellColor(x), left, 0, right-left, v.padY)
 		}
 		if y == rows-1 {
 			bottom := ry + v.cellH
-			fill(cellColor(x), left, bottom, right-left, float32(size.Height)-bottom)
+			fill(&edges, cellColor(x), left, bottom, right-left, float32(size.Height)-bottom)
 		}
 	}
-	return dst
+	return dst, edges
 }
 
 // Cell backgrounds and extended padding share the same pixel edges. Adjacent

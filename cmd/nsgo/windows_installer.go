@@ -82,7 +82,7 @@ func buildGoWindowsInstallerTo(ctx context.Context, p *project, dir, arch string
 	if err != nil {
 		return "", err
 	}
-	m := windowsinstaller.Manifest{ID: p.ID, Name: d.Name, Version: p.Version, Exe: d.Exe, Publisher: d.Publisher, ARM64: d.ARM64, Command: d.Command, Folders: d.Folders, URLSchemes: d.URLSchemes, BeforeUninstall: p.Windows.BeforeUninstall, RemoveOnUninstall: p.Windows.RemoveOnUninstall}
+	m := windowsinstaller.Manifest{ID: p.ID, Name: d.Name, Version: p.Version, Exe: d.Exe, Publisher: d.Publisher, ARM64: d.ARM64, Command: d.Command, Folders: d.Folders, URLSchemes: d.URLSchemes, BeforeUninstall: p.Windows.BeforeUninstall, RemoveOnUninstall: p.Windows.RemoveOnUninstall, RemoveCacheOnUninstall: p.Windows.RemoveCacheOnUninstall}
 	for _, name := range d.Files {
 		m.Files = append(m.Files, strings.ReplaceAll(name, `\`, "/"))
 	}

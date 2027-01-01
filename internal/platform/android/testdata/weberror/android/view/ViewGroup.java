@@ -31,6 +31,12 @@ public class ViewGroup extends View implements ViewParent {
         view.setLayoutParams(params);
     }
 
+    @Override
+    void visibilityChanged(View changed, int visibility) {
+        super.visibilityChanged(changed, visibility);
+        for (View child : children) child.visibilityChanged(changed, visibility);
+    }
+
     public int indexOfChild(View view) {
         return children.indexOf(view);
     }

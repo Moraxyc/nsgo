@@ -132,7 +132,10 @@ channel.HandleOpenURL(func(url string, answer func(bool)) {
 	answer(strings.HasPrefix(url, "https://example.com/orders/"))
 })
 
-view := nsgo.NewView(app.Root, nsgo.HostChannel(channel), nsgo.DataDir(dataDir))
+var view *nsgo.View
+view = nsgo.NewView(app.Root, nsgo.HostChannel(channel), nsgo.DataDir(dataDir),
+	nsgo.OnError(func(err error) { log.Print(err) }),
+	nsgo.OnStopped(func(reason error) { replace(view) })) // see "When the app stops"
 defer view.Close()
 
 view.SetTokens(core.Tokens{Values: map[string]string{"accent": "#cf222e"}})
@@ -212,10 +215,10 @@ Register it with `register(component:)` on iOS, `registerComponent` on Android o
 
 ## When the app stops
 
-On iOS, tvOS and Android a view tells its host of two things on the main thread:
+On iOS, tvOS and Android a view tells its host of two things on the main thread, and `nsgo.NewView` gives a desktop host the same two callbacks:
 
-- `onError` / `setErrorListener` hears every failure the app does not catch. The app outlives most of them, such as a panic in an event handler, so keep the view.
-- `onStopped` / `setStoppedListener` hears once that the app has stopped by itself and the view will not draw again: it failed to start, its engine failed, or its Android process ended, as when the system reclaims memory. The reason is null when none is known.
+- `onError` / `setErrorListener` / `nsgo.OnError` hears every failure the app does not catch. The app outlives most of them, such as a panic in an event handler, so keep the view.
+- `onStopped` / `setStoppedListener` / `nsgo.OnStopped` hears once that the app has stopped by itself and the view will not draw again: it failed to start, its engine failed, or its Android process ended, as when the system reclaims memory. The reason is null when none is known.
 
 Show a new view in place of the stopped one:
 

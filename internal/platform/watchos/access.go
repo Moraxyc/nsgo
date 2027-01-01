@@ -141,12 +141,13 @@ func watchSpokenValueIn(p *driver.ViewProps, lang string) string {
 }
 
 func watchSpokenStatesIn(p *driver.ViewProps, lang string) []string {
+	m := locales.In(lang)
 	var parts []string
 	switch p.Role {
 	case driver.RoleCheckbox, driver.RoleSwitch, driver.RoleRadio, driver.RoleMenuItemCheckbox, driver.RoleMenuItemRadio:
 		switch {
 		case p.Indeterminate:
-			parts = append(parts, "mixed")
+			parts = append(parts, m.StatePartiallyChecked())
 		case p.Checked || p.Selected:
 			parts = append(parts, "1")
 		default:
@@ -155,16 +156,16 @@ func watchSpokenStatesIn(p *driver.ViewProps, lang string) []string {
 	}
 	if p.Expandable {
 		if p.Expanded {
-			parts = append(parts, "expanded")
+			parts = append(parts, m.StateExpanded())
 		} else {
-			parts = append(parts, "collapsed")
+			parts = append(parts, m.StateCollapsed())
 		}
 	}
 	if cur := locales.CurrentState(lang, p.Current); cur != "" {
 		parts = append(parts, cur)
 	}
 	if p.Invalid {
-		parts = append(parts, "invalid data")
+		parts = append(parts, m.StateInvalid())
 	}
 	return parts
 }

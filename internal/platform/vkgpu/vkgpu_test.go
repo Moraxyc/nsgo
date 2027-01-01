@@ -85,7 +85,7 @@ func TestVulkanHeadlessDynamicUniformIndirectAndManyStorageBuffers(t *testing.T)
 	readbacks := map[uint64]*driver.GPUEvent{}
 	h, err := NewHeadless(driver.GPUViewConfig{
 		ColorFormat: driver.GPUFormatRGBA8Unorm,
-	}, 1, 1, func(ev *driver.GPUEvent) {
+	}, 1, 1, false, func(ev *driver.GPUEvent) {
 		switch ev.Kind {
 		case driver.GPUEventError:
 			errs = append(errs, ev)

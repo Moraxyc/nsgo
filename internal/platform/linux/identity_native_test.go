@@ -13,8 +13,30 @@ import (
 	"github.com/nsgo-dev/nsgo/internal/driver"
 )
 
-// TestTheWindowClassIsTheAppID opens an app's window with an ID and reads the WM_CLASS X11 gives it: both parts are the ID, which the app's desktop entry names as its StartupWMClass, so a dock matches the running window to the entry. Wayland's app ID is the same program name, which no client can read back.
-func TestTheWindowClassIsTheAppID(t *testing.T) {
+// TestDesktopEntryReplacesTheAppID checks the name desktop integration goes by: the entry nsgo.DesktopEntry names, and the app's ID without one.
+func TestDesktopEntryReplacesTheAppID(t *testing.T) {
+	restoreDesktopEntry(t)
+	const id = "dev.nsgo.editions"
+	want := currentLinuxSandbox(id).desktopAppID(id)
+	desktopEntry = ""
+	if got := desktopAppID(id); got != want {
+		t.Errorf("without an entry the name is %q, want %q", got, want)
+	}
+	desktopEntry = "editions-lite"
+	want = currentLinuxSandbox(id).desktopAppID("editions-lite")
+	if got := desktopAppID(id); got != want {
+		t.Errorf("with an entry the name is %q, want %q", got, want)
+	}
+}
+
+// restoreDesktopEntry puts the process's desktop entry back after a test that sets it.
+func restoreDesktopEntry(t *testing.T) {
+	entry := desktopEntry
+	t.Cleanup(func() { desktopEntry = entry })
+}
+
+// TestTheWindowClassIsTheDesktopEntry opens an app's window and reads the WM_CLASS X11 gives it: both parts are the app's ID, which its desktop entry names as its StartupWMClass, or the entry Options.DesktopEntry names, so a dock matches the running window to the entry. Wayland's app ID is the same program name, which no client can read back.
+func TestTheWindowClassIsTheDesktopEntry(t *testing.T) {
 	if testing.Short() {
 		t.Skip("opens a window")
 	}
@@ -49,25 +71,30 @@ func TestTheWindowClassIsTheAppID(t *testing.T) {
 	app := func(cx *core.Scope) core.Node {
 		return core.View{Style: core.Style{Background: driver.RGB(0xffffff)}}
 	}
-	w := startTestWindow(t, app, Options{Title: "nsgo-window-class", Width: 200, Height: 100, ID: id})
-	var name, class string
-	w.onLoop(t, func() {
-		realize(w.win)
-		surface := gtkNativeGetSurface(w.win)
-		if surface == 0 {
-			t.Error("the window has no surface")
-			return
-		}
-		var hint struct{ name, class uintptr }
-		if getClassHint(getXDisplay(gdkDisplayGetDefault()), getXID(surface), unsafe.Pointer(&hint)) == 0 {
-			t.Error("the window has no WM_CLASS")
-			return
-		}
-		name, class = goString(hint.name), goString(hint.class)
-		xFree(hint.name)
-		xFree(hint.class)
-	})
-	if name != id || class != id {
-		t.Errorf("WM_CLASS is %q, %q, want %q for both", name, class, id)
+	for _, tc := range []struct{ entry, want string }{{"", id}, {"window-class-lite", "window-class-lite"}} {
+		t.Run(tc.want, func(t *testing.T) {
+			restoreDesktopEntry(t)
+			w := startTestWindow(t, app, Options{Title: "nsgo-window-class", Width: 200, Height: 100, ID: id, DesktopEntry: tc.entry})
+			var name, class string
+			w.onLoop(t, func() {
+				realize(w.win)
+				surface := gtkNativeGetSurface(w.win)
+				if surface == 0 {
+					t.Error("the window has no surface")
+					return
+				}
+				var hint struct{ name, class uintptr }
+				if getClassHint(getXDisplay(gdkDisplayGetDefault()), getXID(surface), unsafe.Pointer(&hint)) == 0 {
+					t.Error("the window has no WM_CLASS")
+					return
+				}
+				name, class = goString(hint.name), goString(hint.class)
+				xFree(hint.name)
+				xFree(hint.class)
+			})
+			if name != tc.want || class != tc.want {
+				t.Errorf("WM_CLASS is %q, %q, want %q for both", name, class, tc.want)
+			}
+		})
 	}
 }

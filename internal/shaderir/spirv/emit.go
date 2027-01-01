@@ -2,7 +2,6 @@ package spirv
 
 import (
 	"fmt"
-	"go/constant"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/internal/shaderir"
@@ -1018,11 +1017,11 @@ func (fe *funcEmitter) emitExpr(e *shaderir.Expr, hint shaderir.Type) (uint32, s
 	switch e.Type {
 	case shaderir.NumberExpr:
 		unsigned := e.Unsigned
-		if e.Const != nil && e.Const.Kind() == constant.Int && (hint.Main == shaderir.Uint || hint.Main == shaderir.AtomicUint) {
+		if e.Const.Kind() == shaderir.ConstInt && (hint.Main == shaderir.Uint || hint.Main == shaderir.AtomicUint) {
 			unsigned = true
 		}
-		if e.Const != nil && e.Const.Kind() == constant.Int && hint.Main == shaderir.Float {
-			f, _ := constant.Float64Val(constant.ToFloat(e.Const))
+		if e.Const.Kind() == shaderir.ConstInt && hint.Main == shaderir.Float {
+			f := e.Const.Float64()
 			return fe.b.constF32(float32(f)), shaderir.Type{Main: shaderir.Float}, nil
 		}
 		return fe.b.constFromValue(e.Const, unsigned)
@@ -1690,8 +1689,8 @@ func (fe *funcEmitter) emitIndex(e *shaderir.Expr) (uint32, shaderir.Type, error
 		return 0, shaderir.Type{}, err
 	}
 
-	if e.Exprs[1].Type == shaderir.NumberExpr && e.Exprs[1].Const != nil && e.Exprs[1].Const.Kind() == constant.Int {
-		k, _ := constant.Int64Val(e.Exprs[1].Const)
+	if e.Exprs[1].Type == shaderir.NumberExpr && e.Exprs[1].Const.Kind() == shaderir.ConstInt {
+		k, _ := e.Exprs[1].Const.Int64()
 		res := fe.b.allocID()
 		fe.emit(opCompositeExtract, elemSpv, res, baseID, uint32(k))
 		return res, elemT, nil

@@ -9,6 +9,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
 	"github.com/nsgo-dev/nsgo/internal/platform/textselect"
+	"github.com/nsgo-dev/nsgo/internal/platform/viewtree"
 	"github.com/nsgo-dev/nsgo/internal/platform/webstyle"
 )
 
@@ -40,6 +41,7 @@ const (
 //	sh id handles            a selection area's start and end handles (null: none)
 //	e  id bits               the touches it reports (touch* constants)
 //	hs id css                where its hit slop takes presses, around its padding box (null: none)
+//	cl id css                its content's clip when that moves off it to spare its hit slop (null: none)
 //	sc id config             a scroll view's: {h, hide, rf, rt}
 //	ss id w h                a scroll view's content size
 //	so id x y animated       scroll to an offset
@@ -144,23 +146,25 @@ func (v *view) ownProps() *driver.ViewProps {
 }
 
 type view struct {
-	id       driver.NodeID
-	kind     driver.ViewKind
-	parent   *view
-	children []*view
-	frame    driver.Bounds
-	framed   bool
-	// wasCovered is covered as its subtree's styles were last sent, slop its hit slop as sent, and sentFocus whether the render layer was last told to focus it.
-	wasCovered bool
-	slop       string
-	sentFocus  bool
-	// transition is set while a layout transition moves the frame.
-	transition bool
+	id                            driver.NodeID
+	kind                          driver.ViewKind
+	parent                        *view
+	children                      []*view
+	frame                         driver.Bounds
+	framed, wasCovered, sentFocus bool
+	// wasCovered is covered as its subtree's styles were last sent, slop its hit slop as sent, clip its clip wrapper as sent, and sentFocus whether the render layer was last told to focus it.
+	slop string
+	clip string
+	// transition is what the page last heard moves the frame, and transitionEnd when that is over; nil when the frame moves at once.
+	transition    *driver.LayoutTransition
+	transitionEnd time.Time
 	// style, props and scroll are the batch's, shared rather than copied;
 	// nil stands for the zero value (viewStyle, viewProps, scrollConfig),
 	// and ownProps copies them before a change in place.
-	style    *driver.ViewStyle
-	css      string // as last sent
+	style *driver.ViewStyle
+	css   string // as last sent
+	// trans is the in-flight style transition the render layer draws.
+	trans    *driver.StyleTransition
 	animated driver.AnimatedValues
 	acss     string // as last sent
 	// shift is a sticky cell's from its frame.
@@ -168,6 +172,7 @@ type view struct {
 	events          driver.EventMask
 	props           *driver.ViewProps
 	ax              string // last sent accessibility JSON, empty for none
+	accessCovered   bool   // covered by the newest visible modal
 	overflow        driver.Bounds
 	transformedKids bool
 	layout          *TextLayout
@@ -184,33 +189,29 @@ type view struct {
 	applied                 uint32
 	sticky                  []driver.StickyCell
 	// A text field's edits by the user, the value it shows, its configuration and whether the automation selected all of it.
-	edits         uint32
-	value         string
-	inputConfig   *driver.InputConfig
-	inputDisabled bool
-	inputReadonly bool
-	maxLength     int
-	selectedAll   bool
+	edits                                     uint32
+	value                                     string
+	inputConfig                               *driver.InputConfig
+	inputDisabled, inputReadonly, selectedAll bool
+	maxLength                                 int
 	// A canvas's drawing; whether it animates or is redrawn again and again (live), how many times it was redrawn since redrawsSince, whether it mounted a canvas node and whether it shows a picture (cv); an image's state, a video's state.
-	drawing      *driver.Drawing
-	liveCanvas   bool
-	redraws      int
-	redrawsSince time.Time
-	canvasNode   bool
-	picture      bool
-	image        *driver.ImageConfig
-	imageNatural driver.Size
-	imageGen     uint32
-	imageSent    bool
-	pixelImage   *driver.ImageConfig
-	pixelTint    driver.Color
-	pixelCSS     string
-	video        *videoState
-	modal        driver.ModalAnimation
-	shown        bool // a modal was presented
+	drawing                         *driver.Drawing
+	redraws                         int
+	redrawsSince                    time.Time
+	liveCanvas, canvasNode, picture bool
+	image                           *driver.ImageConfig
+	imageNatural                    driver.Size
+	imageGen                        uint32
+	imageSent                       bool
+	pixelImage                      *driver.ImageConfig
+	pixelTint                       driver.Color
+	pixelCSS                        string
+	video                           *videoState
+	modal                           driver.ModalAnimation
+	shown                           bool // a modal was presented
 	// animationStart is when its keyframe animation last started, which screen painting and pointer hit-testing evaluate it from.
 	animationStart time.Duration
-	// appearStart, appearDur and appearScale track a one-shot render-layer appear animation (op ka) from LayoutAnimation.Create.
+	// appearStart, appearDur and appearScale track a one-shot render-layer appear animation (op ka) from an insert's transition.
 	appearStart, appearDur time.Duration
 	appearScale            bool
 }
@@ -224,11 +225,12 @@ func (v *view) border() driver.Edges {
 }
 
 type mounter struct {
-	h        host
-	views    []*view
-	root     driver.NodeID
-	modals   []*view
-	blocking *view
+	h            host
+	views        []*view
+	root         driver.NodeID
+	modals       []*view
+	accessCovers []*view
+	blocking     *view
 	// outside are the views listening for presses outside them, for which the root and the modals follow touches.
 	outside map[*view]struct{}
 	// focused is the text field with the focus, alerts the alerts showing by ID and viewport the page's size, which nsgo dev -automation reads (testsurface.go).
@@ -344,10 +346,6 @@ func (m *mounter) mount(b *driver.MountBatch) {
 		m.o.reset()
 	}
 	m.dirty = false
-	var lb *driver.LayoutAnimation
-	if b.LayoutAnimation != nil && !m.reduce {
-		lb = b.LayoutAnimation
-	}
 	var detached driver.DetachBatch[view]
 	compact := func(p *view) {
 		p.children = slices.DeleteFunc(p.children, func(c *view) bool { return c.parent != p })
@@ -357,9 +355,10 @@ func (m *mounter) mount(b *driver.MountBatch) {
 		if it.Kind != driver.ItemRemove && it.Kind != driver.ItemDelete {
 			detached.Flush(compact)
 		}
-		m.item(b, it, lb, &detached)
+		m.item(b, it, &detached)
 	}
 	detached.Flush(compact)
+	m.coverAccess()
 	m.applyAnimated()
 	m.refreshSelection()
 	if m.emitOps {
@@ -386,7 +385,7 @@ func (m *mounter) flush() {
 	}
 }
 
-func (m *mounter) item(b *driver.MountBatch, it *driver.MountItem, lb *driver.LayoutAnimation, detached *driver.DetachBatch[view]) {
+func (m *mounter) item(b *driver.MountBatch, it *driver.MountItem, detached *driver.DetachBatch[view]) {
 	switch it.Kind {
 	case driver.ItemAnimation:
 		m.animator.Apply(it.Animation())
@@ -434,25 +433,11 @@ func (m *mounter) item(b *driver.MountBatch, it *driver.MountItem, lb *driver.La
 		m.h.dispatch(driver.NoWebCookies(it))
 		return
 	case driver.ItemBlockNative:
-		prev := m.blocking
-		m.blocking = nil
-		if prev != nil {
-			m.sendEvents(prev)
-		}
+		var next *view
 		if it.ID != 0 {
-			if next := m.view(it.ID); next != nil {
-				m.blocking = next
-				m.sendEvents(next)
-				for _, p := range m.touches.pointers {
-					if p.pan != nil && p.pan != next {
-						if p.panState == 1 {
-							m.send(p.pan, m.panEvent(p, driver.GestureCancelled))
-						}
-						p.pan, p.panState = nil, -1
-					}
-				}
-			}
+			next = m.view(it.ID)
 		}
+		m.blockNative(next)
 		return
 	}
 	v := m.view(it.ID)
@@ -517,8 +502,8 @@ func (m *mounter) item(b *driver.MountBatch, it *driver.MountItem, lb *driver.La
 			v.shown = true
 			m.present(v)
 		}
-		if lb != nil && lb.Create != nil {
-			m.appear(v, lb.Create)
+		if tr := it.Transition(); tr != nil {
+			m.appear(v, tr)
 		}
 	case driver.ItemRemove:
 		m.detachModal(v)
@@ -574,15 +559,20 @@ func (m *mounter) item(b *driver.MountBatch, it *driver.MountItem, lb *driver.La
 		v.frame, v.framed = it.Frame, true
 		if m.emitOps {
 			tr := it.Transition()
-			if lb != nil && lb.Update != nil {
-				tr = lb.Update
-			}
 			switch {
-			case tr != nil && tr.Duration > 0 && !m.reduce:
-				v.transition = true
+			case tr.End() > 0:
+				v.transition, v.transitionEnd = tr, m.wallNow().Add(tr.End())
 				m.o.op("tr", v.id).str(layoutTransitionCSS(tr))
-			case v.transition:
-				v.transition = false
+			case v.transition != nil && it.Continues() && m.wallNow().Before(v.transitionEnd):
+				// CSS starts a transition over from where the view shows, so it gets the time that is left: on time, though on an easing begun anew.
+				rest := driver.LayoutTransition{Curve: v.transition.Curve, Bezier: v.transition.Bezier, Duration: v.transitionEnd.Sub(m.wallNow())}
+				if rest.Curve == driver.LayoutSpring {
+					// A spring's time comes from its parameters, not Duration; an ease-out has the same curve here (layoutTransitionCSS).
+					rest.Curve = driver.LayoutEaseOut
+				}
+				m.o.op("tr", v.id).str(layoutTransitionCSS(&rest))
+			case v.transition != nil:
+				v.transition = nil
 				m.o.op("tr", v.id).str("")
 			}
 		}
@@ -609,7 +599,9 @@ func (m *mounter) item(b *driver.MountBatch, it *driver.MountItem, lb *driver.La
 		old := v.border()
 		oldTint := v.viewStyle().TintColor
 		anim := v.viewStyle().Animation
+		prev := *v.viewStyle()
 		v.style = it.ViewStyle
+		m.startStyleTransition(v, prev)
 		m.sendStyle(v)
 		if v.viewStyle().TintColor != oldTint {
 			if v.pixelImage != nil {
@@ -867,8 +859,10 @@ func (m *mounter) item(b *driver.MountBatch, it *driver.MountItem, lb *driver.La
 		}
 	case driver.ItemWebCommand:
 		switch it.WebCommand {
-		case driver.WebSnapshotPage:
-			m.h.dispatch(driver.Event{Kind: driver.EventFiles, Count: it.Count, Text: driver.NoWebSnapshot})
+		case driver.WebSnapshotPage, driver.WebFindText:
+			if ev, ok := driver.NoWebAnswer(it); ok {
+				m.h.dispatch(ev)
+			}
 		case driver.WebLoad:
 			if src, ok := it.Data().(*driver.WebSource); ok && src != nil {
 				m.webViewUnsupported(v, *src)
@@ -1090,6 +1084,25 @@ func (m *mounter) sendContentSize(v *view) {
 	m.o.op("ss", v.id).pt(v.contentSize.Width - b.Left - b.Right).pt(v.contentSize.Height - b.Top - b.Bottom)
 }
 
+// startStyleTransition starts or retargets the transition the render layer's
+// CSS transition runs, from the style v showed before its change.
+func (m *mounter) startStyleTransition(v *view, from driver.ViewStyle) {
+	// A mini game's screen painter draws no style transitions.
+	if !m.emitOps {
+		v.trans = nil
+		return
+	}
+	next := *v.viewStyle()
+	vt := webstyle.ViewTransition(&next)
+	props := vt.Properties & driver.TransitionDrawn
+	if vt.Properties == 0 && next.Transition.Properties == 0 {
+		props = driver.TransitionDrawn
+	}
+	anim, _ := m.animator.Values(v.id)
+	start, _ := m.startTime()
+	v.trans = driver.StartStyleTransition(v.trans, from, next, start, props, anim)
+}
+
 func (m *mounter) sendStyle(v *view) {
 	if !m.emitOps {
 		m.dirty = true
@@ -1100,6 +1113,7 @@ func (m *mounter) sendStyle(v *view) {
 		m.o.op("s", v.id).str(c)
 	}
 	m.sendHitSlop(v)
+	m.sendClip(v)
 }
 
 // sendPointerEvents sends the styles in v's subtree that follow from the pointer events around them.
@@ -1117,14 +1131,7 @@ func (m *mounter) sendHitSlop(v *view) {
 	if !m.emitOps {
 		return
 	}
-	c := ""
-	p := v.viewProps()
-	if p.HitSlop != (driver.Edges{}) && v.events.Pressable() && v.kind != driver.KindScroll && v.kind != driver.KindInput &&
-		p.PointerEvents != driver.PointerEventsNone && p.PointerEvents != driver.PointerEventsBoxNone {
-		b, s := v.border(), p.HitSlop
-		c = "top:" + webstyle.Px(-s.Top-b.Top) + ";right:" + webstyle.Px(-s.Right-b.Right) +
-			";bottom:" + webstyle.Px(-s.Bottom-b.Bottom) + ";left:" + webstyle.Px(-s.Left-b.Left) + ";"
-	}
+	c := hitSlopCSS(v)
 	if c == v.slop {
 		return
 	}
@@ -1133,6 +1140,23 @@ func (m *mounter) sendHitSlop(v *view) {
 		m.o.op("hs", v.id).null()
 	} else {
 		m.o.op("hs", v.id).str(c)
+	}
+}
+
+// sendClip sends the style of the element that clips v's children in its place, when v's own clip would cut its hit slop.
+func (m *mounter) sendClip(v *view) {
+	if !m.emitOps {
+		return
+	}
+	c := clipWrapperCSS(v)
+	if c == v.clip {
+		return
+	}
+	v.clip = c
+	if c == "" {
+		m.o.op("cl", v.id).null()
+	} else {
+		m.o.op("cl", v.id).str(c)
 	}
 }
 
@@ -1218,7 +1242,7 @@ func (m *mounter) sendAccess(v *view) {
 		m.dirty = true
 		return
 	}
-	data := accessJSON(v.kind, v.viewProps())
+	data := accessJSON(v.kind, v.viewProps(), v.accessCovered)
 	s := string(data)
 	if s == v.ax {
 		return
@@ -1229,6 +1253,60 @@ func (m *mounter) sendAccess(v *view) {
 		return
 	}
 	m.o.op("ax", v.id).raw(data)
+}
+
+// newestModal returns the last visible modal in tree order, or nil.
+func (m *mounter) newestModal() *view {
+	if len(m.modals) == 0 {
+		return nil
+	}
+	root := m.view(m.root)
+	if root == nil {
+		return nil
+	}
+	var modal *view
+	var find func(v *view)
+	find = func(v *view) {
+		if v == nil || v.viewStyle().Hidden {
+			return
+		}
+		if v.kind == driver.KindModal {
+			modal = v
+		}
+		for _, c := range v.children {
+			find(c)
+		}
+	}
+	find(root)
+	return modal
+}
+
+// coverAccess hides the outermost views the newest visible modal covers from
+// screen readers (aria-hidden) and restores those no modal covers any longer.
+// Views inside or above the modal stay reachable.
+func (m *mounter) coverAccess() {
+	if !m.emitOps || (len(m.modals) == 0 && len(m.accessCovers) == 0) {
+		return
+	}
+	was := m.accessCovers
+	m.accessCovers = nil
+	if modal := m.newestModal(); modal != nil {
+		viewtree.Covered(modal, func(v *view) *view { return v.parent }, func(v *view) []*view { return v.children }, func(v *view) {
+			m.accessCovers = append(m.accessCovers, v)
+		})
+	}
+	for _, v := range was {
+		v.accessCovered = false
+	}
+	for _, v := range m.accessCovers {
+		v.accessCovered = true
+		m.sendAccess(v)
+	}
+	for _, v := range was {
+		if !v.accessCovered && m.view(v.id) == v {
+			m.sendAccess(v)
+		}
+	}
 }
 
 // animatedStyle sends what v's animated values draw, when it changed.
@@ -1285,7 +1363,7 @@ func (m *mounter) sendEvents(v *view) {
 		bits |= touchFollow
 	}
 	m.o.op("e", v.id).num(float64(bits))
-	m.sendHitSlop(v)
+	m.sendStyle(v)
 }
 
 // sendText sends a text's runs, in its view's padding box.
@@ -1473,14 +1551,15 @@ func (m *mounter) present(v *view) {
 	m.startTicking()
 }
 
-// appear fades a view the batch inserts in, as its layout animation's
-// Create says.
+// appear fades a view the batch inserts in on tr, a spring over its settling time.
 func (m *mounter) appear(v *view, tr *driver.LayoutTransition) {
-	if !m.emitOps || tr.Duration <= 0 {
+	delay := max(tr.Delay, 0)
+	dur := tr.End() - delay
+	if !m.emitOps || dur <= 0 {
 		return
 	}
 	if now, ok := m.startTime(); ok {
-		v.appearStart, v.appearDur, v.appearScale = now, tr.Duration, tr.Property == driver.LayoutScale
+		v.appearStart, v.appearDur, v.appearScale = now+delay, dur, tr.Property == driver.LayoutScale
 	} else {
 		v.appearDur, v.appearScale = 0, false
 	}
@@ -1488,7 +1567,12 @@ func (m *mounter) appear(v *view, tr *driver.LayoutTransition) {
 	if tr.Property == driver.LayoutScale {
 		from = `"scale":[0,0]`
 	}
-	m.o.op("ka", v.id).raw([]byte(`{"d":` + ms(tr.Duration) + `,"n":1,"f":[{"offset":0,` + from +
+	wait := ""
+	if delay > 0 {
+		// Fill 2 shows the first step during the delay.
+		wait = `,"delay":` + ms(delay) + `,"fill":2`
+	}
+	m.o.op("ka", v.id).raw([]byte(`{"d":` + ms(dur) + `,"n":1` + wait + `,"f":[{"offset":0,` + from +
 		`,"ease":"ease-out"},{"offset":1}]}`))
 }
 
@@ -1815,7 +1899,52 @@ func (m *mounter) press(id driver.NodeID, kind driver.EventKind, page driver.Poi
 			return
 		}
 	}
+	if kind == driver.EventLongPress && v.events.Has(driver.EventLongPress) && v.viewProps().TouchResponder && !v.viewProps().Disabled && len(m.touches.pointers) > 0 {
+		// A view that may claim the touch as it moves on, as a text's sweep does,
+		// has it from here: its claim comes from the engine after the move, by
+		// when a scroll view may have taken the finger.
+		if m.blockNative(v) {
+			m.flush()
+		}
+	}
 	m.send(v, ev)
+}
+
+// blockNative keeps scroll views around next and other views' pans from taking
+// the active touches, or lets them go when next is nil. It reports whether the
+// blocking view changed.
+func (m *mounter) blockNative(next *view) bool {
+	if next != nil && m.view(next.id) != next {
+		next = nil
+	}
+	prev := m.blocking
+	if prev == next {
+		if next != nil {
+			m.cancelOtherPans(next)
+		}
+		return false
+	}
+	m.blocking = nil
+	if prev != nil {
+		m.sendEvents(prev)
+	}
+	if next != nil {
+		m.blocking = next
+		m.sendEvents(next)
+		m.cancelOtherPans(next)
+	}
+	return true
+}
+
+func (m *mounter) cancelOtherPans(owner *view) {
+	for _, p := range m.touches.pointers {
+		if p.pan != nil && p.pan != owner {
+			if p.panState == 1 {
+				m.send(p.pan, m.panEvent(p, driver.GestureCancelled))
+			}
+			p.pan, p.panState = nil, -1
+		}
+	}
 }
 
 // scrolled reports that scroll view id scrolled to offset.

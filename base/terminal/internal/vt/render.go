@@ -294,6 +294,15 @@ const (
 	SpacerHead
 )
 
+// Semantic is what OSC 133 marks a cell as part of.
+type Semantic uint8
+
+const (
+	SemanticOutput Semantic = iota // also of a cell nothing marked
+	SemanticInput
+	SemanticPromptText
+)
+
 // Cell is a cell of a row.
 type Cell struct {
 	// Codepoint is the first character, 0 for none. Grapheme reports a
@@ -305,6 +314,7 @@ type Cell struct {
 	Style     uint16
 	Wide      Wide
 	Hyperlink bool
+	Semantic  Semantic
 	// Background is the color of a cell without text whose background
 	// a program filled, when HasBackground; Palette tells that it is
 	// the palette's color of index Background.R.
@@ -328,25 +338,31 @@ func (r *RenderState) RowCells() []Cell {
 	}
 	dst := r.raw
 	for i, c := range raw {
-		var out Cell
-		tag := cell.tag.of(c)
-		switch tag {
-		case 0, 1: // a codepoint, of a grapheme cluster for 1
-			out.Codepoint = rune(cell.codepoint.of(c))
-			out.Grapheme = tag == 1
-		case 2:
-			out.HasBackground, out.Palette = true, true
-			out.Background.R = uint8(cell.paletteIndex.of(c))
-		case 3:
-			out.HasBackground = true
-			out.Background = RGB{uint8(cell.r.of(c)), uint8(cell.g.of(c)), uint8(cell.b.of(c))}
-		}
-		out.Style = uint16(cell.styleID.of(c))
-		out.Wide = Wide(cell.wide.of(c))
-		out.Hyperlink = cell.hyperlink.of(c) != 0
-		dst[i] = out
+		dst[i] = cellOf(c)
 	}
 	return dst
+}
+
+// cellOf unpacks a GhosttyCell.
+func cellOf(c uint64) Cell {
+	var out Cell
+	tag := cell.tag.of(c)
+	switch tag {
+	case 0, 1: // a codepoint, of a grapheme cluster for 1
+		out.Codepoint = rune(cell.codepoint.of(c))
+		out.Grapheme = tag == 1
+	case 2:
+		out.HasBackground, out.Palette = true, true
+		out.Background.R = uint8(cell.paletteIndex.of(c))
+	case 3:
+		out.HasBackground = true
+		out.Background = RGB{uint8(cell.r.of(c)), uint8(cell.g.of(c)), uint8(cell.b.of(c))}
+	}
+	out.Style = uint16(cell.styleID.of(c))
+	out.Wide = Wide(cell.wide.of(c))
+	out.Hyperlink = cell.hyperlink.of(c) != 0
+	out.Semantic = Semantic(cell.semantic.of(c))
+	return out
 }
 
 // Color is the color of a style: none (the default), an index of the

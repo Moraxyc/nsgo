@@ -5,7 +5,7 @@ group: 핵심 개념
 order: 30
 ---
 
-애니메이션은 플랫폼의 프레임 클록에서 돌아가므로 엔진에는 프레임마다 부담이 없습니다. 시스템의 동작 줄이기 설정이 켜져 있으면 애니메이션은 끝 상태로 바로 갑니다.
+애니메이션은 플랫폼의 프레임 클록에서 돌아가므로 엔진에는 프레임마다 부담이 없습니다. 시스템의 동작 줄이기 설정이 켜져 있으면 유한 애니메이션은 끝 상태로 바로 가고, 끝없는 애니메이션은 움직이지 않습니다.
 
 ## 트랜지션
 
@@ -25,10 +25,11 @@ core.View{Style: core.Style{
 
 ## 레이아웃 애니메이션
 
-`cx.AnimateLayout`은 다음 변경의 이동, 삽입, 삭제를 애니메이션합니다. React Native의 `LayoutAnimation`과 같습니다.
+`Ref.AnimateLayout`은 다음 변경이 요소 안에서 일으키는 이동, 삽입, 삭제와, 그 때문에 주변에서 밀리거나 크기가 바뀌는 것을 애니메이션합니다.
 
 ```go
-cx.AnimateLayout(core.LayoutAnimation{
+panel := &core.Ref{} // core.View{Ref: panel, …}
+panel.AnimateLayout(core.LayoutAnimation{
 	Update: &core.LayoutTransition{
 		Curve:        core.LayoutSpring,
 		Response:     280 * time.Millisecond,
@@ -37,6 +38,8 @@ cx.AnimateLayout(core.LayoutAnimation{
 })
 open.Set(!open.Get())
 ```
+
+동시에 일어나는 다른 변경은 바로 적용됩니다. 호출은 바로 다음 변경에만 적용되므로 둘을 같은 턴에서 하세요. 서로 미는 뷰는 마지막 호출의 `Update`로 함께 움직입니다.
 
 `core.LayoutEaseInEaseOutPreset` 등의 프리셋이 흔한 곡선을 다룹니다.
 
@@ -56,6 +59,7 @@ core.View{Style: core.Style{Animated: &core.AnimatedStyle{Opacity: fade}}}
 
 - `Timing`, `Spring`, `Decay`가 값을 움직이고, `Sequence`, `Parallel`, `Stagger`, `Loop`로 조합합니다.
 - `cx.StartAnimation`은 `Stop`이나 `Reset`할 수 있는 실행을 반환합니다.
+- 동작 줄이기가 켜져 있으면 유한 애니메이션은 즉시 끝에 도달해 `done(true)`를 호출합니다. 끝없는 실행은 움직이지 않고, `Velocity`가 없는 `Decay`는 제자리에 멈춥니다. 시간을 유지해야 하는 실행에는 `Animation.KeepTime`을 설정하세요(`ui.HoldToConfirm`처럼).
 - `core.Interpolate`는 값을 다른 범위나 색으로 바꿉니다.
 
 ```go

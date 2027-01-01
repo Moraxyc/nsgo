@@ -32,6 +32,7 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * The overlays over other apps the app opened (driver.SurfaceOverlay, mobile.OpenOverlay), for the first view, on the UI thread. Each is a TYPE_APPLICATION_OVERLAY window of WindowManager's showing an NsgoView of its own, which the first view hands its surface's batches and images on to and whose events name its surface. The window is added first and OverlayService, the foreground service that keeps the process while an overlay shows, starts only once a window is visible, as Android 15 lets an app holding SYSTEM_ALERT_WINDOW start one from the background only then; it stops with the last overlay. An overlay the system refuses, loses its service or whose grant the user revokes ends with its reason (SURFACE_ENDED), the last heard by watching the app's SYSTEM_ALERT_WINDOW op while an overlay is open, as the system hides the windows of a revoked app without telling them and the app need not come back to the front; one the app closes, or the process ending, ends without one.
@@ -63,6 +64,7 @@ final class Overlays {
 
     private final NsgoView first;
     private final SparseArray<Overlay> open = new SparseArray<>();
+    private final ConcurrentHashMap<Integer, NsgoView> viewsById = new ConcurrentHashMap<>();
     /** The permission requests waiting for the app to come back from the setting: each the view asking and its count. */
     private final ArrayList<Object[]> asks = new ArrayList<>();
     /** Whether this started OverlayService, which it stops with the last overlay. */
@@ -78,10 +80,9 @@ final class Overlays {
         this.first = first;
     }
 
-    /** The view of overlay id, or null once it closed. */
+    /** The view of overlay id, or null once it closed. Safe to read off the UI thread. */
     NsgoView view(int id) {
-        Overlay o = open.get(id);
-        return o == null ? null : o.view;
+        return viewsById.get(id);
     }
 
     /** Updates the overlay window's own preferred display rate. */
@@ -217,11 +218,13 @@ final class Overlays {
         o.width = w;
         o.height = h;
         open.put(id, o);
+        viewsById.put(id, view);
         try {
             windows.addView(view, params);
         } catch (RuntimeException e) {
             Log.w(TAG, "overlay " + id + " cannot be added", e);
             open.remove(id);
+            viewsById.remove(id, view);
             view.releaseOverlay();
             ended(id, Protocol.OVERLAY_END_FAILED);
             return;
@@ -496,6 +499,7 @@ final class Overlays {
     /** Removes o's window and lets go of its view; reason, unless 0, ends its tree. The service stops with the last overlay, and a first view kept only for the overlays ends the app's process unless a background location stream keeps it. */
     private void close(Overlay o, int reason) {
         open.remove(o.id);
+        viewsById.remove(o.id, o.view);
         try {
             o.windows.removeView(o.view);
         } catch (IllegalArgumentException e) {

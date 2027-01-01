@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
+	"github.com/nsgo-dev/nsgo/internal/syslocale"
 )
 
 // Env is the environment as signals, one per part, so a binding runs
@@ -16,6 +17,7 @@ type Env struct {
 	owner                                          *Scope
 	lazy, probed                                   driver.EnvLazy
 	network                                        *networkState
+	removableStorage                               *removableStorageState
 	deviceName, deviceModel                        *Signal[string]
 	hardwareConcurrency                            *Signal[int]
 	deviceMemoryGB                                 *Signal[float32]
@@ -99,6 +101,8 @@ type Env struct {
 	pointer        *Signal[Pointer]
 	lifecycle      *Signal[Lifecycle]
 	windowFocused  *Signal[bool]
+	// keyboardRoom is driver.Environment.KeyboardScrollRoom.
+	keyboardRoom bool
 	// focusReported is set once the platform reports which window has the keyboard (Tree.SetWindowFocused); before, and where none does, windowFocused follows lifecycle.
 	focusReported  bool
 	systemWakes    *Signal[int]
@@ -293,9 +297,11 @@ func newEnv(cx *Scope, app *Env) *Env {
 		e.forced, e.appearance, e.tokens = app.forced, app.appearance, app.tokens
 		e.forcedFontScale = app.forcedFontScale
 		e.network = app.network
+		e.removableStorage = app.removableStorage
 		e.systemWakes = app.systemWakes
 	} else {
 		e.network = newNetworkState(cx)
+		e.removableStorage = newRemovableStorageState(cx)
 		e.forcedFontScale = NewSignal(cx, float32(0))
 		e.systemWakes = NewSignal(cx, 0)
 	}
@@ -381,6 +387,7 @@ func (e *Env) set(v Environment) {
 	e.keyboard.Set(v.KeyboardHeight)
 	e.keyCodeNames.Set(maps.Clone(v.KeyCodeNames))
 	e.keyboardDuration.Set(v.KeyboardDuration)
+	e.keyboardRoom = v.KeyboardScrollRoom
 	e.systemDark = v.Dark
 	e.dark.Set(e.shownDark())
 	e.accent.Set(v.AccentColor)
@@ -903,10 +910,10 @@ func (e *Env) CanDiscoverServices() bool {
 	return e.discoverServices.Get()
 }
 
-// CanSendInput reports whether Ref.SendInput can give a web view's page trusted input here: a primary click, text and a key without modifiers, on macOS, Windows, Linux on X11 with XTest, and iOS. CanSendWebInput says which other input it gives.
+// CanSendInput reports whether Ref.SendInput can give a web view's page trusted input here: a primary click, text and a key without modifiers, on macOS, Windows and Linux on X11 with XTest. iOS takes none from an app. CanSendWebInput says which other input it gives.
 func (e *Env) CanSendInput() bool { return e.canSendInput.Get() }
 
-// CanSendWebInput reports whether Ref.SendInput gives in to a web view's page here. macOS, Windows and Linux, where CanSendInput holds, give every input but the back and forward buttons, Linux turning the wheel in notches of 40 CSS pixels; iOS gives modifier keys with a key, and drags as a touch, but not other buttons, double clicks, hovering, the wheel or modifier keys with pointer input. It checks in as given, so a WebMove with no Button is a hover: check a drag's moves with the Button WebDown pressed, which SendInput gives them.
+// CanSendWebInput reports whether Ref.SendInput gives in to a web view's page here. macOS, Windows and Linux, where CanSendInput holds, give every input but the back and forward buttons, Linux turning the wheel in notches of 40 CSS pixels. It checks in as given, so a WebMove with no Button is a hover: check a drag's moves with the Button WebDown pressed, which SendInput gives them.
 func (e *Env) CanSendWebInput(in WebInput) bool {
 	return e.canSendInput.Get() && e.webInputFeatures.Get().Gives(in)
 }
@@ -1103,6 +1110,18 @@ func (e *Env) Locale() string {
 	}
 	return e.locale.Get()
 }
+
+// SystemLocale returns the user's locale, the BCP 47 tag Env.Locale starts with when the app launches, without requiring a Scope: for a command line handled before nsgo.Run, or an error shown when starting fails.
+//
+// It starts no UI, needs no app or backend, and may be called from any goroutine:
+//   - macOS and iOS: the language chosen for this app in Settings, else the first preferred language, in the user's region; a process outside an app bundle has no language of its own
+//   - Windows: the first display language, in the region of the user's regional format
+//   - Linux: LC_ALL, LC_MESSAGES or LANG, the first one set, so "C" in the C locale and "" when none is; terminal builds read them on every system and take "en" there
+//   - Web: the browser's preferred language
+//   - Android, HarmonyOS and mini programs: "", as their runtimes tell the locale once the app runs
+//
+// It does not see Scope.SetLocale, --nsgo-lang, an embedding host's locale or nsgotest's. Inside a running app, use Env.Locale, which also follows changes.
+func SystemLocale() string { return syslocale.Tag() }
 
 // LocaleSettings reports the user's preferences for weeks, dates, times and measures. i18n.Regional fills missing values from the locale.
 func (e *Env) LocaleSettings() LocaleSettings { return e.settings.Get() }

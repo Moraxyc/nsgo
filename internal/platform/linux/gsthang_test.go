@@ -142,6 +142,7 @@ func TestLinuxAudioPlayerDoesNotWaitForItsOutputToOpen(t *testing.T) {
 				w.onLoop(t, func() { freed.watch(w.audio.players[1].stream) })
 				prompt(t, w, release, "setting the volume", command(driver.AudioRequest{Command: driver.AudioSet, Volume: 0.5, Rate: 1}))
 				prompt(t, w, release, "seeking", command(driver.AudioRequest{Command: driver.AudioSeek, Position: time.Millisecond}))
+				prompt(t, w, release, "choosing an output", command(driver.AudioRequest{Command: driver.AudioSetOutputDevice, Device: "speakers"}))
 				prompt(t, w, release, "pausing", command(driver.AudioRequest{Command: driver.AudioPause}))
 				if quit {
 					prompt(t, w, release, "closing the window's audio", w.closeAudio)

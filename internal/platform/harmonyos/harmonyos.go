@@ -72,7 +72,7 @@ type surface struct {
 func Run(app engine.App, opts Options) {
 	s := newSurface(opts)
 	engineOpts := engine.Options{
-		ReadAsset: readAsset, ReadAssetProgress: readAssetProgress, NetworkWatcher: networkWatcher{},
+		ReadAsset: readAsset, ReadAssetProgress: readAssetProgress, OpenAsset: openAsset, NetworkWatcher: networkWatcher{},
 		Size: s.size0, Environment: s.env, Appearance: opts.Appearance, Perf: s.perf,
 		Host: engine.HostOptions{OnError: opts.OnError},
 	}

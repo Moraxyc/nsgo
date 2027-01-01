@@ -47,6 +47,16 @@ public final class TabBar extends LinearLayout {
         void onSize(float height);
     }
 
+    private static final float MIN_HEIGHT_DP = 80;
+    private static final float TOP_PADDING_DP = 12;
+    private static final float BOTTOM_PADDING_DP = 16;
+    private static final float PILL_WIDTH_DP = 64;
+    private static final float PILL_HEIGHT_DP = 32;
+    private static final float ICON_SIZE_DP = 24;
+    private static final float LABEL_TOP_MARGIN_DP = 4;
+    private static final float LABEL_TEXT_SP = 12;
+    private static final float BADGE_TEXT_SP = 10;
+
     private OnChangeListener listener;
     private OnSizeListener sizeListener;
     private int selected;
@@ -62,9 +72,11 @@ public final class TabBar extends LinearLayout {
     private int activeContent;
     private int badgeColor = 0xffb3261e;
     private JSONArray badges = new JSONArray();
-    private final float density;
+    private float density;
     /** The pixels of this bar over the system's navigation bar, kept clear as bottom padding. */
     private int bottomInset;
+    /** Last natural height reported through sizeListener, in points, or -1 before the first report. */
+    private float reportedHeight = -1;
     /** Runs after every layout pass of the window, so a move of the bar or of any ancestor updates the overlap; padding changed there takes effect on the next pass instead of re-entering this one. */
     private final ViewTreeObserver.OnGlobalLayoutListener placement = this::updateNavigationInset;
 
@@ -76,15 +88,48 @@ public final class TabBar extends LinearLayout {
     }
 
     /**
-     * Material's 80 dp tall, as wide as it is placed: measured with no
-     * width of its own, it asks for its height alone.
+     * At least Material's 80 dp tall, growing for scaled labels, as wide as it
+     * is placed: measured with no width of its own, it asks for its height
+     * alone.
      */
     @Override
     protected void onMeasure(int widthSpec, int heightSpec) {
-        int height = MeasureSpec.getMode(heightSpec) == MeasureSpec.EXACTLY ? MeasureSpec.getSize(heightSpec) : dp(80) + bottomInset;
+        int height = MeasureSpec.getMode(heightSpec) == MeasureSpec.EXACTLY
+                ? MeasureSpec.getSize(heightSpec)
+                : naturalHeight();
         int width = MeasureSpec.getMode(widthSpec) == MeasureSpec.UNSPECIFIED ? 0 : MeasureSpec.getSize(widthSpec);
         super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
                 MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY));
+    }
+
+    @Override
+    protected void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        float nextDensity = getContext().getResources().getDisplayMetrics().density;
+        boolean densityChanged = nextDensity != density;
+        if (densityChanged) {
+            density = nextDensity;
+        }
+        for (int i = 0; i < getChildCount(); i++) {
+            LinearLayout item = (LinearLayout) getChildAt(i);
+            if (densityChanged) {
+                applyTabDensity(item);
+            }
+            FrameLayout pill = (FrameLayout) item.getChildAt(0);
+            TextView badge = (TextView) pill.getChildAt(1);
+            badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, BADGE_TEXT_SP);
+            badge.forceLayout();
+            TextView label = (TextView) item.getChildAt(1);
+            label.setTextSize(TypedValue.COMPLEX_UNIT_SP, LABEL_TEXT_SP);
+            label.forceLayout();
+        }
+        if (densityChanged) {
+            showBadges();
+        }
+        setBackgroundColor(background != 0 ? background : (night() ? 0xff211f26 : 0xfff3edf7));
+        restyle();
+        requestLayout();
+        reportSize();
     }
 
     public void setOnChangeListener(OnChangeListener l) {
@@ -93,6 +138,7 @@ public final class TabBar extends LinearLayout {
 
     public void setOnSizeListener(OnSizeListener l) {
         sizeListener = l;
+        reportedHeight = -1;
     }
 
     @Override
@@ -120,6 +166,7 @@ public final class TabBar extends LinearLayout {
             restyle();
             // A retitled tab's description carries its badge announcement again.
             showBadges();
+            reportSize();
             return;
         }
         removeAllViews();
@@ -132,6 +179,7 @@ public final class TabBar extends LinearLayout {
         }
         restyle();
         showBadges();
+        reportSize();
     }
 
     /** Updates titles and test IDs without replacing the tabs that have the same icons, whose colors restyle sets. */
@@ -190,7 +238,28 @@ public final class TabBar extends LinearLayout {
     private void applyTabLabelVisibility(LinearLayout item) {
         TextView titleView = (TextView) item.getChildAt(1);
         titleView.setVisibility(labelsHidden ? GONE : VISIBLE);
-        item.setPadding(0, labelsHidden ? 0 : dp(12), 0, labelsHidden ? 0 : dp(16));
+        item.setPadding(0, labelsHidden ? 0 : dp(TOP_PADDING_DP), 0, labelsHidden ? 0 : dp(BOTTOM_PADDING_DP));
+    }
+
+    private void applyTabDensity(LinearLayout item) {
+        applyTabLabelVisibility(item);
+        FrameLayout pill = (FrameLayout) item.getChildAt(0);
+        ((GradientDrawable) pill.getBackground()).setCornerRadius(dp(16));
+        LayoutParams pillParams = (LayoutParams) pill.getLayoutParams();
+        pillParams.width = dp(PILL_WIDTH_DP);
+        pillParams.height = dp(PILL_HEIGHT_DP);
+        pill.setLayoutParams(pillParams);
+        ImageView image = (ImageView) pill.getChildAt(0);
+        FrameLayout.LayoutParams imageParams = (FrameLayout.LayoutParams) image.getLayoutParams();
+        imageParams.width = dp(ICON_SIZE_DP);
+        imageParams.height = dp(ICON_SIZE_DP);
+        image.setLayoutParams(imageParams);
+        TextView badge = (TextView) pill.getChildAt(1);
+        badge.setMaxWidth(dp(50));
+        TextView label = (TextView) item.getChildAt(1);
+        LayoutParams labelParams = (LayoutParams) label.getLayoutParams();
+        labelParams.topMargin = dp(LABEL_TOP_MARGIN_DP);
+        label.setLayoutParams(labelParams);
     }
 
     /** Takes the theme's accent as ARGB, 0 for Material's colors. */
@@ -267,18 +336,18 @@ public final class TabBar extends LinearLayout {
         LinearLayout item = new LinearLayout(getContext());
         item.setOrientation(VERTICAL);
         item.setGravity(Gravity.CENTER);
-        item.setPadding(0, dp(12), 0, dp(16));
+        item.setPadding(0, dp(TOP_PADDING_DP), 0, dp(BOTTOM_PADDING_DP));
         FrameLayout pill = new FrameLayout(getContext());
         GradientDrawable shape = new GradientDrawable();
         shape.setCornerRadius(dp(16));
         pill.setBackground(shape);
         ImageView image = new ImageView(getContext());
         if (icon != null) image.setImageDrawable(icon.mutate());
-        pill.addView(image, new FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER));
+        pill.addView(image, new FrameLayout.LayoutParams(dp(ICON_SIZE_DP), dp(ICON_SIZE_DP), Gravity.CENTER));
         TextView badge = new TextView(getContext());
         badge.setBackground(new GradientDrawable());
         badge.setTextColor(0xffffffff);
-        badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, BADGE_TEXT_SP);
         badge.setGravity(Gravity.CENTER);
         badge.setIncludeFontPadding(false);
         badge.setSingleLine(true);
@@ -287,15 +356,16 @@ public final class TabBar extends LinearLayout {
         badge.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         badge.setVisibility(GONE);
         pill.addView(badge, new FrameLayout.LayoutParams(0, 0, Gravity.TOP | Gravity.END));
-        item.addView(pill, new LayoutParams(dp(64), dp(32)));
+        item.addView(pill, new LayoutParams(dp(PILL_WIDTH_DP), dp(PILL_HEIGHT_DP)));
         TextView label = new TextView(getContext());
         label.setText(title);
-        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, LABEL_TEXT_SP);
         label.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        label.setIncludeFontPadding(false);
         label.setSingleLine(true);
         label.setGravity(Gravity.CENTER);
         LayoutParams lp = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-        lp.topMargin = dp(4);
+        lp.topMargin = dp(LABEL_TOP_MARGIN_DP);
         item.addView(label, lp);
         applyTabLabelVisibility(item);
         item.setContentDescription(title);
@@ -394,7 +464,37 @@ public final class TabBar extends LinearLayout {
         if (inset == bottomInset) return;
         bottomInset = inset;
         setPadding(0, 0, 0, inset);
-        if (sizeListener != null) sizeListener.onSize((dp(80) + inset) / density);
+        reportSize();
+    }
+
+    /**
+     * The bar's content height in pixels: Material's 80 dp floor, growing so
+     * every scaled label stays whole and keeping that height while labels are
+     * hidden so the layout above does not move.
+     */
+    private int contentHeight() {
+        int maxLabel = 0;
+        int unspec = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED);
+        for (int i = 0; i < getChildCount(); i++) {
+            LinearLayout item = (LinearLayout) getChildAt(i);
+            TextView label = (TextView) item.getChildAt(1);
+            label.measure(unspec, unspec);
+            maxLabel = Math.max(maxLabel, label.getMeasuredHeight());
+        }
+        int needed = dp(TOP_PADDING_DP) + dp(PILL_HEIGHT_DP) + dp(LABEL_TOP_MARGIN_DP) + maxLabel + dp(BOTTOM_PADDING_DP);
+        return Math.max(dp(MIN_HEIGHT_DP), needed);
+    }
+
+    private int naturalHeight() {
+        return contentHeight() + bottomInset;
+    }
+
+    private void reportSize() {
+        if (sizeListener == null) return;
+        float height = naturalHeight() / density;
+        if (height == reportedHeight) return;
+        reportedHeight = height;
+        sizeListener.onSize(height);
     }
 
     private boolean night() {

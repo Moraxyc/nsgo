@@ -9,6 +9,8 @@ import (
 	"io"
 	"math"
 	"os"
+
+	"github.com/nsgo-dev/nsgo/internal/imageframes"
 )
 
 // Plays returns how many times an animated GIF, WebP or APNG plays, 0
@@ -20,41 +22,59 @@ func Plays(data []byte) int {
 		if n, ok := gifPlaysIn(data); ok {
 			return n
 		}
-		return gifPlays(-1)
+		return imageframes.GIFPlays(-1)
 	case WebP:
 		if len(data) < 12 {
 			return 0
 		}
-		for _, c := range riffChunks(data[12:]) {
-			if c.id == "ANIM" && len(c.data) >= 6 {
-				return int(binary.LittleEndian.Uint16(c.data[4:]))
-			}
-		}
-	case PNG:
-		chunks, _ := readPNGChunks(data)
-		for _, c := range chunks {
-			if c.typ == "acTL" && len(c.data) >= 8 {
-				return int(min(uint64(binary.BigEndian.Uint32(c.data[4:8])), uint64(math.MaxInt32)))
-			}
-			if c.typ == "IDAT" {
+		body := data[12:]
+		for pos := 0; ; {
+			c, next, ok := imageframes.NextRIFFChunk(body, pos)
+			if !ok {
 				break
 			}
+			if c.ID == "ANIM" && len(c.Data) >= 6 {
+				return int(binary.LittleEndian.Uint16(c.Data[4:]))
+			}
+			pos = next
+		}
+	case PNG:
+		if !bytes.HasPrefix(data, pngSig) {
+			return 0
+		}
+		for pos := len(pngSig); ; {
+			c, next, ok := imageframes.NextPNGChunk(data, pos)
+			if !ok {
+				break
+			}
+			if c.Type == "acTL" && len(c.Data) >= 8 {
+				return int(min(uint64(binary.BigEndian.Uint32(c.Data[4:8])), uint64(math.MaxInt32)))
+			}
+			if c.Type == "IDAT" || c.Type == "IEND" {
+				break
+			}
+			pos = next
 		}
 	}
 	return 0
 }
 
+var (
+	gifNetscapeExt = []byte("\x21\xff\x0bNETSCAPE2.0")
+	gifAnimExtsExt = []byte("\x21\xff\x0bANIMEXTS1.0")
+)
+
 func gifPlaysIn(data []byte) (int, bool) {
 	// The NETSCAPE2.0 application extension's loop count, its
 	// sub-block 1, counts repetitions after the first play.
-	for _, app := range []string{"NETSCAPE2.0", "ANIMEXTS1.0"} {
-		i := bytes.Index(data, []byte("\x21\xff\x0b"+app))
-		if i < 0 {
+	for _, sig := range [...][]byte{gifNetscapeExt, gifAnimExtsExt} {
+		_, after, ok := bytes.Cut(data, sig)
+		if !ok {
 			continue
 		}
-		b := data[i+3+len(app):]
+		b := after
 		if len(b) >= 4 && b[0] >= 3 && b[1] == 1 {
-			return gifPlays(int(binary.LittleEndian.Uint16(b[2:]))), true
+			return imageframes.GIFPlays(int(binary.LittleEndian.Uint16(b[2:]))), true
 		}
 	}
 	return 0, false
@@ -88,7 +108,7 @@ func PlaysFile(path string) int {
 				return plays
 			}
 		}
-		return gifPlays(-1)
+		return imageframes.GIFPlays(-1)
 	case WebP:
 		if _, err := f.Seek(12, io.SeekStart); err != nil {
 			return 0

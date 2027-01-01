@@ -101,6 +101,7 @@ func (w *window) showDockedPanel() {
 		return
 	}
 	w.visible = true
+	w.prepareShow()
 	gtkWidgetSetVisible(w.win, 1)
 	if !w.noActivate {
 		w.presentWindow()

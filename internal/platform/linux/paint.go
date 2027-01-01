@@ -9,7 +9,6 @@ import (
 	"unsafe"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
-	"github.com/nsgo-dev/nsgo/internal/platform/scrollbar"
 )
 
 var emptyEffects driver.Effects
@@ -87,7 +86,25 @@ func (w *window) snapshotView(v *view, snap uintptr) {
 		gtkSnapshotPop(snap)
 		pops++
 	}
-	pops += pushFilters(snap, e.Filters)
+	if w.canCacheBlur(v, e) {
+		w.snapshotBlurred(v, s, e, width, height, snap)
+	} else {
+		w.releaseBlurCache(v)
+		filterPops := pushFilters(snap, e.Filters)
+		w.snapshotViewBody(v, s, e, width, height, snap)
+		for range filterPops {
+			gtkSnapshotPop(snap)
+		}
+	}
+	for range pops {
+		gtkSnapshotPop(snap)
+	}
+}
+
+// snapshotViewBody draws v's shadows, backdrop, background, gradients, content,
+// children, scroll indicators, border and outline into snap, inside any filters.
+func (w *window) snapshotViewBody(v *view, s *driver.ViewStyle, e *driver.Effects, width, height float32, snap uintptr) {
+	bodyPops := 0
 	sh := newShape(s, width, height)
 	sh.scale = w.displayScale()
 	filled := s.Background&0xff != 0 || len(e.Gradients) > 0
@@ -99,7 +116,7 @@ func (w *window) snapshotView(v *view, snap uintptr) {
 		shadow := gskShadow{rgba(s.ShadowColor), float32(s.ShadowOffset.X), float32(s.ShadowOffset.Y),
 			float32(s.ShadowRadius) * shadowBlurPerUnit}
 		gtkSnapshotPushShadow(snap, &shadow, 1)
-		pops++
+		bodyPops++
 	}
 	// A child that blends mixes with what its parent drew under it: a
 	// view with one draws into a snapshot of its own, which each blending
@@ -279,7 +296,7 @@ func (w *window) snapshotView(v *view, snap uintptr) {
 		snapshotEdges(v, cur)
 		snapshotSpinner(v, cur, time.Now())
 		if w.showsBar(v) {
-			snapshotIndicator(v, cur)
+			w.snapshotIndicator(v, cur)
 		}
 	}
 	if clip {
@@ -297,7 +314,7 @@ func (w *window) snapshotView(v *view, snap uintptr) {
 			gskRenderNodeUnref(node)
 		}
 	}
-	for range pops {
+	for range bodyPops {
 		gtkSnapshotPop(snap)
 	}
 }
@@ -522,11 +539,17 @@ func (w *window) snapshotChild(v *view, c, cur uintptr, clip bool, sh *shape) ui
 	}
 	below := gtkSnapshotFreeToNode(cur)
 	cur = gtkSnapshotNew()
-	gtkSnapshotPushBlend(cur, mode)
-	if below != 0 {
-		gtkSnapshotAppendNode(cur, below)
-		gskRenderNodeUnref(below)
+	if below == 0 {
+		// Every mode over nothing gives the child itself, and GTK aborts on a blend whose layers are both empty, as they are when c draws nothing either.
+		if clip {
+			sh.pushClip(cur)
+		}
+		w.snapshotChildWidget(v, c, cur)
+		return cur
 	}
+	gtkSnapshotPushBlend(cur, mode)
+	gtkSnapshotAppendNode(cur, below)
+	gskRenderNodeUnref(below)
 	gtkSnapshotPop(cur)
 	if clip {
 		sh.pushClip(cur)
@@ -729,15 +752,23 @@ func snapshotBorder(snap uintptr, sh *shape, s *driver.ViewStyle) {
 	}
 }
 
-// snapshotIndicator draws a scroll bar's thumb while the pointer is over
-// the scroll view or drags the thumb.
-func snapshotIndicator(v *view, snap uintptr) {
-	thumb, ok := v.bar().Thumb()
-	if !ok {
+// snapshotIndicator draws v's overlay scroll indicator at its current opacity.
+func (w *window) snapshotIndicator(v *view, snap uintptr) {
+	thumb, _, ok := v.bar().Indicator()
+	if !ok || v.barAlpha <= 0 {
 		return
 	}
-	r := roundedRect(float32(thumb.Origin.X), float32(thumb.Origin.Y), float32(thumb.Size.Width), float32(thumb.Size.Height), float32(scrollbar.Thickness)/2)
-	fillRounded(snap, &r, driver.RGBA(0x000000, indicatorAlpha))
+	r := roundedRect(float32(thumb.Origin.X), float32(thumb.Origin.Y), float32(thumb.Size.Width), float32(thumb.Size.Height),
+		min(float32(thumb.Size.Width), float32(thumb.Size.Height))/2)
+	fillRounded(snap, &r, scrollIndicatorColor(w.shownDark(), v.barAlpha))
+}
+
+// scrollIndicatorColor is the overlay indicator's color at opacity alpha.
+func scrollIndicatorColor(dark bool, alpha float32) driver.Color {
+	if dark {
+		return driver.RGBA(0xffffff, 0.55*alpha)
+	}
+	return driver.RGBA(0x000000, 0.45*alpha)
 }
 
 // paint draws the surface as GTK shows it, natives included, into cr:

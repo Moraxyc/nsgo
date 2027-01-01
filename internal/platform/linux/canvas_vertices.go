@@ -42,16 +42,51 @@ func (p *canvasPlayer) vertices(op *driver.DrawOp) {
 		}
 		pic := slot.pic
 		texture = canvasmesh.Texture{Pix: pic.pix, Width: pic.width, Height: pic.height,
-			Stride: pic.width * 4, Points: natural(slot), BGRA: !pic.rgba}
+			Stride: pic.width * 4, Points: slot.naturalAt(src.Size), BGRA: !pic.rgba}
 	}
 	var m cairoMatrix
 	cairoGetMatrix(p.cr, &m)
-	pix := canvasmesh.Raster(p.drawing, op, texture, max(math.Hypot(m.xx, m.yx), math.Hypot(m.xy, m.yy)))
-	if pix == nil {
+	view := p.shownPixels(&m)
+	ctm := [6]float64{m.xx, m.yx, m.xy, m.yy, m.x0, m.y0}
+	whole := canvasmesh.Fit(p.drawing, op, texture, ctm, view)
+	if whole.Width == 0 {
+		p.composed(func() {}) // which clears under copy
 		return
 	}
-	var slot imageSlot
-	slot.showPixels(driver.ImageSource{Pixels: pix})
-	defer slot.reset(driver.ImageSource{})
-	p.drawImage(op, slot.surfaceOf(0), slot.pic.width, driver.Size{Width: driver.Points(op.W), Height: driver.Points(op.H)})
+	part := whole.Part(whole.Pixels(ctm), view)
+	// Cairo places a scaled picture's pixels in fixed point from its corner, so the surface keeps the whole raster's corner and stays empty up to the part, unless that is too much.
+	left, top := 0, 0
+	if !whole.Capped() {
+		left, top = part.Left, part.Top
+	}
+	const formatARGB32 = 0
+	surf := cairoImageSurfaceCreate(formatARGB32, int32(part.Left+part.Width-left), int32(part.Top+part.Height-top))
+	defer cairoSurfaceDestroy(surf)
+	data, stride := cairoImageSurfaceGetData(surf), int(cairoImageSurfaceGetStride(surf))
+	if data == 0 {
+		return
+	}
+	rows := unsafe.Slice((*byte)(cPointer(data)), stride*(part.Top+part.Height-top))
+	part.Pix, part.Stride, part.BGRA = rows[(part.Top-top)*stride+(part.Left-left)*4:], stride, true
+	canvasmesh.Draw(part, p.drawing, op, texture)
+	cairoSurfaceMarkDirty(surf)
+	p.drawImagePart(op, surf, whole.Width, whole.Height, driver.Size{Width: driver.Points(op.W), Height: driver.Points(op.H)}, left, top)
+}
+
+// shownPixels returns the pixels, in the space ctm maps to, where what the context draws now shows: those its clip leaves and, with a shadow, those the shadow falls from.
+func (p *canvasPlayer) shownPixels(ctm *cairoMatrix) canvasmesh.Rect {
+	targetOf(p.cr) // loads cairoClipExtents
+	device := cairoMatrix{xx: 1, yy: 1}
+	cairoSetMatrix(p.cr, &device)
+	var r canvasmesh.Rect
+	cairoClipExtents(p.cr, &r.X0, &r.Y0, &r.X1, &r.Y1)
+	cairoSetMatrix(p.cr, ctm)
+	sh := p.st.shadow
+	if sh.Color&0xff == 0 || r.Empty() {
+		return r
+	}
+	// The offset and the blur are in the canvas's points whatever the transform. The blur ends within four of its deviations, half of its size each, and the mask it is made from may have as few as a pixel a point.
+	b, x, y := p.base, float64(sh.X), float64(sh.Y)
+	scale := max(math.Hypot(b.xx, b.yx), math.Hypot(b.xy, b.yy))
+	return r.Casting(b.xx*x+b.xy*y, b.yx*x+b.yy*y, (2*float64(sh.R())+3)*scale+4)
 }

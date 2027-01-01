@@ -20,6 +20,12 @@ func (p *project) cacheFile(prefix, ext, content string) (string, error) {
 	return cacheFileAt(path, content)
 }
 
+// overlayName is the name in the app's package of a file cacheFile wrote, which
+// keeps the hash of its content. go indexes a package's imports under its
+// files' names, sizes and modification times, so files of parallel builds that
+// shared a name could get each other's imports.
+func overlayName(path string) string { return "zz_nsgo_" + filepath.Base(path) }
+
 // cacheFileAt atomically installs content at a path unique to that content.
 func cacheFileAt(path, content string) (string, error) {
 	if _, err := os.Stat(path); err == nil {

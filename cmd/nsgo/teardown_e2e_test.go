@@ -17,6 +17,7 @@ func TestTargetTeardownEndToEnd(t *testing.T) {
 	if target == "" || os.Getenv("NSGO_TARGET_E2E") == "" {
 		t.Skip("set NSGO_TARGET_E2E=1 on a macOS, Windows or Linux desktop with a GUI session: the test opens windows")
 	}
+	keyOnNSGo(t, "", "testdata/teardown")
 	p, err := loadForTest(filepath.Join("..", "..", "testdata", "teardown"), nil)
 	if err != nil {
 		t.Fatal(err)

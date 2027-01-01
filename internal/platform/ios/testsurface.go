@@ -452,6 +452,31 @@ func (t *testSurface) pressSimulatorHID(w objc.ID, at driver.Point, hold time.Du
 	return nil
 }
 
+// openContextMenuAt opens the system's context menu a finger held on hit at p in window w would, and reports whether there is one. No injected touch reaches UIKit's gesture on a device, so the interaction is asked to present its menu, through a call UIKit keeps to itself.
+func openContextMenuAt(hit, w objc.ID, p apple.CGPoint) bool {
+	present := sel("_presentMenuAtLocation:")
+	for n := hit; n != 0; n = n.Send(selSuperview) {
+		if c := tableCells[n]; c != nil && c.row.TableRow != nil && len(c.row.Menu) > 0 && !c.row.Disabled {
+			// UIKit's table opens the menus of its rows itself.
+			table := c.t.v.native
+			if menus := table.Send(sel("contextMenuInteraction")); menus != 0 && objc.Send[bool](menus, selRespondsTo, present) {
+				menus.Send(present, objc.Send[apple.CGPoint](table, sel("convertPoint:fromView:"), p, w))
+				return true
+			}
+		}
+		v := views[n]
+		if v == nil || v.native != n || v.contextInteraction == 0 {
+			continue
+		}
+		at := objc.Send[apple.CGPoint](n, sel("convertPoint:fromView:"), p, w)
+		if v.hasContextMenuAtPoint(at) && !onInput(hit, n) && objc.Send[bool](v.contextInteraction, selRespondsTo, present) {
+			v.contextInteraction.Send(present, at)
+			return true
+		}
+	}
+	return false
+}
+
 // pressDevice delivers a press on a physical iPhone or Apple TV through UIKit's
 // hit testing, accessibility actions, UIControl actions and NSGo's event dispatch.
 func (t *testSurface) pressDevice(w objc.ID, at driver.Point, hold time.Duration, mods driver.Modifiers, during func()) error {
@@ -468,6 +493,9 @@ func (t *testSurface) pressDevice(w objc.ID, at driver.Point, hold time.Duration
 		wp := apple.CGPoint{X: float64(at.X), Y: float64(at.Y)}
 		hit := w.Send(sel("hitTest:withEvent:"), wp, objc.ID(0))
 		t.pressOutsideAt(hit, w, at)
+		if hold >= longPressDelay && openContextMenuAt(hit, w, wp) {
+			return
+		}
 		listensTouches = t.s.listensTouches()
 		if listensTouches {
 			deviceTouchID++
@@ -561,7 +589,10 @@ func (t *testSurface) pressDevice(w objc.ID, at driver.Point, hold time.Duration
 			}
 		case devicePressControl:
 			targetID := ids[target.index]
-			if objc.Send[bool](targetID, sel("isEnabled")) {
+			// UIKit opens a button's menu from its own gesture, which an action sent does not start.
+			if menu := sel("performPrimaryAction"); objc.Send[bool](targetID, sel("isEnabled")) && objc.Send[bool](targetID, sel("showsMenuAsPrimaryAction")) && objc.Send[bool](targetID, selRespondsTo, menu) {
+				targetID.Send(menu)
+			} else if objc.Send[bool](targetID, sel("isEnabled")) {
 				const touchUpInside = 1 << 6
 				targetID.Send(sel("sendActionsForControlEvents:"), uint(touchUpInside))
 			}
@@ -841,7 +872,7 @@ func (t *testSurface) dragDevice(w objc.ID, path []driver.Point) error {
 				t.dispatchSyntheticTouch(touchID, driver.GestureChanged, curSurface)
 			}
 			if panView != nil && int(panView.id) < len(t.s.views) && t.s.views[panView.id] == panView {
-				if bv := t.s.fingers.blockView; bv != nil && bv != panView {
+				if t.s.fingers.keepsFrom(panView) {
 					if panning {
 						d := driver.Point{X: curSurface.X - startSurface.X, Y: curSurface.Y - startSurface.Y}
 						local, page := t.viewPointAndPage(w, panView, pt)
@@ -1044,6 +1075,33 @@ func typeLatin() {
 	}
 }
 
+// verbatimTraits are the setters of the keyboard's traits that have it change what is typed, each with the value that turns it off: UITextAutocapitalizationTypeNone, and the No of UITextAutocorrectionType, UITextSmartQuotesType, UITextSmartDashesType, UITextInlinePredictionType and UITextShortcutConversionType, which is the user's text replacements, such as omw, and stays on without autocorrection.
+var verbatimTraits = []struct {
+	set objc.SEL
+	off int
+}{
+	{sel("setAutocapitalizationType:"), 0},
+	{sel("setAutocorrectionType:"), 1},
+	{sel("setSmartQuotesType:"), 1},
+	{sel("setSmartDashesType:"), 1},
+	{sel("setInlinePredictionType:"), 1},
+	{sel("setShortcutConversionType:"), 1},
+}
+
+// typeVerbatim has kb type the keys a test presses as they are. They come with no place on the keyboard, so its autocorrection took most words for misses and put another in their place at the next space. Only the keyboard's own copy of the traits changes, which it takes from a field anew as the field takes the focus: the app's field keeps its traits, and the simulator the user's keyboard settings, which TIPreferencesController would change for good and too late for the first word.
+func typeVerbatim(kb objc.ID) {
+	traits := kb.Send(sel("textInputTraits"))
+	for _, tr := range verbatimTraits {
+		if traits != 0 && objc.Send[bool](traits, sel("respondsToSelector:"), tr.set) {
+			traits.Send(tr.set, tr.off)
+		}
+	}
+	// The keyboard may have shifted for a capital as the field took the focus, before its traits changed.
+	if off := sel("setShift:"); objc.Send[bool](kb, sel("respondsToSelector:"), off) {
+		kb.Send(off, false)
+	}
+}
+
 func (t *testSurface) Type(text string) error {
 	w, err := t.window()
 	if err != nil {
@@ -1053,9 +1111,20 @@ func (t *testSurface) Type(text string) error {
 		return t.typeDevice(w, text)
 	}
 	onMainSync(typeLatin)
+	var last rune
 	for _, r := range text {
 		scriptedMainSync(func() {
+			if r == ' ' && last == ' ' {
+				// The keyboard makes a period of two quick spaces after a word, which no trait turns off. It types from a queue, which the field's own insertion must not overtake.
+				if kb := keyboardImpl(); kb != 0 && objc.Send[bool](kb, sel("respondsToSelector:"), sel("taskQueue")) {
+					kb.Send(sel("taskQueue")).Send(sel("waitUntilAllTasksAreFinished"))
+				}
+				insertInto(t.focusedEditor(w), " ")
+				return
+			}
 			if kb := keyboardImpl(); kb != 0 {
+				// Each time, as the field may be configured anew between two keys.
+				typeVerbatim(kb)
 				kb.Send(sel("addInputString:"), apple.NSString(string(r)))
 				return
 			}
@@ -1063,37 +1132,38 @@ func (t *testSurface) Type(text string) error {
 				f.Send(sel("insertText:"), apple.NSString(string(r)))
 			}
 		})
+		last = r
 		time.Sleep(30 * time.Millisecond)
 	}
 	return nil
 }
 
-// typeDevice enters text into the focused field on a physical device through
-// public UIKeyInput/UITextInput methods and the field's own validation.
+// insertInto enters s into f, the focused editor or 0, through public UIKeyInput/UITextInput methods and the field's own validation.
+func insertInto(f objc.ID, s string) {
+	if f == 0 {
+		return
+	}
+	if in := inputOf(f); in != nil {
+		selRange, ok := in.selection()
+		if !ok {
+			n := driver.UTF16Len(in.text())
+			selRange = driver.TextRange{Start: n, End: n}
+		}
+		nsRange := apple.NSRange{Location: uint(selRange.Start), Length: uint(selRange.End - selRange.Start)}
+		if in.shouldChange(nsRange, s) {
+			f.Send(sel("insertText:"), apple.NSString(s))
+		}
+		return
+	}
+	if objc.Send[bool](f, sel("respondsToSelector:"), sel("insertText:")) {
+		f.Send(sel("insertText:"), apple.NSString(s))
+	}
+}
+
+// typeDevice enters text into the focused field on a physical device (insertInto).
 func (t *testSurface) typeDevice(w objc.ID, text string) error {
 	for _, r := range text {
-		s := string(r)
-		scriptedMainSync(func() {
-			f := t.focusedEditor(w)
-			if f == 0 {
-				return
-			}
-			if in := inputOf(f); in != nil {
-				selRange, ok := in.selection()
-				if !ok {
-					n := driver.UTF16Len(in.text())
-					selRange = driver.TextRange{Start: n, End: n}
-				}
-				nsRange := apple.NSRange{Location: uint(selRange.Start), Length: uint(selRange.End - selRange.Start)}
-				if in.shouldChange(nsRange, s) {
-					f.Send(sel("insertText:"), apple.NSString(s))
-				}
-				return
-			}
-			if objc.Send[bool](f, sel("respondsToSelector:"), sel("insertText:")) {
-				f.Send(sel("insertText:"), apple.NSString(s))
-			}
-		})
+		scriptedMainSync(func() { insertInto(t.focusedEditor(w), string(r)) })
 		time.Sleep(15 * time.Millisecond)
 	}
 	return nil
@@ -1612,6 +1682,9 @@ func (t *testSurface) SelectTab(id driver.NodeID, index int) error {
 			err = fmt.Errorf("no view has ID %d", id)
 			return
 		}
+		if c, ok := v.component.(*uiSegmented); ok && c.selectIndex(index) {
+			return
+		}
 		bar, ok := v.component.(*tabBar)
 		if !ok || !bar.selectIndex(index) {
 			err = fmt.Errorf("view %d has no tab at index %d", id, index)
@@ -1619,6 +1692,14 @@ func (t *testSurface) SelectTab(id driver.NodeID, index int) error {
 		}
 	})
 	return err
+}
+
+// placedIn is the view whose coordinates say where UIKit puts the app's views: the window, as iOS 18 shrinks the app's own root view behind a page sheet, or an embedded surface's view.
+func (t *testSurface) placedIn() objc.ID {
+	if t.s.embedded {
+		return t.s.native
+	}
+	return t.s.window
 }
 
 // PlacedViews implements testhost.PlacedViewsSurface: the header views, where the screen's UINavigationBar put them. A view shows while a window holds it and no view around it is hidden or transparent.
@@ -1638,12 +1719,144 @@ func (t *testSurface) PlacedViews(ids []driver.NodeID) (map[driver.NodeID]driver
 				shown = !objc.Send[bool](n, sel("isHidden")) && objc.Send[float64](n, sel("alpha")) > 0.01
 			}
 			if shown {
-				p := objc.Send[apple.CGPoint](native, sel("convertPoint:toView:"), apple.CGPoint{}, t.s.native)
+				p := objc.Send[apple.CGPoint](native, sel("convertPoint:toView:"), apple.CGPoint{}, t.placedIn())
 				places[id] = driver.Point{X: driver.Points(p.X), Y: driver.Points(p.Y)}
 			}
 		}
 	})
 	return places, nil
+}
+
+// HeaderButton implements testhost.HeaderButtonSurface, by the order of the buttons as settleSymbols goes.
+func (t *testSurface) HeaderButton(id driver.NodeID) (at driver.Point, ok bool) {
+	onMainSync(func() {
+		if t.s.closed || t.s.ending {
+			return
+		}
+		for v := range t.s.symbolScreens {
+			if v.bar == nil || t.s.viewOf(v.id) != v || v.native.Send(sel("window")) == 0 {
+				continue
+			}
+			right := t.s.viewOf(v.bar.config.Right)
+			if right == nil {
+				continue
+			}
+			for i, item := range v.bar.symbolButtons {
+				if p := pressableAt(right.native, &i); p == nil || p.id != id || !objc.Send[bool](item, sel("respondsToSelector:"), sel("frameInView:")) {
+					continue
+				}
+				f := objc.Send[apple.CGRect](item, sel("frameInView:"), t.placedIn())
+				if f.Size.Width > 0 && f.Size.Height > 0 {
+					at, ok = driver.Point{X: driver.Points(f.Origin.X + f.Size.Width/2), Y: driver.Points(f.Origin.Y + f.Size.Height/2)}, true
+				}
+				return
+			}
+		}
+	})
+	return at, ok
+}
+
+// TableRows implements testhost.TableSurface.
+func (t *testSurface) TableRows(table driver.NodeID) (rows map[driver.NodeID]driver.Bounds, content driver.Size, shown bool) {
+	onMainSync(func() {
+		tb := t.tableOf(table)
+		if tb == nil || tb.shown == nil {
+			return
+		}
+		rows, shown = map[driver.NodeID]driver.Bounds{}, true
+		size := objc.Send[apple.CGSize](tb.v.native, sel("contentSize"))
+		content = driver.Size{Width: driver.Points(size.Width), Height: driver.Points(size.Height)}
+		for cell, c := range tableCells {
+			if c.t != tb || !c.displayed || c.row.TableRow == nil {
+				continue
+			}
+			f := tb.frameOf(cell)
+			rows[c.row.ID] = driver.Bounds{Origin: driver.Point{X: driver.Points(f.Origin.X), Y: driver.Points(f.Origin.Y)},
+				Size: driver.Size{Width: driver.Points(f.Size.Width), Height: driver.Points(f.Size.Height)}}
+		}
+	})
+	return rows, content, shown
+}
+
+func (t *testSurface) tableOf(id driver.NodeID) *tableView {
+	if t.s.closed || t.s.ending {
+		return nil
+	}
+	if v := t.s.viewOf(id); v != nil {
+		return v.table
+	}
+	return nil
+}
+
+// TableButton implements testhost.TableSurface: UIKit shows a swipe's actions beside the row, each a view of its own that holds the action's title and, on iOS 26, its button above it. Before iOS 26 a row too short for an icon and a title shows the icon alone and hides the title.
+func (t *testSurface) TableButton(table driver.NodeID, label string) (at driver.Point, shown bool) {
+	onMainSync(func() {
+		tb := t.tableOf(table)
+		if tb == nil {
+			return
+		}
+		var find func(view objc.ID) objc.ID
+		find = func(view objc.ID) objc.ID {
+			if objc.Send[bool](view, sel("isKindOfClass:"), apple.Class("UILabel")) && apple.GoString(view.Send(sel("text"))) == label {
+				return view.Send(selSuperview)
+			}
+			if tableCells[view] != nil || objc.Send[bool](view, sel("isHidden")) {
+				return 0
+			}
+			for _, sub := range subviews(view) {
+				if b := find(sub); b != 0 {
+					return b
+				}
+			}
+			return 0
+		}
+		if b := find(tb.v.native); b != 0 {
+			r := objc.Send[apple.CGRect](b, selBounds)
+			p := objc.Send[apple.CGPoint](b, sel("convertPoint:toView:"), apple.CGPoint{X: r.Size.Width / 2, Y: r.Size.Height / 2}, t.placedIn())
+			at, shown = driver.Point{X: driver.Points(p.X), Y: driver.Points(p.Y)}, true
+		}
+	})
+	return at, shown
+}
+
+// RunTableAction implements testhost.TableSurface: a physical device has no touches that swipe a row open, so VoiceOver's action for the swipe runs there.
+func (t *testSurface) RunTableAction(table, row driver.NodeID, label string) (done bool) {
+	if t.useSimulatorHID() {
+		return false
+	}
+	scriptedMainSync(func() {
+		tb := t.tableOf(table)
+		for cell, c := range tableCells {
+			if tb != nil && c.t == tb && c.displayed && c.row.TableRow != nil && c.row.ID == row {
+				done = runRowAction(cell, label)
+				return
+			}
+		}
+	})
+	return done
+}
+
+// rowActions are the actions VoiceOver offers for cell, UIKit's own for its swipes included, which it has while assistive technology runs.
+func rowActions(cell objc.ID) objc.ID {
+	if all := sel("_accessibilityCustomActions"); objc.Send[bool](cell, sel("respondsToSelector:"), all) {
+		return cell.Send(all)
+	}
+	return cell.Send(sel("accessibilityCustomActions"))
+}
+
+// runRowAction runs cell's action name as VoiceOver does, and reports whether UIKit took it.
+func runRowAction(cell objc.ID, name string) (done bool) {
+	apple.ForEach(rowActions(cell), func(a objc.ID) {
+		if apple.GoString(a.Send(sel("name"))) != name {
+			return
+		}
+		if handler := a.Send(sel("actionHandler")); handler != 0 {
+			done = apple.CallBlock(handler, uintptr(a)) != 0
+		} else if target := a.Send(sel("target")); target != 0 {
+			done = objc.Send[bool](target, objc.Send[objc.SEL](a, sel("selector")), a)
+		}
+	})
+	return done
 }
 
 // AnswerInput implements testhost.AlertInputSurface: it puts text in the alert's field, as typing would, then answers it.
@@ -1899,6 +2112,55 @@ func (t *testSurface) ReceiveShare(items []driver.SharedItem) {
 // ChooseDockMenu implements testhost.Surface: iOS has no app icon menu.
 func (t *testSurface) ChooseDockMenu(uint32) error { return testhost.ErrNoMenu }
 
+// A symbol's UIBarButtonItem presents the menu itself, so the system button it represents never gets menuWillShow. Ask the live bar at the item's center which interaction is active.
+func (t *testSurface) headerMenu() (*shownContextMenu, bool) {
+	pending := false
+	for v := range t.s.symbolScreens {
+		if v.bar == nil || v.bar.stack == nil || t.s.viewOf(v.id) != v || v.native.Send(sel("window")) == 0 {
+			continue
+		}
+		right := t.s.viewOf(v.bar.config.Right)
+		if right == nil {
+			continue
+		}
+		bar := v.bar.stack.bar
+		for i, item := range v.bar.symbolButtons {
+			if item.Send(sel("menu")) == 0 || !objc.Send[bool](item, selRespondsTo, sel("frameInView:")) {
+				continue
+			}
+			p := pressableAt(right.native, &i)
+			if p == nil {
+				continue
+			}
+			button, ok := p.component.(*uiButton)
+			if !ok || !button.opensMenu() {
+				continue
+			}
+			if interaction := barMenuInteraction(bar, item); interaction != 0 {
+				return &shownContextMenu{interaction: interaction, entries: button.entries}, false
+			}
+			pending = true
+		}
+	}
+	return nil, pending
+}
+
+// UIKit knows the menu appearance only while the interaction is active.
+func barMenuInteraction(bar, item objc.ID) objc.ID {
+	f := objc.Send[apple.CGRect](item, sel("frameInView:"), bar)
+	at := apple.CGPoint{X: f.Origin.X + f.Size.Width/2, Y: f.Origin.Y + f.Size.Height/2}
+	for n := bar.Send(sel("hitTest:withEvent:"), at, objc.ID(0)); n != 0 && n != bar; n = n.Send(selSuperview) {
+		interactions := n.Send(sel("interactions"))
+		for j := range objc.Send[int](interactions, sel("count")) {
+			interaction := interactions.Send(sel("objectAtIndex:"), j)
+			if objc.Send[bool](interaction, selRespondsTo, sel("menuAppearance")) && objc.Send[int](interaction, sel("menuAppearance")) != 0 {
+				return interaction
+			}
+		}
+	}
+	return 0
+}
+
 // ChoosePopup implements testhost.Surface: it chooses item id of the UIMenu a long press or a menu button's tap shows, or dismisses it for 0.
 func (t *testSurface) ChoosePopup(id uint32) error {
 	// UIKit asks for a menu before it shows it.
@@ -1907,6 +2169,11 @@ func (t *testSurface) ChoosePopup(id uint32) error {
 		var pending bool
 		onMainSync(func() {
 			if t.s == nil || t.s.shownContextMenu != nil {
+				return
+			}
+			var header *shownContextMenu
+			header, pending = t.headerMenu()
+			if header != nil {
 				return
 			}
 			for _, st := range contextMenuConfigs {
@@ -1928,6 +2195,9 @@ func (t *testSurface) ChoosePopup(id uint32) error {
 			return
 		}
 		shown := t.s.shownContextMenu
+		if shown == nil {
+			shown, _ = t.headerMenu()
+		}
 		if shown == nil {
 			if id != 0 {
 				err = testhost.ErrNoMenu
@@ -1959,11 +2229,11 @@ func (t *testSurface) ChoosePopup(id uint32) error {
 			err = fmt.Errorf("context menu has no enabled item %d", id)
 			return
 		}
-		if shown.interaction != 0 {
-			shown.interaction.Send(sel("dismissMenu"))
-		}
 		if !t.s.closed {
 			t.s.engine.Dispatch(driver.Event{Kind: driver.EventMenu, Count: id})
+		}
+		if shown.interaction != 0 {
+			shown.interaction.Send(sel("dismissMenu"))
 		}
 	})
 	return err

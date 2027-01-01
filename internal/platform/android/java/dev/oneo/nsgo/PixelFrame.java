@@ -8,6 +8,7 @@ import android.util.Log;
 import java.io.DataInputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.Arrays;
 
 /** A raw frame from the pipe, held until its mount item on the UI thread. */
 final class PixelFrame {
@@ -31,7 +32,13 @@ final class PixelFrame {
             throw new IOException("wrong dimensions for a pixel frame");
         }
         int colorSpace = bytes == pixelBytes + 1 ? (payload[payload.length - 1] & 0xff) : 0;
-        return new PixelFrame(width, height, colorSpace, ByteBuffer.wrap(payload, payload.length - bytes, (int) pixelBytes));
+        int start = payload.length - bytes;
+        if (Build.VERSION.SDK_INT < 29) {
+            // Only a buffer from its array's first byte is safe there (see write). The frame is the message's last use, so it moves over the header, which costs less than another array.
+            System.arraycopy(payload, start, payload, 0, (int) pixelBytes);
+            start = 0;
+        }
+        return new PixelFrame(width, height, colorSpace, ByteBuffer.wrap(payload, start, (int) pixelBytes));
     }
 
     long size() { return size(width, height); }
@@ -60,6 +67,25 @@ final class PixelFrame {
             Log.w("nsgo", "pixel frame " + width + "x" + height + ": " + e);
             return null;
         }
+    }
+
+    /**
+     * Puts bitmap's pixels at out's position and moves it past them. Android 9 gives an array back by the address of
+     * the buffer's position in it, not of the array, which ends the app unless they are the same (#7054).
+     */
+    static void write(Bitmap bitmap, ByteBuffer out) {
+        int at = out.position();
+        if (Build.VERSION.SDK_INT >= 29 || at == 0) {
+            bitmap.copyPixelsToBuffer(out);
+            return;
+        }
+        byte[] bytes = out.array(), before = Arrays.copyOf(bytes, at);
+        out.position(0);
+        bitmap.copyPixelsToBuffer(out);
+        int size = out.position();
+        System.arraycopy(bytes, 0, bytes, at, size);
+        System.arraycopy(before, 0, bytes, 0, at);
+        out.position(at + size);
     }
 
     private static ColorSpace colorSpaceFor(int cs) {

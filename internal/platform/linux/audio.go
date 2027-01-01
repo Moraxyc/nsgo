@@ -37,6 +37,9 @@ type linuxAudio struct {
 	// latencyReads wait for the mixer to reach PLAYING, which configures its latency.
 	latencyReads []latencyRead
 	mono         bool
+	// device is the output audio.SetOutputDevice chose, "" for the default one; deviceGone says the mixer broke as that output was unplugged, so mixers take the default until another is chosen or plugged in.
+	device     string
+	deviceGone bool
 	// deviceMonitor watches GStreamer's Audio/Sink device provider for route changes.
 	deviceMonitor uintptr
 	monitorBus    uintptr
@@ -86,6 +89,8 @@ func (w *window) audioCommand(id uint32, req *driver.AudioRequest) {
 	switch req.Command {
 	case driver.AudioSetMono:
 		a.setMono(req.Mono)
+	case driver.AudioSetOutputDevice:
+		a.setDevice(req.Device)
 	case driver.AudioObserve:
 		a.watchRoute()
 	case driver.AudioLoad:
@@ -230,7 +235,11 @@ func (a *linuxAudio) setMono(on bool) {
 
 func (a *linuxAudio) openMixer() *soundMixer {
 	if a.mixer == nil {
-		a.mixer = newSoundMixer(a.playbackEnded)
+		device := a.device
+		if a.deviceGone {
+			device = ""
+		}
+		a.mixer = newSoundMixer(device, a.playbackEnded)
 		if a.mixer != nil && a.mono {
 			a.mixer.setMono(true)
 		}
@@ -320,6 +329,7 @@ func (a *linuxAudio) checkOutput() {
 			logging.Errorf("nsgo: sound output: %v", message)
 			a.mixer.close()
 			a.mixer = nil
+			a.checkDevice()
 		}
 	}
 }
@@ -365,6 +375,7 @@ func audioRouteBusMessage(_, msg, handle uintptr) int32 {
 	}
 	switch kind {
 	case gstMessageDeviceAdded, gstMessageDeviceChanged:
+		root.audio.deviceGone = false
 		root.audioReport(0, driver.AudioEvent{Phase: driver.AudioRouteChanged, RouteChange: driver.AudioRouteNewDevice})
 		root.audioReport(0, driver.AudioEvent{Phase: driver.AudioOutputDevicesChanged})
 	case gstMessageDeviceRemoved:

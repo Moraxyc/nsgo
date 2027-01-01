@@ -2,8 +2,6 @@ package shaderir_test
 
 import (
 	"encoding/binary"
-	"go/constant"
-	"go/token"
 	"math"
 	"slices"
 	"testing"
@@ -228,7 +226,6 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 
 func TestCodecConstantKinds(t *testing.T) {
-	bigVal := constant.Shift(constant.MakeUint64(1), token.SHL, 70)
 	prog := &shaderir.Program{
 		FragmentFunc: shaderir.FragmentFunc{
 			Block: &shaderir.Block{
@@ -236,11 +233,10 @@ func TestCodecConstantKinds(t *testing.T) {
 					{
 						Type: shaderir.ExprStmt,
 						Exprs: []shaderir.Expr{
-							{Type: shaderir.NumberExpr, Const: constant.MakeBool(true)},
-							{Type: shaderir.NumberExpr, Const: constant.MakeInt64(-42)},
-							{Type: shaderir.NumberExpr, Const: constant.MakeUint64(math.MaxUint64), Unsigned: true},
-							{Type: shaderir.NumberExpr, Const: bigVal},
-							{Type: shaderir.NumberExpr, Const: constant.MakeFloat64(3.141592653589793)},
+							{Type: shaderir.NumberExpr, Const: shaderir.MakeBool(true)},
+							{Type: shaderir.NumberExpr, Const: shaderir.MakeInt64(-42)},
+							{Type: shaderir.NumberExpr, Const: shaderir.MakeUint64(math.MaxUint64), Unsigned: true},
+							{Type: shaderir.NumberExpr, Const: shaderir.MakeFloat64(3.141592653589793)},
 						},
 					},
 				},
@@ -256,19 +252,16 @@ func TestCodecConstantKinds(t *testing.T) {
 		t.Fatalf("UnmarshalProgram: %v", err)
 	}
 	exprs := got.FragmentFunc.Block.Stmts[0].Exprs
-	if !constant.BoolVal(exprs[0].Const) {
+	if !exprs[0].Const.Bool() {
 		t.Errorf("bool const = %v", exprs[0].Const)
 	}
-	if v, ok := constant.Int64Val(exprs[1].Const); !ok || v != -42 {
+	if v, ok := exprs[1].Const.Int64(); !ok || v != -42 {
 		t.Errorf("int64 const = (%d, %v)", v, ok)
 	}
-	if v, ok := constant.Uint64Val(exprs[2].Const); !ok || v != math.MaxUint64 || !exprs[2].Unsigned {
+	if v, ok := exprs[2].Const.Uint64(); !ok || v != math.MaxUint64 || !exprs[2].Unsigned {
 		t.Errorf("uint64 const = (%d, %v, unsigned=%v)", v, ok, exprs[2].Unsigned)
 	}
-	if exprs[3].Const.ExactString() != bigVal.ExactString() {
-		t.Errorf("big int const = %s, want %s", exprs[3].Const.ExactString(), bigVal.ExactString())
-	}
-	if f, _ := constant.Float64Val(exprs[4].Const); f != 3.141592653589793 {
+	if f := exprs[3].Const.Float64(); f != 3.141592653589793 {
 		t.Errorf("float const = %v", f)
 	}
 }
@@ -294,14 +287,14 @@ func TestCodecRejectsMalformedInput(t *testing.T) {
 		}
 	}
 
-	// Non-finite float bits must fail cleanly instead of panicking in constant.MakeFloat64.
+	// Non-finite float bits must fail cleanly.
 	prog := &shaderir.Program{
 		FragmentFunc: shaderir.FragmentFunc{
 			Block: &shaderir.Block{
 				Stmts: []shaderir.Stmt{
 					{
 						Type:  shaderir.ExprStmt,
-						Exprs: []shaderir.Expr{{Type: shaderir.NumberExpr, Const: constant.MakeFloat64(1.5)}},
+						Exprs: []shaderir.Expr{{Type: shaderir.NumberExpr, Const: shaderir.MakeFloat64(1.5)}},
 					},
 				},
 			},

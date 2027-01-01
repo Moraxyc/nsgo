@@ -16,13 +16,13 @@ func TestWebSnapshotRequest(t *testing.T) {
 	var got []byte
 	var gotErr error
 	calls := 0
-	ref.Snapshot(WebSnapshot{FullPage: true}, func(data []byte, err error) { got, gotErr, calls = data, err, calls+1 })
+	ref.Snapshot(WebSnapshot{FullPage: true, PDF: true}, func(data []byte, err error) { got, gotErr, calls = data, err, calls+1 })
 	item := command(h.commit(), driver.ItemWebCommand)
 	if item == nil || item.WebCommand != driver.WebSnapshotPage || item.ID != ref.n.id || calls != 0 {
 		t.Fatalf("snapshot request = %+v after %d callbacks", item, calls)
 	}
-	if opts, _ := item.Data().(*driver.WebSnapshot); opts == nil || !opts.FullPage {
-		t.Fatalf("snapshot options = %+v, want the whole page", item.Data())
+	if opts, _ := item.Data().(*driver.WebSnapshot); opts == nil || !opts.FullPage || !opts.PDF {
+		t.Fatalf("snapshot options = %+v, want the whole page as a PDF", item.Data())
 	}
 	answer := driver.CaptureResult(item.Count, []byte("png"), nil)
 	h.tree.Dispatch(answer)

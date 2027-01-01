@@ -23,7 +23,7 @@ curl -fsSL https://github.com/me/hello/releases/latest/download/install.sh | sh 
 irm https://github.com/me/hello/releases/latest/download/install.ps1 | iex         # Windows
 ```
 
-Script kiểm tra checksum, rồi dùng ảnh đĩa, trình quản lý gói Linux hoặc trình cài đặt Windows im lặng. `HELLO_VERSION=1.1.0` (tên ứng dụng của bạn viết hoa) chọn một bản phát hành.
+Script kiểm tra checksum, rồi dùng ảnh đĩa, trình quản lý gói Linux hoặc trình cài đặt Windows im lặng. `HELLO_VERSION=1.1.0` (tên ứng dụng của bạn viết hoa) chọn một bản phát hành. Các script bao gồm mọi hệ máy tính trong `build.targets`, nên khi nhiều máy, mỗi máy build một phần bằng `-target`, chỉ cần tải lên script của một máy bất kỳ.
 
 ## Phát hành trên itch.io
 

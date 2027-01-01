@@ -11,6 +11,10 @@ public class ViewConfiguration {
         return 8;
     }
 
+    public static int getLongPressTimeout() {
+        return 400;
+    }
+
     public static float getScrollFriction() {
         return 0.015f;
     }

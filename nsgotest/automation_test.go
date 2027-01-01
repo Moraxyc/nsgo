@@ -17,6 +17,7 @@ import (
 	"github.com/nsgo-dev/nsgo/internal/devtools"
 	"github.com/nsgo-dev/nsgo/internal/driver"
 	"github.com/nsgo-dev/nsgo/internal/testhost"
+	"github.com/nsgo-dev/nsgo/mobile"
 )
 
 // fixture is a counter, a field echoing its text, a disabled button, a menu, a Dock menu and an alert.
@@ -166,6 +167,42 @@ func TestAgentLeavesDevToolsOverlayOut(t *testing.T) {
 	result(t, g, automation.Find, automation.FindParams{Selector: "id:add"}, &found)
 	if len(found.Elements) != 1 {
 		t.Fatalf("found %+v", found)
+	}
+}
+
+// The system's tab bar holds no views for its tabs: the snapshot lists them, and select_tab chooses one.
+func TestAgentSelectsTabs(t *testing.T) {
+	app := Start(t, func(cx *core.Scope) core.Node {
+		at := core.NewSignal(cx, 0)
+		return core.View{Children: []core.Node{
+			core.Text{TestID: "page", ContentFunc: func() string { return "Page " + strconv.Itoa(at.Get()) }},
+			mobile.TabBar{Style: core.Style{Height: core.Pt(49)}, Items: []mobile.TabBarItem{{Title: "Builds"}, {Title: "Settings"}}, Selected: at.Get, OnChange: at.Set},
+		}}
+	}, Environment(core.Environment{OS: core.OSIOS, Idiom: core.IdiomPhone}))
+	g := newAgent()
+	t.Cleanup(g.close)
+	g.serve(1, app, "Tabs")
+	var before automation.SnapshotResult
+	result(t, g, automation.Snapshot, automation.SnapshotParams{}, &before)
+	if !strings.Contains(before.Text, "- tab \"Builds\" index=0 selected\n") || !strings.Contains(before.Text, "- tab \"Settings\" index=1\n") {
+		t.Fatalf("the snapshot does not list the tabs:\n%s", before.Text)
+	}
+	_, ref, _ := strings.Cut(before.Text, "- native [")
+	ref, _, _ = strings.Cut(ref, "]")
+	var r automation.StepResult
+	result(t, g, automation.SelectTab, automation.SelectTabParams{Selector: ref, Index: 1, Snapshot: true}, &r)
+	if text := app.Find("id:page").Text; text != "Page 1" {
+		t.Errorf("after select_tab the app shows %q", text)
+	}
+	var after automation.SnapshotResult
+	result(t, g, automation.Snapshot, automation.SnapshotParams{}, &after)
+	if !strings.Contains(after.Text, "- tab \"Settings\" index=1 selected\n") {
+		t.Errorf("the snapshot does not show the new tab selected:\n%s", after.Text)
+	}
+	for _, c := range []automation.SelectTabParams{{Selector: ref, Index: 2}, {Selector: "id:page"}} {
+		if got := code(t, g, automation.SelectTab, c); got != automation.Failed {
+			t.Errorf("%+v answers %v, want failed", c, got)
+		}
 	}
 }
 

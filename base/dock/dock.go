@@ -398,8 +398,10 @@ type dockArea struct {
 	groups map[uint64]*dockGroup
 	// held is each panel's content, by key, which the group showing the
 	// panel places.
-	held  map[string]*core.Holder
-	drag  *core.Signal[*dockDrag]
+	held map[string]*core.Holder
+	drag *core.Signal[*dockDrag]
+	// mark holds the drop indicator, for its moves to ease without the drag preview's.
+	mark  *core.Ref
 	armed string
 }
 
@@ -425,7 +427,7 @@ func layoutEqual(a, b *Layout) bool { return reflect.DeepEqual(a, b) }
 
 // Render implements core.Node.
 func (d Area) Render(cx *core.Scope) core.Node {
-	a := &dockArea{cx: cx, p: d, ref: new(core.Ref), groups: map[uint64]*dockGroup{}, held: map[string]*core.Holder{},
+	a := &dockArea{cx: cx, p: d, ref: new(core.Ref), mark: new(core.Ref), groups: map[uint64]*dockGroup{}, held: map[string]*core.Holder{},
 		size: core.NewSignal(cx, core.Size{}), areaBounds: core.NewSignal(cx, core.BoundsEvent{}),
 		zoom:    core.NewSignal(cx, uint64(0)),
 		current: core.NewSignal(cx, uint64(0)), presented: core.NewSignal(cx, Center),
@@ -1288,7 +1290,7 @@ func (a *dockArea) moveDrag(at core.Point) {
 	if (d.target == nil) != (old.target == nil) || d.bounds != old.bounds {
 		if !core.Untracked(a.cx, a.cx.Env().ReduceMotion) {
 			// The indicator eases to its new place.
-			a.cx.AnimateLayout(core.LayoutAnimation{
+			a.mark.AnimateLayout(core.LayoutAnimation{
 				Create: &core.LayoutTransition{Curve: core.LayoutEaseInEaseOut, Duration: 120 * time.Millisecond},
 				Update: &core.LayoutTransition{Curve: core.LayoutEaseInEaseOut, Duration: 120 * time.Millisecond},
 				Delete: &core.LayoutTransition{Curve: core.LayoutEaseInEaseOut, Duration: 120 * time.Millisecond}})
@@ -1549,7 +1551,7 @@ func (a *dockArea) indicator() core.Node {
 			return core.Overlay{StyleFunc: func() core.Style { return at(d().bounds) }, PointerEvents: core.PointerEventsNone,
 				Children: []core.Node{mark}}
 		}}
-		nodes := core.Group{drop}
+		nodes := core.Group{core.View{Ref: a.mark, Style: core.Style{Position: core.Absolute}, Children: []core.Node{drop}}}
 		if f := a.p.RenderDragPreview; f != nil {
 			first := d()
 			preview := f(cx, Tab{Key: first.panel, Group: first.group, Index: func() int { return a.tabIndex(first.panel) },

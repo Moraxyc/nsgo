@@ -61,6 +61,7 @@ core.View{
 
 - L'autre application copie les fichiers ; `DragFilesMove` lui permet de les déplacer.
 - `OnDragFilesEnd` rapporte `core.DragCopied`, `DragMoved`, `DragLinked` ou `DragCancelled`.
-- Les téléphones et le web l'ignorent.
+- Sur iOS, le glissement commence quand la vue est maintenue puis déplacée ; l'autre application copie toujours, et `IOS.LoadDragFile` n'écrit un fichier que lorsqu'elle le demande.
+- Android et le web l'ignorent.
 
 Testez-le avec `app.DragFilesOut("id:recording", core.DragCopied)`.

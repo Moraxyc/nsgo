@@ -276,8 +276,13 @@ func (s *surface) scrollTo(v *view, p driver.Point, animated bool) {
 		// Snapping views stop at their snap points on each step of a scroll run here.
 		behavior, v.sc.smooth = "smooth", &to
 	}
+	from := v.scrolledTo()
 	v.el.Call("scrollTo", map[string]any{"left": to[0], "top": to[1], "behavior": behavior})
 	v.quietScroll()
+	if behavior == "auto" && v.scrolledTo() == from {
+		// There already, as at an end asked past: the browser says nothing, and the core would take it to be where it asked.
+		s.scrollSoon(v)
+	}
 }
 
 // quietScroll marks where a scroll of the core's put v: its scroll event

@@ -2,6 +2,7 @@ package dev.oneo.nsgo;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.graphics.Bitmap;
@@ -11,6 +12,11 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.text.Editable;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.style.BackgroundColorSpan;
+import android.text.style.UnderlineSpan;
 import android.util.Base64;
 import android.view.ActionMode;
 import android.view.InputDevice;
@@ -27,8 +33,10 @@ import android.view.ViewTreeObserver;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -77,8 +85,8 @@ final class TestAgent {
         }
     }
 
-    /** The steps that reach the views under a point. */
-    private static final List<String> POINTER_STEPS = Arrays.asList("press", "drag", "swipe", "hold-scroll", "scroll", "wheel", "pinch", "motion", "fingers");
+    /** The steps that reach the views under a point or read their order, which Android takes from where they are. */
+    private static final List<String> PLACED_STEPS = Arrays.asList("press", "drag", "swipe", "hold-scroll", "scroll", "wheel", "pinch", "motion", "fingers", "access-stops");
 
     private final NsgoView view;
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -115,7 +123,7 @@ final class TestAgent {
         ui.post(() -> {
             try {
                 JSONObject step = new JSONObject(op);
-                if (POINTER_STEPS.contains(step.getString("op"))) whenLaidOut(id, () -> runOrFail(id, step));
+                if (PLACED_STEPS.contains(step.getString("op"))) whenLaidOut(id, () -> runOrFail(id, step));
                 else runOrFail(id, step);
             } catch (Exception e) {
                 view.testReply(id, e.toString(), "");
@@ -132,7 +140,7 @@ final class TestAgent {
     }
 
     /**
-     * Runs step once the window has laid out the views mounted before it: a batch adds views with no size, which they get in the window's next traversal, and until then a finger or a pointer falls through them. A user only reaches what a traversal has put on screen. Fails the step id when no traversal comes.
+     * Runs step once the window has laid out the views mounted before it: a batch adds views with no size, which they get in the window's next traversal, and until then a finger or a pointer falls through them and a screen reader gets them in no order. A user only reaches what a traversal has put on screen. Fails the step id when no traversal comes.
      */
     private void whenLaidOut(int id, Runnable step) {
         View root = activity().getWindow().getDecorView();
@@ -248,7 +256,8 @@ final class TestAgent {
                     .put("width", target.getWidth() / d).put("height", target.getHeight() / d)
                     .put("alpha", alpha).put("visible", target.isShown())
                     .put("paddingBottom", target.getPaddingBottom() / d).put("paddingTop", target.getPaddingTop() / d)
-                    .put("important", target.isImportantForAccessibility()).put("virtualViews", virtualViews(target));
+                    .put("important", target.isImportantForAccessibility()).put("virtualViews", virtualViews(target))
+                    .put("spoken", target.createAccessibilityNodeInfo().getContentDescription());
             if (target instanceof android.widget.TextView) {
                 android.widget.TextView text = (android.widget.TextView) target;
                 android.graphics.Typeface font = text.getTypeface();
@@ -289,6 +298,103 @@ final class TestAgent {
             places.put(Integer.toString(ids.getInt(i)), new JSONObject().put("x", (at[0] - origin[0]) / d).put("y", (at[1] - origin[1]) / d));
         }
         return places;
+    }
+
+    /** A node assistive technology reads. */
+    private static final class Access {
+        final android.view.accessibility.AccessibilityNodeInfo info;
+        final Access parent;
+        final ArrayList<Access> kids = new ArrayList<>();
+
+        Access(View v, Access parent) {
+            this.parent = parent;
+            android.view.accessibility.AccessibilityNodeProvider provider = v.getAccessibilityNodeProvider();
+            info = provider == null ? v.createAccessibilityNodeInfo() : provider.createAccessibilityNodeInfo(View.NO_ID);
+            if (provider != null) {
+                for (int i = 0; i < info.getChildCount(); i++) kids.add(new Access(provider.createAccessibilityNodeInfo(i), this));
+            } else if (v instanceof ViewGroup) {
+                ArrayList<View> views = new ArrayList<>();
+                ((ViewGroup) v).addChildrenForAccessibility(views);
+                for (View c : views) kids.add(new Access(c, this));
+            }
+        }
+
+        Access(android.view.accessibility.AccessibilityNodeInfo info, Access parent) {
+            this.info = info;
+            this.parent = parent;
+        }
+
+        boolean offers(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction action) {
+            return info.getActionList().contains(action);
+        }
+
+        boolean clicks() {
+            return info.isClickable() || info.isLongClickable() || offers(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK)
+                    || offers(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_LONG_CLICK);
+        }
+
+        boolean acts() {
+            return clicks() || info.isScreenReaderFocusable() || info.isFocusable();
+        }
+
+        boolean item() {
+            if (parent == null) return false;
+            String name = String.valueOf(parent.info.getClassName());
+            return name.endsWith("ScrollView") || name.endsWith("ListView") || name.endsWith("GridView")
+                    || parent.offers(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD)
+                    || parent.offers(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD);
+        }
+
+        String own() {
+            if (info.getContentDescription() != null) return info.getContentDescription().toString();
+            return info.getText() == null ? "" : info.getText().toString();
+        }
+
+        boolean says() {
+            return !own().isEmpty() || info.getHintText() != null || info.isCheckable() || info.getRangeInfo() != null
+                    || Build.VERSION.SDK_INT >= 30 && info.getStateDescription() != null;
+        }
+
+        boolean speaks() {
+            if (says()) return true;
+            for (Access k : kids) if (!k.acts() && !(k.item() && k.speaks() && !clicks()) && k.speaks()) return true;
+            return false;
+        }
+
+        boolean stop() {
+            if (acts() || item() && speaks()) return kids.isEmpty() || speaks();
+            for (Access p = parent; p != null; p = p.parent) if (p.acts() || p.item() && p.speaks()) return false;
+            return says();
+        }
+
+        String reads() {
+            StringBuilder s = new StringBuilder(own());
+            if (info.getContentDescription() == null) {
+                for (Access k : kids) {
+                    if (k.acts() || k.item() && k.speaks()) continue;
+                    String t = k.reads();
+                    if (!t.isEmpty()) s.append(s.length() > 0 ? ", " : "").append(t);
+                }
+            }
+            return s.toString();
+        }
+
+        void stops(JSONArray out) throws JSONException {
+            if (stop()) {
+                out.put(new JSONObject().put("reads", reads()).put("menu", offers(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_CONTEXT_CLICK))
+                        .put("long", info.isLongClickable()));
+            } else if (info.isContextClickable()) {
+                out.put(new JSONObject().put("reads", "no stop: " + reads()).put("menu", true));
+            }
+            for (Access k : kids) k.stops(out);
+        }
+    }
+
+    /** The stops TalkBack makes in v, by its AccessibilityNodeInfoUtils (shouldFocusNode, isSpeakingNode) and TreeNodesDescription: what each reads and whether it offers a context menu. */
+    private static JSONArray accessStops(View v) throws JSONException {
+        JSONArray out = new JSONArray();
+        new Access(v, null).stops(out);
+        return out;
     }
 
     /** Counts the virtual views assistive technology reaches inside v, such as a canvas's nodes. */
@@ -437,10 +543,10 @@ final class TestAgent {
                 type(op.getString("text"));
                 break;
             case "compose":
-                compose(op.getString("text"), false);
+                compose(op.getString("text"), false, op.optJSONArray("selection"), op.optJSONArray("highlight"));
                 break;
             case "commit":
-                compose(op.getString("text"), true);
+                compose(op.getString("text"), true, null, null);
                 break;
             case "key":
                 key(op.getJSONArray("parts"));
@@ -469,7 +575,7 @@ final class TestAgent {
                 if (!(focused instanceof InputField)) throw new IllegalStateException("no text field has the keyboard focus");
                 InputField field = (InputField) focused;
                 EditorInfo info = new EditorInfo();
-                InputConnection connection = field.onCreateInputConnection(info);
+                InputConnection connection = connect(field, info);
                 if (connection == null || !connection.setSelection(op.getInt("start"), op.getInt("end"))) {
                     throw new IllegalStateException("the focused field refused its native selection");
                 }
@@ -494,6 +600,12 @@ final class TestAgent {
             case "edit-menu-choose": {
                 ActionMode mode = editMenu(activity().getWindow().getDecorView());
                 if (mode == null) throw new IllegalStateException("no edit menu is open");
+                if (op.has("clip")) {
+                    String failed = Clipboard.setText(view.getContext().getSystemService(ClipboardManager.class),
+                            op.getString("clip"), op.has("html") ? op.getString("html") : null, false);
+                    if (!failed.isEmpty()) throw new IllegalStateException(failed);
+                    mode.invalidate(); // Paste shows with something to paste
+                }
                 Menu menu = mode.getMenu();
                 MenuItem chosen = null;
                 for (int i = 0; i < menu.size(); i++) {
@@ -509,16 +621,61 @@ final class TestAgent {
                 }
                 break;
             }
+            case "magnifier": {
+                // What the text magnifier shows the middle of, in the view's points, and "" while none shows (TextMagnifier.java).
+                android.widget.Magnifier shown = (android.widget.Magnifier) field(field(view, "magnifier"), "magnifier");
+                android.graphics.Point at = shown == null ? null : shown.getSourcePosition();
+                int[] window = new int[2];
+                view.getLocationInWindow(window);
+                view.testReply(id, "", at == null ? "" : new JSONObject()
+                        .put("X", (at.x + shown.getSourceWidth() / 2f - window[0]) / view.getResources().getDisplayMetrics().density)
+                        .put("Y", (at.y + shown.getSourceHeight() / 2f - window[1]) / view.getResources().getDisplayMetrics().density).toString());
+                return;
+            }
+            case "popup-menu": {
+                android.widget.PopupMenu shown = op.optBoolean("close") ? (android.widget.PopupMenu) field(view, "popup") : null;
+                if (shown != null) shown.dismiss();
+                View list = popupList();
+                view.testReply(id, "", list == null ? "" : popupMenu((ViewGroup) list).toString());
+                return;
+            }
+            case "selection-toolbar": {
+                // The titles of the selection's toolbar, "" while none shows, or the choice of one.
+                Object selected = field(view, "selection");
+                ActionMode mode = selected == null ? null : (ActionMode) field(selected, "toolbar");
+                if (mode == null) {
+                    if (op.has("choose")) throw new IllegalStateException("no selection toolbar is open");
+                    view.testReply(id, "", "");
+                    return;
+                }
+                Menu menu = mode.getMenu();
+                JSONArray titles = new JSONArray();
+                MenuItem chosen = null;
+                for (int i = 0; i < menu.size(); i++) {
+                    MenuItem item = menu.getItem(i);
+                    if (!item.isVisible()) continue;
+                    titles.put(item.getTitle());
+                    if (op.optString("choose").contentEquals(item.getTitle())) chosen = item;
+                }
+                if (!op.has("choose")) {
+                    view.testReply(id, "", titles.toString());
+                    return;
+                }
+                if (chosen == null) throw new IllegalStateException("the selection toolbar offers " + titles);
+                menu.performIdentifierAction(chosen.getItemId(), 0);
+                break;
+            }
             case "copy-selection": {
                 Selection selected = (Selection) field(view, "selection");
                 if (selected == null || selected.isEmpty()) throw new IllegalStateException("no native text selection");
+                if (op.optBoolean("all")) selected.selectAll();
                 selected.copy();
                 break;
             }
             case "editor-action": {
                 View focused = activity().getCurrentFocus();
                 EditorInfo info = new EditorInfo();
-                InputConnection connection = focused == null ? null : focused.onCreateInputConnection(info);
+                InputConnection connection = connect(focused, info);
                 if (connection == null) throw new IllegalStateException("no focused input connection");
                 view.inputGate.enterScripted();
                 try {
@@ -544,6 +701,20 @@ final class TestAgent {
                     view.inputGate.leaveScripted();
                 }
                 break;
+            case "alert-field": {
+                // What an alert's field shows, tells its keyboard and tells accessibility services, with all its text selected.
+                Alert a = view.alerts.get(op.getInt("id"));
+                if (a == null || a.field == null) throw new IllegalStateException("the alert shows no text field");
+                a.field.selectAll();
+                android.view.accessibility.AccessibilityNodeInfo node = a.field.createAccessibilityNodeInfo();
+                int actions = node.getActions();
+                view.testReply(id, "", new JSONObject().put("shown", a.field.getLayout().getText().toString())
+                        .put("inputType", a.field.getInputType()).put("imeOptions", a.field.getImeOptions())
+                        .put("read", String.valueOf(node.getText())).put("password", node.isPassword())
+                        .put("copy", (actions & android.view.accessibility.AccessibilityNodeInfo.ACTION_COPY) != 0)
+                        .put("cut", (actions & android.view.accessibility.AccessibilityNodeInfo.ACTION_CUT) != 0).toString());
+                break;
+            }
             case "answer": {
                 int alert = op.getInt("id");
                 view.inputGate.enterScripted();
@@ -625,6 +796,24 @@ final class TestAgent {
                 view.testReply(id, "", metrics.toString());
                 return;
             }
+            case "access-menu": {
+                // Asks for the context menu of a view, or of a canvas's node, as TalkBack does, and replies whether each action is offered.
+                View target = view.findViewWithTag(op.getString("testID"));
+                int part = op.optInt("part", View.NO_ID);
+                android.view.accessibility.AccessibilityNodeProvider provider = target.getAccessibilityNodeProvider();
+                android.view.accessibility.AccessibilityNodeInfo info = provider != null ? provider.createAccessibilityNodeInfo(part)
+                        : target.createAccessibilityNodeInfo();
+                int action = op.optBoolean("long") ? android.view.accessibility.AccessibilityNodeInfo.ACTION_LONG_CLICK
+                        : android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_CONTEXT_CLICK.getId();
+                boolean offered = false;
+                for (android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction a : info.getActionList()) offered |= a.getId() == action;
+                boolean done = provider != null ? provider.performAction(part, action, null) : target.performAccessibilityAction(action, null);
+                view.testReply(id, "", new JSONObject().put("offered", offered).put("done", done).toString());
+                return;
+            }
+            case "access-stops":
+                view.testReply(id, "", accessStops(view.findViewWithTag(op.getString("testID"))).toString());
+                return;
             case "placed-views":
                 view.testReply(id, "", placedViews(op.getJSONArray("ids")).toString());
                 return;
@@ -716,6 +905,69 @@ final class TestAgent {
                 throw new IllegalArgumentException("unknown step " + op);
         }
         view.testReply(id, "", "");
+    }
+
+    /** The list of the popup menu that shows in a window of its own (NsgoView.popupMenu), or null. */
+    private View popupList() {
+        if (Build.VERSION.SDK_INT < 29) throw new IllegalStateException("needs Android 10");
+        for (View root : android.view.inspector.WindowInspector.getGlobalWindowViews()) {
+            if (root == view.getRootView() || !root.isShown()) continue;
+            View list = descendant(root, android.widget.ListView.class);
+            if (list != null) return list;
+        }
+        return null;
+    }
+
+    private static View descendant(View v, Class<?> type) {
+        if (type.isInstance(v)) return v;
+        if (v instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) v;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                View found = descendant(group.getChildAt(i), type);
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    /** A popup menu's frame, in points of the surface, and its rows as Android draws them. */
+    private JSONObject popupMenu(ViewGroup list) throws Exception {
+        int[] at = new int[2], origin = new int[2];
+        list.getLocationOnScreen(at);
+        view.getLocationOnScreen(origin);
+        float density = view.density();
+        JSONArray rows = new JSONArray();
+        int[] label = new int[2];
+        if (list.getChildCount() > 0 && list.getChildAt(0).findViewById(android.R.id.title) != null) list.getChildAt(0).findViewById(android.R.id.title).getLocationOnScreen(label);
+        for (int i = 0; i < list.getChildCount(); i++) {
+            View row = list.getChildAt(i);
+            View title = row.findViewById(android.R.id.title), divider = row.findViewById(row.getResources().getIdentifier("group_divider", "id", "android"));
+            android.widget.CompoundButton mark = (android.widget.CompoundButton) descendant(row, android.widget.CompoundButton.class);
+            boolean marked = mark != null && mark.getVisibility() == View.VISIBLE;
+            android.widget.ImageView icon = row.findViewById(android.R.id.icon);
+            rows.put(new JSONObject()
+                    .put("Icon", icon == null || icon.getVisibility() != View.VISIBLE || icon.getDrawable() == null ? "" : iconLook(icon.getDrawable(), density))
+                    .put("Label", title instanceof TextView ? ((TextView) title).getText().toString() : "")
+                    .put("Radio", marked && mark instanceof android.widget.RadioButton)
+                    .put("Checkbox", marked && mark instanceof android.widget.CheckBox)
+                    .put("Checked", marked && mark.isChecked())
+                    .put("Divider", divider != null && divider.getVisibility() == View.VISIBLE));
+        }
+        return new JSONObject()
+                .put("X", (at[0] - origin[0]) / density).put("Y", (at[1] - origin[1]) / density)
+                .put("Width", list.getWidth() / density).put("Height", list.getHeight() / density)
+                .put("LabelX", (label[0] - at[0]) / density).put("Rows", rows);
+    }
+
+    /** A menu icon's side in points and the color and opacity of its middle, such as "24 #ff0000 100%". */
+    private static String iconLook(android.graphics.drawable.Drawable icon, float density) {
+        android.graphics.Rect bounds = icon.copyBounds();
+        android.graphics.Bitmap drawn = android.graphics.Bitmap.createBitmap(icon.getIntrinsicWidth(), icon.getIntrinsicHeight(), android.graphics.Bitmap.Config.ARGB_8888);
+        icon.setBounds(0, 0, drawn.getWidth(), drawn.getHeight());
+        icon.draw(new android.graphics.Canvas(drawn));
+        icon.setBounds(bounds);
+        int c = drawn.getPixel(drawn.getWidth() / 2, drawn.getHeight() / 2);
+        return String.format(java.util.Locale.ROOT, "%d #%06x %d%%", Math.round(drawn.getWidth() / density), c & 0xffffff, Math.round(android.graphics.Color.alpha(c) / 2.55f));
     }
 
     /** Returns the edit menu a text field under v has open, or null. */
@@ -1258,8 +1510,7 @@ final class TestAgent {
                 } else if (events != null) {
                     for (KeyEvent e : events) a.dispatchKeyEvent(e);
                 } else {
-                    View f = a.getCurrentFocus();
-                    InputConnection ic = f == null ? null : f.onCreateInputConnection(new EditorInfo());
+                    InputConnection ic = connect(a.getCurrentFocus(), new EditorInfo());
                     if (ic != null) ic.commitText(s, 1);
                 }
             }
@@ -1268,14 +1519,21 @@ final class TestAgent {
         }
     }
 
+    /** The connection an input method edits focused through, null for none, which the device's own keyboard does not get in a test ({@link TestInputGate}). */
+    private InputConnection connect(View focused, EditorInfo info) {
+        return focused == null ? null : view.inputGate.connect(() -> focused.onCreateInputConnection(info));
+    }
+
     /**
      * Composes text in the focused field through its InputConnection, as an
      * input method does, or commits it; composing nothing ends the
-     * composition.
+     * composition. selection is where the input method then puts its
+     * selection in the text, and highlight the part it fills and in which
+     * ARGB color, underlining it all, each null for none.
      */
-    private void compose(String text, boolean commit) {
+    private void compose(String text, boolean commit, JSONArray selection, JSONArray highlight) throws JSONException {
         View f = activity().getCurrentFocus();
-        InputConnection ic = f == null ? null : f.onCreateInputConnection(new EditorInfo());
+        InputConnection ic = connect(f, new EditorInfo());
         if (ic == null) throw new IllegalStateException("no field has the keyboard");
         view.inputGate.enterScripted();
         try {
@@ -1286,7 +1544,19 @@ final class TestAgent {
                 ic.setComposingText("", 1);
                 ic.finishComposingText();
             } else {
-                ic.setComposingText(text, 1);
+                CharSequence composed = text;
+                if (highlight != null) {
+                    SpannableString styled = new SpannableString(text);
+                    styled.setSpan(new UnderlineSpan(), 0, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    styled.setSpan(new BackgroundColorSpan(highlight.getInt(2)), highlight.getInt(0), highlight.getInt(1), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    composed = styled;
+                }
+                ic.setComposingText(composed, 1);
+                if (selection != null) {
+                    Editable value = ((EditText) f).getText();
+                    int start = BaseInputConnection.getComposingSpanStart(value);
+                    ic.setSelection(start + selection.getInt(0), start + selection.getInt(1));
+                }
             }
             ic.endBatchEdit();
         } finally {

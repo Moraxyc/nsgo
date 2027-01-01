@@ -7,8 +7,12 @@ import (
 	"github.com/nsgo-dev/nsgo/internal/platform/apple"
 )
 
-func (*surface) OpenAudioOutput(c driver.AudioOutputConfig) (driver.AudioOutput, error) {
-	return apple.OpenAudioOutput(c)
+func (s *surface) OpenAudioOutput(c driver.AudioOutputConfig) (driver.AudioOutput, error) {
+	var quitting <-chan struct{}
+	if eng := s.surfaceEngine(); eng != nil {
+		quitting = eng.Stopping()
+	}
+	return apple.OpenAudioOutput(c, quitting)
 }
 
 func (*surface) AudioOutputDevices() []driver.AudioOutputDevice {

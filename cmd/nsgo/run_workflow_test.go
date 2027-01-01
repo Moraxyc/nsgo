@@ -235,6 +235,7 @@ func shellWords(s string) []string {
 // workflowPackageTests lists the top-level tests of run's packages, as go test builds them for its system, architecture and tags.
 func workflowPackageTests(t *testing.T, run workflowRun) []string {
 	t.Helper()
+	keyOnNSGo(t, "")
 	cmd := exec.Command("go", append([]string{"list", "-e", "-json=Dir,TestGoFiles,XTestGoFiles", "-tags", strings.Join(run.tags, ",")}, run.packages...)...)
 	cmd.Dir = "../.."
 	// Listing reads build constraints only; cgo stays on so a cgo package's files list as its runner builds them.
