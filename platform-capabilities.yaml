@@ -282,6 +282,7 @@ domains:
       - ItemWatchPointer
       - ItemStartDrag
       - ItemCancelDrag
+      - ItemMouseAsTouch
       - ItemIdleTime
       - ItemWatchIdle
       - ItemHaptic
