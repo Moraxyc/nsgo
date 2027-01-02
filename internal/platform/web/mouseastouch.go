@@ -118,10 +118,11 @@ func (s *surface) mouseTouch(e js.Value) {
 		}
 		far := float64(driver.Projected(0, float32(speed), v.sc.config.Behavior.Deceleration()))
 		s.scrollEvent(v, driver.EventScrollDragEnd)
+		to := scroller{v: v, el: v.el, horizontal: v.sc.config.Horizontal}
 		if v.sc.config.Horizontal {
-			s.glide(v, far, 0, true)
+			s.glide(to, far, 0, true)
 		} else {
-			s.glide(v, 0, far, true)
+			s.glide(to, 0, far, true)
 		}
 	}
 }
@@ -134,7 +135,7 @@ func (s *surface) takeMouseDrag(d *mouseDrag, x, y float64) bool {
 		if v.sc.config.Horizontal {
 			along, across = dx, dy
 		}
-		if abs(along) < float64(scrollbar.TouchSlop) || abs(along) < abs(across) || !v.canScroll(-along) {
+		if abs(along) < float64(scrollbar.TouchSlop) || abs(along) < abs(across) || !(scroller{v: v, el: v.el, horizontal: v.sc.config.Horizontal}.canScroll(-along)) {
 			continue
 		}
 		d.taken = v
