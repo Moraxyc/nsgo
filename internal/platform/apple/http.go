@@ -47,12 +47,6 @@ var urlSession struct {
 	delegate objc.ID
 }
 
-// fileSession is EnableUpdateHTTP's URLSession for downloads, the same as session's but without its bound on a fetch's whole duration, which a large update's download may exceed while it keeps receiving.
-var fileSession struct {
-	sync.Once
-	id objc.ID
-}
-
 var httpFileOnce sync.Once
 
 // EnableUpdateHTTP installs URLSession for reading manifests and release
@@ -215,7 +209,12 @@ func session() objc.ID {
 						case t.redirectStopped:
 							t.done <- httpResult{resp: t.resp, skippedBody: true}
 						case failure != 0:
-							t.done <- httpResult{err: errors.New("apple: " + GoString(failure.Send(sel("localizedDescription"))))}
+							r := httpResult{err: errors.New("apple: " + GoString(failure.Send(sel("localizedDescription"))))}
+							if t.file != nil {
+								// The answer says what the bytes in dst are, which updatedownload resumes.
+								r.resp = t.resp
+							}
+							t.done <- r
 						default:
 							if t.resp == nil {
 								t.resp = &imageload.Response{Header: imageload.Header{}}
@@ -238,22 +237,32 @@ func session() objc.ID {
 				sel("sessionWithConfiguration:delegate:delegateQueue:"),
 				config, urlSession.delegate, objc.ID(0),
 			).Send(sel("retain"))
-			fileSession.Do(func() {
-				// The same configuration, but a fetch to a file is bounded only by URLSession's default week, as updatedownload stops one that stalls.
-				config := objc.ID(Class("NSURLSessionConfiguration")).Send(sel("ephemeralSessionConfiguration"))
-				config.Send(sel("setURLCache:"), objc.ID(0))
-				config.Send(sel("setRequestCachePolicy:"), uint(1))
-				config.Send(sel("setHTTPCookieStorage:"), objc.ID(0))
-				config.Send(sel("setHTTPShouldSetCookies:"), false)
-				config.Send(sel("setTimeoutIntervalForRequest:"), float64(imageload.HTTPReadTimeout.Seconds()))
-				fileSession.id = objc.ID(Class("NSURLSession")).Send(
-					sel("sessionWithConfiguration:delegate:delegateQueue:"),
-					config, urlSession.delegate, objc.ID(0),
-				).Send(sel("retain"))
-			})
 		})
 	})
 	return urlSession.id
+}
+
+// newFileSession returns a retained URLSession for one download to a file, whose delegate is delegate. It is configured as session is, but without its bound on a fetch's whole duration, which a large update's download may exceed while it keeps receiving: updatedownload stops one that stalls. Each download has a session of its own, as the requests of one session share an HTTP/2 connection, and updatedownload reads a file over several connections where a host limits the speed of each. invalidateSession ends it.
+func newFileSession(delegate objc.ID) (s objc.ID) {
+	withPool(func() {
+		config := objc.ID(Class("NSURLSessionConfiguration")).Send(sel("ephemeralSessionConfiguration"))
+		config.Send(sel("setURLCache:"), objc.ID(0))
+		config.Send(sel("setRequestCachePolicy:"), uint(1)) // NSURLRequestReloadIgnoringLocalCacheData
+		config.Send(sel("setHTTPCookieStorage:"), objc.ID(0))
+		config.Send(sel("setHTTPShouldSetCookies:"), false)
+		config.Send(sel("setTimeoutIntervalForRequest:"), float64(imageload.HTTPReadTimeout.Seconds()))
+		s = objc.ID(Class("NSURLSession")).Send(
+			sel("sessionWithConfiguration:delegate:delegateQueue:"),
+			config, delegate, objc.ID(0),
+		).Send(sel("retain"))
+	})
+	return s
+}
+
+// invalidateSession closes s's connections once its task ended, and releases it.
+func invalidateSession(s objc.ID) {
+	s.Send(sel("finishTasksAndInvalidate"))
+	s.Send(sel("release"))
 }
 
 type httpResult struct {
@@ -294,7 +303,8 @@ func httpGetTo(ctx context.Context, url string, header imageload.Header, progres
 	}
 	sess := session()
 	if dst != "" {
-		sess = fileSession.id
+		sess = newFileSession(urlSession.delegate)
+		defer invalidateSession(sess)
 	}
 	t := &httpTask{
 		done:       make(chan httpResult, 1),
@@ -346,8 +356,11 @@ func httpGetTo(ctx context.Context, url string, header imageload.Header, progres
 			return r.resp, r.err
 		case <-ctx.Done():
 			task.Send(sel("cancel"))
-			<-t.done
-			return nil, ctx.Err()
+			r := <-t.done
+			if dst == "" {
+				return nil, ctx.Err()
+			}
+			return r.resp, ctx.Err()
 		case <-tick:
 			if n := objc.Send[int64](task, sel("countOfBytesReceived")); n > 0 {
 				progress(n, expected(task))

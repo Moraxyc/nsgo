@@ -21,7 +21,7 @@ widgets:
 # apple: { app_group: group.dev.example.hello }  # the shared App Group, group.<id> by default
 ```
 
-`build` kompiliert die Apple-Widget-Erweiterung mit dem Swift-Compiler von Xcode; Android zeichnet denselben Inhalt als App Widgets. `name` und `description` können Katalogschlüssel sein, um sie zu übersetzen.
+`build` kompiliert die Apple-Widget-Erweiterung mit dem Swift-Compiler von Xcode; Android zeichnet denselben Inhalt als App Widgets. `name` und `description` können Katalogschlüssel sein, um sie zu übersetzen. Bei einem iOS-`-embed`-Build signiert das Xcode-Projekt des Hosts die Erweiterung ([Einbetten](embedding.md#ios-und-tvos)).
 
 Ein Mac-App-Store-Build braucht `apple.app_group` und die Profile `sign.macos_profile` und `sign.widgets_profile` ([Stores](building/stores.md)).
 
@@ -61,7 +61,7 @@ widget.Entry{
 
 ## Buttons
 
-`widget.Button` führt `widget.OnAction` aus, ohne die App zu öffnen, auf iOS 17 und macOS 14 und neuer. Registriere den Handler in `main`, vor `nsgo.Run`, und rufe `widget.Update` auf, bevor er zurückkehrt:
+`widget.Button` führt `widget.OnAction` aus, ohne die App zu öffnen, auf Android sowie auf iOS 17 und macOS 14 und neuer. Registriere den Handler in `main`, vor `nsgo.Run`, und rufe `widget.Update` auf, bevor er zurückkehrt:
 
 ```go
 widget.Button{Action: "refresh", Children: []widget.View{
@@ -71,4 +71,4 @@ widget.Button{Action: "refresh", Children: []widget.View{
 
 ## Android
 
-Der Launcher wählt eine Familie nach der Größe des Widgets. Links öffnen die App über ein Schema in `url_schemes`. Künftige Einträge können im Hintergrund verspätet ankommen. Nutze `Image` für Grafiken, da nur gängige Symbole gezeichnet werden. Ein `-embed`-AAR bringt die Widgets mit, sodass ein Gradle-Host sie neben Play Billing bekommt ([Einbetten](embedding.md#android)).
+Der Launcher wählt eine Familie nach der Größe des Widgets. Links öffnen die App über ein Schema in `url_schemes`. Künftige Einträge können im Hintergrund verspätet ankommen. Ein `Timer` behält Stärke, Design und Kursivschrift seiner Schrift; Android hat aber kein gerundetes Design, und vor Android 12 erscheinen die Stärken 200, 600 und 800 als die nächstliegende der Systemschrift. Apple lizenziert seine Symbole nur für die eigenen Plattformen, also gib jedem `Symbol` ein `SVG`, das hier gezeichnet wird, etwa `lucide.Droplet()`: Sein `currentColor` nimmt die Farbe des Stils an, eigene Farben bleiben. Ohne `SVG` zeigen einige einfache Namen wie `plus` ein Zeichen; jeder andere zeichnet nichts und protokolliert eine Warnung. Ein `-embed`-AAR bringt die Widgets mit, sodass ein Gradle-Host sie neben Play Billing bekommt ([Einbetten](embedding.md#android)). Läuft die App nicht, startet ein Tippen auf einen Button sie im Hintergrund, ohne ihre Views. Android kann sie bald nach dem Ende des Handlers beenden, also sichere dessen Änderungen in einer Datei, etwa unter `core.AppDirs(id).Data`. Schränkt der Nutzer den Akkuverbrauch der App ein, kann das Tippen verspätet ankommen, und nach einem erzwungenen Beenden tun Buttons nichts, bis die App geöffnet wird.

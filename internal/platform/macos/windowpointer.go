@@ -24,6 +24,8 @@ type windowPointer struct {
 	at       apple.CGPoint
 	batch    uint64
 	tested   bool
+	// entering counts the ticks left to hover what is under the pointer (enterUnderPointer).
+	entering int
 	// An animated image changes the alpha under a still pointer.
 	animatedImage bool
 	videos        map[videoView]struct{} // videos with an alpha threshold
@@ -56,13 +58,37 @@ func (s *surface) setPointerEvents(mode driver.WindowPointerEvents) {
 	}
 }
 
-// ignoreMouse tells the window whether to let mouse events through.
+// ignoreMouse tells the window whether to let mouse events through. AppKit sends no exits to a window that ignores them, nor an entry to one that stops under a pointer already there, so the views hovered leave and enter here; a panel picks again on its own (pickPanel).
 func (s *surface) ignoreMouse(on bool) {
 	if s.pointer.ignoring == on {
 		return
 	}
 	s.pointer.ignoring = on
 	s.window.Send(sel("setIgnoresMouseEvents:"), on)
+	up := s.native.Send(selSuperview)
+	switch {
+	case up == 0 || s.kind == driver.SurfacePanel:
+	case on:
+		s.pickHit(0, up, s.windowMouseLocation(), false, false)
+	default:
+		s.pointer.entering = enterTicks
+		s.enterUnderPointer(s.windowMouseLocation())
+	}
+}
+
+// enterTicks is how many of its timer's ticks a painted window that takes the mouse again looks for itself under the pointer: the WindowServer goes on finding the window below for a moment.
+const enterTicks = 12
+
+// enterUnderPointer hovers what is under the pointer once the window server finds the window there.
+func (s *surface) enterUnderPointer(loc apple.CGPoint) {
+	if s.pointer.entering == 0 || s.pointer.ignoring {
+		return
+	}
+	s.pointer.entering--
+	if s.windowVisibleAt(loc) {
+		s.pointer.entering = 0
+		s.pick(loc, false, false)
+	}
 }
 
 // startPassTimer starts the painted window's timer, on the main run loop's common modes so that it runs through a drag and a menu's tracking too.
@@ -97,8 +123,9 @@ func (s *surface) stopPassTimer() {
 func (s *surface) passUnpainted() {
 	loc := objc.Send[apple.CGPoint](s.window, sel("mouseLocationOutsideOfEventStream"))
 	if s.kind == driver.SurfacePanel && s.testPointer != nil {
-		loc = *s.testPointer
+		loc = s.windowMouseLocation()
 	}
+	s.enterUnderPointer(loc)
 	s.passUnpaintedAt(loc)
 }
 

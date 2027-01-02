@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"math"
 	"testing"
 
@@ -400,4 +401,142 @@ func contrastRatio(a, b core.Color) float64 {
 		la, lb = lb, la
 	}
 	return (la + 0.05) / (lb + 0.05)
+}
+
+func TestControlsStaticAndReactiveTestIDFunc(t *testing.T) {
+	headless(t)
+	var slot *core.Signal[string]
+	app, _ := start(t, desktopEnv, func(cx *core.Scope) core.Node {
+		slot = core.NewSignal(cx, "a")
+		id := func(prefix string) func() string {
+			return func() string {
+				if s := slot.Get(); s != "" {
+					return prefix + "-" + s
+				}
+				return ""
+			}
+		}
+		return core.View{Style: core.Style{Width: core.Pt(320), Gap: 4}, Children: []core.Node{
+			Button{Text: "Static", Shortcut: "mod+enter", TestID: "static-btn"},
+			Checkbox{Text: "Static", TestID: "static-chk"},
+			IconButton{Icon: lucide.Plus, Label: "Ghost", TestID: "static-ghost"},
+			IconButton{Icon: lucide.Plus, Label: "Primary", Variant: IconButtonPrimary, TestID: "static-primary"},
+			Press{TestID: "static-press", Children: []core.Node{core.Text{Content: "Press"}}},
+			ListRow{Title: "Static", TestID: "static-row"},
+			Button{Text: "Save", Shortcut: "mod+enter", TestIDFunc: id("btn")},
+			Checkbox{Text: "Agree", TestIDFunc: id("chk")},
+			IconButton{Icon: lucide.Plus, Label: "Ghost", TestIDFunc: id("ghost")},
+			IconButton{Icon: lucide.Plus, Label: "Primary", Variant: IconButtonPrimary, TestIDFunc: id("primary")},
+			Press{TestIDFunc: id("press"), Children: []core.Node{core.Text{Content: "Press"}}},
+			ListRow{Title: "Static row", TestIDFunc: id("row-static")},
+			ListRow{Title: "Selected row", Selected: func() bool { return false }, TestIDFunc: id("row-sel")},
+			ListRow{Title: "Pressable row", OnPress: func() {}, TestIDFunc: id("row-press")},
+		}}
+	})
+
+	for _, staticID := range []string{"static-btn", "static-btn-shortcut", "static-chk", "static-ghost", "static-primary", "static-press", "static-row"} {
+		if app.Find("id:"+staticID).Props.TestID != staticID {
+			t.Fatalf("static TestID %q not preserved", staticID)
+		}
+	}
+
+	prefixes := []string{"btn", "chk", "ghost", "primary", "press", "row-static", "row-sel", "row-press"}
+	beforeIDs := make(map[string]any, len(prefixes)+1)
+	for _, p := range prefixes {
+		beforeIDs[p] = app.Find("id:" + p + "-a").ID
+	}
+	shortcutBefore := app.Find("id:btn-a-shortcut")
+
+	app.Post(func() { slot.Set("b") })
+	app.Settle()
+
+	for _, p := range prefixes {
+		if got := app.Find("id:" + p + "-b"); got.ID != beforeIDs[p] {
+			t.Fatalf("%s remounted on TestIDFunc update: %v -> %v", p, beforeIDs[p], got.ID)
+		}
+		if app.Exists("id:" + p + "-a") {
+			t.Fatalf("%s kept old TestID %s-a", p, p)
+		}
+	}
+	if got := app.Find("id:btn-b-shortcut"); got.ID != shortcutBefore.ID {
+		t.Fatalf("Button shortcut hint remounted on TestIDFunc update: %v -> %v", shortcutBefore.ID, got.ID)
+	}
+	if app.Exists("id:btn-a-shortcut") {
+		t.Fatal("Button shortcut hint kept old TestID btn-a-shortcut")
+	}
+
+	// Clearing TestIDFunc to "" also clears the shortcut hint's TestID in place.
+	app.Post(func() { slot.Set("") })
+	app.Settle()
+	if app.Exists("id:btn-b") || app.Exists("id:btn-b-shortcut") || app.Exists("id:-shortcut") {
+		t.Fatal("clearing Button TestIDFunc left stale or malformed shortcut TestID")
+	}
+}
+
+func TestControlsTestIDFuncInRecycledList(t *testing.T) {
+	headless(t)
+	rowMounts := 0
+	app, _ := start(t, desktopEnv, func(cx *core.Scope) core.Node {
+		return core.List{
+			TestID:        "list",
+			Style:         core.Style{Width: core.Pt(420), Height: core.Pt(200)},
+			EstimatedSize: 50,
+			Count:         func() int { return 30 },
+			Key:           func(i int) any { return i },
+			Row: func(cx *core.Scope, r core.ListRow) core.Node {
+				rowMounts++
+				idxID := func(prefix string) func() string {
+					return func() string { return fmt.Sprintf("%s-%d", prefix, r.Index()) }
+				}
+				return core.View{
+					Style: core.Style{Direction: core.Row, Height: core.Pt(50), AlignItems: core.AlignCenter, Gap: 6},
+					Children: []core.Node{
+						Button{Text: "Run", Shortcut: "mod+enter", TestIDFunc: idxID("btn")},
+						Checkbox{Text: "Pick", TestIDFunc: idxID("chk")},
+						IconButton{Icon: lucide.Plus, Label: "Add", TestIDFunc: idxID("ghost")},
+						IconButton{Icon: lucide.Check, Label: "Done", Variant: IconButtonPrimary, TestIDFunc: idxID("primary")},
+						ListRow{TitleFunc: idxID("title"), OnPress: func() {}, TestIDFunc: idxID("row"), Style: core.Style{Width: core.Pt(120)}},
+					},
+				}
+			},
+		}
+	})
+
+	for _, id := range []string{"btn-0", "btn-0-shortcut", "chk-0", "ghost-0", "primary-0", "row-0"} {
+		app.Find("id:" + id)
+	}
+
+	// Scroll once so the recycled cell pool reaches steady state.
+	app.ScrollTo("id:list", core.Point{Y: 250})
+	app.Settle()
+	steadyMounts := rowMounts
+	poolIDs := make(map[any]struct{})
+	for _, v := range views(app.Find("id:list")) {
+		poolIDs[v.ID] = struct{}{}
+	}
+
+	for _, step := range []struct {
+		y    core.Points
+		item int
+	}{
+		{y: 750, item: 15},
+		{y: 1150, item: 23},
+	} {
+		app.ScrollTo("id:list", core.Point{Y: step.y})
+		app.Settle()
+		if rowMounts != steadyMounts {
+			t.Fatalf("scrolling to Y=%v mounted extra rows: %d (was %d)", step.y, rowMounts, steadyMounts)
+		}
+		for _, prefix := range []string{"btn", "chk", "ghost", "primary", "row"} {
+			id := fmt.Sprintf("%s-%d", prefix, step.item)
+			v := app.Find("id:" + id)
+			if _, ok := poolIDs[v.ID]; !ok {
+				t.Fatalf("%s created a new view ID %v outside recycled pool", id, v.ID)
+			}
+		}
+		hint := app.Find(fmt.Sprintf("id:btn-%d-shortcut", step.item))
+		if _, ok := poolIDs[hint.ID]; !ok {
+			t.Fatalf("btn-%d-shortcut created a new view ID %v outside recycled pool", step.item, hint.ID)
+		}
+	}
 }

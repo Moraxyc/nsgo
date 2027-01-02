@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -21,6 +22,7 @@ import (
 	"github.com/nsgo-dev/nsgo/nsgotest"
 
 	"github.com/nsgo-dev/nsgo/base/richeditor"
+	"github.com/nsgo-dev/nsgo/base/terminal"
 	"github.com/nsgo-dev/nsgo/ui"
 	uirich "github.com/nsgo-dev/nsgo/ui/richeditor"
 )
@@ -191,6 +193,51 @@ func TestTabShellBlursHiddenInput(t *testing.T) {
 	}
 }
 
+func TestAndroidCatalogBar(t *testing.T) {
+	if target := nsgotest.Target(); target != "" && target != "android" {
+		t.Skip("requires Android navigation")
+	}
+	a := nsgotest.Start(t, Root, nsgotest.Size(390, 844), nsgotest.Environment(core.Environment{OS: core.OSAndroid, Idiom: core.IdiomPhone, Locale: "en-US"}))
+	// The headless host mounts native bars without assigning a platform height.
+	bars := a.QueryMounted("id:tab-bar")
+	if len(bars) != 1 {
+		t.Fatalf("mounted %d tab bars, want one", len(bars))
+	}
+	if nsgotest.Target() == "android" {
+		a.Find("id:tab-bar")
+	}
+	if got := bars[0].NativeProps["background"]; got != float64(core.DefaultTheme().Light.Surface) {
+		t.Fatalf("unexpected tab bar background %v", got)
+	}
+}
+
+func TestPhoneCatalog(t *testing.T) {
+	a := startPhone(t)
+	a.Press("id:toggle-Actions")
+	if a.Exists("id:nav-Button") {
+		t.Fatal("collapsed group still interactive")
+	}
+	a.Press("id:toggle-Actions")
+	a.Press("id:nav-Button")
+	a.Back()
+	a.Press("id:search-components")
+	a.Type("id:search-dialog >> role:textbox", "datatable")
+	a.Key("enter")
+	a.FastForward(time.Second)
+	a.Find("id:screen-DataTable")
+	a.Back()
+	openTab(a, recentTab())
+	a.Find("id:recent-DataTable")
+	a.Press("id:recent-Button")
+	a.Back()
+	a.Find("id:recent-page")
+	a.Press("id:clear-recent")
+	if a.Exists("id:recent-Button") {
+		t.Fatal("recent demo was kept after clearing")
+	}
+	a.Find("id:recent-empty")
+}
+
 // TestPhoneTabs shows the tabs and the settings at the bottom, and the
 // settings' theme.
 func TestPhoneTabs(t *testing.T) {
@@ -201,15 +248,14 @@ func TestPhoneTabs(t *testing.T) {
 		t.Fatalf("the bars are %v", bars)
 	}
 	items, ok := bars[0].NativeProps["items"].([]any)
-	if !ok || len(items) != len(tabs)+1 {
-		t.Fatalf("tab bar items = %v (%T), want %d items", bars[0].NativeProps["items"], bars[0].NativeProps["items"], len(tabs)+1)
+	if !ok || len(items) != len(tabs)+2 {
+		t.Fatalf("tab bar items = %v (%T), want %d items", bars[0].NativeProps["items"], bars[0].NativeProps["items"], len(tabs)+2)
 	}
 	openPhone(app, "Checkbox")
 	app.Back()
 	openTab(app, settingsTab())
 	app.Find("id:settings-page")
 	app.Find("id:settings-general-language")
-	app.Press("id:theme")
 	app.Press("id:theme-2")
 	if got, _ := app.Storage().GetItem(themeKey); got != "dark" {
 		t.Fatalf("kept %q, want dark", got)
@@ -237,7 +283,11 @@ func TestColorThemeChosen(t *testing.T) {
 		t.Fatalf("page = %x, want the default background", got)
 	}
 	app.Press("id:color-theme")
-	app.Press("id:color-theme-1")
+	if len(app.PopupMenu) != 0 {
+		app.ChoosePopup("Warm Dusk")
+	} else {
+		app.Press("id:color-theme-1")
+	}
 	if got, _ := app.Storage().GetItem(colorThemeKey); got != warmDusk {
 		t.Fatalf("kept %q, want %q", got, warmDusk)
 	}
@@ -766,6 +816,25 @@ func TestConversationShowsItsToolbarOnADesktop(t *testing.T) {
 	app.Find("text:MacBook Pro")
 }
 
+func TestComposerPlaygroundSetsItsVariant(t *testing.T) {
+	app := startDesktop(t)
+	open(app, "Composer")
+	height := func() core.Points { return app.Find("id:ui-composer").Frame.Size.Height }
+	stacked := height()
+	app.Press("role:tab Inline")
+	if got := height(); got != 40 || got >= stacked {
+		t.Fatalf("the composer is %v high in one row and %v stacked", got, stacked)
+	}
+	// Wrapped, as Return sends on a target.
+	app.Type("id:ui-composer-input", strings.Repeat("Hello there ", 40))
+	if got := height(); got != 120 {
+		t.Fatalf("a long draft is %v high in one row, want MaxLines, 120", got)
+	}
+	app.Press("role:button Send")
+	app.Press("role:button Stop")
+	app.Find("role:button Send")
+}
+
 func TestListsAndScrolling(t *testing.T) {
 	app := startDesktop(t)
 	open(app, "Lists")
@@ -1085,11 +1154,11 @@ func TestSystemPurchases(t *testing.T) {
 	env := desktopEnv
 	env.Purchases = true
 	app.SetEnvironment(env)
-	app.Products = []core.Product{{ID: "dev.oneo.nsgo.gallery.coins", Type: core.ProductConsumable, Title: "Coins", DisplayPrice: "$0.99"}}
+	app.Products = []core.Product{{ID: "dev.nsgo.gallery.coins", Type: core.ProductConsumable, Title: "Coins", DisplayPrice: "$0.99"}}
 	app.Press("id:purchase-products")
 	app.Find("text:Coins $0.99")
 	app.Press("id:purchase-buy")
-	if got := app.Find("id:purchase-result").Text; got != "Bought dev.oneo.nsgo.gallery.coins" || len(app.Unfinished) != 0 || len(app.Finished) != 1 {
+	if got := app.Find("id:purchase-result").Text; got != "Bought dev.nsgo.gallery.coins" || len(app.Unfinished) != 0 || len(app.Finished) != 1 {
 		t.Fatalf("result %q, unfinished %v, finished %v", got, app.Unfinished, app.Finished)
 	}
 	app.PurchaseAnswer = func(nsgotest.PurchaseRequest) (core.Transaction, error) {
@@ -1099,8 +1168,8 @@ func TestSystemPurchases(t *testing.T) {
 	if got := app.Find("id:purchase-result").Text; got != "Waiting for approval" {
 		t.Fatalf("result %q", got)
 	}
-	app.UpdatePurchase(core.Transaction{ProductID: "dev.oneo.nsgo.gallery.coins"})
-	if got := app.Find("id:purchase-result").Text; got != "Updated dev.oneo.nsgo.gallery.coins" || len(app.Unfinished) != 0 {
+	app.UpdatePurchase(core.Transaction{ProductID: "dev.nsgo.gallery.coins"})
+	if got := app.Find("id:purchase-result").Text; got != "Updated dev.nsgo.gallery.coins" || len(app.Unfinished) != 0 {
 		t.Fatalf("result %q, unfinished %v", got, app.Unfinished)
 	}
 	app.Press("id:purchase-restore")
@@ -1139,7 +1208,7 @@ func TestSystem(t *testing.T) {
 	os.WriteFile(report, []byte("%PDF-1.7 report"), 0o644)
 	app.PickFiles = func(r nsgotest.FilePick) []core.File { return []core.File{{Path: report}} }
 	app.Press("role:button PDFs and images")
-	if r := app.FilePicks[0]; r.Limit != core.MaxPicked || !slices.Equal(r.Types, []string{"application/pdf", "image/*"}) {
+	if r := app.FilePicks[0]; r.Limit != 0 || !slices.Equal(r.Types, []string{"application/pdf", "image/*"}) {
 		t.Fatalf("pick = %+v", r)
 	}
 	if got := app.Find("id:picked-file-0").Text; got != "report.pdf · application/pdf · 0 KB" {
@@ -1305,7 +1374,7 @@ func TestPlaygrounds(t *testing.T) {
 	if app.Find("id:button").Props.Disabled {
 		t.Fatal("the button starts disabled")
 	}
-	for _, name := range []string{"Primary", "Secondary", "Outline", "Ghost", "Small", "Default", "Large"} {
+	for _, name := range []string{"Primary", "Secondary", "Outline", "Ghost >> nth=0", "GhostTinted", "GhostDanger", "Small", "Default", "Large"} {
 		app.Find("id:stage-Button >> role:button " + name)
 	}
 	app.Press("role:switch Disabled >> nth=0")
@@ -1520,7 +1589,6 @@ func TestPhoneAppearanceRestylesInPlace(t *testing.T) {
 		before := viewIDs(rootOf(app.Find(shown)))
 		if demo == "" {
 			openTab(app, settingsTab())
-			app.Press("id:theme")
 			app.Press("id:theme-2")
 			openTab(app, 0)
 		} else {
@@ -1856,10 +1924,19 @@ func TestTerminal(t *testing.T) {
 	}
 }
 
+// needsTerminal skips t where no build of the terminal's library runs, as on the x86_64 Android emulator, whose page says so in its place.
+func needsTerminal(t *testing.T) {
+	t.Helper()
+	if err := terminal.Load(); errors.Is(err, errors.ErrUnsupported) {
+		t.Skip(err)
+	}
+}
+
 // TestTerminalPhone runs the demo session on a phone, which runs no local
 // programs: typed through the key bar and the keyboard, its title reaches
 // the panel; a long press opens the context menu.
 func TestTerminalPhone(t *testing.T) {
+	needsTerminal(t)
 	var keyboard atomic.Int32
 	app := startPhone(t, func(cx *core.Scope) {
 		cx.Effect(func() { keyboard.Store(int32(cx.Env().KeyboardHeight())) })
@@ -1888,6 +1965,7 @@ func TestTerminalPhone(t *testing.T) {
 // TestTerminalPhoneSelect long-presses a word of a full-screen program's
 // rows: it is selected, which the context menu's Copy follows.
 func TestTerminalPhoneSelect(t *testing.T) {
+	needsTerminal(t)
 	app := startPhone(t)
 	openPhone(app, "Terminal")
 	app.Find("id:terminal")
@@ -2369,6 +2447,28 @@ func TestSystemBattery(t *testing.T) {
 	app.Screenshot("system-battery")
 }
 
+func TestAppleGalleryPermissions(t *testing.T) {
+	if runtime.GOOS != "ios" && runtime.GOOS != "darwin" {
+		t.Skip("Apple permission prompts require a usage description")
+	}
+	var app *nsgotest.App
+	if runtime.GOOS == "ios" {
+		app = startPhone(t)
+		openPhone(app, "System")
+	} else {
+		app = startDesktop(t)
+		open(app, "System")
+	}
+	// Every Apple device has contacts, while location is missing where its services are off, as on CI's Macs.
+	app.ScrollIntoView("id:permission-contacts")
+	app.Settle()
+	app.Screenshot("GalleryPermissions")
+	if app.Exists("id:request-tracking") || app.Exists("id:permission-tracking") {
+		t.Error("Gallery must not offer tracking authorization")
+	}
+	app.Find("id:request-contacts")
+}
+
 func TestSystemPermissions(t *testing.T) {
 	headless(t)
 	app := startDesktop(t)
@@ -2468,4 +2568,133 @@ func pageBounds(v *nsgotest.View) core.Bounds {
 		b.Origin.Y += p.Frame.Origin.Y - p.Offset.Y
 	}
 	return b
+}
+
+// TestPhoneSettingsLanguage keeps the same tab and controls available after switching languages.
+func TestPhoneSettingsLanguage(t *testing.T) {
+	headless(t)
+	app := nsgotest.Start(t, Root, nsgotest.Size(320, 640), nsgotest.Environment(core.Environment{OS: core.OSIOS, Idiom: core.IdiomPhone, Locale: "zh-CN"}))
+	openTab(app, settingsTab())
+	app.Find("id:settings-general-language >> text:跟随系统")
+	app.Press("id:language")
+	if len(app.PopupMenu) == 0 || !app.PopupMenu[0].Checked {
+		t.Fatal("expected a system language menu with Follow system checked")
+	}
+	app.ChoosePopup("English")
+	app.Find("id:settings-general-language >> text:English")
+	app.Press("id:language")
+	if !slices.ContainsFunc(app.PopupMenu, func(item nsgotest.MenuItem) bool { return item.Label == "English" && item.Checked }) {
+		t.Fatal("the language menu lost its selection")
+	}
+	app.ChoosePopup("Follow system")
+	app.Find("id:settings-general-language >> text:跟随系统")
+}
+
+func TestPhoneLocalHistory(t *testing.T) {
+	if runtime.GOOS != "ios" {
+		t.Skip("iOS Gallery uses local history instead of analytics")
+	}
+	app := startPhone(t)
+	openPhone(app, "System")
+	app.ScrollIntoView("role:button log.Printf")
+	app.Settle()
+	app.Screenshot("LocalSystem")
+	if app.Exists("role:button http.Get") {
+		t.Error("the iOS system demo still uses Go HTTP")
+	}
+	app.Back()
+	openTab(app, settingsTab())
+	app.Settle()
+	app.Screenshot("LocalHistory")
+	if app.Exists("id:usage-statistics") || statsBuild {
+		t.Error("unexpected usage reporting on iOS")
+	}
+	if names, _ := app.Storage().GetItem(recentKey); !strings.Contains(names, "System") {
+		t.Fatal("the visited demo was not saved")
+	}
+	app.Press("id:settings-clear-recent")
+	if _, ok := app.Storage().GetItem(recentKey); ok {
+		t.Error("cleared history still stored")
+	}
+	app.Press("id:settings-recent")
+	app.Find("id:recent-empty")
+}
+
+// TestPhoneControlSurfaces checks the phone playground and its native settings menu.
+func TestPhoneControlSurfaces(t *testing.T) {
+	iosNavigation(t)
+	app := startPhone(t)
+	openPhone(app, "Button")
+	app.Settle()
+	app.Screenshot("PhoneButton")
+	if height := app.Find("id:controls-Button >> id:control-Icon").Frame.Size.Height; height < 44 {
+		t.Errorf("Icon control row is only %v points tall", height)
+	}
+	if v := app.FindMounted("id:controls-Button >> id:switch-Icon"); v.Component != driver.SwitchComponent {
+		t.Errorf("Icon must be a system switch, got %q", v.Component)
+	}
+	app.Back()
+	openPhone(app, "Text")
+	app.Settle()
+	app.Screenshot("PhoneText")
+	app.Back()
+	openTab(app, settingsTab())
+	app.Press("id:color-theme")
+	app.Settle()
+	app.Screenshot("PhoneColorMenu")
+	if len(app.PopupMenu) != 2 || !app.PopupMenu[0].Checked {
+		t.Fatalf("expected a native menu with the default theme checked, got %v", app.PopupMenu)
+	}
+}
+
+// TestPhonePreferences checks the touch targets and privacy setting on a phone.
+func TestPhonePreferences(t *testing.T) {
+	if nsgotest.Target() != "android" {
+		iosNavigation(t)
+	}
+	app := startPhone(t)
+	openTab(app, settingsTab())
+	app.Settle()
+	app.Screenshot("Preferences")
+	for _, id := range []string{"language", "color-theme", "settings-recent", "settings-docs", "settings-source"} {
+		if size := app.Find("id:" + id).Frame.Size; size.Width < 260 || size.Height < 44 {
+			t.Errorf("%s: expected a full preference row, got %v", id, size)
+		}
+	}
+	for _, id := range []string{"theme-0", "theme-1", "theme-2"} {
+		if size := app.Find("id:" + id).Frame.Size; size.Width < 44 || size.Height < 44 {
+			t.Errorf("%s: preview too small: %v", id, size)
+		}
+	}
+	app.Press("id:theme-1")
+	if value, _ := app.Storage().GetItem(themeKey); value != "light" {
+		t.Error("light preview did not change the appearance")
+	}
+	app.Press("id:theme-0")
+	if _, ok := app.Storage().GetItem(themeKey); ok {
+		t.Error("following the system kept an appearance override")
+	}
+	app.Press("id:settings-recent")
+	app.Find("id:recent-page")
+	openTab(app, settingsTab())
+	if runtime.GOOS == "ios" {
+		if app.Exists("id:usage-statistics") {
+			t.Error("unexpected usage control")
+		}
+	} else {
+		app.Press("id:usage-statistics")
+		if value, _ := app.Storage().GetItem(statsKey); value != "off" {
+			t.Errorf("usage statistics preference = %q, want off", value)
+		}
+		app.Press("id:usage-statistics")
+		if _, ok := app.Storage().GetItem(statsKey); ok {
+			t.Error("usage statistics did not return to the default")
+		}
+	}
+	app.Press("id:theme-2")
+	app.Settle()
+	app.Screenshot("PreferencesDark")
+	if got := app.Find("id:settings-page").Style.Background; got != core.DefaultTheme().Dark.Background {
+		t.Errorf("settings background = %x, want dark", got)
+	}
 }

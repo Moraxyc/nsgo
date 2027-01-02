@@ -62,9 +62,11 @@ The default title bar takes the color along the top of your content, so it blend
 nsgo.Run(App, nsgo.WindowTitleBar(core.TitleBarHidden, 40))
 ```
 
-`desktop.TitleBar` reads the bar's height and where the window controls sit. Without a menu bar, Alt or F10 opens the application menu on Windows and Linux.
+`desktop.TitleBar` reads the bar's height and where the window controls sit. Without a menu bar, Alt or F10 opens the application menu on Windows and Linux. On Linux, Alt with the first letter of a menu's title opens that menu, with a menu bar or without; of two menus with one letter, the first has it.
 
 On macOS 26 and later, a window with Liquid Glass keeps its glass and title bar looking active even when the window loses focus. Set `NativeInactiveAppearance: true` in `desktop.WindowOptions` or pass `nsgo.WindowNativeInactiveAppearance()` for the main window to let AppKit dim both normally. This does not change other windows or an embedding host's chrome.
+
+On iPadOS 26 and later, a window that does not fill the screen has its close, minimize and resize controls over the app's top leading corner. Pass `nsgo.WindowMinimalControls()` when your app keeps its own controls there, and the system puts the window's above the app instead. This covers every window of the app; an embedded view leaves the choice to its host.
 
 ## Transparent windows
 
@@ -78,7 +80,7 @@ On macOS 26 and later, a window with Liquid Glass keeps its glass and title bar 
 desktop.OpenPanel(cx, desktop.PanelOptions{Width: 600, Height: 400, PointerEvents: desktop.WindowPointerPainted}, Pet)
 ```
 
-`Image.HitTestAlpha` lets the pointer through transparent pixels of an image on macOS and Windows. A window that takes no pointer needs another way back, such as a shortcut or tray icon.
+`HitTestAlpha` of an `Image` or a `Video` without controls lets the pointer through its transparent pixels and the space around its fitted picture on macOS, Windows and Linux. A window that takes no pointer needs another way back, such as a shortcut or tray icon.
 
 ## Keeping out of screen captures
 
@@ -170,7 +172,7 @@ warning := core.Text{ContentFunc: func() string {
 - `desktop.WatchPointer` observes pointer moves, drags, clicks and scrolls across other apps with monotonic event timestamps and desktop coordinates; check `desktop.CanWatchPointer`, and call the returned `stop` function to remove the hook.
 - `desktop.IdleTime` says how long since the user last touched the keyboard or mouse; `desktop.WatchIdle` calls back when they go idle and return, as a chat app's away status does.
 
-None of these work on most Wayland compositors, phones or the web.
+None of these work on phones or the web. On most Wayland compositors only `desktop.WatchIdle` does: check `desktop.CanWatchIdle` and `desktop.CanReadIdleTime`.
 
 ## Full screen
 
@@ -179,6 +181,18 @@ None of these work on most Wayland compositors, phones or the web.
 ## Displays
 
 `cx.Env().Display()` describes the window's display and `cx.Env().Displays()` lists them all, with their refresh rate and HDR support. Each display's `ID` is the platform's identifier: the decimal `CGDirectDisplayID` on macOS, the GDI monitor device name (`\\.\DISPLAY1`) on Windows, and the GDK connector name (`DP-1`) on Linux.
+
+A GPU view can ask for an HDR surface with `gpu.ViewProps.ColorSpace`. In `gpu.ColorSpaceExtendedLinearSRGB`, 1.0 is SDR white on Apple platforms but 80 nits on a Windows display in HDR mode, so multiply linear colors whose 1.0 is SDR white, such as an interface's, by `SurfaceSDRWhiteScale`:
+
+```go
+OnFrame: func(f *gpu.Frame) {
+	// The fragment shader multiplies its linear output by this uniform.
+	uniforms.SDRWhite = f.Device().SurfaceSDRWhiteScale()
+	draw(f, uniforms)
+},
+```
+
+The value follows the SDR brightness setting, HDR being switched and the window moving between displays. A view with `OnDemand` then draws a frame; one that draws without `OnFrame` draws again in `OnSDRWhiteScaleChange`. It is 1 in every other color space, including the sRGB a view falls back to where HDR is unavailable (`Device.SurfaceColorSpace`).
 
 ## Screen capture
 

@@ -11,6 +11,7 @@ import (
 	"github.com/nsgo-dev/nsgo/internal/automation"
 	"github.com/nsgo-dev/nsgo/internal/devtools"
 	"github.com/nsgo-dev/nsgo/internal/driver"
+	"github.com/nsgo-dev/nsgo/ui"
 )
 
 // recordFixture has views named every way a selector can name them, and some no selector names alone.
@@ -124,6 +125,33 @@ func TestAgentRecordsScrollsAndMenus(t *testing.T) {
 	}
 	if line, _ := stepLine(t, g, automation.Menu, automation.MenuParams{Popup: true, Path: []string{"Copy"}}); line != `app.ChoosePopup("Copy")` {
 		t.Errorf("popup: %s", line)
+	}
+}
+
+// An agent opens the system's context menu of a ui.ContextMenu under Adapt.System on iOS and chooses from it, as from any other menu of the system.
+func TestAgentUsesTheSystemContextMenu(t *testing.T) {
+	chosen := ""
+	app := Start(t, func(cx *core.Scope) core.Node {
+		ui.SetAdapt(cx, ui.Adapt{System: ui.SystemAuto})
+		return ui.ContextMenu{TestID: "row", Trigger: core.Text{Content: "report.pdf"}, Children: []core.Node{
+			ui.MenuItem{Text: "Rename", OnSelect: func() { chosen = "rename" }},
+			ui.Submenu{Text: "Move to", Children: []core.Node{ui.MenuItem{Text: "Archive", OnSelect: func() { chosen = "archive" }}}},
+		}}
+	}, Environment(core.Environment{OS: core.OSIOS, Idiom: core.IdiomPhone}))
+	g := newAgent()
+	t.Cleanup(g.close)
+	g.serve(1, app, "Files")
+	if line, _ := stepLine(t, g, automation.Press, automation.PressParams{Selector: "id:row", Mode: "long"}); line != `app.LongPress("id:row")` {
+		t.Errorf("long press: %s", line)
+	}
+	if len(app.PopupMenu) != 2 || app.Exists("role:menuitem") {
+		t.Fatalf("the long press opened %+v, ui's own menu %v", app.PopupMenu, app.Exists("role:menuitem"))
+	}
+	if line, _ := stepLine(t, g, automation.Menu, automation.MenuParams{Popup: true, Path: []string{"Move to", "Archive"}}); line != `app.ChoosePopup("Move to", "Archive")` {
+		t.Errorf("popup: %s", line)
+	}
+	if chosen != "archive" || app.PopupMenu != nil {
+		t.Errorf("chose %q, menu %+v", chosen, app.PopupMenu)
 	}
 }
 

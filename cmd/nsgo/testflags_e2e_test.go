@@ -136,7 +136,25 @@ func TestTargetTestProcessIsolation(t *testing.T) {
 	if target == "" {
 		t.Skip("needs a desktop target runner")
 	}
-	p, err := loadForTest(filepath.Join("..", "..", "testdata", "testflags"), nil)
+	keyOnNSGo(t, "")
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A copy, as the run writes .nsgo beside the package.
+	files := map[string]string{}
+	for name, file := range map[string]string{"go.mod": "go.mod", "go.sum": "go.sum", "flags_test.go": "testdata/testflags/flags_test.go"} {
+		data, err := os.ReadFile(filepath.Join(root, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[name] = string(data)
+	}
+	goMod, _, _ := strings.Cut(strings.Replace(files["go.mod"], "module github.com/nsgo-dev/nsgo", "module example.com/testflags", 1), "\ntool ")
+	files["go.mod"] = goMod + "\nrequire github.com/nsgo-dev/nsgo v0.0.0\n\nreplace github.com/nsgo-dev/nsgo => " + filepath.ToSlash(root) + "\n"
+	dir := t.TempDir()
+	writeFiles(t, dir, files)
+	p, err := loadForTest(dir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

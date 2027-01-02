@@ -1,7 +1,9 @@
 package core
 
 import (
+	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
@@ -949,5 +951,215 @@ func TestInputContinuesNoListWhileComposing(t *testing.T) {
 	h.tree.Dispatch(driver.Event{Kind: driver.EventChangeText, ID: in.id, Text: "- a\n", Count: 1})
 	if got != "- a\n" {
 		t.Fatalf("a composition left %q", got)
+	}
+}
+
+// editorEngine lays multiline inputs out in lines of 30 points for every 40 of width, and records what it was asked.
+type editorEngine struct {
+	ApproxTextEngine
+	asked *[]string
+}
+
+type editorText struct {
+	driver.PreparedText
+	text  string
+	ratio float32
+	asked *[]string
+}
+
+func (e editorEngine) PrepareInput(t *driver.AttributedText, ratio float32) driver.PreparedInput {
+	return editorText{e.Prepare(t), t.Text, ratio, e.asked}
+}
+
+func (p editorText) Height(width Points) Points {
+	*p.asked = append(*p.asked, fmt.Sprintf("%s@%vx%v", p.text, width, p.ratio))
+	return 300 - 30*Points(int(width/40))
+}
+
+func (p editorText) Measure(width Points) Size {
+	return Size{Width: width, Height: p.Height(width)}
+}
+
+// TestMultilineInputTakesItsEditorsHeight checks that a multiline input's value is measured by the engine's editor where it has its own rules, at whole pixels, and again for another display, while the placeholder is measured as the text it is drawn as (#5943).
+func TestMultilineInputTakesItsEditorsHeight(t *testing.T) {
+	root := NewRoot(RootOptions{})
+	t.Cleanup(root.Dispose)
+	var asked []string
+	tree := NewTree(root, editorEngine{asked: &asked})
+	tree.Resize(Size{Width: 400, Height: 600}, Geometry{})
+	style := Style{Width: Pt(80.7), FontSize: 16}
+	tree.Mount(func(*Scope) Node {
+		return View{Style: Style{AlignItems: AlignStart}, Children: []Node{
+			Input{Multiline: true, DefaultValue: "v", Style: style},
+			Input{Multiline: true, Placeholder: "p", Style: style},
+			Input{DefaultValue: "l", Style: style},
+		}}
+	})
+	tree.Commit()
+	height := func(value string) Points {
+		for _, n := range tree.nodes {
+			if n != nil && n.input != nil && n.input.value == value {
+				return n.frame.Size.Height
+			}
+		}
+		t.Fatalf("no input holds %q", value)
+		return 0
+	}
+	if got := height("v"); got != 240 {
+		t.Errorf("the value's field is %v tall, want the editor's 240", got)
+	}
+	if got := height(""); got >= 240 {
+		t.Errorf("the placeholder's field is %v tall, want a text's line", got)
+	}
+	tree.SetEnvironment(Environment{PixelRatio: 2})
+	tree.Commit()
+	want := []string{"v@81x1", "v@80.5x2"}
+	if got := slices.Compact(asked); !slices.Equal(got, want) {
+		t.Errorf("the editor was asked for %q, want %q", got, want)
+	}
+}
+
+// stepEditorEngine changes height at an exact width threshold to expose any
+// mismatch between measured width and rounded content width.
+type stepEditorEngine struct {
+	ApproxTextEngine
+	threshold Points
+	tall      Points
+	short     Points
+}
+
+type stepEditorText struct {
+	driver.PreparedText
+	threshold Points
+	tall      Points
+	short     Points
+}
+
+func (e stepEditorEngine) PrepareInput(t *driver.AttributedText, _ float32) driver.PreparedInput {
+	return stepEditorText{e.Prepare(t), e.threshold, e.tall, e.short}
+}
+
+func (p stepEditorText) Height(width Points) Points {
+	if width >= p.threshold {
+		return p.short
+	}
+	return p.tall
+}
+
+func (p stepEditorText) Measure(width Points) Size {
+	return Size{Width: width, Height: p.Height(width)}
+}
+
+// TestGrowingInputRefitsToRoundedContentWidth checks that a growing multiline
+// input matches the height for its actual rounded content width across
+// fractional widths, fractional positions, odd-width flex rows, position moves
+// and display scales (#6839).
+func TestGrowingInputRefitsToRoundedContentWidth(t *testing.T) {
+	const (
+		threshold = Points(81)
+		tall      = Points(96)
+		short     = Points(72)
+	)
+	root := NewRoot(RootOptions{})
+	t.Cleanup(root.Dispose)
+	tree := NewTree(root, stepEditorEngine{threshold: threshold, tall: tall, short: short})
+	tree.Resize(Size{Width: 400, Height: 600}, Geometry{})
+
+	var shift *Signal[Points]
+	tree.Mount(func(cx *Scope) Node {
+		shift = NewSignal(cx, Points(0))
+		return View{Style: Style{Width: Pt(400), Height: Pt(600)}, Children: []Node{
+			// 80.5 at x=0 rounds to 81 -> short.
+			View{Style: Style{Position: Absolute, Left: Pt(0)}, Children: []Node{
+				Input{TestID: "w80.5", Multiline: true, DefaultValue: "v", Style: Style{Width: Pt(80.5), FontSize: 16}},
+			}},
+			// 80.3 at x=0.4 rounds [0.4, 80.7] -> [0, 81] = 81 -> short.
+			View{Style: Style{Position: Absolute, Left: Pt(0.4)}, Children: []Node{
+				Input{TestID: "w80.3-x0.4", Multiline: true, DefaultValue: "v", Style: Style{Width: Pt(80.3), FontSize: 16}},
+			}},
+			// 80.7 at x=0.6 rounds [0.6, 81.3] -> [1, 81] = 80 -> tall.
+			View{Style: Style{Position: Absolute, Left: Pt(0.6)}, Children: []Node{
+				Input{TestID: "w80.7-x0.6", Multiline: true, DefaultValue: "v", Style: Style{Width: Pt(80.7), FontSize: 16}},
+			}},
+			// 92.7 with fractional padding 6.4 at x=0.6 rounds box [0.6, 93.3]->[1, 93]=92,
+			// pad left pixel(7.0)-1=6, pad right 93-pixel(86.9)=6 -> content 80 -> tall.
+			View{Style: Style{Position: Absolute, Left: Pt(0.6)}, Children: []Node{
+				Input{TestID: "pad6.4-x0.6", Multiline: true, DefaultValue: "v", Style: Style{Width: Pt(92.7), Padding: All(6.4), FontSize: 16}},
+			}},
+			// Two FlexGrow:1 inputs in a 161pt row split 80.5 each:
+			// first rounds [0, 80.5] -> 81 (short), second [80.5, 161] -> 80 (tall).
+			View{Style: Style{Direction: Row, Width: Pt(161), AlignItems: AlignStart}, Children: []Node{
+				Input{TestID: "flex-a", Multiline: true, DefaultValue: "v", Style: Style{FlexGrow: 1, FontSize: 16}},
+				Input{TestID: "flex-b", Multiline: true, DefaultValue: "v", Style: Style{FlexGrow: 1, FontSize: 16}},
+			}},
+			// Moving horizontally from x=0 to x=0.6 flips rounded width from 81 to 80.
+			View{StyleFunc: func() Style { return Style{Position: Absolute, Left: Pt(shift.Get())} }, Children: []Node{
+				Input{TestID: "moving", Multiline: true, DefaultValue: "v", Style: Style{Width: Pt(80.7), FontSize: 16}},
+			}},
+		}}
+	})
+	find := func(id string) *node {
+		for _, n := range tree.nodes {
+			if n != nil && !n.deleted && n.props.TestID == id {
+				return n
+			}
+		}
+		t.Fatalf("no node %q", id)
+		return nil
+	}
+	check := func(id string, wantW, wantH Points) {
+		t.Helper()
+		c := find(id).input.config.Content.Size
+		if c.Width != wantW || c.Height != wantH {
+			t.Errorf("%s: content size = %v×%v, want %v×%v", id, c.Width, c.Height, wantW, wantH)
+		}
+	}
+
+	tree.Commit()
+	check("w80.5", 81, short)
+	check("w80.3-x0.4", 81, short)
+	check("w80.7-x0.6", 80, tall)
+	check("pad6.4-x0.6", 80, tall)
+	check("flex-a", 81, short)
+	check("flex-b", 80, tall)
+	check("moving", 81, short)
+
+	// Shifting left from 0 to 0.6 changes rounded width from 81 to 80 without
+	// changing the input's own unrounded width.
+	shift.Set(0.6)
+	tree.Commit()
+	check("moving", 80, tall)
+
+	// At scale 2, 80.7 at x=0 rounds to 161/2 = 80.5 (< 81 -> tall), while
+	// 80.7 at x=0.6 rounds [1, 163]/2 = 81 (short).
+	tree.SetEnvironment(Environment{PixelRatio: 2})
+	tree.Commit()
+	check("w80.5", 80.5, tall)
+	check("w80.7-x0.6", 81, short)
+}
+
+func TestCompositionReplacementNeedsCurrentField(t *testing.T) {
+	var got Composition
+	h := newHost(t, Size{Width: 200, Height: 200}, func(cx *Scope) Node {
+		return Input{TestID: "in", Value: func() string { return "前新后" }, OnCompositionChange: func(c Composition) { got = c }}
+	})
+	h.commit()
+	in := h.find("in")
+	r := TextRange{End: 1}
+	for _, base := range []string{"新", "前旧后", "前新后"} {
+		for i, text := range []string{"a", "an"} {
+			ev := driver.Event{ID: in.id, Kind: driver.EventCompositionChange, Text: text, CompositionReplacement: r}
+			if i == 0 {
+				ev.Shown = &base
+			}
+			h.tree.Dispatch(ev)
+			if !got.Composing || (got.Replacement != nil) != (base == "前新后") || got.Replacement != nil && *got.Replacement != r {
+				t.Fatalf("base %q update %d: replacement %v", base, i, got.Replacement)
+			}
+		}
+		h.tree.Dispatch(driver.Event{ID: in.id, Kind: driver.EventCompositionChange, Finished: true})
+		if got.Replacement != nil {
+			t.Fatal("replacement survived end")
+		}
 	}
 }

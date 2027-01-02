@@ -48,6 +48,7 @@ var mcpTools = []struct {
 	{automation.Scroll, "Scroll the scroll view a selector names, or the one around it, by points or to an offset", addMCPTool[automation.ScrollParams]},
 	{automation.Drag, "Drag from what a selector names through points given as offsets", addMCPTool[automation.DragParams]},
 	{automation.Hover, "Move the mouse over what a selector names", addMCPTool[automation.HoverParams]},
+	{automation.SelectTab, "Choose a tab of the system's tab bar on iOS or Android, whose tabs press does not reach, by its index", addMCPTool[automation.SelectTabParams]},
 	{automation.Menu, "Choose an application menu item by its labels, such as File, New, or an item of the context menu showing", addMCPTool[automation.MenuParams]},
 	{automation.Alert, "List the alerts showing, or answer one by its button's index", addMCPTool[automation.AlertParams]},
 	{automation.Wait, "Wait until a selector matches a view shown, or until nothing does", addMCPTool[automation.WaitParams]},
@@ -110,7 +111,7 @@ func mcpResult(method string, result json.RawMessage) *mcp.CallToolResult {
 		if json.Unmarshal(result, &r) == nil {
 			return text(fmt.Sprintf("window %d\n%s", r.Window, r.Text))
 		}
-	case automation.Press, automation.Type, automation.Key, automation.Scroll, automation.Drag, automation.Hover, automation.Menu, automation.Wait:
+	case automation.Press, automation.Type, automation.Key, automation.Scroll, automation.Drag, automation.Hover, automation.SelectTab, automation.Menu, automation.Wait:
 		var r automation.StepResult
 		if json.Unmarshal(result, &r) == nil {
 			s := "done"

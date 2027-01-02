@@ -156,6 +156,16 @@ func wgslTextureFormat(f driver.GPUTextureFormat) string {
 		return "r8unorm"
 	case driver.GPUFormatRGBA16Float:
 		return "rgba16float"
+	case driver.GPUFormatR16Unorm:
+		return "r16unorm"
+	case driver.GPUFormatRG16Unorm:
+		return "rg16unorm"
+	case driver.GPUFormatRGBA16Unorm:
+		return "rgba16unorm"
+	case driver.GPUFormatR16Float:
+		return "r16float"
+	case driver.GPUFormatRG16Float:
+		return "rg16float"
 	case driver.GPUFormatRG11B10Float:
 		return "rg11b10ufloat"
 	case driver.GPUFormatR32Float:
@@ -170,6 +180,10 @@ func wgslTextureFormat(f driver.GPUTextureFormat) string {
 		return "bc3-rgba-unorm"
 	case driver.GPUFormatBC3RGBAUnormSRGB:
 		return "bc3-rgba-unorm-srgb"
+	case driver.GPUFormatBC4RUnorm:
+		return "bc4-r-unorm"
+	case driver.GPUFormatBC5RGUnorm:
+		return "bc5-rg-unorm"
 	case driver.GPUFormatBC6HRGBUfloat:
 		return "bc6h-rgb-ufloat"
 	case driver.GPUFormatBC6HRGBFloat:
@@ -186,6 +200,10 @@ func wgslTextureFormat(f driver.GPUTextureFormat) string {
 		return "etc2-rgba8unorm"
 	case driver.GPUFormatETC2RGBA8UnormSRGB:
 		return "etc2-rgba8unorm-srgb"
+	case driver.GPUFormatEACR11Unorm:
+		return "eac-r11unorm"
+	case driver.GPUFormatEACRG11Unorm:
+		return "eac-rg11unorm"
 	case driver.GPUFormatASTC4x4Unorm:
 		return "astc-4x4-unorm"
 	case driver.GPUFormatASTC4x4UnormSRGB:
@@ -221,6 +239,10 @@ func driverFormatFromWebGPU(s string) driver.GPUTextureFormat {
 		return driver.GPUFormatBC3RGBAUnorm
 	case "bc3-rgba-unorm-srgb":
 		return driver.GPUFormatBC3RGBAUnormSRGB
+	case "bc4-r-unorm":
+		return driver.GPUFormatBC4RUnorm
+	case "bc5-rg-unorm":
+		return driver.GPUFormatBC5RGUnorm
 	case "bc6h-rgb-ufloat":
 		return driver.GPUFormatBC6HRGBUfloat
 	case "bc6h-rgb-float":
@@ -237,6 +259,10 @@ func driverFormatFromWebGPU(s string) driver.GPUTextureFormat {
 		return driver.GPUFormatETC2RGBA8Unorm
 	case "etc2-rgba8unorm-srgb":
 		return driver.GPUFormatETC2RGBA8UnormSRGB
+	case "eac-r11unorm":
+		return driver.GPUFormatEACR11Unorm
+	case "eac-rg11unorm":
+		return driver.GPUFormatEACRG11Unorm
 	case "astc-4x4-unorm":
 		return driver.GPUFormatASTC4x4Unorm
 	case "astc-4x4-unorm-srgb":

@@ -41,6 +41,16 @@ func vkTextureFormat(f driver.GPUTextureFormat) (uint32, bool) {
 		return vkFormatR8Unorm, true
 	case driver.GPUFormatRGBA16Float:
 		return vkFormatR16G16B16A16Sfloat, true
+	case driver.GPUFormatR16Unorm:
+		return vkFormatR16Unorm, true
+	case driver.GPUFormatRG16Unorm:
+		return vkFormatR16G16Unorm, true
+	case driver.GPUFormatRGBA16Unorm:
+		return vkFormatR16G16B16A16Unorm, true
+	case driver.GPUFormatR16Float:
+		return vkFormatR16Sfloat, true
+	case driver.GPUFormatRG16Float:
+		return vkFormatR16G16Sfloat, true
 	case driver.GPUFormatRGBA32Float:
 		return vkFormatR32G32B32A32Sfloat, true
 	case driver.GPUFormatR32Float:
@@ -57,6 +67,10 @@ func vkTextureFormat(f driver.GPUTextureFormat) (uint32, bool) {
 		return vkFormatBC3UnormBlock, true
 	case driver.GPUFormatBC3RGBAUnormSRGB:
 		return vkFormatBC3SrgbBlock, true
+	case driver.GPUFormatBC4RUnorm:
+		return vkFormatBC4UnormBlock, true
+	case driver.GPUFormatBC5RGUnorm:
+		return vkFormatBC5UnormBlock, true
 	case driver.GPUFormatBC6HRGBUfloat:
 		return vkFormatBC6HUfloatBlock, true
 	case driver.GPUFormatBC6HRGBFloat:
@@ -73,6 +87,10 @@ func vkTextureFormat(f driver.GPUTextureFormat) (uint32, bool) {
 		return vkFormatETC2R8G8B8A8UnormBlock, true
 	case driver.GPUFormatETC2RGBA8UnormSRGB:
 		return vkFormatETC2R8G8B8A8SrgbBlock, true
+	case driver.GPUFormatEACR11Unorm:
+		return vkFormatEACR11UnormBlock, true
+	case driver.GPUFormatEACRG11Unorm:
+		return vkFormatEACR11G11UnormBlock, true
 	case driver.GPUFormatASTC4x4Unorm:
 		return vkFormatASTC4x4UnormBlock, true
 	case driver.GPUFormatASTC4x4UnormSRGB:
@@ -80,6 +98,24 @@ func vkTextureFormat(f driver.GPUTextureFormat) (uint32, bool) {
 	default:
 		return 0, false
 	}
+}
+
+// formatUsages is what a device does with the 16-bit formats, whose normalized ones Vulkan leaves optional, by the optimal-tiling format features formatFeatures reports. This device runs no render passes, so it draws to none of them.
+func formatUsages(formatFeatures func(vkFormat uint32) uint32) map[driver.GPUTextureFormat]driver.GPUFormatUsage {
+	const need = vkFormatFeatureSampledImageBit | vkFormatFeatureTransferSrcBit | vkFormatFeatureTransferDstBit
+	usages := map[driver.GPUTextureFormat]driver.GPUFormatUsage{}
+	for _, f := range driver.GPU16BitFormats() {
+		vkFmt, _ := vkTextureFormat(f)
+		have := formatFeatures(vkFmt)
+		if have&need != need {
+			continue
+		}
+		usages[f] = driver.GPUFormatSampled
+		if have&vkFormatFeatureFilterLinearBit != 0 {
+			usages[f] |= driver.GPUFormatFilterable
+		}
+	}
+	return usages
 }
 
 // compressedFormatSupport returns the texture compression flags and formats of a device with the features feats enabled, whose optimal-tiling format features formatFeatures reports. A format counts when its family's feature is enabled and the device samples it and copies it both ways, as every texture here is a transfer source and destination; a family's flag is set when any of its formats counts.

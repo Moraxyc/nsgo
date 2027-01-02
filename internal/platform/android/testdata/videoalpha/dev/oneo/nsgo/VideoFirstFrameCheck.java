@@ -1,8 +1,10 @@
 package dev.oneo.nsgo;
 
 import android.content.Context;
+import android.graphics.SurfaceTexture;
 import android.media.MediaPlayer;
 import android.os.Handler;
+import android.os.Looper;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
@@ -45,6 +47,9 @@ public final class VideoFirstFrameCheck {
             }
         };
         VideoNode node = new VideoNode(context, ui, reporter);
+        SurfaceTexture texture = new SurfaceTexture();
+        node.texture = texture;
+        node.onSurfaceTextureAvailable(texture, 1, 1);
 
         // 1. Playing video: EVENT_LOAD then EVENT_FIRST_FRAME once on MEDIA_INFO_VIDEO_RENDERING_START.
         node.configure(new DataInputStream(new ByteArrayInputStream(config("https://example.com/a.mp4", false))));
@@ -54,19 +59,34 @@ public final class VideoFirstFrameCheck {
                 "expected load start and load before first frame, got " + events);
         mp1.triggerInfo(MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START, 0);
         mp1.triggerInfo(MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START, 0);
-        node.onSurfaceTextureUpdated(null);
+        node.onSurfaceTextureUpdated(texture);
         require(events.size() == 3 && events.get(2) == Protocol.EVENT_FIRST_FRAME,
                 "expected single EVENT_FIRST_FRAME, got " + events);
 
-        // 2. Source change with paused video: resets and fires once via onSurfaceTextureUpdated.
+        // 2. Source change with paused video: resets and fires once the texture holds a new frame, never on an update without one, such as a resize's (the texture still holds the last source's).
         events.clear();
+        texture.timestamp = 1;
         node.configure(new DataInputStream(new ByteArrayInputStream(config("https://example.com/b.mp4", true))));
         MediaPlayer mp2 = MediaPlayer.lastInstance;
         mp2.triggerPrepared();
         require(events.size() == 2 && events.get(1) == Protocol.EVENT_LOAD,
                 "expected load after source change, got " + events);
-        node.onSurfaceTextureUpdated(null);
-        node.onSurfaceTextureUpdated(null);
+        node.onSurfaceTextureSizeChanged(texture, 2, 2);
+        node.onSurfaceTextureUpdated(texture);
+        require(events.size() == 2, "a texture update without a frame must not emit EVENT_FIRST_FRAME, got " + events);
+        // A new texture holds no frame either.
+        node.onSurfaceTextureDestroyed(texture);
+        texture = new SurfaceTexture();
+        node.texture = texture;
+        node.onSurfaceTextureAvailable(texture, 2, 2);
+        node.onSurfaceTextureUpdated(texture);
+        require(events.size() == 2, "a new texture must not emit EVENT_FIRST_FRAME, got " + events);
+        // The render thread takes the frame after the update is told.
+        Looper.getMainLooper().hold();
+        node.onSurfaceTextureUpdated(texture);
+        texture.timestamp = 2;
+        Looper.getMainLooper().resume();
+        node.onSurfaceTextureUpdated(texture);
         require(events.size() == 3 && events.get(2) == Protocol.EVENT_FIRST_FRAME,
                 "expected single EVENT_FIRST_FRAME for paused second source, got " + events);
 
@@ -89,7 +109,8 @@ public final class VideoFirstFrameCheck {
         mp4.videoHeight = 0;
         mp4.triggerPrepared();
         mp4.triggerInfo(MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START, 0);
-        node.onSurfaceTextureUpdated(null);
+        texture.timestamp++;
+        node.onSurfaceTextureUpdated(texture);
         require(events.size() == 2 && events.get(1) == Protocol.EVENT_LOAD,
                 "audio-only source must not emit EVENT_FIRST_FRAME, got " + events);
 
@@ -115,7 +136,8 @@ public final class VideoFirstFrameCheck {
         mp6.triggerPrepared();
         mp6.triggerError(1, -1004);
         mp6.triggerInfo(MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START, 0);
-        node.onSurfaceTextureUpdated(null);
+        texture.timestamp++;
+        node.onSurfaceTextureUpdated(texture);
         require(events.size() == 3 && events.get(2) == Protocol.EVENT_ERROR,
                 "failed source must not emit EVENT_FIRST_FRAME, got " + events);
 
@@ -126,7 +148,8 @@ public final class VideoFirstFrameCheck {
         mp7.triggerPrepared();
         node.destroy();
         mp7.triggerInfo(MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START, 0);
-        node.onSurfaceTextureUpdated(null);
+        texture.timestamp++;
+        node.onSurfaceTextureUpdated(texture);
         require(events.size() == 2 && events.get(1) == Protocol.EVENT_LOAD,
                 "destroyed node must not emit EVENT_FIRST_FRAME, got " + events);
     }

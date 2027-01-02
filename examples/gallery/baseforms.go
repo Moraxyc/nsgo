@@ -172,6 +172,15 @@ func baseOtpInputForm(cx *core.Scope, last *core.Signal[string], masked, disable
 	}}
 }
 
+func baseShortcutInputForm(cx *core.Scope, shortcut *core.Signal[string], disabled *core.Signal[bool]) Form {
+	tr := locales.For(cx)
+	return Form{Name: "base.ShortcutInput", Stage: func() core.Node {
+		return base.ShortcutInput{Label: tr.LibShortcut(), Placeholder: tr.LibRecordShortcut(), Value: shortcut.Get, OnChange: shortcut.Set, Disabled: disabled.Get,
+			Style: core.Style{AlignSelf: core.AlignStart, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, MinWidth: core.Pt(140), Height: core.Pt(30), Padding: core.Symmetric(0, 8), FontSize: 13, CornerRadius: 6, BorderWidth: 1,
+				Disabled: &core.Style{Opacity: core.Alpha(0.4)}}, StyleFunc: bareField(cx)}
+	}}
+}
+
 func baseCheckboxForm(cx *core.Scope, checked, partly, disabled *core.Signal[bool]) Form {
 	tr := locales.For(cx)
 	on := core.Style{Background: core.ColorText, BorderColor: core.ColorText}
@@ -462,7 +471,7 @@ func baseSheetForm(cx *core.Scope, side *core.Signal[core.Placement], swipe *cor
 func basePopoverForm(cx *core.Scope, placement *core.Signal[core.Placement], align *core.Signal[core.Align]) Form {
 	tr := locales.For(cx)
 	return Form{Name: "base.Popover", Stage: func() core.Node {
-		return base.Popover{Placement: placement.Get(), Align: align.Get(), Offset: 4, Margin: 8, Label: tr.OverlayPopover(), Style: bareBox, StyleFunc: bareInk(cx),
+		return base.Popover{Placement: placement.Get(), Align: align.Get(), Offset: 4, Margin: 8, Label: tr.OverlayShowThePopover(), PopupLabel: tr.OverlayPopover(), Style: bareBox, StyleFunc: bareInk(cx),
 			Trigger:    bareText(cx, tr.OverlayShowThePopover()),
 			PopupStyle: barePanel, PopupStyleFunc: barePopup(cx), Children: []core.Node{bareText(cx, tr.OverlayAPressOutsideEscapeOr())}}
 	}}
@@ -480,15 +489,17 @@ func baseTooltipForm(cx *core.Scope, placement *core.Signal[core.Placement]) For
 // bareMenuItems are the items of the base forms of Menu and ContextMenu.
 func bareMenuItems(cx *core.Scope, last *core.Signal[string]) []core.Node {
 	tr := locales.For(cx)
+	hover := core.Style{Background: core.ColorSurfaceHover}
+	row := bareRow.Merge(core.Style{FocusVisible: &hover})
 	item := func(text string) core.Node {
-		return base.MenuItem{Label: text, OnSelect: func() { last.Set("base.Menu: " + text) }, Style: bareRow, StyleFunc: bareInk(cx),
+		return base.MenuItem{Label: text, OnSelect: func() { last.Set("base.Menu: " + text) }, Style: row, StyleFunc: bareInk(cx),
 			Children: []core.Node{bareText(cx, text)}}
 	}
 	return []core.Node{
 		item(tr.TerminalCopy()),
 		item(tr.TerminalPaste()),
 		base.MenuSeparator{Style: core.Style{Height: core.Pt(1), Margin: core.Symmetric(4, 0), Background: ui.ColorLine}},
-		base.Submenu{Label: tr.KitMore(), Trigger: bareText(cx, tr.KitMore()), Back: bareText(cx, tr.LibBack()), Style: bareRow, StyleFunc: bareInk(cx),
+		base.Submenu{Label: tr.KitMore(), Trigger: bareText(cx, tr.KitMore()), Back: bareText(cx, tr.LibBack()), Style: row, StyleFunc: bareInk(cx), BackStyle: row,
 			PopupStyle: bareMenuPanel, PopupStyleFunc: barePopup(cx), Children: []core.Node{item(tr.LibApple()), item(tr.LibBanana())}},
 	}
 }

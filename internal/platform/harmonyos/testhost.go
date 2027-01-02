@@ -56,6 +56,7 @@ func (host) Open(app func(cx *core.Scope) core.Node, o testhost.Options) (testho
 	engineOpts := engine.Options{
 		ReadAsset:         readAsset,
 		ReadAssetProgress: readAssetProgress,
+		OpenAsset:         openAsset,
 		CheckCommits:      o.CheckCommits,
 		TestCleanup:       o.Cleanup,
 		Size:              s.size0, Environment: s.env, Pin: t.pin.Apply, Clock: o.Clock, Storage: o.Storage,
@@ -209,7 +210,7 @@ func (t *testSurface) replaceInput(id driver.NodeID, v *view, left, right int, i
 func (t *testSurface) setClipboard(text string) {
 	t.s.m.clipboard = text
 	if t.s.bridge.Type() == js.TypeObject && t.s.bridge.Get("clipset").Type() == js.TypeFunction {
-		t.s.bridge.Call("clipset", text, 0)
+		t.s.bridge.Call("clipset", text, 0, "")
 	}
 }
 
@@ -433,7 +434,21 @@ func (t *testSurface) Wheel(driver.Point, driver.Point, driver.Modifiers) error 
 
 func (t *testSurface) ChooseDockMenu(uint32) error { return testhost.ErrNoMenu }
 func (t *testSurface) ChooseMenu(uint32) error     { return testhost.ErrNoMenu }
-func (t *testSurface) ChoosePopup(uint32) error    { return testhost.ErrNoMenu }
+
+// ChoosePopup implements testhost.Surface: it reports item id chosen from the menu the host shows, as the host does for a tap on it, and has the host close the menu, which answers as any closing does.
+func (t *testSurface) ChoosePopup(id uint32) error {
+	if t.s.m.popup == 0 {
+		if id != 0 {
+			return testhost.ErrNoMenu
+		}
+		return nil
+	}
+	if id != 0 {
+		t.s.dispatch(driver.Event{Kind: driver.EventMenu, Count: id})
+	}
+	t.s.bridge.Call("popupmenu", "")
+	return nil
+}
 
 var _ testhost.TabBarSurface = (*testSurface)(nil)
 

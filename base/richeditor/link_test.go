@@ -60,13 +60,13 @@ func lastRune(s string) string {
 	return s[len(s)-size:]
 }
 
-func glyphPoint(t *testing.T, s *richeditor.Session, from, to int, fraction float64) core.Point {
+func glyphPoint(t *testing.T, app *nsgotest.App, s *richeditor.Session, from, to int, fraction float64) core.Point {
 	t.Helper()
-	a, ok := s.CoordsAtPos(from, 1)
+	a, ok := richeditor.CoordsIn(app, s, from, 1)
 	if !ok {
 		t.Fatalf("no coords at %d", from)
 	}
-	z, ok := s.CoordsAtPos(to, 1)
+	z, ok := richeditor.CoordsIn(app, s, to, 1)
 	if !ok {
 		t.Fatalf("no coords at %d", to)
 	}
@@ -113,11 +113,11 @@ func TestLinkClicksIgnoreSpaceOutsideGlyphs(t *testing.T) {
 			tailStart := p2Start + unitLen("body ")
 			tailEnd := tailStart + unitLen("tail")
 
-			leadC, ok := s.CoordsAtPos(leadStart, 1)
+			leadC, ok := richeditor.CoordsIn(app, s, leadStart, 1)
 			if !ok {
 				t.Fatal("no coords for the leading link")
 			}
-			tailEndC, ok := s.CoordsAtPos(tailEnd, 1)
+			tailEndC, ok := richeditor.CoordsIn(app, s, tailEnd, 1)
 			if !ok {
 				t.Fatal("no coords for the trailing link end")
 			}
@@ -184,7 +184,7 @@ func TestLinkClicksOnDrawnGlyphs(t *testing.T) {
 				{"end-of-paragraph last character trailing half", endEnd - 1, endEnd, 0.75, "https://end.test"},
 			} {
 				opened = nil
-				pressLink(t, app, glyphPoint(t, s, click.from, click.to, click.fraction), tc.mods)
+				pressLink(t, app, glyphPoint(t, app, s, click.from, click.to, click.fraction), tc.mods)
 				expectOpened(t, click.name, opened, click.want)
 			}
 		})
@@ -221,17 +221,17 @@ func TestLinkClicksOnAdjacentLinks(t *testing.T) {
 
 				opened = nil
 				firstLast := unitLen(lastRune(link.first))
-				pressLink(t, app, glyphPoint(t, s, firstEnd-firstLast, firstEnd, 0.75), mode.mods)
+				pressLink(t, app, glyphPoint(t, app, s, firstEnd-firstLast, firstEnd, 0.75), mode.mods)
 				expectOpened(t, "trailing half of the first link", opened, "https://a.test")
 
 				opened = nil
 				secondFirst := unitLen(firstRune(link.second))
-				pressLink(t, app, glyphPoint(t, s, secondStart, secondStart+secondFirst, 0.25), mode.mods)
+				pressLink(t, app, glyphPoint(t, app, s, secondStart, secondStart+secondFirst, 0.25), mode.mods)
 				expectOpened(t, "leading half of the second link", opened, "https://b.test")
 
 				opened = nil
 				secondLast := unitLen(lastRune(link.second))
-				pressLink(t, app, glyphPoint(t, s, secondEnd-secondLast, secondEnd, 0.75), mode.mods)
+				pressLink(t, app, glyphPoint(t, app, s, secondEnd-secondLast, secondEnd, 0.75), mode.mods)
 				expectOpened(t, "trailing half of the second link", opened, "https://b.test")
 			})
 		}
@@ -252,11 +252,11 @@ func TestLinkClicksOnWrappedGlyphs(t *testing.T) {
 			s := linkSession(t, "[one two](https://wrap.test)\n", tc.readOnly, &opened)
 			app := startLinkApp(t, s, core.Style{FontSize: 20, Width: core.Pt(80)})
 
-			line1, ok := s.CoordsAtPos(2, 1)
+			line1, ok := richeditor.CoordsIn(app, s, 2, 1)
 			if !ok {
 				t.Fatal("no coords on line 1")
 			}
-			line2, ok := s.CoordsAtPos(6, 1)
+			line2, ok := richeditor.CoordsIn(app, s, 6, 1)
 			if !ok {
 				t.Fatal("no coords on line 2")
 			}
@@ -265,18 +265,18 @@ func TestLinkClicksOnWrappedGlyphs(t *testing.T) {
 			}
 
 			opened = nil
-			pressLink(t, app, glyphPoint(t, s, 1, 2, 0.5), tc.mods)
+			pressLink(t, app, glyphPoint(t, app, s, 1, 2, 0.5), tc.mods)
 			expectOpened(t, "line 1 glyph", opened, "https://wrap.test")
 
 			opened = nil
-			pressLink(t, app, glyphPoint(t, s, 6, 7, 0.5), tc.mods)
+			pressLink(t, app, glyphPoint(t, app, s, 6, 7, 0.5), tc.mods)
 			expectOpened(t, "line 2 glyph", opened, "https://wrap.test")
 
 			opened = nil
-			pressLink(t, app, glyphPoint(t, s, 7, 8, 0.75), tc.mods)
+			pressLink(t, app, glyphPoint(t, app, s, 7, 8, 0.75), tc.mods)
 			expectOpened(t, "line 2 last character trailing half", opened, "https://wrap.test")
 
-			line1End, ok := s.CoordsAtPos(4, 1)
+			line1End, ok := richeditor.CoordsIn(app, s, 4, 1)
 			if !ok {
 				t.Fatal("no coords at the end of line 1")
 			}
@@ -284,7 +284,7 @@ func TestLinkClicksOnWrappedGlyphs(t *testing.T) {
 			pressLink(t, app, core.Point{X: core.Points(line1End.X + 80), Y: core.Points(line1End.Y + line1End.Height/2)}, tc.mods)
 			expectOpened(t, "space right of line 1", opened)
 
-			line2End, ok := s.CoordsAtPos(8, 1)
+			line2End, ok := richeditor.CoordsIn(app, s, 8, 1)
 			if !ok {
 				t.Fatal("no coords at the end of line 2")
 			}
@@ -304,7 +304,7 @@ func TestLinkClicksPreserveCaretAndWordSelection(t *testing.T) {
 	s := linkSession(t, "alpha\n", false, &opened)
 	app := startLinkApp(t, s, core.Style{FontSize: 20})
 	end := 1 + unitLen("alpha")
-	endC, ok := s.CoordsAtPos(end, 1)
+	endC, ok := richeditor.CoordsIn(app, s, end, 1)
 	if !ok {
 		t.Fatal("no coords at paragraph end")
 	}
@@ -316,7 +316,7 @@ func TestLinkClicksPreserveCaretAndWordSelection(t *testing.T) {
 	opened = nil
 	s = linkSession(t, "[link words](https://a.test) tail\n", false, &opened)
 	app = startLinkApp(t, s, core.Style{FontSize: 20})
-	wordPoint := glyphPoint(t, s, 7, 8, 0.5)
+	wordPoint := glyphPoint(t, app, s, 7, 8, 0.5)
 	app.Advance(time.Second)
 	app.PressAt("id:rich-editor-content", wordPoint)
 	app.PressAt("id:rich-editor-content", wordPoint)
@@ -348,11 +348,11 @@ func TestClickReportsCaretAndGlyphPositions(t *testing.T) {
 		t.Fatal(err)
 	}
 	app := startLinkApp(t, s, core.Style{FontSize: 20})
-	first, ok := s.CoordsAtPos(1, 1)
+	first, ok := richeditor.CoordsIn(app, s, 1, 1)
 	if !ok {
 		t.Fatal("no coords at the start of the paragraph")
 	}
-	end, ok := s.CoordsAtPos(6, 1)
+	end, ok := richeditor.CoordsIn(app, s, 6, 1)
 	if !ok {
 		t.Fatal("no coords at the end of the paragraph")
 	}
@@ -369,17 +369,17 @@ func TestClickReportsCaretAndGlyphPositions(t *testing.T) {
 		},
 		{
 			"trailing half of the first link",
-			glyphPoint(t, s, 3, 4, 0.75),
+			glyphPoint(t, app, s, 3, 4, 0.75),
 			richeditor.Click{Pos: 4, Over: 3, Clicks: 1, Mod: true},
 		},
 		{
 			"leading half of the emoji",
-			glyphPoint(t, s, 4, 6, 0.25),
+			glyphPoint(t, app, s, 4, 6, 0.25),
 			richeditor.Click{Pos: 4, Over: 4, Clicks: 1, Mod: true},
 		},
 		{
 			"trailing half of the emoji",
-			glyphPoint(t, s, 4, 6, 0.75),
+			glyphPoint(t, app, s, 4, 6, 0.75),
 			richeditor.Click{Pos: 6, Over: 4, Clicks: 1, Mod: true},
 		},
 		{

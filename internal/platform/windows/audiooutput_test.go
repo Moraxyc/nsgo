@@ -3,11 +3,17 @@
 package windows
 
 import (
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 	"unsafe"
+
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/internal/driver"
+	"github.com/nsgo-dev/nsgo/internal/engine"
+	"github.com/nsgo-dev/nsgo/internal/syswait"
 )
 
 // TestWASAPIGUIDs verifies every WASAPI class and interface ID against Windows' CLSIDFromString using the canonical strings from mmdeviceapi.h, audioclient.h and ksmedia.h.
@@ -223,5 +229,17 @@ func TestWASAPIOutputBufferEventAndPosition1kHzStress(t *testing.T) {
 	}
 	if pollCount.Load() == 0 {
 		t.Fatal("Position() 1 kHz poller did not run")
+	}
+}
+
+// TestQuittingEndsTheWaitForAnAudioOutput checks that a window gives up on its outputs once its app is to end, whatever WASAPI does.
+func TestQuittingEndsTheWaitForAnAudioOutput(t *testing.T) {
+	eng := engine.Start(noopPlatform{}, func(*core.Scope) core.Node { return core.View{} }, engine.Options{})
+	eng.Close()
+	w := &window{}
+	w.engine = eng
+	o, err := w.OpenAudioOutput(driver.AudioOutputConfig{SampleRate: 48000, Channels: 2, Render: func([]float32) int { return 0 }})
+	if o != nil || !errors.Is(err, syswait.ErrQuitting) {
+		t.Fatalf("OpenAudioOutput = %v, %v, want it to end with the app", o, err)
 	}
 }

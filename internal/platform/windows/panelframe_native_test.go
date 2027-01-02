@@ -3,6 +3,7 @@
 package windows
 
 import (
+	"math"
 	"syscall"
 	"testing"
 	"time"
@@ -15,12 +16,18 @@ import (
 
 func openNativeFramePanel(t *testing.T, dock core.PanelDock, content func(*core.Scope) core.Node) (uintptr, *window, *testOpen) {
 	t.Helper()
+	return openNativePanel(t, core.PanelOptions{Width: 160, Height: 100, NoActivate: true, Dock: dock}, content)
+}
+
+// openNativePanel opens an app whose one panel, of opts, shows.
+func openNativePanel(t *testing.T, opts core.PanelOptions, content func(*core.Scope) core.Node) (uintptr, *window, *testOpen) {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("opens a native panel")
 	}
 	test := &testOpen{ready: make(chan *window, 1), options: testhost.Options{Environment: testhost.EnvironmentPin{Full: &driver.Environment{}}}}
 	root := startAppWith(t, core.AppRoot(func(cx *core.Scope) {
-		cx.OpenPanel(core.PanelOptions{Width: 160, Height: 100, NoActivate: true, Dock: dock}, content)
+		cx.OpenPanel(opts, content)
 	}), Options{Title: "nsgo-native-" + t.Name(), Width: 300, Height: 200, Hidden: true, test: test})
 	var panel *window
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
@@ -190,6 +197,88 @@ func TestPanelFrameAnimationRepicksStationaryHover(t *testing.T) {
 			t.Fatalf("no hover event, want %q", want)
 		}
 	}
+}
+
+// TestPanelPlacedInMotionTakesItsRequestedSize places a panel again before its motion ends, with the frames under the test's control: it has the size it was going to at once (#7379).
+func TestPanelPlacedInMotionTakesItsRequestedSize(t *testing.T) {
+	const width, height = driver.Points(280), driver.Points(150)
+	motion := func(t *testing.T, panel *window) {
+		t.Helper()
+		initial := nativePanelRect(t, panel)
+		panel.windowCommand(&driver.WindowCommand{Action: driver.WindowSetFrame,
+			Frame: driver.WindowFrame{Width: width, Height: height, Animated: true}})
+		panel.stepPanelFrame(time.Now().Add(40 * time.Millisecond))
+		if got := nativePanelRect(t, panel); got.Right-got.Left <= initial.Right-initial.Left || got.Right-got.Left >= panel.px(width) {
+			t.Errorf("the panel is not in motion: %+v from %+v", got, initial)
+		}
+	}
+	placed := func(t *testing.T, panel *window) rect {
+		t.Helper()
+		got := nativePanelRect(t, panel)
+		if got.Right-got.Left != panel.px(width) || got.Bottom-got.Top != panel.px(height) {
+			t.Errorf("native frame = %+v, want %v by %v points at scale %v", got, width, height, panel.scale)
+		}
+		if panel.panelMotion.Active() {
+			t.Error("placing the panel left its motion running")
+		}
+		return got
+	}
+	blank := func(*core.Scope) core.Node { return core.View{} }
+	t.Run("displays change", func(t *testing.T) {
+		root, panel, _ := openNativeFramePanel(t, core.PanelDock{Edge: core.PlaceRight, Margin: 10}, blank)
+		onMain(t, root, func(*window) {
+			edge := nativePanelRect(t, panel).Right
+			motion(t, panel)
+			panel.env.Displays = nil
+			panel.updateEnvironment()
+			if got := placed(t, panel); got.Right != edge {
+				t.Errorf("docked frame = %+v, want its right edge at %d", got, edge)
+			}
+		})
+	})
+	t.Run("anchor", func(t *testing.T) {
+		root, panel, _ := openNativeFramePanel(t, core.PanelDock{}, blank)
+		onMain(t, root, func(*window) {
+			motion(t, panel)
+			panel.windowCommand(&driver.WindowCommand{Action: driver.WindowSetAnchor, Placement: driver.WindowPlaceBottom,
+				AnchorBounds: driver.Bounds{Origin: driver.Point{X: 300, Y: 200}, Size: driver.Size{Width: 40, Height: 20}}})
+			placed(t, panel)
+		})
+	})
+	t.Run("show", func(t *testing.T) {
+		root, panel, _ := openNativeFramePanel(t, core.PanelDock{}, blank)
+		onMain(t, root, func(*window) {
+			motion(t, panel)
+			panel.windowCommand(&driver.WindowCommand{Action: driver.WindowShow})
+			placed(t, panel)
+		})
+	})
+	t.Run("show in its frame", func(t *testing.T) {
+		root, panel, _ := openNativeFramePanel(t, core.PanelDock{}, blank)
+		onMain(t, root, func(*window) {
+			panel.panelFramed = true
+			motion(t, panel)
+			panel.windowCommand(&driver.WindowCommand{Action: driver.WindowShow})
+			// Nothing places it elsewhere, so it goes on to its frame.
+			panel.stepPanelFrame(time.Now().Add(time.Second))
+			placed(t, panel)
+		})
+	})
+	t.Run("scale changes", func(t *testing.T) {
+		root, panel, _ := openNativeFramePanel(t, core.PanelDock{}, blank)
+		onMain(t, root, func(*window) {
+			motion(t, panel)
+			shown, before := nativePanelRect(t, panel), panel.scale
+			dpi := uintptr(math.Round(before*96)) + 48
+			grow := func(v int32) int32 { return int32(math.Round(float64(v) * float64(dpi) / 96 / before)) }
+			suggested := rect{shown.Left, shown.Top, shown.Left + grow(shown.Right-shown.Left), shown.Top + grow(shown.Bottom-shown.Top)}
+			sendMessage.Call(panel.hwnd, wmDPIChanged, dpi|dpi<<16, uintptr(unsafe.Pointer(&suggested)))
+			if panel.scale == before {
+				t.Errorf("the panel kept its scale %v", before)
+			}
+			placed(t, panel)
+		})
+	})
 }
 
 func TestDockedPanelFrameAnimationKeepsItsNativeEdge(t *testing.T) {

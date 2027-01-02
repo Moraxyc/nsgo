@@ -328,12 +328,6 @@ func (s *surface) applyAnimatedAt(at time.Duration) bool {
 	return changed
 }
 
-// layoutBatch is what a batch with a layout animation tracks.
-type layoutBatch struct {
-	anim    *driver.LayoutAnimation
-	created map[driver.NodeID]bool
-}
-
 // timing returns the Web Animations timing of a layout transition: its
 // curve, a spring sampled into CSS's linear() easing.
 func timing(tr *driver.LayoutTransition) map[string]any {
@@ -381,11 +375,18 @@ func (s *surface) computedBounds(v *view) driver.Bounds {
 	}
 }
 
-// moveFrame animates v from where it shows to the item's frame, when the batch animates layout or the item carries a transition. It reports whether it placed v's frame itself (for physics springs driven on rAF).
-func (s *surface) moveFrame(v *view, it *driver.MountItem, lb *layoutBatch) bool {
+// moveFrame animates v from where it shows to the item's frame on the item's transition, or turns the motion it is in toward it. It reports whether it placed v's frame itself (for physics springs driven on rAF).
+func (s *surface) moveFrame(v *view, it *driver.MountItem) bool {
 	tr := it.Transition()
-	if lb != nil && lb.anim.Update != nil && !lb.created[v.id] {
-		tr = lb.anim.Update
+	if tr == nil && it.Continues() {
+		if m := v.layoutMotion; m != nil {
+			m.Redirect(it.Frame)
+			v.place(m.Shown())
+			return true
+		}
+		if v.layoutAnim.Truthy() && s.redirectAnimation(v, it.Frame) {
+			return false // the frame is where it ends
+		}
 	}
 	if tr == nil || !v.framed {
 		if v.layoutMotion != nil {
@@ -443,16 +444,55 @@ func (s *surface) moveFrame(v *view, it *driver.MountItem, lb *layoutBatch) bool
 		v.layoutAnim.Call("cancel")
 	}
 	to := map[string]any{"left": webstyle.Px(f.Origin.X), "top": webstyle.Px(f.Origin.Y), "width": webstyle.Px(f.Size.Width), "height": webstyle.Px(f.Size.Height)}
-	v.layoutAnim = v.el.Call("animate", []any{from, to}, timing(tr))
+	v.layoutAnim, v.layoutOvershoots = v.el.Call("animate", []any{from, to}, timing(tr)), tr.Overshoots()
 	return false
 }
 
-// appear animates a view the batch created into view.
-func (s *surface) appear(v *view, lb *layoutBatch, parent driver.NodeID) {
-	if lb == nil || lb.anim.Create == nil || !lb.created[v.id] || lb.created[parent] {
+// redirectAnimation turns the Web Animation moving v's frame toward f on its own clock, as driver.LayoutMotion.Redirect does a motion, and reports whether it is still running.
+func (s *surface) redirectAnimation(v *view, f driver.Bounds) bool {
+	effect := v.layoutAnim.Get("effect")
+	progress := effect.Call("getComputedTiming").Get("progress")
+	if progress.IsNull() {
+		return false
+	}
+	p := progress.Float()
+	box := func(b driver.Bounds, offset float64) map[string]any {
+		return map[string]any{"offset": offset, "left": webstyle.Px(b.Origin.X), "top": webstyle.Px(b.Origin.Y), "width": webstyle.Px(b.Size.Width), "height": webstyle.Px(b.Size.Height)}
+	}
+	if p < 1-driver.RedirectRest && !v.layoutOvershoots {
+		// Keyframes are placed in the progress its easing gives, so the rest of the curve runs from here to f.
+		shown := s.computedBounds(v)
+		effect.Call("setKeyframes", []any{box(shown, 0), box(shown, max(p, 0)), box(f, 1)})
+		return true
+	}
+	// The change lands at once and the rest of the motion goes on.
+	was := effect.Call("getKeyframes")
+	n := was.Length()
+	number := func(k js.Value, prop string) driver.Points {
+		return driver.Points(js.Global().Call("parseFloat", k.Get(prop)).Float())
+	}
+	bounds := func(k js.Value) driver.Bounds {
+		return driver.Bounds{Origin: driver.Point{X: number(k, "left"), Y: number(k, "top")}, Size: driver.Size{Width: number(k, "width"), Height: number(k, "height")}}
+	}
+	end := bounds(was.Index(n - 1))
+	moved := make([]any, n)
+	for i := range n {
+		b := bounds(was.Index(i))
+		b.Origin.X += f.Origin.X - end.Origin.X
+		b.Origin.Y += f.Origin.Y - end.Origin.Y
+		b.Size.Width = max(b.Size.Width+f.Size.Width-end.Size.Width, 0)
+		b.Size.Height = max(b.Size.Height+f.Size.Height-end.Size.Height, 0)
+		moved[i] = box(b, was.Index(i).Get("computedOffset").Float())
+	}
+	effect.Call("setKeyframes", moved)
+	return true
+}
+
+// appear animates v, the top of a subtree the batch added, into view on tr.
+func (s *surface) appear(v *view, tr *driver.LayoutTransition) {
+	if tr == nil {
 		return
 	}
-	tr := lb.anim.Create
 	from := map[string]any{"opacity": 0}
 	if tr.Property == driver.LayoutScale {
 		from = map[string]any{"scale": "0"}
@@ -460,12 +500,9 @@ func (s *surface) appear(v *view, lb *layoutBatch, parent driver.NodeID) {
 	v.appearAnim = v.el.Call("animate", []any{from, map[string]any{}}, timing(tr))
 }
 
-// match moves v, which the batch created, from where old, which it
-// deletes, shows, on the batch's Update rather than appearing, and hides
-// old at once (driver.ItemMatch). Both rectangles are the page's, so the
-// difference between them carries v's frame to where old shows.
-func (s *surface) match(v, old *view, lb *layoutBatch) {
-	if lb == nil || lb.anim.Update == nil || old == nil || !v.framed || !old.el.Get("isConnected").Bool() ||
+// match moves v, which the batch created, from where old, which it deletes, shows, on tr rather than appearing, and hides old at once (driver.ItemMatch). Both rectangles are the page's, so the difference between them carries v's frame to where old shows.
+func (s *surface) match(v, old *view, tr *driver.LayoutTransition) {
+	if tr == nil || old == nil || !v.framed || !old.el.Get("isConnected").Bool() ||
 		!v.el.Get("isConnected").Bool() {
 		return
 	}
@@ -485,13 +522,13 @@ func (s *surface) match(v, old *view, lb *layoutBatch) {
 		v.layoutAnim.Call("cancel")
 		v.layoutAnim = js.Undefined()
 	}
-	if lb.anim.Update.Curve == driver.LayoutSpring {
+	if tr.Curve == driver.LayoutSpring {
 		fromBounds := driver.Bounds{
 			Origin: driver.Point{X: f.Origin.X + dx, Y: f.Origin.Y + dy},
 			Size:   driver.Size{Width: driver.Points(was.Get("width").Float()), Height: driver.Points(was.Get("height").Float())},
 		}
 		stamp := time.Duration(now() * float64(time.Millisecond))
-		lm := driver.StartLayoutMotion(fromBounds, f, *lb.anim.Update, stamp)
+		lm := driver.StartLayoutMotion(fromBounds, f, *tr, stamp)
 		v.layoutMotion = &lm
 		v.place(fromBounds)
 		if !v.layoutMotion.Done() {
@@ -505,14 +542,14 @@ func (s *surface) match(v, old *view, lb *layoutBatch) {
 		}
 		return
 	}
-	v.layoutAnim = v.el.Call("animate", []any{from, to}, timing(lb.anim.Update))
+	v.layoutAnim, v.layoutOvershoots = v.el.Call("animate", []any{from, to}, timing(tr)), tr.Overshoots()
 }
 
 // vanish keeps a deleted view's element where it is while it fades or
-// shrinks away, unless a view the batch deleted around it does, and its
-// classes until it is gone. It reports whether it kept it.
-func (s *surface) vanish(v *view, lb *layoutBatch) bool {
-	if lb == nil || lb.anim.Delete == nil || v.kind == driver.KindModal || !v.el.Get("parentElement").Truthy() {
+// shrinks away on tr or goes with a view the batch deleted around it, and
+// its classes until it is gone. It reports whether it kept it.
+func (s *surface) vanish(v *view, tr *driver.LayoutTransition) bool {
+	if tr == nil && len(s.ghosts) == 0 || v.kind == driver.KindModal || !v.el.Get("parentElement").Truthy() {
 		return false
 	}
 	if g := v.el.Call("closest", "[data-nsgo-ghost]"); g.Truthy() {
@@ -520,6 +557,9 @@ func (s *surface) vanish(v *view, lb *layoutBatch) bool {
 		id := g.Get("dataset").Get("nsgoGhost").String()
 		s.ghosts[id] = append(s.ghosts[id], v)
 		return true
+	}
+	if tr == nil {
+		return false
 	}
 	s.ghostID++
 	id := strconv.Itoa(s.ghostID)
@@ -531,7 +571,6 @@ func (s *surface) vanish(v *view, lb *layoutBatch) bool {
 	el.Get("dataset").Set("nsgoGhost", id)
 	el.Set("nsgoID", js.Undefined())
 	setStyle(el, map[string]string{"pointer-events": "none"})
-	tr := lb.anim.Delete
 	to := map[string]any{"opacity": 0}
 	if tr.Property == driver.LayoutScale {
 		to = map[string]any{"scale": "0"}
@@ -571,12 +610,14 @@ func (s *surface) configureNative(v *view, c *driver.NativeConfig) {
 		}
 		e := s.engine
 		id := v.id
-		v.component = factory(driver.NewNativeContext(
+		ctx := driver.NewNativeContext(
 			func(name string, data any) {
 				e.Dispatch(driver.Event{Kind: driver.EventNative, ID: id, Text: name, Data: data})
 			},
 			func(size driver.Size) { e.Dispatch(driver.Event{Kind: driver.EventNativeSize, ID: id, Size: size}) },
-		))
+		)
+		s.setNativeFocusBeside(ctx, id)
+		v.component = factory(ctx)
 		if v.component == nil {
 			return
 		}
@@ -598,7 +639,7 @@ func (s *surface) configureNative(v *view, c *driver.NativeConfig) {
 
 func (s *surface) listenFiles(ls *listeners) {
 	over := func(e js.Value) {
-		if !hasFiles(e) {
+		if !s.carriesFiles(e) {
 			return
 		}
 		v := s.dropView(e.Get("target"))
@@ -621,12 +662,15 @@ func (s *surface) listenFiles(ls *listeners) {
 	ls.on(s.host, "drop", func(e js.Value) {
 		v := s.dropView(e.Get("target"))
 		s.drag = nil
-		if v == nil || !hasFiles(e) {
+		if v == nil || !s.carriesFiles(e) {
 			return
 		}
 		e.Call("preventDefault")
 		files := e.Get("dataTransfer").Get("files")
 		var uris []string
+		if s.fileDrag != nil {
+			uris = append(uris, s.fileDrag.blobs...)
+		}
 		for i := range files.Length() {
 			uris = append(uris, droppedURL(files.Index(i)))
 		}
@@ -646,7 +690,11 @@ func (s *surface) listenViewDrags(ls *listeners) {
 	ls.on(s.host, "dragstart", func(e js.Value) {
 		for el := e.Get("target"); el.Truthy() && !el.Equal(s.host); el = el.Get("parentElement") {
 			v := s.viewOf(el)
-			if v == nil || !v.events.Has(driver.EventViewDrag) || v.disabled {
+			if v == nil || v.disabled {
+				continue
+			}
+			value, files := v.events.Has(driver.EventViewDrag), v.dragsFiles()
+			if !value && !files {
 				continue
 			}
 			dt := e.Get("dataTransfer")
@@ -654,8 +702,15 @@ func (s *surface) listenViewDrags(ls *listeners) {
 				return
 			}
 			dt.Call("clearData")
+			if files {
+				s.beginFileDrag(v, dt)
+				dt.Set("effectAllowed", "copy")
+			}
+			if !value {
+				return
+			}
 			dt.Call("setData", "application/x-nsgo-view", "1")
-			dt.Set("effectAllowed", "move")
+			dt.Set("effectAllowed", map[bool]string{false: "move", true: "copyMove"}[files])
 			blank := s.doc.Call("createElement", "canvas")
 			blank.Set("width", 1)
 			blank.Set("height", 1)
@@ -664,7 +719,8 @@ func (s *surface) listenViewDrags(ls *listeners) {
 			report(e, driver.GestureBegan)
 			return
 		}
-		if s.followsDrag(e.Get("target")) {
+		// A disabled view's element stays draggable.
+		if v := s.viewOf(e.Get("target")); v != nil && v.draggable() || s.followsDrag(e.Get("target")) {
 			e.Call("preventDefault")
 		}
 	})
@@ -693,6 +749,9 @@ func (s *surface) listenViewDrags(ls *listeners) {
 		source = nil
 	})
 	ls.on(s.host, "dragend", func(e js.Value) {
+		if s.fileDrag != nil {
+			s.endFileDrag(e.Get("dataTransfer").Get("dropEffect").String())
+		}
 		if source != nil {
 			report(e, driver.GestureCancelled)
 			source = nil

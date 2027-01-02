@@ -36,6 +36,7 @@ type Source struct {
 type Track struct {
 	cancel   context.CancelFunc
 	queue    chan []float32
+	free     chan []float32
 	complete atomic.Bool
 	closed   atomic.Bool
 	failure  atomic.Pointer[error]
@@ -46,6 +47,8 @@ type Track struct {
 	start, length, consumed int64
 	gain                    float32
 	data                    []float32
+	block                   []float32
+	hasEntered              bool
 }
 
 // Prepare starts opening and reading source away from the render thread.
@@ -69,9 +72,11 @@ func Prepare(ctx context.Context, source Source, startFrame int64) (*Track, erro
 		source.Gain = 1
 	}
 	ctx, cancel := context.WithCancel(ctx)
+	slots := (source.BufferFrames + blockFrames - 1) / blockFrames
 	t := &Track{
 		cancel: cancel,
-		queue:  make(chan []float32, (source.BufferFrames+blockFrames-1)/blockFrames),
+		queue:  make(chan []float32, slots),
+		free:   make(chan []float32, slots+2),
 		start:  startFrame,
 		length: max(0, source.Frames-startFrame),
 		gain:   source.Gain,
@@ -134,7 +139,18 @@ func (t *Track) read(ctx context.Context, source Source) {
 				return
 			}
 		}
-		block := make([]float32, frames*2)
+		need := int(frames * 2)
+		var block []float32
+		select {
+		case recycled := <-t.free:
+			if cap(recycled) >= need {
+				block = recycled[:need]
+			}
+		default:
+		}
+		if block == nil {
+			block = make([]float32, need)
+		}
 		n, err := reader.ReadFrames(block)
 		if n < 0 || int64(n) > frames || (n == 0 && err == nil) {
 			err := errors.New("audio sequence: decoder returned an invalid frame count")
@@ -172,8 +188,17 @@ func (t *Track) available() bool {
 
 func (t *Track) hasBuffered() bool {
 	if len(t.data) == 0 {
+		if t.block != nil && t.free != nil {
+			select {
+			case t.free <- t.block:
+			default:
+			}
+			t.block = nil
+		}
 		select {
-		case t.data = <-t.queue:
+		case b := <-t.queue:
+			t.data = b
+			t.block = b[:cap(b)]
 		default:
 			return false
 		}

@@ -5,8 +5,6 @@ package linux
 import (
 	"context"
 	"fmt"
-	"os"
-	"os/exec"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -20,55 +18,9 @@ func TestLinuxSessionEndForcesQuit(t *testing.T) {
 	if testing.Short() {
 		t.Skip("opens a GTK window")
 	}
-	const child = "NSGO_TEST_LINUX_QUIT_PORTAL"
-	if os.Getenv(child) == "" {
-		if _, err := exec.LookPath("dbus-run-session"); err != nil {
-			t.Skip("dbus-run-session is needed for a private test bus")
-		}
-		ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
-		defer cancel()
-		// Run the private session bus without <standard_session_servicedirs/> so
-		// GTK's startup portal queries cannot D-Bus-activate the host's
-		// xdg-desktop-portal and steal org.freedesktop.portal.Desktop before the
-		// test claims it.
-		busConf := t.TempDir() + "/session.conf"
-		const confXML = `<busconfig>
-  <type>session</type>
-  <listen>unix:tmpdir=/tmp</listen>
-  <policy context="default">
-    <allow send_destination="*" eavesdrop="true"/>
-    <allow eavesdrop="true"/>
-    <allow own="*"/>
-  </policy>
-</busconfig>
-`
-		if err := os.WriteFile(busConf, []byte(confXML), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		cmd := exec.CommandContext(ctx, "dbus-run-session", "--config-file="+busConf, "--", os.Args[0], "-test.run=^"+t.Name()+"$", "-test.timeout=35s", "-test.v")
-		cmd.Env = append(os.Environ(), child+"=1")
-		// Services activated on the test bus can outlive dbus-run-session.
-		// Write to a file so an inherited descriptor cannot hold up Wait.
-		log, err := os.CreateTemp(t.TempDir(), "session-*.log")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer log.Close()
-		cmd.Stdout, cmd.Stderr = log, log
-		runErr := cmd.Run()
-		out, err := os.ReadFile(log.Name())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if runErr != nil {
-			t.Fatalf("%v\n%s", runErr, out)
-		}
-		if testing.Verbose() {
-			t.Logf("%s", out)
-		}
+	if !onPrivateBus(t) {
 		return
 	}
-
 	const xml = `<node><interface name="org.freedesktop.portal.Inhibit">
 		<method name="CreateMonitor"><arg type="s" direction="in"/><arg type="a{sv}" direction="in"/><arg type="o" direction="out"/></method>
 		<method name="QueryEndResponse"><arg type="o" direction="in"/></method>

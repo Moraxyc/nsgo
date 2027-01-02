@@ -11,7 +11,7 @@ order: 55
 nsgo dev
 ```
 
-`dev` uygulamayı derler ve açar; her kaydettiğinizde yeniden derler ve yeniden başlatır. Bir oturum içinde pencere yerini, gezinme yığınları sayfalarını korur; `core.DevKeep` diğer durumları yeniden başlatmalar arasında korur.
+`dev` uygulamayı derler ve açar; her kaydettiğinizde yeniden derler ve yeniden başlatır. Bir oturum içinde pencere boyutunu, tam ekranını ve Wayland dışında yerini, gezinme yığınları sayfalarını korur; `core.DevKeep` diğer durumları yeniden başlatmalar arasında korur.
 
 `-target` ile başka yerde çalıştırın ve `-device` ile bir cihaz seçin:
 
@@ -103,7 +103,7 @@ nsgo dev -target web -preview ./components
 
 Başarısız bir derleme veya çizim sırasındaki bir panic, kopyalama ve yeniden derleme düğmeleriyle uygulamanın üzerinde gösterilir. Command+R (başka yerlerde Control+R) her an yeniden derler. `log.Print` çıktısı terminalde görünür.
 
-`nsgo check` uygulamayı denetler; `-target all` bir Mac'ten her platformu denetler.
+`nsgo check` uygulamayı denetler, katalogları kontrol eder, bilinmeyen statik Tailwind sınıfları için uyarı verir ve kod `nsgo.yaml` içinde bildirilen (veya `-target` ile verilen) bir hedefte desteklenmiyor ya da kısmen destekleniyor olarak işaretlenmiş bir NSGo API'sini korumasız kullandığında uyarır; kasıtlı kullanımları Go derleme etiketleri, çalışma zamanı kontrolleri (`cx.Env().HasWebView()`, `desktop.IsAvailable(cx)`, `cx.Env().OS()`, `runtime.GOOS` veya `core.Show` gibi) ya da `// nsgo:allow-capability` yorumu ile koruyun. Bayraklarından önceki birden fazla yol (her biri bir dizin veya `dir/...` ağacı) aynı modülü paylaşıyorsa birlikte, aksi hâlde sırayla denetlenir. `-target all` bir Mac'ten her platformu denetler; `-format json` ise ilerleme satırlarını stderr'de tutarken tüm hata ve uyarıları stdout'a tek bir JSON belgesi (`version`, `ok`, `root`, `errors`, `warnings`, `diagnostics`) olarak yazar.
 
 ### Paketlenmiş Apple uygulamalarının günlükleri
 

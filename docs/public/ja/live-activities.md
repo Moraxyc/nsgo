@@ -13,6 +13,7 @@ order: 75
 live_activities:
   enabled: true
   # frequent_updates: true   # iOS: ユーザーが許可した範囲で、システムの更新予算より多くの更新を行う
+  # push: false              # iOS: アクティビティをアプリだけが更新し、サーバーからプッシュしない場合。nsgo sign がプッシュ通知の機能を求めなくなる
 ```
 
 ## 開始、更新、終了
@@ -38,7 +39,7 @@ a.End(nil, widget.DismissAt(time.Now().Add(2*time.Hour)))
 
 ## 表示されるもの
 
-どちらのプラットフォームも、タイトル、本文、状態かタイマー、進捗、最大 3 つのアクション、色合いを表示します。iOS では `widget` のビューでロック画面と Dynamic Island の各部分を置き換えられます。
+どちらのプラットフォームも、タイトル、本文、状態かタイマー、進捗、最大 3 つのアクション、色合いを表示します。Android は `Symbol` の代わりにアプリのアイコンを表示し、アクションにはアイコンを付けません。iOS では `widget` のビューでロック画面と Dynamic Island の各部分を置き換えられます。
 
 ```go
 widget.ActivityContent{

@@ -431,6 +431,32 @@ func TestBuildSigningProfileFlags(t *testing.T) {
 	}
 }
 
+// TestBuildFlagsClearSigningFiles gives each flag that names a signing file an empty value.
+func TestBuildFlagsClearSigningFiles(t *testing.T) {
+	p := &project{Dir: t.TempDir()}
+	files := map[string]*string{
+		"profile": &p.Sign.Profile, "watch-profile": &p.Sign.WatchProfile, "widgets-profile": &p.Sign.WidgetsProfile, "share-profile": &p.Sign.ShareProfile,
+		"clip-profile": &p.Sign.ClipProfile, "quicklook-profile": &p.Sign.QuickLookProfile, "quicklook-thumbnail-profile": &p.Sign.QuickLookThumbnailProfile,
+		"keyboard-profile": &p.Sign.KeyboardProfile, "macos-profile": &p.Sign.MacOSProfile, "keystore": &p.Sign.Keystore, "certificate": &p.Sign.Certificate,
+	}
+	var args []string
+	for name, value := range files {
+		*value = filepath.Join(p.Dir, name)
+		args = append(args, "-"+name, "")
+	}
+	fs := flag.NewFlagSet("build", flag.ContinueOnError)
+	f := bindBuildFlags(fs)
+	if err := fs.Parse(args); err != nil {
+		t.Fatal(err)
+	}
+	f.sign.apply(p)
+	for name, value := range files {
+		if *value != "" {
+			t.Errorf("an empty -%s names %q", name, *value)
+		}
+	}
+}
+
 func TestBuildFlagsLdflags(t *testing.T) {
 	fs := flag.NewFlagSet("build", flag.ContinueOnError)
 	f := bindBuildFlags(fs)

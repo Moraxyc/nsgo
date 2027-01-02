@@ -34,6 +34,25 @@ nsgo dev -lang en-XA
 
 任何构建也接受 `--nsgo-lang=en-XA`。
 
+## 应用运行之前
+
+`core.SystemLocale()` 不需要 `Scope` 就能返回用户的区域设置，也就是 `cx.Env().Locale()` 启动时的标签。这样，`main` 里处理的命令行，或启动失败时显示的错误，与窗口使用同一种语言：
+
+```go
+func main() {
+	if len(os.Args) > 1 {
+		fmt.Println(locales.In(core.SystemLocale()).Usage())
+		return
+	}
+	nsgo.Run(app)
+}
+```
+
+- 它不打开窗口，在从不调用 `nsgo.Run` 的进程里也能用。
+- 在 macOS 上，从应用包内运行命令（如 `MyApp.app/Contents/MacOS/myapp`）时，它采用用户在系统设置里为这个应用选的语言。
+- 在 Android、HarmonyOS 和小程序上返回空字符串，因为这些平台的运行时在应用运行后才告知区域设置。`In("")` 使用目录的源语言。
+- 它不理会 `cx.SetLocale` 和 `--nsgo-lang`；在运行中的应用里请读 `cx.Env().Locale()`。
+
 ## 星期、时间与单位
 
 `i18n.Regional(cx)` 给出用户的每周第一天、12 或 24 小时制和单位。日期选择器和时间字段跟随它。`i18n.RegionalOf(lang)` 给出某种语言的默认值，以及构建日历用的月份和星期名称。

@@ -56,6 +56,7 @@ func NewContentLayer(
 	}
 	if drawing != nil {
 		StretchCanvas(layer, drawing)
+		FormatCanvas(layer, nil, drawing)
 	}
 	MsgSetFloat64(layer, selLayerZPosition, z)
 	MsgRect(layer, selLayerFrame, frame)

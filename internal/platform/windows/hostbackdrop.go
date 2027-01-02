@@ -50,6 +50,9 @@ const (
 	roundedRectSetOffset                    = 9  // ICompositionRoundedRectangleGeometry
 	roundedRectSetSize                      = 11 // ICompositionRoundedRectangleGeometry
 
+	capabilitiesInteropGetForWindow = 6 // ICompositionCapabilitiesInteropFactory
+	capabilitiesAreEffectsFast      = 7 // ICompositionCapabilities
+
 	dqTypeThreadCurrent = 2 // DQTYPE_THREAD_CURRENT
 	dqtatComNone        = 0 // DQTAT_COM_NONE
 )
@@ -57,6 +60,7 @@ const (
 var (
 	coreMessaging                     = syscall.NewLazyDLL("CoreMessaging.dll")
 	createDispatcherQueueController   = coreMessaging.NewProc("CreateDispatcherQueueController")
+	iidCompositionCapabilitiesInterop = parseGUID("2c9db356-e70d-4642-8298-bc4aa5b4865c")
 	iidCompositor                     = parseGUID("b403ca50-7f8c-4e83-985f-cc45060036d8")
 	iidCompositor3                    = parseGUID("c9dd8ef0-6eb1-4e3c-a658-675d9c64d4ab")
 	iidCompositor5                    = parseGUID("48ea31ad-7fcd-4076-a79c-90cc4b852c9b")
@@ -75,6 +79,44 @@ var (
 // hostBackdrops reports whether a window's own composition can show the
 // host backdrop brush: Windows 11 and later.
 func hostBackdrops() bool { return windowsBuild() >= hostBackdropBuild }
+
+// popupMaterials reports whether the host backdrop brush shows a blur in
+// w's popups now. DWM draws it solid dark, whatever the appearance, where
+// it does not blur: with transparency effects off, in high contrast, while
+// the battery saver is on, and without a GPU fast enough, as in a virtual
+// machine. Tests replace it.
+var popupMaterials = func(w *window) bool {
+	return hostBackdrops() &&
+		blursBackdrops(regDWORD(personalizeRegPath, "EnableTransparency", 1) != 0, highContrastEnabled(), lowPowerMode()) &&
+		effectsFast(w.hwnd)
+}
+
+// fastEffects caches effectsFast until the displays change.
+var fastEffects struct{ known, fast bool }
+
+// effectsFast reports whether the compositor draws effects such as blurs on
+// hwnd's display at speed, as CompositionCapabilities has it: false on the
+// software renderer and in remote sessions.
+func effectsFast(hwnd uintptr) bool {
+	c := &fastEffects
+	if c.known || hwnd == 0 {
+		return c.fast
+	}
+	c.known = true
+	factory := activationFactory("Windows.UI.Composition.CompositionCapabilities", &iidCompositionCapabilitiesInterop)
+	if factory == nil {
+		return false
+	}
+	defer factory.release()
+	var capabilities *comObject
+	if failed(factory.call(capabilitiesInteropGetForWindow, hwnd, uintptr(unsafe.Pointer(&capabilities)))) || capabilities == nil {
+		return false
+	}
+	defer capabilities.release()
+	var fast byte
+	c.fast = !failed(capabilities.call(capabilitiesAreEffectsFast, uintptr(unsafe.Pointer(&fast)))) && fast != 0
+	return c.fast
+}
 
 // drawsMaterial reports whether s asks for a system material behind the
 // view: a backdrop blur with a material other than BackdropUltraThin, as

@@ -85,6 +85,10 @@ type List struct {
 	// dragging away cancels the motion, and Env.ReduceMotion keeps
 	// following immediate.
 	AnimateFollowEnd bool
+	// FollowEnd, when set, dynamically enables or pauses end-following for
+	// ListAlignEnd / MaintainVisibleContentPosition (e.g. pausing auto-follow
+	// while viewing an older focused slice that paginates forward at its end).
+	FollowEnd func() bool
 	// Gap separates rows, ColumnGap columns; the style's padding is the
 	// content's.
 	Gap       Points
@@ -107,6 +111,13 @@ type List struct {
 	// headers' offset follows in place of StickyHeaderOffset, as a header
 	// above the list hides and shows.
 	StickyHeaderOffsetValue AnimatedNode
+	// StickySpans returns sorted, non-overlapping inclusive row ranges
+	// [Start..End] that each get a StickyAccessory cell placed over
+	// Start..End above the regular rows (single-column, non-inverted).
+	// Position: Sticky descendants inside StickyAccessory travel across
+	// the full span [Start..End] natively on every platform.
+	StickySpans     func() []ListSpan
+	StickyAccessory func(cx *Scope, row ListRow) Node
 	// InitialScrollIndex is the row the list starts scrolled to.
 	InitialScrollIndex int
 	// OnViewableItemsChange receives the viewable rows when they change,
@@ -212,6 +223,11 @@ type ListPosition struct {
 	Offset Points
 }
 
+// ListSpan is an inclusive row range [Start..End] for List.StickySpans.
+type ListSpan struct {
+	Start, End int
+}
+
 // ListPosition reads where the element, a List, has its viewport start
 // among its rows after the last commit, from the list's own row
 // positions: ScrollToIndexAt(p.Index, 0, -p.Offset, false) brings a list
@@ -223,6 +239,24 @@ func (r *Ref) ListPosition() (ListPosition, bool) {
 	}
 	i, off, ok := r.n.list.st.position()
 	return ListPosition{Index: i, Offset: off}, ok
+}
+
+// ListItemRange reports row index's start offset and extent in content
+// coordinates along the list's scroll axis, from the list's own row layout
+// (using measured sizes where known, else EstimatedSize). It works even when
+// row index is currently recycled outside the rendered window; false for an
+// out-of-range index or a Ref that is not a List.
+func (r *Ref) ListItemRange(index int) (start, size Points, ok bool) {
+	if r == nil || r.n == nil || r.n.deleted || r.n.list == nil {
+		return 0, 0, false
+	}
+	st := &r.n.list.st
+	if index < 0 || index >= st.count {
+		return 0, 0, false
+	}
+	size = st.rowExtent(index)
+	start = st.toContent(st.itemAt(index), size)
+	return start, size, true
 }
 
 // ViewabilityConfig is when a row counts as viewable. Without a
@@ -315,7 +349,13 @@ type listNode struct {
 	reordered bool
 	order     []NodeID
 	rowBuf    []*listCell // inTreeOrder's
-	cmds      []listCommand
+	// spans and spanCells back List.StickySpans / List.StickyAccessory.
+	spans         []ListSpan
+	spanCells     map[int]*listCell
+	nextSpanCells map[int]*listCell
+	freeSpans     []*listCell
+	activeSpans   [2]int
+	cmds          []listCommand
 	// keyScrolls holds the indices in cmds of queued keyboard document keys
 	// so a relative scroll key before updateList cancels them.
 	keyScrolls []int
@@ -339,6 +379,8 @@ type listNode struct {
 	reusedInPass   int
 	newCellNodes   uint64
 	reuseWarned    bool
+	// sized is true once the list had its estimated length (updateList).
+	sized bool
 	// followTo is the pending ItemScrollTo placed on view.scroll.to by
 	// anchorEndStep in the current commit, tracked by pointer so clearing or
 	// updating it never clobbers a child ListViewportParent list's outerTo.
@@ -438,7 +480,8 @@ type listCommand struct {
 func (t *Tree) mountList(cx *Scope, parent *node, l List) {
 	t.updateListsFn = t.updateLists
 	t.flushListsFn = t.flushLists
-	ln := &listNode{spec: listSpec(l), owner: cx, byIndex: map[int]*listCell{}, loadAt: -1, loadAtStart: -1, st: newListState(),
+	ln := &listNode{spec: listSpec(l), owner: cx, byIndex: map[int]*listCell{}, spanCells: map[int]*listCell{},
+		activeSpans: [2]int{-1, -1}, loadAt: -1, loadAtStart: -1, st: newListState(),
 		viewable: [2]int{-1, -1}, latest: [2]int{-1, -1}}
 	if ln.spec.EstimatedSize <= 0 {
 		ln.spec.EstimatedSize = 50
@@ -542,6 +585,23 @@ func (t *Tree) mountList(cx *Scope, parent *node, l List) {
 			t.relayout(v)
 		})
 	}
+	if f := l.FollowEnd; f != nil {
+		cx.renderEffect(func() {
+			paused := !f()
+			if st.followPaused != paused {
+				st.followPaused = paused
+				if paused {
+					st.cancelFollowAnim()
+				}
+			}
+		})
+	}
+	if f := l.StickySpans; f != nil && l.StickyAccessory != nil {
+		cx.renderEffect(func() {
+			ln.setSpans(f())
+			t.relayout(v)
+		})
+	}
 	ln.guard = newComputation(cx.current(), renderEffect, nil)
 	ln.guard.effect = func() {
 		n := max(l.Count(), 0)
@@ -605,6 +665,40 @@ func (t *Tree) spliceList(ln *listNode, at, removed, inserted int, kept keptInde
 	clear(cells)
 	ln.nextByIndex = cells
 	ln.reordered = true
+	if len(ln.spanCells) > 0 {
+		scells := ln.spanCells
+		snext := ln.nextSpanCells
+		if snext == nil {
+			snext = make(map[int]*listCell, len(scells))
+		} else {
+			clear(snext)
+		}
+		ln.spanCells = snext
+		for i, c := range scells {
+			var to int
+			var stays bool
+			switch {
+			case i < at:
+				to, stays = i, true
+			case i >= at+removed:
+				to, stays = i-removed+inserted, true
+			default:
+				to, stays = kept.get(i)
+			}
+			if !stays {
+				ln.spareSpan(c)
+				continue
+			}
+			if to != i {
+				c.index = to
+				c.pos.index.Set(to)
+			}
+			ln.spanCells[to] = c
+		}
+		clear(scells)
+		ln.nextSpanCells = scells
+		ln.activeSpans = [2]int{-1, -1}
+	}
 	ln.loadAt = -1
 }
 
@@ -703,7 +797,9 @@ func (ln *listNode) takeFree(rt any) *listCell {
 
 // reuse makes spare cell c show row i, running what waited in it with i in one batch.
 func (ln *listNode) reuse(c *listCell, i int) {
-	c.node.ownExtra().cellRecycle++
+	x := c.node.ownExtra()
+	x.cellRecycle++
+	x.reusedIn = c.scope.tree().commits
 	c.scope.Batch(func() {
 		c.scope.rt.unpark(c.scope.park)
 		c.scope.park.spare.Set(false)
@@ -723,6 +819,70 @@ func (ln *listNode) freeFrom(count int) {
 	if s := &ln.owner.tree().focusStart; s.list == ln {
 		s.row = min(s.row, count)
 	}
+	for i, c := range ln.spanCells {
+		if i >= count {
+			delete(ln.spanCells, i)
+			ln.spareSpan(c)
+		}
+	}
+	if len(ln.spans) > 0 {
+		ln.activeSpans = [2]int{-1, -1}
+	}
+}
+
+func (ln *listNode) setSpans(in []ListSpan) {
+	ln.spans = ln.spans[:0]
+	for _, sp := range in {
+		if sp.Start >= 0 && sp.End >= sp.Start {
+			ln.spans = append(ln.spans, sp)
+		}
+	}
+	ln.activeSpans = [2]int{-1, -1}
+}
+
+func (ln *listNode) spanWindow(first, last int, ok bool) (lo, hi int) {
+	if !ok || ln.spec.StickyAccessory == nil || ln.st.columns != 1 || ln.st.inverted || len(ln.spans) == 0 || ln.st.count == 0 {
+		return 0, 0
+	}
+	// Binary search for the first span with End >= first.
+	l, r := 0, len(ln.spans)
+	for l < r {
+		m := int(uint(l+r) >> 1)
+		if ln.spans[m].End < first {
+			l = m + 1
+		} else {
+			r = m
+		}
+	}
+	lo = l
+	hi = lo
+	for hi < len(ln.spans) && ln.spans[hi].Start <= last && ln.spans[hi].Start < ln.st.count {
+		hi++
+	}
+	return lo, hi
+}
+
+func (ln *listNode) spareSpan(c *listCell) {
+	c.node.ownExtra().cellRecycle++
+	c.scope.Batch(func() {
+		c.scope.rt.park(c.scope.park)
+		c.scope.park.spare.Set(true)
+	})
+	t := c.scope.tree()
+	t.anim.suspend(c.scope)
+	t.blurSpared(ln, c)
+	ln.freeSpans = append(ln.freeSpans, c)
+}
+
+func (ln *listNode) takeFreeSpan() *listCell {
+	k := len(ln.freeSpans)
+	if k == 0 {
+		return nil
+	}
+	c := ln.freeSpans[k-1]
+	ln.freeSpans[k-1] = nil
+	ln.freeSpans = ln.freeSpans[:k-1]
+	return c
 }
 
 // main is the main-axis length of a size.
@@ -748,8 +908,7 @@ func (ln *listNode) along(d Points) Point {
 	return Point{Y: d}
 }
 
-// outerInput is where a parent-viewport list is in the view it scrolls
-// in.
+// outerInput is where a parent-viewport list, or a view whose Ref reads ParentViewport, is in the view it scrolls in.
 type outerInput struct {
 	view                   *node
 	start, offset          Points
@@ -758,17 +917,18 @@ type outerInput struct {
 	settled, scrolls, seen bool
 }
 
-// findOuter returns the view list n scrolls in: the nearest scroll view
-// on its axis around it, else the root, modal, overlay or screen it is
-// in, and the views between them.
-func (ln *listNode) findOuter() (*node, int) {
+// findOuter returns the view list n scrolls in: the nearest scroll view on its axis around it, else the root, modal, overlay or screen it is in, and the views between them.
+func (ln *listNode) findOuter() (*node, int) { return ln.view.findOuter(ln.spec.Horizontal) }
+
+// findOuter is listNode.findOuter for any view, on the axis given.
+func (n *node) findOuter(horizontal bool) (*node, int) {
 	depth := 0
-	for p := ln.view.parent; p != nil; p = p.parent {
+	for p := n.parent; p != nil; p = p.parent {
 		if p.kind == 0 {
 			continue
 		}
 		depth++
-		if p.scroll != nil && p.scroll.config.Horizontal == ln.spec.Horizontal {
+		if p.scroll != nil && p.scroll.config.Horizontal == horizontal {
 			return p, depth
 		}
 		if p.isRoot || p.hoist != nil || p.screen != nil || p.accessory != nil || p.pip != nil || p.attach != nil || p.parent == nil {
@@ -780,40 +940,56 @@ func (ln *listNode) findOuter() (*node, int) {
 
 // outer measures where a parent-viewport list is in its view.
 func (t *Tree) outer(ln *listNode) (outerInput, bool) {
-	o, _ := ln.findOuter()
-	if o == nil || ln.view.hidden || o.hidden {
+	in, ok := t.outerOf(ln.view, ln.spec.Horizontal)
+	b := ln.view.style.borders()
+	if ln.spec.Horizontal {
+		in.start += b.Left
+	} else {
+		in.start += b.Top
+	}
+	return in, ok
+}
+
+// outerOf measures where view v is in the view it scrolls in on the axis given.
+func (t *Tree) outerOf(v *node, horizontal bool) (outerInput, bool) {
+	main := func(p Point) Points {
+		if horizontal {
+			return p.X
+		}
+		return p.Y
+	}
+	o, _ := v.findOuter(horizontal)
+	if o == nil || v.hidden || o.hidden {
 		return outerInput{}, false
 	}
 	var start Points
-	for n := ln.view; n != o; n = n.parent {
+	for n := v; n != o; n = n.parent {
 		if n.kind != 0 {
-			start += ln.main(Size{Width: n.frame.Origin.X, Height: n.frame.Origin.Y})
+			start += main(n.frame.Origin)
 		}
 	}
-	b := ln.view.style.borders()
-	if ln.spec.Horizontal {
-		start += b.Left
-	} else {
-		start += b.Top
-	}
-	in := outerInput{view: o, start: start, viewport: ln.main(o.frame.Size), settled: true}
+	size := main(Point{X: o.frame.Size.Width, Y: o.frame.Size.Height})
+	in := outerInput{view: o, start: start, viewport: size, settled: true}
 	if sc := o.scroll; sc != nil {
 		in.scrolls = true
-		at := sc.main(sc.edgeOffset())
+		at, by := sc.main(sc.edgeOffset()), sc.main(sc.by)
 		if sc.keyScrollPending && !sc.keyScrollAnimated {
 			at = sc.main(sc.keyScrollTo)
 		} else if sc.to != nil && !sc.to.Animated {
 			at = sc.main(sc.to.Point)
+		} else if _, ok := sc.keyEdgeTarget(); !ok {
+			// edgeOffset has the anchoring in it.
+			by = 0
 		}
-		in.offset = at + sc.main(sc.by)
+		in.offset = at + by
 		if lo, hi, ok := t.scrollBounds(o); ok {
 			in.minOffset, in.maxOffset = lo, hi
 		} else {
-			in.maxOffset = max(ln.main(sc.content)-in.viewport, 0)
+			in.maxOffset = max(main(Point{X: sc.content.Width, Y: sc.content.Height})-in.viewport, 0)
 		}
 		in.settled = sc.settled()
 	} else {
-		in.maxOffset = max(ln.main(o.frame.Size)-in.viewport, 0)
+		in.maxOffset = max(size-in.viewport, 0)
 	}
 	return in, true
 }
@@ -836,18 +1012,20 @@ func (t *Tree) updateList(v *node) bool {
 			return false
 		}
 		outer = o
+		st.setKeyboard(t.keyboardRoom(o.view))
 		st.setOuter(o.start, o.offset, o.viewport, o.minOffset, o.maxOffset, o.settled, now)
 		if sc := o.view.scroll; sc != nil && !slices.Contains(sc.dependents, ln) {
 			sc.dependents = append(sc.dependents, ln)
 		}
 		ln.outer = o.view
 	} else if v.scroll != nil {
-		in := t.scrollInsets(v)
+		in, room := t.scrollInsets(v), t.keyboardRoom(v)
 		if ln.spec.Horizontal {
 			st.inset = [2]Points{in.Left, in.Right}
 		} else {
-			st.inset = [2]Points{in.Top, in.Bottom}
+			st.inset = [2]Points{in.Top, in.Bottom - room}
 		}
+		st.setKeyboard(room)
 	}
 	changed := false
 	ps, b := validEdges(v.style.Padding, false), v.style.borders()
@@ -858,6 +1036,15 @@ func (t *Tree) updateList(v *node) bool {
 	}
 	if st.rows.tree == nil {
 		st.rebuild()
+	}
+	// A list in its parent's viewport takes its estimated length before it binds rows. Until then what follows it on the page, such as another list, stands too far up and would bind rows that the next pass moves away.
+	if total := st.contentLen() - st.padStart - st.padEnd; st.parent && !ln.sized {
+		ln.sized = true
+		if ln.spacerLen() != total {
+			t.setSpacer(ln, total, ln.crossExtent)
+			t.relayout(ln.spacer)
+			return true
+		}
 	}
 
 	// Rows and extras laid out since the last update correct the estimates
@@ -935,8 +1122,11 @@ func (t *Tree) updateList(v *node) bool {
 	by, to, re := st.followPin(anchor)
 	anchor += by
 	if re {
-		// The new target is in the sizes just measured, so the anchoring scroll is already in it: sent too, it would move the target by as much, since a scroll by joins a scroll to sent in the same batch (emitScrollBy).
-		retarget, anchor = &to, 0
+		// Keep anchor so the platform shifts its current scroll offset with
+		// the newly measured rows above the viewport (preventing a visual jump
+		// before the retargeted ease), and emit retarget via v.scroll.to so
+		// emitScrollBy does not double-add anchor onto it.
+		retarget = &to
 		endHasTo, endAnim = false, false
 	}
 	clearFollowTo := func() {
@@ -995,7 +1185,8 @@ func (t *Tree) updateList(v *node) bool {
 			outerTo = &driver.MountItem{Kind: driver.ItemScrollTo, ID: outer.view.id, Point: ln.along(outer.start + *retarget), Animated: true}
 		} else {
 			clearFollowTo()
-			t.scrollTo(v, ln.along(*retarget), true)
+			v.scroll.to = &driver.MountItem{Kind: driver.ItemScrollTo, ID: v.id, Point: ln.along(*retarget), Animated: true}
+			t.mark(v)
 		}
 	}
 	if !st.parent && ln.followTo != nil && v.scroll.to != ln.followTo {
@@ -1051,9 +1242,12 @@ func (t *Tree) updateList(v *node) bool {
 	// A scroll often leaves the same rows in the window, here and in
 	// sibling lists. After recycling, an exact fit needs no binding or
 	// placement. RowType can change independently of Count and Key.
+	spanLo, spanHi := ln.spanWindow(first, last, ok)
+	sameSpans := len(ln.spans) == 0 && len(ln.spanCells) == 0 ||
+		(ln.activeSpans == [2]int{spanLo, spanHi} && len(ln.spanCells) == spanHi-spanLo)
 	sameLayout := !v.dirty && !v.dirtyKids && len(ln.measured) == 0 && hasExtra == [3]bool{} && !ln.spec.FitCross
 	sameRows := ok && len(ln.byIndex)-retained == last-first+1 && len(ln.free) == spares &&
-		len(held) == 0 && len(st.sticky) == 0 && len(ln.waiting) == 0
+		len(held) == 0 && len(st.sticky) == 0 && len(ln.waiting) == 0 && sameSpans
 	contentSize := Size{Width: cross, Height: st.contentLen()}
 	if ln.spec.Horizontal {
 		contentSize = Size{Width: st.contentLen(), Height: cross}
@@ -1148,6 +1342,9 @@ func (t *Tree) updateList(v *node) bool {
 		}
 		t.restick(ln, c, false)
 	}
+	blocks := st.blocks()
+	contentLen := st.contentLenWith(blocks.total)
+	leadRoom := st.leadRoomWith(blocks.total)
 	sticky := st.stickyEnabled()
 	var ranges []stickyRange
 	for i, c := range ln.byIndex {
@@ -1155,7 +1352,13 @@ func (t *Tree) updateList(v *node) bool {
 			c.pos.count.Set(count)
 		}
 		size := max(st.rowExtent(i), ln.main(c.node.frame.Size))
-		at := st.toContent(st.itemAt(i), size)
+		naturalAt := blocks.body + st.rows.sum(st.rowOf(i))
+		var at Points
+		if st.inverted {
+			at = contentLen - leadRoom - naturalAt - size
+		} else {
+			at = naturalAt + leadRoom
+		}
 		x, w := st.column(cross, st.columnOf(i))
 		if t.placeCell(ln, c.node, at, size, x, w) {
 			changed = true
@@ -1166,7 +1369,6 @@ func (t *Tree) updateList(v *node) bool {
 			ranges = append(ranges, st.stickyRange(i, c.node.id, ln.main(c.node.frame.Size)))
 		}
 	}
-	blocks := st.blocks()
 	x, w := st.fullWidth(cross)
 	for kind, c := range ln.extras {
 		if c == nil {
@@ -1174,25 +1376,104 @@ func (t *Tree) updateList(v *node) bool {
 		}
 		at := [...]Points{blocks.header, blocks.footer, blocks.body}[kind]
 		size := ln.main(c.frame.Size)
-		if t.placeCell(ln, c, st.toContent(at, size), size, x, w) {
+		var contentAt Points
+		if st.inverted {
+			contentAt = contentLen - leadRoom - at - size
+		} else {
+			contentAt = at + leadRoom
+		}
+		if t.placeCell(ln, c, contentAt, size, x, w) {
 			changed = true
 		}
 	}
 	if len(ranges) > 1 {
 		slices.SortFunc(ranges, func(a, b stickyRange) int { return int(a.Cell) - int(b.Cell) })
 	}
-	ln.sticky = ranges
+	if !slices.Equal(ln.sticky, ranges) {
+		ln.sticky = ranges
+		t.stickyDirty = true
+	}
 
-	total := st.contentLen() - st.padStart - st.padEnd
+	// StickySpans accessory cells: span-sized overlays in ln.stuck above ln.cells.
+	if len(ln.spans) > 0 || len(ln.spanCells) > 0 || len(ln.freeSpans) > 0 {
+		active := ln.spans[spanLo:spanHi]
+		for i, c := range ln.spanCells {
+			keep := false
+			for _, sp := range active {
+				if sp.Start == i {
+					keep = true
+					break
+				}
+			}
+			if !keep {
+				delete(ln.spanCells, i)
+				ln.spareSpan(c)
+				changed = true
+			}
+		}
+		for _, sp := range active {
+			if _, has := ln.spanCells[sp.Start]; has {
+				continue
+			}
+			changed = true
+			var c *listCell
+			if reused := ln.takeFreeSpan(); reused != nil {
+				c = reused
+				ln.reuse(c, sp.Start)
+			} else {
+				c = t.newSpanCell(ln, sp.Start)
+			}
+			c.index = sp.Start
+			ln.reordered = true
+			ln.spanCells[sp.Start] = c
+		}
+		if most := ln.spec.MaxCells; most > 0 && len(ln.freeSpans) > most {
+			gone := len(ln.freeSpans) - most
+			for _, c := range ln.freeSpans[:gone] {
+				c.scope.Dispose()
+				t.discard(c.node)
+			}
+			ln.freeSpans = slices.Delete(ln.freeSpans, 0, gone)
+			t.setChildren(ln.stuck, slices.DeleteFunc(ln.stuck.children, func(n *node) bool { return n.deleted }))
+		}
+		for _, c := range ln.freeSpans {
+			if c.node.base.Display != DisplayNone {
+				c.node.ownBase().Display = DisplayNone
+				if t.restyle(c.node) {
+					t.markLayout(c.node)
+				}
+			}
+		}
+		sx, sw := st.fullWidth(cross)
+		for _, sp := range active {
+			c := ln.spanCells[sp.Start]
+			c.pos.count.Set(count)
+			endIdx := min(sp.End, count-1)
+			startAt := st.itemAt(sp.Start)
+			endSize := st.rowExtent(endIdx)
+			if endCell, ok := ln.byIndex[endIdx]; ok {
+				endSize = max(endSize, ln.main(endCell.node.frame.Size))
+			}
+			spanLen := max(st.itemAt(endIdx)+endSize-startAt, 0)
+			at := st.toContent(startAt, spanLen)
+			if t.placeSpanCell(ln, c.node, at, spanLen, sx, sw) {
+				changed = true
+			}
+		}
+		ln.activeSpans = [2]int{spanLo, spanHi}
+	}
+
+	st.laid = contentLen
+	total := contentLen - st.padStart - st.padEnd
 	wantCross := ln.crossExtent
 	if ln.spacerLen() != total || ln.spacerCross() != wantCross {
 		t.setSpacer(ln, total, wantCross)
 		t.relayout(ln.spacer)
 		changed = true
 	}
-	contentSize = Size{Width: cross, Height: st.contentLen()}
+	contentSize = Size{Width: cross, Height: contentLen}
 	if ln.spec.Horizontal {
-		contentSize = Size{Width: st.contentLen(), Height: cross}
+		contentSize = Size{Width: contentLen, Height: cross}
 	}
 	t.noteListContentSize(v, contentSize)
 
@@ -1206,8 +1487,14 @@ func (t *Tree) updateList(v *node) bool {
 			}
 			if anchor != 0 && !(sc.edge != nil && sc.edge.hasTarget) {
 				d := ln.along(anchor)
-				sc.by.X += d.X
-				sc.by.Y += d.Y
+				if sc.to != nil && !sc.to.Animated {
+					// The jump goes out after a scroll by and to where it was asked: it takes the anchoring along.
+					sc.to.Point.X += d.X
+					sc.to.Point.Y += d.Y
+				} else {
+					sc.by.X += d.X
+					sc.by.Y += d.Y
+				}
 				t.mark(outer.view)
 			}
 		}
@@ -1224,6 +1511,9 @@ func (t *Tree) updateList(v *node) bool {
 // holding the keyboard focus and the rows beside it, so Tab walks every
 // row, and those holding an open overlay, such as a row's menu.
 func (t *Tree) heldRows(ln *listNode, count int) []int {
+	if t.focus == nil && (t.view == nil || len(t.view.hosted) == 0) && len(t.frames) == 0 {
+		return nil
+	}
 	var held []int
 	cellOf := func(n *node) (int, bool) {
 		for ; n != nil; n = n.parent {
@@ -1302,6 +1592,53 @@ func (t *Tree) placeCell(ln *listNode, c *node, at, size, x, w Points) bool {
 	return true
 }
 
+// placeSpanCell positions a StickyAccessory container across its full span
+// [at..at+size] with PointerEventsBoxNone so touches pass through to rows
+// underneath while interactive sticky children receive hits normally.
+func (t *Tree) placeSpanCell(ln *listNode, c *node, at, size, x, w Points) bool {
+	s := c.ownBase()
+	type placed struct {
+		display          Display
+		position         Position
+		pointerEvents    PointerEvents
+		l, t, w, h, b, r Length
+	}
+	at0 := placed{s.Display, s.Position, s.PointerEvents, s.Left, s.Top, s.Width, s.Height, s.Bottom, s.Right}
+	s.Display = 0
+	s.Position = Absolute
+	s.PointerEvents = PointerEventsBoxNone
+	if ln.spec.Horizontal {
+		s.Left, s.Top, s.Width, s.Height, s.Bottom, s.Right = Pt(at), Pt(x), Pt(size), Pt(w), Length{}, Length{}
+	} else {
+		s.Top, s.Left, s.Width, s.Height, s.Bottom, s.Right = Pt(at), Pt(x), Pt(w), Pt(size), Length{}, Length{}
+	}
+	if (placed{s.Display, s.Position, s.PointerEvents, s.Left, s.Top, s.Width, s.Height, s.Bottom, s.Right}) == at0 {
+		return false
+	}
+	if t.restyle(c) {
+		t.markLayout(c)
+	}
+	return true
+}
+
+func (t *Tree) newSpanCell(ln *listNode, i int) *listCell {
+	c := &listCell{scope: &Scope{}, index: i}
+	ln.owner.adopt(c.scope)
+	p := &parking{guard: ln.guard, spare: NewSignal(c.scope, false)}
+	c.scope.park = p
+	c.scope.addCleanup(func() { c.scope.rt.unpark(p) })
+	c.pos = ListRow{index: NewSignal(c.scope, i), count: NewSignal(c.scope, ln.count.GetUntracked())}
+	t.within(c.scope, func() {
+		c.node = t.newNode(driver.KindView, ln.stuck, c.scope)
+		c.node.ownExtra().cellRecycle = 1
+		b := c.node.ownBase()
+		*b = Style{Position: Absolute, PointerEvents: PointerEventsBoxNone}
+		t.restyle(c.node)
+		t.mount(c.scope, c.node, ln.spec.StickyAccessory(c.scope, c.pos))
+	})
+	return c
+}
+
 // restick moves cell c among the sticky cells, which draw above the
 // others, or back.
 func (t *Tree) restick(ln *listNode, c *listCell, sticky bool) {
@@ -1334,7 +1671,7 @@ func (ln *listNode) inTreeOrder(kids []*node) []*node {
 			end = i + 1
 		}
 	}
-	if end == 0 || cells != len(ln.byIndex)+len(ln.free) {
+	if end == 0 || cells != len(ln.byIndex)+len(ln.free)+len(ln.spanCells)+len(ln.freeSpans) {
 		// A row being built has its cell in neither, and the end of the commit orders them all.
 		return kids
 	}
@@ -1344,6 +1681,14 @@ func (ln *listNode) inTreeOrder(kids []*node) []*node {
 	}
 	slices.SortFunc(rows, func(a, b *listCell) int { return a.index - b.index })
 	rows = append(rows, ln.free...)
+	if len(ln.spanCells) > 0 || len(ln.freeSpans) > 0 {
+		spanStart := len(rows)
+		for _, c := range ln.spanCells {
+			rows = append(rows, c)
+		}
+		slices.SortFunc(rows[spanStart:], func(a, b *listCell) int { return a.index - b.index })
+		rows = append(rows, ln.freeSpans...)
+	}
 	out := make([]*node, 0, len(kids))
 	for _, k := range kids[:end] {
 		if k != empty && k != footer && k.parent != ln.cells && k.parent != ln.stuck {
@@ -1685,6 +2030,10 @@ func (t *Tree) runListUpdate(l *node) bool {
 // sendSticky sends each scroll view's sticky cells when they changed:
 // its own list's and those of the lists in its viewport.
 func (t *Tree) sendSticky() {
+	if !t.stickyDirty && !t.fullRound && !t.checking {
+		return
+	}
+	t.stickyDirty = false
 	if len(t.sticky) == 0 && len(t.stuckIn) == 0 {
 		anySticky := false
 		for _, l := range t.lists {
@@ -1878,7 +2227,7 @@ func (t *Tree) scrollTo(n *node, p Point, animated bool) {
 	}
 	n.scroll.Issue(true, animated, p)
 	t.cullScrolled(n)
-	if devtools.Available && t.devDrawn != nil {
+	if t.devDrawn != nil {
 		t.devDrawnScroll(n, p)
 	}
 	if devtools.Available && t.auditRead != nil && t.auditRead() {
@@ -1920,9 +2269,16 @@ func (t *Tree) cullMoved(n *node) {
 func (t *Tree) scrolled(n *node, ev driver.Event) {
 	sc := n.scroll
 	prev := sc.Offset
+	prevApplied := sc.Applied()
+	hasAnimated := ev.Count != prevApplied && sc.HasAnimatedUpTo(ev.Count)
 	if !sc.Report(ev.Point, ev.Count) {
 		return
 	}
+	acked := ev.Count != prevApplied
+	if acked && !sc.dragging {
+		sc.animating = hasAnimated
+	}
+	sc.programmatic = !sc.dragging && (acked || !sc.settled() || sc.animating)
 	step := Point{X: sc.Offset.X - prev.X, Y: sc.Offset.Y - prev.Y}
 	sc.lastStep = step
 	t.edgeReported(n, ev.Count, step)
@@ -1936,7 +2292,7 @@ func (t *Tree) scrolled(n *node, ev driver.Event) {
 		ln.st.movedTo(sc.main(sc.Offset), sc.settled(), t.rt.clock.Now())
 		t.changed = true
 	}
-	if len(sc.dependents) > 0 {
+	if len(sc.dependents) > 0 || t.viewportRead(n) {
 		t.changed = true
 	}
 }

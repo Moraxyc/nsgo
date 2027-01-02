@@ -30,27 +30,40 @@ type Checkbox struct {
 	LabelFunc func() string
 	Hint      string
 	HintFunc  func() string
-	TestID    string
-	Style     core.Style
+	// KeyShortcuts tells assistive technology which keys press it, as core.View's; it binds none.
+	KeyShortcuts     string
+	KeyShortcutsFunc func() string
+	TestID           string
+	// TestIDFunc replaces TestID and follows the signals it reads.
+	TestIDFunc func() string
+	Style      core.Style
 	// OnFocusIn and OnFocusOut are base.Checkbox's.
 	OnFocusIn, OnFocusOut func()
 }
 
 // Render implements core.Node.
 func (c Checkbox) Render(cx *core.Scope) core.Node {
-	face := func() core.Style {
-		s := checkboxFace(cx)
-		if is(c.Checked) || is(c.Indeterminate) {
-			s.Disabled = checkboxOnDisabled
+	var face func() core.Style
+	if c.Disabled != nil && (c.Checked != nil || c.Indeterminate != nil) {
+		checked, indet := c.Checked, c.Indeterminate
+		face = func() core.Style {
+			if is(checked) || is(indet) {
+				if cx.Dark() {
+					return checkboxFaceOnDark
+				}
+				return checkboxFaceOnLight
+			}
+			return checkboxFace(cx)
 		}
-		return s
+	} else {
+		face = func() core.Style { return checkboxFace(cx) }
 	}
 	label, labelFunc := textBinding(c.Label, c.LabelFunc, c.Text, c.TextFunc)
 	return base.Checkbox{OnFocusIn: c.OnFocusIn, OnFocusOut: c.OnFocusOut, Ref: c.Ref, LabelledBy: c.LabelledBy, Invalid: c.Invalid, Checked: c.Checked, Indeterminate: c.Indeterminate, Disabled: c.Disabled, OnChange: c.OnChange, OnChangeEvent: c.OnChangeEvent,
 		Style:          mergeStyle(selectionRowFocused, c.Style),
 		IndicatorStyle: checkboxBoxStyle, IndicatorStyleFunc: face,
 		Indicator: checkboxIndicatorView,
-		Children:  selectionLabel(cx, c.Text, c.TextFunc, c.Children), Label: label, LabelFunc: labelFunc, Hint: c.Hint, HintFunc: c.HintFunc, TestID: c.TestID}
+		Children:  selectionLabel(cx, c.Text, c.TextFunc, c.Children), Label: label, LabelFunc: labelFunc, Hint: c.Hint, HintFunc: c.HintFunc, KeyShortcuts: c.KeyShortcuts, KeyShortcutsFunc: c.KeyShortcutsFunc, TestID: c.TestID, TestIDFunc: c.TestIDFunc}
 }
 
 // checkboxOn is the box while it is checked, checkboxOnDisabled while it is disabled as well, as only Disabled applies then, and checkboxHover while the pointer is over what it belongs to.
@@ -67,7 +80,7 @@ var (
 	checkboxBoxStyle      = core.Style{Disabled: &checkboxDisabledStyle, GroupStyle: &checkboxBoxGroup, Checked: checkboxOn, Indeterminate: checkboxOn, AriaInvalid: &invalidRimStyle}
 	checkboxCheckView     = core.View{Style: core.Style{Display: core.DisplayNone, GroupStyle: &checkboxCheckGroup}, Children: []core.Node{CheckMark{}}}
 	checkboxDashView      = core.View{Style: core.Style{Width: core.Pt(iconSize / 2), Height: core.Pt(2), CornerRadius: 1, Background: core.ColorAccentText, Display: core.DisplayNone, GroupStyle: &checkboxDashGroup}}
-	checkboxIndicatorView = core.View{Children: []core.Node{checkboxCheckView, checkboxDashView}}
+	checkboxIndicatorView = core.Group{checkboxCheckView, checkboxDashView}
 
 	checkboxFaceLight = core.Style{Width: core.Pt(iconSize), Height: core.Pt(iconSize), CornerRadius: RadiusSmall, BorderWidth: 1,
 		AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Transition: quick,
@@ -75,7 +88,32 @@ var (
 	checkboxFaceDark = core.Style{Width: core.Pt(iconSize), Height: core.Pt(iconSize), CornerRadius: RadiusSmall, BorderWidth: 1,
 		AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Transition: quick,
 		BorderColor: ColorFieldBorder, Background: ColorField, Color: core.ColorAccentText, Shadows: darkFinishes.raised.Shadows}
+	checkboxFaceOnLight = core.Style{Width: core.Pt(iconSize), Height: core.Pt(iconSize), CornerRadius: RadiusSmall, BorderWidth: 1,
+		AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Transition: quick,
+		BorderColor: ColorFieldBorder, Background: ColorField, Color: core.ColorAccentText, Shadows: lightFinishes.raised.Shadows,
+		Disabled: checkboxOnDisabled}
+	checkboxFaceOnDark = core.Style{Width: core.Pt(iconSize), Height: core.Pt(iconSize), CornerRadius: RadiusSmall, BorderWidth: 1,
+		AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Transition: quick,
+		BorderColor: ColorFieldBorder, Background: ColorField, Color: core.ColorAccentText, Shadows: darkFinishes.raised.Shadows,
+		Disabled: checkboxOnDisabled}
+	defaultCheckMarkCanvas = core.Canvas{
+		Style: core.Style{Width: core.Pt(iconSize - 4), Height: core.Pt(iconSize - 4)},
+		Draw:  drawCheckMark,
+	}
 )
+
+func drawCheckMark(d *core.Drawing, s core.Size) {
+	scale := float32(min(s.Width, s.Height)) / 24
+	var p core.Path
+	p.MoveTo(20*scale, 6*scale)
+	p.LineTo(9*scale, 17*scale)
+	p.LineTo(4*scale, 12*scale)
+	d.SetStrokeColor(core.CurrentColor)
+	d.SetLineWidth(2 * scale)
+	d.SetLineCap(core.CapRound)
+	d.SetLineJoin(core.JoinRound)
+	d.StrokePath(&p)
+}
 
 // checkboxFace is the unchecked box, its text color the mark's.
 func checkboxFace(cx *core.Scope) core.Style {
@@ -106,24 +144,12 @@ type CheckMark struct {
 
 // Render implements core.Node.
 func (m CheckMark) Render(*core.Scope) core.Node {
-	size := m.Size
-	if size == 0 {
-		size = iconSize - 4
+	if m.Size == 0 || m.Size == iconSize-4 {
+		return defaultCheckMarkCanvas
 	}
 	return core.Canvas{
-		Style: core.Style{Width: core.Pt(size), Height: core.Pt(size)},
-		Draw: func(d *core.Drawing, s core.Size) {
-			scale := float32(min(s.Width, s.Height)) / 24
-			var p core.Path
-			p.MoveTo(20*scale, 6*scale)
-			p.LineTo(9*scale, 17*scale)
-			p.LineTo(4*scale, 12*scale)
-			d.SetStrokeColor(core.CurrentColor)
-			d.SetLineWidth(2 * scale)
-			d.SetLineCap(core.CapRound)
-			d.SetLineJoin(core.JoinRound)
-			d.StrokePath(&p)
-		},
+		Style: core.Style{Width: core.Pt(m.Size), Height: core.Pt(m.Size)},
+		Draw:  drawCheckMark,
 	}
 }
 

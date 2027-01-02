@@ -2,6 +2,7 @@ package driver
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"image"
 	"maps"
@@ -83,18 +84,21 @@ const (
 type ItemKind uint8
 
 const (
-	// ItemCreate makes a detached view of Kind for ID.
+	// ItemCreate makes a detached view of Kind for ID. A Value names the component that lays out a scroll view's content (TableComponent).
 	ItemCreate ItemKind = iota + 1
 	// ItemInsert inserts or moves ID into Parent, below sibling Before
 	// (on top when 0). Siblings rather than indices, so views a platform
-	// adds of its own cannot shift positions.
+	// adds of its own cannot shift positions. The top view of a subtree
+	// the batch adds appears on the *LayoutTransition it may carry (Payload).
 	ItemInsert
 	// ItemRemove detaches ID from its parent and keeps it.
 	ItemRemove
 	// ItemDelete detaches and destroys ID; its ID may be created again
-	// later in the same batch.
+	// later in the same batch. The top view of a subtree the batch deletes
+	// keeps showing, with what it holds, while it leaves on the
+	// *LayoutTransition it may carry (Payload).
 	ItemDelete
-	// ItemFrame moves and sizes ID relative to its parent (Frame).
+	// ItemFrame moves and sizes ID relative to its parent (Frame), on the *LayoutTransition or as the LayoutContinue it may carry (Payload).
 	ItemFrame
 	// ItemViewStyle sets what any view draws (ViewStyle).
 	ItemViewStyle
@@ -103,7 +107,8 @@ const (
 	// ItemInput configures a text field (Input).
 	ItemInput
 	// ItemInputValue sets a text field's value (Value) unless the user
-	// edited it after the edit numbered Count.
+	// edited it after the edit numbered Count. On says the field is masked,
+	// so traces hide the value.
 	ItemInputValue
 	// ItemEvents sets which events the view reports (Events).
 	ItemEvents
@@ -183,7 +188,7 @@ const (
 	// Count.
 	ItemImageInfo
 	// ItemSelection selects Selection in text field ID, after the batch's
-	// value; the platform clamps it to the text.
+	// value; the platform clamps it to the text. With a Count, a backend drops it when the user edited the field after the edit numbered Count-1, as a value older than the edit is. While an input method composes, a backend that holds a value for the composition's end holds the selection with it.
 	ItemSelection
 	// ItemScrollBy moves scroll view ID's offset by Point without
 	// clamping it, carrying a drag or glide in flight along, so the
@@ -226,7 +231,9 @@ const (
 	ItemAppearance
 	// ItemPopupMenu shows Menu as the platform's context menu at Point,
 	// in the root's points; desktops report a chosen item with EventMenu
-	// and answer with EventMenuClosed carrying Count.
+	// and answer with EventMenuClosed carrying Count. Frame is what it
+	// opens from, whose bottom left corner is Point, empty for a point
+	// alone; the menu keeps off it, above it where it does not fit below.
 	ItemPopupMenu
 	// ItemQuit ends the app: desktops close the window and return from
 	// Run, Android finishes its activity; iOS and the web ignore it. On
@@ -323,10 +330,10 @@ const (
 	ItemTakePhoto
 	// ItemMatch has view ID, which the batch creates and inserts, move and
 	// resize from the frame view Before shows, which the batch deletes,
-	// on the batch's LayoutAnimation Update instead of appearing with its
-	// Create; Before stops showing at once (View.MatchID). It comes after
+	// on its *LayoutTransition (Payload) instead of appearing on its
+	// insert's; Before stops showing at once (View.MatchID). It comes after
 	// the round's inserts and before its deletes, so both views are in
-	// place, and only in a batch whose LayoutAnimation has an Update.
+	// place. Without a transition both views come and go as any.
 	ItemMatch
 	// ItemCheckForUpdates asks the platform's updater for a newer version
 	// of the app, in the background when On; the platform answers with
@@ -476,7 +483,8 @@ const (
 	ItemClearClipboard
 	// ItemInsertText replaces the selection in text field ID with Value, or
 	// inserts Value at a collapsed caret, as one edit obeying the field's
-	// single-line, MaxLength, Readonly and Disabled rules.
+	// single-line, MaxLength, Readonly and Disabled rules. On says the field
+	// is masked, so traces hide the text.
 	ItemInsertText
 	// ItemStartDrag begins an explicit desktop drag session configured by
 	// DragSession (*DragSessionConfig). The platform reports completion once
@@ -492,7 +500,7 @@ const (
 	ItemEditCommand
 	// ItemAppIcon shows the PNG Data ([]byte) as the running app's icon, or the packaged icon again when it is empty, without changing the app's files. Core sends it only where Environment.CanSetAppIcon is set, with an image it decoded.
 	ItemAppIcon
-	// ItemViewMenu gives view ID the system's menu of Menu, which a tap on the view opens natively, or takes it away when Menu is empty. iOS covers the view with a button whose primary action is a UIMenu of the entries in their order, reporting a chosen one with EventMenu. Core sends it only on iOS.
+	// ItemViewMenu gives view ID the system's menu of Menu, which a tap or hardware-keyboard activation on the view opens natively, or takes it away when Menu is empty. iOS covers the view with a button whose primary action is a UIMenu of the entries in their order, forwarding press state, reporting a chosen item with EventMenu and dismissal with EventMenuClosed (carrying ID with Count == 0). On tvOS 17.4 and later the select button of the remote opens it on the focused view; a view has no context menu there, and watchOS shows neither. Core sends it only where OS is OSIOS, those two included.
 	ItemViewMenu
 	// ItemCommitComposition ends the input method's composition in text field ID as the user's commit would: what it composed stays in the text, then a value set during the composition applies, as at any composition's end. Nothing happens without a composition.
 	ItemCommitComposition
@@ -507,7 +515,7 @@ const (
 	ItemPickMedia
 	// ItemTextLoupe shows or updates (On true) or hides (On false) the
 	// platform's native text selection magnifier (UITextLoupeSession on iOS
-	// 17+) for view ID, with Point the touch center and Frame the active caret
+	// 17+, Magnifier on Android) for view ID, with Point the touch center and Frame the active caret
 	// or handle box, both in the surface's points (a zero-height Frame tracks
 	// Point directly). Platforms without a native loupe ignore it.
 	ItemTextLoupe
@@ -515,6 +523,12 @@ const (
 	ItemFocusStart
 	// ItemMouseAsTouch makes the mouse's primary button a touchscreen's finger in every window while On, for debugging touch input on a desktop: its presses, drags and releases go where a touchscreen's would, so a drag scrolls the scroll views under it, and the mouse hovers nothing. The other buttons, the wheel and touchpads stay as they are. Sent only where Environment.CanUseMouseAsTouch is set.
 	ItemMouseAsTouch
+	// ItemSaveVideo is ItemSaveFile targeting the video library on Android's pipe.
+	ItemSaveVideo
+	// ItemWatchIdle has the platform say with EventIdleWatch Count when the user has made no input in any app for Time and when they make one again (On), or ends watch Count. Sent only where Environment.CanWatchIdle is set.
+	ItemWatchIdle
+	// ItemSignInWithGoogle requests a Google ID token via Credential Manager (GoogleSignIn); the platform answers with EventSignInWithGoogle carrying Count and Data a *GoogleSignInAnswer. Sent only where the environment says SignInWithGoogle.
+	ItemSignInWithGoogle
 )
 
 // EditAction is an editing action of an input's edit menus (ItemEditMenu, EventEditAction, ItemEditCommand), and a bitmask of them, such as the actions an input's EventContextMenu reports it can take.
@@ -622,6 +636,36 @@ type Notification struct {
 	At              time.Time
 	Repeat          NotificationRepeat
 	Actions         []NotificationAction
+	Conversation    *NotificationConversation
+	Channel         NotificationChannel
+}
+
+// NotificationChannel selects an Android notification channel for non-silent
+// notifications without a custom Sound.File. Other platforms ignore it.
+type NotificationChannel struct {
+	// ID names the channel under nsgo's namespace ("nsgo.ch.<ID>").
+	// Empty uses the default notification channel.
+	ID string
+	// Name is the user-visible channel label in Android settings.
+	Name string
+	// High requests IMPORTANCE_HIGH with vibration when creating the channel.
+	High bool
+}
+
+// NotificationConversation supplies an immediate notification's Android messaging style.
+type NotificationConversation struct {
+	// User is the local user's display name. Title names a group chat; leave it empty for a direct message.
+	User, Title string
+	// GroupID groups separate notifications and identifies their summary on press. GroupTitle labels it.
+	GroupID, GroupTitle string
+	// Messages are new messages in timeline order. An empty slice replaces history with the plain notification.
+	Messages []NotificationMessage
+}
+
+// NotificationMessage is one message from Sender, identified by SenderID. ID identifies the message across updates.
+type NotificationMessage struct {
+	ID, SenderID, Sender, Text string
+	UnixMilli                  int64
 }
 
 // NotificationAction is a notification's button, as core's.
@@ -705,7 +749,7 @@ type MountItem struct {
 	Point       Point         // ItemScrollTo
 	Selection   TextRange     // ItemSelection
 	Events      EventMask     // ItemEvents
-	Time        time.Duration // ItemVideoSeek
+	Time        time.Duration // ItemVideoSeek, ItemWatchIdle
 	OffscreenID uint64        // ItemReleaseOffscreen
 	Bytes       int64         // ItemImageCacheLimit
 	ID          NodeID
@@ -728,9 +772,15 @@ type MountItem struct {
 	BackTaken        bool          // ItemHistory
 	HeldKeys         bool          // ItemKeymap
 	HeldMouseButtons bool          // ItemKeymap
-	On               bool          // ItemDock, ItemSetLaunchAtLogin, ItemCheckForUpdates, ItemOpenDirectory, ItemReleaseDirectory, ItemWatchPointer, ItemMouseAsTouch
+	On               bool          // ItemInputValue, ItemInsertText, ItemDock, ItemSetLaunchAtLogin, ItemCheckForUpdates, ItemOpenDirectory, ItemReleaseDirectory, ItemWatchPointer, ItemMouseAsTouch
 	Primary          bool          // ItemSetClipboard, ItemReadClipboard
 }
+
+// LayoutContinue is the Payload of an ItemFrame whose view may still be moving on an earlier layout animation: a view that moves goes on to the new frame on the transition it has (LayoutMotion.Redirect), and one at rest is placed. An ItemFrame without a Payload places the view at once and ends what moves it.
+type LayoutContinue struct{}
+
+// Continues reports whether an ItemFrame carries LayoutContinue.
+func (m MountItem) Continues() bool { _, ok := m.Payload.(LayoutContinue); return ok }
 
 func (m MountItem) Head() *PageHead               { v, _ := m.Payload.(*PageHead); return v }
 func (m MountItem) Address() *PageAddress         { v, _ := m.Payload.(*PageAddress); return v }
@@ -797,6 +847,10 @@ func (m MountItem) Auth() *AuthRequest            { v, _ := m.Payload.(*AuthRequ
 func (m MountItem) Cookies() *WebCookiesRequest   { v, _ := m.Payload.(*WebCookiesRequest); return v }
 func (m MountItem) AppleSignIn() *AppleSignInRequest {
 	v, _ := m.Payload.(*AppleSignInRequest)
+	return v
+}
+func (m MountItem) GoogleSignIn() *GoogleSignInRequest {
+	v, _ := m.Payload.(*GoogleSignInRequest)
 	return v
 }
 func (m MountItem) Speak() *SpeakRequest           { v, _ := m.Payload.(*SpeakRequest); return v }
@@ -920,9 +974,6 @@ type MountBatch struct {
 	Items []MountItem
 	// GeometryVersion identifies the committed tree for DevTools' native geometry snapshots. Zero when no displayed geometry was requested.
 	GeometryVersion uint64
-	// LayoutAnimation, when set, animates the batch's frame changes,
-	// insertions and removals on the platform (Scope.AnimateLayout).
-	LayoutAnimation *LayoutAnimation
 	// Sent is when the engine handed the batch to the platform, for the
 	// performance monitor's latency reading; the zero time when no monitor
 	// measures.
@@ -1402,6 +1453,10 @@ type InputConfig struct {
 	AccessoryID string
 	// Multiline takes several lines in a multi-line control.
 	Multiline bool
+	// ReportHistory routes native undo and redo to the document through
+	// EventEditAction even when HistoryActions currently offers neither.
+	ReportHistory  bool
+	HistoryActions EditAction
 	// MaxLength caps what the user enters, in UTF-16 units; 0 sets none.
 	MaxLength int
 	// SubmitBehavior is as set; platforms read Submit.
@@ -1441,6 +1496,15 @@ type InputConfig struct {
 	CompositionBox Bounds
 }
 
+// DocumentHistory is the operations available from a custom editor.
+// ReportHistory determines ownership even when this returns zero.
+func (c *InputConfig) DocumentHistory() EditAction {
+	if !c.ReportHistory || c.Readonly || c.Disabled {
+		return 0
+	}
+	return c.HistoryActions & (EditUndo | EditRedo)
+}
+
 // Equal reports whether a and b describe the same input configuration.
 func (a InputConfig) Equal(b InputConfig) bool {
 	return a.Style.Equal(b.Style) && a.Placeholder == b.Placeholder &&
@@ -1455,6 +1519,7 @@ func (a InputConfig) Equal(b InputConfig) bool {
 		a.SelectionColor == b.SelectionColor && a.CaretColor == b.CaretColor &&
 		a.AccentColor == b.AccentColor && a.HideCaret == b.HideCaret &&
 		a.HideIndicator == b.HideIndicator && a.PasteBehavior == b.PasteBehavior &&
+		a.ReportHistory == b.ReportHistory && a.HistoryActions == b.HistoryActions &&
 		a.ReportTextCommands == b.ReportTextCommands && a.ReportCaretDrag == b.ReportCaretDrag &&
 		a.CompositionBox == b.CompositionBox
 }
@@ -1474,6 +1539,17 @@ const (
 // ZeroViewStyle is the read-only zero value of ViewStyle, shared by backends
 // for views whose style pointer is nil.
 var ZeroViewStyle ViewStyle
+
+// HoldSlop is how far a finger moves, in points, before HoldDelay's end for its touch to stay the scroll views'.
+const HoldSlop = 8
+
+// HoldDelay is how long a finger, not a pen or a mouse, rests anywhere in a view that claims touches before the touch is the view's, from the scroll views and pans in it and around it, with no press reported; 0 is never.
+func (p *ViewProps) HoldDelay() time.Duration {
+	if !p.TouchResponder || p.Disabled {
+		return 0
+	}
+	return p.DelayLongPress
+}
 
 // ZeroViewProps is the read-only zero value of ViewProps, shared by backends
 // for views that have received no ItemViewProps.
@@ -1503,7 +1579,9 @@ type ViewProps struct {
 	// ARIA's aria-description; Hint says what activating it does.
 	Description string
 	Hint        string
-	Disabled    bool
+	// KeyShortcuts are the shortcuts that activate the element, alternatives separated by spaces, as NormalizeKeyShortcuts writes them (ARIA's aria-keyshortcuts). They describe and bind nothing; SpellKeyShortcuts writes them for a platform.
+	KeyShortcuts string
+	Disabled     bool
 	// Selected, Checked and Indeterminate (mixed) are reported to
 	// assistive technology, and Expanded when Expandable.
 	Selected bool
@@ -1590,16 +1668,19 @@ type ViewProps struct {
 	// for the platform's views in it; AppearanceSystem follows the window.
 	Appearance Appearance
 	// PointerEvents, HitSlop and DelayLongPress are the view's; a zero
-	// DelayLongPress is the platform's 500 ms.
+	// DelayLongPress is the platform's 500 ms. With TouchResponder it is
+	// also HoldDelay.
 	PointerEvents  PointerEvents
 	HitSlop        Edges
 	DelayLongPress time.Duration
 	// Ripple is Android's press ripple, nil for none. It is shared and
 	// never changed, as Actions is.
 	Ripple *Ripple
-	// DragFiles are the absolute paths of the local files a drag on the view carries out of the app, on the desktops (core.DesktopViewProps.DragFiles), nil for none; the view's events then hold EventDragFilesEnd. The list is shared and never changed, as Actions is; read it with DragFileList. DragFilesMove lets the destination move them rather than copy them.
+	// DragFiles are the absolute paths of the local files a drag on the view carries out of the app (core.DesktopViewProps.DragFiles), URLs on the web, nil for none; the view's events then hold EventDragFilesEnd. The list is shared and never changed, as Actions is; read it with DragFileList. DragFilesMove lets the destination move them rather than copy them.
 	DragFiles     *[]string
 	DragFilesMove bool
+	// LoadDragFile writes one of DragFiles once the destination asks for it (core.DesktopViewProps.LoadDragFile), nil for files that are there. macOS, Windows, Linux, iOS and Android call it on a goroutine of its own.
+	LoadDragFile *func(ctx context.Context, path string) error
 	// AcceptsValueDrop reports whether the view accepts desktop value drops (core.DesktopViewProps.OnValueDrop != nil). DropValueTypes, when non-nil and non-empty, restricts accepted payload Type names; read it with DropValueTypeList. DropValueActions, when non-zero, restricts accepted DragActions.
 	AcceptsValueDrop bool
 	DropValueActions DragActions
@@ -1785,6 +1866,12 @@ type TextEngine interface {
 	Prepare(text *AttributedText) PreparedText
 }
 
+// SurfaceTextEngine is an optional TextEngine interface for backends whose surfaces each keep the text prepared for them, as Android's Java runtime does: a layout another surface's engine made does not show in it. The tree of an opened surface prepares its text with its own from when the engine attaches it. Backends that share text across the process leave it out.
+type SurfaceTextEngine interface {
+	TextEngine
+	PreparesForSurface()
+}
+
 // FontRegistrar is a TextEngine that registers fonts as the app runs, as a TSX module's imports do: RegisterFont makes the families of the font file data (TrueType, OpenType, a collection, WOFF 1.0 or WOFF2) available to the text it prepares from then on. A platform that loads a font later tells the engine (FontsChanged), which prepares its text and records its canvases again.
 type FontRegistrar interface {
 	RegisterFont(data []byte) error
@@ -1821,6 +1908,17 @@ type TextPreparer interface {
 	PrepareBatch(texts []*AttributedText) []PreparedText
 }
 
+// InputTextEngine is an optional TextEngine interface for backends whose multiline editors do not lay lines out quite as their texts do. PrepareInput prepares text, a multiline input's value, for a display of ratio pixels per point; its Measure returns the height the input's editor gives it.
+type InputTextEngine interface {
+	PrepareInput(text *AttributedText, ratio float32) PreparedInput
+}
+
+// PreparedInput is a value an InputTextEngine prepared. Height is Measure's height alone, which a field that grows asks for with each key, without laying the text out a second time for the width.
+type PreparedInput interface {
+	PreparedText
+	Height(maxWidth Points) Points
+}
+
 // TextColorAtDraw is an optional TextEngine interface for engines whose
 // prepared state and final layout do not bake foreground colors (drawing
 // colors from the AttributedText/TextContent instead), so texts differing
@@ -1841,9 +1939,10 @@ type SharedTextLayout interface {
 
 // PreparedText is text a TextEngine shaped.
 type PreparedText interface {
-	// Measure returns the size of the text wrapped at maxWidth (Auto: no
-	// wrapping).
-	Measure(maxWidth Points) Size
+	// Measure returns the size of the text wrapped at maxExtent (Auto: no
+	// wrapping). For horizontal text maxExtent is the wrapping width; for
+	// vertical text it is the wrapping height.
+	Measure(maxExtent Points) Size
 	// Layout returns the text laid out in size, for the main thread to
 	// draw.
 	Layout(size Size) TextLayout
@@ -1925,7 +2024,7 @@ type ImageSource struct {
 	Headers map[string]string
 	// Data is the encoded image. The app must not write to it once a source has it: the same buffer is taken for the same image, so another image needs another buffer.
 	Data []byte
-	// Compressed, when set, holds a GPU block-compressed 2D texture (BC1/BC3/BC6H/BC7, ETC2, or ASTC 4x4). Backends that draw images on the GPU upload it natively when the device supports Format; other backends and devices without Format decode level 0 to premultiplied RGBA once and cache it.
+	// Compressed, when set, holds a GPU block-compressed 2D texture (BC1/BC3/BC4/BC5/BC6H/BC7, ETC2, EAC, or ASTC 4x4). Backends that draw images on the GPU upload it natively when the device supports Format; other backends and devices without Format decode level 0 to premultiplied RGBA once and cache it.
 	Compressed *CompressedImage
 	// Pixels, when set, is the image itself, premultiplied as image.RGBA is: nothing loads or decodes, and the view fires no load events and fades nothing in. The core copies it when the commit that carries a new Pixels or Version runs, so the app may write the next frame into the same buffer from then on, from its next RequestAnimationFrame callback for one. Without Size it measures its pixels in points. An Image's Source, a canvas's images and a Shader's Images take pixels; a Placeholder, which shows while a source loads, ignores them.
 	Pixels *image.RGBA
@@ -1948,6 +2047,8 @@ type ImageSource struct {
 	// For Pixels buffers and canvas image draws, backends that support wide color tag the image with
 	// this space; Linux (Cairo) draws sRGB only.
 	ColorSpace ImageColorSpace
+	// reread says the URI may have changed since it was last read (SetImageSourceReread).
+	reread bool
 	// sourceCheck, when non-nil, validates HTTP redirect hops and local file
 	// re-checks in imageload. Core sets it for restricted scopes via
 	// SetImageSourceCheck.
@@ -2063,6 +2164,14 @@ func (s ImageSource) Density() float32 {
 		return s.Offscreen.EffectiveScale()
 	}
 	return ImageDensity(s.URI)
+}
+
+// PixelScales returns the pixels a point of s's picture, w by h pixels, across and down: by the Size s declares, or density both ways without one. An offscreen drawing's own size is none, as its pixels are rounded up from it.
+func (s ImageSource) PixelScales(w, h, density float64) (x, y float64) {
+	if !ValidImageSize(s.Size) || s.Offscreen != nil && s.Size == s.Offscreen.Size {
+		return density, density
+	}
+	return w / max(float64(s.Size.Width), 1e-9), h / max(float64(s.Size.Height), 1e-9)
 }
 
 // Key returns a string naming the image s loads, for caches: its URI, a digest of its bytes or compressed blocks, an offscreen canvas's ID and version, or where its pixels are and their version. Bytes are named by what they hold, not where: a collected buffer's address can come back in a new buffer of the same length, which must not be handed the image cached for the old one (#738). A buffer is hashed only the first time.

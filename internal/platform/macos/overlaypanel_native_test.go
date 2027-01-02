@@ -6,12 +6,15 @@ import (
 	"bytes"
 	"image"
 	"image/png"
+	"os"
+	"os/exec"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/ebitengine/purego/objc"
 
+	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/internal/driver"
 	"github.com/nsgo-dev/nsgo/internal/platform/apple"
@@ -234,6 +237,105 @@ func overlayPanelCloseFocusedInput(t *testing.T) {
 	}
 	// Closing again must be a no-op.
 	p.close()
+}
+
+// A step's Command shortcut edits the field of an overlay's panel while the app is in the background, where neither the panel nor its window is key: selecting all and deleting, as nsgotest's Clear does, empties it.
+func TestOverlayPanelInputTakesEditShortcuts(t *testing.T) {
+	onMain(func() { overlayPanelInputTakesEditShortcuts(t) })
+}
+
+func overlayPanelInputTakesEditShortcuts(t *testing.T) {
+	loadAppKit()
+	pool := objc.ID(apple.Class("NSAutoreleasePool")).Send(selNew)
+	defer pool.Send(sel("drain"))
+	window := objc.ID(classWindow).Send(selAlloc).Send(sel("initWithContentRect:styleMask:backing:defer:"),
+		apple.Rect(200, 400, 300, 200), uint(0), uint(2), false)
+	window.Send(sel("setReleasedWhenClosed:"), false)
+	defer func() {
+		window.Send(sel("close"))
+		window.Send(selRelease)
+	}()
+
+	var (
+		scope    *core.Scope
+		inputRef core.Ref
+	)
+	ev := NewView(func(cx *core.Scope) core.Node {
+		scope = cx
+		var trigger core.Ref
+		return core.View{Style: core.Style{Width: core.Pt(300), Height: core.Pt(200)}, Children: []core.Node{
+			core.View{Ref: &trigger, Style: core.Style{Position: core.Absolute, Left: core.Pt(20), Top: core.Pt(150),
+				Width: core.Pt(80), Height: core.Pt(30)}},
+			core.Overlay{Anchor: &trigger, Placement: core.PlaceBottom, Align: core.AlignStart, TestID: "menu",
+				Style: core.Style{Width: core.Pt(160), Height: core.Pt(150), Background: core.RGB(0xeeeeee)},
+				Children: []core.Node{
+					core.Input{Ref: &inputRef, DefaultValue: "Beta", TestID: "search",
+						Style: core.Style{Width: core.Pt(140), Height: core.Pt(30)}},
+				}},
+		}}
+	}, Options{Width: 300, Height: 200})
+	defer ev.Close()
+	window.Send(sel("setContentView:"), objc.ID(ev.Handle()))
+	window.Send(sel("orderFrontRegardless"))
+
+	pump := func(cond func() bool) bool {
+		app := nsApp()
+		mode := apple.NSString("kCFRunLoopDefaultMode")
+		for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); {
+			if cond() {
+				return true
+			}
+			until := objc.ID(apple.Class("NSDate")).Send(sel("dateWithTimeIntervalSinceNow:"), 0.01)
+			if e := app.Send(sel("nextEventMatchingMask:untilDate:inMode:dequeue:"), ^uint64(0), until, mode, true); e != 0 {
+				app.Send(sel("sendEvent:"), e)
+			}
+		}
+		return cond()
+	}
+	find := func(id string) *view {
+		for _, v := range ev.s.views {
+			if v != nil && v.viewProps().TestID == id {
+				return v
+			}
+		}
+		return nil
+	}
+	if !pump(func() bool { return find("menu") != nil && overlayPanelOf(find("menu")) != nil }) {
+		t.Fatal("the overlay panel did not open")
+	}
+	p := overlayPanelOf(find("menu"))
+	scope.Post(inputRef.Focus)
+	if !pump(func() bool { return p.focused && windowEditingIn(p.panel) }) {
+		t.Fatal("the panel's field did not take the focus")
+	}
+	text := func() string { return apple.GoString(p.panel.Send(sel("firstResponder")).Send(selString)) }
+	if got := text(); got != "Beta" {
+		t.Fatalf("the field holds %q, want its text", got)
+	}
+
+	ts := &testSurface{s: ev.s, fixed: true}
+	done := make(chan error, 1)
+	go func() {
+		err := ts.Key("mod+a")
+		if err == nil {
+			err = ts.Key("Backspace")
+		}
+		done <- err
+	}()
+	var err error
+	if !pump(func() bool {
+		select {
+		case err = <-done:
+			return true
+		default:
+			return false
+		}
+	}) || err != nil {
+		t.Fatalf("the keys were not sent: %v", err)
+	}
+	if !pump(func() bool { return text() == "" }) {
+		t.Errorf("the field holds %q after selecting all and deleting, want nothing", text())
+	}
 }
 
 // An anchored overlay with a menu backdrop material in an overlay panel uses
@@ -921,4 +1023,321 @@ func screenshotShowsOverlayPanels(t *testing.T) {
 		t.Skip("this macOS has no CGWindowListCreateImageFromArray")
 	}
 	t.Fatal("the capture does not show the overlay's panel over the window")
+}
+
+// A hover over an exposed part of a background window must not bring
+// that window in front of a dialog, even if the popup takes presses.
+func TestOverlayPanelKeepsOwnerBehindDialog(t *testing.T) {
+	onMain(func() {
+		loadAppKit()
+		pool := objc.ID(apple.Class("NSAutoreleasePool")).Send(selNew)
+		defer pool.Send(sel("drain"))
+		owner, dialog := newTestNSWindow(), newTestNSWindow()
+		defer func() {
+			for _, w := range []objc.ID{dialog, owner} {
+				w.Send(sel("close"))
+				w.Send(selRelease)
+			}
+		}()
+		const (
+			tooltip = "tooltip"
+			card    = "hover card"
+		)
+		var scope *core.Scope
+		var show *core.Signal[string]
+		ev := NewView(func(cx *core.Scope) core.Node {
+			scope = cx
+			show = core.NewSignal(cx, "")
+			trigger := core.Text{Content: "Details"}
+			content := []core.Node{core.Text{Content: "More information"}}
+			return core.View{Children: []core.Node{
+				base.Tooltip{Open: func() bool { return show.Get() == tooltip }, Trigger: trigger, Children: content},
+				base.HoverCard{Open: func() bool { return show.Get() == card }, Trigger: trigger, Children: content},
+			}}
+		}, Options{Width: 200, Height: 100})
+		defer ev.Close()
+		owner.Send(sel("setContentView:"), objc.ID(ev.Handle()))
+		owner.Send(sel("center"))
+		owner.Send(sel("orderFrontRegardless"))
+		if !pumpAppUntil(func() bool { return ev.s.rootView() != nil }, 3*time.Second) {
+			t.Fatal("owner did not mount")
+		}
+		frame := objc.Send[apple.CGRect](owner, selFrame)
+		dialog.Send(sel("setFrameOrigin:"), apple.CGPoint{X: frame.Origin.X + 100, Y: frame.Origin.Y})
+		app := nsApp()
+		policy := objc.Send[int](app, sel("activationPolicy"))
+		app.Send(sel("setActivationPolicy:"), policyRegular)
+		defer app.Send(sel("setActivationPolicy:"), policy)
+		app.Send(sel("activateIgnoringOtherApps:"), true)
+		dialog.Send(sel("makeKeyAndOrderFront:"), objc.ID(0))
+		if !pumpAppUntil(func() bool {
+			return objc.Send[bool](app, sel("isActive")) && objc.Send[bool](dialog, sel("isKeyWindow"))
+		}, 2*time.Second) {
+			t.Skip("a live session is needed to make the dialog key")
+		}
+		checkDialog := func(phase string) {
+			t.Helper()
+			if !objc.Send[bool](dialog, sel("isKeyWindow")) {
+				t.Fatalf("%s: dialog lost keyboard focus", phase)
+			}
+			if objc.Send[int](dialog, sel("orderedIndex")) >= objc.Send[int](owner, sel("orderedIndex")) {
+				t.Fatalf("%s: the owner is in front of the dialog", phase)
+			}
+		}
+		checkDialog("before opening a popup")
+		visible := func() bool {
+			for _, p := range overlayPanels {
+				if p.s == ev.s && objc.Send[bool](p.panel, sel("isVisible")) {
+					return true
+				}
+			}
+			return false
+		}
+		for _, popup := range []string{tooltip, card} {
+			scope.Post(func() { show.Set(popup) })
+			if !pumpAppUntil(visible, 3*time.Second) {
+				t.Fatalf("%s did not appear", popup)
+			}
+			checkDialog("showing the " + popup)
+			scope.Post(func() { show.Set("") })
+			if !pumpAppUntil(func() bool { return !visible() }, 3*time.Second) {
+				t.Fatalf("%s did not close", popup)
+			}
+			checkDialog("after closing the " + popup)
+		}
+	})
+}
+
+// TestTooltipOverlayPanelHiddenFromAccessibility checks that an overlay panel
+// whose overlay hides its elements from assistive technology (as a tooltip
+// does when keyboard focus moves to its trigger) is not exposed to VoiceOver
+// as an empty AXSystemDialog window, while the trigger keeps its name and help
+// text and non-hidden overlay panels remain accessible (#7845).
+func TestTooltipOverlayPanelHiddenFromAccessibility(t *testing.T) {
+	// Native accessibility and NSApplication activation policy are process-wide,
+	// so inspect the accessibility tree in a clean subprocess.
+	if os.Getenv("NSGO_TEST_TOOLTIP_ACCESS_PROCESS") != t.Name() {
+		cmd := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v", "-test.timeout=30s")
+		cmd.Env = append(os.Environ(), "NSGO_TEST_TOOLTIP_ACCESS_PROCESS="+t.Name())
+		if out, err := cmd.CombinedOutput(); err != nil || !bytes.Contains(out, []byte("\nPASS\n")) {
+			t.Fatalf("tooltip overlay panel accessibility test did not pass (%v):\n%s", err, out)
+		}
+		return
+	}
+	onMain(func() { tooltipOverlayPanelHiddenFromAccessibility(t) })
+}
+
+func tooltipOverlayPanelHiddenFromAccessibility(t *testing.T) {
+	loadAppKit()
+	pool := objc.ID(apple.Class("NSAutoreleasePool")).Send(selNew)
+	defer pool.Send(sel("drain"))
+	window := objc.ID(classWindow).Send(selAlloc).Send(sel("initWithContentRect:styleMask:backing:defer:"),
+		apple.Rect(200, 400, 480, 360), uint(styleTitled|styleClosable), uint(2), false)
+	window.Send(sel("setReleasedWhenClosed:"), false)
+	window.Send(sel("setAutorecalculatesKeyViewLoop:"), true)
+	defer func() {
+		window.Send(sel("close"))
+		window.Send(selRelease)
+	}()
+
+	var (
+		scope       *core.Scope
+		firstRef    core.Ref
+		showOverlay *core.Signal[bool]
+		hideOverlay *core.Signal[bool]
+		secondFocus atomic.Int32
+	)
+	ev := NewView(func(cx *core.Scope) core.Node {
+		scope = cx
+		showOverlay = core.NewSignal(cx, false)
+		hideOverlay = core.NewSignal(cx, true)
+		var anchor core.Ref
+		return core.VStack(core.Style{Width: core.Pt(480), Height: core.Pt(360), Padding: core.All(40), Gap: 12},
+			core.View{Ref: &firstRef, TestID: "first", Role: core.RoleButton, Label: "First", OnPress: func(core.PressEvent) {},
+				Style:    core.Style{Width: core.Pt(100), Height: core.Pt(30)},
+				Children: []core.Node{core.Text{Content: "First"}}},
+			core.View{Ref: &anchor, TestID: "second", Role: core.RoleButton, Label: "Second",
+				Tooltip: core.Text{Content: "Tip"}, OnPress: func(core.PressEvent) {},
+				OnFocus:  func() { secondFocus.Add(1) },
+				Style:    core.Style{Width: core.Pt(100), Height: core.Pt(30)},
+				Children: []core.Node{core.Text{Content: "2"}}},
+			core.Show{When: showOverlay.Get, Then: func(*core.Scope) core.Node {
+				return core.Overlay{
+					Anchor: &anchor, Placement: core.PlaceBottom, Align: core.AlignStart, TestID: "toggle-overlay",
+					AccessibilityElementsHidden: hideOverlay.Get,
+					Style:                       core.Style{Width: core.Pt(140), Height: core.Pt(60), Background: core.RGB(0xeeeeee)},
+					Children: []core.Node{
+						core.View{TestID: "inside", Role: core.RoleButton, Label: "Inside", OnPress: func(core.PressEvent) {},
+							Style: core.Style{Width: core.Pt(120), Height: core.Pt(30)}},
+					},
+				}
+			}},
+		)
+	}, Options{Width: 480, Height: 360})
+	defer ev.Close()
+	window.Send(sel("setContentView:"), objc.ID(ev.Handle()))
+	window.Send(sel("orderFrontRegardless"))
+	window.Send(sel("makeKeyWindow"))
+
+	find := func(id string) *view {
+		for _, v := range ev.s.views {
+			if v != nil && v.viewProps().TestID == id {
+				return v
+			}
+		}
+		return nil
+	}
+	if !pumpAppUntil(func() bool {
+		return ev.s.overlayAreaSent && find("first") != nil && find("second") != nil
+	}, 3*time.Second) {
+		t.Fatal("views or overlay area did not mount")
+	}
+
+	// Move keyboard focus from First to Second via Tab so the tooltip shows.
+	scope.Post(firstRef.Focus)
+	if !pumpAppUntil(func() bool {
+		return window.Send(sel("firstResponder")) == find("first").native
+	}, 3*time.Second) {
+		t.Fatal("first button did not receive focus")
+	}
+	ts := &testSurface{s: ev.s, fixed: true}
+	tabDone := make(chan error, 1)
+	go func() { tabDone <- ts.Key("Tab") }()
+	var tabErr error
+	if !pumpAppUntil(func() bool {
+		select {
+		case tabErr = <-tabDone:
+			return true
+		default:
+			return false
+		}
+	}, 3*time.Second) || tabErr != nil {
+		t.Fatalf("Tab key failed: %v", tabErr)
+	}
+	if !pumpAppUntil(func() bool {
+		if secondFocus.Load() == 0 {
+			return false
+		}
+		for _, p := range overlayPanels {
+			if p.s == ev.s && objc.Send[bool](p.panel, sel("isVisible")) {
+				return true
+			}
+		}
+		return false
+	}, 3*time.Second) {
+		t.Fatalf("tooltip overlay panel did not open on keyboard focus (secondFocus=%d, panels=%d)", secondFocus.Load(), len(overlayPanels))
+	}
+
+	var tipPanel *overlayPanel
+	for _, p := range overlayPanels {
+		if p.s == ev.s {
+			tipPanel = p
+			break
+		}
+	}
+	if tipPanel == nil {
+		t.Fatal("no overlayPanel found for tooltip")
+	}
+
+	listContains := func(list objc.ID, target objc.ID) bool {
+		for i := range objc.Send[int](list, sel("count")) {
+			if list.Send(sel("objectAtIndex:"), i) == target {
+				return true
+			}
+		}
+		return false
+	}
+	app := nsApp()
+	if objc.Send[bool](tipPanel.panel, sel("isAccessibilityElement")) {
+		t.Error("tooltip overlay panel isAccessibilityElement = true, want false")
+	}
+	if !objc.Send[bool](tipPanel.panel, sel("accessibilityIsIgnored")) {
+		t.Error("tooltip overlay panel accessibilityIsIgnored = false, want true")
+	}
+	if n := objc.Send[int](tipPanel.panel.Send(selAccessibilityChildren), sel("count")); n != 0 {
+		t.Errorf("tooltip overlay panel accessibilityChildren count = %d, want 0", n)
+	}
+	if n := objc.Send[int](tipPanel.panel.Send(selAccessibilityChildrenInNavigationOrder), sel("count")); n != 0 {
+		t.Errorf("tooltip overlay panel accessibilityChildrenInNavigationOrder count = %d, want 0", n)
+	}
+	if n := objc.Send[int](tipPanel.panel.Send(selAccessibilityAttributeValue, apple.NSString(axAttrChildren)), sel("count")); n != 0 {
+		t.Errorf("tooltip overlay panel AXChildren count = %d, want 0", n)
+	}
+	if n := objc.Send[int](tipPanel.panel.Send(selAccessibilityAttributeValue, apple.NSString(axAttrChildrenInNavigationOrder)), sel("count")); n != 0 {
+		t.Errorf("tooltip overlay panel AXChildrenInNavigationOrder count = %d, want 0", n)
+	}
+	if listContains(app.Send(sel("accessibilityWindows")), tipPanel.panel) {
+		t.Error("tooltip overlay panel appears in NSApplication accessibilityWindows")
+	}
+	if listContains(app.Send(sel("accessibilityChildren")), tipPanel.panel) {
+		t.Error("tooltip overlay panel appears in NSApplication accessibilityChildren")
+	}
+	panelFrame := objc.Send[apple.CGRect](tipPanel.panel, selFrame)
+	panelCenter := apple.CGPoint{X: panelFrame.Origin.X + panelFrame.Size.Width/2, Y: panelFrame.Origin.Y + panelFrame.Size.Height/2}
+	if hit := objc.Send[objc.ID](tipPanel.panel, sel("accessibilityHitTest:"), panelCenter); hit != 0 {
+		t.Errorf("tooltip overlay panel accessibilityHitTest: = %#x, want 0", hit)
+	}
+
+	// The target view retains its role, name, and tooltip help text.
+	second := find("second")
+	if got := apple.GoString(second.native.Send(sel("accessibilityRole"))); got != "AXButton" {
+		t.Errorf("second accessibilityRole = %q, want AXButton", got)
+	}
+	if got := apple.GoString(second.native.Send(sel("accessibilityLabel"))); got != "Second" {
+		t.Errorf("second accessibilityLabel = %q, want Second", got)
+	}
+	if got := apple.GoString(second.native.Send(sel("accessibilityHelp"))); got != "Tip" {
+		t.Errorf("second accessibilityHelp = %q, want Tip", got)
+	}
+
+	// Dismiss the tooltip by moving focus back to First.
+	scope.Post(firstRef.Focus)
+	if !pumpAppUntil(func() bool { return len(overlayPanels) == 0 }, 3*time.Second) {
+		t.Fatal("tooltip overlay panel did not close when focus left Second")
+	}
+
+	// An overlay whose AccessibilityElementsHidden toggles dynamically hides
+	// its panel (without leaking child controls into NSApplication) while true
+	// and exposes its panel and children again once false.
+	scope.Post(func() { showOverlay.Set(true) })
+	if !pumpAppUntil(func() bool {
+		return find("toggle-overlay") != nil && overlayPanelOf(find("toggle-overlay")) != nil
+	}, 3*time.Second) {
+		t.Fatal("toggle-overlay panel did not open")
+	}
+	op := overlayPanelOf(find("toggle-overlay"))
+	inside := find("inside")
+	if objc.Send[bool](op.panel, sel("isAccessibilityElement")) {
+		t.Error("hidden overlay panel isAccessibilityElement = true, want false")
+	}
+	if listContains(app.Send(sel("accessibilityWindows")), op.panel) || listContains(app.Send(sel("accessibilityWindows")), inside.native) {
+		t.Error("hidden overlay panel or its child leaked into NSApplication accessibilityWindows")
+	}
+	if listContains(app.Send(sel("accessibilityChildren")), op.panel) || listContains(app.Send(sel("accessibilityChildren")), inside.native) {
+		t.Error("hidden overlay panel or its child leaked into NSApplication accessibilityChildren")
+	}
+
+	scope.Post(func() { hideOverlay.Set(false) })
+	if !pumpAppUntil(func() bool {
+		return !find("toggle-overlay").viewProps().ElementsHidden
+	}, 3*time.Second) {
+		t.Fatal("toggle-overlay did not clear ElementsHidden")
+	}
+	if !objc.Send[bool](op.panel, sel("isAccessibilityElement")) {
+		t.Error("visible overlay panel isAccessibilityElement = false, want true")
+	}
+	if objc.Send[bool](op.panel, sel("accessibilityIsIgnored")) {
+		t.Error("visible overlay panel accessibilityIsIgnored = true, want false")
+	}
+	if !listContains(app.Send(sel("accessibilityWindows")), op.panel) {
+		t.Error("visible overlay panel missing from NSApplication accessibilityWindows")
+	}
+	if findAX(op.panel, axIs("AXButton", "Inside")) == 0 {
+		t.Error("visible overlay panel does not expose its child button")
+	}
+
+	scope.Post(func() { showOverlay.Set(false) })
+	if !pumpAppUntil(func() bool { return len(overlayPanels) == 0 }, 3*time.Second) {
+		t.Fatal("toggle-overlay panel did not close")
+	}
 }

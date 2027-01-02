@@ -142,6 +142,11 @@ const (
 	glRGBA8                 uint32 = 0x8058
 	glSRGB8Alpha8           uint32 = 0x8C43
 	glRGBA16F               uint32 = 0x881A
+	glR16F                  uint32 = 0x822D
+	glRG16F                 uint32 = 0x822F
+	glR16                   uint32 = 0x822A
+	glRG16                  uint32 = 0x822C
+	glRGBA16                uint32 = 0x805B
 	glRGBA32F               uint32 = 0x8814
 	glR32F                  uint32 = 0x822E
 	glR11FG11FB10F          uint32 = 0x8C3A
@@ -155,6 +160,10 @@ const (
 	glCompressedSRGBABPTC   uint32 = 0x8E8D
 	glCompressedRGBBPTCSF   uint32 = 0x8E8E
 	glCompressedRGBBPTCUF   uint32 = 0x8E8F
+	glCompressedRedRGTC1    uint32 = 0x8DBB
+	glCompressedRGRGTC2     uint32 = 0x8DBD
+	glCompressedR11EAC      uint32 = 0x9270
+	glCompressedRG11EAC     uint32 = 0x9272
 	glCompressedRGB8ETC2    uint32 = 0x9274
 	glCompressedSRGB8ETC2   uint32 = 0x9275
 	glCompressedRGBA8ETC2   uint32 = 0x9278
@@ -201,6 +210,16 @@ func glFormatInfo(f driver.GPUTextureFormat) glTextureFormatInfo {
 		return glTextureFormatInfo{glR8, glRed, glUnsignedByte, 1, false, false, false}
 	case driver.GPUFormatRGBA16Float:
 		return glTextureFormatInfo{glRGBA16F, glRGBA, glHalfFloat, 8, false, false, false}
+	case driver.GPUFormatR16Unorm:
+		return glTextureFormatInfo{glR16, glRed, glUnsignedShort, 2, false, false, false}
+	case driver.GPUFormatRG16Unorm:
+		return glTextureFormatInfo{glRG16, glRG, glUnsignedShort, 4, false, false, false}
+	case driver.GPUFormatRGBA16Unorm:
+		return glTextureFormatInfo{glRGBA16, glRGBA, glUnsignedShort, 8, false, false, false}
+	case driver.GPUFormatR16Float:
+		return glTextureFormatInfo{glR16F, glRed, glHalfFloat, 2, false, false, false}
+	case driver.GPUFormatRG16Float:
+		return glTextureFormatInfo{glRG16F, glRG, glHalfFloat, 4, false, false, false}
 	case driver.GPUFormatRGBA32Float:
 		return glTextureFormatInfo{glRGBA32F, glRGBA, glFloat, 16, false, false, false}
 	case driver.GPUFormatR32Float:
@@ -215,6 +234,10 @@ func glFormatInfo(f driver.GPUTextureFormat) glTextureFormatInfo {
 		return glTextureFormatInfo{glCompressedRGBADXT5, 0, 0, 0, false, false, true}
 	case driver.GPUFormatBC3RGBAUnormSRGB:
 		return glTextureFormatInfo{glCompressedSRGBADXT5, 0, 0, 0, false, false, true}
+	case driver.GPUFormatBC4RUnorm:
+		return glTextureFormatInfo{glCompressedRedRGTC1, 0, 0, 0, false, false, true}
+	case driver.GPUFormatBC5RGUnorm:
+		return glTextureFormatInfo{glCompressedRGRGTC2, 0, 0, 0, false, false, true}
 	case driver.GPUFormatBC6HRGBUfloat:
 		return glTextureFormatInfo{glCompressedRGBBPTCUF, 0, 0, 0, false, false, true}
 	case driver.GPUFormatBC6HRGBFloat:
@@ -231,6 +254,10 @@ func glFormatInfo(f driver.GPUTextureFormat) glTextureFormatInfo {
 		return glTextureFormatInfo{glCompressedRGBA8ETC2, 0, 0, 0, false, false, true}
 	case driver.GPUFormatETC2RGBA8UnormSRGB:
 		return glTextureFormatInfo{glCompressedSRGB8A8ETC2, 0, 0, 0, false, false, true}
+	case driver.GPUFormatEACR11Unorm:
+		return glTextureFormatInfo{glCompressedR11EAC, 0, 0, 0, false, false, true}
+	case driver.GPUFormatEACRG11Unorm:
+		return glTextureFormatInfo{glCompressedRG11EAC, 0, 0, 0, false, false, true}
 	case driver.GPUFormatASTC4x4Unorm:
 		return glTextureFormatInfo{glCompressedASTC4x4, 0, 0, 0, false, false, true}
 	case driver.GPUFormatASTC4x4UnormSRGB:
@@ -934,6 +961,99 @@ func resolveDynamicOffsets(layout []driver.GPUBindGroupLayoutEntry, dynamicOffse
 		}
 	}
 	return out
+}
+
+// gl2Extensions are the extensions of a WebGL 2 context that decide its texture formats.
+type gl2Extensions struct {
+	colorBufferFloat bool // EXT_color_buffer_float
+	floatLinear      bool // OES_texture_float_linear
+	floatBlend       bool // EXT_float_blend
+	compETC          bool
+	compASTC         bool
+	compS3TC         bool
+	compS3TCSRGB     bool
+	compBPTC         bool
+	compRGTC         bool
+	norm16           bool // EXT_texture_norm16
+}
+
+// features is what a context with the extensions e does, and with anisotropic filtering and timer queries where it has those.
+func (e gl2Extensions) features(anisotropy, timerQueries bool) driver.GPUFeatures {
+	bcAll := e.compS3TC && e.compS3TCSRGB && e.compBPTC
+	f := driver.GPUFeatures{
+		IndirectFirstInstance:  true, // its arguments are read on the CPU
+		StorageBuffers:         false,
+		Compute:                false,
+		MSAA4x:                 true,
+		Depth32Float:           true,
+		Anisotropy:             anisotropy,
+		TimestampQueries:       timerQueries,
+		Texture3D:              true,
+		InstanceStepRate:       true,
+		TextureCompressionBC:   bcAll,
+		TextureCompressionETC2: e.compETC,
+		TextureCompressionASTC: e.compASTC,
+		FormatUsages:           e.formatUsages(),
+	}
+	// If only a subset of BC extensions is present (for instance S3TC without BPTC), enumerate the exact supported compressed formats.
+	if !(bcAll && e.compRGTC) && (e.compS3TC || e.compS3TCSRGB || e.compBPTC || e.compRGTC) {
+		var formats []driver.GPUTextureFormat
+		if e.compS3TC {
+			formats = append(formats, driver.GPUFormatBC1RGBAUnorm, driver.GPUFormatBC3RGBAUnorm)
+		}
+		if e.compS3TCSRGB {
+			formats = append(formats, driver.GPUFormatBC1RGBAUnormSRGB, driver.GPUFormatBC3RGBAUnormSRGB)
+		}
+		if e.compRGTC {
+			formats = append(formats, driver.GPUFormatBC4RUnorm, driver.GPUFormatBC5RGUnorm)
+		}
+		if e.compBPTC {
+			formats = append(formats, driver.GPUFormatBC6HRGBUfloat, driver.GPUFormatBC6HRGBFloat, driver.GPUFormatBC7RGBAUnorm, driver.GPUFormatBC7RGBAUnormSRGB)
+		}
+		if e.compETC {
+			formats = append(formats,
+				driver.GPUFormatETC2RGB8Unorm, driver.GPUFormatETC2RGB8UnormSRGB,
+				driver.GPUFormatETC2RGBA8Unorm, driver.GPUFormatETC2RGBA8UnormSRGB,
+				driver.GPUFormatEACR11Unorm, driver.GPUFormatEACRG11Unorm,
+			)
+		}
+		if e.compASTC {
+			formats = append(formats, driver.GPUFormatASTC4x4Unorm, driver.GPUFormatASTC4x4UnormSRGB)
+		}
+		f.CompressedFormats = formats
+	}
+	return f
+}
+
+// formatUsages is what the context does with the extended formats. 4x attachments of the float and 16-bit formats are left out, because a context may refuse them.
+func (e gl2Extensions) formatUsages() map[driver.GPUTextureFormat]driver.GPUFormatUsage {
+	float32 := driver.GPUFormatSampled
+	rg11b10 := driver.GPUFormatSampled | driver.GPUFormatFilterable
+	if e.floatLinear {
+		float32 |= driver.GPUFormatFilterable
+	}
+	if e.colorBufferFloat {
+		rg11b10 |= driver.GPUFormatRenderable | driver.GPUFormatBlendable
+		float32 |= driver.GPUFormatRenderable
+		if e.floatBlend {
+			float32 |= driver.GPUFormatBlendable
+		}
+	}
+	usages := map[driver.GPUTextureFormat]driver.GPUFormatUsage{
+		driver.GPUFormatBGRA8UnormSRGB: driver.GPUFormatSampled | driver.GPUFormatFilterable | driver.GPUFormatRenderable | driver.GPUFormatBlendable | driver.GPUFormatMultisampled,
+		driver.GPUFormatRG11B10Float:   rg11b10,
+		driver.GPUFormatR32Float:       float32,
+		driver.GPUFormatRGBA32Float:    float32,
+		driver.GPUFormatR16Float:       rg11b10,
+		driver.GPUFormatRG16Float:      rg11b10,
+	}
+	if e.norm16 {
+		const all = driver.GPUFormatSampled | driver.GPUFormatFilterable | driver.GPUFormatRenderable | driver.GPUFormatBlendable
+		usages[driver.GPUFormatR16Unorm] = all
+		usages[driver.GPUFormatRG16Unorm] = all
+		usages[driver.GPUFormatRGBA16Unorm] = all
+	}
+	return usages
 }
 
 // ClampLimits fills zero fields with conservative Stage 1 defaults.

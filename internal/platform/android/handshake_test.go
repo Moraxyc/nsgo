@@ -1,8 +1,10 @@
 package android
 
 import (
+	"encoding/hex"
 	"errors"
 	"io/fs"
+	"math/bits"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -95,8 +97,85 @@ func TestJavaHandshakeConstantsMatchGo(t *testing.T) {
 	checkBit("FEAT_GPU_BIND_GROUP_SUBRESOURCE", featGPUBindGroupSubresource)
 	checkBit("FEAT_SYSTEM_PROXY", featSystemProxy)
 	checkBit("FEAT_AUDIO_MICROS", featAudioMicros)
+	checkBit("FEAT_TEXT_LOUPE", featTextLoupe)
+	checkBit("FEAT_COMPOSITION_DETAIL", featCompositionDetail)
+	checkBit("FEAT_POPUP_ANCHOR", featPopupAnchor)
+	checkBit("FEAT_LINE_BREAK", featLineBreak)
+	checkBit("FEAT_LAYOUT_CONTINUE", featLayoutContinue)
+	checkBit("FEAT_ITEM_MOTION", featItemMotion)
+	checkBit("FEAT_MENU_ICONS", featMenuIcons)
+	checkBit("FEAT_SELECTION_DETAIL", featSelectionDetail)
+	checkBit("FEAT_SELECTION_ACTIONS", featSelectionActions)
+	checkInt("EVENT_TEXT_COMMAND", uint32(driver.EventTextCommand))
+	checkInt("EVENT_SELECTION_ACTION", uint32(driver.EventSelectionAction))
+	checkBit("FEAT_REMOVABLE_STORAGE", featRemovableStorage)
+	checkInt("REMOVABLE_STORAGE_STOP", removableStorageStop)
+	checkInt("REMOVABLE_STORAGE_WATCH", removableStorageWatch)
+	checkInt("LINE_BREAK_SPACES", uint32(driver.LineBreakSpaces))
+	checkInt("LINE_BREAK_ANYWHERE", uint32(driver.LineBreakAnywhere))
+	checkBit("FEAT_SHOWN_TEXT", featShownText)
+	checkBit("FEAT_SECURE_ALERT_INPUT", featSecureAlertInput)
+	checkBit("FEAT_IMAGE_SIZE", featImageSize)
+	checkBit("FEAT_VIEW_DRAG_REPLY", featViewDragReply)
+	checkBit("FEAT_DRAG_FILES", featDragFiles)
+	checkBit("FEAT_PROCESS_SERVICES", featProcessServices)
+	checkBit("FEAT_PROCESS_REQUESTS", featProcessRequests)
+	checkInt("EXT_SERVICE_ITEM", 38)
+	checkBit("FEAT_VERTICAL_TEXT", featVerticalText)
+	checkInt("WRITING_MODE_VERTICAL_RL", uint32(driver.WritingModeVerticalRL))
+	checkInt("NOTIFICATION_PERMISSION", uint32(notificationPermission))
+	checkInt("NOTIFICATION_ASK", uint32(notificationAsk))
+	checkInt("NOTIFICATION_CLOSE", uint32(notificationClose))
+	checkInt("NOTIFICATION_BADGE", uint32(notificationBadge))
+	checkInt("DRAG_OPERATION_NONE", driver.DragOperationNone)
+	checkInt("DRAG_OPERATION_COPY", driver.DragOperationCopy)
+	checkInt("DRAG_FILE_BEGIN", dragFileBegin)
+	checkInt("DRAG_FILE_LOAD", dragFileLoad)
+	checkInt("DRAG_FILE_CANCEL", dragFileCancel)
+	checkInt("DRAG_FILE_FORGET", dragFileForget)
+	checkInt("VIEW_DRAG_CANCEL", uint32(driver.ViewDragCancel))
+	checkInt("VIEW_DRAG_FORBIDDEN", uint32(driver.ViewDragForbidden))
+	checkInt("VIEW_DRAG_ACCEPT", uint32(driver.ViewDragAccept))
+	checkInt("DRAW_IMAGE_NEAREST", drawImageNearest)
+	checkInt("DRAW_IMAGE_TINTED", drawImageTinted)
+	checkInt("DRAW_IMAGE_SIZED", drawImageSized)
 	checkInt("ASSET_PACKS_WATCH", assetPacksWatch)
 	checkInt("ASSET_PACKS_FETCH", assetPacksFetch)
+}
+
+// TestFeatureBitsAreDistinct holds every feature of handshake.go and Protocol.java to a bit of its own, which the supported list holds: two features on one bit would have Go write fields the other end does not read.
+func TestFeatureBitsAreDistinct(t *testing.T) {
+	testhost.RequireSource(t)
+	for _, c := range []struct{ file, bit, supported string }{
+		{"handshake.go", `(?m)^\s*(feat\w+) +uint64 = 1 << (\d+)$`, `(?s)supportedProtocolFeatures uint64 = (.*?)\n\)`},
+		{filepath.Join("java", "dev", "oneo", "nsgo", "Protocol.java"), `(FEAT_\w+) = 1L << (\d+);`, `(?s)SUPPORTED_FEATURES = (.*?);`},
+	} {
+		src, err := os.ReadFile(c.file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		list := regexp.MustCompile(c.supported).FindSubmatch(src)
+		if list == nil {
+			t.Fatalf("%s has no list of supported features", c.file)
+		}
+		supported := map[string]bool{}
+		for _, name := range regexp.MustCompile(`\w+`).FindAllString(string(list[1]), -1) {
+			supported[name] = true
+		}
+		taken := map[string]string{}
+		for _, m := range regexp.MustCompile(c.bit).FindAllStringSubmatch(string(src), -1) {
+			if other := taken[m[2]]; other != "" {
+				t.Errorf("%s: %s and %s are both bit %s", c.file, other, m[1], m[2])
+			}
+			taken[m[2]] = m[1]
+			if !supported[m[1]] {
+				t.Errorf("%s: %s is not in the supported features", c.file, m[1])
+			}
+		}
+		if len(taken) != len(supported) || len(taken) != bits.OnesCount64(supportedProtocolFeatures) {
+			t.Errorf("%s: %d features, %d supported, of %d bits", c.file, len(taken), len(supported), bits.OnesCount64(supportedProtocolFeatures))
+		}
+	}
 }
 
 // TestHandshakeCompatibilityMatrix verifies protocol negotiation across matching peers,
@@ -358,11 +437,15 @@ func TestAndroidHandshakeAndMultiSurfaceLifecycle(t *testing.T) {
 		"-d", classes,
 		"java/dev/oneo/nsgo/Protocol.java",
 		"java/dev/oneo/nsgo/NsgoBillingBridge.java",
+		"java/dev/oneo/nsgo/NsgoGoogleSignInBridge.java",
 		"java/dev/oneo/nsgo/NsgoEngine.java",
 		"java/dev/oneo/nsgo/TextCache.java",
 		"java/dev/oneo/nsgo/WordBreak.java",
 		"java/dev/oneo/nsgo/ViewAttachment.java",
 		"java/dev/oneo/nsgo/NativeStateStore.java",
+		"java/dev/oneo/nsgo/PermissionPrompts.java",
+		"java/dev/oneo/nsgo/Permissions.java",
+		"java/dev/oneo/nsgo/ProcessServices.java",
 	}
 	if err := filepath.WalkDir("testdata/pipe", func(path string, entry fs.DirEntry, err error) error {
 		if err == nil && !entry.IsDir() && strings.HasSuffix(path, ".java") {
@@ -375,9 +458,20 @@ func TestAndroidHandshakeAndMultiSurfaceLifecycle(t *testing.T) {
 	if out, err := exec.CommandContext(t.Context(), javac, args...).CombinedOutput(); err != nil {
 		t.Fatalf("javac: %v\n%s", err, out)
 	}
-	if out, err := exec.CommandContext(t.Context(), java, "-Xmx64m", "-cp", classes,
-		"dev.oneo.nsgo.MultiSurfaceLifecycleCheck").CombinedOutput(); err != nil {
+	out, err := exec.CommandContext(t.Context(), java, "-Xmx64m", "-cp", classes, "dev.oneo.nsgo.MultiSurfaceLifecycleCheck").CombinedOutput()
+	if err != nil {
 		t.Fatalf("MultiSurfaceLifecycleCheck: %v\n%s", err, out)
+	}
+	// Protocol.notificationAnswer, as Go reads it.
+	_, line, _ := strings.Cut(string(out), "answer ")
+	answer, err := hex.DecodeString(strings.TrimSpace(line))
+	if err != nil {
+		t.Fatalf("%v in %q", err, out)
+	}
+	r := reader{buf: answer}
+	surface, ev, _, generation := readEvent(&r, nil)
+	if surface != 7 || ev.Kind != driver.EventNotification || ev.ID != 0 || ev.Count != 8 || ev.Index != 2 || !ev.Finished || generation != 0 || len(r.buf) != 0 {
+		t.Errorf("a notification's answer reads as surface %d, generation %d, %+v with %d bytes left", surface, generation, ev, len(r.buf))
 	}
 }
 
@@ -391,7 +485,7 @@ func TestAndroidWebAndVideoCheckpointRestore(t *testing.T) {
 	})
 	t.Run("video", func(t *testing.T) {
 		runJavaAlgorithm(t, "videoalpha", "VideoCheckpointCheck", nil,
-			"Protocol", "VideoNode", "NativeStateStore")
+			"Protocol", "VideoNode", "VideoPlayer", "NativeStateStore")
 	})
 }
 

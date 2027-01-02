@@ -96,16 +96,27 @@ func TestKindsSwiftParameters(t *testing.T) {
 		`StaticConfiguration(kind: "cluster:static", provider: NSGoProvider(kind: "cluster"))`,
 		`.supportedFamilies(legacyFamilies(["small"]))`,
 		`AppIntentConfiguration(kind: "cluster", intent: NSGoIntent1.self, provider: NSGoIntentProvider<NSGoIntent1>(kind: "cluster"))`,
-		`@Parameter(title: "Which cluster") var p0: NSGoOption1_0?`,
-		`@Parameter(title: "view") var p1: NSGoOption1_1?`,
-		`if let p0 { values["cluster"] = p0.id }`,
-		`widgetOptions(kind: "cluster", parameter: "view")`,
-		`static var title: LocalizedStringResource = "Cluster"`,
 		"        NSGoWidget0()\n        NSGoWidget1()\n        if #available(iOS 17.0, macOS 14.0, *) {\n            NSGoConfiguredWidget1()\n        }\n        if #available(iOS 16.1, *) {",
 	} {
 		if !strings.Contains(src, want) {
 			t.Errorf("Kinds.swift lacks %s:\n%s", want, src)
 		}
+	}
+	src = kindIntentsSwift(p, true)
+	for _, want := range []string{
+		`@Parameter(title: "Which cluster") var p0: NSGoOption1_0?`,
+		`@Parameter(title: "view") var p1: NSGoOption1_1?`,
+		`if let p0 { values["cluster"] = p0.id }`,
+		`widgetOptions(kind: "cluster", parameter: "view")`,
+		`static var title: LocalizedStringResource = "Cluster"`,
+		`case "cluster": return info.widgetConfigurationIntent(of: NSGoIntent1.self)`,
+	} {
+		if !strings.Contains(src, want) {
+			t.Errorf("KindIntents.swift lacks %s:\n%s", want, src)
+		}
+	}
+	if strings.Contains(src, `"summary"`) {
+		t.Errorf("KindIntents.swift reads a kind without parameters:\n%s", src)
 	}
 	p.Name = "app"
 	p.Widgets = make([]widgetKind, maxWidgets-2)
@@ -226,9 +237,10 @@ func TestWidgetsCompile(t *testing.T) {
 		activities bool
 		symbols    []string
 	}{
-		{macWidgetTarget(runtime.GOARCH), false, []string{"_nsgo_widgets_reload", "_nsgo_activity_listen"}},
-		{iosWidgetTarget(true), false, []string{"_nsgo_widgets_reload", "_nsgo_activity_listen"}},
+		{macWidgetTarget(runtime.GOARCH), false, []string{"_nsgo_widgets_reload", "_nsgo_widgets_placed", "_nsgo_activity_listen"}},
+		{iosWidgetTarget(true), false, []string{"_nsgo_widgets_reload", "_nsgo_widgets_placed", "_nsgo_activity_listen"}},
 		{iosWidgetTarget(true), true, []string{"_nsgo_widgets_reload", "_nsgo_activity_start", "_nsgo_activity_listen"}},
+		{widgetTarget{sdk: "macosx", triple: clangArch(runtime.GOARCH) + "-apple-ios" + macCatalystRuntimeMinimum + "-macabi", ios: true, catalyst: true, module: true}, true, []string{"_nsgo_widgets_reload", "_nsgo_widgets_placed", "_nsgo_activity_listen"}},
 	} {
 		p.LiveActivities.Enabled = c.activities
 		w, err := compileWidgets(t.Context(), p, c.target)
@@ -252,13 +264,15 @@ func TestWidgetsCompile(t *testing.T) {
 			if err != nil || !strings.Contains(string(data), `"NSGoActionIntent"`) {
 				t.Errorf("%s lacks NSGoActionIntent: %v", f, err)
 			}
-			if !c.target.ios && f == w.libIntents && !strings.Contains(string(data), "com.apple.link.systemProtocol.ForegroundContinuable") {
+			if (!c.target.ios || c.target.catalyst) && f == w.libIntents && !strings.Contains(string(data), "com.apple.link.systemProtocol.ForegroundContinuable") {
 				t.Error("macOS widget actions have no app-process protocol")
 			}
 		}
-		// The configuration intent and its entities are the extension's.
-		if data, err := os.ReadFile(filepath.Join(w.exeIntents, "extract.actionsdata")); err != nil || !strings.Contains(string(data), `"NSGoIntent1"`) || !strings.Contains(string(data), "NSGoOption1_1") {
-			t.Errorf("%s lacks the configuration intent and its options: %v", w.exeIntents, err)
+		// The extension configures widgets with the intent and its entities, and the library reads placed widgets' as the same types.
+		for _, f := range []string{w.exeIntents, w.libIntents} {
+			if data, err := os.ReadFile(filepath.Join(f, "extract.actionsdata")); err != nil || !strings.Contains(string(data), `"NSGoIntent1"`) || !strings.Contains(string(data), "NSGoOption1_1") {
+				t.Errorf("%s lacks the configuration intent and its options: %v", f, err)
+			}
 		}
 		if !c.target.ios {
 			continue
@@ -278,7 +292,7 @@ func TestAndroidOverlayDeclarations(t *testing.T) {
 	if p.androidOverlay() || slices.ContainsFunc(p.androidPermissions(), func(s string) bool { return strings.Contains(s, "FOREGROUND_SERVICE") }) {
 		t.Errorf("an app without overlays asks for %v", p.androidPermissions())
 	}
-	if m := aarManifest(false, nil, false, false, false, false, false, ""); strings.Contains(m, "FOREGROUND_SERVICE") || strings.Contains(m, "OverlayService") || strings.Contains(m, "SYSTEM_ALERT_WINDOW") {
+	if m := aarManifest(false, nil, false, false, false, false, false, false, apk.FCM{}, ""); strings.Contains(m, "FOREGROUND_SERVICE") || strings.Contains(m, "OverlayService") || strings.Contains(m, "SYSTEM_ALERT_WINDOW") {
 		t.Errorf("a library without overlays declares them:\n%s", m)
 	}
 	p.Android.Permissions = append(p.Android.Permissions, "android.permission.SYSTEM_ALERT_WINDOW")
@@ -286,7 +300,13 @@ func TestAndroidOverlayDeclarations(t *testing.T) {
 	if got := p.androidPermissions(); !p.androidOverlay() || !slices.Equal(got, want) {
 		t.Errorf("an app with overlays asks for %v, want %v", got, want)
 	}
-	m := aarManifest(true, nil, false, false, false, false, false, "")
+	// An overlay only the direct builds have leaves its service out of the store's too.
+	store := &project{ID: "dev.example.app"}
+	store.Android.DirectPermissions, store.Updates.Channel = []string{"android.permission.SYSTEM_ALERT_WINDOW"}, channelStore
+	if got := store.androidPermissions(); store.androidOverlay() || len(got) != 0 {
+		t.Errorf("a store's build without its overlay asks for %v", got)
+	}
+	m := aarManifest(true, nil, false, false, false, false, false, false, apk.FCM{}, "")
 	if err := xml.Unmarshal([]byte(m), new(struct{})); err != nil {
 		t.Fatalf("the library's manifest is no XML: %v\n%s", err, m)
 	}
@@ -355,12 +375,18 @@ func TestAndroidLibraryWidgets(t *testing.T) {
 	if len(widgets.Classes) != 1 || len(widgets.Resources) == 0 {
 		t.Fatalf("widgets %+v", widgets)
 	}
-	m := aarManifest(false, nil, false, false, false, false, false, widgets.Receivers)
+	m := aarManifest(false, nil, false, false, false, false, false, false, apk.FCM{}, widgets.Receivers)
 	if err := xml.Unmarshal([]byte(m), new(struct{})); err != nil {
 		t.Fatalf("the library's manifest is no XML: %v\n%s", err, m)
 	}
 	if !strings.Contains(m, `android:name="dev.oneo.nsgo.widgets.K`) || strings.Contains(m, "appComponentFactory") {
 		t.Fatalf("the library's manifest:\n%s", m)
+	}
+	// Presses of the widgets' buttons run in the background refresh service.
+	for _, want := range []string{`android:name="dev.oneo.nsgo.BackgroundRefreshService"`, `android:name="dev.oneo.nsgo.background.widgets" android:value="true"`} {
+		if !strings.Contains(m, want) {
+			t.Errorf("the library's manifest lacks %s:\n%s", want, m)
+		}
 	}
 	if none, err := (&project{}).androidLibraryWidgets(nil); err != nil || none.Receivers != "" {
 		t.Fatalf("an app without widgets gave %+v, %v", none, err)
@@ -380,7 +406,7 @@ func TestAndroidLibraryWidgets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m := aarManifest(false, nil, false, false, false, false, false, cfgWidgets.Receivers); !strings.Contains(m, `android:name="dev.oneo.nsgo.WidgetConfigure"`) || !strings.Contains(m, `dev.oneo.nsgo.widget.parameters`) {
+	if m := aarManifest(false, nil, false, false, false, false, false, false, apk.FCM{}, cfgWidgets.Receivers); !strings.Contains(m, `android:name="dev.oneo.nsgo.WidgetConfigure"`) || !strings.Contains(m, `dev.oneo.nsgo.widget.parameters`) {
 		t.Fatalf("configurable library manifest:\n%s", m)
 	}
 }

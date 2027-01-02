@@ -30,11 +30,11 @@ var unsupportedItems = map[string]string{
 	// Core checks environment capabilities, OS, Simulated, or rt.windows before
 	// sending these request items, so none can reach the terminal backend.
 	"gated by core": `ItemAgeRange ItemAppIcon ItemAppleCredentialState ItemAudio
-		ItemCanInstallPackages ItemCursorPoint ItemDiscovery ItemIdleTime
+		ItemCanInstallPackages ItemCursorPoint ItemDiscovery ItemIdleTime ItemWatchIdle
 		ItemInstallSettings ItemLaunchAtLogin ItemMiniProgramSignIn
 		ItemOverlayPermission ItemPickScreenColor ItemPurchase
 		ItemRenderDrawing ItemScanCode ItemSetClipboardFiles
-		ItemSetClipboardItems ItemSignInWithApple ItemSpeak ItemSpeech
+		ItemSetClipboardItems ItemSignInWithApple ItemSignInWithGoogle ItemSpeak ItemSpeech
 		ItemStartDrag ItemCancelDrag ItemTakePhoto ItemViewMenu`,
 	// Fire-and-forget view, layout, or platform-only commands that expect no
 	// reply event and do not register a wait in core.Tree.
@@ -49,7 +49,7 @@ var unsupportedItems = map[string]string{
 		ItemPictureInPictureCommand ItemPointerLock ItemQuickLook
 		ItemQuitResponse ItemRecentFile ItemReleaseAwake ItemReleaseBackgroundTime ItemReleaseImage
 		ItemReleaseOffscreen ItemRequestReview ItemSaveFilePreflight
-		ItemSavePhoto ItemSavePreflightAnswer ItemScreen ItemSetLaunchAtLogin
+		ItemSavePhoto ItemSaveVideo ItemSavePreflightAnswer ItemScreen ItemSetLaunchAtLogin
 		ItemShader ItemShaderInput ItemShaderTransition ItemStatusBar
 		ItemSystemGestures ItemTaskProgress ItemTray ItemTrimMemory ItemVideo
 		ItemVideoSeek ItemWatchPointer ItemWeb ItemZoomTo`,

@@ -308,6 +308,7 @@ type formatKey struct {
 	size     float32
 	align    driver.TextAlign
 	rtl      bool
+	vertical bool
 	wrap     uint32
 	step     float32
 	baseline float32

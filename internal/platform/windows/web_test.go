@@ -8,6 +8,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 	"unsafe"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
@@ -585,4 +586,214 @@ func TestWebDownloadStartDeferral(t *testing.T) {
 				args.cancelled, def.completed, op.refs, args.refs, def.refs, len(wv.downloads))
 		}
 	})
+}
+
+// profileDir is a directory for WebView2's profile, removed after the test. Unlike with t.TempDir, one that stays does not fail the test: WebView2's processes may hold its files a while after the test's process ends.
+func profileDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "nsgo-webview2-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+			if err := os.RemoveAll(dir); err == nil {
+				return
+			} else if time.Now().After(deadline) {
+				t.Logf("WebView2 profile cleanup: %v", err)
+				return
+			}
+		}
+	})
+	return dir
+}
+
+type fakeWebController struct {
+	vtbl        *[26]uintptr
+	refs        int32
+	reasons     []int32
+	onMoveFocus func(reason int32)
+}
+
+type fakeMoveFocusArgs struct {
+	vtbl    *[6]uintptr
+	refs    int32
+	reason  int32
+	handled bool
+}
+
+var (
+	fakeWebControllerVtbl = [26]uintptr{
+		comQueryInterface:   syscall.NewCallback(func(*fakeWebController, *guid, *unsafe.Pointer) uintptr { return eNoInterface }),
+		comAddRef:           syscall.NewCallback(func(c *fakeWebController) uintptr { c.refs++; return uintptr(c.refs) }),
+		comRelease:          syscall.NewCallback(func(c *fakeWebController) uintptr { c.refs--; return uintptr(c.refs) }),
+		controllerMoveFocus: syscall.NewCallback(fakeWebControllerMoveFocus),
+	}
+	fakeMoveFocusArgsVtbl = [6]uintptr{
+		comQueryInterface:   syscall.NewCallback(func(*fakeMoveFocusArgs, *guid, *unsafe.Pointer) uintptr { return eNoInterface }),
+		comAddRef:           syscall.NewCallback(func(a *fakeMoveFocusArgs) uintptr { a.refs++; return uintptr(a.refs) }),
+		comRelease:          syscall.NewCallback(func(a *fakeMoveFocusArgs) uintptr { a.refs--; return uintptr(a.refs) }),
+		moveFocusGetReason:  syscall.NewCallback(fakeMoveFocusArgsGetReason),
+		moveFocusPutHandled: syscall.NewCallback(fakeMoveFocusArgsPutHandled),
+	}
+)
+
+func fakeWebControllerMoveFocus(c *fakeWebController, reason uintptr) uintptr {
+	r := int32(reason)
+	c.reasons = append(c.reasons, r)
+	if c.onMoveFocus != nil {
+		c.onMoveFocus(r)
+	}
+	return sOK
+}
+
+func fakeMoveFocusArgsGetReason(a *fakeMoveFocusArgs, out *int32) uintptr {
+	*out = a.reason
+	return sOK
+}
+
+func fakeMoveFocusArgsPutHandled(a *fakeMoveFocusArgs, handled int32) uintptr {
+	a.handled = handled != 0
+	return sOK
+}
+
+func TestWebViewTabFocusFlow(t *testing.T) {
+	w := &window{root: 1, webs: map[*webView]bool{}}
+	w.EnableWebView()
+	visible := driver.ViewStyle{Opacity: 1}
+	mk := func(id driver.NodeID, kind driver.ViewKind, parent *view, props driver.ViewProps, events driver.EventMask) *view {
+		v := &view{id: id, kind: kind, style: new(visible), parent: parent, props: new(props), events: events}
+		if kind == driver.KindInput {
+			v.field = newTextInput(w, v)
+		}
+		if parent != nil {
+			parent.children = append(parent.children, v)
+		}
+		for len(w.views) <= int(id) {
+			w.views = append(w.views, nil)
+		}
+		w.views[id] = v
+		return v
+	}
+	root := mk(1, driver.KindView, nil, driver.ViewProps{}, 0)
+	before := mk(2, driver.KindView, root, driver.ViewProps{TestID: "before"}, 1<<driver.EventPress)
+	webV := mk(3, driver.KindWeb, root, driver.ViewProps{TestID: "web"}, 0)
+	after := mk(4, driver.KindInput, root, driver.ViewProps{TestID: "after"}, 0)
+	after.field.setValue("hello", 0)
+
+	ctl := &fakeWebController{vtbl: &fakeWebControllerVtbl}
+	wv := &webView{
+		w:          w,
+		v:          webV,
+		controller: (*comObject)(unsafe.Pointer(ctl)),
+		web:        &comObject{},
+	}
+	ctl.onMoveFocus = func(int32) { wv.focused = true }
+	webV.web = wv
+	w.webs[wv] = true
+
+	// Tab to Before, then into WebView with COREWEBVIEW2_MOVE_FOCUS_REASON_NEXT.
+	if !w.tab(false) || w.focusedView() != before {
+		t.Fatalf("first Tab focused %v, want before", w.focusedView())
+	}
+	if !w.tab(false) {
+		t.Fatal("Tab from before returned false")
+	}
+	if w.focusedView() != nil || !wv.focused {
+		t.Fatalf("after Tab into web: focusedView=%v web.focused=%v", w.focusedView(), wv.focused)
+	}
+	if len(ctl.reasons) != 1 || ctl.reasons[0] != webMoveFocusNext {
+		t.Fatalf("MoveFocus reasons = %v, want [%d]", ctl.reasons, webMoveFocusNext)
+	}
+
+	// MoveFocusRequested(NEXT) leaves WebView and tabs to the Input, selecting its text.
+	nextArgs := &fakeMoveFocusArgs{vtbl: &fakeMoveFocusArgsVtbl, reason: webMoveFocusNext}
+	wv.moveFocusRequested((*comObject)(unsafe.Pointer(nextArgs)))
+	if !nextArgs.handled || wv.focused || w.focusedView() != after {
+		t.Fatalf("after MoveFocusRequested(NEXT): handled=%v web.focused=%v focusedView=%v", nextArgs.handled, wv.focused, w.focusedView())
+	}
+	if s, e := after.field.model.selection(); s != 0 || e != len("hello") {
+		t.Errorf("Input after WebView did not select all text: sel=(%d,%d)", s, e)
+	}
+
+	// Shift+Tab from Input enters WebView with COREWEBVIEW2_MOVE_FOCUS_REASON_PREVIOUS.
+	if !w.tab(true) {
+		t.Fatal("Shift+Tab from after returned false")
+	}
+	if w.focusedView() != nil || !wv.focused {
+		t.Fatalf("after Shift+Tab into web: focusedView=%v web.focused=%v", w.focusedView(), wv.focused)
+	}
+	if len(ctl.reasons) != 2 || ctl.reasons[1] != webMoveFocusPrevious {
+		t.Fatalf("MoveFocus reasons = %v, want [next, previous]", ctl.reasons)
+	}
+
+	// MoveFocusRequested(PREVIOUS) leaves WebView and moves focus back to Before.
+	prevArgs := &fakeMoveFocusArgs{vtbl: &fakeMoveFocusArgsVtbl, reason: webMoveFocusPrevious}
+	wv.moveFocusRequested((*comObject)(unsafe.Pointer(prevArgs)))
+	if !prevArgs.handled || wv.focused || w.focusedView() != before {
+		t.Fatalf("after MoveFocusRequested(PREVIOUS): handled=%v web.focused=%v focusedView=%v", prevArgs.handled, wv.focused, w.focusedView())
+	}
+
+	// Programmatic MoveFocusRequested blurs WebView without moving to another stop.
+	w.focusView(webV)
+	if !wv.focused || ctl.reasons[len(ctl.reasons)-1] != webMoveFocusProgrammatic {
+		t.Fatalf("Ref.Focus on WebView: focused=%v reasons=%v", wv.focused, ctl.reasons)
+	}
+	progArgs := &fakeMoveFocusArgs{vtbl: &fakeMoveFocusArgsVtbl, reason: webMoveFocusProgrammatic}
+	wv.moveFocusRequested((*comObject)(unsafe.Pointer(progArgs)))
+	if !progArgs.handled || wv.focused || w.focusedView() != nil {
+		t.Fatalf("after MoveFocusRequested(PROGRAMMATIC): handled=%v web.focused=%v focusedView=%v", progArgs.handled, wv.focused, w.focusedView())
+	}
+
+	// Disabled, failed, NoFocus or unready WebView is skipped by Tab.
+	checkSkipped := func(name string, setup func(), restore func()) {
+		t.Helper()
+		setup()
+		defer restore()
+		w.focusView(before)
+		if !w.tab(false) || w.focusedView() != after {
+			t.Errorf("%s: Tab from before focused %v, want after", name, w.focusedView())
+		}
+	}
+	checkSkipped("disabled", func() { webV.ownProps().Disabled = true }, func() { webV.ownProps().Disabled = false })
+	checkSkipped("nofocus", func() { webV.ownProps().NoFocus = true }, func() { webV.ownProps().NoFocus = false })
+	checkSkipped("failed", func() { wv.failed = true }, func() { wv.failed = false })
+	checkSkipped("needsRemake", func() { wv.needsRemake = true }, func() { wv.needsRemake = false })
+	checkSkipped("noController", func() { wv.controller = nil }, func() { wv.controller = (*comObject)(unsafe.Pointer(ctl)) })
+
+	// Synchronous re-entrant MoveFocusRequested on a solo WebView does not recurse infinitely.
+	before.ownProps().Disabled = true
+	after.ownProps().Disabled = true
+	reentrant := 0
+	ctl.onMoveFocus = func(reason int32) {
+		reentrant++
+		if reentrant > 2 {
+			t.Fatal("re-entrant MoveFocusRequested looped")
+		}
+		bounce := &fakeMoveFocusArgs{vtbl: &fakeMoveFocusArgsVtbl, reason: reason}
+		wv.moveFocusRequested((*comObject)(unsafe.Pointer(bounce)))
+	}
+	w.tab(false)
+	if reentrant != 1 {
+		t.Errorf("re-entrant count = %d, want 1", reentrant)
+	}
+	before.ownProps().Disabled = false
+	after.ownProps().Disabled = false
+
+	// Modal covers a focused WebView and restores focus to it when dismissed.
+	ctl.onMoveFocus = func(int32) { wv.focused = true }
+	w.focusView(webV)
+	if !wv.focused {
+		t.Fatal("WebView did not focus before modal")
+	}
+	modal := mk(5, driver.KindModal, root, driver.ViewProps{TestID: "modal"}, 0)
+	w.checkFocus()
+	if wv.focused {
+		t.Fatal("modal did not blur covered WebView")
+	}
+	modal.ownStyle().Hidden = true
+	w.checkFocus()
+	if !wv.focused {
+		t.Fatal("closing modal did not restore focus to WebView")
+	}
 }

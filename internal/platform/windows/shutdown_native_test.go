@@ -5,7 +5,6 @@ package windows
 import (
 	"context"
 	"image/color"
-	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -55,28 +54,18 @@ func TestPrimaryQuitTearsDownSecondaryWindowsPanelTrayAndMainGfx(t *testing.T) {
 		return core.View{Style: core.Style{Width: driver.Pt(220), Height: driver.Pt(140), Background: driver.RGB(0xeeeeee)}}
 	}
 
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(app, Options{Title: title, Width: 220, Height: 140, PlatformMain: true}) // the root window is the main window, and the app opens others
-	}()
+	rt := startRunThread(t, app, Options{Title: title, Width: 220, Height: 140, PlatformMain: true}) // the root window is the main window, and the app opens others
 
-	primaryHWND := rootWindow(t, waitForWindow(t, title, done))
-	cx := <-scopeCh
-	t.Cleanup(func() {
-		select {
-		case <-done:
-			return
-		default:
-		}
-		cx.Post(cx.Quit) // closing the main window leaves the app running
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Error("the app did not exit")
-		}
-	})
+	primaryHWND := rootWindow(t, waitForWindow(t, title, rt.done))
+	var cx *core.Scope
+	select {
+	case cx = <-scopeCh:
+	case <-rt.done:
+		t.Fatal("the app exited before starting")
+	case <-time.After(5 * time.Second):
+		t.Fatal("the app did not start")
+	}
+	rt.setCloser(func() { cx.Post(cx.Quit) }) // closing the main window leaves the app running
 
 	var primary, secondary, panel, traySurf *window
 	var secHWND, panelHWND, trayHWND uintptr
@@ -119,7 +108,7 @@ func TestPrimaryQuitTearsDownSecondaryWindowsPanelTrayAndMainGfx(t *testing.T) {
 	cx.Post(cx.Quit)
 
 	select {
-	case <-done:
+	case <-rt.done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("Run did not return after Quit()")
 	}
@@ -175,23 +164,27 @@ func TestPrimaryQuitTearsDownSecondaryWindowsPanelTrayAndMainGfx(t *testing.T) {
 	// and tears down again without leaks.
 	const title2 = title + "-reinit"
 	scope2Ch := make(chan *core.Scope, 1)
-	done2 := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done2)
-		Run(func(cx *core.Scope) core.Node {
-			select {
-			case scope2Ch <- cx:
-			default:
-			}
-			return core.View{Style: core.Style{Width: driver.Pt(160), Height: driver.Pt(100), Background: driver.RGB(0x112233)}}
-		}, Options{Title: title2, Width: 160, Height: 100})
-	}()
-	hwnd2 := waitForWindow(t, title2, done2)
+	rt2 := startRunThread(t, func(cx *core.Scope) core.Node {
+		select {
+		case scope2Ch <- cx:
+		default:
+		}
+		return core.View{Style: core.Style{Width: driver.Pt(160), Height: driver.Pt(100), Background: driver.RGB(0x112233)}}
+	}, Options{Title: title2, Width: 160, Height: 100})
+	hwnd2 := waitForWindow(t, title2, rt2.done)
 	if hwnd2 == 0 {
 		return
 	}
-	cx2 := <-scope2Ch
+	rt2.setHWND(hwnd2)
+	var cx2 *core.Scope
+	select {
+	case cx2 = <-scope2Ch:
+	case <-rt2.done:
+		t.Fatal("second Run() exited before starting")
+	case <-time.After(5 * time.Second):
+		t.Fatal("second Run() did not start")
+	}
+	rt2.setCloser(func() { cx2.Post(cx2.Quit) })
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 		var painted bool
 		onMain(t, hwnd2, func(w *window) {
@@ -206,7 +199,7 @@ func TestPrimaryQuitTearsDownSecondaryWindowsPanelTrayAndMainGfx(t *testing.T) {
 	}
 	cx2.Post(cx2.Quit)
 	select {
-	case <-done2:
+	case <-rt2.done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("second Run() did not return after Quit()")
 	}

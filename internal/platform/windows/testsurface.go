@@ -288,6 +288,7 @@ func (t *testSurface) mouseButtonStep(at driver.Point, button driver.MouseButton
 	}
 	t.scripted(func() {
 		t.heldButtons, _ = updateWinHeldButtons(t.heldButtons, button, down)
+		t.w.inputGate.holdsButton = t.heldButtons != 0
 		wParam := winMouseWParam(t.heldButtons, mods.Shift || t.holds(vkShift), mods.Control || t.holds(vkControl), hiWord)
 		var saved [256]byte
 		hostGetKeyboardState.Call(uintptr(unsafe.Pointer(&saved)))
@@ -307,14 +308,19 @@ func (t *testSurface) mouseButtonStep(at driver.Point, button driver.MouseButton
 	return nil
 }
 
-// BlurWindow implements testhost.BlurWindowSurface, releasing held keys and mouse buttons as WM_KILLFOCUS does.
+// BlurWindow implements testhost.BlurWindowSurface, releasing held keys and mouse buttons and hiding a HideOnBlur panel as WM_KILLFOCUS does.
 func (t *testSurface) BlurWindow() error {
 	t.onMain(func() {
 		t.w.releaseKeys()
 		if !hasActiveWinValueDrag() {
 			t.heldButtons = 0
+			t.w.inputGate.holdsButton = false
 			t.w.held &^= winAllMouseButtonBits
 			t.w.releaseMouseButtons()
+		}
+		// Whether or not the desktop gave the panel the focus, as a test in the background never has it.
+		if t.w.opts.test != nil && t.w.kind == driver.SurfacePanel && t.w.hideOnBlur && !t.w.noActivate && t.w.visible {
+			t.w.hideBlurredPanel()
 		}
 	})
 	return nil
@@ -606,7 +612,7 @@ func (t *testSurface) Commit(text string) error {
 var virtualKeys = map[string]uintptr{
 	"enter": vkReturn, "return": vkReturn, "escape": 0x1B, "backspace": 0x08, "tab": 0x09, "space": 0x20,
 	"left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28, "home": 0x24, "end": 0x23, "pageup": 0x21,
-	"pagedown": 0x22, "delete": 0x2E, "insert": 0x2D, "printscreen": 0x2C,
+	"pagedown": 0x22, "delete": 0x2E, "insert": 0x2D, "printscreen": 0x2C, "contextmenu": vkApps,
 	"shift": vkShift, "ctrl": vkControl, "control": vkControl, "mod": vkControl, "alt": vkMenu, "option": vkMenu,
 	"meta": vkLWin, "super": vkLWin, "win": vkLWin,
 	"+": vkAdd,
@@ -740,7 +746,7 @@ func (t *testSurface) stroke(key string, down, up bool) error {
 			delete(t.held, k.vk)
 			t.setHeld(&state, k.vk)
 			hostSetKeyboardState.Call(uintptr(unsafe.Pointer(&state)))
-			hostSendMessage.Call(t.w.hwnd, hostKeyUp, k.vk, 1<<31|1<<30|1)
+			t.deliverKeyUp(k.vk, 1<<31|1<<30|1)
 		}
 		// The chord's modifiers come up with its key; the keys KeyDown and KeyCodeDown hold stay down.
 		for _, vk := range []uintptr{vkControl, vkShift, vkMenu, vkLWin, k.vk} {
@@ -820,7 +826,7 @@ func (t *testSurface) strokeCode(code, name string, down bool) error {
 		t.setHeld(&state, vk)
 		setBit(&state, sided, t.holdsSide(sided) || t.holds(sided))
 		hostSetKeyboardState.Call(uintptr(unsafe.Pointer(&state)))
-		hostSendMessage.Call(t.w.hwnd, hostKeyUp, vk, lParam|1<<31|1<<30)
+		t.deliverKeyUp(vk, lParam|1<<31|1<<30)
 	})
 	return err
 }
@@ -828,19 +834,35 @@ func (t *testSurface) strokeCode(code, name string, down bool) error {
 // Back is Escape, which goes back from a field too.
 func (t *testSurface) Back() error { return t.Key("escape") }
 
+// deliverKeyUp sends the window a key coming up, and the context menu request Windows posts itself as the menu key does.
+func (t *testSurface) deliverKeyUp(vk, lParam uintptr) {
+	hostSendMessage.Call(t.w.hwnd, hostKeyUp, vk, lParam)
+	if vk == vkApps {
+		hostSendMessage.Call(t.w.hwnd, wmContextMenu, t.w.hwnd, contextFromKey)
+	}
+}
+
 // deliverKeyDown runs one hardware key press through the window's key stages in the order serveMessage and TranslateMessage do: focused OnKeyDown, shortcuts, FocusOnTyping, field editing keys, WM_KEYDOWN and the translated WM_CHAR when a field has the focus.
 func (t *testSurface) deliverKeyDown(vk, lParam uintptr, state *[256]byte, ctrl, shift, alt, meta bool) {
 	w := t.w
-	if w.keyDown(vk, lParam) || w.shortcut(vk, lParam) {
+	if w.appTakesKey(vk, lParam) {
 		return
 	}
 	if v := w.typingField(vk, lParam); v != nil {
 		w.setFocus(v.field)
 	}
-	if w.focusedField() != nil && w.editKey(vk, ctrl, shift, alt) {
-		return
+	if w.alert != nil && w.scanner == nil {
+		w.alertKey(vk, ctrl, shift, alt)
+	} else {
+		if w.focusedField() != nil && w.fieldKeyWith(vk, ctrl, shift, alt) {
+			return
+		}
+		message := uintptr(wmKeyDown)
+		if vk == vkF10 && shift {
+			message = wmSysKeyDown // as Windows sends F10, on which the window asks for a context menu
+		}
+		hostSendMessage.Call(w.hwnd, message, vk, lParam)
 	}
-	hostSendMessage.Call(w.hwnd, wmKeyDown, vk, lParam)
 	if w.skipChar {
 		w.skipChar = false
 		return
@@ -864,6 +886,33 @@ func (t *testSurface) deliverKeyDown(vk, lParam uintptr, state *[256]byte, ctrl,
 			if u >= 0x20 && u != 0x7f {
 				hostSendMessage.Call(w.hwnd, wmChar, uintptr(u), lParam)
 			}
+		}
+	}
+}
+
+// AnswerInput implements testhost.AlertInputSurface: it types text in place of what the alert's field holds, as the user would, then answers it.
+func (t *testSurface) AnswerInput(id uint32, index int, text string) error {
+	for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		waits := false
+		err := fmt.Errorf("alert %d shows no text field", id)
+		t.onMain(func() {
+			w := t.w
+			switch in := w.alertField(); {
+			case in != nil && w.alertShown.ID == id:
+				w.inputGate.enter()
+				defer w.inputGate.leave()
+				in.selectAll()
+				in.insert(text)
+				err = nil
+			case !w.alerting || w.alertShown.ID != id:
+				waits = slices.ContainsFunc(w.alerts, func(a driver.AlertConfig) bool { return a.ID == id })
+			}
+		})
+		if err == nil {
+			return t.Answer(id, index)
+		}
+		if !waits || time.Now().After(deadline) {
+			return err
 		}
 	}
 }
@@ -907,6 +956,10 @@ func (t *testSurface) Answer(id uint32, index int) error {
 			}
 			if index >= len(s.buttons) {
 				err = fmt.Errorf("alert %d has no button %d", id, index)
+				return
+			}
+			if s.disabled(index) {
+				err = fmt.Errorf("button %d of alert %d is disabled", index, id)
 				return
 			}
 			r := s.buttons[index]
@@ -1011,9 +1064,10 @@ func (t *testSurface) ChooseMenu(id uint32) error {
 	t.onMain(func() {
 		t.w.validateMenuBarNow()
 		for i, r := range t.w.chrome.entries {
-			if r.id == id {
-				if !winMenuCommandDisabled(t.w.chrome.tree, uint32(i+1)) {
-					postMessageW.Call(t.w.hwnd, wmCommand, uintptr(i+1), 0)
+			if r.id == id && t.w.chrome.bar != 0 {
+				command := t.w.chrome.commandBase + uint32(i) + 1
+				if !winMenuCommandDisabled(t.w.chrome.tree, command) {
+					postMessageW.Call(t.w.hwnd, wmCommand, uintptr(command), 0)
 				}
 				return
 			}

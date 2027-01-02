@@ -324,6 +324,7 @@ func TestElementPerPropTextScrollInputImage(t *testing.T) {
 			PropHideIndicator(true),
 			PropScrollBehavior(ScrollBehavior{Paging: true}),
 			PropAnchorContent(true),
+			PropAnchorContentPastStart(true),
 			PropRefreshing(true),
 			PropMinZoomScale(1),
 			PropMaxZoomScale(3),
@@ -390,7 +391,7 @@ func TestElementPerPropTextScrollInputImage(t *testing.T) {
 	// Scroll assertions.
 	sc := scr.n.scroll
 	if !sc.config.Horizontal || !sc.config.HideIndicator || !sc.config.Behavior.Paging ||
-		!sc.config.Refreshing || sc.config.MaxZoomScale != 3 || sc.config.ZoomScale != 2 ||
+		!sc.anchorPastStart || !sc.config.Refreshing || sc.config.MaxZoomScale != 3 || sc.config.ZoomScale != 2 ||
 		scr.n.style.FlexShrink != NoShrink {
 		t.Fatalf("unexpected scroll state: cfg=%+v shrink=%v", sc.config, scr.n.style.FlexShrink)
 	}

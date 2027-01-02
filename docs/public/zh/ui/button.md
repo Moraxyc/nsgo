@@ -14,7 +14,7 @@ ui.Button{Text: "取消", Variant: ui.ButtonSecondary, OnPress: cancel}
 
 ## 变体与尺寸
 
-- `Variant`：`ButtonPrimary`（默认）、`ButtonSecondary`、`ButtonOutline`、`ButtonGhost`、`ButtonTinted` 或 `ButtonDanger`。
+- `Variant`：`ButtonPrimary`（默认）、`ButtonSecondary`、`ButtonOutline`、`ButtonGhost`、`ButtonTinted`、`ButtonDanger`、`ButtonGhostTinted` 或 `ButtonGhostDanger`。
 - `Size`：`SizeDefault`、`SizeSmall` 或 `SizeLarge`。[`ui.SetAdapt`](../ui.md) 的触控尺寸下按钮更高。
 - `Icon` 添加前置图标；`Flex` 分享一行的宽度。
 

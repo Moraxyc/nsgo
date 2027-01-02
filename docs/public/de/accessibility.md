@@ -13,6 +13,7 @@ Die Komponenten von `ui` sind bereits barrierefrei. Diese Seite gilt für Views,
 - `Role`: was es ist, etwa `core.RoleButton`, `RoleHeader`, `RoleCheckbox` oder `RoleAdjustable`.
 - `Hint`: was das Aktivieren bewirkt.
 - `LabelFunc` und `HintFunc` folgen Signalen, etwa einem Sprachwechsel.
+- `KeyShortcuts` (`KeyShortcutsFunc`) sagt einem Screenreader, welche Tasten das Steuerelement auslösen, geschrieben wie bei `cx.OnKey`, Alternativen durch Leerzeichen getrennt, etwa `"mod+k"` oder `"3 f5"`. Es bindet keine Taste: Rufen Sie zusätzlich `cx.OnKey` auf. `base.Button`, `base.Toggle`, `base.Checkbox` und `base.MenuItem` nehmen es an, und Steuerelemente von `ui` mit `Shortcut` melden diesen. macOS, Windows, Linux (ab GTK 4.18) und das Web melden es; iOS, Android und die übrigen Plattformen haben keine Eigenschaft dafür.
 
 ```go
 core.View{

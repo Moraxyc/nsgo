@@ -1,5 +1,5 @@
 #!/bin/bash
-# Decides what a change can affect, for changes.yml, which documents each answer, and for the jobs that do not wait for changes.yml's runner (check.yml's primary and test.yml's test), which run it in a step of their own. It writes each answer as key=value to $GITHUB_OUTPUT, or prints it when that is unset, and as NSGO_CHANGES_KEY=value to $GITHUB_ENV, for scoped.sh in the steps after it, from the change EVENT names: a pull_request's merge commit against its first parent, a merge_group's GROUP_BASE..GROUP_HEAD, and true for everything else.
+# Decides what a change can affect, for changes.yml, which documents each answer, and for check.yml's primary, which does not wait for changes.yml's runner and runs it in a step of its own. It writes each answer as key=value to $GITHUB_OUTPUT, or prints it when that is unset, and as NSGO_CHANGES_KEY=value to $GITHUB_ENV, for scoped.sh in the steps after it, from the change EVENT names: a pull_request's merge commit against its first parent, a merge_group's GROUP_BASE..GROUP_HEAD, and true for everything else.
 set -euo pipefail
 : "${GITHUB_OUTPUT:=/dev/stdout}"
 : "${EVENT:=}"
@@ -19,7 +19,7 @@ case "$EVENT" in
     # The whole batch, not only its last rebased commit, which HEAD^1..HEAD would see.
     changed=$(git diff --name-only --no-renames "$GROUP_BASE" "$GROUP_HEAD") ;;
   *)
-    for key in code apple windows windows_ime android web linux; do
+    for key in code apple apple_own windows windows_ime android web linux; do
       answer "$key" true
     done
     exit 0 ;;
@@ -62,6 +62,19 @@ if [ "$apple" = false ]; then
   echo "::notice::Every changed file belongs to another platform or the docs, so the Apple jobs skip."
 fi
 answer apple "$apple"
+# Apple's own code, whose tests a pull request runs on a Mac before it merges (apple.yml): the backends, the FFI under them, what the tool builds for Apple's targets with, a file name that names one of its systems, and the modules. Shared code can break Apple's targets too, which is the answer above: check.yml vets macOS for it on Linux, and apple.yml tests main on a Mac after it merged.
+apple_own=false
+while IFS= read -r path; do
+  case "$path" in
+    internal/platform/macos/* | internal/platform/ios/* | internal/platform/apple/* | internal/platform/applelog/* | internal/platform/tvos/* | internal/platform/watchos/* | internal/platform/objcblock/* | \
+      internal/purego/* | cmd/nsgo/ios* | cmd/nsgo/macos* | cmd/nsgo/apple* | cmd/nsgo/watch* | cmd/nsgo/widget* | cmd/nsgo/storekit* | cmd/nsgo/notarize* | cmd/nsgo/sign* | \
+      *_darwin.go | *_darwin_*.go | *_ios.go | *_ios_*.go | *.swift | *.m | go.mod | go.sum | .github/workflows/apple*)
+      echo "$path is Apple's own code, so the pull request tests it on a Mac."
+      apple_own=true
+      break ;;
+  esac
+done <<< "$changed"
+answer apple_own "$apple_own"
 windows=false
 while IFS= read -r path; do
   [ -n "$path" ] || continue
@@ -105,12 +118,12 @@ while IFS= read -r path; do
       windows_ime=true ;;
   esac
   if [ "$windows_ime" = true ]; then
-    echo "$path can affect IME composition on Windows, so the windows job installs the input methods and runs the IME tests."
+    echo "$path can affect IME composition on Windows, so the Windows IME job runs on a hosted runner too."
     break
   fi
 done <<< "$changed"
 if [ "$windows_ime" = false ]; then
-  echo "::notice::No changed file can affect IME composition on Windows, so the windows job skips installing the input methods and the IME tests."
+  echo "::notice::No changed file can affect IME composition on Windows, so the Windows IME job skips a hosted runner."
 fi
 answer windows_ime "$windows_ime"
 

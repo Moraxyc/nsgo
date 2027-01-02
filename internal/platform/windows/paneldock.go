@@ -5,8 +5,9 @@ package windows
 import "github.com/nsgo-dev/nsgo/internal/driver"
 
 func (w *window) placeDockedPanel() bool {
+	r, ok := w.dockedPanelFrame(0, 0)
 	w.cancelPanelFrame()
-	if r, ok := w.dockedPanelFrame(0, 0); ok {
+	if ok {
 		w.movePanel(r.Left, r.Top, r.Right-r.Left, r.Bottom-r.Top)
 		return true
 	}

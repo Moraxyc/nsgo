@@ -38,9 +38,9 @@ func (windowAccess) WebHosts() []string             { return []string{"allowed.i
 func checkWindowTarget(t *testing.T) {
 	t.Helper()
 	switch nsgotest.Target() {
-	case "macos", "linux", "ios", "ios_simulator":
+	case "macos", "linux", "ios", "ios_simulator", "android":
 	default:
-		t.Skip("checks the behavior of WebKit's native popup delegate")
+		t.Skip("checks the behavior of WebKit's and android.webkit's new windows")
 	}
 }
 
@@ -55,11 +55,15 @@ func startWindowPage(t *testing.T, access core.Access, web core.WebView) (*nsgot
 	var container core.Style
 	target := nsgotest.Target()
 	ios := target == "ios" || target == "ios_simulator"
-	var inputReady chan struct{}
 	if ios {
 		// Leave the links below the status bar in the iOS test window.
 		container.Padding.Top = 88
-		inputReady = make(chan struct{}, 1)
+	}
+	// Mobile targets touch the page, which can drop what it gets while it starts.
+	touches := ios || target == "android"
+	var timerDone, inputReady chan struct{}
+	if touches {
+		timerDone, inputReady = make(chan struct{}, 1), make(chan struct{}, 1)
 		onMessage := web.OnMessage
 		web.OnMessage = func(message string) {
 			if message == "input-ready" {
@@ -71,6 +75,12 @@ func startWindowPage(t *testing.T, access core.Access, web core.WebView) (*nsgot
 			}
 			if onMessage != nil {
 				onMessage(message)
+			}
+			if strings.HasPrefix(message, "timer:") {
+				select {
+				case timerDone <- struct{}{}:
+				default:
+				}
 			}
 		}
 	}
@@ -91,14 +101,24 @@ func startWindowPage(t *testing.T, access core.Access, web core.WebView) (*nsgot
 			scope.Post(func() { ref.SendInput(core.WebClick(12, core.Points(y))) })
 			return
 		}
+		if target == "android" {
+			// A press of a view goes to the parent there; a finger reaches the WebView.
+			a.DragAt("id:page", core.Point{X: 12, Y: core.Points(y)})
+			return
+		}
 		clickWindowPage(a, t, y)
 	}
-	if !ios {
+	if !touches {
 		return a, click
 	}
-	// The simulator can drop taps during launch. Wait for the page to
-	// acknowledge an inert tap before testing the actual requests.
-	for range 12 {
+	// The page's own request comes first: a tap before it would lend it a user gesture.
+	select {
+	case <-timerDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the page's timer did not ask for a window")
+	}
+	// The simulator can drop taps during launch, and Chromium drops those before a page's first paint. Wait for the page to acknowledge an inert tap before testing the actual requests.
+	for range 40 {
 		click(144)
 		select {
 		case <-inputReady:
@@ -106,7 +126,7 @@ func startWindowPage(t *testing.T, access core.Access, web core.WebView) (*nsgot
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
-	t.Fatal("the iOS web view did not accept the readiness tap")
+	t.Fatal("the web view did not accept the readiness tap")
 	return nil, nil
 }
 
@@ -135,6 +155,7 @@ func TestWebWindowRequestsAndAccess(t *testing.T) {
 			messages = append(messages, message)
 		},
 	})
+	// android.webkit tells a window's URL only to the web view that answers for it, so a page's own press gets a window that closes at once.
 	requireSuppressed := func(source string) {
 		t.Helper()
 		a.WaitUntil(10*time.Second, func() bool {
@@ -144,7 +165,7 @@ func TestWebWindowRequestsAndAccess(t *testing.T) {
 		})
 		mu.Lock()
 		defer mu.Unlock()
-		if !slices.Contains(messages, source+":null") {
+		if !slices.Contains(messages, source+":null") && (target != "android" || source == "timer") {
 			t.Errorf("%s got a window: %q, want null", source, messages)
 		}
 	}
@@ -204,6 +225,9 @@ func TestWebWindowRequestsAndAccess(t *testing.T) {
 
 func TestWebWindowRequestsAreSuppressedWithoutCallback(t *testing.T) {
 	checkWindowTarget(t)
+	if nsgotest.Target() == "android" {
+		t.Skip("android.webkit opens a new window's URL in the view itself when the app does not hear of it")
+	}
 	var mu sync.Mutex
 	var messages []string
 	a, click := startWindowPage(t, nil, core.WebView{

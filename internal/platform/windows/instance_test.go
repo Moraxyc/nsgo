@@ -274,3 +274,19 @@ func TestSendInstanceRejectsUntrustedServerIdentity(t *testing.T) {
 		})
 	}
 }
+
+func TestLoginHandoffDoesNotReopen(t *testing.T) {
+	var owner instance
+	var got []launch
+	owner.setDelivery(func(l launch) { got = append(got, l) })
+	for _, raw := range []string{`{"atLogin":true}`, `{"atLogin":true,"task":"Open"}`, `{}`} {
+		l, task, err := engine.UnmarshalLaunchJSON([]byte(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		owner.enqueue(launch{Launch: l, Task: task})
+	}
+	if len(got) != 2 || got[0].Task != "Open" || got[1].Task != "" {
+		t.Fatalf("delivered %+v, want just the Jump List task and the user reopen", got)
+	}
+}

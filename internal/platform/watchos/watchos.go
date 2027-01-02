@@ -11,7 +11,6 @@ package watchos
 
 import (
 	"bytes"
-	"errors"
 	"os"
 	"runtime"
 	"runtime/debug"
@@ -75,6 +74,7 @@ func viewOf(n *watchNode) *view {
 type surface struct {
 	commitPool apple.CommitPool
 	watchTree
+	watchTouch
 	sensors     apple.Sensors
 	accessCover accessCover
 	auths       authSessions
@@ -104,11 +104,7 @@ type surface struct {
 	// focused is the field the system's text input edits.
 	focused *view
 
-	touch     touchState
-	fingers   responderTouches
-	crown     crownRouter
-	blockView *view   // the touch responder blocking scroll views and enclosing pans (ItemBlockNative)
-	blocked   []*view // the scroll views a touch responder locked (ItemBlockNative)
+	crown crownRouter
 }
 
 func init() {
@@ -140,8 +136,9 @@ func hostSnapshot(data *byte, n int) {
 // testOpen is what a test host opens the app with: the test's options and
 // the environment it pins.
 type testOpen struct {
-	options testhost.Options
-	pin     engine.TestPin
+	options      testhost.Options
+	pin          engine.TestPin
+	realServices bool
 }
 
 // Run shows root full screen and runs the host's SwiftUI app, which
@@ -238,13 +235,18 @@ var hostReady chan struct{}
 // start starts the engine at the surface's size; test, when set, is what
 // a test host opens it with.
 func (s *surface) start(test *testOpen) {
-	opts := engine.Options{ReadAsset: imageload.ReadAsset, ReadAssetProgress: imageload.ReadAssetProgress, Size: s.size, Environment: s.env, NetworkWatcher: apple.NetworkWatcher{}, Thread: apple.RaiseThread, Appearance: s.opts.Appearance,
+	opts := engine.Options{ReadAsset: imageload.ReadAsset, ReadAssetProgress: imageload.ReadAssetProgress, OpenAsset: imageload.OpenAsset, Size: s.size, Environment: s.env, NetworkWatcher: apple.NetworkWatcher{}, Thread: apple.RaiseThread, Appearance: s.opts.Appearance,
 		Host: engine.HostOptions{OnError: s.opts.OnError}, Secrets: apple.Keychain{}}
 	opts.SetDirs(engine.AppDirs(s.opts.ID))
 	s.test = test
 	if test != nil {
 		size := opts.Size
 		opts.UseTest(test.options, &test.pin)
+		if test.realServices {
+			opts.Clipboard = nil
+			opts.Answer = nil
+			opts.Pin = test.pin.Apply
+		}
 		s.envPin = opts.Pin
 		// A watch's screen is what it is.
 		opts.Size = size
@@ -454,19 +456,15 @@ func (s *surface) apply(b *driver.MountBatch) {
 	defer func() { s.devGeometry.End(); s.reportGeometry() }()
 	s.batch++
 	now := time.Now()
-	lb := s.newLayoutBatch(b.LayoutAnimation, now, s.motionReduced())
 	var detached driver.DetachBatch[watchNode]
 	for i := range b.Items {
 		it := &b.Items[i]
-		if it.Kind != driver.ItemRemove && (it.Kind != driver.ItemDelete || lb != nil && lb.anim.Delete != nil) {
+		if it.Kind != driver.ItemRemove && (it.Kind != driver.ItemDelete || it.Transition() != nil) {
 			s.flushDetaches(&detached)
 		}
 		switch it.Kind {
 		case driver.ItemCreate:
-			v := s.create(it.View, it.ID)
-			if lb != nil {
-				lb.created[v.watchNode] = true
-			}
+			s.create(it.View, it.ID)
 			continue
 		case driver.ItemAnimation:
 			s.animator.Apply(it.Animation())
@@ -505,21 +503,8 @@ func (s *surface) apply(b *driver.MountBatch) {
 		case driver.ItemSensor:
 			s.sensors.Handle(it, s.engine.Dispatch, true, true)
 			continue
-		case driver.ItemSpeech:
-			// watchOS has no Speech framework: the session reports it
-			// unavailable.
-			apple.HandleSpeech(it.Count, *it.Speech(), s.engine.Dispatch)
-			continue
 		case driver.ItemSpeak:
 			dispatchWatchSpeak(it, apple.HandleSpeak, s.engine.Dispatch)
-			continue
-		case driver.ItemBiometricAvailability, driver.ItemBiometricAuthenticate:
-			// LocalAuthentication's biometric policy is not on watchOS.
-			s.engine.Dispatch(driver.NoBiometric(it))
-			continue
-		case driver.ItemWebCookies:
-			// watchOS has no WebKit.
-			s.engine.Dispatch(driver.NoWebCookies(it))
 			continue
 		case driver.ItemAuthSession:
 			if it.Auth() != nil {
@@ -550,19 +535,21 @@ func (s *surface) apply(b *driver.MountBatch) {
 				}
 			}
 			continue
-		case driver.ItemInstallPackage:
-			s.engine.Dispatch(driver.NoPackageInstaller(it.Count))
-			continue
-		case driver.ItemCapture:
-			s.engine.Dispatch(driver.Event{Kind: driver.EventFiles, Count: it.Count, Text: driver.NoCapture})
-			continue
-		case driver.ItemWebCommand:
-			if it.WebCommand == driver.WebSnapshotPage {
-				s.engine.Dispatch(driver.Event{Kind: driver.EventFiles, Count: it.Count, Text: driver.NoWebSnapshot})
+		case driver.ItemCheckForUpdates:
+			if it.Count != 0 {
+				s.engine.Dispatch(driver.Event{Kind: driver.EventUpdate, Count: it.Count, Data: &driver.Update{Err: "watchOS has no updater"}})
 			}
 			continue
-		case driver.ItemOpenDirectory, driver.ItemReleaseDirectory:
-			s.engine.Dispatch(driver.Event{Kind: driver.EventFiles, Count: it.Count, Text: driver.NoDirectoryPersistence})
+		case driver.ItemWebCommand:
+			if ev, ok := unsupportedWebCommandEvent(it); ok {
+				if ev.ID != 0 {
+					if v := s.view(ev.ID); v != nil {
+						v.report(ev)
+					}
+				} else {
+					s.engine.Dispatch(ev)
+				}
+			}
 			continue
 		case driver.ItemRenderDrawing:
 			if fn := watchRenderDrawing.Load(); fn != nil {
@@ -571,14 +558,16 @@ func (s *surface) apply(b *driver.MountBatch) {
 				s.engine.Dispatch(driver.Event{Kind: driver.EventFiles, Count: it.Count, Text: driver.NoDrawingRenderer})
 			}
 			continue
-		case driver.ItemSetClipboard:
-			if it.Count != 0 {
-				s.engine.Dispatch(driver.Event{Kind: driver.EventClipboard, Count: it.Count, Data: driver.ClipboardResult{Err: errors.New(errUnsupported)}})
+		case driver.ItemSpeech, driver.ItemBiometricAvailability, driver.ItemBiometricAuthenticate, driver.ItemWebCookies,
+			driver.ItemInstallPackage, driver.ItemCapture, driver.ItemOpenDirectory, driver.ItemReleaseDirectory,
+			driver.ItemSetClipboard, driver.ItemClearClipboard, driver.ItemSetClipboardImage, driver.ItemSetClipboardItems,
+			driver.ItemSetClipboardFiles, driver.ItemReadClipboard, driver.ItemPickImages, driver.ItemPickMedia,
+			driver.ItemTakePhoto, driver.ItemScanCode, driver.ItemPickFiles, driver.ItemPickDirectories,
+			driver.ItemOpenFile, driver.ItemRevealFile, driver.ItemTrashFile, driver.ItemShare, driver.ItemSaveFile,
+			driver.ItemPickScreenColor:
+			if ev, ok := unsupportedServiceEvent(it); ok {
+				s.engine.Dispatch(ev)
 			}
-			continue
-		case driver.ItemReadClipboard, driver.ItemPickImages, driver.ItemPickMedia, driver.ItemTakePhoto, driver.ItemPickFiles,
-			driver.ItemPickDirectories, driver.ItemOpenFile, driver.ItemRevealFile, driver.ItemTrashFile, driver.ItemShare, driver.ItemSaveFile:
-			s.unsupported(it)
 			continue
 		}
 		v := s.view(it.ID)
@@ -592,7 +581,7 @@ func (s *surface) apply(b *driver.MountBatch) {
 		case driver.ItemDelete:
 			isModal := v.kind == driver.KindModal
 			id := v.id
-			s.deleteView(v, lb, &detached)
+			s.deleteView(v, it.Transition(), now, &detached)
 			if isModal {
 				s.engine.Dispatch(driver.Event{Kind: driver.EventModalDismissed, ID: id})
 			}
@@ -607,7 +596,7 @@ func (s *surface) apply(b *driver.MountBatch) {
 			if it.Before != 0 {
 				before = s.node(it.Before)
 			}
-			s.insertNode(v.watchNode, p.watchNode, before, lb)
+			s.insertNode(v.watchNode, p.watchNode, before, it.Transition(), now)
 			if v.kind == driver.KindModal && !v.presented {
 				v.presented = true
 				s.engine.Dispatch(driver.Event{Kind: driver.EventModalShown, ID: v.id})
@@ -615,9 +604,9 @@ func (s *surface) apply(b *driver.MountBatch) {
 		case driver.ItemOverflow:
 			v.overflow, v.transformedKids = it.Frame, it.Transformed
 		case driver.ItemMatch:
-			s.matchNode(v.watchNode, s.node(it.Before), lb)
+			s.matchNode(v.watchNode, s.node(it.Before), it.Transition(), now)
 		case driver.ItemFrame:
-			s.setFrame(v, it.Frame, lb, now)
+			s.setFrame(v, it, now)
 		case driver.ItemViewStyle:
 			s.setNodeStyle(v.watchNode, it.ViewStyle, now, s.motionReduced())
 		case driver.ItemViewProps:
@@ -647,6 +636,22 @@ func (s *surface) apply(b *driver.MountBatch) {
 			s.animator.BindCanvas(v.id, it.Drawing.Slots)
 			s.touched(v)
 			s.redraw[v.watchNode] = true
+		case driver.ItemWeb:
+			if it.Web() != nil {
+				v.report(unsupportedWebEvent(v.id, it.Web().Source))
+			}
+		case driver.ItemVideo:
+			if it.Video() != nil {
+				v.report(unsupportedVideoEvent(v.id))
+			}
+		case driver.ItemVideoSeek:
+			// watchOS has no video player.
+		case driver.ItemShader:
+			if it.Shader() != nil {
+				v.report(unsupportedShaderEvent(v.id))
+			}
+		case driver.ItemShaderTransition, driver.ItemShaderInput, driver.ItemGPU:
+			// watchOS has no shader or Metal GPU surface.
 		case driver.ItemNative:
 			s.configureNative(v, it.Native())
 		case driver.ItemNativeCommand:
@@ -734,9 +739,9 @@ func (s *surface) create(kind driver.ViewKind, id driver.NodeID) *view {
 	case driver.KindInput:
 		v.field = &field.State{ID: id, Dispatch: func(e driver.Event) { s.engine.Dispatch(e) }}
 	case driver.KindWeb, driver.KindVideo, driver.KindNative, driver.KindShader:
-		// watchOS has no web views, players the app places, components
-		// but SF Symbols (configureNative) or Metal: they show as empty
-		// boxes.
+		// watchOS has no web views, video players, non-symbol native
+		// components or Metal shaders: they keep empty boxes in the layout
+		// and report errors.ErrUnsupported when configured.
 	}
 	return v
 }
@@ -747,12 +752,8 @@ func (s *surface) retirePayload(n *watchNode) {
 		v.frozenOps = s.animator.CanvasOps(n.id, v.drawing)
 	}
 	s.animator.Forget(n.id)
+	s.watchTouch.forget(&s.watchTree, n)
 	if v != nil {
-		if s.touch.pressed == v {
-			s.touch.pressed = nil
-		}
-		s.touch.locked = dropView(s.touch.locked, v)
-		s.blocked = dropView(s.blocked, v)
 		if s.focused == v {
 			s.focused = nil
 			s.w.op(opBlur, v.hostID)
@@ -783,8 +784,8 @@ func (s *surface) destroyPayload(n *watchNode) {
 	v.frozenOps = nil
 }
 
-func (s *surface) deleteView(v *view, lb *layoutBatch, detached *driver.DetachBatch[watchNode]) {
-	if s.deleteNodeBatched(v.watchNode, lb, detached, s.retirePayload, s.destroyPayload) {
+func (s *surface) deleteView(v *view, tr *driver.LayoutTransition, now time.Time, detached *driver.DetachBatch[watchNode]) {
+	if s.deleteNodeBatched(v.watchNode, tr, now, detached, s.retirePayload, s.destroyPayload) {
 		s.tick(true)
 	}
 }
@@ -1091,11 +1092,15 @@ func (s *surface) alert(a *driver.AlertConfig) {
 	s.alerts.show(&s.w, a)
 }
 
-func hostAlert(id uint32, index int32) {
+func hostAlert(id uint32, index int32, finished uint8, data *byte, n int) {
 	if s == nil || !s.inputGate.allowDirect(s.test != nil) {
 		return
 	}
-	s.alerts.answer(id, index, s.engine.Dispatch)
+	text := ""
+	if data != nil && n > 0 {
+		text = string(unsafe.Slice(data, n))
+	}
+	s.alerts.answer(id, index, text, finished != 0, s.engine.Dispatch)
 }
 
 // hostAuth copies the callback or failure while the host's UTF-8 is alive.
@@ -1120,22 +1125,6 @@ func hostPermission(id uint32, status uint8) {
 // app but through SwiftUI's openURL, which takes only the system's own.
 func (s *surface) openURL(_ string, request uint32) {
 	s.engine.Dispatch(driver.Event{Kind: driver.EventOpenURL, Count: request})
-}
-
-// errUnsupported is what a service watchOS has not answers with.
-const errUnsupported = "unsupported on watchOS"
-
-// unsupported answers a request for a service watchOS has not: no
-// clipboard, photos, camera, files or share sheet.
-func (s *surface) unsupported(it *driver.MountItem) {
-	kind := driver.EventFiles
-	switch it.Kind {
-	case driver.ItemReadClipboard:
-		kind = driver.EventClipboard
-	case driver.ItemPickImages, driver.ItemTakePhoto:
-		kind = driver.EventPick
-	}
-	s.engine.Dispatch(driver.Event{Kind: kind, Count: it.Count, Text: errUnsupported})
 }
 
 // motionReduced uses a test's pinned preference for the renderer too; the system's environment is kept intact for future preference changes.

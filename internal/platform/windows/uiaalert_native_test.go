@@ -128,12 +128,13 @@ type treeClient struct {
 	condition *comObject
 	focus     focusHandler
 	structure structureHandler
+	enabled   propertyHandler // IsEnabled's changes
 }
 
-// startTreeClient starts a client on hwnd that listens to focus and structure changes until the test ends.
+// startTreeClient starts a client on hwnd that listens to focus, structure and IsEnabled changes until the test ends.
 func startTreeClient(t *testing.T, hwnd uintptr) *treeClient {
 	t.Helper()
-	c := &treeClient{t: t, calls: make(chan func()), focus: focusHandler{vtbl: &focusHandlerVtbl}, structure: structureHandler{vtbl: &structureHandlerVtbl}}
+	c := &treeClient{t: t, calls: make(chan func()), focus: focusHandler{vtbl: &focusHandlerVtbl}, structure: structureHandler{vtbl: &structureHandlerVtbl}, enabled: propertyHandler{vtbl: &propertyHandlerVtbl}}
 	ready, stopped := make(chan error, 1), make(chan struct{})
 	go func() {
 		defer close(stopped)
@@ -162,6 +163,12 @@ func startTreeClient(t *testing.T, hwnd uintptr) *treeClient {
 		}
 		if hr := automation.call(uiaAddStructureChangedEventHandler, c.window.ptr(), treeScopeSubtree, 0, uintptr(unsafe.Pointer(&c.structure))); failed(hr) {
 			ready <- hresultError("AddStructureChangedEventHandler", hr)
+			return
+		}
+		property := int32(propIsEnabled)
+		if hr := automation.call(uiaAddPropertyChangedEventHandlerNativeArr, c.window.ptr(), treeScopeSubtree, 0,
+			uintptr(unsafe.Pointer(&c.enabled)), uintptr(unsafe.Pointer(&property)), 1); failed(hr) {
+			ready <- hresultError("AddPropertyChangedEventHandlerNativeArray", hr)
 			return
 		}
 		ready <- nil
@@ -237,6 +244,9 @@ func (c *treeClient) read() (out []clientElement) {
 				if set, _ := clientProperty(e, f.property); set == true {
 					text += " " + f.name
 				}
+			}
+			if enabled, _ := clientProperty(e, propIsEnabled); enabled == false {
+				text += " disabled"
 			}
 			out = append(out, clientElement{text, e})
 		}
@@ -489,4 +499,332 @@ func TestUIAAlertQueue(t *testing.T) {
 	c.waitForTree(views...)
 	showUIAAlerts(t, hwnd)
 	c.waitForTree("50032 First dialog", "50000 One focused", "50000 Two")
+}
+
+// alertFieldApp shows an alert with in as its field over a field with the focus, on mod+n, and puts its answer and what that field holds in its title.
+func alertFieldApp(title string, in core.AlertInput) func(*core.Scope) core.Node {
+	return func(cx *core.Scope) core.Node {
+		behind := core.NewSignal(cx, "")
+		cx.OnKeyWith("mod+n", core.KeyOptions{When: core.KeyAlways}, func() {
+			input := in
+			cx.ShowAlert(core.AlertConfig{Title: "Rename", Message: "Name the trip", Input: &input,
+				Actions: []core.AlertAction{{Label: "Cancel", Role: core.AlertCancel}, {Label: "Copy"}, {Label: "Save"}}},
+				func(i int) { cx.SetTitle(fmt.Sprintf("%s|%d %s", title, i, input.Value)) })
+		})
+		return core.View{Style: core.Style{FlexGrow: 1, Background: driver.RGB(0xffffff)}, Children: []core.Node{
+			core.Input{TestID: "behind", AutoFocus: true, Style: core.Style{Width: core.Pt(120), Height: core.Pt(24)}, Value: behind.Get, OnChange: behind.Set},
+		}}
+	}
+}
+
+// startAlertField shows an alert with in as its field and waits until the field has the focus.
+func startAlertField(t *testing.T, title string, in core.AlertInput) uintptr {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("opens a window")
+	}
+	hwnd := startApp(t, title, alertFieldApp(title, in), 480, 360)
+	showUIAAlerts(t, hwnd)
+	waitForAlert(t, hwnd, "the alert's field has no focus", func(w *window) bool {
+		return w.alertField() != nil && w.focusedField() == w.alertField() && w.alert.focus < 0
+	})
+	return hwnd
+}
+
+func waitForAlert(t *testing.T, hwnd uintptr, what string, done func(w *window) bool) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		ok := false
+		onMain(t, hwnd, func(w *window) { ok = done(w) })
+		if ok {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal(what)
+		}
+	}
+}
+
+// postKey posts a key going down, whose character the window's loop makes.
+func postKey(hwnd, vk uintptr) { postMessageW.Call(hwnd, wmKeyDown, vk, 1) }
+
+func waitForAlertText(t *testing.T, hwnd uintptr, want string) {
+	t.Helper()
+	got := ""
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		onMain(t, hwnd, func(w *window) { got = w.alert.text() })
+		if got == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the field holds %q, want %q", got, want)
+		}
+	}
+}
+
+// TestAlertFieldTypesAndAnswers types into an alert's field without a click first, cuts and pastes, and answers with Return; the field behind it hears none of it and has the focus again after.
+func TestAlertFieldTypesAndAnswers(t *testing.T) {
+	const title = "nsgo-alert-field"
+	hwnd := startAlertField(t, title, core.AlertInput{Value: "Trip"})
+	for _, vk := range []uintptr{'1', '2', vkSpace} {
+		postKey(hwnd, vk)
+	}
+	waitForAlertText(t, hwnd, "Trip12 ")
+	onMain(t, hwnd, func(w *window) {
+		w.alertKey('A', true, false, false)
+		w.alertKey('X', true, false, false)
+		if got := w.alert.text(); got != "" {
+			t.Errorf("Ctrl+X left %q", got)
+		}
+		w.alertKey('V', true, false, false)
+		w.alertKey('V', true, false, false)
+		if got := w.alert.text(); got != "Trip12 Trip12 " {
+			t.Errorf("Ctrl+V left %q", got)
+		}
+	})
+	postKey(hwnd, vkReturn)
+	waitForTitle(t, hwnd, title+"|2 Trip12 Trip12 ", 5*time.Second)
+	onMain(t, hwnd, func(w *window) {
+		in := w.focusedField()
+		if in == nil || in.v.viewProps().TestID != "behind" || in.model.text != "" {
+			t.Errorf("the field behind has focus %v, want it back with no text", in != nil)
+		}
+	})
+}
+
+// TestAlertFieldRequired keeps every action but the cancel one from the mouse, Return and Tab while a required field is empty.
+func TestAlertFieldRequired(t *testing.T) {
+	const title = "nsgo-alert-required"
+	hwnd := startAlertField(t, title, core.AlertInput{Value: "Trip", SelectAll: true, Required: true})
+	postKey(hwnd, vkBack) // the selected text goes
+	waitForAlertText(t, hwnd, "")
+	press := func(i int) {
+		onMain(t, hwnd, func(w *window) {
+			r := w.alert.buttons[i]
+			at := uintptr(uint32(w.px(driver.Points(r.top+4)))<<16 | uint32(w.px(driver.Points(r.left+4))))
+			postMessageW.Call(hwnd, wmLButtonDown, mkLButton, at)
+			postMessageW.Call(hwnd, wmLButtonUp, 0, at)
+		})
+	}
+	postKey(hwnd, vkReturn)
+	press(2)
+	var stops []int
+	for range 3 {
+		onMain(t, hwnd, func(w *window) {
+			if w.alert == nil {
+				t.Fatal("a disabled action answered the alert")
+			}
+			w.alertKey(vkTab, false, false, false)
+			stops = append(stops, w.alert.focus)
+		})
+	}
+	if want := []int{0, -1, 0}; !slices.Equal(stops, want) {
+		t.Errorf("Tab went to %v, want Cancel and the field alone, %v", stops, want)
+	}
+	onMain(t, hwnd, func(w *window) { w.alertKey(vkTab, false, true, false) })
+	postKey(hwnd, '7')
+	waitForAlertText(t, hwnd, "7")
+	press(1)
+	waitForTitle(t, hwnd, title+"|1 7", 5*time.Second)
+}
+
+// TestAlertFieldMenuKey opens the edit menu of the alert's field with the menu key, and none while a button has the keys.
+func TestAlertFieldMenuKey(t *testing.T) {
+	const title = "nsgo-alert-menu-key"
+	hwnd := startAlertField(t, title, core.AlertInput{Value: "Trip"})
+	var pid uint32
+	getWindowThreadProcessID.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+	shows := func() bool {
+		for m := uintptr(0); ; {
+			m, _, _ = findWindowExW.Call(0, m, uintptr(unsafe.Pointer(wide("#32768"))), 0)
+			if m == 0 {
+				return false
+			}
+			var owner uint32
+			if getWindowThreadProcessID.Call(m, uintptr(unsafe.Pointer(&owner))); owner == pid {
+				return true
+			}
+		}
+	}
+	postMessageW.Call(hwnd, wmContextMenu, hwnd, contextFromKey)
+	for deadline := time.Now().Add(3 * time.Second); !shows(); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the field's menu does not show")
+		}
+	}
+	onMain(t, hwnd, func(*window) { endMenu.Call() })
+	for deadline := time.Now().Add(3 * time.Second); shows(); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the field's menu does not close")
+		}
+	}
+	onMain(t, hwnd, func(w *window) { w.alertKey(vkTab, false, false, false) })
+	postMessageW.Call(hwnd, wmContextMenu, hwnd, contextFromKey)
+	time.Sleep(200 * time.Millisecond)
+	if shows() {
+		onMain(t, hwnd, func(*window) { endMenu.Call() })
+		t.Error("a menu shows while a button has the keys")
+	}
+}
+
+// TestAlertFieldUnderTheCamera gives the alert's field its keys back once a camera that showed over it closes, and the field behind the alert its own once the alert does.
+func TestAlertFieldUnderTheCamera(t *testing.T) {
+	stubCamera(t)
+	const title = "nsgo-alert-camera"
+	hwnd := startAlertField(t, title, core.AlertInput{})
+	postKey(hwnd, '1')
+	waitForAlertText(t, hwnd, "1")
+	onMain(t, hwnd, func(w *window) {
+		behind, field := w.alertRestore, w.alertField()
+		if behind == nil {
+			t.Fatal("the field behind does not get the focus back")
+		}
+		w.openCamera(&shownScanner{w: w, id: 1, photo: &driver.PickRequest{}, focus: scanShutterButton})
+		if w.focusedField() != nil {
+			t.Error("a field has the keys under the camera")
+		}
+		w.endScanner(w.scanner)
+		if w.focusedField() != field || w.alert.focus >= 0 {
+			t.Error("the alert's field did not get the focus back from the camera")
+		}
+		if w.alertRestore != behind {
+			t.Error("the field behind the alert no longer gets the focus back")
+		}
+		w.answerAlert(0)
+		if w.focusedField() != behind {
+			t.Error("the field behind did not get the focus back from the alert")
+		}
+	})
+}
+
+// TestAlertFieldKeepsTheFocus leaves the alert's field its focus while the app moves the focus and blurs behind it, which decides who gets it after.
+func TestAlertFieldKeepsTheFocus(t *testing.T) {
+	const title = "nsgo-alert-focus"
+	hwnd := startAlertField(t, title, core.AlertInput{})
+	onMain(t, hwnd, func(w *window) {
+		behind := w.alertRestore
+		if behind == nil {
+			t.Fatal("the field behind does not get the focus back")
+		}
+		w.blurAll()
+		w.checkFocus()
+		if w.focusedField() != w.alertField() || w.alertRestore != nil {
+			t.Error("a blur behind the alert took its field's focus")
+		}
+		w.focusView(behind.v)
+		w.checkFocus()
+		if w.focusedField() != w.alertField() || w.alertRestore != behind {
+			t.Error("a focus behind the alert took its field's focus")
+		}
+	})
+	postKey(hwnd, vkEscape)
+	waitForTitle(t, hwnd, title+"|0 ", 5*time.Second)
+	waitForAlert(t, hwnd, "the field behind did not get the focus back", func(w *window) bool {
+		in := w.focusedField()
+		return in != nil && in.v.viewProps().TestID == "behind"
+	})
+}
+
+// TestSpaceOnAnAlertButtonTypesNothing answers an alert with Space, whose character must not reach the field that has the focus again.
+func TestSpaceOnAnAlertButtonTypesNothing(t *testing.T) {
+	const title = "nsgo-alert-space"
+	hwnd := startAlertField(t, title, core.AlertInput{Value: "Trip"})
+	postKey(hwnd, vkTab)
+	waitForAlert(t, hwnd, "Tab left the field focused", func(w *window) bool { return w.alert.focus == 0 })
+	postKey(hwnd, vkSpace)
+	waitForTitle(t, hwnd, title+"|0 Trip", 5*time.Second)
+	postKey(hwnd, '5')
+	got := ""
+	waitForAlert(t, hwnd, "the field behind took no text", func(w *window) bool {
+		if in := w.focusedField(); in != nil {
+			got = in.model.text
+		}
+		return got != ""
+	})
+	if got != "5" {
+		t.Errorf("the field behind holds %q, want 5 alone", got)
+	}
+}
+
+// TestUIAAlertField reads and sets an alert's field as Narrator does: an edit named by its placeholder, else the alert's title, with the focus, beside buttons that are off while it is required and empty.
+func TestUIAAlertField(t *testing.T) {
+	if testing.Short() {
+		t.Skip("opens a window")
+	}
+	for _, tc := range []struct{ placeholder, name string }{{"Trip's name", "Trip's name"}, {"", "Rename"}} {
+		title := "nsgo-uia-alert-field-" + tc.name
+		hwnd := startApp(t, title, alertFieldApp(title, core.AlertInput{Placeholder: tc.placeholder, Required: true}), 480, 360)
+		c := startTreeClient(t, hwnd)
+		c.waitForTree("50004  focused")
+		showUIAAlerts(t, hwnd)
+		shown := c.waitForTree("50032 Rename dialog", "50020 Name the trip", "50004 "+tc.name+" focused", "50000 Cancel", "50000 Copy disabled", "50000 Save disabled")
+		c.waitForFocus(tc.name)
+		on := func(i int) (enabled any) {
+			c.do(func() { enabled, _ = clientProperty(shown[i].el, propIsEnabled) })
+			return enabled
+		}
+		if on(3) != true || on(5) != false {
+			t.Errorf("Cancel enabled %v and Save %v while the required field is empty", on(3), on(5))
+		}
+		onMain(t, hwnd, func(w *window) {
+			e := w.dialogElement(w.alert, dialogFieldPart)
+			if e.pattern(iidValueProvider) == nil || e.pattern(iidTextProvider) == nil {
+				t.Error("the field has no Value or no Text pattern")
+			}
+			if hr := uiaSetFieldValue(&e.value, wide("Lisbon")); failed(hr) {
+				t.Error(hresultError("SetValue", hr))
+			}
+			var text uintptr
+			uiaFieldValue(&e.value, &text)
+			if got := w.alert.text(); got != "Lisbon" || text == 0 {
+				t.Errorf("the field holds %q", got)
+			}
+			sysFreeString.Call(text)
+		})
+		if on(5) != true {
+			t.Error("Save is still off with text in the field")
+		}
+		if hr := c.invoke(shown[5]); failed(hr) {
+			t.Fatal(hresultError("Invoke", hr))
+		}
+		waitForTitle(t, hwnd, title+"|2 Lisbon", 5*time.Second)
+	}
+}
+
+// TestAlertFieldSecure shows bullets for a secure field's text, keeps it off the clipboard and from the input method, and tells assistive technology it is a password without reading it out.
+func TestAlertFieldSecure(t *testing.T) {
+	const title = "nsgo-alert-secure"
+	hwnd := startAlertField(t, title, core.AlertInput{Value: "hunter", Placeholder: "Password", Secure: true})
+	postKey(hwnd, '2')
+	waitForAlertText(t, hwnd, "hunter2")
+	onMain(t, hwnd, func(w *window) {
+		in := w.alertField()
+		if !in.masked() || w.imeState.enabled {
+			t.Errorf("masked %v with the input method on %v", in.masked(), w.imeState.enabled)
+		}
+		w.setClipboard("keep")
+		w.alertKey('A', true, false, false)
+		w.alertKey('C', true, false, false)
+		w.alertKey('X', true, false, false)
+		if got := w.alert.text(); got != "hunter2" {
+			t.Errorf("Ctrl+X left %q", got)
+		}
+		e := w.dialogElement(w.alert, dialogFieldPart)
+		if e.pattern(iidTextProvider) != nil {
+			t.Error("assistive technology gets the text through the Text pattern")
+		}
+		var text uintptr
+		if uiaFieldValue(&e.value, &text); text != 0 {
+			t.Error("assistive technology gets the text through the Value pattern")
+			sysFreeString.Call(text)
+		}
+		if s := e.dialogSpec(); !s.password || s.name != "Password" {
+			t.Errorf("the field is %q, a password %v", s.name, s.password)
+		}
+		w.alertKey(vkEnd, false, false, false)
+		w.alertKey('V', true, false, false)
+	})
+	waitForAlertText(t, hwnd, "hunter2keep")
+	postKey(hwnd, vkReturn)
+	waitForTitle(t, hwnd, title+"|2 hunter2keep", 5*time.Second)
 }

@@ -44,9 +44,17 @@ type Terminal struct {
 	scan          int
 	scanCtrl      []byte
 	scanAbandoned bool
+	// scanPath is the payload of a graphics command that names a file, while
+	// scanFile, for Effects.AllowFile.
+	scanPath []byte
+	scanFile bool
+	tempDir  string // of the images sent by temporary file
 	// activeProbe is non-nil only while feeding the byte that ends a
 	// handled a=q probe, so rewriteProbeReply rewrites only its reply.
-	activeProbe *probeDecision
+	// pendingProbe holds the decision written by observe so writeVT does not
+	// allocate a probeDecision on every escape byte.
+	activeProbe  *probeDecision
+	pendingProbe probeDecision
 	// CSI and OSC 22 observer state for effective mouse shape tracking.
 	csiState      uint8
 	csiParam      int
@@ -61,25 +69,38 @@ type Terminal struct {
 	csiParams [3]int
 	csiCount  int
 	csiSixel  uint8
+	// scanFinal is the state in which the last byte was observed.
+	scanFinal int
+	// margins are what scrolls, stale once a sequence may have changed them
+	// until checkMargins has them read; tracked counts the TrackedRefs.
+	margins                    scrollMargins
+	marginsStale, checkMargins bool
+	noScrollback               bool
+	tracked                    int
 	// pic is the Sixel or iTerm2 picture being collected (see pictures.go).
 	pic picture
 
 	// Reusable FFI out-parameter scratch fields to avoid per-call heap
 	// escapes through go:uintptrescapes. Terminal is not safe for concurrent use.
 	scratch struct {
-		args       [6]uintptr
-		u8         uint8
-		u16        uint16
-		u64        uint64
-		i32        int32
-		usize      uintptr
-		b          bool
-		mode       modeConfig
-		scrollbar  Scrollbar
-		cstr       cString
-		colors     TermColors
-		gridRef    GridRef
-		graphics   uintptr
+		args      [6]uintptr
+		u8        uint8
+		u16       uint16
+		u64       uint64
+		i32       int32
+		usize     uintptr
+		b         bool
+		mode      modeConfig
+		scrollbar Scrollbar
+		cstr      cString
+		colors    TermColors
+		gridRef   GridRef
+		graphics  uintptr
+		tracked   uintptr
+		trackedAt struct {
+			x, _ uint16
+			y    uint32
+		}
 		mokEncoder *KeyEncoder
 		mokVersion uint64
 		mokCached  bool
@@ -154,8 +175,54 @@ type Effects struct {
 	// 0 to remove it, 1 to set it to progress (0 to 100), 2 for an error,
 	// 3 for indeterminate progress and 4 paused.
 	Progress func(state, progress int)
+	// ProgramStatus reports OSC 7501 program status.
+	ProgramStatus func(ProgramStatus)
+	// Reset tells that the program requested a full reset (RIS). The
+	// library calls it after Progress and ProgramStatus for the reset.
+	Reset func()
 	// SemanticPrompt reports OSC 133 prompt and command boundaries.
 	SemanticPrompt func(SemanticPrompt)
+	// MoveRows runs write, output that moves rows of the primary screen as m
+	// tells and leaves their TrackedRefs behind.
+	MoveRows func(m RowMove, write func())
+	// AllowFile reports whether a Kitty graphics command may read the file it
+	// names (t=f, t=t), which is not opened or deleted otherwise. Nil allows
+	// any.
+	AllowFile func(path string) bool
+}
+
+// ProgramStatusState is a GhosttyProgramStatusState.
+type ProgramStatusState int32
+
+const (
+	ProgramStatusIdle ProgramStatusState = iota
+	ProgramStatusWorking
+	ProgramStatusDone
+	ProgramStatusBlocked
+	ProgramStatusError
+	ProgramStatusClear
+)
+
+// ProgramStatusKind is a GhosttyProgramStatusKind.
+type ProgramStatusKind int32
+
+const (
+	ProgramStatusKindNone ProgramStatusKind = iota
+	ProgramStatusKindPermission
+	ProgramStatusKindQuestion
+	ProgramStatusKindAuth
+)
+
+// ProgramStatus is an OSC 7501 program status report. Progress is -1
+// when the report carries none.
+type ProgramStatus struct {
+	State    ProgramStatusState
+	Kind     ProgramStatusKind
+	Progress int
+	ID       string
+	App      string
+	Title    string
+	Message  string
 }
 
 // SemanticPromptKind identifies an OSC 133 shell integration boundary
@@ -235,6 +302,8 @@ const (
 	optResizePullBack            = 41
 	optRenderHold                = 42
 	optSemanticPrompt            = 43
+	optReset                     = 44
+	optProgramStatus             = 47
 
 	dataCols           = 1
 	dataRows           = 2
@@ -253,6 +322,7 @@ const (
 	dataMode           = 37
 	dataCursorAtPrompt = 39
 	dataMouseShape     = 41
+	dataShiftCapture   = 43
 
 	formatterOptEmit      = 1
 	formatterOptUnwrap    = 2
@@ -294,10 +364,13 @@ func NewTerminal(cols, rows int, effects Effects) (*Terminal, error) {
 	t.setValue(optDeviceAttributes, cbDeviceAttributes)
 	t.setValue(optDesktopNotification, cbDesktopNotification)
 	t.setValue(optProgressReport, cbProgressReport)
+	t.setValue(optProgramStatus, cbProgramStatus)
+	t.setValue(optReset, cbReset)
 	t.setValue(optSemanticPrompt, cbSemanticPrompt)
 	// Images of the Kitty graphics protocol are refused until SetImageLimit
 	// takes them, so that programs fall back to something else.
 	t.SetImageLimit(0)
+	t.resetMargins()
 	return t, nil
 }
 
@@ -375,9 +448,13 @@ func (t *Terminal) Write(p []byte) {
 // Resize sets the size of the screen in cells, and of a cell in pixels.
 func (t *Terminal) Resize(cols, rows, cellWidth, cellHeight int) error {
 	cellWidth, cellHeight = max(cellWidth, 1), max(cellHeight, 1)
+	oldCols, oldRows := t.Size()
 	err := result(call(fnTerminalResize, t.h, uintptr(clamp16(cols)), uintptr(clamp16(rows)), uintptr(cellWidth), uintptr(cellHeight)))
 	if err == nil {
 		t.cellWidth, t.cellHeight = cellWidth, cellHeight
+	}
+	if c, r := t.Size(); c != oldCols || r != oldRows {
+		t.resetMargins()
 	}
 	return err
 }
@@ -410,6 +487,7 @@ func (t *Terminal) Reset() {
 	t.resetScan()
 	call(fnTerminalReset, t.h)
 	t.resetMouseShape()
+	t.resetMargins()
 }
 
 // SetColors sets the default colors, which programs may change: the
@@ -425,6 +503,7 @@ func (t *Terminal) SetColors(fg, bg RGB, cursor *RGB, palette *[256]RGB) {
 // SetScrollback limits the scrollback to about n bytes.
 func (t *Terminal) SetScrollback(n int) {
 	v := uintptr(max(n, 0))
+	t.noScrollback = v == 0
 	t.set(optScrollbackMaxBytes, unsafe.Pointer(&v))
 }
 
@@ -540,6 +619,13 @@ func (t *Terminal) SetModeDefault(m Mode, v bool) {
 func (t *Terminal) MouseTracking() bool {
 	t.scratch.b = false
 	return t.getOK(dataMouseTracking, unsafe.Pointer(&t.scratch.b)) && t.scratch.b
+}
+
+// MouseShiftCapture returns whether the program wants mouse events with Shift held (XTSHIFTESCAPE, CSI > Ps s). set is false until it says so, and again after a full reset.
+func (t *Terminal) MouseShiftCapture() (capture, set bool) {
+	t.scratch.b = false
+	set = t.getOK(dataShiftCapture, unsafe.Pointer(&t.scratch.b))
+	return set && t.scratch.b, set
 }
 
 // GhosttyMouseShape values returned by Terminal.MouseShape.
@@ -833,15 +919,22 @@ func (t *Terminal) SelectionText() (string, bool) {
 	if t.get(dataSelection, unsafe.Pointer(&sel)) != nil {
 		return "", false
 	}
+	s, ok := t.format(&sel, true)
+	return withoutPictures(s), ok
+}
+
+// format returns the text of a selection with trailing spaces trimmed, and
+// with soft-wrapped lines joined when unwrap is set.
+func (t *Terminal) format(sel *Selection, unwrap bool) (string, bool) {
 	var f uintptr
 	if !ok(call(fnFormatterTerminalNew, 0, uintptr(unsafe.Pointer(&f)), t.h)) {
 		return "", false
 	}
 	defer call(fnFormatterFree, f)
 	yes := true
-	call(fnFormatterSet, f, formatterOptUnwrap, uintptr(unsafe.Pointer(&yes)))
+	call(fnFormatterSet, f, formatterOptUnwrap, uintptr(unsafe.Pointer(&unwrap)))
 	call(fnFormatterSet, f, formatterOptTrim, uintptr(unsafe.Pointer(&yes)))
-	if !ok(call(fnFormatterSet, f, formatterOptSelection, uintptr(unsafe.Pointer(&sel)))) {
+	if !ok(call(fnFormatterSet, f, formatterOptSelection, uintptr(unsafe.Pointer(sel)))) {
 		return "", false
 	}
 	var p, n uintptr
@@ -852,7 +945,7 @@ func (t *Terminal) SelectionText() (string, bool) {
 	if p != 0 {
 		call(fnFree, 0, p, n)
 	}
-	return withoutPictures(s), true
+	return s, true
 }
 
 // Text returns the text of the screen and its scrollback, with
@@ -958,7 +1051,7 @@ func clamp16(v int) int { return max(1, min(v, 0xFFFF)) }
 // The callbacks of every terminal, made once: purego's are never freed.
 var (
 	cbWritePTY, cbBell, cbTitleChanged, cbPwdChanged, cbRenderHold, cbClipboardWrite, cbClipboardRead, cbSize,
-	cbColorScheme, cbDeviceAttributes, cbDesktopNotification, cbProgressReport, cbSemanticPrompt, cbNoRead uintptr
+	cbColorScheme, cbDeviceAttributes, cbDesktopNotification, cbProgressReport, cbProgramStatus, cbReset, cbSemanticPrompt, cbNoRead uintptr
 )
 
 func makeCallbacks() {
@@ -1158,6 +1251,27 @@ func makeCallbacks() {
 		if t := terminalOf(id); t != nil && t.effects.Progress != nil {
 			p := foreignValue[progressReport](req)
 			t.effects.Progress(int(p.state), int(p.progress))
+		}
+		return 0
+	})
+	cbProgramStatus = newCallback("viii", func(_, id, req uintptr) uintptr {
+		if t := terminalOf(id); t != nil && req != 0 && t.effects.ProgramStatus != nil {
+			p := foreignValue[programStatus](req)
+			t.effects.ProgramStatus(ProgramStatus{
+				State:    ProgramStatusState(p.state),
+				Kind:     ProgramStatusKind(p.kind),
+				Progress: int(p.progress),
+				ID:       goString(p.id.ptr, p.id.len),
+				App:      goString(p.app.ptr, p.app.len),
+				Title:    goString(p.title.ptr, p.title.len),
+				Message:  goString(p.message.ptr, p.message.len),
+			})
+		}
+		return 0
+	})
+	cbReset = newCallback("vii", func(_, id uintptr) uintptr {
+		if t := terminalOf(id); t != nil && t.effects.Reset != nil {
+			t.effects.Reset()
 		}
 		return 0
 	})

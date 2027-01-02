@@ -301,33 +301,63 @@ func TestBuildJobs(t *testing.T) {
 	} {
 		p.Build.Jobs = c.jobs
 		// No more targets than CPUs build at once.
-		want := min(c.want, runtime.NumCPU())
+		want := min(c.want, runtime.GOMAXPROCS(0))
 		if got, err := p.buildJobs(c.targets); err != nil || got != want {
 			t.Errorf("build.jobs %d for %d targets: got %d, %v; want %d", c.jobs, c.targets, got, err, want)
 		}
 	}
 	p.Build.Jobs = 0
-	if got, _ := p.buildJobs(100); got != max(1, runtime.NumCPU()/2) {
-		t.Errorf("by default: got %d, want half of %d CPUs", got, runtime.NumCPU())
+	if got, _ := p.buildJobs(100); got != max(1, runtime.GOMAXPROCS(0)/2) {
+		t.Errorf("by default: got %d, want half of %d CPUs", got, runtime.GOMAXPROCS(0))
 	}
 	p.Build.Jobs = -1
 	if _, err := p.buildJobs(2); err == nil {
 		t.Error("build.jobs -1: got no error")
 	}
-	p.Build.Jobs = runtime.NumCPU() * 2
-	if got, _ := p.buildJobs(100); got != runtime.NumCPU() {
-		t.Errorf("build.jobs %d: got %d, want the %d CPUs", p.Build.Jobs, got, runtime.NumCPU())
+	p.Build.Jobs = runtime.GOMAXPROCS(0) * 2
+	if got, _ := p.buildJobs(100); got != runtime.GOMAXPROCS(0) {
+		t.Errorf("build.jobs %d: got %d, want the %d CPUs", p.Build.Jobs, got, runtime.GOMAXPROCS(0))
 	}
 }
 
 func TestCompileWorkersStayWithinTheCPUs(t *testing.T) {
-	if got := compileWorkers(1); got != runtime.NumCPU() {
-		t.Errorf("one target: got -p %d, want every one of %d CPUs", got, runtime.NumCPU())
+	if got := compileWorkers(1); got != runtime.GOMAXPROCS(0) {
+		t.Errorf("one target: got -p %d, want every one of %d CPUs", got, runtime.GOMAXPROCS(0))
 	}
-	for _, jobs := range []int{2, 3, max(1, runtime.NumCPU()/2), runtime.NumCPU()} {
-		if got := compileWorkers(jobs); got < 1 || jobs*got > max(jobs, runtime.NumCPU()) {
-			t.Errorf("%d targets at once: got -p %d, want 1 or more and at most %d in all", jobs, got, runtime.NumCPU())
+	for _, jobs := range []int{2, 3, max(1, runtime.GOMAXPROCS(0)/2), runtime.GOMAXPROCS(0)} {
+		if got := compileWorkers(jobs); got < 1 || jobs*got > max(jobs, runtime.GOMAXPROCS(0)) {
+			t.Errorf("%d targets at once: got -p %d, want 1 or more and at most %d in all", jobs, got, runtime.GOMAXPROCS(0))
 		}
+	}
+}
+
+// A caller that leaves the tool a part of the CPUs, as a background build on a computer in use, gets no more compilers than that.
+func TestBuildStaysWithinGOMAXPROCS(t *testing.T) {
+	before := runtime.GOMAXPROCS(0)
+	t.Cleanup(func() { runtime.GOMAXPROCS(before) })
+	p := &project{}
+	for _, limit := range []int{1, 2, 4} {
+		runtime.GOMAXPROCS(limit)
+		for _, targets := range []int{1, 3} {
+			jobs, err := p.buildJobs(targets)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := jobs * compileWorkers(jobs); got > limit {
+				t.Errorf("GOMAXPROCS=%d, %d targets: %d at once with -p %d are %d compilers", limit, targets, jobs, compileWorkers(jobs), got)
+			}
+		}
+	}
+}
+
+func TestBuildRefusesAPackageThatIsNotMain(t *testing.T) {
+	p := checkFixture(t) // package fixture
+	out := filepath.Join(t.TempDir(), "app")
+	if err := goBuild(t.Context(), p, out, []string{"CGO_ENABLED=0"}); err == nil || !strings.Contains(err.Error(), "package main") {
+		t.Errorf("building a library: %v, want an error that names package main", err)
+	}
+	if _, err := os.Stat(out); err == nil {
+		t.Error("the library's archive stayed where the app would be")
 	}
 }
 

@@ -113,7 +113,7 @@ var (
 )
 
 // cachedCheckoutReleaseProxy serves this checkout once as a real module release
-// (v0.99.0) through a file:// proxy using x/mod/zip.CreateFromDir so tests that
+// (v0.99.0) through a file:// proxy using x/mod/zip.Create so tests that
 // build against a released copy of this checkout share one zip, one unpacked
 // module in sharedNSGoFixtureModCache, and a warm Go build cache.
 func cachedCheckoutReleaseProxy(t *testing.T) checkoutReleaseProxy {
@@ -148,9 +148,13 @@ func cachedCheckoutReleaseProxy(t *testing.T) checkoutReleaseProxy {
 			cachedCheckoutReleaseErr = err
 			return
 		}
-		if err := modzip.CreateFromDir(zf, modVer, root); err != nil {
+		files, err := checkoutZipFiles(root)
+		if err == nil {
+			err = modzip.Create(zf, modVer, files)
+		}
+		if err != nil {
 			zf.Close()
-			cachedCheckoutReleaseErr = fmt.Errorf("zip.CreateFromDir(%s): %w", root, err)
+			cachedCheckoutReleaseErr = fmt.Errorf("zip the checkout %s: %w", root, err)
 			return
 		}
 		if err := zf.Close(); err != nil {
@@ -193,7 +197,61 @@ func cachedCheckoutReleaseProxy(t *testing.T) checkoutReleaseProxy {
 	return cachedCheckoutRelease
 }
 
-// TestUISubpackageComponentsCopyIntoScratchModule serves this checkout as a release through a file:// proxy (golang.org/x/mod/zip.CreateFromDir), copies all eight declared ui components into a scratch module with nsgo add -y (which enforces copy rules, rewrites imports, generates chat's catalogs, writes nsgo-copy.yaml, and vets each copy for the host), verifies chat's 16 files + LICENSE + NOTICE + nsgo-copy.yaml, and runs the copied chat tests with nsgo test (#2471).
+// checkoutZipFile is a file of the checkout as x/mod/zip takes it.
+type checkoutZipFile struct{ root, path string }
+
+func (f checkoutZipFile) Path() string                 { return f.path }
+func (f checkoutZipFile) Lstat() (os.FileInfo, error)  { return os.Lstat(f.name()) }
+func (f checkoutZipFile) Open() (io.ReadCloser, error) { return os.Open(f.name()) }
+func (f checkoutZipFile) name() string                 { return filepath.Join(f.root, filepath.FromSlash(f.path)) }
+
+// checkoutZipFiles lists the files of root that a release could hold, from which zip.Create drops those of nested modules. Unlike zip.CreateFromDir it stays out of .nsgo, which git ignores and where other nsgo commands create and delete files while the checkout is zipped.
+func checkoutZipFiles(root string) ([]modzip.File, error) {
+	var files []modzip.File
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.Name() == ".nsgo" || d.Name() == ".git" {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.Type().IsRegular() {
+			rel, err := filepath.Rel(root, path)
+			if err != nil {
+				return err
+			}
+			files = append(files, checkoutZipFile{root, filepath.ToSlash(rel)})
+		}
+		return nil
+	})
+	return files, err
+}
+
+func TestCheckoutZipStaysOutOfRunningTests(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{"go.mod": "module example.com/m\n", "a.go": "package m\n"})
+	run := filepath.Join(root, "sub", ".nsgo", "test", "linux", "run-1")
+	if err := os.MkdirAll(run, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, run, map[string]string{"app": ""})
+	files, err := checkoutZipFiles(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var paths []string
+	for _, f := range files {
+		paths = append(paths, f.Path())
+	}
+	if want := []string{"a.go", "go.mod"}; !slices.Equal(paths, want) {
+		t.Errorf("the checkout's zip holds %q, want %q", paths, want)
+	}
+}
+
+// TestUISubpackageComponentsCopyIntoScratchModule serves this checkout as a release through a file:// proxy, copies all eight declared ui components into a scratch module with nsgo add -y (which enforces copy rules, rewrites imports, generates chat's catalogs, writes nsgo-copy.yaml, and vets each copy for the host), verifies chat's 16 files + LICENSE + NOTICE + nsgo-copy.yaml, and runs the copied chat tests with nsgo test (#2471).
 func TestUISubpackageComponentsCopyIntoScratchModule(t *testing.T) {
 	fullmatrix.Needs(t, fullmatrix.Modules)
 	if _, err := exec.LookPath("go"); err != nil {
@@ -270,6 +328,7 @@ func TestUISubpackageComponentsCopyIntoScratchModule(t *testing.T) {
 		"chat.go",
 		"chat_test.go",
 		"composer.go",
+		"composer_inline_test.go",
 		"controls.go",
 		"conversation.go",
 		"draft.go",
@@ -278,6 +337,7 @@ func TestUISubpackageComponentsCopyIntoScratchModule(t *testing.T) {
 		"effort_noshader_test.go",
 		"effort_test.go",
 		"find.go",
+		"find_test.go",
 		"locales/catalog_gen.go",
 		"locales/en.yaml",
 		"locales/ja.yaml",
@@ -304,8 +364,8 @@ func TestUISubpackageComponentsCopyIntoScratchModule(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse chat %s: %v", copyRecordName, err)
 	}
-	if len(chatRec.Files) != 27 || !slices.Equal(chatRec.Generated, []string{"locales/catalog_gen.go"}) {
-		t.Fatalf("chat %s files=%d generated=%v, want 27 files and [locales/catalog_gen.go]", copyRecordName, len(chatRec.Files), chatRec.Generated)
+	if len(chatRec.Files) != 29 || !slices.Equal(chatRec.Generated, []string{"locales/catalog_gen.go"}) {
+		t.Fatalf("chat %s files=%d generated=%v, want 29 files and [locales/catalog_gen.go]", copyRecordName, len(chatRec.Files), chatRec.Generated)
 	}
 
 	// Run the copied chat tests with nsgo test completely offline.

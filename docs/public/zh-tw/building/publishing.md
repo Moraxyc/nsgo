@@ -23,7 +23,7 @@ curl -fsSL https://github.com/me/hello/releases/latest/download/install.sh | sh 
 irm https://github.com/me/hello/releases/latest/download/install.ps1 | iex         # Windows
 ```
 
-指令碼先校驗校驗和，再使用磁碟映像、Linux 包管理器或靜默的 Windows 安裝程式。`HELLO_VERSION=1.1.0`（你的應用程式名大寫）指定版本。
+指令碼先校驗校驗和，再使用磁碟映像、Linux 包管理器或靜默的 Windows 安裝程式。`HELLO_VERSION=1.1.0`（你的應用程式名大寫）指定版本。指令碼涵蓋 `build.targets` 中的所有桌面系統，所以多台機器用 `-target` 各建置一部分時，上傳其中任意一台的指令碼即可。
 
 ## 發佈到 itch.io
 
@@ -55,7 +55,7 @@ updates:
   # mirrors: [https://mirror.example/]  # 在 Linux、Windows、macOS 和 Android 上先於更新來源嘗試
   # automatic: false                  # 只在要求時檢查；預設為 true
   # automatic_downloads: true          # 自動下載更新；預設為 false
-  # interval: 6h                      # 自動檢查的間隔，至少一小時；預設為一天
+  # interval: 6h                      # 自動檢查的間隔，至少 5 分鐘；預設為一天
   # legacy_appcasts: false            # 不再寫出 NSGo 0.6 建置的應用程式更新所用的 appcast；預設為 true
 ```
 
@@ -169,7 +169,7 @@ Linux、Windows、macOS 和 Android 先透過 `updates.mirrors` 讀取 `nsgo-upd
 | `steam` | Steam | 由 Steam 更新（[depot](stores.md#steam-depot)） |
 | `none` | Linux 發行版和重新打包者 | 不檢查更新 |
 
-不要把直接分發的建置上傳到商店。直接發佈還會在 `dist/releases` 中寫出 Homebrew cask 和 winget 清單。由商店、Flatpak、Nix 或 TestFlight 安裝的應用程式會把更新交給它們。
+不要把直接分發的建置上傳到商店。直接發佈還會在 `dist/releases` 中寫出 Homebrew cask 和 winget 清單。由商店、Flatpak、Nix、Scoop 或 TestFlight 安裝的應用程式會把更新交給它們。
 
 ### Linux 上的副本
 
@@ -201,11 +201,12 @@ updater.Configure(updater.Config{Policy: func(o updater.Origin) updater.Action {
 
 | 副本 | 預設 |
 | --- | --- |
-| 由安裝程式安裝 | 執行下一版本的安裝程式 |
+| 由安裝程式安裝，不論是使用者還是 winget 執行它 | 執行下一版本的安裝程式 |
 | 位於使用者可寫入資料夾中的可攜執行檔 | 取代自身，舊檔保留為 `<name>.exe.old`，下次啟動時刪除 |
 | 二者位於使用者無法寫入的資料夾中 | 提供版本頁面 |
+| 由 Scoop 或 MSIX 套件安裝，或由 winget 作為可攜套件安裝 | 交給它們更新 |
 
-可攜執行檔把授權聲明放在自身內部，因此它的套件裡不能有其他檔案：不能有資源、程式庫、指令，也不能設定 `windows.command_line`。`updater.Origin` 把安裝程式回報為 `Manager: "setup"`，把可攜副本回報為 `OriginPortable`，由同一個 `Policy` 決定。
+可攜執行檔把授權聲明放在自身內部，因此它的套件裡不能有其他檔案：不能有資源、程式庫、指令，也不能設定 `windows.command_line`。`updater.Origin` 把安裝程式回報為 `Manager: "setup"`，把可攜副本回報為 `OriginPortable`，由同一個 `Policy` 決定。由 NSGo 寫出的清單執行安裝程式，或由 winget 安裝可攜套件時，`Manager` 為 `"winget"`；Scoop 和 MSIX 的副本則為 `"Scoop"` 和 `"MSIX"`。在 macOS 上，Homebrew cask 安裝的應用程式是 `OriginBundle`，`Manager` 為 `"Homebrew"`，並像其他應用程式套件一樣取代自身，因為 cask 宣告了 `auto_updates true`。
 
 ### 在應用程式中檢查
 
@@ -239,7 +240,7 @@ updater.Find(cx, false, func(u updater.Update) {
 })
 ```
 
-- `Find` 傳 `true` 時像自動檢查一樣檢查，包括分階段推送。
+- `Find` 傳 `true` 時像自動檢查一樣檢查，包括分階段推送。它也會找到使用者在 NSGo 視窗裡略過的版本：不要再提示 `updater.Status(cx).Skipped`。
 - 每個版本的 `Notes` 是 App 顯示的語言的 Markdown，沒有則是預設說明。放在清單旁檔案裡的說明，在 `updater.LoadNotes(cx, r.Notes, func(markdown string, err error) {…})` 讀取前 `Markdown` 為空。可以用 `ui.TextView{Markdown: markdown}` 顯示。
 - `updater.Status(cx)` 追蹤下載（`Phase`、`Loaded`、`Total`），直到更新就緒（`PhaseReady`）。
 - `Install` 立即安裝並重新啟動。`InstallOnQuit` 在 Linux、Windows 和 macOS 上於應用程式結束時安裝；Android 的安裝程式會詢問使用者，所以在 Android 上用 `Install`。

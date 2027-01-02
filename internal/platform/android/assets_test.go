@@ -118,3 +118,55 @@ func TestAndroidReadAssetProgress(t *testing.T) {
 		t.Fatalf("missing err=%v progress=%v", missingErr, missingProgress)
 	}
 }
+
+// Without an APK of its own, as with the app on the developer's computer, an asset opens from the bytes AssetManager reads.
+func TestAndroidOpenAssetFallsBackToAssetManager(t *testing.T) {
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pr.Close()
+	defer pw.Close()
+	s := &surface{out: pw}
+	s.extendedMessages.Store(true)
+	in := bufio.NewReader(pr)
+	answer := func(want string, status byte, body string) {
+		_, payload, err := readMessage(in)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		r := reader{buf: payload}
+		_ = r.byte()
+		id := r.u64()
+		if path := r.str(); path != want {
+			t.Errorf("path = %q, want %q", path, want)
+		}
+		send := func(status byte, body string) {
+			var w writer
+			w.u64(id)
+			w.byte(status)
+			w.buf = append(w.buf, body...)
+			s.assets.reply(&reader{buf: w.buf})
+		}
+		if status == assetDone {
+			send(assetChunk, body)
+			body = ""
+		}
+		send(status, body)
+	}
+	go answer("nsgo-test/none.ogg", assetDone, "0123456789")
+	f, err := s.openAsset(t.Context(), "nsgo-test/none.ogg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	got := make([]byte, 3)
+	if n, err := f.ReadRange(t.Context(), got, 6); string(got[:n]) != "678" || err != nil || f.Size() != 10 {
+		t.Errorf("ReadRange = %q, %v, size %d", got[:n], err, f.Size())
+	}
+	go answer("nsgo-test/missing", assetMissing, "")
+	if _, err := s.openAsset(t.Context(), "nsgo-test/missing"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a missing asset = %v, want fs.ErrNotExist", err)
+	}
+}

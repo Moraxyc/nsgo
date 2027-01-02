@@ -228,3 +228,114 @@ func TestViewDragEscapeCancelsWithoutPreview(t *testing.T) {
 		t.Fatalf("after release: events=%v", events)
 	}
 }
+
+func TestViewDragProposal(t *testing.T) {
+	refusedChecks, disabledChecks, drops := 0, 0, 0
+	h := newHost(t, Size{Width: 200, Height: 300}, func(cx *Scope) Node {
+		return View{Children: []Node{
+			View{TestID: "source", Style: Style{Height: Pt(40)}, DragValue: "film"},
+			View{TestID: "accept", Style: Style{Height: Pt(40)},
+				CanDrop: func(v any) bool { return v == "film" },
+				OnDrop:  func(DragEvent) { drops++ }},
+			View{TestID: "refuse", Style: Style{Height: Pt(40)},
+				CanDrop: func(any) bool { refusedChecks++; return false },
+				OnDrop:  func(DragEvent) { t.Fatal("refusing view took drop") }},
+			View{TestID: "outerAccept", Style: Style{Height: Pt(40)},
+				OnDrop: func(DragEvent) { drops++ },
+				Children: []Node{
+					View{TestID: "innerRefuse", Style: Style{Height: Pt(40)},
+						CanDrop: func(any) bool { return false },
+						OnDrop:  func(DragEvent) { t.Fatal("inner refusing view took drop") }},
+				}},
+			View{TestID: "disabled", Disabled: func() bool { return true }, Style: Style{Height: Pt(40)},
+				CanDrop: func(any) bool { disabledChecks++; return false },
+				OnDrop:  func(DragEvent) { t.Fatal("disabled view took drop") }},
+			View{TestID: "blank", Style: Style{Height: Pt(100)}},
+		}}
+	})
+	h.commit()
+	src := h.find("source").id
+	send := func(phase GesturePhase, at Point, idx int) driver.ViewDragProposal {
+		return h.tree.ViewDrag(driver.Event{Kind: driver.EventViewDrag, ID: src, Phase: phase, Point: at, Index: idx})
+	}
+	if got := send(GestureBegan, Point{X: 20, Y: 20}, 0); got != driver.ViewDragCancel {
+		t.Fatalf("over source: got %v, want cancel", got)
+	}
+	if got := send(GestureChanged, Point{X: 20, Y: 60}, 0); got != driver.ViewDragAccept {
+		t.Fatalf("over accepting target: got %v, want accept", got)
+	}
+	if got := send(GestureChanged, Point{X: 20, Y: 100}, 0); got != driver.ViewDragForbidden {
+		t.Fatalf("over refusing target: got %v, want forbidden", got)
+	}
+	if got := send(GestureChanged, Point{X: 25, Y: 105}, 0); got != driver.ViewDragForbidden {
+		t.Fatalf("still over refusing target (cached): got %v, want forbidden", got)
+	}
+	if refusedChecks != 1 {
+		t.Fatalf("CanDrop on refusing target ran %d times, want 1", refusedChecks)
+	}
+	if got := send(GestureChanged, Point{X: 20, Y: 140}, 0); got != driver.ViewDragAccept {
+		t.Fatalf("over refusing child inside accepting parent: got %v, want accept", got)
+	}
+	if got := send(GestureChanged, Point{X: 20, Y: 180}, 0); got != driver.ViewDragCancel {
+		t.Fatalf("over disabled target: got %v, want cancel", got)
+	}
+	if disabledChecks != 0 {
+		t.Fatalf("CanDrop ran %d times on disabled target", disabledChecks)
+	}
+	if got := send(GestureChanged, Point{X: 20, Y: 240}, 0); got != driver.ViewDragCancel {
+		t.Fatalf("over blank space: got %v, want cancel", got)
+	}
+	if got := send(GestureChanged, Point{}, driver.ViewDragExit); got != driver.ViewDragCancel {
+		t.Fatalf("exited surface: got %v, want cancel", got)
+	}
+	if got := send(GestureChanged, Point{X: 20, Y: 60}, 0); got != driver.ViewDragAccept {
+		t.Fatalf("reentered accepting target: got %v, want accept", got)
+	}
+	if got := send(GestureEnded, Point{X: 20, Y: 100}, 0); got != driver.ViewDragForbidden {
+		t.Fatalf("ended over refusing target: got %v, want forbidden", got)
+	}
+	if drops != 0 || h.tree.drag != nil {
+		t.Fatalf("after refused end: drops=%d drag=%v", drops, h.tree.drag)
+	}
+	send(GestureBegan, Point{X: 20, Y: 20}, 0)
+	if got := send(GestureEnded, Point{X: 20, Y: 60}, 0); got != driver.ViewDragAccept {
+		t.Fatalf("ended over accepting target: got %v, want accept", got)
+	}
+	if drops != 1 || h.tree.drag != nil {
+		t.Fatalf("after accepted end: drops=%d drag=%v", drops, h.tree.drag)
+	}
+}
+
+func TestViewDragDropsOnAnimatedTargetMidAnimation(t *testing.T) {
+	var tx *AnimatedValue
+	var cxRoot *Scope
+	var received DragEvent
+	drops := 0
+	h := newHost(t, Size{Width: 320, Height: 200}, func(cx *Scope) Node {
+		cxRoot = cx
+		tx = NewAnimatedValue(cx, 0)
+		return View{Style: Style{Width: Pt(320), Height: Pt(200)}, Children: []Node{
+			View{TestID: "source", Style: Style{Position: Absolute, Left: Pt(0), Top: Pt(0), Width: Pt(60), Height: Pt(60)}, DragValue: "clip"},
+			View{TestID: "dest", Style: Style{
+				Position: Absolute, Left: Pt(0), Top: Pt(100), Width: Pt(80), Height: Pt(60),
+				Animated: &AnimatedStyle{TranslateX: tx},
+			}, OnDrop: func(e DragEvent) {
+				drops++
+				received = e
+			}},
+		}}
+	})
+	h.commit()
+	cxRoot.StartAnimation(Timing(tx, 200, TimingConfig{Duration: 400 * time.Millisecond, Easing: BezierEasing(Linear)}), nil)
+	h.commit()
+
+	h.clock.Advance(200 * time.Millisecond)
+	// Start drag on source, drag over mid-animation presented position (120, 120) -> local (20, 20).
+	h.tree.Dispatch(finger(GestureBegan, Point{X: 20, Y: 20}, 0))
+	h.tree.Dispatch(finger(GestureChanged, Point{X: 120, Y: 120}, 10))
+	h.tree.Dispatch(finger(GestureEnded, Point{X: 120, Y: 120}, 20))
+	h.commit()
+	if drops != 1 || received.Value != "clip" || received.Position.X < 19 || received.Position.X > 21 || received.Position.Y != 20 {
+		t.Fatalf("animated view drag drop = %d, %+v; want 1 drop at local (20,20)", drops, received)
+	}
+}

@@ -56,7 +56,7 @@ view := terminal.View{
 
 ## Chuột và menu
 
-- Chương trình yêu cầu chuột sẽ nhận nhấp và kéo; Shift vẫn dùng để chọn. `MouseReporting` trả về false giữ chuột cho việc chọn.
+- Chương trình yêu cầu chuột sẽ nhận nhấp và kéo; Shift vẫn dùng để chọn trừ khi chương trình yêu cầu nhận phím này; `MouseShiftCapture` thay đổi điều đó. `MouseReporting` trả về false giữ chuột cho việc chọn.
 - `ReadOnly: true` hiện đầu ra của chương trình mà không gửi cho nó phím, nội dung dán, chuột hay focus; chọn, sao chép, tìm kiếm và cuộn vẫn hoạt động.
 - Nhấp chuột phải mở Sao chép, Dán, Chọn tất cả và Xóa. `RightClickAction` thay đổi điều này.
 - Chương trình có thể hiển thị ảnh bằng giao thức Kitty; `Options.ImageLimit` giới hạn bộ nhớ cho chúng.

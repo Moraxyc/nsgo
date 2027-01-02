@@ -70,3 +70,52 @@ func TestCanvasElementsHiddenARIA(t *testing.T) {
 		}
 	}
 }
+
+// TestCanvasNodeOrientationARIA reports a canvas node's orientation as
+// aria-orientation, follows a redraw that changes it on the element it keeps,
+// and reports none without one.
+func TestCanvasNodeOrientationARIA(t *testing.T) {
+	doc := js.Global().Get("document")
+	if !doc.Truthy() {
+		t.Skip("run with nsgo test -target web")
+	}
+	mount := doc.Call("createElement", "div")
+	mount.Set("id", "nsgo-canvas-orientation")
+	doc.Get("body").Call("appendChild", mount)
+	defer mount.Call("remove")
+	var set func(core.AccessibilityOrientation)
+	s := open(func(cx *core.Scope) core.Node {
+		orientation := core.NewSignal(cx, core.AccessibilityVertical)
+		set = func(o core.AccessibilityOrientation) { cx.Post(func() { orientation.Set(o) }) }
+		return core.Canvas{Style: core.Style{Width: core.Pt(40), Height: core.Pt(40)}, Draw: func(d *core.Drawing, _ core.Size) {
+			d.Node(core.CanvasNode{TestID: "gain", Role: core.RoleAdjustable, Label: "Gain", Max: 10, Orientation: orientation.Get()})
+		}}
+	}, Options{Mount: "#nsgo-canvas-orientation"}, nil)
+	defer s.engine.Close()
+	wait := func(want string) js.Value {
+		t.Helper()
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			el := mount.Call("querySelector", "[data-testid=gain]")
+			got := "no element"
+			if el.Truthy() {
+				got = ""
+				if attr := el.Call("getAttribute", "aria-orientation"); !attr.IsNull() {
+					got = attr.String()
+				}
+			}
+			if got == want {
+				return el
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("aria-orientation = %q, want %q", got, want)
+			}
+		}
+	}
+	el := wait("vertical")
+	set(core.AccessibilityHorizontal)
+	if !wait("horizontal").Equal(el) {
+		t.Error("a changed orientation replaced the node's element")
+	}
+	set(core.AccessibilityOrientationNone)
+	wait("")
+}

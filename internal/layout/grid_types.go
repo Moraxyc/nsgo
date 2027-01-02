@@ -1,5 +1,7 @@
 package layout
 
+import "slices"
+
 // Grid coordinates.
 //
 // Taffy uses two coordinate systems to refer to grid lines (the gaps between
@@ -19,8 +21,6 @@ package layout
 //     start of the implicit grid.
 //   - Track vector indexes, which index lines and tracks: even indexes are
 //     lines (gutters), odd ones tracks.
-
-import "slices"
 
 // ozLine is a grid line in origin-zero coordinates.
 type ozLine int16
@@ -316,15 +316,40 @@ type occupiedInterval struct {
 func (i occupiedInterval) overlaps(start, end int16) bool { return i.start < end && i.end > start }
 
 // trackIntervals are the occupied cells of one track, as sorted, disjoint
-// intervals.
+// intervals. Up to two intervals are stored inline to avoid per-track heap
+// allocations in common grids.
 type trackIntervals struct {
-	intervals []occupiedInterval
-	// cursor is where auto-placement continues in this track, when set.
+	inline    [2]occupiedInterval
+	extra     []occupiedInterval
+	count     int
+	useExtra  bool
 	cursor    ozLine
 	hasCursor bool
 }
 
-func (t *trackIntervals) isEmpty() bool { return len(t.intervals) == 0 }
+func (t *trackIntervals) slice() []occupiedInterval {
+	if t.useExtra {
+		return t.extra
+	}
+	return t.inline[:t.count]
+}
+
+func (t *trackIntervals) reset() {
+	t.count = 0
+	if t.useExtra {
+		t.extra = t.extra[:0]
+		t.useExtra = false
+	}
+	t.cursor = 0
+	t.hasCursor = false
+}
+
+func (t *trackIntervals) isEmpty() bool {
+	if t.useExtra {
+		return len(t.extra) == 0
+	}
+	return t.count == 0
+}
 
 // paint marks the cells start..end as state.
 func (t *trackIntervals) paint(start, end int16, state cellState) {
@@ -334,23 +359,54 @@ func (t *trackIntervals) paint(start, end int16, state cellState) {
 
 	// Fast path: the painted range lies after all existing intervals (the
 	// common case, as placement mostly advances forwards).
-	if len(t.intervals) == 0 {
-		t.intervals = append(t.intervals, occupiedInterval{start, end, state})
-		return
-	}
-	if last := &t.intervals[len(t.intervals)-1]; last.end <= start {
-		if last.state == state && last.end == start {
-			last.end = end
-		} else {
-			t.intervals = append(t.intervals, occupiedInterval{start, end, state})
+	if !t.useExtra {
+		if t.count == 0 {
+			t.inline[0] = occupiedInterval{start, end, state}
+			t.count = 1
+			return
 		}
-		return
+		if last := &t.inline[t.count-1]; last.end <= start {
+			if last.state == state && last.end == start {
+				last.end = end
+				return
+			}
+			if t.count < len(t.inline) {
+				t.inline[t.count] = occupiedInterval{start, end, state}
+				t.count++
+				return
+			}
+			if cap(t.extra) < 4 {
+				t.extra = make([]occupiedInterval, 3, 4)
+			} else {
+				t.extra = t.extra[:3]
+			}
+			t.extra[0] = t.inline[0]
+			t.extra[1] = t.inline[1]
+			t.extra[2] = occupiedInterval{start, end, state}
+			t.count = 0
+			t.useExtra = true
+			return
+		}
+	} else {
+		if len(t.extra) == 0 {
+			t.extra = append(t.extra, occupiedInterval{start, end, state})
+			return
+		}
+		if last := &t.extra[len(t.extra)-1]; last.end <= start {
+			if last.state == state && last.end == start {
+				last.end = end
+			} else {
+				t.extra = append(t.extra, occupiedInterval{start, end, state})
+			}
+			return
+		}
 	}
 
-	result := make([]occupiedInterval, 0, len(t.intervals)+2)
+	cur := t.slice()
+	result := make([]occupiedInterval, 0, len(cur)+2)
 
 	// Intervals (or parts of them) entirely before the painted range.
-	for _, iv := range t.intervals {
+	for _, iv := range cur {
 		if iv.end <= start {
 			result = append(result, iv)
 		} else if iv.start < start {
@@ -367,7 +423,7 @@ func (t *trackIntervals) paint(start, end int16, state cellState) {
 	}
 
 	// Intervals (or parts of them) entirely after the painted range.
-	for _, iv := range t.intervals {
+	for _, iv := range cur {
 		var trimmed occupiedInterval
 		switch {
 		case iv.start >= end:
@@ -383,13 +439,22 @@ func (t *trackIntervals) paint(start, end int16, state cellState) {
 			result = append(result, trimmed)
 		}
 	}
-	t.intervals = result
+	if len(result) <= len(t.inline) {
+		copy(t.inline[:], result)
+		t.count = len(result)
+		t.useExtra = false
+	} else {
+		t.extra = result
+		t.count = 0
+		t.useExtra = true
+	}
 }
 
 // collisionExtent returns the last occupied cell of the last interval
 // overlapping start..end.
 func (t *trackIntervals) collisionExtent(start, end int16) (int16, bool) {
-	for _, iv := range slices.Backward(t.intervals) {
+	cur := t.slice()
+	for _, iv := range slices.Backward(cur) {
 		if iv.end <= start {
 			break
 		}
@@ -427,18 +492,25 @@ func acquireCellOccupancyMatrix(columns, rows trackCounts) *cellOccupancyMatrix 
 
 func releaseCellOccupancyMatrix(m *cellOccupancyMatrix) {
 	for i := range m.rowIntervals {
-		t := &m.rowIntervals[i]
-		t.intervals = t.intervals[:0]
-		t.cursor = 0
-		t.hasCursor = false
+		m.rowIntervals[i].reset()
 	}
 	for i := range m.columnIntervals {
-		t := &m.columnIntervals[i]
-		t.intervals = t.intervals[:0]
-		t.cursor = 0
-		t.hasCursor = false
+		m.columnIntervals[i].reset()
 	}
 	gridMatrixPool.Put(m)
+}
+
+func growTrackIntervals(s []trackIntervals, add int) []trackIntervals {
+	oldLen := len(s)
+	newLen := oldLen + add
+	if newLen <= cap(s) {
+		// Entries in [oldLen:newLen] were either never used (zero) or already reset on release.
+		return s[:newLen]
+	}
+	newCap := max(newLen, cap(s)*2, 16)
+	grown := make([]trackIntervals, newLen, newCap)
+	copy(grown, s)
+	return grown
 }
 
 func (m *cellOccupancyMatrix) trackLists(axis AbsoluteAxis) []trackIntervals {
@@ -465,16 +537,20 @@ func (m *cellOccupancyMatrix) expandToFitRange(rowSpan, colSpan Line[ozLine]) {
 	// Add empty tracks at the front or back of the per-track interval lists.
 	// Intervals are stored in origin-zero coordinates, so they do not shift.
 	if reqNegativeRows > 0 {
-		m.rowIntervals = append(make([]trackIntervals, reqNegativeRows), m.rowIntervals...)
+		grown := make([]trackIntervals, int(reqNegativeRows)+len(m.rowIntervals))
+		copy(grown[reqNegativeRows:], m.rowIntervals)
+		m.rowIntervals = grown
 	}
 	if reqPositiveRows > 0 {
-		m.rowIntervals = append(m.rowIntervals, make([]trackIntervals, reqPositiveRows)...)
+		m.rowIntervals = growTrackIntervals(m.rowIntervals, int(reqPositiveRows))
 	}
 	if reqNegativeCols > 0 {
-		m.columnIntervals = append(make([]trackIntervals, reqNegativeCols), m.columnIntervals...)
+		grown := make([]trackIntervals, int(reqNegativeCols)+len(m.columnIntervals))
+		copy(grown[reqNegativeCols:], m.columnIntervals)
+		m.columnIntervals = grown
 	}
 	if reqPositiveCols > 0 {
-		m.columnIntervals = append(m.columnIntervals, make([]trackIntervals, reqPositiveCols)...)
+		m.columnIntervals = growTrackIntervals(m.columnIntervals, int(reqPositiveCols))
 	}
 
 	m.rows.negativeImplicit += uint16(reqNegativeRows)

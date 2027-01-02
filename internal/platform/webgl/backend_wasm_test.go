@@ -4,6 +4,7 @@ package webgl
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"syscall/js"
 	"testing"
@@ -460,4 +461,23 @@ func TestWebGL2BackendSurfaceScratchYFlipAndMSAA(t *testing.T) {
 			t.Errorf("drawBuffersLog = %v, expected [GL_NONE, GL_COLOR_ATTACHMENT1] during slot 1 LoadOp Load", m.drawBuffersLog)
 		}
 	})
+}
+
+// What a context without extensions tells the backend reaches the ready event as the baseline that nsgotest.NoGPUCompute has.
+func TestReadyWithoutExtensionsReportsTheTestedBaseline(t *testing.T) {
+	m := newMockJSWebGL2(t)
+	ctrl := NewController(1)
+	ctrl.Width, ctrl.Height = 16, 12
+	b := New(m.val, ctrl, func(*driver.GPUEvent) {}, Options{Shared: true})
+	defer b.Destroy()
+	ev := b.MarkReady()
+
+	want := driver.BaselineGLES3GPUFeatures()
+	want.IndirectFirstInstance = true
+	if !reflect.DeepEqual(ev.Features, want) {
+		t.Errorf("features = %+v\nwant %+v", ev.Features, want)
+	}
+	if got := ev.Limits.MaxColorAttachments; got != driver.BaselineGLES3GPULimits().MaxColorAttachments {
+		t.Errorf("MaxColorAttachments = %d", got)
+	}
 }

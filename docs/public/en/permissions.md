@@ -111,7 +111,7 @@ It needs `NSUserTrackingUsageDescription` in `apple.info` (translatable through 
 
 ## Guiding the user
 
-On macOS, `desktop.GuidePermission` opens System Settings and shows a small panel beside it, holding the app for the user to drag into the list; from macOS 27.3 the panel instead explains the pane's + app picker and copies the app's path for it. It ends when the permission is granted or the user closes it:
+On macOS, `desktop.GuidePermission` opens System Settings and shows a small panel beside it, holding the app for the user to drag into the list; from macOS 27.3 the panel instead says what to click to add the app with the pane's + button. It ends when the permission is granted or the user closes it:
 
 ```go
 stop := desktop.GuidePermission(cx, core.PermissionAccessibility, desktop.GuideOptions{}, func(s core.PermissionStatus) {

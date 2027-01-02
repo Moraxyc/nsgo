@@ -48,8 +48,8 @@ Mặc định là tắt. Phần được dither tùy nền tảng; phần còn l
 | --- | --- | --- | --- |
 | Linux | Có | Có | Có |
 | Các nền tảng Apple | Có | Hệ thống đã làm sẵn | Có |
-| Windows | Không | Không | Có |
-| Web | Không | Tùy trình duyệt | Có |
+| Windows | Có | Có | Có |
+| Web | Có | Loại trong mờ (loại đục tùy trình duyệt) | Có |
 | Android, HarmonyOS, mini program | Không | Không | Không |
 
 - Màu đặc giữ nguyên chính xác. Một màu trong mờ mà gradient hoặc shader giữ không đổi có thể xen kẽ giữa hai mức gần nhất.
@@ -79,16 +79,17 @@ d.DrawSVGIn(badge, 12, 12, 180, 60)
 
 ```go
 d.Node(core.CanvasNode{
-	ID:        "volume",
-	Bounds:    core.Bounds{Origin: core.Point{X: x, Y: y}, Size: core.Size{Width: w, Height: h}},
-	Role:      core.RoleAdjustable,
-	Label:     "Volume",
-	Hint:      "Swipe up or down to adjust",
-	Value:     level,
-	Min:       0,
-	Max:       100,
-	Step:      10,
-	ValueText: fmt.Sprintf("%.0f%%", level),
+	ID:          "volume",
+	Bounds:      core.Bounds{Origin: core.Point{X: x, Y: y}, Size: core.Size{Width: w, Height: h}},
+	Role:        core.RoleAdjustable,
+	Label:       "Volume",
+	Hint:        "Swipe up or down to adjust",
+	Value:       level,
+	Min:         0,
+	Max:         100,
+	Step:        10,
+	ValueText:   fmt.Sprintf("%.0f%%", level),
+	Orientation: core.AccessibilityVertical,
 })
 ```
 
@@ -162,6 +163,7 @@ core.Shader{
 ```
 
 - `RenderScale` vẽ khung hình với một phần số điểm ảnh của view mỗi chiều, từ trên 0 đến 1, kéo giãn lên hộp: một nền mềm, như dải màu hay mây, trông vẫn vậy với một nửa điểm ảnh mà GPU chỉ làm một phần tư công việc.
+- `FrameRate` giới hạn số lần mỗi giây `nsh.time` của chương trình WGSL tiến lên, để một nền chuyển động chậm được vẽ lại ít hơn: hoạt ảnh vẫn giữ tốc độ, và thay đổi kích thước, uniform hay ảnh vẫn được vẽ ngay. Thời gian tiến theo khung hình của màn hình, nên 24 sẽ vẽ 20 lần mỗi giây trên màn hình 60 Hz.
 - Canvas cũng dùng shader được: `d.DrawShader` tô một hình chữ nhật, và `d.SetShader` tô các ảnh vẽ sau đó, như glyph từ atlas trường khoảng cách:
 
 ```go

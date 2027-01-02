@@ -580,11 +580,11 @@ func newDetails(s *Schema, open bool, line, blocks []*Node) *Node {
 	return s.Nodes["details"].Create(Attrs{"open": open}, FragmentFrom(s.Nodes["detailsSummary"].Create(nil, FragmentFrom(line...), nil), content), nil)
 }
 
-// detailsMarkdown is a fold as GitHub's Markdown takes it: HTML's tags on
+// detailsMarkdownWith is a fold as GitHub's Markdown takes it: HTML's tags on
 // lines of their own around the content's Markdown.
-func detailsMarkdown(n *Node, in mdNesting) string {
+func detailsMarkdownWith(st *mdWriteState, n *Node, in mdNesting) string {
 	blocks := n.Child(1).Content.Content
-	body := blocksMarkdown(blocks, in)
+	body := string(st.appendBlocks(nil, blocks, in))
 	for len(blocks) > 0 && isEmptyParagraph(blocks[len(blocks)-1]) {
 		blocks = blocks[:len(blocks)-1]
 	}

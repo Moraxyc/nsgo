@@ -49,7 +49,7 @@ const (
 	scanRightShift = 0x36
 	vkLButton      = 0x01
 	wmContextMenu  = 0x007B
-	contextFromKey = ^uintptr(0) // lParam -1: Shift+F10 or the menu key
+	contextFromKey = ^uintptr(0) // lParam -1: the menu key
 )
 
 // Another app holds the clipboard only for the moment it reads or writes it, as clipboard managers, remote desktops and virtual machines do right after each change.
@@ -214,6 +214,10 @@ func (w *window) pressAux(btn driver.MouseButton, at driver.Point) {
 // releaseAux reports btn coming up at client point at as an aux click,
 // after its mouse up, when its press is still followed.
 func (w *window) releaseAux(btn driver.MouseButton, at driver.Point) {
+	w.releaseAuxWith(btn, at, 0)
+}
+
+func (w *window) releaseAuxWith(btn driver.MouseButton, at driver.Point, wParam uintptr) {
 	root := w.view(w.root)
 	if !w.aux.Active() || root == nil || w.engine == nil {
 		return
@@ -222,22 +226,27 @@ func (w *window) releaseAux(btn driver.MouseButton, at driver.Point) {
 	if hit := pick(root, at); hit != nil {
 		id = hit.id
 	}
-	if ev, ok := w.aux.Release(btn, 0, at, id, modifiers()); ok {
+	if ev, ok := w.aux.Release(btn, 0, at, id, mouseMessageModifiers(modifiers(), wParam)); ok {
 		w.engine.Dispatch(ev)
 	}
 }
 
 // mouseButtonDown reports btn going down at client point at, returning whether a view heard it.
 func (w *window) mouseButtonDown(btn driver.MouseButton, at driver.Point, clicks uint32) bool {
+	return w.mouseButtonDownWith(btn, at, clicks, 0)
+}
+
+func (w *window) mouseButtonDownWith(btn driver.MouseButton, at driver.Point, clicks uint32, wParam uintptr) bool {
 	w.keyMatcher.Reset()
 	if btn == driver.MouseButtonNone || w.engine == nil {
 		return false
 	}
+	w.releasedEarly.Forget(btn)
 	v := w.mouseViewAt(at)
 	if v == nil && !w.heldMouse {
 		return false
 	}
-	mods := modifiers()
+	mods := mouseMessageModifiers(modifiers(), wParam)
 	if clicks == 0 {
 		clicks = 1
 	}
@@ -276,10 +285,14 @@ func (w *window) mouseButtonDown(btn driver.MouseButton, at driver.Point, clicks
 
 // mouseButtonUp reports btn coming up at client point at to the view its down went to (or the view currently under the pointer).
 func (w *window) mouseButtonUp(btn driver.MouseButton, at driver.Point) {
+	w.mouseButtonUpWith(btn, at, 0)
+}
+
+func (w *window) mouseButtonUpWith(btn driver.MouseButton, at driver.Point, wParam uintptr) {
 	if btn == driver.MouseButtonNone || w.engine == nil {
 		return
 	}
-	mods := modifiers()
+	mods := mouseMessageModifiers(modifiers(), wParam)
 	if h, ok := w.mouseHeld[btn]; ok {
 		delete(w.mouseHeld, btn)
 		ev := driver.Event{
@@ -295,6 +308,9 @@ func (w *window) mouseButtonUp(btn driver.MouseButton, at driver.Point) {
 			ev.Point = h.v.surfacePoint(at)
 		}
 		w.engine.Dispatch(ev)
+		return
+	}
+	if w.releasedEarly.Take(btn) {
 		return
 	}
 	if v := w.mouseViewAt(at); v != nil {
@@ -319,6 +335,7 @@ func (w *window) releaseMouseButtons() {
 	for b := driver.MouseButtonLeft; b <= driver.MouseButtonForward; b++ {
 		if h, ok := w.mouseHeld[b]; ok {
 			delete(w.mouseHeld, b)
+			w.releasedEarly.Add(b)
 			w.engine.Dispatch(driver.Event{Kind: driver.EventMouseUp, ID: h.id, Button: b})
 		}
 	}
@@ -376,7 +393,7 @@ func (w *window) fullScreenKey(vk, lParam uintptr) bool {
 	if vk != vkF11 || keyDown(vkControl) || keyMessageAlt(lParam) || keyDown(vkShift) || keyDown(vkLWin) || keyDown(vkRWin) || !w.canGoFullScreen() {
 		return false
 	}
-	if ref, ok := w.chrome.keys["f11"]; ok && (ref.id != 0 || ref.role != driver.MenuToggleFullScreen) {
+	if ref, _, ok := w.lookupMenuShortcut("f11"); ok && (ref.id != 0 || ref.role != driver.MenuToggleFullScreen) {
 		return false
 	}
 	if !repeated(lParam) {
@@ -391,7 +408,7 @@ func (w *window) isComposingKey(vk uintptr) bool {
 	return vk == 0xe5 || (w.focus != nil && (w.focus.isComposing() || w.focus.model.composition != nil))
 }
 
-// keyDown offers a key going down to the focused view that hears keys (View.OnKeyDown), before the keymap and the view's own keys, and reports whether it consumed the key. A modifier alone is reported but never consumed: no binding takes one, and the window follows the modifiers through its messages. Where no view that hears keys has the focus and the surface asked for held keys, the down is reported asynchronously with ID 0 and consumes nothing. Either way the window records the key with the view and the name it reported, the first time the key is seen going down, even as an auto-repeat (a key held as the window got the keyboard), so its up reaches the same view (keyUp); a recorded key going down again without repeating lost its up, which it reports first. Keys typed while a text field or a page has the focus are neither reported nor recorded; an input method composing sends VK_PROCESSKEY, which has no name.
+// keyDown offers a key going down to the focused view that hears keys (View.OnKeyDown), before the keymap and the view's own keys, and reports whether it consumed the key. A modifier alone is reported but never consumed: no binding takes one, and the window follows the modifiers through its messages. Where no view that hears keys has the focus and the surface asked for held keys, the down is reported asynchronously with ID 0 and consumes nothing. Either way the window records the key with the view and the name it reported, the first time the key is seen going down, even as an auto-repeat (a key held as the window got the keyboard), so its up reaches the same view (keyUp); a recorded key going down again without repeating lost its up, which it reports first. Keys typed while a text field or a page has the focus are neither reported nor recorded; a standalone modifier is still recorded and reported app-wide when the surface asked for held keys. An input method composing sends VK_PROCESSKEY, which has no name.
 func (w *window) keyDown(vk, lParam uintptr) bool {
 	if w.escapePointer(vk) || w.fullScreenKey(vk, lParam) {
 		return true
@@ -402,7 +419,7 @@ func (w *window) keyDown(vk, lParam uintptr) bool {
 	w.releaseShifts()
 	name, modifier := heldName(vk)
 	field := w.passingField(name, vk, lParam)
-	if w.editing() && field == nil {
+	if w.editing() && field == nil && !modifier {
 		return false
 	}
 	position := positionOfKey(vk, lParam)
@@ -468,6 +485,15 @@ func (w *window) passingField(name string, vk, lParam uintptr) *view {
 		}
 	}
 	return nil
+}
+
+// appTakesKey offers a key going down to the view with the focus and then to the app's and the application menu's shortcuts, and reports whether one took it. The menu key opens no context menu then (menuKeyTaken).
+func (w *window) appTakesKey(vk, lParam uintptr) bool {
+	taken := w.keyDown(vk, lParam) || w.shortcut(vk, lParam)
+	if vk == vkApps {
+		w.menuKeyTaken = taken
+	}
+	return taken
 }
 
 // keyUp reports a key the window recorded going down coming up (driver.EventKeyUp), to the view its down went to wherever the focus is now, with the modifiers still held, which GetKeyState no longer counts the released key among. An up the window recorded no down for (a key pressed in a field, or before the window had the keyboard) is not reported.
@@ -543,12 +569,18 @@ func (w *window) shortcutTakes(vk, lParam uintptr) bool {
 	}
 	matcher := w.keyMatcher // Match advances only the copy
 	_, consumed := matcher.Match(names, w.focusKeyUse(), repeated(lParam), time.Now())
-	return consumed || slices.ContainsFunc(names, func(name string) bool { _, ok := w.chrome.keys[name]; return ok })
+	return consumed || slices.ContainsFunc(names, func(name string) bool { _, _, ok := w.lookupMenuShortcut(name); return ok })
+}
+
+// hasMenuShortcuts reports whether an application menu's shortcuts reach w (lookupMenuShortcut).
+func (w *window) hasMenuShortcuts() bool {
+	opener := w.menuOpener()
+	return len(w.chrome.keys) > 0 || opener != nil && len(opener.chrome.keys) > 0
 }
 
 // shortcutNames returns the names a key press may have among the app's and the application menu's shortcuts, none when it can be none of them.
 func (w *window) shortcutNames(vk, lParam uintptr) []string {
-	if len(w.keys) == 0 && len(w.chrome.keys) == 0 || w.isComposingKey(vk) {
+	if len(w.keys) == 0 && !w.hasMenuShortcuts() || w.isComposingKey(vk) {
 		return nil
 	}
 	layout, _, _ := activeKeyboardLayout.Call(0)
@@ -588,7 +620,7 @@ func modifiers() driver.Modifiers {
 var keyNames = map[uintptr]string{
 	0x08: "backspace", 0x09: "tab", 0x0D: "enter", 0x1B: "escape", 0x20: "space",
 	0x21: "pageup", 0x22: "pagedown", 0x23: "end", 0x24: "home",
-	0x25: "left", 0x26: "up", 0x27: "right", 0x28: "down", 0x2C: "printscreen", 0x2D: "insert", 0x2E: "delete",
+	0x25: "left", 0x26: "up", 0x27: "right", 0x28: "down", 0x2C: "printscreen", 0x2D: "insert", 0x2E: "delete", vkApps: "contextmenu",
 	vkAdd: "+",
 }
 
@@ -666,6 +698,9 @@ func (v *view) PointerReach(p driver.Point) (local driver.Point, self, children 
 	if self && v.imageConfig().HitTestAlpha > 0 && v.window.pointerMode == driver.WindowPointerPainted {
 		self = v.window.imageHit(v, size, local)
 	}
+	if self && v.video != nil && v.video.config.HitTestAlpha > 0 && v.window.pointerMode == driver.WindowPointerPainted {
+		self = v.video.pictureHit(v.shownStyle(), size, local)
+	}
 	return local, self, children
 }
 
@@ -718,6 +753,26 @@ func textOf(v *view) (indexedText, bool) {
 	return l, ok
 }
 
+// contextMenuKey opens the context menu the menu key or Shift+F10 asks for, once what else uses keys left them: the focused field's, or the one of the view with the focus or the nearest around it.
+func (w *window) contextMenuKey() {
+	if w.scanner != nil {
+		return
+	}
+	if w.alert != nil {
+		// A button of the alert has no menu; its field does.
+		if w.focusedField() != nil {
+			w.fieldContextMenu(nil)
+		}
+		return
+	}
+	if w.fullscreenVideo != nil || w.fieldContextMenu(nil) {
+		return
+	}
+	if v := w.controlFocus; w.focusableView(v) {
+		w.engine.Dispatch(driver.Event{Kind: driver.EventContextMenu, ID: v.id, Modifiers: modifiers(), Keyboard: true})
+	}
+}
+
 // contextIndexAt returns the UTF-8 byte offset of the glyph under surface
 // point at in text view v, or -1 outside its glyphs.
 func (v *view) contextIndexAt(at driver.Point) int {
@@ -752,7 +807,7 @@ func (w *window) contextMenu(at driver.Point) {
 	})
 	if v != nil {
 		ev := driver.Event{Kind: driver.EventContextMenu, ID: v.id,
-			Point: v.surfacePoint(at), Page: at, Modifiers: modifiers()}
+			Point: v.surfacePoint(at), Page: at, Modifiers: modifiers(), Pointer: mousePointerKind()}
 		if v.kind == driver.KindText {
 			ev.Index = idx
 		}

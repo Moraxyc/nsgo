@@ -182,6 +182,7 @@ func (t *Tree) mountBarHost(n *node) {
 		t.sticky = map[*node]bool{}
 	}
 	t.sticky[sc.barHost] = true
+	t.stickyDirty = true
 }
 
 // insetBars keeps each bar within its scroll view's ScrollbarInset, clear of bars floating over the content.

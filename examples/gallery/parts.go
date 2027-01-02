@@ -68,9 +68,12 @@ type Panel struct {
 }
 
 // Render implements core.Node.
-func (p Panel) Render(*core.Scope) core.Node {
-	const inner = ui.RadiusCard - 1
+func (p Panel) Render(cx *core.Scope) core.Node {
 	surface := core.View{Style: core.Style{CornerRadius: ui.RadiusCard, BorderCurve: core.BorderCurveContinuous, Background: core.ColorSurface, BorderWidth: 1, BorderColor: core.ColorBorder}}
+	if cx.Env().Idiom() == core.IdiomPhone {
+		surface.Style.CornerRadius, surface.Style.BorderColor = 18, ui.ColorLine
+	}
+	inner := surface.Style.CornerRadius - 1
 	if len(p.Children) > 0 {
 		var body core.Style
 		if p.Flush {
@@ -134,12 +137,18 @@ type Card struct {
 func (c Card) Render(cx *core.Scope) core.Node {
 	var head core.Node
 	if c.Title != "" {
+		title := core.Style{FontSize: 16, FontWeight: core.FontWeightSemibold, Color: core.ColorText}
+		detail := core.Style{FontSize: 13, LineHeight: 18, Color: core.ColorTextMuted}
+		if cx.Env().Idiom() == core.IdiomPhone {
+			title.FontSize, title.FontWeight, title.LetterSpacing = 20, core.FontWeightBold, -0.4
+			detail.FontSize, detail.LineHeight, detail.Color = 15, 21, catalogSecondary
+		}
 		titles := core.VStack(
-			core.Style{FlexGrow: 1, Gap: 2},
-			core.Text{Content: c.Title, Role: core.RoleHeader, Style: core.Style{FontSize: 13, FontWeight: core.FontWeightBold, Color: core.ColorText}},
+			core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Gap: 4},
+			core.Text{Content: c.Title, Role: core.RoleHeader, Style: title},
 		)
 		if c.Description != "" {
-			titles.Children = append(titles.Children, core.Text{Content: c.Description, MaxLines: 2, Style: core.Style{FontSize: 12, Color: core.ColorTextMuted}})
+			titles.Children = append(titles.Children, core.Text{Content: c.Description, MaxLines: 3, Style: detail})
 		}
 		row := core.HStack(core.Style{AlignItems: core.AlignEnd, Gap: 10, Padding: core.Symmetric(0, 2)}, titles)
 		if c.UIOnly {

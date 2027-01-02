@@ -1,0 +1,26 @@
+name: Save the Go cache
+description: Saves the Go module and build caches a job on main restored with setup-go's cache-name and added to, without what the job no longer uses.
+
+inputs:
+  key:
+    description: "setup-go's go-cache-key."
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Drop what the job did not use
+      id: paths
+      shell: bash
+      run: |
+        set -euo pipefail
+        .github/scripts/go-cache.sh sweep
+        echo "mod=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+        echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+    - name: Save the Go caches
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ${{ steps.paths.outputs.mod }}
+          ${{ steps.paths.outputs.build }}
+        key: ${{ inputs.key }}

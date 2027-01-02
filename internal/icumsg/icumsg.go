@@ -39,8 +39,41 @@ type Case struct {
 }
 
 type parser struct {
-	src string
-	pos int
+	src       string
+	pos       int
+	partArena []Part
+	caseArena []Case
+}
+
+func (p *parser) commitParts(local []Part) []Part {
+	if len(local) == 0 {
+		return nil
+	}
+	if p.partArena == nil {
+		if p.pos >= len(p.src) {
+			out := make([]Part, len(local))
+			copy(out, local)
+			return out
+		}
+		p.partArena = make([]Part, 0, max(len(local), 24))
+	}
+	start := len(p.partArena)
+	p.partArena = append(p.partArena, local...)
+	end := len(p.partArena)
+	return p.partArena[start:end:end]
+}
+
+func (p *parser) commitCases(local []Case) []Case {
+	if len(local) == 0 {
+		return nil
+	}
+	if p.caseArena == nil {
+		p.caseArena = make([]Case, 0, max(len(local), 12))
+	}
+	start := len(p.caseArena)
+	p.caseArena = append(p.caseArena, local...)
+	end := len(p.caseArena)
+	return p.caseArena[start:end:end]
 }
 
 var wordStop = [256]bool{
@@ -96,7 +129,8 @@ func (p *parser) errorf(format string, args ...any) error {
 // parts reads text and arguments up to an unmatched } or the end; in a
 // plural case # is the number.
 func (p *parser) parts(inPlural bool) ([]Part, error) {
-	var parts []Part
+	var localBuf [4]Part
+	parts := localBuf[:0]
 	var text strings.Builder
 	usingBuilder := false
 	runStart := p.pos
@@ -131,6 +165,7 @@ func (p *parser) parts(inPlural bool) ([]Part, error) {
 				continue
 			}
 			if !usingBuilder {
+				text.Grow(len(src) - runStart)
 				if p.pos > runStart {
 					text.WriteString(src[runStart:p.pos])
 				}
@@ -148,7 +183,7 @@ func (p *parser) parts(inPlural bool) ([]Part, error) {
 			runStart = p.pos
 		case c == '}':
 			flush()
-			return parts, nil
+			return p.commitParts(parts), nil
 		case c == '#' && inPlural:
 			flush()
 			parts = append(parts, Pound{})
@@ -170,7 +205,7 @@ func (p *parser) parts(inPlural bool) ([]Part, error) {
 		}
 	}
 	flush()
-	return parts, nil
+	return p.commitParts(parts), nil
 }
 
 // quoted reads an apostrophe: two say one, and one before {, } or a
@@ -301,14 +336,53 @@ func checkNumberStyle(style string) error {
 		}
 		return nil
 	}
-	for stem := range strings.FieldsSeq(skel) {
+	checkStem := func(stem string) error {
 		switch {
 		case stem == "integer", stem == "precision-integer", stem == "percent", stem == "group-off",
 			stem == "sign-auto", stem == "sign-always", stem == "sign-except-zero", stem == "sign-never":
+			return nil
 		case isFractionStem(stem):
+			return nil
 		case isSignificantStem(stem):
+			return nil
 		default:
 			return fmt.Errorf("number skeleton stem %q is not supported: use percent, integer, .00, .0#, @@@, sign-always or group-off", stem)
+		}
+	}
+	i, n := 0, len(skel)
+	for i < n {
+		c := skel[i]
+		if c >= 0x80 {
+			for stem := range strings.FieldsSeq(skel[i:]) {
+				if err := checkStem(stem); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v' {
+			i++
+			continue
+		}
+		start := i
+		i++
+		for i < n {
+			b := skel[i]
+			if b >= 0x80 {
+				for stem := range strings.FieldsSeq(skel[start:]) {
+					if err := checkStem(stem); err != nil {
+						return err
+					}
+				}
+				return nil
+			}
+			if b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f' || b == '\v' {
+				break
+			}
+			i++
+		}
+		if err := checkStem(skel[start:i]); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -375,7 +449,9 @@ func (p *parser) choice(name, kind string, inPlural bool) (Part, error) {
 	if err := p.expect(','); err != nil {
 		return nil, err
 	}
-	ch := Choice{Name: name, Kind: kind, Cases: make([]Case, 0, 3)}
+	var localBuf [4]Case
+	cases := localBuf[:0]
+	ch := Choice{Name: name, Kind: kind}
 	var seen map[string]bool
 	hasOther := false
 	for {
@@ -388,7 +464,7 @@ func (p *parser) choice(name, kind string, inPlural bool) (Part, error) {
 		if key == "" {
 			return nil, p.errorf("want a case")
 		}
-		if off, ok := strings.CutPrefix(key, "offset:"); ok && kind == "plural" && len(ch.Cases) == 0 {
+		if off, ok := strings.CutPrefix(key, "offset:"); ok && kind == "plural" && len(cases) == 0 {
 			if off == "" {
 				off = p.word()
 			}
@@ -408,15 +484,15 @@ func (p *parser) choice(name, kind string, inPlural bool) (Part, error) {
 			}
 			seen[key] = true
 		} else {
-			for i := range ch.Cases {
-				if ch.Cases[i].Key == key {
+			for i := range cases {
+				if cases[i].Key == key {
 					return nil, p.errorf("case %s twice", key)
 				}
 			}
-			if len(ch.Cases) >= 16 {
-				seen = make(map[string]bool, len(ch.Cases)+2)
-				for i := range ch.Cases {
-					seen[ch.Cases[i].Key] = true
+			if len(cases) >= 16 {
+				seen = make(map[string]bool, len(cases)+2)
+				for i := range cases {
+					seen[cases[i].Key] = true
 				}
 				seen[key] = true
 			}
@@ -437,11 +513,12 @@ func (p *parser) choice(name, kind string, inPlural bool) (Part, error) {
 		if err := p.expect('}'); err != nil {
 			return nil, err
 		}
-		ch.Cases = append(ch.Cases, Case{Key: key, Parts: parts})
+		cases = append(cases, Case{Key: key, Parts: parts})
 	}
 	if !hasOther {
 		return nil, p.errorf("{%s, %s} has no other case", name, kind)
 	}
+	ch.Cases = p.commitCases(cases)
 	return ch, nil
 }
 
@@ -456,6 +533,9 @@ func checkCase(kind, key string) error {
 		return nil
 	}
 	if n, ok := strings.CutPrefix(key, "="); ok {
+		if _, ok := parseFastUint(n); ok {
+			return nil
+		}
 		if _, err := strconv.ParseFloat(n, 64); err != nil {
 			return fmt.Errorf("bad case %q", key)
 		}
@@ -521,6 +601,21 @@ const (
 	UseDate                       // {name, date} or {name, time}
 )
 
+func parseFastUint(s string) (float64, bool) {
+	if len(s) == 0 || len(s) > 9 {
+		return 0, false
+	}
+	var v int
+	for i := range len(s) {
+		c := s[i]
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		v = v*10 + int(c-'0')
+	}
+	return float64(v), true
+}
+
 func isPercentStyle(style string) bool {
 	if style == "percent" {
 		return true
@@ -529,8 +624,39 @@ func isPercentStyle(style string) bool {
 	if !ok {
 		return false
 	}
-	for stem := range strings.FieldsSeq(skel) {
-		if stem == "percent" {
+	i, n := 0, len(skel)
+	for i < n {
+		c := skel[i]
+		if c >= 0x80 {
+			for stem := range strings.FieldsSeq(skel[i:]) {
+				if stem == "percent" {
+					return true
+				}
+			}
+			return false
+		}
+		if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v' {
+			i++
+			continue
+		}
+		start := i
+		i++
+		for i < n {
+			b := skel[i]
+			if b >= 0x80 {
+				for stem := range strings.FieldsSeq(skel[start:]) {
+					if stem == "percent" {
+						return true
+					}
+				}
+				return false
+			}
+			if b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f' || b == '\v' {
+				break
+			}
+			i++
+		}
+		if skel[start:i] == "percent" {
 			return true
 		}
 	}
@@ -562,6 +688,7 @@ func walkArgs(parts []Part, order *[]string, uses *map[string]ArgUse) {
 			}
 			if *uses == nil {
 				*uses = make(map[string]ArgUse, 4)
+				*order = make([]string, 0, 4)
 			}
 			if _, ok := (*uses)[part.Name]; !ok {
 				*order = append(*order, part.Name)
@@ -574,6 +701,7 @@ func walkArgs(parts []Part, order *[]string, uses *map[string]ArgUse) {
 			}
 			if *uses == nil {
 				*uses = make(map[string]ArgUse, 4)
+				*order = make([]string, 0, 4)
 			}
 			if _, ok := (*uses)[part.Name]; !ok {
 				*order = append(*order, part.Name)
@@ -643,30 +771,76 @@ type PluralChoice struct {
 
 // PluralCases returns the choices of kind (plural or selectordinal) in parts.
 func PluralCases(parts []Part, kind string) []PluralChoice {
-	var out []PluralChoice
-	walkPluralCases(parts, kind, &out)
+	nChoices, nCats, nExacts := countPluralCases(parts, kind)
+	if nChoices == 0 {
+		return nil
+	}
+	out := make([]PluralChoice, 0, nChoices)
+	var catArena []string
+	if nCats > 0 {
+		catArena = make([]string, 0, nCats)
+	}
+	var exactArena []float64
+	if nExacts > 0 {
+		exactArena = make([]float64, 0, nExacts)
+	}
+	walkPluralCases(parts, kind, &out, &catArena, &exactArena)
 	return out
 }
 
-func walkPluralCases(parts []Part, kind string, out *[]PluralChoice) {
+func countPluralCases(parts []Part, kind string) (choices, cats, exacts int) {
 	for _, part := range parts {
 		if ch, ok := part.(Choice); ok {
 			if ch.Kind == kind {
-				choice := PluralChoice{Offset: ch.Offset}
+				choices++
+				for i := range ch.Cases {
+					if len(ch.Cases[i].Key) > 0 && ch.Cases[i].Key[0] == '=' {
+						exacts++
+					} else {
+						cats++
+					}
+				}
+			}
+			for i := range ch.Cases {
+				c, ct, ex := countPluralCases(ch.Cases[i].Parts, kind)
+				choices += c
+				cats += ct
+				exacts += ex
+			}
+		}
+	}
+	return choices, cats, exacts
+}
+
+func walkPluralCases(parts []Part, kind string, out *[]PluralChoice, catArena *[]string, exactArena *[]float64) {
+	for _, part := range parts {
+		if ch, ok := part.(Choice); ok {
+			if ch.Kind == kind {
+				catStart := len(*catArena)
+				exactStart := len(*exactArena)
 				for i := range ch.Cases {
 					key := ch.Cases[i].Key
 					if raw, ok := strings.CutPrefix(key, "="); ok {
-						if n, err := strconv.ParseFloat(raw, 64); err == nil {
-							choice.Exact = append(choice.Exact, n)
+						if n, ok := parseFastUint(raw); ok {
+							*exactArena = append(*exactArena, n)
+						} else if n, err := strconv.ParseFloat(raw, 64); err == nil {
+							*exactArena = append(*exactArena, n)
 						}
 					} else {
-						choice.Categories = append(choice.Categories, key)
+						*catArena = append(*catArena, key)
 					}
+				}
+				choice := PluralChoice{Offset: ch.Offset}
+				if catEnd := len(*catArena); catEnd > catStart {
+					choice.Categories = (*catArena)[catStart:catEnd:catEnd]
+				}
+				if exactEnd := len(*exactArena); exactEnd > exactStart {
+					choice.Exact = (*exactArena)[exactStart:exactEnd:exactEnd]
 				}
 				*out = append(*out, choice)
 			}
 			for i := range ch.Cases {
-				walkPluralCases(ch.Cases[i].Parts, kind, out)
+				walkPluralCases(ch.Cases[i].Parts, kind, out, catArena, exactArena)
 			}
 		}
 	}

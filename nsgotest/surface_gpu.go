@@ -19,3 +19,9 @@ func (s *Surface) RestoreGPUDevice(selector string) {
 	s.app.t.Helper()
 	s.open().RestoreGPUDevice(selector)
 }
+
+// SetGPUSDRWhiteScale simulates a new SDR white on this window's display, as App.SetGPUSDRWhiteScale does for the main window.
+func (s *Surface) SetGPUSDRWhiteScale(selector string, scale float32) {
+	s.app.t.Helper()
+	s.open().SetGPUSDRWhiteScale(selector, scale)
+}

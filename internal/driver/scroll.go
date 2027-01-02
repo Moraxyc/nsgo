@@ -48,7 +48,8 @@ type ScrollBehavior struct {
 	// keyboard.
 	KeyboardDismissMode KeyboardDismissMode
 	// KeyboardShouldPersistTaps is whether a tap while the software
-	// keyboard shows dismisses it.
+	// keyboard shows dismisses it. In nested scroll views the innermost
+	// one's says; a long press dismisses nothing.
 	KeyboardShouldPersistTaps KeyboardTaps
 	// RefreshIndicator is the height of the app's own pull-to-refresh
 	// indicator, drawn from a pull value, which replaces the platform's
@@ -148,9 +149,7 @@ type KeyboardDismissMode uint8
 type KeyboardTaps uint8
 
 const (
-	// KeyboardTapsNever dismisses the keyboard on any tap but one in a
-	// field. The tap still reaches what it lands on, which the page moving
-	// as the keyboard goes can take from under the finger.
+	// KeyboardTapsNever dismisses the keyboard on any tap but one in a field. The tap still reaches what it lands on, before the page moves as the keyboard goes.
 	KeyboardTapsNever KeyboardTaps = iota
 	// KeyboardTapsAlways never dismisses it.
 	KeyboardTapsAlways

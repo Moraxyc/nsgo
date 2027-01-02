@@ -31,14 +31,14 @@ func buildFlatpakBundle(ctx context.Context, p *project, dir, arch string) (stri
 			dest = "share/metainfo/" + p.ID + ".metainfo.xml"
 		case p.ID + ".mime.xml":
 			dest = "share/mime/packages/" + p.ID + ".xml"
+		case p.ID + ".service":
+			dest = "share/" + p.busServicePath()
 		}
 		if dest != "" {
-			exported := e.data
-			if e.name == p.ID+".desktop" {
-				exported = flatpakExportedDesktop(e.data, p.ID, flatpakArch[goArchName(arch)], p.outputStem())
+			// The desktop entry and the service are exported as they are, as flatpak build-finish does: installing them, Flatpak puts flatpak run before their Exec itself, and refuses an entry that has its file forwarding already.
+			for _, root := range []string{"files/", "export/"} {
+				files = append(files, flatpak.Entry{Name: root + dest, Data: e.data, Mode: 0o644})
 			}
-			files = append(files, flatpak.Entry{Name: "files/" + dest, Data: e.data, Mode: 0o644})
-			files = append(files, flatpak.Entry{Name: "export/" + dest, Data: exported, Mode: 0o644})
 		}
 	}
 	stem := p.outputStem()
@@ -62,47 +62,4 @@ func buildFlatpakBundle(ctx context.Context, p *project, dir, arch string) (stri
 
 func flatpakKeyfileValue(s string) string {
 	return strings.NewReplacer(`\`, `\\`, " ", `\s`, "\t", `\t`).Replace(s)
-}
-
-// flatpakExportedDesktop points the exported desktop entry's Exec at flatpak run, as flatpak build-finish rewrites it: the host has no command of the app's own, so the entry as written would launch nothing from the desktop's menus. Files, links and [Desktop Action] shortcut arguments the entry takes are forwarded into the sandbox.
-func flatpakExportedDesktop(data []byte, id, arch, command string) []byte {
-	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
-	cmdExec := desktopExec(command)
-	quoted := desktopString(`"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "`", "\\`", `$`, `\$`, `%`, `%%`).Replace("--command="+command) + `"`)
-	inEntry := true
-	insertedXFlatpak := false
-	out := make([]string, 0, len(lines)+1)
-	for _, line := range lines {
-		if strings.HasPrefix(line, "[") && line != "[Desktop Entry]" {
-			if inEntry && !insertedXFlatpak {
-				if len(out) > 0 && out[len(out)-1] == "" {
-					out[len(out)-1] = "X-Flatpak=" + id
-					out = append(out, "")
-				} else {
-					out = append(out, "X-Flatpak="+id)
-				}
-				insertedXFlatpak = true
-			}
-			inEntry = false
-		}
-		if rest, ok := strings.CutPrefix(line, "Exec="); ok {
-			args := " " + id
-			if inEntry {
-				switch {
-				case strings.HasSuffix(rest, " %U"):
-					args = " --file-forwarding " + id + " @@u %U @@"
-				case strings.HasSuffix(rest, " %F"):
-					args = " --file-forwarding " + id + " @@ %F @@"
-				}
-			} else if tail, hasTail := strings.CutPrefix(rest, cmdExec); hasTail {
-				args = " " + id + tail
-			}
-			line = "Exec=/usr/bin/flatpak run --branch=stable --arch=" + arch + " " + quoted + args
-		}
-		out = append(out, line)
-	}
-	if !insertedXFlatpak {
-		out = append(out, "X-Flatpak="+id)
-	}
-	return []byte(strings.Join(out, "\n") + "\n")
 }

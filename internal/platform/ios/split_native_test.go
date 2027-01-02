@@ -30,8 +30,8 @@ type splitApp struct {
 	reported   []base.ColumnVisibility
 	keep       bool
 	env        *core.Env
-	// remove deletes the split, fading it out.
-	remove func()
+	// remove deletes the split, fading it out for d when positive.
+	remove func(d time.Duration)
 }
 
 // reports are what the split reported.
@@ -61,12 +61,16 @@ func startSplit(t *testing.T, keep bool) *splitApp {
 		sa.env = cx.Env()
 		sa.visibility = core.NewSignal(cx, base.AllColumns)
 		sa.compact = core.NewSignal(cx, core.Points(0))
-		removed := core.NewSignal(cx, false)
-		sa.remove = func() {
-			cx.AnimateLayout(core.LayoutAnimation{Delete: &core.LayoutTransition{Duration: 10 * time.Second}})
-			removed.Set(true)
+		removed, all := core.NewSignal(cx, false), &core.Ref{}
+		sa.remove = func(d time.Duration) {
+			cx.Post(func() {
+				if d > 0 {
+					all.AnimateLayout(core.LayoutAnimation{Delete: &core.LayoutTransition{Duration: d}})
+				}
+				removed.Set(true)
+			})
 		}
-		return core.Dynamic(func(cx *core.Scope) core.Node {
+		return core.View{Ref: all, Style: core.Style{Width: core.Pct(100), Height: core.Pct(100)}, Children: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
 			if removed.Get() {
 				return core.View{}
 			}
@@ -83,7 +87,7 @@ func startSplit(t *testing.T, keep bool) *splitApp {
 				Content:      splitStack(base.NewNav(cx, "messages")),
 				Detail:       splitStack(base.NewNav(cx, "message")),
 				Style:        core.Style{Width: core.Pct(100), Height: core.Pct(100)}}
-		})
+		})}}
 	})
 	return sa
 }
@@ -222,21 +226,82 @@ func TestSplitShowsItsColumnsAtAnyWidth(t *testing.T) {
 	}
 }
 
-// A split that fades out keeps its columns until it is gone.
-func TestSplitFadesOutWithItsColumns(t *testing.T) {
+// The sidebar button shows and hides the sidebar at any width, and the split reports it.
+func TestSplitSidebarButtonWorksAtAnyWidth(t *testing.T) {
 	sa := startSplit(t, false)
-	sa.wait(t, "the split shows its columns", func(st ios.SplitState) bool { return st.Found && st.Adopted })
-	columns, release := ios.SplitColumnsInWindow()
-	defer release()
-	sa.app.Post(sa.remove)
-	for deadline := time.Now().Add(5 * time.Second); ios.Split().Found; time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the split did not close")
+	sa.set(func() { sa.visibility.Set(base.DoubleColumn) })
+	shows := func(what string, sidebar bool, v base.ColumnVisibility) {
+		t.Helper()
+		sa.wait(t, what, func(st ios.SplitState) bool {
+			return st.Found && !st.Collapsed && st.Adopted && st.DisplayMode >= 4 == sidebar && sa.shown() == v
+		})
+	}
+	shows("the content shows without the sidebar", false, base.DoubleColumn)
+	for range 2 {
+		ios.SplitToggleSidebar()
+		shows("the button shows the sidebar", true, base.AllColumns)
+		ios.SplitToggleSidebar()
+		shows("the button hides the sidebar", false, base.DoubleColumn)
+	}
+}
+
+// A split that fades out keeps its columns until it is gone, then releases them.
+func TestSplitFadesOutWithItsColumns(t *testing.T) {
+	waitClosed := func(t *testing.T) {
+		t.Helper()
+		for deadline := time.Now().Add(5 * time.Second); ios.Split().Found; time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("the split did not close")
+			}
 		}
 	}
-	if n := columns(); n != 3 {
-		t.Errorf("%d columns fade out with the split, want 3", n)
+	start := func(t *testing.T) (*splitApp, func() int, int) {
+		t.Helper()
+		sa := startSplit(t, false)
+		st := sa.wait(t, "the split shows its columns", func(st ios.SplitState) bool {
+			return st.Found && !st.Collapsed && st.Adopted && st.DisplayMode >= 4
+		})
+		columns, release := ios.SplitColumnsInWindow()
+		t.Cleanup(release)
+		shown := 3
+		if st.DisplayMode == 6 {
+			// Before iOS 26 the two others move a phone's detail aside, out of the window.
+			shown = 2
+		}
+		if n := columns(); n != shown {
+			t.Errorf("%d columns show, want %d", n, shown)
+		}
+		return sa, columns, shown
 	}
+
+	t.Run("during fade", func(t *testing.T) {
+		sa, columns, shown := start(t)
+		sa.remove(10 * time.Second)
+		waitClosed(t)
+		if n := columns(); n != shown {
+			t.Errorf("%d columns fade out with the split, want %d", n, shown)
+		}
+	})
+
+	t.Run("releases after fade", func(t *testing.T) {
+		sa, columns, _ := start(t)
+		sa.remove(150 * time.Millisecond)
+		waitClosed(t)
+		for deadline := time.Now().Add(5 * time.Second); columns() != 0; time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%d columns stayed in the window after the fade ended, want 0", columns())
+			}
+		}
+	})
+
+	t.Run("without fade", func(t *testing.T) {
+		sa, columns, _ := start(t)
+		sa.remove(0)
+		waitClosed(t)
+		if n := columns(); n != 0 {
+			t.Errorf("%d columns stayed in the window without a fade, want 0", n)
+		}
+	})
 }
 
 // Below CompactWidth the split collapses into one stack of the columns'
@@ -334,6 +399,46 @@ func TestSplitTurnsWithItsHiddenColumns(t *testing.T) {
 		if !sa.app.Exists("id:in folder") {
 			t.Errorf("turn %d: the folder's own stack does not show", i)
 		}
+	}
+}
+
+// A turn that collapses the split and expands it again is no column the user showed or hid.
+func TestSplitKeepsItsVisibilityAsItTurns(t *testing.T) {
+	var scope *core.Scope
+	sa := &splitApp{}
+	sa.app = nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		scope, sa.env = cx, cx.Env()
+		sa.visibility = core.NewSignal(cx, base.AllColumns)
+		cx.RequestOrientation(core.OrientationLandscape)
+		return base.SplitView{TestID: "split", Visibility: sa.visibility.Get, CompactWidth: 600,
+			OnVisibilityChange: func(v base.ColumnVisibility) { sa.reported = append(sa.reported, v); sa.visibility.Set(v) },
+			Sidebar:            splitStack(base.NewNav(cx, "folders")), Content: splitStack(base.NewNav(cx, "messages")), Detail: splitStack(base.NewNav(cx, "message")),
+			Style: core.Style{Width: core.Pct(100), Height: core.Pct(100)}}
+	})
+	phone := false
+	sa.set(func() { phone = sa.env.Idiom() == core.IdiomPhone })
+	if !phone {
+		t.Skip("needs an iPhone, whose orientation the app sets")
+	}
+	expanded := func(st ios.SplitState) bool {
+		return st.Found && !st.Collapsed && st.Adopted && st.DisplayMode >= 4 && st.Button == "folders"
+	}
+	sa.wait(t, "landscape shows the columns", expanded)
+	for range 2 {
+		sa.set(func() { scope.RequestOrientation(core.OrientationPortrait) })
+		sa.wait(t, "portrait collapses the split to its sidebar", func(st ios.SplitState) bool { return st.Collapsed && st.Adopted && st.Pages == 1 })
+		sa.set(func() { scope.RequestOrientation(core.OrientationLandscape) })
+		sa.wait(t, "landscape shows the columns again", expanded)
+	}
+	if r := sa.reports(); len(r) != 0 {
+		t.Errorf("turning was reported as the user's: %v", r)
+	}
+	ios.SplitToggleSidebar()
+	sa.wait(t, "the sidebar button hides the sidebar", func(st ios.SplitState) bool { return st.DisplayMode < 4 && st.Button == "messages" })
+	ios.SplitToggleSidebar()
+	sa.wait(t, "the sidebar button shows the sidebar again", expanded)
+	if r := sa.reports(); !slices.Equal(r, []base.ColumnVisibility{base.DoubleColumn, base.AllColumns}) {
+		t.Errorf("the sidebar button reported %v", r)
 	}
 }
 

@@ -159,10 +159,11 @@ func Fragment(dst vec4, pos vec2) vec4 {
 				var anim func()
 				content := func(cx *core.Scope) core.Node {
 					shown, inner, self = core.NewSignal(cx, true), core.NewSignal(cx, true), core.NewSignal(cx, true)
+					all := &core.Ref{}
 					anim = func() {
-						cx.AnimateLayout(core.LayoutAnimation{Delete: &core.LayoutTransition{Duration: 10 * time.Second}})
+						all.AnimateLayout(core.LayoutAnimation{Delete: &core.LayoutTransition{Duration: 10 * time.Second}})
 					}
-					return core.View{Children: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
+					return core.View{Ref: all, Children: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
 						if !shown.Get() {
 							return nil
 						}

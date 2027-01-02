@@ -8,8 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -454,24 +454,12 @@ func TestCanvasCurvesBlend(t *testing.T) {
 // edge makes.
 func testEdgesBlend(t *testing.T, title string, app engine.App) uintptr {
 	t.Helper()
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(app, Options{Title: title, Width: 320, Height: 240})
-	}()
-	hwnd := waitForWindow(t, title, done)
+	rt := startRunThread(t, app, Options{Title: title, Width: 320, Height: 240})
+	hwnd := waitForWindow(t, title, rt.done)
 	if hwnd == 0 {
 		return 0
 	}
-	t.Cleanup(func() {
-		postMessageW.Call(hwnd, wmClose, 0, 0)
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Error("the window did not close")
-		}
-	})
+	rt.setHWND(hwnd)
 	// Wait for the frame that has the shape, since the first may come
 	// before the engine has laid it out.
 	var pix []byte
@@ -550,24 +538,12 @@ func TestTextDecorationsBackgroundsAndAttachments(t *testing.T) {
 			}},
 		}}
 	}
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(app, Options{Title: title, Width: 320, Height: 240})
-	}()
-	hwnd := waitForWindow(t, title, done)
+	rt := startRunThread(t, app, Options{Title: title, Width: 320, Height: 240})
+	hwnd := waitForWindow(t, title, rt.done)
 	if hwnd == 0 {
 		return
 	}
-	t.Cleanup(func() {
-		postMessageW.Call(hwnd, wmClose, 0, 0)
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Error("the window did not close")
-		}
-	})
+	rt.setHWND(hwnd)
 	scale := 1.0
 	if dpi, _, _ := getDpiForSystem.Call(); dpi != 0 {
 		scale = float64(dpi) / 96
@@ -659,24 +635,12 @@ func TestFallbackGlyphsPaintAsTheirFallback(t *testing.T) {
 		return core.View{Style: core.Style{Width: driver.Pt(320), Height: driver.Pt(400), Background: driver.RGB(0xffffff),
 			Padding: driver.All(10)}, Children: rows}
 	}
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(app, Options{Title: title, Width: 320, Height: 400})
-	}()
-	hwnd := waitForWindow(t, title, done)
+	rt := startRunThread(t, app, Options{Title: title, Width: 320, Height: 400})
+	hwnd := waitForWindow(t, title, rt.done)
 	if hwnd == 0 {
 		return
 	}
-	t.Cleanup(func() {
-		postMessageW.Call(hwnd, wmClose, 0, 0)
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Error("the window did not close")
-		}
-	})
+	rt.setHWND(hwnd)
 	scale := 1.0
 	if dpi, _, _ := getDpiForSystem.Call(); dpi != 0 {
 		scale = float64(dpi) / 96
@@ -774,24 +738,12 @@ window.nsgo.postMessage('ready');
 			}},
 		}}
 	}
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(app, Options{Title: title + "|waiting|", Width: 320, Height: 240})
-	}()
-	hwnd := waitForWindow(t, title+"|waiting|", done)
+	rt := startRunThread(t, app, Options{Title: title + "|waiting|", Width: 320, Height: 240})
+	hwnd := waitForWindow(t, title+"|waiting|", rt.done)
 	if hwnd == 0 {
 		return
 	}
-	t.Cleanup(func() {
-		postMessageW.Call(hwnd, wmClose, 0, 0)
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Error("the window did not close")
-		}
-	})
+	rt.setHWND(hwnd)
 	// The first start of the browser process can take a while.
 	want := title + "|loaded:b:nsgo-test|echo:hello"
 	deadline := time.Now().Add(30 * time.Second)
@@ -804,7 +756,7 @@ window.nsgo.postMessage('ready');
 			t.Fatalf("the web view failed: %q", got)
 		}
 		select {
-		case <-done:
+		case <-rt.done:
 			t.Fatalf("the window closed with title %q", got)
 		default:
 		}
@@ -857,7 +809,10 @@ window.nsgo.postMessage('ready');
 // onMain runs fn on the window's thread and waits for it.
 func onMain(t *testing.T, hwnd uintptr, fn func(w *window)) {
 	t.Helper()
-	w := windows[hwnd]
+	w := lookupTestWindow(hwnd)
+	if w == nil {
+		w = windows[hwnd]
+	}
 	if w == nil {
 		t.Fatal("no such window")
 	}
@@ -870,11 +825,13 @@ var getWindowDC = getDC
 
 // screenPixels reads the window's client area from the screen, where the
 // system composed it with its DirectComposition content: B, G, R, A
-// pixels, top to bottom. The window must be on top.
+// pixels, top to bottom. It uncovers the window first where another
+// process's window is over it.
 func screenPixels(hwnd uintptr) (pix []byte, width, height int32, ok bool) {
 	var client rect
 	getClientRect.Call(hwnd, uintptr(unsafe.Pointer(&client)))
 	width, height = client.Right, client.Bottom
+	uncover(hwnd, width, height)
 	origin := point{}
 	clientToScreen.Call(hwnd, uintptr(unsafe.Pointer(&origin)))
 	screen, _, _ := getWindowDC.Call(0)
@@ -900,6 +857,28 @@ func screenPixels(hwnd uintptr) (pix []byte, width, height int32, ok bool) {
 		return nil, 0, 0, false
 	}
 	return pix, width, height, true
+}
+
+// uncover puts hwnd over a window of another process that covers part of its client area. Windows refuses SetForegroundWindow while another program holds the foreground, such as the console a CI runner shows, and the order of the windows is the only thing a process may always change. A test's own windows stay in the order the test gave them.
+func uncover(hwnd uintptr, width, height int32) {
+	for _, at := range [...]point{{width / 2, height / 2}, {1, 1}, {width - 2, 1}, {1, height - 2}, {width - 2, height - 2}} {
+		clientToScreen.Call(hwnd, uintptr(unsafe.Pointer(&at)))
+		var process uint32
+		// The page of a web view belongs to another process, inside the window.
+		over, _, _ := getAncestor.Call(windowAtScreenPoint(at), 2) // GA_ROOT
+		windowThread.Call(over, uintptr(unsafe.Pointer(&process)))
+		if process == 0 || process == uint32(os.Getpid()) {
+			continue
+		}
+		style, _, _ := getWindowLongPtrW.Call(hwnd, gwlExStyle)
+		setWindowPos.Call(hwnd, hwndTopmost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
+		if style&wsExTopmost == 0 {
+			setWindowPos.Call(hwnd, hwndNoTopmost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
+		}
+		// The compositor shows the new order with its next frames.
+		time.Sleep(100 * time.Millisecond)
+		return
+	}
 }
 
 // waitForPixel waits until the screen shows want (#rrggbb) at client
@@ -931,6 +910,59 @@ func waitForPixel(t *testing.T, hwnd uintptr, x, y int32, want uint32, timeout t
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+}
+
+// TestScreenPixelsUncoverTheWindow puts another program's window over a test's window, as a CI runner's terminal can lie there, and reads the window all the same.
+func TestScreenPixelsUncoverTheWindow(t *testing.T) {
+	if testing.Short() {
+		t.Skip("opens a window")
+	}
+	hwnd := startApp(t, "nsgo-covered", func(cx *core.Scope) core.Node {
+		return core.View{Style: core.Style{Width: driver.Pt(320), Height: driver.Pt(200), Background: driver.RGB(0x2244aa)}}
+	}, 320, 200)
+	const noConsole = 0x08000000 // CREATE_NO_WINDOW
+	other := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "Add-Type -AssemblyName System.Windows.Forms; $f = New-Object Windows.Forms.Form; $f.Text = 'nsgo-cover'; $f.BackColor = 'Black'; [void]$f.ShowDialog()")
+	other.SysProcAttr = &syscall.SysProcAttr{CreationFlags: noConsole}
+	if err := other.Start(); err != nil {
+		t.Skip(err)
+	}
+	t.Cleanup(func() {
+		other.Process.Kill()
+		other.Wait()
+	})
+	var cover uintptr
+	find := syscall.NewCallback(func(hwnd, _ uintptr) uintptr {
+		if shown, _, _ := isWindowVisible.Call(hwnd); shown != 0 && windowText(hwnd) == "nsgo-cover" {
+			cover = hwnd
+			return 0
+		}
+		return 1
+	})
+	for deadline := time.Now().Add(20 * time.Second); cover == 0 && time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		user32.NewProc("EnumWindows").Call(find, 0)
+	}
+	if cover == 0 {
+		t.Skip("the other program opened no window")
+	}
+	var frame rect
+	getWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&frame)))
+	setWindowPos.Call(cover, hwndTopmost, uintptr(frame.Left-20), uintptr(frame.Top-20), uintptr(frame.Right-frame.Left+40), uintptr(frame.Bottom-frame.Top+40), swpNoActivate)
+	setWindowPos.Call(cover, hwndNoTopmost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
+	middle := point{(frame.Left + frame.Right) / 2, (frame.Top + frame.Bottom) / 2}
+	if over := windowAtScreenPoint(middle); over == hwnd {
+		t.Skip("the other program did not cover the window")
+	}
+	// waitForPixel asks for the foreground, which Windows sometimes grants, so this reads without it.
+	var got uint32
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		if pix, w, h, ok := screenPixels(hwnd); ok && w > 100 && h > 100 {
+			at := (100*int(w) + 100) * 4
+			if got = uint32(pix[at+2])<<16 | uint32(pix[at+1])<<8 | uint32(pix[at]); got == 0x2244aa {
+				return
+			}
+		}
+	}
+	t.Errorf("the covered window shows %06x, want 2244aa", got)
 }
 
 // TestClientAreaIsTheAppsSize opens a window whose root ends with a bar:
@@ -1082,53 +1114,38 @@ func startAppWith(t *testing.T, app engine.App, opts Options) uintptr {
 	return hwnd
 }
 
-// openApp is startAppWith without the wait for the first batch, for tests of what comes before it.
+// openApp is startAppWith without the wait for the first batch, for tests of
+// what comes before it. Every test app runs on testThread so concurrent
+// windows share the backend's single UI thread, window registry and Direct2D
+// devices rather than drawing from separate threads (#6857).
 func openApp(t *testing.T, app engine.App, opts Options) uintptr {
 	t.Helper()
-	done := make(chan struct{})
-	started := make(chan struct{}, 1)
-	// The app waits until its window is found by the title, which it can change at once.
-	found := make(chan struct{})
-	defer close(found)
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(func(cx *core.Scope) core.Node {
-			select {
-			case started <- struct{}{}:
-			default:
-			}
-			<-found
-			return app(cx)
-		}, opts)
-	}()
-	// FindWindow can see the HWND before Run registers it. The engine's root starts after registration, before native-thread work is posted.
-	select {
-	case <-started:
-	case <-done:
+	w, done := startTestApp(app, opts)
+	if w == nil {
 		t.Skip("no desktop could start the test app")
-	case <-time.After(5 * time.Second):
-		t.Fatal("the test app's engine did not start")
 	}
-	hwnd := rootWindow(t, waitForWindow(t, opts.Title, done))
+	hwnd := w.hwnd
+	if hwnd == 0 {
+		closeTestApp(w, done)
+		t.Skip("no desktop could start the test app")
+	}
 	t.Cleanup(func() {
-		if opts.test != nil {
-			// A test host's window ignores quit requests (finishQuit), so WM_CLOSE cannot end it: destroy it as the test host does (closeTestApp).
-			onMain(t, hwnd, func(w *window) {
-				if !w.destroyed {
-					w.destroying = true
-					destroyWindowFn(hwnd)
-					w.onDestroy(hwnd)
-				}
-			})
-		} else {
-			postMessageW.Call(hwnd, wmClose, 0, 0)
-		}
 		select {
 		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Error("the window did not close")
+			return
+		default:
 		}
+		if opts.test != nil {
+			// A test host's window ignores quit requests (finishQuit), so WM_CLOSE cannot end it: destroy it as the test host does (closeTestApp).
+			closeTestApp(w, done)
+			waitUIThread(t, "the test app", done, uiThreadStopTimeout)
+			return
+		}
+		stopUIThread(t, "the test app", done,
+			func() { postMessageW.Call(hwnd, wmClose, 0, 0) },
+			func() { destroyTestApp(w) },
+			5*time.Second, uiThreadStopTimeout,
+		)
 	})
 	return hwnd
 }
@@ -1216,24 +1233,12 @@ window.nsgo.postMessage('main');
 			core.WebView{Source: core.WebSrc(page.URL + "/"), Style: frame, MessageOrigins: []string{"*"}, OnMessageFrom: heard(anyOrigin)},
 		}}
 	}
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(app, Options{Title: title + "||", Width: 320, Height: 120})
-	}()
-	hwnd := waitForWindow(t, title+"||", done)
+	rt := startRunThread(t, app, Options{Title: title + "||", Width: 320, Height: 120})
+	hwnd := waitForWindow(t, title+"||", rt.done)
 	if hwnd == 0 {
 		return
 	}
-	defer func() {
-		postMessageW.Call(hwnd, wmClose, 0, 0)
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Error("the window did not close")
-		}
-	}()
+	rt.setHWND(hwnd)
 	from, to := page.URL, other.URL
 	// The first start of the browser process can take a while.
 	waitForTitle(t, hwnd, title+"|main@"+from+";relayed@"+from+";loaded|main@"+from+";relayed@"+from+";other@"+to+";", 30*time.Second)
@@ -1427,29 +1432,21 @@ func TestPressesAndTouchesFollowTheMouse(t *testing.T) {
 				Style:       core.Style{Width: driver.Pt(100), Height: driver.Pt(100), Background: driver.RGB(0x123456)},
 				OnPressDown: set("down"), OnLongPress: set("long"), OnPress: set("press")}}}
 	}
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(app, Options{Title: title + "|start", Width: 360, Height: 240})
-	}()
-	hwnd := waitForWindow(t, title+"|none", done)
+	rt := startRunThread(t, app, Options{Title: title + "|start", Width: 360, Height: 240})
+	hwnd := waitForWindow(t, title+"|none", rt.done)
 	if hwnd == 0 {
 		return
 	}
-	t.Cleanup(func() {
-		postMessageW.Call(hwnd, wmClose, 0, 0)
-		<-done
-	})
+	rt.setHWND(hwnd)
 	at := uintptr(uint32(40)<<16 | 40)
 	postMessageW.Call(hwnd, wmLButtonDown, mkLButton, at)
-	waitForText(t, hwnd, title+"|long", done)
+	waitForText(t, hwnd, title+"|long", rt.done)
 	postMessageW.Call(hwnd, wmLButtonUp, 0, at)
 	time.Sleep(100 * time.Millisecond)
-	waitForText(t, hwnd, title+"|long", done)
+	waitForText(t, hwnd, title+"|long", rt.done)
 	postMessageW.Call(hwnd, wmLButtonDown, mkLButton, at)
 	postMessageW.Call(hwnd, wmLButtonUp, 0, at)
-	waitForText(t, hwnd, title+"|press", done)
+	waitForText(t, hwnd, title+"|press", rt.done)
 }
 
 // TestTheResponderFollowsADrag drags on a view that takes the touches as
@@ -1459,31 +1456,23 @@ func TestTheResponderFollowsADrag(t *testing.T) {
 		t.Skip("opens a window")
 	}
 	title := "nsgo-native-responder"
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(responderApp(title), Options{Title: title + "|start", Width: 360, Height: 240})
-	}()
-	hwnd := waitForWindow(t, title+"|", done)
+	rt := startRunThread(t, responderApp(title), Options{Title: title + "|start", Width: 360, Height: 240})
+	hwnd := waitForWindow(t, title+"|", rt.done)
 	if hwnd == 0 {
 		return
 	}
-	t.Cleanup(func() {
-		postMessageW.Call(hwnd, wmClose, 0, 0)
-		<-done
-	})
+	rt.setHWND(hwnd)
 	scale := 1.0
 	if dpi, _, _ := getDpiForSystem.Call(); dpi != 0 {
 		scale = float64(dpi) / 96
 	}
 	px := func(x, y float64) uintptr { return uintptr(uint32(y*scale)<<16 | uint32(x*scale)&0xffff) }
 	postMessageW.Call(hwnd, wmLButtonDown, mkLButton, px(20, 20))
-	waitForText(t, hwnd, title+"|grant 0,0", done)
+	waitForText(t, hwnd, title+"|grant 0,0", rt.done)
 	postMessageW.Call(hwnd, wmMouseMove, mkLButton, px(50, 30))
-	waitForText(t, hwnd, title+"|move 30,10", done)
+	waitForText(t, hwnd, title+"|move 30,10", rt.done)
 	postMessageW.Call(hwnd, wmLButtonUp, 0, px(50, 30))
-	waitForText(t, hwnd, title+"|release 30,10", done)
+	waitForText(t, hwnd, title+"|release 30,10", rt.done)
 }
 
 // TestAReleaseClicksOnlyWhereThePressWentDown releases presses over a view
@@ -1511,20 +1500,12 @@ func TestAReleaseClicksOnlyWhereThePressWentDown(t *testing.T) {
 				core.View{Style: at(230), Responder: &core.Responder{Keep: true, Claims: []core.TouchClaim{{}}}},
 			}}
 	}
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(app, Options{Title: title + "|start", Width: 380, Height: 240})
-	}()
-	hwnd := waitForWindow(t, title+"|", done)
+	rt := startRunThread(t, app, Options{Title: title + "|start", Width: 380, Height: 240})
+	hwnd := waitForWindow(t, title+"|", rt.done)
 	if hwnd == 0 {
 		return
 	}
-	t.Cleanup(func() {
-		postMessageW.Call(hwnd, wmClose, 0, 0)
-		<-done
-	})
+	rt.setHWND(hwnd)
 	lParam := func(x, y float64) uintptr { return uintptr(uint32(px(y))<<16 | uint32(px(x))&0xffff) }
 	a := lParam(60, 40)
 	for _, from := range []uintptr{lParam(170, 40), lParam(280, 40), lParam(60, 150)} {
@@ -1535,7 +1516,7 @@ func TestAReleaseClicksOnlyWhereThePressWentDown(t *testing.T) {
 	}
 	postMessageW.Call(hwnd, wmLButtonDown, mkLButton, a)
 	postMessageW.Call(hwnd, wmLButtonUp, 0, a)
-	waitForText(t, hwnd, title+"| a", done)
+	waitForText(t, hwnd, title+"| a", rt.done)
 }
 
 // responderApp is a view that takes the touches as they start and logs
@@ -1580,20 +1561,12 @@ func TestKeysCaretAndPasteInAField(t *testing.T) {
 				OnPaste:     func(e driver.PasteEvent) { pasted.Set(e.Text) }},
 		}}
 	}
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(app, Options{Title: title + "|start", Width: 360, Height: 240})
-	}()
-	hwnd := waitForWindow(t, title+"|0|0|false|", done)
+	rt := startRunThread(t, app, Options{Title: title + "|start", Width: 360, Height: 240})
+	hwnd := waitForWindow(t, title+"|0|0|false|", rt.done)
 	if hwnd == 0 {
 		return
 	}
-	t.Cleanup(func() {
-		postMessageW.Call(hwnd, wmClose, 0, 0)
-		<-done
-	})
+	rt.setHWND(hwnd)
 	var field *textInput
 	onMain(t, hwnd, func(w *window) {
 		for _, v := range w.views {
@@ -1603,17 +1576,17 @@ func TestKeysCaretAndPasteInAField(t *testing.T) {
 		}
 		w.setFocus(field)
 	})
-	waitForText(t, hwnd, title+"|0|0|true|", done)
+	waitForText(t, hwnd, title+"|0|0|true|", rt.done)
 	const vkX, vkDown, repeat = 0x58, 0x28, 1 << 30
 	postMessageW.Call(hwnd, wmKeyDown, vkX, 1)
 	postMessageW.Call(hwnd, wmKeyDown, vkDown, 1)
 	postMessageW.Call(hwnd, wmKeyDown, vkDown, 1|repeat) // held: once
-	waitForText(t, hwnd, title+"|0|1|true|", done)
+	waitForText(t, hwnd, title+"|0|1|true|", rt.done)
 	onMain(t, hwnd, func(w *window) {
 		w.setClipboard("pasted text")
 		w.paste(field)
 	})
-	waitForText(t, hwnd, title+"|0|1|true|pasted text", done)
+	waitForText(t, hwnd, title+"|0|1|true|pasted text", rt.done)
 	onMain(t, hwnd, func(w *window) {
 		if got := field.model.text; got != "x" {
 			t.Errorf("the field reads %q, want the x typed and the paste kept out", got)
@@ -1629,20 +1602,12 @@ func TestTouchAreasDecideWhatTakesAPress(t *testing.T) {
 		t.Skip("opens a window")
 	}
 	title := "nsgo-native-areas"
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(touchAreasApp(title), Options{Title: title + "|start", Width: 360, Height: 240})
-	}()
-	hwnd := waitForWindow(t, title+"|none", done)
+	rt := startRunThread(t, touchAreasApp(title), Options{Title: title + "|start", Width: 360, Height: 240})
+	hwnd := waitForWindow(t, title+"|none", rt.done)
 	if hwnd == 0 {
 		return
 	}
-	t.Cleanup(func() {
-		postMessageW.Call(hwnd, wmClose, 0, 0)
-		<-done
-	})
+	rt.setHWND(hwnd)
 	scale := 1.0
 	if dpi, _, _ := getDpiForSystem.Call(); dpi != 0 {
 		scale = float64(dpi) / 96
@@ -1654,7 +1619,7 @@ func TestTouchAreasDecideWhatTakesAPress(t *testing.T) {
 		at := uintptr(uint32(c.y*scale)<<16 | uint32(c.x*scale)&0xffff)
 		postMessageW.Call(hwnd, wmLButtonDown, mkLButton, at)
 		postMessageW.Call(hwnd, wmLButtonUp, 0, at)
-		waitForText(t, hwnd, title+"|"+c.want, done)
+		waitForText(t, hwnd, title+"|"+c.want, rt.done)
 	}
 }
 
@@ -1705,28 +1670,20 @@ func TestPointerEventsReportPositions(t *testing.T) {
 				OnMouseMove: hover.Set, OnPress: press.Set},
 		}}
 	}
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(app, Options{Title: title + "|start", Width: 360, Height: 240})
-	}()
-	hwnd := waitForWindow(t, title+"|0,0|0,0|0", done)
+	rt := startRunThread(t, app, Options{Title: title + "|start", Width: 360, Height: 240})
+	hwnd := waitForWindow(t, title+"|0,0|0,0|0", rt.done)
 	if hwnd == 0 {
 		return
 	}
-	t.Cleanup(func() {
-		postMessageW.Call(hwnd, wmClose, 0, 0)
-		<-done
-	})
+	rt.setHWND(hwnd)
 	at := uintptr(uint32(50)<<16 | 60)
 	postMessageW.Call(hwnd, wmMouseMove, 0, at)
-	waitForText(t, hwnd, title+"|10,10|0,0|0", done)
+	waitForText(t, hwnd, title+"|10,10|0,0|0", rt.done)
 	for range 2 {
 		postMessageW.Call(hwnd, wmLButtonDown, mkLButton, at)
 		postMessageW.Call(hwnd, wmLButtonUp, 0, at)
 	}
-	waitForText(t, hwnd, title+"|10,10|10,10|2", done)
+	waitForText(t, hwnd, title+"|10,10|10,10|2", rt.done)
 }
 
 // TestHoverFollowsThePointer moves the mouse onto a view, off it and

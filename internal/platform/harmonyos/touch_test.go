@@ -320,3 +320,50 @@ func TestTouchSceneTransitioningTransformInUnclippedParent(t *testing.T) {
 		t.Fatalf("mid-transition child local = %v, want (30, 30)", pts)
 	}
 }
+
+func TestTouchScenePerCornerClipPathAndCornerRadii(t *testing.T) {
+	scene := newTouchScene(nil)
+	scene.applyBatch(&driver.MountBatch{Root: 1, Items: []driver.MountItem{
+		{Kind: driver.ItemCreate, ID: 1, View: driver.KindView},
+		{Kind: driver.ItemCreate, ID: 2, View: driver.KindView},
+		{Kind: driver.ItemCreate, ID: 3, View: driver.KindView},
+		{Kind: driver.ItemInsert, ID: 2, Parent: 1},
+		{Kind: driver.ItemInsert, ID: 3, Parent: 1},
+		{Kind: driver.ItemFrame, ID: 1, Frame: driver.Bounds{Size: driver.Size{Width: 300, Height: 200}}},
+		{Kind: driver.ItemFrame, ID: 2, Frame: driver.Bounds{Origin: driver.Point{X: 0, Y: 0}, Size: driver.Size{Width: 100, Height: 100}}},
+		{Kind: driver.ItemFrame, ID: 3, Frame: driver.Bounds{Origin: driver.Point{X: 120, Y: 0}, Size: driver.Size{Width: 100, Height: 100}}},
+		// View 2 has ClipPath rounded only at TopLeft (20pt); View 3 has only Corners without ClipPath.
+		{Kind: driver.ItemViewStyle, ID: 2, ViewStyle: &driver.ViewStyle{
+			Opacity: 1,
+			Effects: &driver.Effects{ClipPath: &driver.ClipPath{Radii: driver.Corners{TopLeft: 20}}},
+		}},
+		{Kind: driver.ItemViewStyle, ID: 3, ViewStyle: &driver.ViewStyle{
+			Opacity: 1,
+			Clip:    true,
+			Corners: driver.Corners{TopLeft: 20},
+		}},
+	}})
+
+	// ClipPath excludes outside the rounded top-left arc (2,2), includes inside the arc (10,10),
+	// and includes the square top-right corner (98,2).
+	if h := scene.hit(scene.nodes[1], driver.Point{X: 2, Y: 2}); h == nil || h.id != 1 {
+		t.Fatalf("outside ClipPath rounded top-left hit %v, want root 1", h)
+	}
+	if scene.reaches(scene.nodes[2], driver.Point{X: 2, Y: 2}) {
+		t.Fatal("reaches(2, (2,2)) = true, want false outside ClipPath corner arc")
+	}
+	if h := scene.hit(scene.nodes[1], driver.Point{X: 10, Y: 10}); h == nil || h.id != 2 {
+		t.Fatalf("inside ClipPath rounded top-left hit %v, want 2", h)
+	}
+	if h := scene.hit(scene.nodes[1], driver.Point{X: 98, Y: 2}); h == nil || h.id != 2 {
+		t.Fatalf("inside ClipPath square top-right hit %v, want 2", h)
+	}
+	if !scene.reaches(scene.nodes[2], driver.Point{X: 98, Y: 2}) {
+		t.Fatal("reaches(2, (98,2)) = false, want true inside square corner")
+	}
+
+	// Corners without ClipPath keep bounding-box hit testing, matching other backends.
+	if h := scene.hit(scene.nodes[1], driver.Point{X: 122, Y: 2}); h == nil || h.id != 3 {
+		t.Fatalf("Corners without ClipPath at (122,2) hit %v, want 3", h)
+	}
+}

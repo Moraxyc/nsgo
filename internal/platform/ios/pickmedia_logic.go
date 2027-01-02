@@ -58,10 +58,7 @@ func mediaStageName(srcPath, suggestedName string, index int) string {
 		}
 	}
 	if name != "" {
-		if filepath.Ext(name) == "" && srcExt != "" {
-			name += srcExt
-		}
-		return name
+		return appendSourceExt(name, srcExt)
 	}
 	if srcBase != "" {
 		return srcBase

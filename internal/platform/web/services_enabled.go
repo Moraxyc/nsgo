@@ -54,6 +54,8 @@ var (
 	webAlertsClose        driver.Service[func(*surface)]
 	webPopupMenus         driver.Service[func(*surface, *driver.MountItem)]
 	webPopupMenuClose     driver.Service[func(*surface)]
+	webCursorFollows      driver.Service[func(*surface, *view)]
+	webCursorClose        driver.Service[func(*surface)]
 )
 
 // EnableImages implements driver.ImageEnabler.
@@ -217,6 +219,12 @@ func (*surface) EnablePointerLock() {
 	webPointerLocks.Enable((*surface).setPointerLock)
 	webPointerLockLose.Enable((*surface).losePointerLock)
 	webPointerLockClose.Enable((*surface).closePointerLock)
+}
+
+// EnableCustomCursors implements driver.CustomCursorEnabler.
+func (*surface) EnableCustomCursors() {
+	webCursorFollows.Enable((*surface).followCursor)
+	webCursorClose.Enable((*surface).closeCursor)
 }
 
 // EnableDiskSpace implements driver.DiskSpaceEnabler.

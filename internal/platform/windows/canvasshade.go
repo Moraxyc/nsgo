@@ -234,7 +234,7 @@ func (c *canvasPlayer) shade(op *driver.DrawOp) bool {
 			if first = s.shadeTexture(g); first == nil {
 				return false
 			}
-			nat = natural(s)
+			nat = s.naturalAt(imgSrc.Size)
 		}
 		size = canvasshade.Image{W: float64(nat.Width), H: float64(nat.Height), PixelsW: first.w, PixelsH: first.h}
 	}
@@ -305,7 +305,7 @@ func (c *canvasPlayer) pixels() float32 {
 // releases the view, as a later image of the same pass may draw the
 // drawing again, which releases the entry's.
 func (c *canvasPlayer) shadeOffscreen(src *driver.ImageSource) (*d3dImage, driver.Size) {
-	e := c.p.offscreenBitmap(c.v, src.Offscreen)
+	e := c.offscreen(src.Offscreen)
 	if e == nil || e.srv == nil {
 		return nil, driver.Size{}
 	}

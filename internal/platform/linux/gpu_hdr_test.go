@@ -7,66 +7,23 @@ import (
 	"github.com/nsgo-dev/nsgo/internal/platform/glgpu"
 )
 
+// A GPU view shares its window's wl_surface, so a color space of its own would recolor the views around it (#7663): every request is sRGB.
 func TestResolveLinuxGPUSurface(t *testing.T) {
-	cases := []struct {
-		name       string
-		cfg        driver.GPUViewConfig
-		negotiated driver.GPUColorSpace
-		wantFmt    driver.GPUTextureFormat
-		wantCS     driver.GPUColorSpace
-	}{
-		{
-			name:       "default SDR",
-			cfg:        driver.GPUViewConfig{},
-			negotiated: driver.GPUColorSpaceDefault,
-			wantFmt:    driver.GPUFormatRGBA8Unorm,
-			wantCS:     driver.GPUColorSpaceSRGB,
-		},
-		{
-			name:       "scRGB extended linear sRGB",
-			cfg:        driver.GPUViewConfig{ColorSpace: driver.GPUColorSpaceExtendedLinearSRGB},
-			negotiated: driver.GPUColorSpaceExtendedLinearSRGB,
-			wantFmt:    driver.GPUFormatRGBA16Float,
-			wantCS:     driver.GPUColorSpaceExtendedLinearSRGB,
-		},
-		{
-			name:       "HDR10 PQ 10-bit",
-			cfg:        driver.GPUViewConfig{ColorSpace: driver.GPUColorSpaceHDR10PQ},
-			negotiated: driver.GPUColorSpaceHDR10PQ,
-			wantFmt:    driver.GPUFormatRGB10A2Unorm,
-			wantCS:     driver.GPUColorSpaceHDR10PQ,
-		},
-		{
-			name:       "HDR10 PQ float16",
-			cfg:        driver.GPUViewConfig{ColorFormat: driver.GPUFormatRGBA16Float, ColorSpace: driver.GPUColorSpaceHDR10PQ},
-			negotiated: driver.GPUColorSpaceHDR10PQ,
-			wantFmt:    driver.GPUFormatRGBA16Float,
-			wantCS:     driver.GPUColorSpaceHDR10PQ,
-		},
-		{
-			name:       "HDR10 HLG",
-			cfg:        driver.GPUViewConfig{ColorSpace: driver.GPUColorSpaceHDR10HLG},
-			negotiated: driver.GPUColorSpaceHDR10HLG,
-			wantFmt:    driver.GPUFormatRGB10A2Unorm,
-			wantCS:     driver.GPUColorSpaceHDR10HLG,
-		},
-		{
-			name:       "compositor fallback to SDR",
-			cfg:        driver.GPUViewConfig{ColorSpace: driver.GPUColorSpaceHDR10PQ},
-			negotiated: driver.GPUColorSpaceSRGB,
-			wantFmt:    driver.GPUFormatRGBA8Unorm,
-			wantCS:     driver.GPUColorSpaceSRGB,
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			f, cs := resolveLinuxGPUSurface(tc.cfg, tc.negotiated)
-			if f != tc.wantFmt || cs != tc.wantCS {
-				t.Fatalf("resolveLinuxGPUSurface(%+v, %v) = (%v, %v), want (%v, %v)",
-					tc.cfg, tc.negotiated, f, cs, tc.wantFmt, tc.wantCS)
+	for _, cs := range []driver.GPUColorSpace{
+		driver.GPUColorSpaceDefault, driver.GPUColorSpaceSRGB, driver.GPUColorSpaceExtendedLinearSRGB,
+		driver.GPUColorSpaceHDR10PQ, driver.GPUColorSpaceHDR10HLG, driver.GPUColorSpaceDisplayP3,
+	} {
+		for asked, want := range map[driver.GPUTextureFormat]driver.GPUTextureFormat{
+			driver.GPUFormatUndefined:    driver.GPUFormatRGBA8Unorm,
+			driver.GPUFormatBGRA8Unorm:   driver.GPUFormatRGBA8Unorm,
+			driver.GPUFormatRGBA16Float:  driver.GPUFormatRGBA16Float,
+			driver.GPUFormatRGB10A2Unorm: driver.GPUFormatRGB10A2Unorm,
+		} {
+			f, got := resolveLinuxGPUSurface(driver.GPUViewConfig{ColorFormat: asked, ColorSpace: cs})
+			if f != want || got != driver.GPUColorSpaceSRGB {
+				t.Errorf("format %v in %v = (%v, %v), want (%v, sRGB)", asked, cs, f, got, want)
 			}
-		})
+		}
 	}
 }
 

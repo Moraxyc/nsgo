@@ -18,7 +18,9 @@ core.Text{Content: "Hello from NSGo", Style: core.Style{
 ```
 
 - `Content` is fixed; `ContentFunc` follows signals.
+- `WritingMode` sets `core.WritingModeVerticalRL` for vertical Chinese and Japanese text (default `core.WritingModeHorizontal`). It applies only to that `core.Text` and is not inherited by child views. Lines run top to bottom and columns stack right to left; CJK characters and vertical punctuation stay upright with vertical glyph forms (`vert`), while Latin runs rotate 90° clockwise. A fixed height wraps into columns to the left, and `MaxLines` and `EllipsizeMode` apply per column. Supported on macOS, iOS, tvOS, watchOS, Windows, Linux, Android and the web (display text only; inputs remain horizontal).
 - `MaxLines` limits lines, and `EllipsizeMode` places the "…".
+- `Style.LineBreak` chooses where lines break. `core.LineBreakSpaces` breaks at white space only, so a command such as `git status --short` never leaves `--` at a line's end, and inside a word only when the word alone is wider than the line. `core.LineBreakAnywhere` breaks between any two characters, for hashes and long tokens. By default lines break as the platform breaks them in the text's language, and `core.LineBreakAuto` goes back to that under a view that sets another. It applies to a whole text, so spans that set it are ignored, as it is in inputs. Copies and screen readers get the text unchanged.
 - `AdjustsFontSizeToFit` shrinks text to fit, down to `MinimumFontScale`.
 - `cx.SetFontScale(1.25)` scales text across the app, overriding the host or system multiplier. `cx.SetFontScale(0)` follows the latest setting again. `cx.Env().FontScale()` reports the effective multiplier. `cx.Env().SystemFontScale()` reports the host's or system's whatever the app sets, so an app's own text size setting can multiply it: `cx.Effect(func() { cx.SetFontScale(cx.Env().SystemFontScale() * size.Get()) })`. Views that disable font scaling keep their authored size.
 - Text inherits `FontSize`, `Color`, `LineHeight` and other text fields from the views around it, as in CSS.
@@ -82,9 +84,9 @@ Text follows the user's text size unless `NoFontScaling` is set; `MaxFontSizeMul
 
 ## Selection
 
-`SelectableOn` lets the user select and copy a text. A `View` with `Selectable` selects its texts together, like a web page. `OnTextSelection` reports the selection as text, Markdown and HTML, with `Bounds`, the box of its lines, and `FocusBounds`, the caret where the user's drag ended, both in the view: move them into the surface with the view's `Ref.Bounds` to anchor an `Overlay` beside the selection. `cx.ClearTextSelection` clears any active selectable-text highlight and cancels a selection drag in progress.
+`SelectableOn` lets the user select and copy a text. A `View` with `Selectable` selects its texts together, like a web page. `OnTextSelection` reports the selection as text, Markdown and HTML, with `Bounds`, the box of its lines, and `FocusBounds`, the caret where the user's drag ended, both in the view: move them into the surface with the view's `Ref.Bounds` to anchor an `Overlay` beside the selection. Its `Ranges` hold each text's `Ref` and the UTF-16 offsets selected in it. HarmonyOS and the terminal report no selection. `cx.ClearTextSelection` clears any active selectable-text highlight and cancels a selection drag in progress.
 
-On iOS, iPadOS and macOS, `SelectionActions` adds the app's own items, each a `Name` and a `Label`, to the system's selection menu: after Copy and Select All in the edit menu, and at the end of the secondary-click menu. `OnSelectionAction` receives the chosen item's `Name`; the selection it acts on is the one `OnTextSelection` last reported. `SelectionActionsFunc` changes the items with the app's state, and `nsgotest`'s `App.SelectionAction` chooses one in a test. Other targets show no such menu, so offer the same actions there another way, such as an `Overlay` beside the selection.
+On iOS, iPadOS, Android and macOS, `SelectionActions` adds the app's own items, each a `Name` and a `Label`, to the system's selection menu: after Copy and Select All in the edit menu or Android's toolbar, and at the end of macOS's secondary-click menu. `OnSelectionAction` receives the chosen item's `Name`; the selection it acts on is the one `OnTextSelection` last reported. `SelectionActionsFunc` changes the items with the app's state, and `nsgotest`'s `App.SelectionAction` chooses one in a test. Other targets show no such menu, so offer the same actions there another way, such as an `Overlay` beside the selection.
 
 A double click or a long press selects a word. On macOS and iOS words come from the system's dictionary, which splits Chinese and Japanese into words; elsewhere they follow Unicode's word boundaries. `cx.WordRange` and `cx.NextWord` give the same words for an app's own text handling, in UTF-16 offsets.
 
@@ -112,7 +114,7 @@ textview.TextView{
 - **Streaming**: `Options.Streaming` shows a document arriving in pieces, such as a chat reply, without flashing half-written Markdown, while `TextView` parses growing `MarkdownFunc` inputs incrementally (checkpointing settled blocks, fenced code and pipe tables). Apps that transform a streaming `Document` before passing it to `TextView` can use `textview.NewMarkdownStream(opts, extensions...)` and call `stream.Update(source)` on each chunk. `FadeIn` fades new characters in. Set `RenderCustomLive` to update custom blocks in place from a reactive `live func() textview.Custom` getter instead of remounting on every change (returning `nil` falls back to `RenderCustom`).
 - **Spans, images and spoilers**: HTML `<span>` and `<font>` elements that ask for a color or carry `data-*` attributes read as `textview.Span` with their colors and `Attributes`, and `<img>` elements keep their `data-*` attributes in `textview.Image.Attributes`, so an app maps its own markup onto them; `textview.Spoiler` hides its content behind a bar in `PartSpoiler` until pressed, `TextView.SpoilerTooltip` states why, and attachments inside a hidden spoiler take no presses.
 - **Code blocks**: `CodeBlockMaxLines` caps each code block at that many lines and scrolls the rest vertically inside a fixed height, computed from the code's line height and `PartCodeBlockScroll`'s vertical padding before layout so the block never resizes; without a code line height the blocks are not capped.
-- **Headings**: `textview.NewHeadings` given to `TextView.Headings` lists the document's headings for an outline, and finds the view of one by its anchor, for the outline or a link in the document to scroll to:
+- **Headings**: `textview.NewHeadings` given to `TextView.Headings` lists the document's headings for an outline, and scrolls to one by its anchor from the outline or a link in the document, however far away it is. `Ref` finds the view of a heading near the viewport:
 
 ```go
 headings := textview.NewHeadings(cx)
@@ -121,7 +123,7 @@ textview.TextView{
 	Headings: headings,
 	OnLinkPress: func(e textview.LinkPressEvent) {
 		if anchor, ok := strings.CutPrefix(e.URL, "#"); ok {
-			headings.Ref(anchor).Reveal(core.RevealOptions{Vertical: core.ScrollAlignStart})
+			headings.Reveal(anchor, core.RevealOptions{Vertical: core.ScrollAlignStart})
 		}
 	},
 }
@@ -211,7 +213,7 @@ A `Height` or `FlexGrow` gives it a fixed box that the document scrolls in. Typi
 - **Tables**: `OnTableMenu` receives the table, row or column and box of a grip pressed without a drag, to open a menu there. `TableOptions.FullWidth` keeps a table as wide as the text around it after every column is resized.
 - **Keyboard bar**: `InputAccessoryViewID` names the `core.InputAccessoryView` shown above iOS's keyboard while the editor has the focus.
 
-For a custom text control, `Ref.OpenEditMenu` opens the system's edit menu over a focused `core.Input`, `Ref.ShowTextLoupe` and `Ref.HideTextLoupe` drive the native text selection magnifier (`UITextLoupeSession` on iOS 17+) while dragging selection handles, and `Input.OnCaretDrag` receives `core.CaretDrag` offsets from a software keyboard's trackpad gesture (such as iOS's spacebar drag).
+For a custom text control, `Ref.OpenEditMenu` opens the system's edit menu over a focused `core.Input`, `Ref.ShowTextLoupe` and `Ref.HideTextLoupe` drive the native text selection magnifier (`UITextLoupeSession` on iOS 17+, `Magnifier` on Android) while dragging selection handles, `Input.OnTextCommand` intercepts platform field editing commands across all Tier 1 targets (AppKit key bindings and `~/Library/KeyBindings` on macOS, hardware-keyboard Emacs chords on iOS, GTK 4 `GtkText`/`GtkTextView` action signals on Linux, standard Win32/RichEdit field keys on Windows, hardware-keyboard `EditText` keys on Android, and browser field keys plus cancelable `beforeinput` deletions on the web—never while composing), and `Input.OnCaretDrag` receives `core.CaretDrag` offsets from a software keyboard's trackpad gesture (such as iOS's spacebar drag).
 
 ## Code editing
 

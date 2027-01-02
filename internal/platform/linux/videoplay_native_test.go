@@ -320,6 +320,84 @@ func TestVideoSourceSwapsReleaseGstPlayOffTheGTKThread(t *testing.T) {
 	}
 }
 
+// TestVideoClosesItsPaintableSinkOnTheGTKThread closes a video playing through gtk4paintablesink and keeps the GTK thread out of its main context until the player is gone, as the loop does between two iterations and after its end. The sink's flush must wait for the GTK thread rather than run on GstPlay's, where glib-rs aborts the process, and the sink's last reference must go on the GTK thread too.
+func TestVideoClosesItsPaintableSinkOnTheGTKThread(t *testing.T) {
+	if testing.Short() {
+		t.Skip("opens a window")
+	}
+	if !gstFeature("gtk4paintablesink") {
+		t.Skip("GStreamer has no gtk4paintablesink")
+	}
+	path := filepath.Join(t.TempDir(), "sink.webm")
+	if err := os.WriteFile(path, videoRateClip, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var weakRef func(uintptr, uintptr, uintptr)
+	purego.RegisterLibFunc(&weakRef, gobjectLib, "g_object_weak_ref")
+	var thread atomic.Pointer[chan int]
+	disposed := purego.NewCallback(func(_, _ uintptr) { *thread.Load() <- syscall.Gettid() })
+	for _, paused := range []bool{false, true} {
+		t.Run(map[bool]string{false: "playing", true: "paused"}[paused], func(t *testing.T) {
+			frames := make(chan struct{}, 1)
+			failures := make(chan error, 1)
+			w := startTestWindow(t, func(cx *core.Scope) core.Node {
+				return core.Video{
+					Source:       path,
+					Muted:        true,
+					Repeat:       true,
+					Paused:       paused,
+					Style:        core.Style{Width: core.Pt(240), Height: core.Pt(180)},
+					OnFirstFrame: func() { frames <- struct{}{} },
+					OnError:      func(err error) { failures <- err },
+				}
+			}, Options{Width: 300, Height: 240})
+			select {
+			case <-frames:
+			case err := <-failures:
+				skipWithoutPlayer(t, err)
+				t.Fatal(err)
+			case <-time.After(30 * time.Second):
+				t.Fatal("the video showed no frame")
+			}
+			disposals := make(chan int, 2)
+			thread.Store(&disposals)
+			var gtkThread int
+			w.onLoop(t, func() {
+				gtkThread = syscall.Gettid()
+				var v *view
+				for _, candidate := range w.views {
+					if candidate != nil && candidate.video != nil {
+						v = candidate
+					}
+				}
+				if v == nil || v.video.player == nil || v.video.player.appSink {
+					t.Fatal("the video does not play through gtk4paintablesink")
+				}
+				// The player's ends once its thread has stopped the pipeline.
+				weakRef(v.video.player.play, disposed, 0)
+				weakRef(v.video.player.sink, disposed, 0)
+				w.closeVideo(v)
+				select {
+				case got := <-disposals:
+					if got == gtkThread {
+						t.Error("the player was disposed on the GTK thread")
+					}
+				case <-time.After(8 * time.Second):
+					t.Fatal("the player was not disposed while the GTK thread was busy")
+				}
+			})
+			select {
+			case got := <-disposals:
+				if got != gtkThread {
+					t.Errorf("the sink was disposed on thread %d; the GTK thread is %d", got, gtkThread)
+				}
+			case <-time.After(10 * time.Second):
+				t.Error("the sink was not disposed")
+			}
+		})
+	}
+}
+
 // gstreamerAtLeast reports whether the GStreamer library in use is at least major.minor.micro.
 func gstreamerAtLeast(major, minor, micro uint32) bool {
 	var version func(*uint32, *uint32, *uint32, *uint32)
@@ -590,5 +668,163 @@ func TestVideoPrerollStallReportsLoadError(t *testing.T) {
 			}
 			releaseHTTP()
 		})
+	}
+}
+
+// TestVideoPlaybinDisablesDeinterlaceAndHandlesRapidOpenClose verifies that
+// openGSTVideo clears GST_PLAY_FLAG_DEINTERLACE on playbin3 so playsink never
+// constructs its vdbin/deinterlace chain upstream of vqueue (nsgo#6813), that
+// both paused and autoplaying sources load, and that rapid open/close and
+// source swaps while opening retire cleanly.
+func TestVideoPlaybinDisablesDeinterlaceAndHandlesRapidOpenClose(t *testing.T) {
+	if testing.Short() {
+		t.Skip("opens a window")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "deinterlace.webm")
+	path2 := filepath.Join(dir, "deinterlace-paused.webm")
+	if err := os.WriteFile(path, videoRateClip, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path2, videoRateClip, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		mu             sync.Mutex
+		sawFlags       []uint32
+		sawDeinterlace atomic.Int32
+	)
+	checkElement := purego.NewCallback(func(_, _, element, _ uintptr) {
+		if goString(videoGST.typeName(element)) == "GstDeinterlace" {
+			sawDeinterlace.Add(1)
+		}
+	})
+
+	setters := make(chan func(src string, paused bool), 1)
+	loads := make(chan core.VideoInfo, 8)
+	failures := make(chan error, 8)
+	w := startTestWindow(t, func(cx *core.Scope) core.Node {
+		src := core.NewSignal(cx, "")
+		paused := core.NewSignal(cx, false)
+		select {
+		case setters <- func(s string, p bool) {
+			cx.Post(func() {
+				paused.Set(p)
+				src.Set(s)
+			})
+		}:
+		default:
+		}
+		return core.Video{
+			SourceFunc: src.Get,
+			PausedFunc: paused.Get,
+			Muted:      true,
+			Style:      core.Style{Width: core.Pt(240), Height: core.Pt(180)},
+			OnLoad:     func(info core.VideoInfo) { loads <- info },
+			OnError:    func(err error) { failures <- err },
+		}
+	}, Options{Width: 300, Height: 240})
+
+	var setVideo func(string, bool)
+	select {
+	case setVideo = <-setters:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the window did not build its root")
+	}
+
+	var hasGST bool
+	origHook := videoPipelineHook
+	t.Cleanup(func() {
+		w.onLoop(t, func() { videoPipelineHook = origHook })
+	})
+	w.onLoop(t, func() {
+		hasGST = bindVideoGST()
+		if hasGST {
+			videoPipelineHook = func(pipeline uintptr) {
+				var flags uint32
+				gObjectGet(pipeline, cstr("flags"), &flags, uintptr(0))
+				mu.Lock()
+				sawFlags = append(sawFlags, flags)
+				mu.Unlock()
+				gSignalConnect(pipeline, "deep-element-added", checkElement, 0)
+			}
+		}
+	})
+	if !hasGST {
+		t.Skip("GstPlay or scaletempo is not installed")
+	}
+
+	// 1. Autoplaying video loads cleanly with GST_PLAY_FLAG_DEINTERLACE cleared.
+	setVideo(path, false)
+	select {
+	case <-loads:
+	case err := <-failures:
+		skipWithoutPlayer(t, err)
+		t.Fatal(err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("autoplaying video did not load")
+	}
+
+	// 2. Swapping to a second source reloads cleanly without deinterlace.
+	setVideo(path2, false)
+	select {
+	case <-loads:
+	case err := <-failures:
+		t.Fatalf("second video failed: %v", err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("second video did not load")
+	}
+
+	// 3. Rapid open/close and source-swap cycles across paused and playing configs.
+	var v *view
+	w.onLoop(t, func() {
+		for _, candidate := range w.views {
+			if candidate != nil && candidate.video != nil {
+				v = candidate
+				break
+			}
+		}
+	})
+	if v == nil {
+		t.Fatal("no native video view")
+	}
+	for i := range 20 {
+		paused := i%2 == 0
+		w.onLoop(t, func() {
+			c := v.video.config
+			c.Source = ""
+			w.configureVideo(v, &c)
+			c.Paused = paused
+			c.Source = path
+			w.configureVideo(v, &c)
+		})
+		if i%5 == 4 {
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	w.onLoop(t, func() { w.closeVideo(v) })
+
+	const (
+		gstPlayFlagVideo       uint32 = 0x001
+		gstPlayFlagAudio       uint32 = 0x002
+		gstPlayFlagDeinterlace uint32 = 0x200
+	)
+	mu.Lock()
+	flagsCopy := slices.Clone(sawFlags)
+	mu.Unlock()
+	if len(flagsCopy) < 2 {
+		t.Fatalf("pipeline hook saw %d pipelines, want at least 2", len(flagsCopy))
+	}
+	for i, f := range flagsCopy {
+		if f&gstPlayFlagDeinterlace != 0 {
+			t.Errorf("pipeline %d kept GST_PLAY_FLAG_DEINTERLACE set (flags=%#x)", i, f)
+		}
+		if f&(gstPlayFlagVideo|gstPlayFlagAudio) != (gstPlayFlagVideo | gstPlayFlagAudio) {
+			t.Errorf("pipeline %d lost video/audio playbin flags (flags=%#x)", i, f)
+		}
+	}
+	if n := sawDeinterlace.Load(); n != 0 {
+		t.Fatalf("playsink added %d GstDeinterlace elements, want 0", n)
 	}
 }

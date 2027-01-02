@@ -42,7 +42,7 @@ func languageName(cx *core.Scope, lang string) string {
 // languageSelect chooses the language the gallery shows: the system's or
 // one of its catalogs', each named in itself. Its button shows the choice;
 // base's components follow it.
-func (g *gallery) languageSelect(cx *core.Scope) core.Node {
+func (g *gallery) languageSelect(cx *core.Scope) ui.Menu {
 	item := func(lang string) core.Node {
 		return ui.MenuItem{Text: languageName(cx, lang), Checked: func() bool { return g.language.Get() == lang }, OnSelect: func() { g.setLanguage(cx, lang) }}
 	}

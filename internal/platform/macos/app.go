@@ -45,7 +45,7 @@ func startOwn(app engine.App, opts Options) *surface {
 	if opts.OnError != nil {
 		host.OnError = opts.OnError
 	}
-	eopts := engine.Options{Updater: updaterStatus(), ReadAsset: imageload.ReadAsset, ReadAssetProgress: imageload.ReadAssetProgress, Environment: s.env, NetworkWatcher: apple.NetworkWatcher{}, EnvProbe: macEnvProbe{}, Perf: ownPerf, Thread: apple.RaiseThread,
+	eopts := engine.Options{Updater: updaterStatus(), ReadAsset: imageload.ReadAsset, ReadAssetProgress: imageload.ReadAssetProgress, OpenAsset: imageload.OpenAsset, Environment: s.env, NetworkWatcher: apple.NetworkWatcher{}, RemovableStorageWatcher: removableStorageWatcher{}, EnvProbe: macEnvProbe{}, Perf: ownPerf, Thread: apple.RaiseThread,
 		Appearance: opts.Appearance, Host: host, Secrets: apple.Keychain{},
 		Windows: &engine.WindowOptions{Title: opts.Title, Width: opts.Width, Height: opts.Height, Frame: opts.Frame,
 			Material: opts.Material, Constraints: opts.Constraints, Transparent: opts.Transparent, NoShadow: opts.NoShadow,
@@ -272,6 +272,7 @@ func newPanel(cfg driver.SurfaceConfig, backgroundTest bool) objc.ID {
 			{Cmd: sel("canBecomeKeyWindow"), Fn: yes},
 			{Cmd: sel("sendEvent:"), Fn: panelSendEvent},
 			{Cmd: selAccessibilityChildrenInNavigationOrder, Fn: windowNavigationChildren},
+			{Cmd: sel("accessibilityFocusedUIElement"), Fn: windowAccessibilityFocusedUIElement},
 			{Cmd: sel("forwardInvocation:"), Fn: unconstrainedFrameForward},
 		})
 		installUnconstrainedFrame(classPanel, panelSuper)
@@ -374,8 +375,6 @@ func (s *surface) showPanel(anchor uint32, at driver.Bounds, side driver.WindowP
 		s.movePanel(anchor, at, side, align)
 	} else if !s.panelFramed {
 		s.movePanel(anchor, at, side, align)
-	} else {
-		s.panelMotion.Stop()
 	}
 	s.orderPanelFront()
 	if !s.closed {
@@ -385,8 +384,7 @@ func (s *surface) showPanel(anchor uint32, at driver.Bounds, side driver.WindowP
 
 // movePanel moves a panel where showPanel shows it, without showing it.
 func (s *surface) movePanel(anchor uint32, at driver.Bounds, side driver.WindowPlacement, align driver.WindowAlign) {
-	s.panelMotion.Stop()
-	frame := objc.Send[apple.CGRect](s.window, sel("frame"))
+	frame := s.endPanelMotion()
 	frame.Origin = panelOrigin(anchor, at, side, align, frame.Size)
 	s.applyPanelFrame(frame)
 }
@@ -474,9 +472,9 @@ func (s *surface) orderPanelFront() {
 	s.queuePanelRepick()
 }
 
-// watchOutsideClicks hides a HideOnBlur panel on a click into another app until it hides. Showing it leaves the app in front as it was, so a click back into that app, such as its window or Finder's desktop, changes no app in front and the panel never resigns key (#2946). A global monitor needs no Accessibility permission and never hears the app's own clicks, such as one on the tray icon that hides the panel itself.
+// watchOutsideClicks hides a HideOnBlur panel on a click into another app until it hides. Showing it leaves the app in front as it was, so a click back into that app, such as its window or Finder's desktop, changes no app in front and the panel never resigns key (#2946). A global monitor needs no Accessibility permission and never hears the app's own clicks, such as one on the tray icon that hides the panel itself. A test's panel stays: the clicks are the user's, and the test blurs it with BlurWindow.
 func (s *surface) watchOutsideClicks() {
-	if s.outsideClicks != 0 {
+	if s.outsideClicks != 0 || testInputFilter != nil {
 		return
 	}
 	const leftDown, rightDown, otherDown = 1 << 1, 1 << 3, 1 << 25
@@ -534,6 +532,7 @@ func (s *surface) hidePanel(blurred bool) {
 	s.panelMotion.Stop()
 	s.panelRepickAfter = 0
 	s.stopOutsideClicks()
+	s.window.Send(selMakeFirstResponer, objc.ID(0))
 	s.window.Send(sel("orderOut:"), objc.ID(0))
 	s.repickPanel()
 	tray := s.blurTray
@@ -558,11 +557,13 @@ func (s *surface) destroy() {
 	window := s.window
 	if s.embedded {
 		// The host's View holds the native view until its Close releases it, so an embedded surface whose engine ends on a fault only stops.
+		s.unfocusInputs()
 		s.native.Send(selRemoveFromSuperview)
 		s.close()
 		return
 	}
 	if window != 0 {
+		window.Send(selMakeFirstResponer, objc.ID(0))
 		s.clearWindowSearch()
 		s.closePopup()
 		// The window does not retain its delegate (setWindowDelegate).

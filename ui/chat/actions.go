@@ -62,7 +62,10 @@ func (a Actions) Render(cx *core.Scope) core.Node {
 		})
 	}
 	blocked := func(allowed func() bool) func() bool {
-		return func() bool { return allowed != nil && !allowed() }
+		if allowed == nil {
+			return nil
+		}
+		return func() bool { return !allowed() }
 	}
 	capN := len(a.Children)
 	if a.Text != nil || a.OnCopy != nil {

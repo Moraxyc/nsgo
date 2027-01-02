@@ -56,6 +56,38 @@ func TestInputReportsDroppedComposition(t *testing.T) {
 					events[1].Kind != driver.EventCompositionChange || !events[1].Finished {
 					t.Errorf("after dropping marked text: got %v, want a text change to ab followed by composition end", events)
 				}
+
+				editor.Send(sel("insertText:replacementRange:"), apple.NSString("字"), replacement)
+				check := func(marked string, replace apple.NSRange, want driver.TextRange) {
+					t.Helper()
+					events = nil
+					editor.Send(mark, apple.NSString(marked), apple.NSRange{Location: uint(len(marked))}, replace)
+					for _, e := range events {
+						if e.Kind == driver.EventCompositionChange && e.Text == marked {
+							if (replace.Length > 0 && (e.Shown == nil || *e.Shown != "ab字")) || (replace.Length == 0 && e.Shown != nil) {
+								t.Error("expected the original field value only when starting a replacement")
+							}
+							if e.CompositionReplacement != want {
+								t.Errorf("replacement = %v, want %v", e.CompositionReplacement, want)
+							}
+							return
+						}
+					}
+					t.Error("missing composition update")
+				}
+				r := driver.TextRange{Start: 2, End: 3}
+				check("w", apple.NSRange{Location: 2, Length: 1}, r)
+				check("we", replacement, r)
+				if in.text() != "abwe" {
+					t.Errorf("updated replacement left %q", in.text())
+				}
+				events = nil
+				editor.Send(mark, apple.NSString(""), apple.NSRange{}, replacement)
+				if in.text() != "ab" || len(events) == 0 || !events[len(events)-1].Finished || events[len(events)-1].CompositionReplacement != (driver.TextRange{}) {
+					t.Error("dropping the replacement did not clear its range")
+				}
+				check("x", replacement, driver.TextRange{})
+				editor.Send(selUnmarkText)
 			})
 		})
 	}

@@ -9,6 +9,7 @@ import (
 	"syscall/js"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
+	"github.com/nsgo-dev/nsgo/internal/syslocale"
 )
 
 // watch is what the page's environment is read from. The page cannot
@@ -175,8 +176,14 @@ func (s *surface) watchChanges() {
 		}
 	})
 	if vv := g.Get("visualViewport"); vv.Truthy() {
-		w.listeners.on(vv, "resize", func(js.Value) { s.updateEnv() })
-		w.listeners.on(vv, "scroll", func(js.Value) { s.updateEnv() })
+		w.listeners.on(vv, "resize", func(js.Value) {
+			s.updateEnv()
+			s.holdPage()
+		})
+		w.listeners.on(vv, "scroll", func(js.Value) {
+			s.updateEnv()
+			s.holdPage()
+		})
 	}
 	// The probe's box follows the safe area and the root font size.
 	w.probeObserver = g.Get("ResizeObserver").New(w.changed)
@@ -258,6 +265,17 @@ func (s *surface) watchRatio(ratio float64) {
 	}
 }
 
+// holdPage puts a page that the app fills back in its place after the browser moved it up to show a focused field. The app keeps its fields clear of the keyboard itself (KeyboardHeight), and moved up, its top would be out of sight. WebKit on iOS scrolls even a page that cannot scroll.
+func (s *surface) holdPage() {
+	if s.closed || !s.whole || s.env.KeyboardHeight == 0 {
+		return
+	}
+	g := js.Global()
+	if g.Get("scrollY").Float() != 0 || g.Get("visualViewport").Get("offsetTop").Float() != 0 {
+		g.Call("scrollTo", 0, 0)
+	}
+}
+
 func (s *surface) updateEnv() {
 	if s.closed {
 		return
@@ -282,7 +300,11 @@ func (s *surface) applyEnvChange(env driver.Environment) {
 	repaint := env.PixelRatio != s.env.PixelRatio
 	darkChanged := env.Dark != s.env.Dark
 	wasReduced := s.motionReduced()
+	lifecycleChanged := env.Lifecycle != s.env.Lifecycle
 	s.env = env
+	if follow, ok := webCursorFollows.Get(); ok && (repaint || lifecycleChanged) {
+		follow(s, nil)
+	}
 	motionChanged := s.motionReduced() != wasReduced
 	for _, v := range s.views {
 		if motionChanged && v != nil {
@@ -541,8 +563,8 @@ func (s *surface) environment() driver.Environment {
 			env.AccentColor = c
 		}
 	}
-	if lang := g.Get("navigator").Get("language"); lang.Type() == js.TypeString {
-		env.Locale = lang.String()
+	if lang := syslocale.System(); lang != "" {
+		env.Locale = lang
 		primary, _, _ := strings.Cut(strings.ToLower(env.Locale), "-")
 		env.RTL = rtlLanguages[primary]
 		env.LocaleSettings = s.localeSettings(env.Locale)
@@ -550,8 +572,11 @@ func (s *surface) environment() driver.Environment {
 	// The keyboard shrinks the visual viewport from the bottom; so does
 	// a pinch zoom, which is told apart by its scale.
 	if vv := g.Get("visualViewport"); vv.Truthy() && math.Abs(vv.Get("scale").Float()-1) < 0.01 {
-		h := g.Get("innerHeight").Float() - vv.Get("height").Float() - vv.Get("offsetTop").Float()
-		env.KeyboardHeight = driver.Points(math.Max(0, math.Round(h)))
+		pan := vv.Get("offsetTop").Float()
+		if s.whole {
+			pan = 0 // holdPage undoes it.
+		}
+		env.KeyboardHeight = coveredBottom(g.Get("innerHeight").Float(), s.doc.Get("documentElement").Get("clientHeight").Float(), vv.Get("height").Float(), pan)
 	}
 	return env
 }

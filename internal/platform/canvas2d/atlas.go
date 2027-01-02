@@ -34,12 +34,36 @@ func atlasColorParts(c driver.Color) (rgbTint driver.Color, alpha float32) {
 	return c | 0xff, float32(a) / 255
 }
 
+func (p *Player) atlasSprites(op *driver.DrawOp) driver.AtlasSprites {
+	if p.atlasSlice != nil {
+		return p.atlasSlice
+	}
+	return p.Drawing.AtlasSprites(op)
+}
+
 func (p *Player) atlas(op *driver.DrawOp) {
 	imgSrc := p.Drawing.Image(op)
-	sprites := p.Drawing.AtlasSprites(op)
+	sprites := p.atlasSprites(op)
 	if imgSrc == nil || len(sprites) == 0 {
 		return
 	}
+	if sheet, ok := p.sheetOf(op, *imgSrc, sprites); ok && !p.atlasAsOne(op, sheet, sprites) {
+		p.sprites(p.Ctx, op, sheet, sprites)
+	}
+}
+
+// sheet is a loaded image that sprites show parts of.
+type sheet struct {
+	src driver.ImageSource
+	img js.Value
+	// kx and ky are the image's pixels a point, across and down.
+	kx, ky float64
+	// w and h are the image's pixels, read only for sprites that tint it.
+	w, h int
+}
+
+// sheetOf returns the image op's sprites draw, and false while it loads or when it has no pixels to tint.
+func (p *Player) sheetOf(op *driver.DrawOp, src driver.ImageSource, sprites []driver.AtlasSprite) (sheet, bool) {
 	hasTint := false
 	for _, sprite := range sprites {
 		if rgb, a := atlasColorParts(sprite.Color); a != 0 && rgb != 0xffffffff {
@@ -47,23 +71,36 @@ func (p *Player) atlas(op *driver.DrawOp) {
 			break
 		}
 	}
-	effSrc := *imgSrc
-	effSrc.ColorSpace = p.Drawing.ImageColorSpace(op)
-	img, density, ok := p.Image(effSrc, hasTint)
+	src.ColorSpace = p.Drawing.ImageColorSpace(op)
+	img, density, ok := p.Image(src, hasTint)
 	if !ok {
-		return
+		p.blank()
+		return sheet{}, false
 	}
-	var nw, nh int
+	s := sheet{src: src, img: img, kx: density, ky: density}
+	if driver.ValidImageSize(src.Size) {
+		w, h := imagePixels(img)
+		s.kx, s.ky = src.PixelScales(float64(w), float64(h), density)
+	}
 	if hasTint {
-		w, h := img.Get("width").Float(), img.Get("height").Float()
-		if n := img.Get("naturalWidth"); n.Type() == js.TypeNumber {
-			w, h = n.Float(), img.Get("naturalHeight").Float()
+		if s.w, s.h = imagePixels(img); s.w <= 0 || s.h <= 0 {
+			return sheet{}, false
 		}
-		if w <= 0 || h <= 0 {
-			return
-		}
-		nw, nh = int(w), int(h)
 	}
+	return s, true
+}
+
+// imagePixels returns the size of img, a page's image, which has a natural size, or a canvas or a mini program's image, which has only its own.
+func imagePixels(img js.Value) (w, h int) {
+	if n := img.Get("naturalWidth"); n.Type() == js.TypeNumber {
+		return n.Int(), img.Get("naturalHeight").Int()
+	}
+	return int(img.Get("width").Float()), int(img.Get("height").Float())
+}
+
+// sprites draws sprites, parts of sh, into ctx through its transform, one image each in the order given.
+func (p *Player) sprites(ctx js.Value, op *driver.DrawOp, sh sheet, sprites []driver.AtlasSprite) {
+	img := sh.img
 	var tintIdx map[driver.Color]uint32
 	var tintedImgs []js.Value
 	resolveTint := func(rgb driver.Color) (uint32, bool) {
@@ -76,7 +113,7 @@ func (p *Player) atlas(op *driver.DrawOp) {
 		if tintIdx == nil {
 			tintIdx = map[driver.Color]uint32{}
 		}
-		tinted := p.tintedImage(p.tintsOf(effSrc), img, nw, nh, rgb, effSrc.ColorSpace)
+		tinted := p.tintedImage(p.tintsOf(sh.src), img, sh.w, sh.h, rgb, sh.src.ColorSpace)
 		if !tinted.Truthy() {
 			tintIdx[rgb] = ^uint32(0)
 			return 0, false
@@ -87,7 +124,7 @@ func (p *Player) atlas(op *driver.DrawOp) {
 		return idx, true
 	}
 
-	p.Ctx.Set("imageSmoothingEnabled", op.Sampling() != driver.ImageSamplingNearest)
+	ctx.Set("imageSmoothingEnabled", op.Sampling() != driver.ImageSamplingNearest)
 	if draw := atlasPlayer(); draw.Type() == js.TypeFunction {
 		data := make([]byte, 0, len(sprites)*48)
 		for _, sprite := range sprites {
@@ -100,31 +137,37 @@ func (p *Player) atlas(op *driver.DrawOp) {
 				continue
 			}
 			b, t := sprite.Rect, sprite.Transform
-			for _, v := range [11]float32{
-				float32(b.Origin.X), float32(b.Origin.Y), float32(b.Size.Width), float32(b.Size.Height),
-				t.A, t.B, t.C, t.D, t.TX, t.TY, spriteAlpha,
-			} {
-				data = binary.LittleEndian.AppendUint32(data, math.Float32bits(v))
-			}
-			data = binary.LittleEndian.AppendUint32(data, idx)
+			off := len(data)
+			data = data[:off+48]
+			slot := data[off : off+48]
+			binary.LittleEndian.PutUint32(slot[0:4], math.Float32bits(float32(b.Origin.X)))
+			binary.LittleEndian.PutUint32(slot[4:8], math.Float32bits(float32(b.Origin.Y)))
+			binary.LittleEndian.PutUint32(slot[8:12], math.Float32bits(float32(b.Size.Width)))
+			binary.LittleEndian.PutUint32(slot[12:16], math.Float32bits(float32(b.Size.Height)))
+			binary.LittleEndian.PutUint32(slot[16:20], math.Float32bits(t.A))
+			binary.LittleEndian.PutUint32(slot[20:24], math.Float32bits(t.B))
+			binary.LittleEndian.PutUint32(slot[24:28], math.Float32bits(t.C))
+			binary.LittleEndian.PutUint32(slot[28:32], math.Float32bits(t.D))
+			binary.LittleEndian.PutUint32(slot[32:36], math.Float32bits(t.TX))
+			binary.LittleEndian.PutUint32(slot[36:40], math.Float32bits(t.TY))
+			binary.LittleEndian.PutUint32(slot[40:44], math.Float32bits(spriteAlpha))
+			binary.LittleEndian.PutUint32(slot[44:48], idx)
 		}
 		if len(data) == 0 {
 			return
 		}
 		packet := js.Global().Get("Uint8Array").New(len(data))
 		js.CopyBytesToJS(packet, data)
+		tintsJS := js.Undefined()
 		if len(tintedImgs) > 0 {
-			tintsJS := js.Global().Get("Array").New(len(tintedImgs))
+			tintsJS = js.Global().Get("Array").New(len(tintedImgs))
 			for i, v := range tintedImgs {
 				tintsJS.SetIndex(i, v)
 			}
-			draw.Invoke(p.Ctx, img, packet, density, tintsJS)
-			return
 		}
-		draw.Invoke(p.Ctx, img, packet, density)
+		draw.Invoke(ctx, img, packet, sh.kx, tintsJS, sh.ky)
 		return
 	}
-	ctx := p.Ctx
 	alpha := ctx.Get("globalAlpha").Float()
 	for _, sprite := range sprites {
 		rgb, spriteAlpha := atlasColorParts(sprite.Color)
@@ -141,15 +184,15 @@ func (p *Player) atlas(op *driver.DrawOp) {
 		}
 		b, t := sprite.Rect, sprite.Transform
 		w, h := float64(b.Size.Width), float64(b.Size.Height)
-		x, y := float64(b.Origin.X)*density, float64(b.Origin.Y)*density
+		x, y := float64(b.Origin.X)*sh.kx, float64(b.Origin.Y)*sh.ky
 		ctx.Set("globalAlpha", alpha*float64(spriteAlpha))
 		if t.B == 0 && t.C == 0 && t.A > 0 && t.D > 0 {
-			ctx.Call("drawImage", src, x, y, w*density, h*density, t.TX, t.TY, w*float64(t.A), h*float64(t.D))
+			ctx.Call("drawImage", src, x, y, w*sh.kx, h*sh.ky, t.TX, t.TY, w*float64(t.A), h*float64(t.D))
 			continue
 		}
 		ctx.Call("save")
 		ctx.Call("transform", t.A, t.B, t.C, t.D, t.TX, t.TY)
-		ctx.Call("drawImage", src, x, y, w*density, h*density, 0, 0, w, h)
+		ctx.Call("drawImage", src, x, y, w*sh.kx, h*sh.ky, 0, 0, w, h)
 		ctx.Call("restore")
 	}
 	ctx.Set("globalAlpha", alpha)

@@ -3,6 +3,7 @@
 package ios_test
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -368,6 +369,38 @@ func TestHeaderSearchAndLargeTitleFollowScrolling(t *testing.T) {
 	na.wait(t, "the header collapses", func(n ios.NavState) bool { return !n.Search && n.Frame.Size.Height < 60 })
 	na.do(func() { scroll.ScrollTo(top, false) })
 	na.wait(t, "the header opens again", func(n ios.NavState) bool { return n.Search && n.Frame == open.Frame })
+}
+
+// What a page scrolls starts where the bar ends, with and without a large title, in a window and in a sheet.
+func TestPageStartsUnderTheHeader(t *testing.T) {
+	type header struct{ sheet, large bool }
+	var shown *core.Signal[header]
+	na := &navApp{}
+	na.App = nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		shown = core.NewSignal(cx, header{})
+		na.nav = base.NewNav(cx, "Home")
+		return core.Dynamic(func(cx *core.Scope) core.Node {
+			h := shown.Get()
+			title := fmt.Sprintf("%+v", h)
+			stack := na.nav.Stack(core.Style{FlexGrow: 1}, func(*core.Scope, string, func() int) base.NavPage {
+				return base.NavPage{Title: title, HeaderLargeTitle: h.large,
+					Children: []core.Node{core.Scroll{TestID: title, Style: core.Style{FlexGrow: 1},
+						Children: []core.Node{core.View{Style: core.Style{Height: core.Pt(3000)}}}}}}
+			})
+			if h.sheet {
+				return core.Modal{Presentation: core.ModalPageSheet, Children: []core.Node{stack}}
+			}
+			return stack
+		})
+	})
+	for _, h := range []header{{}, {large: true}, {sheet: true}, {sheet: true, large: true}} {
+		na.do(func() { shown.Set(h) })
+		title := fmt.Sprintf("%+v", h)
+		n := na.wait(t, "the page starts under the bar with "+title, func(n ios.NavState) bool {
+			return n.Shown == title && na.Find("id:"+title) != nil && n.IndicatorGap > -0.5 && n.IndicatorGap < 0.5
+		})
+		t.Logf("%s: bar %v, drop %v, gap %v", title, n.Frame, n.Drop, n.IndicatorGap)
+	}
 }
 
 // The scroll indicator starts where the bar ends, and follows the header as

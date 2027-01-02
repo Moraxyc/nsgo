@@ -17,8 +17,8 @@ permissions:
 jobs:
   analyze:
     name: CodeQL / ${{ matrix.language }}
-    # The Go scan builds the module and takes about 9 minutes, so for a manual run NSGO_CHECK_RUNNER, or else NSGO_TEST_RUNNER, moves it to a GCP Spot VM defined in nsgo-dev/.cirun, the run ID suffix tying it to its run. The daily scheduled scan keeps the hosted runner, as scheduled runs do not pay for VMs. The other two languages finish quickly and keep the hosted runner.
-    runs-on: ${{ matrix.language == 'go' && github.event_name != 'schedule' && (vars.NSGO_CHECK_RUNNER || vars.NSGO_TEST_RUNNER) && format('{0}--{1}', vars.NSGO_CHECK_RUNNER || vars.NSGO_TEST_RUNNER, github.run_id) || 'ubuntu-24.04' }}
+    # The Go scan builds the module, so it takes a Blacksmith machine, outside the organization's 20 shared runners. The other two languages finish quickly and keep the hosted runner.
+    runs-on: ${{ matrix.language == 'go' && 'blacksmith-8vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
     timeout-minutes: 45
     permissions:
       actions: write

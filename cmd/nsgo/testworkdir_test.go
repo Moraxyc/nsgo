@@ -6,6 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/nsgo-dev/nsgo/internal/fullmatrix"
 )
 
 // The work directory is the same for each run in a workspace, apart for runs at once, emptied as a run releases it, and under the GOTMPDIR the user chose or, without one, the user's cache directory.
@@ -118,6 +121,126 @@ func TestTemp(t *testing.T) {
 	}
 	if !strings.Contains(outs[1], "1 passed, 0 failed, 0 skipped (cached)") {
 		t.Fatalf("the second run did not come from the cache:\n%s", outs[1])
+	}
+}
+
+// keyOnNSGo makes this checkout's packages, as target (a GOOS/GOARCH, or this machine for "") builds them, and those in apps, directories of the checkout, tests included, part of what go test caches the test's result by (fullmatrix.Inputs). A test that builds, runs or lists the checkout's packages, or an app that replaces NSGo with it, calls keyOnNSGo first.
+func keyOnNSGo(t *testing.T, target string, apps ...string) {
+	t.Helper()
+	env := append(os.Environ(), "CGO_ENABLED=0", "GOFLAGS="+goFlagsWith("-mod=readonly"))
+	if goos, goarch, ok := strings.Cut(target, "/"); ok {
+		env = append(env, "GOOS="+goos, "GOARCH="+goarch)
+	}
+	lists := [][]string{{"-e", "./..."}}
+	if len(apps) > 0 {
+		list := []string{"-e", "-test"}
+		for _, app := range apps {
+			list = append(list, "./"+app)
+		}
+		lists = append(lists, list)
+	}
+	for _, list := range lists {
+		if _, err := fullmatrix.Inputs("../..", env, list...); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A test that builds an app calls fullmatrix.Inputs, so its cached result is no longer good once a package only the app imports changes, and is while nothing does (#7672).
+func TestInputsKeyTheTestCache(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs go test")
+	}
+	inputs, err := os.ReadFile("../../internal/fullmatrix/inputs.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"go.mod":               "module inputscache\n\ngo 1.26\n",
+		"fullmatrix/inputs.go": string(inputs),
+		"app/main.go":          "package main\n\nimport (\n\t_ \"inputscache\"\n\t_ \"inputscache/dep\"\n)\n\nfunc main() {}\n",
+		"root.go":              "package inputscache\n",
+		"dep/dep.go":           "package dep\n",
+		"dep/dep_plan9.go":     "package dep\n",
+		"dep/dep_test.go":      "package dep\n",
+		"app_test.go": `package inputscache
+
+import (
+	"os"
+	"os/exec"
+	"testing"
+
+	"inputscache/fullmatrix"
+)
+
+func TestApp(t *testing.T) {
+	packages, err := fullmatrix.Inputs("", nil, "./app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last := packages[len(packages)-1]; last.ImportPath != "inputscache/app" {
+		t.Fatalf("the last package is %s", last.ImportPath)
+	}
+	if out, err := exec.Command("go", "build", "-o", os.DevNull, "./app").CombinedOutput(); err != nil {
+		t.Fatalf("%v\\n%s", err, out)
+	}
+	if _, err := fullmatrix.Inputs("", nil, "./nothing/..."); err == nil {
+		t.Fatal("no error for a pattern that matches no package")
+	}
+}
+`,
+	})
+	// go test caches no result that read a file written in the last two seconds.
+	age := func(name string, by time.Duration) {
+		at := time.Now().Add(-by)
+		if err := os.Chtimes(filepath.Join(dir, name), at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"go.mod", "root.go", "app/main.go", "dep/dep.go", "dep/dep_plan9.go", "dep/dep_test.go"} {
+		age(name, time.Hour)
+	}
+	p, err := loadForTest(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The run's GOTMPDIR is this test's own, so the first run's cached result is from this test alone.
+	t.Setenv("GOTMPDIR", t.TempDir())
+	cached := func() bool {
+		t.Helper()
+		var err error
+		out := captureStderr(t, func() {
+			err = runTests(t.Context(), p, testOptions{env: []string{"GOWORK=off"}, patterns: []string{"."}})
+		})
+		if err != nil {
+			t.Fatalf("runTests: %v\n%s", err, out)
+		}
+		return strings.Contains(out, "(cached)")
+	}
+	if cached() {
+		t.Fatal("the first run came from the cache")
+	}
+	for _, step := range []struct {
+		name   string
+		change func()
+		cached bool
+	}{
+		{"no change", func() {}, true},
+		{"a file only the app imports is edited", func() { age("dep/dep.go", time.Minute) }, false},
+		{"no change since", func() {}, true},
+		{"a file another system builds is edited", func() { age("dep/dep_plan9.go", time.Minute) }, false},
+		{"a file is added", func() {
+			writeFiles(t, dir, map[string]string{"dep/added.go": "package dep\n"})
+			age("dep/added.go", time.Hour)
+		}, false},
+		{"the tool writes in the module's directory", func() { writeFiles(t, dir, map[string]string{".nsgo/test/out": ""}) }, true},
+		{"a test the app does not build is edited", func() { age("dep/dep_test.go", time.Minute) }, true},
+	} {
+		step.change()
+		if got := cached(); got != step.cached {
+			t.Errorf("%s: the run came from the cache: %t, want %t", step.name, got, step.cached)
+		}
 	}
 }
 

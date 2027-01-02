@@ -19,8 +19,9 @@ core.Scroll{Style: core.Style{FlexGrow: 1}, Children: []core.Node{
 
 - `Behavior`는 페이징, 스냅, 바운스, 키보드를 닫는 시점을 설정합니다.
 - `OnRefresh`와 `Refreshing`으로 당겨서 새로고침합니다.
+- `OnLoadMore`는 끝에 가까워지면 실행되어 다음 페이지를 불러오며, `LoadingMore`가 true를 반환하는 동안에는 실행되지 않습니다.
 - `MinZoomScale`과 `MaxZoomScale`로 핀치 줌을 허용합니다.
-- `OnScroll`은 오프셋을 보고하고, `Ref`의 `ScrollTo`, `ScrollToEnd`, `ScrollBy`로 코드에서 스크롤합니다.
+- `OnScroll`은 오프셋을 보고하고, `Ref`의 `ScrollTo`, `ScrollToEnd`, `ScrollBy`로 코드에서 스크롤하며, `RevealKey`로 `core.Each`의 행까지 스크롤합니다.
 
 ```go
 page := core.Scroll{
@@ -64,6 +65,10 @@ core.List{
 core.List{Ref: list, Count: count, EstimatedSize: 64, Row: row, OnLoadMore: loadMore,
 	StickyHeaderIndices: headers(cx), Footer: core.View{Style: core.Style{Height: core.Pt(24)}}}
 ```
+
+## 그룹으로 묶은 리스트
+
+`ui.FormList`는 설정이나 날짜별 항목 같은 행을 제목이 있는 섹션으로 나누어 카드에 보여 주고, `ui.Adapt.System`이 켜져 있으면 iOS에서는 시스템 자체의 테이블이 됩니다. [행으로 된 페이지](forms.md#행으로-된-페이지)를 보세요.
 
 ## 표
 

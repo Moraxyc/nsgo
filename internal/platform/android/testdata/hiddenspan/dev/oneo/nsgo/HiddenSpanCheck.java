@@ -36,7 +36,7 @@ public final class HiddenSpanCheck {
                 for (Text.Span span : spans) span.hidden = Protocol.flag(in.readUnsignedByte(), 0);
                 in.readInt(); // surface ID
 
-                Text.Prepared prepared = new Text.Prepared(text, style, maxLines, ellipsize, shadow, spans, attachments, 0);
+                Text.Prepared prepared = new Text.Prepared(text, style, maxLines, ellipsize, shadow, spans, attachments, 0, 0);
                 float[] size = prepared.measure(Float.NaN);
                 StaticLayout layout = prepared.layout(layoutWidth);
                 TextNode node = new TextNode(context);

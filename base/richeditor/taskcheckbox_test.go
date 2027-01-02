@@ -17,7 +17,7 @@ const taskBox = "id:rich-editor-task-checkbox"
 func wantTaskOnLine(t *testing.T, app *nsgotest.App, s *richeditor.Session, text string, nth int, rtl bool) {
 	t.Helper()
 	box := pageFrame(app.Query(taskBox)[nth])
-	line, ok := s.PageCoordsAtPos(posOf(t, s, text), 1)
+	line, ok := richeditor.PageCoordsIn(app, s, posOf(t, s, text), 1)
 	if !ok {
 		t.Fatal("no coordinates")
 	}

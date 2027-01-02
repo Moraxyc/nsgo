@@ -127,10 +127,10 @@ func decodeCompressedBlock(format GPUTextureFormat, block []byte, out *[64]byte)
 		decodeBC1Block(block, out, true)
 	case GPUFormatBC3RGBAUnorm, GPUFormatBC3RGBAUnormSRGB:
 		decodeBC3Block(block, out)
-	case GPUFormatBC6HRGBUfloat, GPUFormatBC6HRGBFloat:
+	case GPUFormatBC6HRGBUfloat, GPUFormatBC6HRGBFloat, GPUFormatBC4RUnorm, GPUFormatBC5RGUnorm, GPUFormatEACR11Unorm, GPUFormatEACRG11Unorm:
 		// RGBA8 holds only [0, 1]: HDR values clamp, as an image's CPU fallback shows them.
 		var texels [16][4]float32
-		decodeBC6HTexels(format, block, &texels)
+		decodeFloatTexels(format, block, &texels)
 		for i, c := range texels {
 			for ch, v := range c {
 				// Rounded before the add, so arm64 cannot fuse the two and the channel matches amd64's (#6079).

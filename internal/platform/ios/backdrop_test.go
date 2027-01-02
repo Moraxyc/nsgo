@@ -323,3 +323,17 @@ func TestWithoutDecorLeavesTheRest(t *testing.T) {
 		t.Error("the style's own effects changed")
 	}
 }
+
+func TestComesIntoSight(t *testing.T) {
+	for _, c := range []struct {
+		was, now float32
+		want     bool
+	}{
+		{0, 1, true}, {0, 0.5, true}, {0.005, 0.02, true},
+		{0, 0, false}, {0, 0.005, false}, {0.5, 1, false}, {1, 0, false}, {1, 1, false},
+	} {
+		if got := comesIntoSight(c.was, c.now); got != c.want {
+			t.Errorf("opacity %v to %v comes into sight = %v, want %v", c.was, c.now, got, c.want)
+		}
+	}
+}

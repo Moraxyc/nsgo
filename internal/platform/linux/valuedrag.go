@@ -55,6 +55,19 @@ func hasActiveValueDrag() bool {
 	return len(activeDragByGdk) > 0
 }
 
+// draggingOut reports whether a drag of a value, or of w's files, has the pointer, which reports the button's release itself once it ends.
+func (w *window) draggingOut() bool {
+	if hasActiveValueDrag() {
+		return true
+	}
+	for _, d := range activeFileDrags {
+		if d.w == w {
+			return true
+		}
+	}
+	return false
+}
+
 func gdkDragActions(a driver.DragActions) uint32 {
 	var out uint32
 	if a&driver.DragActionCopy != 0 {
@@ -216,7 +229,6 @@ func (w *window) startDragSession(cfg *driver.DragSessionConfig) {
 	w.pressFrom = nil
 	w.panning = nil
 	w.windowMove = nil
-	w.dragOut.from = nil
 	clear(w.mouseHeld)
 
 	w.applyDragIcon(drag, cfg.Image, cfg.Hotspot)

@@ -3,8 +3,8 @@ package webgl
 import (
 	"bytes"
 	"encoding/binary"
-	"go/constant"
 	"math"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -36,6 +36,10 @@ func TestDescriptorMappingsAndPixelHelpers(t *testing.T) {
 		{driver.GPUFormatBC7RGBAUnormSRGB, glCompressedSRGBABPTC},
 		{driver.GPUFormatBC6HRGBUfloat, glCompressedRGBBPTCUF},
 		{driver.GPUFormatBC6HRGBFloat, glCompressedRGBBPTCSF},
+		{driver.GPUFormatBC4RUnorm, glCompressedRedRGTC1},
+		{driver.GPUFormatBC5RGUnorm, glCompressedRGRGTC2},
+		{driver.GPUFormatEACR11Unorm, glCompressedR11EAC},
+		{driver.GPUFormatEACRG11Unorm, glCompressedRG11EAC},
 		{driver.GPUFormatETC2RGB8Unorm, glCompressedRGB8ETC2},
 		{driver.GPUFormatETC2RGB8UnormSRGB, glCompressedSRGB8ETC2},
 		{driver.GPUFormatETC2RGBA8Unorm, glCompressedRGBA8ETC2},
@@ -170,7 +174,7 @@ func samplePipelineIR() *shaderir.Program {
 										Exprs: []shaderir.Expr{
 											{Type: shaderir.BuiltinFuncExpr, BuiltinFunc: shaderir.Vec4F},
 											{Type: shaderir.LocalVariable, Index: 0},
-											{Type: shaderir.NumberExpr, Const: constant.MakeFloat64(1.0)},
+											{Type: shaderir.NumberExpr, Const: shaderir.MakeFloat64(1.0)},
 										},
 									},
 								},
@@ -645,5 +649,35 @@ func TestCompileWebGL2ShadersCachedArtifactsFastPath(t *testing.T) {
 	}
 	if compileCalls != 1 || !strings.HasPrefix(gotES30.VertexSource, "#version 300 es") {
 		t.Fatalf("expected ES 3.10 artifact rejection and ES 3.00 recompile, got calls=%d vs=%q", compileCalls, gotES30.VertexSource)
+	}
+}
+
+// nsgotest.NoGPUCompute shows an app what this backend reports on a context without extensions, but for what OpenGL ES 3.0 lacks.
+func TestFeaturesWithoutExtensionsAreTheTestedBaseline(t *testing.T) {
+	want := driver.BaselineGLES3GPUFeatures()
+	want.IndirectFirstInstance = true // The backend reads the arguments, where OpenGL ES 3.0 cannot.
+	if got := (gl2Extensions{}).features(false, false); !reflect.DeepEqual(got, want) {
+		t.Errorf("a context without extensions has %+v\nwant %+v; change driver.BaselineGLES3GPUFeatures with the backend", got, want)
+	}
+	// What the WebGL 2 specification requires.
+	got := ClampLimits(driver.GPULimits{MaxTextureDimension2D: 2048, MaxTextureDimension3D: 256, MaxUniformBufferSize: 16384, MaxVertexAttributes: 16, MinUniformBufferAlignment: 256})
+	// Package gpu reads the limits the backend leaves zero as the default ones.
+	def := reflect.ValueOf(driver.DefaultGPULimits())
+	for i, v := 0, reflect.ValueOf(&got).Elem(); i < v.NumField(); i++ {
+		if v.Field(i).IsZero() {
+			v.Field(i).Set(def.Field(i))
+		}
+	}
+	if want := driver.BaselineGLES3GPULimits(); got != want {
+		t.Errorf("limits = %+v\nwant %+v; change driver.BaselineGLES3GPULimits with the backend", got, want)
+	}
+}
+
+func TestNorm16FormatsNeedTheExtension(t *testing.T) {
+	for _, f := range []driver.GPUTextureFormat{driver.GPUFormatR16Unorm, driver.GPUFormatRG16Unorm, driver.GPUFormatRGBA16Unorm} {
+		without, with := (gl2Extensions{}).formatUsages(), (gl2Extensions{norm16: true}).formatUsages()
+		if want := driver.GPUFormatSampled | driver.GPUFormatFilterable | driver.GPUFormatRenderable | driver.GPUFormatBlendable; without[f] != 0 || with[f] != want {
+			t.Errorf("%s = %b without EXT_texture_norm16 and %b with it, want 0 and %b", f, without[f], with[f], want)
+		}
 	}
 }

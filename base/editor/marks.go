@@ -71,6 +71,7 @@ const (
 // rowMark is a decoration's gutter mark on a row.
 type rowMark struct {
 	deco  *Decoration
+	gen   uint64
 	place gutterPlace
 }
 
@@ -78,6 +79,7 @@ type rowMark struct {
 // rows it covers, the last past its end.
 type rulerMark struct {
 	deco       *Decoration
+	gen        uint64
 	first, end int
 }
 
@@ -171,7 +173,7 @@ func (e *ed) rowMarks(row, reach int) []rowMark {
 		} else if lastLine(m) < startLine {
 			continue
 		}
-		out = append(out, rowMark{deco: m.deco, place: place})
+		out = append(out, rowMark{deco: m.deco, gen: e.marksGen, place: place})
 	}
 	return out
 }
@@ -196,7 +198,7 @@ func (e *ed) rulerMarks() []rulerMark {
 		if to+1 < s.r().lines() {
 			end = s.disp.lineRow(to + 1)
 		}
-		out = append(out, rulerMark{deco: m.deco, first: first, end: max(end, first+1)})
+		out = append(out, rulerMark{deco: m.deco, gen: e.marksGen, first: first, end: max(end, first+1)})
 	}
 	return out
 }
@@ -271,7 +273,7 @@ func (e *ed) overviewRuler() core.Node {
 				in := e.barInset()
 				return core.Style{Top: core.Pt(in.Top), Bottom: core.Pt(in.Bottom), Right: core.Pt(in.Right)}.Merge(e.styles().OverviewRuler)
 			},
-			Children: []core.Node{core.Each(marks.Get, func(m rulerMark) *Decoration { return m.deco }, func(cx *core.Scope, m func() rulerMark, _ func() int) core.Node {
+			Children: []core.Node{core.Each(marks.Get, func(m rulerMark) decoKey { return decoKey{m.deco, m.gen} }, func(cx *core.Scope, m func() rulerMark, _ func() int) core.Node {
 				deco := m().deco
 				return core.View{Class: deco.OverviewRuler.Class, PointerEvents: core.PointerEventsNone,
 					StyleFunc: func() core.Style {

@@ -40,7 +40,12 @@ type Checkbox struct {
 	LabelFunc func() string
 	Hint      string
 	HintFunc  func() string
-	TestID    string
+	// KeyShortcuts tells assistive technology which keys press it, as core.View's; it binds none.
+	KeyShortcuts     string
+	KeyShortcutsFunc func() string
+	TestID           string
+	// TestIDFunc replaces TestID and follows the signals it reads.
+	TestIDFunc func() string
 	// HitSlop is how far outside the checkbox presses count.
 	HitSlop core.Edges
 	// OnLayout, OnFocusIn, OnFocusOut and Tooltip are its view's, as a core.View's.
@@ -65,9 +70,17 @@ func (c Checkbox) Render(*core.Scope) core.Node {
 	if c.Indicator != nil {
 		mark = []core.Node{c.Indicator}
 	}
-	return core.View{Class: c.Class, Style: c.Style, StyleFunc: c.StyleFunc, Ref: c.Ref, LabelledBy: c.LabelledBy, Role: role, Label: c.Label, LabelFunc: c.LabelFunc, Hint: c.Hint, HintFunc: c.HintFunc,
-		TestID: c.TestID, OnLayout: c.OnLayout, OnFocusIn: c.OnFocusIn, OnFocusOut: c.OnFocusOut, Tooltip: c.Tooltip, HitSlop: c.HitSlop, Disabled: c.Disabled, Invalid: c.Invalid, Indeterminate: c.Indeterminate,
-		Checked: func() bool { return is(c.Checked) && !is(c.Indeterminate) },
+	checked := c.Checked
+	if c.Indeterminate != nil {
+		checked = func() bool { return is(c.Checked) && !is(c.Indeterminate) }
+	}
+	children := make([]core.Node, 1+len(c.Children))
+	children[0] = core.View{Class: c.IndicatorClass, Style: c.IndicatorStyle, StyleFunc: c.IndicatorStyleFunc,
+		PartStates: shows, Children: mark}
+	copy(children[1:], c.Children)
+	return core.View{Class: c.Class, Style: c.Style, StyleFunc: c.StyleFunc, Ref: c.Ref, LabelledBy: c.LabelledBy, Role: role, Label: c.Label, LabelFunc: c.LabelFunc, Hint: c.Hint, HintFunc: c.HintFunc, KeyShortcuts: c.KeyShortcuts, KeyShortcutsFunc: c.KeyShortcutsFunc,
+		TestID: c.TestID, TestIDFunc: c.TestIDFunc, OnLayout: c.OnLayout, OnFocusIn: c.OnFocusIn, OnFocusOut: c.OnFocusOut, Tooltip: c.Tooltip, HitSlop: c.HitSlop, Disabled: c.Disabled, Invalid: c.Invalid, Indeterminate: c.Indeterminate,
+		Checked: checked,
 		OnPress: func(e core.PressEvent) {
 			next := is(c.Indeterminate) || !is(c.Checked)
 			if c.OnChangeEvent != nil {
@@ -76,6 +89,5 @@ func (c Checkbox) Render(*core.Scope) core.Node {
 				c.OnChange(next)
 			}
 		},
-		Children: append([]core.Node{core.View{Class: c.IndicatorClass, Style: c.IndicatorStyle, StyleFunc: c.IndicatorStyleFunc,
-			PartStates: shows, Children: mark}}, c.Children...)}
+		Children: children}
 }

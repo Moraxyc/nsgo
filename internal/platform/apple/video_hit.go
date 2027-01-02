@@ -3,6 +3,7 @@
 package apple
 
 import (
+	"math"
 	"slices"
 	"unsafe"
 
@@ -16,6 +17,8 @@ type videoHitTest struct {
 	tried         bool
 	pixels        []byte
 	width, height int
+	// stored maps a point of the picture shown to one of the frame stored, both from 0 to 1 across: the frames come without the track's transform.
+	stored affine
 }
 
 // SampleHitTestAlpha reads the latest frame for macOS's painted-window timer.
@@ -73,9 +76,11 @@ func (v *Video) makeHitTestOutput() {
 		return
 	}
 	track := tracks.Send(sel("objectAtIndex:"), uint(0))
-	if m := objc.Send[affine](track, sel("preferredTransform")); m != (affine{A: 1, D: 1}) {
+	stored, ok := storedPoint(objc.Send[affine](track, sel("preferredTransform")), objc.Send[CGSize](track, sel("naturalSize")))
+	if !ok {
 		return
 	}
+	a.stored = stored
 	pixelBuffersLoaded.Do(loadPixelBuffers)
 	format := objc.ID(Class("NSNumber")).Send(sel("numberWithUnsignedInt:"), pixelBGRA)
 	attributes := objc.ID(Class("NSDictionary")).Send(sel("dictionaryWithObject:forKey:"), format, objc.ID(cvPixelFormatKey))
@@ -84,6 +89,22 @@ func (v *Video) makeHitTestOutput() {
 		item.Send(sel("addOutput:"), output)
 		a.item, a.output = item, output
 	}
+}
+
+// storedPoint returns the map from a point of the picture that m, a track's preferred transform, shows of a frame of size, to the point of that frame, both from 0 to 1 across. ok is false for a transform that shows nothing.
+func storedPoint(m affine, size CGSize) (stored affine, ok bool) {
+	w, h := size.Width, size.Height
+	det := m.A*m.D - m.B*m.C
+	if w <= 0 || h <= 0 || math.Abs(det) < 1e-9 {
+		return affine{}, false
+	}
+	// The picture is the box around the turned frame.
+	left, width := min(0, m.A*w)+min(0, m.C*h), math.Abs(m.A*w)+math.Abs(m.C*h)
+	top, height := min(0, m.B*w)+min(0, m.D*h), math.Abs(m.B*w)+math.Abs(m.D*h)
+	return affine{
+		A: width * m.D / det / w, C: -height * m.C / det / w, X: (left*m.D - top*m.C) / det / w,
+		B: -width * m.B / det / h, D: height * m.A / det / h, Y: (top*m.A - left*m.B) / det / h,
+	}, true
 }
 
 // ClearHitTestAlpha releases the frame output when macOS stops sampling.
@@ -116,6 +137,11 @@ func (v *Video) HitTestAlpha(p driver.Point) bool {
 		Origin: driver.Point{X: driver.Points(fit.Origin.X), Y: driver.Points(fit.Origin.Y)},
 		Size:   driver.Size{Width: driver.Points(fit.Size.Width), Height: driver.Points(fit.Size.Height)},
 	}
-	x, y, ok := driver.ImagePixelAt(bounds, p, a.width, a.height)
+	if !bounds.Contains(p) {
+		return false
+	}
+	u, w := float64((p.X-bounds.Origin.X)/bounds.Size.Width), float64((p.Y-bounds.Origin.Y)/bounds.Size.Height)
+	x, y, ok := driver.ImagePixelAt(driver.Bounds{Size: driver.Size{Width: 1, Height: 1}},
+		driver.Point{X: driver.Points(a.stored.A*u + a.stored.C*w + a.stored.X), Y: driver.Points(a.stored.B*u + a.stored.D*w + a.stored.Y)}, a.width, a.height)
 	return ok && float32(a.pixels[y*a.width+x])/255 >= v.config.HitTestAlpha
 }

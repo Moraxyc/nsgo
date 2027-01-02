@@ -292,18 +292,33 @@ final class Scrolling {
         /** The vertical viewport height the current layout is moving toward, in pixels. */
         default int scrollTargetHeight() { return Integer.MAX_VALUE; }
 
+        /** The vertical scroll view has its new place and size and is about to lay out its content. */
+        default void layingOut() {}
+
         /** Credits completed scroll commands before reporting their new offset. */
         default void scrollApplied(int count) {}
 
         /** Whether PointerEventsBoxNone disables the scroll view itself while keeping children interactive. */
         default boolean boxNone() { return false; }
 
+        /** A finger landing stopped a glide or an eased move, so the touch is the scroll view's from the start. */
+        default void braked() {}
+
+        /** Whether a touch responder currently blocks native scrolling (ITEM_BLOCK_NATIVE). */
+        default boolean nativeBlocked() { return false; }
+
         /** Reports a touch the scroll view itself took (not a child inside) for press forwarding (#6129). */
         default void scrollTouch(MotionEvent e, boolean scrolled) {}
     }
 
+    /** Whether a scroll view judged the touch's tap already: the innermost one's policy stands for those around it, which see the lift after it. */
+    private static boolean judged;
+
     /** A tap while the keyboard shows dismisses it, as KeyboardShouldPersistTaps says. */
     private static void tapped(Config config, Host host, MotionEvent e) {
+        // A finger held for a long press makes no tap: the press may just have focused a field.
+        if (judged || e.getEventTime() - e.getDownTime() >= ViewConfiguration.getLongPressTimeout()) return;
+        judged = true;
         float x = e.getRawX(), y = e.getRawY();
         if (config.taps == 1 || host.onInput(x, y)) return; // always
         if (config.taps == 2 && host.handlesTap(x, y)) return; // handled
@@ -324,9 +339,15 @@ final class Scrolling {
          */
         void scrollByPoints(float dx, float dy);
 
+        /** Tracks deferred scrollBy commands waiting on layout so layout clamping is not double-subtracted. */
+        default void deferScrollBy(int delta) {}
+
         float offsetX();
 
         float offsetY();
+
+        /** Leaves the touch, which has not dragged the view, to a view around it until the next one. */
+        void leave();
 
         /** How far the view is pulled past its top, its refresh room included, in points. */
         float pulled();
@@ -396,7 +417,8 @@ final class Scrolling {
         private final OverScroller flinger;
         // The touch: where it went down, and whether it dragged.
         private float downX, downY, lastY;
-        private boolean touching, dragging, flung;
+        private int pointer;
+        private boolean touching, dragging, flung, fromChild;
         /** Whether the touch stopped a glide, a snap or an eased move, and did not drag since. */
         private boolean braked;
         /** Whether this scroll view itself (not a child inside) took ACTION_DOWN for press forwarding. */
@@ -405,6 +427,8 @@ final class Scrolling {
         private static final long NONE = -1;
         private long touch = NONE;
         private View leader;
+        /** Whether a view around it that a finger held has the touch, which moves nothing here (Scroller.leave). */
+        boolean left;
         /** Whether NoScroll or PointerEventsBoxNone kept an event of the touch from the view. */
         private boolean skipping;
         // The glide or eased move running, with its momentum events.
@@ -412,7 +436,9 @@ final class Scrolling {
         private boolean momentum;
         // What ItemScrollBy moved the motion running by, in pixels.
         private int carry;
-        private int resizeTarget, resizeCommands;
+        private int resizeTarget, resizeCommands, resizeStartPos;
+        private boolean resizeGrowing, resizeTrackDelta;
+        private int pendingScrollBy, layoutClamp;
         // The pull to refresh, in pixels, and its spinner.
         private float pull, pullTarget;
         /** The finger's place from which it pulls: where the content came to its top. */
@@ -472,8 +498,14 @@ final class Scrolling {
 
         /** What the keyboard covers of the view, added to its bottom inset, in pixels. */
         private int keyboardPad;
+        /** The field a new size left in the view, at offset turnedFrom, until the user or the app scrolls it. The keyboard may take a few heights as a screen turns, and a scroll for one must not stay: each measures from here. */
+        private View turned;
+        private int turnedFrom;
+        /** The scroll keepClear asked for, until it begins. */
+        private Runnable clear;
 
         void configure(Config c) {
+            float x = offsetX(), y = offsetY();
             config = c;
             pad();
             view.setClipToPadding(false);
@@ -482,6 +514,8 @@ final class Scrolling {
             view.setHorizontalScrollBarEnabled(!c.hideIndicator && horizontal);
             setRefreshing(c.refreshing && !horizontal);
             placeSpinner();
+            // The view keeps its place as its leading inset changes, so the platform reports no scroll, but the offset counts from below the inset: a view at its start rests at minus it.
+            if (offsetX() != x || offsetY() != y) host.scrolled(offsetX(), offsetY(), 1);
         }
 
         void detach() {
@@ -561,32 +595,76 @@ final class Scrolling {
         /**
          * Keeps field clear of the keyboard whose top is at keyboardTop in
          * the window: what it covers of the view adds to the bottom inset,
-         * and the view scrolls the field above it. A null field gives the
-         * inset back.
+         * and the view scrolls the field above it. After a new size
+         * (resized) it also scrolls back a field above its top, as far as
+         * the keyboard lets it. A null field gives the inset back.
          */
-        void keepClear(View field, int keyboardTop) {
-            int[] at = new int[2];
-            int covered = 0;
-            if (field != null) {
-                view.getLocationInWindow(at);
-                covered = Math.max(0, at[1] + view.getHeight() - keyboardTop);
+        void keepClear(View field, int keyboardTop, boolean resized) {
+            dropClear();
+            if (resized) {
+                turned = field;
+                turnedFrom = pos();
+            } else if (field != null && field != turned) {
+                turned = null;
             }
-            if (covered != keyboardPad) {
-                keyboardPad = covered;
-                pad();
-            }
+            if (field == null) setKeyboardPad(0);
+            else measureKeyboard(keyboardTop);
             if (field == null || horizontal) return;
+            int[] at = new int[2];
+            view.getLocationInWindow(at);
+            int top = at[1] + view.getPaddingTop();
             field.getLocationInWindow(at);
             int margin = Math.round(8 * density);
-            int over = at[1] + field.getHeight() + margin - keyboardTop;
-            if (over > 0) {
-                stop();
-                // The new inset takes a layout pass to widen the range.
-                view.post(() -> ease(Math.min(pos() + over, range()), ANIMATION, false));
+            int over = at[1] + field.getHeight() + margin - keyboardTop, by;
+            if (turned == null) {
+                by = Math.max(over, 0);
+            } else {
+                int moved = pos() - turnedFrom;
+                over += moved;
+                by = (over < 0 ? Math.max(over, Math.min(at[1] + moved - top, 0)) : over) - moved;
             }
+            if (by == 0) return;
+            stop();
+            // The new inset takes a layout pass to widen the range.
+            clear = () -> {
+                clear = null;
+                ease(Math.max(0, Math.min(pos() + by, range())), ANIMATION, false);
+            };
+            view.post(clear);
+        }
+
+        /** Gives the view the room the keyboard whose top is at keyboardTop in the window takes of it where it is now, and reports whether that changed. */
+        boolean measureKeyboard(int keyboardTop) {
+            int[] at = new int[2];
+            view.getLocationInWindow(at);
+            return setKeyboardPad(Math.max(0, at[1] + view.getHeight() - keyboardTop));
+        }
+
+        private boolean setKeyboardPad(int covered) {
+            if (covered == keyboardPad) return false;
+            keyboardPad = covered;
+            pad();
+            return true;
+        }
+
+        /** Drops the scroll keepClear asked for, if it has not begun. */
+        void dropClear() {
+            if (clear == null) return;
+            view.removeCallbacks(clear);
+            clear = null;
+        }
+
+        void deferScrollBy(int delta) {
+            pendingScrollBy = Math.max(0, pendingScrollBy + delta);
+            if (pendingScrollBy == 0) layoutClamp = 0;
+        }
+
+        void recordLayoutClamp(int delta) {
+            if (delta < 0 && pendingScrollBy > 0) layoutClamp += delta;
         }
 
         void scrollTo(float x, float y, boolean animated) {
+            turned = null;
             stop();
             int target = Math.max(0, Math.round((horizontal ? x : y) * density + lead()));
             int end = range();
@@ -595,8 +673,13 @@ final class Scrolling {
                 // frame currently on screen. Finish the command as the range grows.
                 resizeTarget = target;
                 resizeCommands = 1;
+                resizeGrowing = false;
+                resizeTrackDelta = false;
                 move(end);
                 return;
+            }
+            if (!animated && target > end && pendingScrollBy > 0) {
+                layoutClamp = end - target;
             }
             host.scrollApplied(1);
             target = Math.min(target, end);
@@ -605,6 +688,8 @@ final class Scrolling {
                 int before = pos();
                 move(target);
                 if (pos() != before) event(Protocol.EVENT_SCROLL_END);
+                // There already, as at an end asked past: the view says nothing, and the core would take it to be where it asked.
+                else host.scrolled(offsetX(), offsetY(), 1);
             }
         }
 
@@ -612,10 +697,40 @@ final class Scrolling {
             return !horizontal && view.getHeight() > host.scrollTargetHeight();
         }
 
+        private boolean growing() {
+            int targetH = host.scrollTargetHeight();
+            return !horizontal && targetH < Integer.MAX_VALUE && view.getHeight() < targetH;
+        }
+
         private void followResize() {
             if (resizeCommands == 0) return;
-            int target = Math.min(resizeTarget, range());
-            boolean finished = target == resizeTarget || !shrinking();
+            int end = range();
+            int target;
+            boolean finished;
+            if (!resizeTrackDelta) {
+                target = Math.min(resizeTarget, end);
+                finished = target == resizeTarget || !shrinking();
+            } else if (!resizeGrowing) {
+                if (!shrinking()) {
+                    target = Math.min(resizeTarget, end);
+                    finished = true;
+                } else {
+                    int remaining = view.getHeight() - host.scrollTargetHeight();
+                    int step = Math.max(resizeStartPos, resizeTarget - remaining);
+                    target = Math.min(step, end);
+                    finished = false;
+                }
+            } else {
+                if (!growing()) {
+                    target = Math.min(resizeTarget, end);
+                    finished = true;
+                } else {
+                    int remaining = host.scrollTargetHeight() - view.getHeight();
+                    int step = Math.min(resizeStartPos, resizeTarget + remaining);
+                    target = Math.min(step, end);
+                    finished = false;
+                }
+            }
             if (finished) finishResize();
             if (pos() != target) {
                 move(target);
@@ -626,6 +741,8 @@ final class Scrolling {
         private void finishResize() {
             host.scrollApplied(resizeCommands);
             resizeCommands = 0;
+            resizeGrowing = false;
+            resizeTrackDelta = false;
         }
 
         void move(int px) {
@@ -635,17 +752,42 @@ final class Scrolling {
 
         /** ItemScrollBy: a motion in flight carries the shift along; a drag goes on from where it is. */
         void scrollBy(float dx, float dy) {
+            turned = null;
             int d = Math.round((horizontal ? dx : dy) * density);
+            int absorbed = 0;
+            if (d < 0 && layoutClamp < 0) {
+                absorbed = Math.max(d, layoutClamp);
+                d -= absorbed;
+                layoutClamp -= absorbed;
+            }
             if (resizeCommands != 0) {
                 resizeTarget = Math.max(0, resizeTarget + d);
                 resizeCommands++;
+                if (resizeTrackDelta && ((!resizeGrowing && growing()) || (resizeGrowing && shrinking()))) {
+                    resizeStartPos = pos();
+                    resizeGrowing = growing();
+                }
+                followResize();
+                return;
+            }
+            if (motion == null && ((d > 0 && shrinking()) || (d < 0 && growing()))) {
+                resizeStartPos = pos();
+                resizeTarget = Math.max(0, resizeStartPos + d);
+                resizeGrowing = d < 0;
+                resizeTrackDelta = true;
+                resizeCommands = 1;
                 followResize();
                 return;
             }
             host.scrollApplied(1);
-            if (d == 0) return;
+            if (d == 0) {
+                if (absorbed != 0) host.scrolled(offsetX(), offsetY(), 1);
+                return;
+            }
             if (motion != null) carry += d;
-            move(pos() + d);
+            int before = pos();
+            move(before + d);
+            if (pos() == before) host.scrolled(offsetX(), offsetY(), 1);
         }
 
         /** Moves the view as the pull takes or gives room above the content, which stays where it is; a motion in flight or a command goes along. */
@@ -662,6 +804,7 @@ final class Scrolling {
 
         /** Stops a glide or an eased move, which ends its momentum. */
         void stop() {
+            layoutClamp = 0;
             if (resizeCommands != 0) {
                 finishResize();
                 // A tap can cancel the command without moving the view again.
@@ -692,6 +835,7 @@ final class Scrolling {
             // A touch whose end never reached the view, or that another view leads, is over.
             if (touch != NONE) cancel(e);
             touch = e.getDownTime();
+            left = false;
             leader = from;
             return true;
         }
@@ -705,11 +849,11 @@ final class Scrolling {
             leader = null;
         }
 
-        /** Whether the view leaves the touch alone: from when NoScroll or PointerEventsBoxNone is set, which ends a drag, until the next touch. */
+        /** Whether the view leaves the touch alone: from when NoScroll, PointerEventsBoxNone or ITEM_BLOCK_NATIVE is set, which ends a drag, until the next touch. */
         boolean skips(MotionEvent e) {
             boolean down = e.getActionMasked() == MotionEvent.ACTION_DOWN;
             if (down) skipping = false;
-            if ((config.noScroll || host.boxNone()) && !skipping) {
+            if ((config.noScroll || host.boxNone() || host.nativeBlocked()) && !skipping) {
                 skipping = true;
                 if (!down) cancel(e);
             }
@@ -723,7 +867,8 @@ final class Scrolling {
                 if (e.getActionMasked() != MotionEvent.ACTION_MOVE) send(e, MotionEvent.ACTION_CANCEL, platform);
                 return true;
             }
-            boolean handled = platform.test(e);
+            // ScrollView resets its last Y on either pointer change, even during a pull.
+            boolean handled = pulling ? platformAtTop(e) : platform.test(e);
             after(e);
             return handled;
         }
@@ -745,16 +890,43 @@ final class Scrolling {
             as.recycle();
         }
 
+        private boolean platformAtTop(MotionEvent e) {
+            MotionEvent top = MotionEvent.obtainNoHistory(e);
+            top.offsetLocation(0, pullY - lastY);
+            boolean handled = platform.test(top);
+            top.recycle();
+            return handled;
+        }
+
+        private void trackPointer(MotionEvent e, int i) {
+            pointer = e.getPointerId(i);
+            float y = e.getY(i);
+            if (pulling) pullY += y - lastY;
+            else {
+                downX = e.getX(i);
+                downY = y;
+                pullY = y + (dragging ? 0 : slop);
+            }
+            lastY = y;
+        }
+
+        private void pointerUp(MotionEvent e, boolean intercepting) {
+            int up = e.getActionIndex();
+            // While a child owns the touch, ScrollView only follows a lift of the active finger.
+            if (e.getPointerId(up) == pointer) trackPointer(e, up == 0 ? 1 : 0);
+            else if (!intercepting) trackPointer(e, e.findPointerIndex(pointer));
+        }
+
         /** Whether the view takes the touch: a vertical refreshable view pulled down at its top. */
         boolean intercept(MotionEvent e) {
-            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
-                downX = e.getX();
-                downY = lastY = e.getY();
-                return false;
-            }
-            if (e.getActionMasked() == MotionEvent.ACTION_MOVE) lastY = e.getY();
-            return e.getActionMasked() == MotionEvent.ACTION_MOVE && pullable() && e.getY() - downY > slop
-                    && Math.abs(e.getY() - downY) > Math.abs(e.getX() - downX);
+            if (e.getActionMasked() == MotionEvent.ACTION_POINTER_UP) pointerUp(e, true);
+            if (e.getActionMasked() != MotionEvent.ACTION_MOVE) return false;
+            int i = e.findPointerIndex(pointer);
+            if (i < 0) return false;
+            fromChild = true;
+            lastY = e.getY(i);
+            return pullable() && view.getScrollY() <= 0 && lastY - downY > slop
+                    && Math.abs(lastY - downY) > Math.abs(e.getX(i) - downX);
         }
 
         void setSuppressOverScroll(boolean on) {
@@ -769,7 +941,7 @@ final class Scrolling {
         }
 
         private boolean pullable() {
-            return !horizontal && config.refreshable && !refreshing && !config.noScroll && !suppressPull && view.getScrollY() <= 0;
+            return !horizontal && config.refreshable && !refreshing && !config.noScroll && !suppressPull;
         }
 
         /**
@@ -779,27 +951,40 @@ final class Scrolling {
         boolean before(MotionEvent e) {
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
+                    judged = false;
                     braked = moving();
                     absorbing = false; // the platform ends its fling too
                     stop();
                     touching = true;
-                    dragging = flung = false;
-                    downX = e.getX();
-                    downY = lastY = e.getY();
-                    pullY = downY + slop;
+                    dragging = flung = fromChild = false;
+                    trackPointer(e, 0);
+                    return false;
+                case MotionEvent.ACTION_POINTER_DOWN:
+                    trackPointer(e, e.getActionIndex());
+                    return false;
+                case MotionEvent.ACTION_POINTER_UP:
+                    pointerUp(e, false);
                     return false;
                 case MotionEvent.ACTION_MOVE: {
-                    float dy = e.getY() - lastY;
-                    // What is left to scroll comes first; ScrollView keeps the slop of a drag it starts.
-                    if (view.getScrollY() > 0) pullY = (dragging ? lastY : Math.max(lastY, downY + slop)) + view.getScrollY();
-                    lastY = e.getY();
-                    if (pulling || pullable() && dy > 0 && e.getY() > pullY) {
+                    int i = e.findPointerIndex(pointer);
+                    if (i < 0) return false;
+                    float y = e.getY(i), dy = y - lastY;
+                    // ScrollView takes slop only on a drag it starts. An intercepted drag starts at the intercepting move.
+                    if (view.getScrollY() > 0) pullY = (dragging || fromChild ? lastY : downY + slop) + view.getScrollY();
+                    lastY = y;
+                    if (pulling || pullable() && dy > 0 && y > pullY) {
                         if (!pulling) {
+                            // Give ScrollView only the part of this move up to the top. It measures the
+                            // first move back from the last Y it saw, and stretches for any excess.
+                            if (view.getScrollY() > 0) {
+                                platformAtTop(e);
+                                if (view.getScrollY() > 0) return false; // a nested parent took some of the move
+                            }
                             pulling = true;
                             content.animate().cancel();
                             if (!dragging) dragStart();
                         }
-                        pull = Math.max(rubber(Math.max(e.getY() - pullY, 0) / density, view.getHeight() / density) * density, 0);
+                        pull = Math.max(rubber(Math.max(y - pullY, 0) / density, view.getHeight() / density) * density, 0);
                         content.setTranslationY(pull);
                         showSpinner(pull > 0);
                         host.scrolled(offsetX(), offsetY(), 1);
@@ -832,7 +1017,10 @@ final class Scrolling {
         void after(MotionEvent e) {
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_MOVE:
-                    if (!dragging && touching && Math.hypot(e.getX() - downX, e.getY() - downY) > slop) dragStart();
+                    if (!dragging && touching) {
+                        int i = e.findPointerIndex(pointer);
+                        if (i >= 0 && Math.hypot(e.getX(i) - downX, e.getY(i) - downY) > slop) dragStart();
+                    }
                     break;
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:
@@ -858,6 +1046,7 @@ final class Scrolling {
         }
 
         private void dragStart() {
+            turned = null;
             dragging = true;
             braked = ending = false;
             event(Protocol.EVENT_SCROLL_DRAG_START);
@@ -1127,7 +1316,10 @@ final class Scrolling {
                 if (!d.skips(e)) {
                     gliding = d.moving();
                     d.before(e);
-                    if (gliding) return superTouch(e);
+                    if (gliding) {
+                        d.host.braked();
+                        return superTouch(e);
+                    }
                 }
             }
             boolean handled = super.dispatchTouchEvent(e);
@@ -1154,7 +1346,7 @@ final class Scrolling {
 
         @Override
         public boolean onInterceptTouchEvent(MotionEvent e) {
-            if (d.skips(e)) return false;
+            if (d.skips(e) || d.left) return false;
             boolean pull = d.intercept(e);
             boolean prev = claimingDisallow;
             claimingDisallow = true;
@@ -1171,6 +1363,7 @@ final class Scrolling {
         @Override
         public boolean onTouchEvent(MotionEvent e) {
             if (d.skips(e)) return false;
+            if (d.left && e.getActionMasked() == MotionEvent.ACTION_MOVE) return true;
             boolean r = d.follow(e);
             if (e.getActionMasked() == MotionEvent.ACTION_DOWN && r) d.ownDown = true;
             return r;
@@ -1200,8 +1393,22 @@ final class Scrolling {
         }
 
         @Override
+        protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            // Before the platform clamps the offset, which the room is part of the range of.
+            d.host.layingOut();
+            int before = getScrollY();
+            super.onLayout(changed, l, t, r, b);
+            d.recordLayoutClamp(getScrollY() - before);
+        }
+
+        @Override
         public void scrollByPoints(float dx, float dy) {
             d.scrollBy(dx, dy);
+        }
+
+        @Override
+        public void deferScrollBy(int delta) {
+            d.deferScrollBy(delta);
         }
 
         @Override
@@ -1217,6 +1424,11 @@ final class Scrolling {
         @Override
         public void detach() {
             d.detach();
+        }
+
+        @Override
+        public void leave() {
+            d.left = true;
         }
 
         @Override
@@ -1278,7 +1490,10 @@ final class Scrolling {
                 if (!d.skips(e)) {
                     gliding = d.moving();
                     d.before(e);
-                    if (gliding) return super.onTouchEvent(e);
+                    if (gliding) {
+                        d.host.braked();
+                        return super.onTouchEvent(e);
+                    }
                 }
             }
             boolean handled = super.dispatchTouchEvent(e);
@@ -1305,7 +1520,7 @@ final class Scrolling {
 
         @Override
         public boolean onInterceptTouchEvent(MotionEvent e) {
-            if (d.skips(e)) return false;
+            if (d.skips(e) || d.left) return false;
             d.intercept(e);
             return super.onInterceptTouchEvent(e);
         }
@@ -1313,6 +1528,7 @@ final class Scrolling {
         @Override
         public boolean onTouchEvent(MotionEvent e) {
             if (d.skips(e)) return false;
+            if (d.left && e.getActionMasked() == MotionEvent.ACTION_MOVE) return true;
             boolean r = d.follow(e);
             if (e.getActionMasked() == MotionEvent.ACTION_DOWN && r) d.ownDown = true;
             return r;
@@ -1362,8 +1578,20 @@ final class Scrolling {
         }
 
         @Override
+        protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            int before = getScrollX();
+            super.onLayout(changed, l, t, r, b);
+            d.recordLayoutClamp(getScrollX() - before);
+        }
+
+        @Override
         public void scrollByPoints(float dx, float dy) {
             d.scrollBy(dx, dy);
+        }
+
+        @Override
+        public void deferScrollBy(int delta) {
+            d.deferScrollBy(delta);
         }
 
         @Override
@@ -1379,6 +1607,11 @@ final class Scrolling {
         @Override
         public void detach() {
             d.detach();
+        }
+
+        @Override
+        public void leave() {
+            d.left = true;
         }
 
         @Override
@@ -1412,6 +1645,8 @@ final class Scrolling {
         // The fingers' spread at the last event, and where a pinch starts from.
         private float lastSpan, pinchFrom;
         private boolean dragging, pinching, momentum, tapping, ownDown;
+        /** Whether a view around it that a finger held has the touch, which moves nothing here (leave). */
+        private boolean left;
         /** The eased zoom or scroll running, until a touch, a scroll or another zoom takes over. */
         private Runnable motion;
         // Pixels a ScrollBy moved the view while it eased.
@@ -1574,6 +1809,8 @@ final class Scrolling {
             boolean gliding = false;
             if (action == MotionEvent.ACTION_DOWN) {
                 ownDown = false;
+                left = false;
+                judged = false;
                 gliding = moving();
                 tapping = !config.noScroll && !gliding;
                 downX = e.getX();
@@ -1603,7 +1840,7 @@ final class Scrolling {
 
         @Override
         public boolean onInterceptTouchEvent(MotionEvent e) {
-            if (config.noScroll || host.boxNone()) return false;
+            if (config.noScroll || host.boxNone() || left || host.nativeBlocked()) return false;
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
                     downX = lastX = e.getX();
@@ -1611,6 +1848,7 @@ final class Scrolling {
                     // A touch that brakes a fling, a zoom or an eased scroll is the view's, as in VScroll and HScroll: the child under the finger never sees it, so lifting presses nothing and moving pans the view.
                     if (moving()) {
                         stop();
+                        host.braked();
                         return true;
                     }
                     nest();
@@ -1668,9 +1906,10 @@ final class Scrolling {
 
         @Override
         public boolean onTouchEvent(MotionEvent e) {
-            if (config.noScroll || host.boxNone()) return false;
+            if (config.noScroll || host.boxNone() || host.nativeBlocked()) return false;
             if (tracker[0] == null) tracker[0] = android.view.VelocityTracker.obtain();
             tracker[0].addMovement(e);
+            if (left && e.getActionMasked() == MotionEvent.ACTION_MOVE) return true;
             // The fingers' middle pans while they pinch. A finger going up is
             // still in its event: the middle of those that stay is where the
             // next move goes on from, or the content jumps by half the
@@ -1784,7 +2023,8 @@ final class Scrolling {
 
         @Override
         public void configure(Config c) {
-            float old = config.zoom;
+            float old = config.zoom, x = offsetX(), y = offsetY();
+            int atX = getScrollX(), atY = getScrollY();
             boolean first = !config.zooms();
             config = c;
             setVerticalScrollBarEnabled(!c.hideIndicator);
@@ -1797,6 +2037,8 @@ final class Scrolling {
             }
             place();
             moveTo(getScrollX(), getScrollY());
+            // As in Driver.configure.
+            if (getScrollX() == atX && getScrollY() == atY && (offsetX() != x || offsetY() != y)) host.scrolled(offsetX(), offsetY(), zoom);
         }
 
         @Override
@@ -1830,6 +2072,8 @@ final class Scrolling {
             moveTo(toX, toY);
             if (getScrollX() != fromX || getScrollY() != fromY) {
                 event(Protocol.EVENT_SCROLL_END);
+            } else {
+                host.scrolled(offsetX(), offsetY(), zoom);
             }
         }
 
@@ -1838,7 +2082,9 @@ final class Scrolling {
             host.scrollApplied(1);
             carryX += Math.round(dx * density);
             carryY += Math.round(dy * density);
-            moveTo(getScrollX() + Math.round(dx * density), getScrollY() + Math.round(dy * density));
+            int fromX = getScrollX(), fromY = getScrollY();
+            moveTo(fromX + Math.round(dx * density), fromY + Math.round(dy * density));
+            if (getScrollX() == fromX && getScrollY() == fromY) host.scrolled(offsetX(), offsetY(), zoom);
         }
 
         @Override
@@ -1849,6 +2095,11 @@ final class Scrolling {
         @Override
         public float offsetY() {
             return getScrollY() / density - config.insetTop;
+        }
+
+        @Override
+        public void leave() {
+            left = true;
         }
 
         @Override

@@ -25,10 +25,13 @@ type overlay struct {
 	ended       bool
 	// clientScene is true for an independent NsgoView surface attached via surfaceAttach (SurfaceScene).
 	clientScene bool
-	treeID      uint32
-	initSize    driver.Size
-	initGeom    driver.Geometry
-	initEnv     driver.Environment
+	// open is what opens an overlay, for reopenOverlays.
+	open     *driver.SurfaceConfig
+	treeID   uint32
+	initSize driver.Size
+	initGeom driver.Geometry
+	// initEnv is the surface's last environment, which its engine starts with and msgNetwork updates.
+	initEnv driver.Environment
 	// view is the tree's, on the engine goroutine.
 	view        treeView
 	frameWanted atomic.Bool
@@ -49,8 +52,10 @@ func (s *surface) openOverlays(b *driver.MountBatch) *driver.MountBatch {
 		case driver.SurfaceOverlay:
 			id := cfg.ID
 			s.omu.Lock()
-			s.overlays[id] = &overlay{s: s, treeID: id, view: treeView{id: id, images: map[driver.NodeID]*imageView{}}}
+			s.overlays[id] = &overlay{s: s, open: cfg, treeID: id, view: treeView{id: id, images: map[driver.NodeID]*imageView{}}}
 			s.omu.Unlock()
+			// Its one view stays for its life and names no generation: open to its events until it ends.
+			s.fence.attach(id, 0)
 		case driver.SurfaceScene:
 			hasClientScene = true
 			s.omu.Lock()
@@ -73,7 +78,10 @@ func (s *surface) openOverlays(b *driver.MountBatch) *driver.MountBatch {
 						logging.Errorf("android surface reset: %v", err)
 					}
 				})
+				// Under the lock, so a change of the network that msgNetwork reports meanwhile comes after.
+				s.omu.Lock()
 				eng.ResizeWithEnvironment(o.initSize, o.initGeom, o.initEnv)
+				s.omu.Unlock()
 			}
 		}
 	}
@@ -87,6 +95,24 @@ func (s *surface) openOverlays(b *driver.MountBatch) *driver.MountBatch {
 	return &out
 }
 
+// reopenOverlays asks Java again, on the engine goroutine as the first surface attaches again, to open the overlays it has not reported: it drops a batch of view changes still queued as the activity is recreated, and the overlay's opening with it, which would leave the overlay open to the app forever. Java ignores one it opened meanwhile, and Go a second end.
+func (s *surface) reopenOverlays() {
+	var items []driver.MountItem
+	s.omu.Lock()
+	for _, o := range s.overlays {
+		if o.open != nil && o.engine == nil && !o.ended {
+			items = append(items, driver.MountItem{Kind: driver.ItemOpenSurface, Payload: o.open})
+		}
+	}
+	s.omu.Unlock()
+	if len(items) == 0 {
+		return
+	}
+	if err := s.mount(&s.main, &driver.MountBatch{Items: items}); err != nil {
+		logging.Errorf("android overlay reopen: %v", err)
+	}
+}
+
 // BeginCommit resets the shared per-commit text RPC time budget for this surface.
 func (o *overlay) BeginCommit() { o.s.BeginCommit() }
 
@@ -97,6 +123,9 @@ func (o *overlay) EndCommit() { o.s.EndCommit() }
 func (o *overlay) Prepare(t *driver.AttributedText) driver.PreparedText {
 	return o.s.prepare(o.view.id, t)
 }
+
+// PreparesForSurface implements driver.SurfaceTextEngine: Java keeps prepared text and layouts by surface, and the overlay's view finds only its own.
+func (o *overlay) PreparesForSurface() {}
 
 // RequestFrame asks the runtime to answer from the overlay's clock.
 func (o *overlay) RequestFrame() {
@@ -202,6 +231,7 @@ func (s *surface) forget(o *overlay) {
 	}
 	s.omu.Unlock()
 	s.fence.end(o.view.id)
+	s.shown.forgetSurface(o.view.id)
 	s.dropTextSurface(o.view.id)
 	for id, v := range o.view.images {
 		v.stop()
@@ -297,6 +327,7 @@ func (s *surface) surfaceReport(r *reader) {
 			if s.engine != nil {
 				s.engine.Remount(func() {
 					s.resetTreeView(&s.main, 0, generation)
+					s.reopenOverlays()
 				})
 			}
 			return
@@ -328,6 +359,7 @@ func (s *surface) surfaceReport(r *reader) {
 		s.accessibilityCurrentCap.Store(eighth&capAccessibilityCurrent != 0)
 		s.treeOrderCap.Store(env.TreeOrder)
 		s.canvasTextLanguageCap.Store(eighth&capCanvasTextLanguage != 0)
+		s.googleSignInCap.Store(env.SignInWithGoogle)
 		env.Battery = readBattery()
 		fillDeviceHints(&env)
 		if id == 0 {
@@ -343,6 +375,7 @@ func (s *surface) surfaceReport(r *reader) {
 			if eng != nil {
 				eng.Remount(func() {
 					s.resetTreeView(&s.main, 0, generation)
+					s.reopenOverlays()
 				})
 				eng.ResizeWithEnvironment(size, g, env)
 			}
@@ -358,6 +391,9 @@ func (s *surface) surfaceReport(r *reader) {
 			}
 			s.invalidateTextSurface(id)
 			if target != nil {
+				s.omu.Lock()
+				existing.initEnv = env
+				s.omu.Unlock()
 				existing.frameWanted.Store(false)
 				target.Remount(func() {
 					s.resetTreeView(&existing.view, id, generation)
@@ -402,6 +438,10 @@ func (s *surface) surfaceReport(r *reader) {
 	}
 	if op == surfaceEnded {
 		reason := int(r.byte())
+		if !isClient {
+			// An overlay refused before its window reported is attached only to be ended, so its owner hears why and may open another.
+			o.attach()
+		}
 		s.omu.Lock()
 		o.ended = true
 		delete(s.pendingScenes, id)
@@ -411,6 +451,7 @@ func (s *surface) surfaceReport(r *reader) {
 		}
 		s.omu.Unlock()
 		s.fence.end(id)
+		s.shown.forgetSurface(id)
 		s.dropTextSurface(id)
 		if target != nil {
 			// The tree closes as a window does, and its platform hears the destroy it then sends.
@@ -430,17 +471,18 @@ func (s *surface) surfaceReport(r *reader) {
 		s.accessibilityCurrentCap.Store(eighth&capAccessibilityCurrent != 0)
 		s.treeOrderCap.Store(env.TreeOrder)
 		s.canvasTextLanguageCap.Store(eighth&capCanvasTextLanguage != 0)
+		s.googleSignInCap.Store(env.SignInWithGoogle)
 		fillDeviceHints(&env)
+		if !isClient {
+			// SetWindowFrame places an overlay, kept on the screen (Overlays.java).
+			env.WindowFrame, env.CanPlaceWindows = frame, true
+		}
 		s.omu.Lock()
 		densityChanged := o.initEnv.PixelRatio != env.PixelRatio
 		o.initEnv = env
 		s.omu.Unlock()
 		if densityChanged {
 			s.invalidateTextSurface(id)
-		}
-		if !isClient {
-			// SetWindowFrame places an overlay, kept on the screen (Overlays.java).
-			env.WindowFrame, env.CanPlaceWindows = frame, true
 		}
 		e.ResizeWithEnvironment(size, driver.Geometry{}, env)
 	}

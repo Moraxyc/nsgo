@@ -48,8 +48,8 @@ d.Save().SetDither(true).SetShadow(core.RGBA(0x1e1b4b, 0.1), 0, 20, 60).
 | --- | --- | --- | --- |
 | Linux | Sì | Sì | Sì |
 | Piattaforme Apple | Sì | Lo fa già il sistema | Sì |
-| Windows | No | No | Sì |
-| Web | No | Dipende dal browser | Sì |
+| Windows | Sì | Sì | Sì |
+| Web | Sì | Traslucidi (quelli opachi dipendono dal browser) | Sì |
 | Android, HarmonyOS, miniprogrammi | No | No | No |
 
 - I colori pieni restano esatti. Un colore traslucido che un gradiente o uno shader mantiene costante può alternarsi tra i suoi due livelli più vicini.
@@ -79,16 +79,17 @@ d.DrawSVGIn(badge, 12, 12, 180, 60)
 
 ```go
 d.Node(core.CanvasNode{
-	ID:        "volume",
-	Bounds:    core.Bounds{Origin: core.Point{X: x, Y: y}, Size: core.Size{Width: w, Height: h}},
-	Role:      core.RoleAdjustable,
-	Label:     "Volume",
-	Hint:      "Swipe up or down to adjust",
-	Value:     level,
-	Min:       0,
-	Max:       100,
-	Step:      10,
-	ValueText: fmt.Sprintf("%.0f%%", level),
+	ID:          "volume",
+	Bounds:      core.Bounds{Origin: core.Point{X: x, Y: y}, Size: core.Size{Width: w, Height: h}},
+	Role:        core.RoleAdjustable,
+	Label:       "Volume",
+	Hint:        "Swipe up or down to adjust",
+	Value:       level,
+	Min:         0,
+	Max:         100,
+	Step:        10,
+	ValueText:   fmt.Sprintf("%.0f%%", level),
+	Orientation: core.AccessibilityVertical,
 })
 ```
 
@@ -162,6 +163,7 @@ core.Shader{
 ```
 
 - `RenderScale` disegna i fotogrammi con una frazione dei pixel della vista per lato, da oltre 0 a 1, stirati sul riquadro: uno sfondo morbido, come un gradiente o delle nuvole, appare uguale con metà dei pixel per un quarto del lavoro della GPU.
+- `FrameRate` limita quante volte al secondo avanza il `nsh.time` di un programma WGSL, così uno sfondo lento viene ridisegnato meno spesso: l'animazione mantiene la sua velocità e un cambio di dimensione, uniform o immagini viene comunque disegnato subito. Avanza con i fotogrammi dello schermo, quindi 24 disegna 20 volte al secondo su uno schermo a 60 Hz.
 - Anche un canvas può applicare shader: `d.DrawShader` ombreggia un rettangolo, e `d.SetShader` le immagini disegnate dopo, come i glifi di un atlante a campo di distanza:
 
 ```go

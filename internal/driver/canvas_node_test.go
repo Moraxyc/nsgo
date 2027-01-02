@@ -37,6 +37,18 @@ func TestCanvasNodePropertiesAndActions(t *testing.T) {
 		t.Fatalf("ViewProps = %+v", vp)
 	}
 
+	// The orientation is the node's, none by default.
+	if vp.Orientation != AccessibilityOrientationNone {
+		t.Fatalf("default orientation = %d, want none", vp.Orientation)
+	}
+	for _, o := range []AccessibilityOrientation{AccessibilityHorizontal, AccessibilityVertical} {
+		n := slider
+		n.Orientation = o
+		if got := CanvasNodeViewProps(n).Orientation; got != o {
+			t.Fatalf("orientation = %d, want %d", got, o)
+		}
+	}
+
 	// Default step is a tenth of the range when Step is 0.
 	slider.Step = 0
 	if got := slider.RangeStep(); got != 10 {

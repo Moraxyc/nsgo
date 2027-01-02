@@ -33,8 +33,8 @@ func TestPreviewHostOnlyUsesTaggedFixtures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.Dir != host || p.resourceRoot() != filepath.Join(app, "resources") {
-		t.Fatalf("host sources = %q, resource root = %q", p.Dir, p.resourceRoot())
+	if p.Dir != host || !slices.Equal(p.resourceRoots(), []string{filepath.Join(app, "resources")}) {
+		t.Fatalf("host sources = %q, resource roots = %q", p.Dir, p.resourceRoots())
 	}
 	if !slices.Equal(p.Build.Tags, []string{previewTag}) {
 		t.Fatalf("preview tags = %v", p.Build.Tags)

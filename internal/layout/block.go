@@ -155,6 +155,18 @@ func computeBlockLayout(n Node, in layoutInput, bctx *blockContext) layoutOutput
 	return output
 }
 
+func releaseBlockItemBuffer(pooledBuf *[]blockItem, items []blockItem) {
+	if pooledBuf == nil {
+		return
+	}
+	for i := range items {
+		items[i].node = nil
+		items[i].oofCandidates = nil
+	}
+	*pooledBuf = items[:0]
+	blockItemBuffers.Put(pooledBuf)
+}
+
 // computeBlockInner is Taffy's compute_inner. isRoot says whether the
 // container is the root of its block formatting context.
 func computeBlockInner(n Node, style *Style, in layoutInput, isRoot, isScrollContainer, establishesNewBFC bool,
@@ -188,8 +200,7 @@ func computeBlockInner(n Node, style *Style, in layoutInput, isRoot, isScrollCon
 	// stay content-based. Only a newly filled axis is adopted (and clamped);
 	// an incoming known size is left as the parent resolved it (clamping it
 	// again would undo padding and border overrides).
-	derived := optsClamp(optsAspectRatio(known, aspectRatio), minSize, maxSize)
-	known = Size[Opt]{known.Width.OrOpt(derived.Width), known.Height.OrOpt(derived.Height)}
+	known = transferAspectRatio(known, Size[bool]{true, true}, aspectRatio, minSize, maxSize)
 
 	percentageBasis := Size[Opt]{Width: known.Width}
 	if in.knownDimensionsAreDefinite.Height {
@@ -219,16 +230,18 @@ func computeBlockInner(n Node, style *Style, in layoutInput, isRoot, isScrollCon
 	justifyItems := style.justifyItems()
 
 	// 1. Generate items.
-	buf := blockItemBuffers.Get().(*[]blockItem)
-	items, hasOutOfFlow, hasHidden := blockGenerateItems(n, containerContentBoxSize, (*buf)[:0])
-	defer func() {
-		for i := range items {
-			items[i].node = nil
-			items[i].oofCandidates = nil
-		}
-		*buf = items[:0]
-		blockItemBuffers.Put(buf)
-	}()
+	var inlineItems [4]blockItem
+	var items []blockItem
+	var hasOutOfFlow, hasHidden bool
+	var pooledBuf *[]blockItem
+	var pooledItems []blockItem
+	if n.ChildCount() <= len(inlineItems) {
+		items, hasOutOfFlow, hasHidden = blockGenerateItems(n, containerContentBoxSize, inlineItems[:0])
+	} else {
+		pooledBuf = blockItemBuffers.Get().(*[]blockItem)
+		pooledItems, hasOutOfFlow, hasHidden = blockGenerateItems(n, containerContentBoxSize, (*pooledBuf)[:0])
+		items = pooledItems
+	}
 
 	// 2. Compute the container's width.
 	var containerOuterWidth float32
@@ -242,11 +255,13 @@ func computeBlockInner(n Node, style *Style, in layoutInput, isRoot, isScrollCon
 
 	// Short-circuit if computing size and both dimensions are known.
 	if runMode == computeSize && known.Height.Valid {
+		releaseBlockItemBuffer(pooledBuf, pooledItems)
 		return outputFromOuterSize(Size[float32]{containerOuterWidth, known.Height.Value})
 	}
 
 	// Also if the width is known and only the width is requested.
 	if runMode == computeSize && in.axis == requestHorizontal {
+		releaseBlockItemBuffer(pooledBuf, pooledItems)
 		return outputFromOuterSize(Size[float32]{Width: containerOuterWidth})
 	}
 
@@ -265,13 +280,20 @@ func computeBlockInner(n Node, style *Style, in layoutInput, isRoot, isScrollCon
 	// width (parentSize), not the box's own width. These only differ when
 	// the box has a non-stretch width. Fall back to the box's own width when
 	// the parent size is unknown (at the root of the tree).
-	percentageWidth := parentSize.Width.Or(containerOuterWidth)
-	resolvedPadding := rectResolveOrZero(rawPadding, Some(percentageWidth))
-	resolvedBorder := rectResolveOrZero(rawBorder, Some(percentageWidth))
-	resolvedContentBoxInset := rectAdd(rectAdd(resolvedPadding, resolvedBorder), scrollbarGutter)
+	var resolvedPadding, resolvedBorder, resolvedContentBoxInset Rect[float32]
+	if parentSize.Width.Valid {
+		resolvedPadding = padding
+		resolvedBorder = border
+		resolvedContentBoxInset = contentBoxInset
+	} else {
+		percentageWidth := Some(containerOuterWidth)
+		resolvedPadding = rectResolveOrZero(rawPadding, percentageWidth)
+		resolvedBorder = rectResolveOrZero(rawBorder, percentageWidth)
+		resolvedContentBoxInset = rectAdd(rectAdd(resolvedPadding, resolvedBorder), scrollbarGutter)
+	}
 	flow := blockFinalLayout(runMode, items, containerOuterWidth, containerPercentageHeight,
 		resolvedContentBoxInset, resolvedBorder, textAlign, justifyItems, direction, ownMarginsCollapseWithChildren,
-		childrenMarginsAdjoinOwnEdges, isScrollContainer)
+		childrenMarginsAdjoinOwnEdges, isScrollContainer, in.baseline)
 	inflowOverflow, intrinsicOuterHeight, firstBaseline := flow.overflow, flow.contentHeight, flow.firstBaseline
 
 	var containerOuterHeight float32
@@ -375,6 +397,7 @@ func computeBlockInner(n Node, style *Style, in layoutInput, isRoot, isScrollCon
 	// here: parent block containers use their children's top and bottom
 	// margins to compute their own intrinsic height.
 	if runMode == computeSize {
+		releaseBlockItemBuffer(pooledBuf, pooledItems)
 		return output
 	}
 
@@ -453,11 +476,12 @@ func computeBlockInner(n Node, style *Style, in layoutInput, isRoot, isScrollCon
 			child := n.Child(i)
 			if child.Style().Display == DisplayNone {
 				child.LayoutState().Unrounded = Layout{Order: uint32(i)}
-				performChildLayout(child, noneSize, noneSize, maxContentSpaces, inherentSize)
+				performChildLayout(child, noneSize, noneSize, maxContentSpaces, inherentSize, false)
 			}
 		}
 	}
 
+	releaseBlockItemBuffer(pooledBuf, pooledItems)
 	return output
 }
 
@@ -621,7 +645,7 @@ type blockFlow struct {
 func blockFinalLayout(runMode runMode, items []blockItem, containerOuterWidth float32,
 	containerPercentageHeight Opt, resolvedContentBoxInset, resolvedBorder Rect[float32],
 	textAlign TextAlign, justifyItems Align, direction Direction, ownMarginsCollapseWithChildren,
-	childrenMarginsAdjoinOwnEdges Line[bool], isScrollContainer bool) blockFlow {
+	childrenMarginsAdjoinOwnEdges Line[bool], isScrollContainer, baseline bool) blockFlow {
 	// Resolve the inner width for sizing children from the initial content
 	// box inset.
 	containerInnerWidth := fmax(containerOuterWidth-rectHSum(resolvedContentBoxInset), 0)
@@ -754,6 +778,7 @@ func blockFinalLayout(runMode runMode, items []blockItem, containerOuterWidth fl
 			parentSize:                    parentSize,
 			availableSpace:                Size[AvailableSpace]{Definite(stretchWidth), available.Height},
 			verticalMarginsAreCollapsible: blockCollapsible(item),
+			baseline:                      baseline,
 		}
 
 		var itemLayout layoutOutput
@@ -794,15 +819,15 @@ func blockFinalLayout(runMode runMode, items []blockItem, containerOuterWidth fl
 			Bottom: itemMargin.Bottom.Or(0),
 		}
 
-		// Resolve the item's inset.
-		inset := Rect[Opt]{
-			Left:   item.inset.Left.maybeResolve(Some(containerInnerWidth)),
-			Right:  item.inset.Right.maybeResolve(Some(containerInnerWidth)),
-			Top:    item.inset.Top.maybeResolve(containerPercentageHeight),
-			Bottom: item.inset.Bottom.maybeResolve(containerPercentageHeight),
-		}
+		// Resolve the item's inset only when relatively positioned.
 		var insetOffset Point[float32]
-		if item.position == PositionRelative {
+		if item.position == PositionRelative && item.inset != (Rect[Length]{}) {
+			inset := Rect[Opt]{
+				Left:   item.inset.Left.maybeResolve(Some(containerInnerWidth)),
+				Right:  item.inset.Right.maybeResolve(Some(containerInnerWidth)),
+				Top:    item.inset.Top.maybeResolve(containerPercentageHeight),
+				Bottom: item.inset.Bottom.maybeResolve(containerPercentageHeight),
+			}
 			negRight := Opt{-inset.Right.Value, inset.Right.Valid}
 			if direction.isRTL() {
 				insetOffset.X = negRight.OrOpt(inset.Left).Or(0)

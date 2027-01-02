@@ -14,7 +14,8 @@ order: 58
 | Linux | purego | 在 `nsgo-natives.yaml` 中声明的 `.so` | `GtkWidget` |
 | Android | 经由 Java 类 | [`android.classes`](building/configuration.md#android-原生类) 中的 Java | `View` 类 |
 | Web | `syscall/js`；页面的宿主模块 | 宿主模块导入的 JavaScript | DOM 元素 |
-| HarmonyOS、watchOS、小程序、终端 | 只有纯 Go | — | — |
+| 终端 | 纯 Go | — | `core.TerminalRenderer` |
+| HarmonyOS、watchOS、小程序 | 只有纯 Go | — | — |
 
 这些都做不到的事，比如特殊的清单条目，就把应用放进[你自己的原生项目](#应用外层的原生项目)。如果桌面应用需要在 macOS、Windows 和 Linux 上于运行时加载编译好的原生插件，请参阅[原生扩展](native-extensions.md)。
 
@@ -38,7 +39,7 @@ core.Native{
 }
 ```
 
-自身控件会获得键盘焦点的组件（如文本框）实现 `core.NativeFocuser`。设置 `Focusable` 后，Tab 会到达该元素，`Focus` 收到 `core.NativeFocusForward`、`NativeFocusBackward` 或 `NativeFocusProgrammatic`，并返回是否把焦点交给了自己的控件。焦点离开组件的视图前，元素一直保持 `OnFocus`，离开时运行 `Blur`；首尾控件用 `NativeContext.FocusNext` 和 `FocusPrevious` 把焦点交出去。目前由 macOS、Windows、Linux、iOS 和 Android 路由。
+自身控件会获得键盘焦点的组件（如文本框）实现 `core.NativeFocuser`。设置 `Focusable` 后，Tab 会到达该元素，`Focus` 收到 `core.NativeFocusForward`、`NativeFocusBackward` 或 `NativeFocusProgrammatic`，并返回是否把焦点交给了自己的控件。焦点离开组件的视图前，元素一直保持 `OnFocus`，离开时运行 `Blur`；首尾控件用 `NativeContext.FocusNext` 和 `FocusPrevious` 把焦点交出去。macOS、Windows、Linux、iOS、Android、Web 和终端支持这一路由。tvOS 由 UIKit 的遥控器焦点引擎（`UIFocusSystem`）而不是 Tab 顺序管理焦点，因此 `NativeFocuser` 和 `FocusNext`/`FocusPrevious` 不会在 tvOS 上运行：设置 `Focusable` 可让遥控器直接聚焦元素本身，若需让组件自身的 UIKit 子视图直接接收遥控器焦点则不要设置 `Focusable`。HarmonyOS、watchOS 和小程序不托管自定义原生组件，也不路由 `NativeFocuser`。
 
 ### 窗口句柄
 
@@ -174,9 +175,13 @@ android:
 el := js.Global().Get("document").Call("createElement", "input")
 ```
 
-### 鸿蒙、watchOS、小程序和终端
+### 终端
 
-只能用纯 Go：这些目标不接受原生组件或库。
+在 `nsgotui` 构建标签下用 `nsgo.Component` 注册终端组件。在组件上实现 `core.TerminalRenderer`（或由 `View` 返回），通过 `Set` 和 `Write` 向 `*core.TerminalGrid` 绘制单元格；`nsgo/` 下的名称保留。实现 `core.NativeFocuser` 并设置 `Focusable` 即可参与 Tab 焦点并通过 `NativeContext.FocusNext` 和 `FocusPrevious` 交出焦点。
+
+### 鸿蒙、watchOS 和小程序
+
+只能用纯 Go：这些目标不接受自定义原生组件或库，因此不适用 `core.NativeFocuser` 和 `NativeContext.FocusNext`/`FocusPrevious`（小程序会通过 `Native.OnError` 返回 `errors.ErrUnsupported`，HarmonyOS 的预构建 ArkTS 宿主仅渲染内置 `core.TabBar`）。
 
 ## 应用外层的原生项目
 

@@ -159,6 +159,17 @@ func (st *Tracker) LastTo() (driver.Point, bool) {
 	return driver.Point{}, false
 }
 
+// HasAnimatedUpTo reports whether any unacknowledged command at or before
+// serial applied is animated.
+func (st *Tracker) HasAnimatedUpTo(applied uint32) bool {
+	for i := range st.pending {
+		if seqAtMost(st.pending[i].N, applied) && st.pending[i].Animated {
+			return true
+		}
+	}
+	return false
+}
+
 // Report records an offset reported by the platform after applying commands up
 // to serial applied. Out-of-order reports preceding Applied or stale reports
 // exceeding Issued are ignored and return false.

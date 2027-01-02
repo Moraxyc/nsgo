@@ -124,6 +124,8 @@ type MeasureCache struct {
 
 	seed     maphash.Seed
 	now, old map[measureKey]driver.Size
+	// baselines are the first baselines of the texts that views align by, made with the first of them.
+	baselines map[measureKey]Baseline
 
 	// Map values stay <= 2 bytes (indices into dense slice slabs) so Go's
 	// map runtime never heap-allocates >128-byte AttributedText entries.
@@ -168,6 +170,35 @@ type measureKey struct {
 	auto  bool
 }
 
+func keyOf(text uint64, width driver.Points) measureKey {
+	if width.IsAuto() {
+		return measureKey{text: text, auto: true}
+	}
+	return measureKey{text: text, width: float32(width)}
+}
+
+// Baseline is how far a text's first baseline is below its top, where OK: not every engine tells.
+type Baseline struct {
+	Y  driver.Points
+	OK bool
+}
+
+// Baseline returns the first baseline of the text of layout hash text laid out width points wide, calling measure when the cache has none.
+func (c *MeasureCache) Baseline(text uint64, width driver.Points, measure func() Baseline) Baseline {
+	k := keyOf(text, width)
+	b, ok := c.baselines[k]
+	if !ok {
+		b = measure()
+		if c.baselines == nil {
+			c.baselines = map[measureKey]Baseline{}
+		} else if len(c.baselines) >= MeasureCacheSize {
+			clear(c.baselines)
+		}
+		c.baselines[k] = b
+	}
+	return b
+}
+
 // NewMeasureCache returns an empty MeasureCache with a fresh hash seed.
 func NewMeasureCache() MeasureCache {
 	return MeasureCache{
@@ -201,6 +232,7 @@ func (c *MeasureCache) LaidLen() int {
 func (c *MeasureCache) Clear() {
 	clear(c.now)
 	clear(c.old)
+	clear(c.baselines)
 	c.ClearSharedPrepared()
 	c.ClearLaid()
 }
@@ -529,8 +561,15 @@ func (c *MeasureCache) put(k measureKey, s driver.Size) {
 	c.now[k] = s
 }
 
-// Words returns how wide each of words measures unwrapped, asking the Batcher
-// for those not in the cache in one batch.
+func inlineExtent(s driver.Size, mode driver.WritingMode) driver.Points {
+	if mode.IsVertical() {
+		return s.Height
+	}
+	return s.Width
+}
+
+// Words returns how wide (or tall, for vertical text) each of words measures
+// unwrapped, asking the Batcher for those not in the cache in one batch.
 func (c *MeasureCache) Words(engine driver.TextEngine, words []driver.AttributedText) []driver.Points {
 	widths := make([]driver.Points, len(words))
 	var reqs []driver.TextMeasureRequest
@@ -545,7 +584,7 @@ func (c *MeasureCache) Words(engine driver.TextEngine, words []driver.Attributed
 		}
 		first[h] = i
 		if c.Has(h, driver.Auto) {
-			widths[i] = c.Size(h, nil, driver.Auto).Width
+			widths[i] = inlineExtent(c.Size(h, nil, driver.Auto), words[i].Style.WritingMode)
 			continue
 		}
 		reqs = append(reqs, driver.TextMeasureRequest{Prepared: engine.Prepare(&words[i]), MaxWidth: driver.Auto})
@@ -557,9 +596,9 @@ func (c *MeasureCache) Words(engine driver.TextEngine, words []driver.Attributed
 			i := asked[k]
 			if k < completed {
 				c.Put(hashes[i], driver.Auto, sizes[k])
-				widths[i] = sizes[k].Width
+				widths[i] = inlineExtent(sizes[k], words[i].Style.WritingMode)
 			} else {
-				widths[i] = c.Size(hashes[i], r.Prepared, driver.Auto).Width
+				widths[i] = inlineExtent(c.Size(hashes[i], r.Prepared, driver.Auto), words[i].Style.WritingMode)
 			}
 			r.Prepared.Release()
 		}
@@ -570,15 +609,15 @@ func (c *MeasureCache) Words(engine driver.TextEngine, words []driver.Attributed
 	return widths
 }
 
-// Word returns how wide at measures unwrapped, preparing it only
-// when the cache has not measured it. at is one word of a larger
-// text, spans and attachments included, and the hash covers them.
+// Word returns how wide (or tall, for vertical text) at measures unwrapped,
+// preparing it only when the cache has not measured it. at is one word of a
+// larger text, spans and attachments included, and the hash covers them.
 func (c *MeasureCache) Word(engine driver.TextEngine, at *driver.AttributedText) driver.Points {
 	h := c.Hash(at)
 	k := measureKey{text: h, auto: true}
 	if s, ok := c.now[k]; ok {
 		c.Hits++
-		return s.Width
+		return inlineExtent(s, at.Style.WritingMode)
 	}
 	s, ok := c.old[k]
 	if ok {
@@ -599,7 +638,7 @@ func (c *MeasureCache) Word(engine driver.TextEngine, at *driver.AttributedText)
 		}
 	}
 	c.put(k, s)
-	return s.Width
+	return inlineExtent(s, at.Style.WritingMode)
 }
 
 type plainTextHashKey struct {

@@ -30,9 +30,19 @@ func TestDropTypeIdentifier(t *testing.T) {
 			want: "",
 		},
 		{
-			name: "text file from Files app carries public.file-url",
+			name: "text file from Files app loads concrete text UTI instead of public.file-url",
 			utis: []string{"public.plain-text", "public.file-url"},
-			want: "public.file-url",
+			want: "public.plain-text",
+		},
+		{
+			name: "heic file with public.file-url loads concrete heic UTI instead of public.file-url",
+			utis: []string{"public.heic", "public.file-url", "public.url"},
+			want: "public.heic",
+		},
+		{
+			name: "bare public.file-url falls back to public.item",
+			utis: []string{"public.file-url", "public.url"},
+			want: "public.item",
 		},
 		{
 			name: "photo from Photos app carries jpeg",
@@ -50,9 +60,9 @@ func TestDropTypeIdentifier(t *testing.T) {
 			want: "com.adobe.pdf",
 		},
 		{
-			name: "prefers public.file-url over other types",
-			utis: []string{"public.image", "public.file-url"},
-			want: "public.file-url",
+			name: "prefers content type public.image over public.file-url",
+			utis: []string{"public.file-url", "public.image"},
+			want: "public.image",
 		},
 	}
 
@@ -178,5 +188,118 @@ func TestStageDroppedFileDeduplicatesGeneratedCandidates(t *testing.T) {
 		if string(got) != in.body {
 			t.Fatalf("staged file %d (%s) content = %q, want %q", i, paths[i], got, in.body)
 		}
+	}
+}
+
+func TestSanitizeDropNamePreservesSourceExtensionWithDots(t *testing.T) {
+	tests := []struct {
+		name      string
+		srcPath   string
+		suggested string
+		want      string
+	}{
+		{
+			name:      "ios screenshot timestamp keeps heic extension",
+			srcPath:   "/tmp/CFNetworkDownload_abc.heic",
+			suggested: "Screenshot 2026-12-26 at 23.21.01",
+			want:      "Screenshot 2026-12-26 at 23.21.01.heic",
+		},
+		{
+			name:      "versioned name keeps pdf extension",
+			srcPath:   "/tmp/doc.pdf",
+			suggested: "release v1.2.3",
+			want:      "release v1.2.3.pdf",
+		},
+		{
+			name:      "compound archive appends missing outer extension",
+			srcPath:   "/tmp/archive.tar.gz",
+			suggested: "archive.tar",
+			want:      "archive.tar.gz",
+		},
+		{
+			name:      "matching extension case-insensitively is not duplicated",
+			srcPath:   "/tmp/IMG_0001.heic",
+			suggested: "Screenshot 2026-12-26 at 23.21.01.HEIC",
+			want:      "Screenshot 2026-12-26 at 23.21.01.HEIC",
+		},
+		{
+			name:      "jpeg and jpg are treated as equivalent",
+			srcPath:   "/tmp/photo.jpg",
+			suggested: "vacation.jpeg",
+			want:      "vacation.jpeg",
+		},
+		{
+			name:      "heif and heic are treated as equivalent",
+			srcPath:   "/tmp/photo.heic",
+			suggested: "shot.heif",
+			want:      "shot.heif",
+		},
+		{
+			name:      "different non-equivalent extension appends source extension",
+			srcPath:   "/tmp/photo.png",
+			suggested: "photo.jpeg",
+			want:      "photo.jpeg.png",
+		},
+		{
+			name:      "trailing dot does not produce double dot",
+			srcPath:   "/tmp/image.png",
+			suggested: "note.",
+			want:      "note.png",
+		},
+		{
+			name:      "source without extension leaves suggested name intact",
+			srcPath:   "/tmp/README",
+			suggested: "README.v1",
+			want:      "README.v1",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := sanitizeDropName(tc.srcPath, tc.suggested); got != tc.want {
+				t.Fatalf("sanitizeDropName(%q, %q) = %q, want %q", tc.srcPath, tc.suggested, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestStageDroppedFileDottedScreenshotDeduplication(t *testing.T) {
+	batchDir, err := newDropBatchDir(t.TempDir())
+	if err != nil {
+		t.Fatalf("newDropBatchDir: %v", err)
+	}
+	srcDir := t.TempDir()
+	src1 := filepath.Join(srcDir, "a.heic")
+	src2 := filepath.Join(srcDir, "b.heic")
+	if err := os.WriteFile(src1, []byte("shot-1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(src2, []byte("shot-2"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	used := map[string]bool{}
+	uri1, err := stageDroppedFile(batchDir, src1, "Screenshot 2026-12-26 at 23.21.01", used)
+	if err != nil {
+		t.Fatalf("stageDroppedFile(1): %v", err)
+	}
+	uri2, err := stageDroppedFile(batchDir, src2, "Screenshot 2026-12-26 at 23.21.01", used)
+	if err != nil {
+		t.Fatalf("stageDroppedFile(2): %v", err)
+	}
+
+	u1, err := url.Parse(uri1)
+	if err != nil {
+		t.Fatalf("parse uri1: %v", err)
+	}
+	u2, err := url.Parse(uri2)
+	if err != nil {
+		t.Fatalf("parse uri2: %v", err)
+	}
+	if got := filepath.Base(u1.Path); got != "Screenshot 2026-12-26 at 23.21.01.heic" {
+		t.Fatalf("staged 1 = %q, want Screenshot 2026-12-26 at 23.21.01.heic", got)
+	}
+	if got := filepath.Base(u2.Path); got != "Screenshot 2026-12-26 at 23.21.01-2.heic" {
+		t.Fatalf("staged 2 = %q, want Screenshot 2026-12-26 at 23.21.01-2.heic", got)
 	}
 }

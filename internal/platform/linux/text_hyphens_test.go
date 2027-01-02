@@ -3,11 +3,14 @@
 package linux
 
 import (
-	"bytes"
+	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"unsafe"
+
+	"github.com/ebitengine/purego"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
 )
@@ -95,7 +98,64 @@ func brokenLines(w *window, s *textSource, width driver.Points) string {
 	return strings.Join(lines, "\n")
 }
 
-// A multiline input breaks a long word as a text does: it draws what the same letters on lines of their own draw.
+// nodeGlyphs returns the glyphs of each line of text a GskRenderNode draws, top to bottom, as the renderer is given them: pixels differ by the renderer and by where in a pixel a glyph falls.
+func nodeGlyphs(t *testing.T, node uintptr) (lines [][]uint32) {
+	var kind, count func(uintptr) uint32
+	var child func(uintptr, uint32) uintptr
+	var transform, transformed, clipped, rounded, opaque, debugged func(uintptr) uintptr
+	var translate func(transform uintptr, x, y *float32)
+	var offset func(uintptr) *[2]float32
+	var glyphs func(uintptr, *uint32) *pangoGlyphInfo
+	for name, f := range map[string]any{
+		"gsk_render_node_get_node_type": &kind, "gsk_container_node_get_n_children": &count, "gsk_container_node_get_child": &child,
+		"gsk_transform_node_get_transform": &transform, "gsk_transform_node_get_child": &transformed, "gsk_transform_to_translate": &translate,
+		"gsk_clip_node_get_child": &clipped, "gsk_rounded_clip_node_get_child": &rounded, "gsk_opacity_node_get_child": &opaque, "gsk_debug_node_get_child": &debugged,
+		"gsk_text_node_get_offset": &offset, "gsk_text_node_get_glyphs": &glyphs,
+	} {
+		purego.RegisterLibFunc(f, gtkLib, name)
+	}
+	at := map[float32][]uint32{} // by baseline
+	var walk func(node uintptr, y float32)
+	walk = func(node uintptr, y float32) {
+		switch kind(node) { // GskRenderNodeType
+		case 1:
+			for i := range count(node) {
+				walk(child(node, i), y)
+			}
+		case 13:
+			var dx, dy float32
+			translate(transform(node), &dx, &dy)
+			walk(transformed(node), y+dy)
+		case 14:
+			walk(opaque(node), y)
+		case 17:
+			walk(clipped(node), y)
+		case 18:
+			walk(rounded(node), y)
+		case 22:
+			y += offset(node)[1]
+			var n uint32
+			first := glyphs(node, &n)
+			for _, g := range unsafe.Slice(first, n) {
+				if g.glyph != pangoGlyphEmpty {
+					at[y] = append(at[y], g.glyph)
+				}
+			}
+		case 24:
+			walk(debugged(node), y)
+		case 3: // the caret or a background
+		default:
+			t.Errorf("render node type %d", kind(node))
+		}
+	}
+	walk(node, 0)
+	for _, y := range slices.Sorted(maps.Keys(at)) {
+		lines = append(lines, at[y])
+	}
+	return lines
+}
+
+// A multiline input breaks a long word as a text does: it draws the glyphs the same letters on lines of their own draw.
 func TestMultilineInputBreaksWordsWithoutHyphens(t *testing.T) {
 	w, mount, shoot := resetWindow(t)
 	style := driver.TextStyle{Font: driver.Font{Size: 14}, Color: driver.RGB(0)}
@@ -109,26 +169,41 @@ func TestMultilineInputBreaksWordsWithoutHyphens(t *testing.T) {
 		t.Fatalf("%q is not broken at 200 points", word)
 	}
 	id := driver.NodeID(1000)
-	draw := func(value string) []byte {
+	draw := func(value string) (lines [][]uint32) {
 		t.Helper()
 		in := driver.InputConfig{Style: style, Multiline: true, Content: driver.Bounds{Size: driver.Size{Width: 200, Height: 100}}}
 		id++
 		mount(resetItems(w, id, driver.KindInput, driver.MountItem{Kind: driver.ItemInput, Payload: &in})...)
 		mount(driver.MountItem{Kind: driver.ItemInputValue, ID: id, Value: value, Count: 1})
-		img := shoot()
+		shoot()
+		w.onLoop(t, func() {
+			view := w.view(id).textView
+			paintable, snap := gtkWidgetPaintableNew(view), gtkSnapshotNew()
+			gdkPaintableSnapshot(paintable, snap, float64(gtkWidgetGetWidth(view)), float64(gtkWidgetGetHeight(view)))
+			node := gtkSnapshotFreeToNode(snap)
+			gObjectUnref(paintable)
+			if node == 0 {
+				t.Errorf("%q draws nothing", value)
+				return
+			}
+			lines = nodeGlyphs(t, node)
+			gskRenderNodeUnref(node)
+		})
 		mount(driver.MountItem{Kind: driver.ItemDelete, ID: id})
-		return slices.Clone(img.Pix)
+		return lines
 	}
 	lines := draw(broken)
-	if bytes.Equal(draw(""), lines) {
-		t.Fatal("nothing drawn")
+	for i, line := range strings.Split(broken, "\n") {
+		if i >= len(lines) || len(lines[i]) != len(line) {
+			t.Fatalf("%q draws the glyphs %v", broken, lines)
+		}
 	}
-	if !bytes.Equal(draw(word), lines) {
-		t.Error("a broken word draws otherwise than its letters on lines of their own")
+	if got := draw(word); !reflect.DeepEqual(got, lines) {
+		t.Errorf("a broken word draws the glyphs %v, its letters on lines of their own %v", got, lines)
 	}
 	// Pango takes the font's hyphen, else its hyphen-minus.
-	soft := draw("extra\u00ad" + first)
-	if !bytes.Equal(soft, draw("extra\u2010\n"+first)) && !bytes.Equal(soft, draw("extra-\n"+first)) {
-		t.Error("a soft hyphen where a line breaks is not drawn as a hyphen")
+	soft, hyphen, minus := draw("extra\u00ad"+first), draw("extra\u2010\n"+first), draw("extra-\n"+first)
+	if !reflect.DeepEqual(soft, hyphen) && !reflect.DeepEqual(soft, minus) {
+		t.Errorf("a soft hyphen where a line breaks draws the glyphs %v, want a hyphen's, %v or %v", soft, hyphen, minus)
 	}
 }

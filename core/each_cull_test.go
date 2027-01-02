@@ -39,6 +39,36 @@ func eachItems(n int) []int {
 	return out
 }
 
+func TestEagerRowsBuildPendingRowsAndLetNewOnesWaitAgain(t *testing.T) {
+	var all *Signal[bool]
+	var items *Signal[[]int]
+	built := map[int]int{}
+	h := newHost(t, Size{Width: 200, Height: 300}, func(cx *Scope) Node {
+		all = NewSignal(cx, false)
+		items = NewSignalFunc(cx, eachItems(100), nil)
+		ProvideEagerRows(cx, all.Get)
+		return eachScrollApp(items.Get, func(i int) { built[i]++ })(cx)
+	})
+	h.commit()
+	h.paced()
+	if built[99] != 0 {
+		t.Fatal("the last row was built before the query")
+	}
+	all.Set(true)
+	h.commit()
+	h.paced()
+	if len(built) != 100 || built[0] != 1 || built[99] != 1 {
+		t.Fatalf("expected each row once, got %v", built)
+	}
+	all.Set(false)
+	items.Set(eachItems(200))
+	h.commit()
+	h.paced()
+	if built[199] != 0 || built[0] != 1 {
+		t.Fatal("new rows should wait again and the first row should keep its state")
+	}
+}
+
 func TestEachInScrollBuildsOnlyRowsNearTheViewport(t *testing.T) {
 	items := eachItems(1000)
 	var built []int

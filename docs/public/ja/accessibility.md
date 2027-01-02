@@ -13,6 +13,7 @@ order: 32
 - `Role`：それが何か。`core.RoleButton`、`RoleHeader`、`RoleCheckbox`、`RoleAdjustable` など。
 - `Hint`：操作すると何が起きるか。
 - `LabelFunc` と `HintFunc` は言語の切り替えなどのシグナルに従います。
+- `KeyShortcuts`（`KeyShortcutsFunc`）は、コントロールを作動させるキーをスクリーンリーダーに伝えます。書き方は `cx.OnKey` と同じで、`"mod+k"` や `"3 f5"` のように候補を空白で区切ります。キーの割り当ては行わないため、`cx.OnKey` も呼び出してください。`base.Button`、`base.Toggle`、`base.Checkbox`、`base.MenuItem` で使え、`Shortcut` を持つ `ui` のコントロールはそのショートカットを伝えます。macOS、Windows、Linux（GTK 4.18 以降）、Web で伝わります。iOS、Android、その他のプラットフォームには対応するプロパティがありません。
 
 ```go
 core.View{

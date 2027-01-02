@@ -65,7 +65,7 @@ func TestMenusShowLabelsAndShortcuts(t *testing.T) {
 		if slices.Contains(got, "Ctrl+B") {
 			t.Errorf("the changed menu bar shows %q, with the old shortcut", got)
 		}
-		w.showPopupMenu(menu("mod+b"), driver.Point{X: 10, Y: 10}, 0, false)
+		w.showPopupMenu(menu("mod+b"), driver.Point{X: 10, Y: 10}, driver.Bounds{}, 0, false)
 	})
 	waitFrameCondition(t, "the menu did not open", func() (ok bool) {
 		w.onLoop(t, func() { ok = w.popover != 0 && gtkWidgetGetMapped(w.popover) != 0 })

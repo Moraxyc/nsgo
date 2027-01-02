@@ -89,6 +89,12 @@ type View struct {
 	Component      string
 	NativeProps    map[string]any
 	NativeCommands []NativeCommand
+	// table is the rows of a system list (core.SystemList), and row the row a view the model made for one shows, in rowTable.
+	table    *tableModel
+	row      *driver.TableRow
+	rowTable *View
+	// systemSize is the size a system control last asked for (sizeSystemControl).
+	systemSize driver.Size
 	// Animated are the values of the animated properties bound to the
 	// view, which the model's animator steps with the clock.
 	Animated AnimatedValues
@@ -100,11 +106,15 @@ type View struct {
 	// held is a value the app set meanwhile, applied when it ends.
 	Composing string
 	held      *driver.MountItem
+	history   core.EditAction
+	// inText is where the text holds what is composed, in UTF-16 units, empty when it does not (InlineComposition).
+	inText  driver.TextRange
+	heldSel *driver.MountItem // an ItemSelection
 	// Screen is a screen's system header, sent where the environment
 	// has HeaderHeight; Modal a modal's config.
 	Screen    ScreenConfig
 	hasScreen bool
-	// barPlace is where the platform's bar has a header view, nil headless.
+	// barPlace is where the platform has a header view or a sheet, nil headless.
 	barPlace     *barPlace
 	screenInsets *driver.Edges
 	// Synthetic views exposing a native header search field (Screen.Search) to headless selectors and steps.
@@ -166,7 +176,7 @@ func (v *View) clamp(p driver.Point) driver.Point {
 	return p
 }
 
-// barPlace is where a target's system bar has a header view: the surface point of its top left while shown. err is why the platform could not say.
+// barPlace is where a target's system bar has a header view, or the system a sheet: the surface point of its top left while shown. err is why the platform could not say.
 type barPlace struct {
 	at    driver.Point
 	shown bool
@@ -186,7 +196,7 @@ func (v *View) headerViews() []driver.NodeID {
 
 // placed is v's frame where it shows: its layout frame, moved by its sticky
 // shift (2D when Pinned) while it is a sticky cell pinned there, as the
-// platforms move it, or where the platform's bar has it.
+// platforms move it, or where the platform's bar or sheet has it.
 func (v *View) placed() driver.Bounds {
 	b := v.Frame
 	if v.barPlace != nil && v.barPlace.shown {
@@ -202,6 +212,14 @@ func (v *View) placed() driver.Bounds {
 		}
 	}
 	return b
+}
+
+// placedIn is the view whose content v's placed frame is in, nil for the surface itself, where the platform's bar or sheet has v.
+func (v *View) placedIn() *View {
+	if v.barPlace != nil && v.barPlace.shown {
+		return nil
+	}
+	return v.Parent
 }
 
 // StickyShift is how far the sticky cell id of scroll view v moves from
@@ -316,12 +334,16 @@ const (
 	WebLoad
 	WebSnapshot
 	WebDecideDownload
+	WebTrustCertificate
+	WebFind
 )
 
 // WebCommand records what the app asked a web view to do. Value is a
 // message or script. WebLoad's Data is a *core.WebSource, WebSendInput's
-// a *core.WebInput, WebSnapshot's a *core.WebSnapshot and
-// WebDecideDownload's a *driver.WebDownloadDecision.
+// a *core.WebInput, WebSnapshot's a *core.WebSnapshot,
+// WebDecideDownload's a *driver.WebDownloadDecision,
+// WebTrustCertificate's a *driver.WebTrust and WebFind's a
+// *core.WebFind.
 type WebCommand struct {
 	Command WebCommandKind
 	Value   string
@@ -339,6 +361,8 @@ var webCommandKinds = map[driver.WebCommand]WebCommandKind{
 	driver.WebLoad:             WebLoad,
 	driver.WebSnapshotPage:     WebSnapshot,
 	driver.WebDecideDownload:   WebDecideDownload,
+	driver.WebTrustCertificate: WebTrustCertificate,
+	driver.WebFindText:         WebFind,
 }
 
 type simWebDownload struct {
@@ -622,7 +646,13 @@ func (a *App) dispatchOn(tree *core.Tree, ev driver.Event) {
 // before what it causes, as platforms do.
 func (a *App) inputBy(m uint32) {
 	a.takeKeyboard()
-	if a.target != nil || a.modality == m {
+	if a.target != nil {
+		return
+	}
+	if a.tree.TakeOwnModality() {
+		a.modality = 0 // as the engine does
+	}
+	if a.modality == m {
 		return
 	}
 	a.modality = m
@@ -637,16 +667,23 @@ func (a *App) send(v *View, ev driver.Event) {
 	}
 }
 
-// applyAside applies a batch of a surface steps do not act on, the app's own or a window other than the main one: what it asks of the platform, such as alerts, permissions and context menus, which are answered to it, and the app's own application menu, but not its views, keyboard shortcuts, title or window commands, nor another window's menu bar, which that window's own model keeps.
+// applyAside applies a batch of a surface steps do not act on, the app's own or a window other than the main one: what it asks of the platform, such as alerts, permissions and context menus, which are answered to it, and the application menu of the app's own surface, on macOS any surface's, but not its views, keyboard shortcuts, title or window commands, nor another window's menu bar elsewhere, which that window's own model keeps.
 func (a *App) applyAside(b *driver.MountBatch) {
 	aside := *b
-	aside.LayoutAnimation = nil
 	aside.Items = slices.DeleteFunc(slices.Clone(b.Items), func(it driver.MountItem) bool {
-		return surfaceItem(it) && !(it.Kind == driver.ItemMenu && a.responseTree == a.appTree)
+		return surfaceItem(it) && !(it.Kind == driver.ItemMenu && a.ownsMenuBar())
 	})
 	root := a.rootID
 	a.apply(&aside)
 	a.rootID = root
+}
+
+// ownsMenuBar reports whether the menu in the batch being applied aside is one the main window's steps choose from: the app's own surface's, and on macOS any window's, as it has one menu bar. A target's batches name no tree, and those of the app's own surface come without their menu (target.applyOwn), so elsewhere what is left there is another window's own.
+func (a *App) ownsMenuBar() bool {
+	if a.target != nil {
+		return Target() == "macos"
+	}
+	return a.responseTree == a.appTree || a.sharesMenuBar()
 }
 
 // surfaceItem identifies requests and view changes that belong to the
@@ -675,14 +712,20 @@ func (a *App) setMenu(tree *core.Tree, menu []driver.MenuEntry) {
 		a.menus = map[*core.Tree][]driver.MenuEntry{}
 	}
 	a.menus[tree] = menu
-	a.menuBar = tree
+	a.menuOrder = append(slices.DeleteFunc(a.menuOrder, func(t *core.Tree) bool { return t == tree }), tree)
 	a.showMenu()
 }
 
-// showMenu shows, on macOS, the menu of the surface that sent one last, as its one menu bar and the core (menuHasKey) do: none once that surface restored the platform's or closed. Other desktops show the main window's menu, else the app's own surface's, and another window's model its own.
+// sharesMenuBar reports whether one menu bar serves every window, as on macOS; a target's own surfaces keep their menus.
+func (a *App) sharesMenuBar() bool {
+	return a.target == nil && a.env != nil && a.env.OS == core.OSMacOS
+}
+
+// showMenu shows, on macOS, the menu of the surface that sent one last, as its one menu bar and the core (menuHasKey) do: none once that surface restored the platform's, and the one sent before it once it closed. Other desktops show the main window's menu, else the app's own surface's, and another window's model its own.
 func (a *App) showMenu() {
-	if a.env != nil && a.env.OS == core.OSMacOS && a.menuBar != nil {
-		a.menu, a.menuTree = a.menus[a.menuBar], a.menuBar
+	if a.env != nil && a.env.OS == core.OSMacOS && len(a.menuOrder) > 0 {
+		a.menuTree = a.menuOrder[len(a.menuOrder)-1]
+		a.menu = a.menus[a.menuTree]
 	} else {
 		a.menu, a.menuTree = a.menus[a.tree], a.tree
 		if a.menu == nil && a.appTree != nil {
@@ -697,7 +740,7 @@ func (a *App) showMenu() {
 
 // shownMenu is the application menu this surface shows and the surface that set it: its own, except on macOS, whose one menu bar serves every window.
 func (a *App) shownMenu() ([]driver.MenuEntry, *core.Tree) {
-	if a.owner != nil && a.target == nil && a.env != nil && a.env.OS == core.OSMacOS {
+	if a.owner != nil && a.sharesMenuBar() {
 		return a.owner.menu, a.owner.menuTree
 	}
 	return a.menu, a.menuTree
@@ -706,6 +749,7 @@ func (a *App) shownMenu() ([]driver.MenuEntry, *core.Tree) {
 // closed forgets what a surface that closed left in the model: a context menu it showed, its menu, and for the main window its views and keyboard shortcuts, as nothing is left there for steps to reach.
 func (a *App) closed(surface *core.Tree) {
 	delete(a.menus, surface)
+	a.menuOrder = slices.DeleteFunc(a.menuOrder, func(t *core.Tree) bool { return t == surface })
 	if a.dockTree == surface && surface != nil {
 		a.dockMenu, a.DockMenu, a.dockTree = nil, nil, nil
 	}
@@ -784,14 +828,38 @@ var viewItemNames = map[driver.ItemKind]string{
 	driver.ItemGPU:                "ItemGPU",
 }
 
+// layoutAnimationOf returns the first transition b gives a frame or match, an insert and a delete, or nil when it moves nothing.
+func layoutAnimationOf(b *driver.MountBatch) *driver.LayoutAnimation {
+	var la driver.LayoutAnimation
+	for i := range b.Items {
+		it := &b.Items[i]
+		var phase **driver.LayoutTransition
+		switch it.Kind {
+		case driver.ItemFrame, driver.ItemMatch:
+			phase = &la.Update
+		case driver.ItemInsert:
+			phase = &la.Create
+		case driver.ItemDelete:
+			phase = &la.Delete
+		default:
+			continue
+		}
+		if *phase == nil {
+			*phase = it.Transition()
+		}
+	}
+	if la.Create == nil && la.Update == nil && la.Delete == nil {
+		return nil
+	}
+	return &la
+}
+
 func (a *App) apply(b *driver.MountBatch) {
 	a.rootID = b.Root
-	if b.LayoutAnimation != nil {
-		a.LayoutAnimation = b.LayoutAnimation
+	if la := layoutAnimationOf(b); la != nil {
+		a.LayoutAnimation = la
 	}
-	reduceMotion := a.env != nil && a.env.ReduceMotion
 	now := a.Clock.Now().Sub(a.start)
-	var created map[driver.NodeID]bool
 	var resized []*View
 	var gpuConfigured []*View
 	var modalInserted []*View
@@ -807,11 +875,11 @@ func (a *App) apply(b *driver.MountBatch) {
 		}
 		switch it.Kind {
 		case driver.ItemCreate:
-			a.views[it.ID] = &View{ID: it.ID, Kind: viewKind(it.View), Style: viewStyle(driver.DefaultViewStyle), anim: a.anim}
-			if created == nil {
-				created = map[driver.NodeID]bool{}
+			v = &View{ID: it.ID, Kind: viewKind(it.View), Style: viewStyle(driver.DefaultViewStyle), anim: a.anim}
+			if it.Value == driver.TableComponent {
+				v.Component, v.table = it.Value, &tableModel{dirty: true}
 			}
-			created[it.ID] = true
+			a.views[it.ID] = v
 		case driver.ItemDelete:
 			if v != nil {
 				v.releaseDrawing()
@@ -854,6 +922,11 @@ func (a *App) apply(b *driver.MountBatch) {
 			if p == nil {
 				a.t.Fatalf("nsgotest: ItemInsert for view %d names unknown parent %d", it.ID, it.Parent)
 			}
+			if p.table != nil {
+				// A row takes it.
+				v.Parent, p.table.dirty = p, true
+				break
+			}
 			at := len(p.Children)
 			for i, c := range p.Children {
 				if c.ID == it.Before {
@@ -878,14 +951,7 @@ func (a *App) apply(b *driver.MountBatch) {
 				target = v.motion.Target()
 			}
 			v.Frame = it.Frame
-			tr := it.Transition()
-			if b.LayoutAnimation != nil && b.LayoutAnimation.Update != nil && !created[it.ID] {
-				tr = b.LayoutAnimation.Update
-			}
-			if reduceMotion {
-				tr = nil
-			}
-			switch {
+			switch tr := it.Transition(); {
 			case tr != nil && v.framed:
 				if it.Frame != target {
 					if v.motion != nil {
@@ -899,15 +965,19 @@ func (a *App) apply(b *driver.MountBatch) {
 						v.motion = nil
 					}
 				}
+			case v.motion != nil && it.Continues():
+				v.motion.Redirect(it.Frame)
+				v.ShownFrame = v.motion.Shown()
 			default:
 				v.motion = nil
 				v.ShownFrame = it.Frame
 			}
 			v.framed = true
+			v.touchTable()
 			resized = append(resized, v)
 			screensChanged = true
 		case driver.ItemMatch:
-			if !reduceMotion && b.LayoutAnimation != nil && b.LayoutAnimation.Update != nil {
+			if tr := it.Transition(); tr != nil {
 				if old := a.views[it.Before]; old != nil && v.Parent != nil && old.Parent != nil {
 					shownAt := func(x *View) driver.Bounds {
 						f := x.ShownFrame
@@ -924,7 +994,7 @@ func (a *App) apply(b *driver.MountBatch) {
 						Origin: driver.Point{X: was.Origin.X - in.Origin.X, Y: was.Origin.Y - in.Origin.Y},
 						Size:   was.Size,
 					}
-					m := driver.StartLayoutMotion(from, v.Frame, *b.LayoutAnimation.Update, now)
+					m := driver.StartLayoutMotion(from, v.Frame, *tr, now)
 					v.motion = &m
 					v.ShownFrame = m.Shown()
 					if v.motion.Done() {
@@ -961,6 +1031,7 @@ func (a *App) apply(b *driver.MountBatch) {
 			v.textLayout, v.textBox = it.Text.Layout, it.Text.Content
 		case driver.ItemInput:
 			next := inputConfig(*it.Input())
+			v.history = it.Input().DocumentHistory()
 			if a.target == nil && v.Focused && v.Composing != "" && !v.Input.Disabled && !v.Input.Readonly && (next.Disabled || next.Readonly) {
 				a.commitComposingOnEnd(v)
 			}
@@ -970,6 +1041,9 @@ func (a *App) apply(b *driver.MountBatch) {
 			}
 			resized = append(resized, v)
 		case driver.ItemInputValue:
+			if a.edits[it.ID] <= it.Count {
+				v.heldSel = nil // one in the text the value replaces
+			}
 			if v.Composing != "" {
 				held := it
 				v.held = &held
@@ -978,9 +1052,14 @@ func (a *App) apply(b *driver.MountBatch) {
 				resized = append(resized, v)
 			}
 		case driver.ItemSelection:
-			n := driver.UTF16Len(v.Text)
-			r := it.Selection
-			v.Selection = driver.TextRange{Start: min(max(r.Start, 0), n), End: min(max(r.End, 0), n)}
+			if it.Count == 0 {
+				it.Count = a.edits[it.ID] + 1
+			}
+			held := it
+			v.heldSel = &held
+			if v.Composing == "" {
+				a.setHeld(v)
+			}
 		case driver.ItemFocusStart:
 			a.focusStart, a.focusStartIn = it.ID, it.Parent
 			if it.ID != 0 {
@@ -1060,6 +1139,15 @@ func (a *App) apply(b *driver.MountBatch) {
 					a.post(driver.Event{Kind: driver.EventFiles, Count: it.Count, Text: driver.NoWebSnapshot})
 				}
 			}
+			if it.WebCommand == driver.WebFindText && a.target == nil {
+				find, _ := it.Data().(*driver.WebFind)
+				if a.FindWeb != nil && find != nil {
+					found, err := a.FindWeb(v, *find)
+					a.post(driver.WebFindAnswer(it.Count, found, err))
+				} else {
+					a.post(driver.Event{Kind: driver.EventFiles, Count: it.Count, Text: driver.NoWebFind})
+				}
+			}
 			if it.WebCommand == driver.WebDecideDownload && a.target == nil {
 				if dec, ok := it.Data().(*driver.WebDownloadDecision); ok && dec != nil {
 					a.completeWebDownload(v, *dec)
@@ -1085,6 +1173,9 @@ func (a *App) apply(b *driver.MountBatch) {
 			v.Seeks = append(v.Seeks, it.Time)
 		case driver.ItemNative:
 			v.Component = it.Native().Component
+			if t, ok := it.Native().Props["table"].(*driver.Table); ok && v.table != nil {
+				v.table.table, v.table.dirty = t, true
+			}
 			if v.NativeProps == nil {
 				v.NativeProps = map[string]any{}
 			}
@@ -1098,8 +1189,14 @@ func (a *App) apply(b *driver.MountBatch) {
 			if it.Native().Bind {
 				a.anim.BindNative(it.ID, it.Native().Bindings)
 			}
+			if a.target == nil {
+				a.sizeSystemControl(v)
+			}
 		case driver.ItemNativeCommand:
 			v.NativeCommands = append(v.NativeCommands, NativeCommand{it.Value, it.Data()})
+			if to, ok := it.Data().(driver.TableReveal); ok {
+				a.revealTableRow(v, to)
+			}
 		case driver.ItemHotKeys:
 			// As the desktop platforms do, a combination the app registered already is taken.
 			held := map[string]bool{}
@@ -1253,12 +1350,7 @@ func (a *App) apply(b *driver.MountBatch) {
 			}
 			answer(driver.Event{Kind: driver.EventNotification, Count: it.Count, Finished: shown})
 		case driver.ItemCloseNotification:
-			if it.Value == "" {
-				a.Notifications, a.PendingNotifications = nil, nil
-			} else {
-				a.Notifications = slices.DeleteFunc(a.Notifications, func(o core.Notification) bool { return o.ID == it.Value })
-				a.PendingNotifications = slices.DeleteFunc(a.PendingNotifications, func(o core.Notification) bool { return o.ID == it.Value })
-			}
+			a.closeNotification(it.Value)
 		case driver.ItemOrientation:
 			a.Orientation = core.Orientation(it.Count)
 		case driver.ItemBadge:
@@ -1330,6 +1422,8 @@ func (a *App) apply(b *driver.MountBatch) {
 			a.signInMiniProgram(it)
 		case driver.ItemSignInWithApple:
 			a.signInWithApple(&it)
+		case driver.ItemSignInWithGoogle:
+			a.signInWithGoogle(&it)
 		case driver.ItemAppleCredentialState:
 			state := cmp.Or(a.AppleCredentialStates[it.Value], core.AppleCredentialNotFound)
 			a.post(driver.Event{Kind: driver.EventSignInWithApple, Count: it.Count, Index: int(state)})
@@ -1555,6 +1649,8 @@ func (a *App) apply(b *driver.MountBatch) {
 		case driver.ItemIdleTime:
 			d, ok := a.idleTime()
 			a.post(driver.Event{Kind: driver.EventIdleTime, Count: it.Count, Duration: d, Finished: ok})
+		case driver.ItemWatchIdle:
+			a.watchIdle(it.Count, it.On, it.Time)
 		case driver.ItemSetLaunchAtLogin:
 			// Nothing answers it: the app asks afterwards.
 			a.answerer(it.Count)
@@ -1596,9 +1692,11 @@ func (a *App) apply(b *driver.MountBatch) {
 			// One context menu shows at a time, whichever surface asks.
 			if a.popupID != 0 {
 				a.postTo(a.popupTree, driver.Event{Kind: driver.EventMenuClosed, Count: a.popupID})
+			} else if a.popupView != 0 {
+				a.postTo(a.popupTree, driver.Event{Kind: driver.EventMenuClosed, ID: a.popupView})
 			}
 			a.popupMenu, a.PopupMenu = it.Menu(), menuItems(it.Menu())
-			a.PopupAt, a.popupID, a.popupTree = it.Point, it.Count, a.responseTree
+			a.PopupAt, a.popupID, a.popupView, a.popupTree = it.Point, it.Count, 0, a.responseTree
 			if a.target != nil {
 				a.target.popup = a.target.applying
 			}
@@ -1629,9 +1727,11 @@ func (a *App) apply(b *driver.MountBatch) {
 		case driver.ItemTrayMenu:
 			if a.popupID != 0 {
 				a.postTo(a.popupTree, driver.Event{Kind: driver.EventMenuClosed, Count: a.popupID})
+			} else if a.popupView != 0 {
+				a.postTo(a.popupTree, driver.Event{Kind: driver.EventMenuClosed, ID: a.popupView})
 			}
 			a.popupMenu, a.PopupMenu = it.Menu(), menuItems(it.Menu())
-			a.PopupAt, a.popupID, a.popupTree = core.Point{}, it.Count, a.responseTree
+			a.PopupAt, a.popupID, a.popupView, a.popupTree = core.Point{}, it.Count, 0, a.responseTree
 			if a.target != nil {
 				a.target.popup = a.target.applying
 			}
@@ -1790,6 +1890,7 @@ func (a *App) apply(b *driver.MountBatch) {
 		a.giveFocusBack(modalsClosed)
 	}
 	a.syncGPUViews(gpuConfigured, resized)
+	a.settleTables()
 	// When content shrinks or the viewport grows, pull an offset past the new end back after the batch's scroll commands keep the visible content in place.
 	for _, v := range resized {
 		if a.views[v.ID] != v {
@@ -1962,7 +2063,16 @@ func (a *App) canFocus(v *View) bool {
 	if v == nil || v.disabled(nil) {
 		return false
 	}
-	if v.Kind != KindInput && (a.env == nil || !a.env.FocusesViews() || !v.Props.FocusStop(v.Events)) {
+	switch {
+	case v.Kind == KindInput:
+	case a.env == nil || !a.env.FocusesViews():
+		return false
+	case v.Kind == KindWeb:
+		// The keyboard goes into its page.
+		if a.env.OS != core.OSMacOS && a.env.OS != core.OSWindows && a.env.OS != core.OSLinux {
+			return false
+		}
+	case !v.Props.FocusStop(v.Events):
 		return false
 	}
 	for p := v; p != nil; p = p.Parent {
@@ -2068,6 +2178,36 @@ func (a *App) signInWithApple(it *driver.MountItem) {
 		}
 	}
 	a.post(ev)
+}
+
+// signInWithGoogle records an ItemSignInWithGoogle and answers it as GoogleSignIn says, cancelled without it.
+func (a *App) signInWithGoogle(it *driver.MountItem) {
+	req := it.GoogleSignIn()
+	r := GoogleSignInRequest{
+		ServerClientID:             req.ServerClientID,
+		Nonce:                      req.Nonce,
+		FilterByAuthorizedAccounts: req.FilterByAuthorizedAccounts,
+		AutoSelectEnabled:          req.AutoSelectEnabled,
+		HostedDomainFilter:         req.HostedDomainFilter,
+	}
+	a.GoogleSignIns = append(a.GoogleSignIns, r)
+	ans := &driver.GoogleSignInAnswer{Error: driver.GoogleSignInCancelled}
+	if a.GoogleSignIn != nil {
+		c, err := a.GoogleSignIn(r)
+		var code core.GoogleSignInError
+		switch {
+		case err == nil:
+			cred := driver.GoogleCredential(c)
+			ans = &driver.GoogleSignInAnswer{Credential: &cred}
+		case errors.As(err, &code):
+			msg := strings.TrimPrefix(err.Error(), code.Error())
+			msg = strings.TrimPrefix(msg, ": ")
+			ans = &driver.GoogleSignInAnswer{Error: string(code), Message: msg}
+		default:
+			ans = &driver.GoogleSignInAnswer{Error: driver.GoogleSignInFailed, Message: err.Error()}
+		}
+	}
+	a.post(driver.Event{Kind: driver.EventSignInWithGoogle, Count: it.Count, Data: ans})
 }
 
 // webCookies answers an ItemWebCookies as a platform with a web view cookie store does: it sets cookies in WebCookies (or WebDataStores[r.DataStore]), lists those of them the filter picks and that have not expired at the clock's wall time, clears the store, or deletes a named store.
@@ -2264,7 +2404,13 @@ func (a *App) CloseGuide() {
 
 // takeNotification shows d, or keeps it pending for its At, replacing the one of its ID, shown or pending.
 func (a *App) takeNotification(d driver.Notification) {
-	n := core.Notification{ID: d.ID, Title: d.Title, Body: d.Body, Icon: driver.CloneImageSource(d.Icon), Image: driver.CloneImageSource(d.Image), Silent: d.Silent, Sound: core.NotificationSound(d.Sound), At: d.At, Repeat: core.NotificationRepeat(d.Repeat)}
+	n := core.Notification{ID: d.ID, Title: d.Title, Body: d.Body, Channel: core.NotificationChannel(d.Channel), Icon: driver.CloneImageSource(d.Icon), Image: driver.CloneImageSource(d.Image), Silent: d.Silent, Sound: core.NotificationSound(d.Sound), At: d.At, Repeat: core.NotificationRepeat(d.Repeat)}
+	if c := d.Conversation; c != nil {
+		n.Conversation = &core.NotificationConversation{User: c.User, Title: c.Title, GroupID: c.GroupID, GroupTitle: c.GroupTitle}
+		for _, m := range c.Messages {
+			n.Conversation.Messages = append(n.Conversation.Messages, core.NotificationMessage(m))
+		}
+	}
 	for _, action := range d.Actions {
 		n.Actions = append(n.Actions, core.NotificationAction(action))
 	}
@@ -2448,24 +2594,26 @@ func (a *App) copyAsUser(it *driver.MountItem) {
 // commitComposingOnEnd ends an active headless IME composition on v,
 // committing the composed text while v is editable and reporting OnChange
 // before OnCompositionChange{Composing:false}, matching native platforms.
+// With InlineComposition the text holds it and OnChange has heard it already.
 func (a *App) commitComposingOnEnd(v *View) {
 	if a.target != nil || v == nil || v.Composing == "" {
 		return
 	}
 	text := v.Composing
-	v.Composing = ""
-	if v.Kind == KindInput && !v.Input.Disabled && !v.Input.Readonly {
+	v.Composing, v.inText = "", driver.TextRange{}
+	if !a.inlineComposition && v.Kind == KindInput && !v.Input.Disabled && !v.Input.Readonly {
 		left, right := v.selected()
 		if add, ok := driver.LimitEdit(v.Text, driver.UTF16Len(v.Text[left:right]), text, v.Input.MaxLength); ok && add != "" {
 			next := v.Text[:left] + add + v.Text[right:]
 			caret := driver.UTF16Len(v.Text[:left] + add)
+			shown := v.Text
 			v.Text = next
 			v.Selection = driver.TextRange{Start: caret, End: caret}
 			a.edits[v.ID]++
 			count := a.edits[v.ID]
-			a.post(driver.Event{Kind: driver.EventChangeText, ID: v.ID, Text: next, Count: count})
+			a.post(driver.Event{Kind: driver.EventChangeText, ID: v.ID, Text: next, Count: count, Shown: &shown})
 			if v.Events.Has(driver.EventSelectionChange) {
-				a.post(driver.Event{Kind: driver.EventSelectionChange, ID: v.ID, Index: caret, Count: uint32(caret)})
+				a.post(driver.Event{Kind: driver.EventSelectionChange, ID: v.ID, Index: caret, Count: uint32(caret), Shown: &next})
 			}
 			a.syncInputContent(v)
 		}
@@ -2473,12 +2621,20 @@ func (a *App) commitComposingOnEnd(v *View) {
 	if v.Events.Has(driver.EventCompositionChange) {
 		a.post(driver.Event{Kind: driver.EventCompositionChange, ID: v.ID, Finished: true})
 	}
-	if it := v.held; it != nil {
-		v.held = nil
-		if a.edits[v.ID] <= it.Count {
-			v.setValue(it.Value)
-			a.syncInputContent(v)
-		}
+	a.setHeld(v)
+}
+
+// setHeld sets what the app set while v composed, the value and then the selection, unless the user edited the text since, as field.State has platforms do.
+func (a *App) setHeld(v *View) {
+	value, sel := v.held, v.heldSel
+	v.held, v.heldSel = nil, nil
+	if value != nil && a.edits[v.ID] <= value.Count {
+		v.setValue(value.Value)
+		a.syncInputContent(v)
+	}
+	if sel != nil && a.edits[v.ID] < sel.Count {
+		n := driver.UTF16Len(v.Text)
+		v.Selection = driver.TextRange{Start: min(max(sel.Selection.Start, 0), n), End: min(max(sel.Selection.End, 0), n)}
 	}
 }
 
@@ -2491,13 +2647,11 @@ func (a *App) commitComposition(v *View) {
 		a.commitComposingOnEnd(v)
 		return
 	}
-	v.Composing = ""
+	v.Composing, v.inText = "", driver.TextRange{}
 	if v.Events.Has(driver.EventCompositionChange) {
 		a.post(driver.Event{Kind: driver.EventCompositionChange, ID: v.ID, Finished: true})
 	}
-	v.setValue(v.held.Value)
-	v.held = nil
-	a.syncInputContent(v)
+	a.setHeld(v)
 }
 
 // insertText is ItemInsertText in headless mode: replaces v's current
@@ -2521,16 +2675,16 @@ func (a *App) insertText(v *View, text string) {
 		return
 	}
 	changed := edit.Value != v.Text
-	prevSel := v.Selection
+	prevSel, shown := v.Selection, v.Text
 	v.Text = edit.Value
 	v.Selection = driver.TextRange{Start: edit.Caret, End: edit.Caret}
 	if changed {
 		a.edits[v.ID]++
-		a.post(driver.Event{Kind: driver.EventChangeText, ID: v.ID, Text: edit.Value, Count: a.edits[v.ID]})
+		a.post(driver.Event{Kind: driver.EventChangeText, ID: v.ID, Text: edit.Value, Count: a.edits[v.ID], Shown: &shown})
 		a.syncInputContent(v)
 	}
 	if v.Selection != prevSel && v.Events.Has(driver.EventSelectionChange) {
-		a.post(driver.Event{Kind: driver.EventSelectionChange, ID: v.ID, Index: edit.Caret, Count: uint32(edit.Caret)})
+		a.post(driver.Event{Kind: driver.EventSelectionChange, ID: v.ID, Index: edit.Caret, Count: uint32(edit.Caret), Shown: &edit.Value})
 	}
 	if (changed || v.Selection != prevSel) && v.Focused && v.Events.Has(driver.EventCaretMove) && !a.noCaretMoves {
 		at, size := v.caret()
@@ -2540,8 +2694,8 @@ func (a *App) insertText(v *View, text string) {
 
 // inputEdits is the edit actions field v can take, as its EventContextMenu
 // reports them headless: Cut and Copy with a selection, Paste with text on
-// the test's clipboard and Select All with text. Headless fields keep no
-// history to undo.
+// the test's clipboard and Select All with text. Only a custom editor
+// supplies a history in headless mode.
 func (a *App) inputEdits(v *View) core.EditAction {
 	var acts core.EditAction
 	editable := !v.Input.Readonly && !v.Input.Disabled
@@ -2554,6 +2708,9 @@ func (a *App) inputEdits(v *View) core.EditAction {
 	if editable && a.Clipboard != "" {
 		acts |= core.EditPaste
 	}
+	if v.Focused {
+		acts |= v.history
+	}
 	if v.Text != "" {
 		acts |= core.EditSelectAll
 	}
@@ -2562,8 +2719,7 @@ func (a *App) inputEdits(v *View) core.EditAction {
 
 // editCommand is ItemEditCommand in headless mode: Cut and Copy move the
 // selection to the test's clipboard, Paste reports it as the user's paste
-// would, Select All selects the text; Undo and Redo do nothing, as
-// headless fields keep no history.
+// would, Select All selects the text and a document handles Undo and Redo.
 func (a *App) editCommand(v *View, act core.EditAction) {
 	if v == nil || v.Kind != KindInput || a.inputEdits(v)&act == 0 {
 		return
@@ -2571,6 +2727,8 @@ func (a *App) editCommand(v *View, act core.EditAction) {
 	r := v.Selection
 	start, end := driver.UTF16Offset(v.Text, min(r.Start, r.End)), driver.UTF16Offset(v.Text, max(r.Start, r.End))
 	switch act {
+	case core.EditUndo, core.EditRedo:
+		a.post(driver.Event{Kind: driver.EventEditAction, ID: v.ID, Count: uint32(act)})
 	case core.EditCut, core.EditCopy:
 		a.Clipboard = v.Text[start:end]
 		a.ClipboardChangeCount++
@@ -2792,7 +2950,8 @@ func (a *App) LayoutTree() *LayoutNode {
 }
 
 // Dump returns the visible views as an indented outline, for failure
-// messages and golden files.
+// messages and golden files. A masked input's text is a fixed run of
+// bullets; Find(selector).Text is what it holds.
 func (a *App) Dump() string {
 	var b strings.Builder
 	var walk func(*View, int)
@@ -2810,7 +2969,7 @@ func (a *App) Dump() string {
 			fmt.Fprintf(&b, " id=%s", v.Props.TestID)
 		}
 		if v.Kind == KindText || v.Kind == KindInput {
-			fmt.Fprintf(&b, " %q", v.Text)
+			fmt.Fprintf(&b, " %q", v.printedText())
 		}
 		b.WriteByte('\n')
 		for _, c := range v.Children {
@@ -2823,13 +2982,21 @@ func (a *App) Dump() string {
 	return b.String()
 }
 
+// printedText is v's text as Dump, traces and the agent print it: bullets for a masked input's.
+func (v *View) printedText() string {
+	if v.Kind == KindInput && v.Input.Masked {
+		return driver.MaskedText(v.Text)
+	}
+	return v.Text
+}
+
 // outlineName names v as Dump lists it: its kind, and its test ID or else its text.
 func (v *View) outlineName() string {
 	switch {
 	case v.Props.TestID != "":
 		return fmt.Sprintf("%s id=%s", v.Kind, v.Props.TestID)
 	case v.Text != "":
-		return fmt.Sprintf("%s %q", v.Kind, v.Text)
+		return fmt.Sprintf("%s %q", v.Kind, v.printedText())
 	}
 	return fmt.Sprint(v.Kind)
 }
@@ -2868,7 +3035,7 @@ func (v *View) pagePoint(p driver.Point) driver.Point {
 }
 
 func (v *View) localPoint(p driver.Point) driver.Point {
-	if parent := v.Parent; parent != nil {
+	if parent := v.placedIn(); parent != nil {
 		p = parent.localPoint(p)
 		p = parent.intoContent(p)
 	}
@@ -2927,7 +3094,7 @@ func (v *View) TabBadge(index int) core.TabBadge {
 	return badges.Items[index]
 }
 
-// Bounds is v's layout frame in surface points, as its ancestors and their scroll offsets place it, before transforms: what Ref.Bounds reports.
+// Bounds is v's layout frame in surface points, as its ancestors and their scroll offsets place it, before transforms: what Ref.Bounds reports, which leaves out where the system has a sheet.
 func (v *View) Bounds() core.Bounds { return v.surfaceFrame() }
 
 // WindowFrame returns v's bounding frame in window points, accounting for
@@ -2972,9 +3139,15 @@ func (v *View) localBoundsIn(ancestor *View) driver.Bounds {
 // surfaceFrame is v's frame in surface points, as its ancestors and their
 // scroll offsets place it; a modal's views are placed over the window.
 func (v *View) surfaceFrame() driver.Bounds {
-	b := v.placed()
+	laid := func(v *View) driver.Bounds {
+		if v.Kind == KindModal {
+			return v.Frame // the engine does not know where the system has a sheet
+		}
+		return v.placed()
+	}
+	b := laid(v)
 	for p := v.Parent; p != nil; p = p.Parent {
-		o := p.placed().Origin
+		o := laid(p).Origin
 		b.Origin.X += o.X - p.Offset.X
 		b.Origin.Y += o.Y - p.Offset.Y
 	}
@@ -3035,10 +3208,19 @@ func (v *View) zoomedFrame() driver.Bounds {
 	return b
 }
 
+// showsDrawn reports whether v shows the surface point at where a transform, its own or that of a view around it, draws it. It is false without one, where zoomedFrame says as much.
+func (v *View) showsDrawn(at driver.Point) bool {
+	moved := false
+	for p := v; p != nil && !moved; p = p.Parent {
+		moved = p.pointerMatrix() != driver.Identity3D
+	}
+	return moved && outsideBy(v.localPoint(at), driver.Bounds{Size: v.Frame.Size}) == (driver.Point{})
+}
+
 func (v *View) pageMatrix() driver.Matrix3D {
 	o := v.placed().Origin
 	m := driver.Translate3D(float64(o.X), float64(o.Y), 0).Mul(v.pointerMatrix())
-	if parent := v.Parent; parent != nil {
+	if parent := v.placedIn(); parent != nil {
 		m = parent.pageMatrix().Mul(parent.contentMatrix()).Mul(m)
 	}
 	return m

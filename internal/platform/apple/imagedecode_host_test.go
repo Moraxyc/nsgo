@@ -140,6 +140,15 @@ func TestAppleImageDecodeHostEndToEnd(t *testing.T) {
 	if topPx.R < 200 || topPx.B > 50 || botPx.B < 200 || botPx.R > 50 {
 		t.Fatalf("exif=6 top=%v bot=%v, want red top and blue bottom", topPx, botPx)
 	}
+	jf, err := core.DecodeImageFrames(ctx, rotJPG, core.DecodeImageOptions{})
+	if err != nil || jf.Width != 8 || jf.Height != 16 || len(jf.Delays) != 1 {
+		t.Fatalf("DecodeImageFrames(exif=6) = %+v, %v, want one frame of 8x16", jf, err)
+	}
+	for m, err := range jf.Frames {
+		if err != nil || !bytes.Equal(m.Pix, jd.Image.Pix) {
+			t.Fatalf("DecodeImageFrames(exif=6) gives another image than DecodeImage: %v", err)
+		}
+	}
 
 	// Animated GIF with sub-rect frame 0 reports full logical canvas.
 	pal := color.Palette{color.Transparent, color.RGBA{0, 0xff, 0, 0xff}}

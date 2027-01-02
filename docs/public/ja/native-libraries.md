@@ -7,7 +7,7 @@ order: 59
 
 purego でネイティブライブラリを読み込む Go パッケージは、ディレクトリに `nsgo-natives.yaml` を置いてそれを同梱します。アプリがパッケージをインポートすると、NSGo がファイルを検証、署名、パッケージ化します。アプリ作者は何もする必要がありません。
 
-macOS、Windows、Linux、Android arm64 向けのビルドでは cgo が既定で無効です。cgo が無効なターゲットでは、`nsgo build` と `nsgo check` は、アプリのモジュールからインポートするパッケージも含め、アプリのパッケージでの cgo の使用を拒否し、依存パッケージが cgo ファイルなしでビルドされる場合は警告し、動作しないことがわかっているスタブは拒否します。`nsgo add` も追加予定のパッケージとその依存パッケージを同様に検査します。cgo なしで SQLite を使うなら、`github.com/mattn/go-sqlite3` の代わりに `github.com/ncruces/go-sqlite3` を、GORM にはその `gormlite` ダイアレクターを使います。アプリが本当に cgo を必要とする場合（SQLCipher や C/Objective-C のバインディングなど）は、`nsgo.yaml` の [`build.cgo`](building/configuration.md#フラグタグリンカフラグ) でターゲットごとに有効にします。cgo ビルドがリンクする C の共有ライブラリを NSGo が自動でパッケージに入れることはありません。静的にリンクするか `nsgo-natives.yaml` で宣言し、Linux パッケージは `linux` に書きます。
+macOS、Windows、Linux、Android arm64 向けのビルドでは cgo が既定で無効です。cgo が無効なターゲットでは、`nsgo build` と `nsgo check` は、アプリのモジュールからインポートするパッケージも含め、アプリのパッケージでの cgo の使用を拒否し、依存パッケージが cgo ファイルなしでビルドされる場合は警告し、動作しないことがわかっているスタブは拒否します。`nsgo add` も追加予定のパッケージとその依存パッケージを同様に検査します。cgo なしで SQLite を使うなら、`github.com/mattn/go-sqlite3` の代わりに `github.com/ncruces/go-sqlite3` を、GORM にはその `gormlite` ダイアレクターを使います。アプリが本当に cgo を必要とする場合（SQLCipher や C/Objective-C のバインディングなど）は、`nsgo.yaml` の [`build.cgo`](building/configuration.md#フラグタグリンカフラグ) でターゲットごとに有効にします。cgo ビルドがリンクする C の共有ライブラリを NSGo が自動でパッケージに入れることはなく、未宣言の非システム共有ライブラリをバイナリがリンクしている場合は `nsgo build` と `nsgo package` がエラーで停止します。静的にリンクするか `nsgo-natives.yaml` で宣言し、Linux パッケージは `linux` に書きます。
 
 ## ライブラリの宣言
 

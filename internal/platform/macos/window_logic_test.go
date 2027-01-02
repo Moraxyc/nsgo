@@ -88,6 +88,7 @@ func TestWindowCommandLeavesBatchAndQueue(t *testing.T) {
 	plainBounds := &driver.WindowCommand{Action: driver.WindowSetFrame, Frame: driver.WindowFrame{Height: 300}}
 	maximize := &driver.WindowCommand{Action: driver.WindowSetMaximized, On: true}
 	fullScreen := &driver.WindowCommand{Action: driver.WindowSetFullScreen, On: true}
+	orderFront := &driver.WindowCommand{Action: driver.WindowOrderFront}
 
 	if !windowCommandLeavesBatch(animBounds, driver.SurfaceWindow) {
 		t.Fatal("animated WindowSetFrame on normal window must leave batch")
@@ -100,6 +101,12 @@ func TestWindowCommandLeavesBatchAndQueue(t *testing.T) {
 	}
 	if !windowCommandLeavesBatch(maximize, driver.SurfaceWindow) || !windowCommandLeavesBatch(fullScreen, driver.SurfaceWindow) {
 		t.Fatal("maximize and fullscreen commands must leave batch")
+	}
+	if !windowCommandLeavesBatch(orderFront, driver.SurfaceWindow) {
+		t.Fatal("WindowOrderFront on normal window must leave batch so deminiaturize: runs outside CATransaction")
+	}
+	if windowCommandLeavesBatch(orderFront, driver.SurfacePanel) {
+		t.Fatal("panel WindowOrderFront should stay in batch")
 	}
 
 	// Queue keeps executing command at front so nested commands stay ordered behind it.

@@ -4,7 +4,6 @@ package windows
 
 import (
 	"os"
-	"runtime"
 	"strconv"
 	"testing"
 	"time"
@@ -38,37 +37,21 @@ func TestPanelsFloatAboveTheOrdinaryWindows(t *testing.T) {
 			cx.OpenPanel(core.PanelOptions{Width: 200, Height: 160, NoActivate: true}, blank),
 		}
 	})
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(app, Options{Title: title, Width: 240, Height: 160, Hidden: true})
-	}()
-	root := waitForWindow(t, title, done)
+	rt := startRunThread(t, app, Options{Title: title, Width: 240, Height: 160, Hidden: true})
+	root := waitForWindow(t, title, rt.done)
 	if root == 0 {
 		return
 	}
-	// The shell lists the window as soon as it is created, which is a moment
-	// before the platform registers it for the loop.
-	for deadline := time.Now().Add(3 * time.Second); windows[root] == nil; time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the root did not reach the loop")
-		}
-	}
+	rt.setHWND(root)
 	var appCx *core.Scope
 	select {
 	case appCx = <-appScopes:
+	case <-rt.done:
+		t.Fatal("the app exited before starting")
 	case <-time.After(5 * time.Second):
 		t.Fatal("the app did not start")
 	}
-	t.Cleanup(func() {
-		appCx.Post(appCx.Quit)
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Error("the app did not close")
-		}
-	})
+	rt.setCloser(func() { appCx.Post(appCx.Quit) })
 	var panels []*core.Window
 	select {
 	case panels = <-opened:

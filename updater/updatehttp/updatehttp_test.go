@@ -175,3 +175,55 @@ func TestUseCarriesEveryRequestThroughTheAppsClient(t *testing.T) {
 		t.Error("Use(nil) kept the client")
 	}
 }
+
+// Parts of a file asked for at the same time come over a connection each, where HTTP/2, which the app's client speaks otherwise, would send them over one: some hosts limit the speed of each connection.
+func TestUseGivesPartsOfAFileConnectionsOfTheirOwn(t *testing.T) {
+	const n = 4
+	var mu sync.Mutex
+	conns := map[string]int{}
+	arrived := make(chan struct{}, 2*n)
+	release := make(chan struct{})
+	origin := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") == "" {
+			_, _ = io.WriteString(w, r.Proto)
+			return
+		}
+		mu.Lock()
+		conns[r.RemoteAddr]++
+		mu.Unlock()
+		arrived <- struct{}{}
+		<-release
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = io.WriteString(w, r.Proto)
+	}))
+	origin.EnableHTTP2 = true
+	origin.StartTLS()
+	defer origin.Close()
+	updatehttp.Use(origin.Client())
+	t.Cleanup(func() { updatehttp.Use(nil) })
+	get := driver.UpdateHTTP()
+
+	var whole strings.Builder
+	if _, _, err := get(t.Context(), origin.URL, nil, &whole, nil); err != nil || whole.String() != "HTTP/2.0" {
+		t.Fatalf("a whole file came over %q, %v, want the client's HTTP/2.0", whole.String(), err)
+	}
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Go(func() {
+			var part strings.Builder
+			status, _, err := get(t.Context(), origin.URL, map[string][]string{"Range": {"bytes=0-1"}}, &part, nil)
+			if err != nil || status != http.StatusPartialContent || part.String() != "HTTP/1.1" {
+				t.Errorf("part %d: %d %q, %v", i, status, part.String(), err)
+				arrived <- struct{}{}
+			}
+		})
+	}
+	for range n {
+		<-arrived
+	}
+	close(release)
+	wg.Wait()
+	if len(conns) != n {
+		t.Errorf("%d requests at once came over %d connections: %v", n, len(conns), conns)
+	}
+}

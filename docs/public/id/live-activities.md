@@ -13,6 +13,7 @@ Live Activity mengikuti sesuatu yang sedang terjadi, seperti pengiriman atau tim
 live_activities:
   enabled: true
   # frequent_updates: true   # iOS: more updates than the system's budget, as the user allows
+  # push: false              # iOS: only the app updates its activities, no server does, so nsgo sign leaves the push capability out
 ```
 
 ## Memulai, memperbarui, dan mengakhiri
@@ -38,7 +39,7 @@ a.End(nil, widget.DismissAt(time.Now().Add(2*time.Hour)))
 
 ## Yang ditampilkan
 
-Kedua platform menampilkan judul, isi, status atau timer, kemajuan, hingga tiga aksi, dan warna aksen. Di iOS, view dari `widget` bisa menggantikan bagian Layar Kunci dan Dynamic Island:
+Kedua platform menampilkan judul, isi, status atau timer, kemajuan, hingga tiga aksi, dan warna aksen. Android menampilkan ikon aplikasi sebagai ganti `Symbol`, dan tanpa ikon pada aksi. Di iOS, view dari `widget` bisa menggantikan bagian Layar Kunci dan Dynamic Island:
 
 ```go
 widget.ActivityContent{

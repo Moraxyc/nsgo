@@ -16,6 +16,8 @@ import (
 	"github.com/ebitengine/purego/objc"
 
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
+	"github.com/nsgo-dev/nsgo/internal/driver"
 	"github.com/nsgo-dev/nsgo/internal/platform/apple"
 )
 
@@ -78,6 +80,118 @@ func TestTerminateAsksTheAppAndReturnsFromRun(t *testing.T) {
 	if got := requests.Load(); got != 2 {
 		t.Errorf("the app heard %d quit requests, want 2", got)
 	}
+	if got := quits.Load(); got != 1 {
+		t.Errorf("OnQuit ran %d times, want 1", got)
+	}
+}
+
+// TestQuitWithOpenAlertReturnsFromRun quits an app while an alert is open,
+// as a sheet attached to its main window or as a standalone modal alert:
+// the alert's modal session must end with the app, or Run never returns and
+// the process stays alive with no window.
+func TestQuitWithOpenAlertReturnsFromRun(t *testing.T) {
+	const modeEnv = "NSGO_TEST_QUIT_ALERT"
+	mode := os.Getenv(modeEnv)
+	if mode == "" {
+		for _, m := range []string{"RequestQuit", "Quit", "RequestRestart", "RequestQuitStandalone"} {
+			t.Run(m, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+				defer cancel()
+				cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v")
+				cmd.Env = append(os.Environ(), modeEnv+"="+m, "HOME="+t.TempDir())
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("%v\n%s", err, out)
+				}
+			})
+		}
+		return
+	}
+	t.Setenv("HOME", t.TempDir())
+	cxReady := make(chan *core.Scope, 1)
+	var quits atomic.Int32
+	app := core.AppRoot(func(cx *core.Scope) {
+		cx.SetShutdownMode(core.ShutdownOnExplicit)
+		cx.OnQuit(func(context.Context) { quits.Add(1) })
+		cx.OpenWindow(core.WindowOptions{Title: "Alert quit", Width: 220, Height: 120}, func(*core.Scope) core.Node {
+			return core.Text{Content: "Hello"}
+		})
+		cxReady <- cx
+	})
+	go func() {
+		cx := <-cxReady
+		var s *surface
+		deadline := time.Now().Add(5 * time.Second)
+		for s == nil {
+			apple.OnMain(func() {
+				for surf := range surfaces {
+					if surf.kind == driver.SurfaceWindow && surf.window != 0 && objc.Send[bool](surf.window, sel("isVisible")) {
+						s = surf
+						break
+					}
+				}
+			})
+			barrier := make(chan struct{})
+			apple.OnMain(func() { close(barrier) })
+			<-barrier
+			if s == nil {
+				if time.Now().After(deadline) {
+					panic("main window never became visible")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
+		standalone := mode == "RequestQuitStandalone"
+		if standalone {
+			apple.OnMain(func() {
+				own.alert(&driver.AlertConfig{ID: 1, Title: "Open", Actions: []driver.AlertAction{{Label: "OK"}}})
+				// A queued standalone alert must not open once the app quits.
+				own.alert(&driver.AlertConfig{ID: 2, Title: "Queued", Actions: []driver.AlertAction{{Label: "OK"}}})
+			})
+		} else {
+			apple.OnMain(func() {
+				s.alert(&driver.AlertConfig{ID: 1, Title: "Open", Actions: []driver.AlertAction{{Label: "OK"}}})
+			})
+		}
+		for {
+			var shown bool
+			barrier := make(chan struct{})
+			apple.OnMain(func() {
+				defer close(barrier)
+				if standalone {
+					modal := nsApp().Send(sel("modalWindow"))
+					for _, alert := range own.alerts {
+						if alert.alert.Send(sel("window")) == modal && objc.Send[bool](modal, sel("isVisible")) {
+							shown = true
+							break
+						}
+					}
+				} else {
+					shown = s.window != 0 && s.window.Send(sel("attachedSheet")) != 0
+				}
+			})
+			<-barrier
+			if shown {
+				break
+			}
+			if time.Now().After(deadline) {
+				panic("alert never showed")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		switch mode {
+		case "RequestQuit", "RequestQuitStandalone":
+			cx.Post(func() { desktop.RequestQuit(cx) })
+		case "Quit":
+			cx.Post(cx.Quit)
+		case "RequestRestart":
+			cx.Post(func() { desktop.RequestRestart(cx) })
+		}
+	}()
+	watchdog := time.AfterFunc(10*time.Second, func() {
+		panic("Run did not return after quitting with an open alert")
+	})
+	defer watchdog.Stop()
+	onMain(func() { Run(app, Options{Title: "Alert quit", HideDock: true}) })
 	if got := quits.Load(); got != 1 {
 		t.Errorf("OnQuit ran %d times, want 1", got)
 	}

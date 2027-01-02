@@ -46,6 +46,8 @@ type TextStyleKey struct {
 	BaselineShift       Points
 	Align               TextAlign
 	Indent              Points
+	LineBreak           LineBreak
+	WritingMode         WritingMode
 	RTL                 bool
 	Decoration          TextDecoration
 	DecorationStyle     TextDecorationStyle
@@ -376,6 +378,8 @@ func TextStyleKeyOf(s TextStyle) TextStyleKey {
 		BaselineShift:       s.BaselineShift,
 		Align:               s.Align,
 		Indent:              s.Indent,
+		LineBreak:           s.LineBreak,
+		WritingMode:         s.WritingMode,
 		RTL:                 s.RTL,
 		Decoration:          s.Decoration,
 		DecorationStyle:     s.DecorationStyle,
@@ -390,7 +394,7 @@ func TextStyleKeyOf(s TextStyle) TextStyleKey {
 // Equal reports whether a and b are identical resolved text styles.
 func (a TextStyle) Equal(b TextStyle) bool {
 	return a.Font.Equal(b.Font) && a.Color == b.Color && a.LineHeight == b.LineHeight &&
-		a.LetterSpacing == b.LetterSpacing && a.BaselineShift == b.BaselineShift && a.Align == b.Align && a.Indent == b.Indent && a.RTL == b.RTL &&
+		a.LetterSpacing == b.LetterSpacing && a.BaselineShift == b.BaselineShift && a.Align == b.Align && a.Indent == b.Indent && a.LineBreak == b.LineBreak && a.WritingMode == b.WritingMode && a.RTL == b.RTL &&
 		a.Decoration == b.Decoration && a.DecorationStyle == b.DecorationStyle &&
 		a.DecorationColor == b.DecorationColor && a.DecorationThickness == b.DecorationThickness &&
 		a.UnderlineOffset == b.UnderlineOffset && a.Transform == b.Transform && a.Antialiased == b.Antialiased

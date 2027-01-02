@@ -1,6 +1,5 @@
 package dev.oneo.nsgo;
 
-import android.app.Activity;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -59,21 +58,6 @@ final class VoiceSession {
 
     private static final Object LOCK = new Object();
     private static Duplex activeSession;
-    private static final ArrayList<PendingOpen> pendingOpens = new ArrayList<>();
-    private static boolean askingPermission;
-
-    private static final class PendingOpen {
-        final Context context;
-        final NsgoEngine owner;
-        final JSONObject cmd;
-
-        PendingOpen(Context context, NsgoEngine owner, JSONObject cmd) {
-            this.context = context;
-            this.owner = owner;
-            this.cmd = cmd;
-        }
-    }
-
     static boolean active(NsgoEngine owner) {
         synchronized (LOCK) {
             return activeSession != null && activeSession.owner == owner && activeSession.running;
@@ -132,28 +116,10 @@ final class VoiceSession {
         }
     }
 
-    /** Called by NsgoView when the RECORD_AUDIO prompt for PERMISSION_REQUEST finishes. */
-    static void permissionResult(boolean granted) {
-        ArrayList<PendingOpen> waiting;
-        synchronized (LOCK) {
-            askingPermission = false;
-            waiting = new ArrayList<>(pendingOpens);
-            pendingOpens.clear();
-        }
-        for (PendingOpen p : waiting) {
-            if (!granted) {
-                sendControl(p.owner, controlJson("opened", p.cmd.optLong("id")).put("error", "denied"));
-            } else {
-                openWithPermission(p.context, p.owner, p.cmd);
-            }
-        }
-    }
-
     /** Releases any voice session owned by an ending Go process. */
     static void ownerEnded(NsgoEngine owner) {
         Duplex toClose = null;
         synchronized (LOCK) {
-            pendingOpens.removeIf(p -> p.owner == owner);
             if (activeSession != null && activeSession.owner == owner) {
                 toClose = activeSession;
                 activeSession = null;
@@ -171,23 +137,21 @@ final class VoiceSession {
             return;
         }
         new Handler(Looper.getMainLooper()).post(() -> {
-            Activity act = owner.currentActivityFor(0);
-            if (act == null || act.isFinishing() || act.isDestroyed()) {
+            boolean asking = owner.services.ask(PERMISSION_REQUEST, new String[]{RecordingService.PERMISSION}, answered -> {
+                if (RecordingService.granted(appContext)) {
+                    openWithPermission(appContext, owner, cmd);
+                } else if (answered) {
+                    sendControl(owner, controlJson("opened", id).put("error", "denied"));
+                } else {
+                    sendControl(owner, controlJson("opened", id)
+                            .put("error", "unavailable")
+                            .put("detail", "the activity went before the user answered"));
+                }
+            });
+            if (!asking) {
                 sendControl(owner, controlJson("opened", id)
                         .put("error", "unavailable")
                         .put("detail", "no visible activity to request microphone permission"));
-                return;
-            }
-            boolean shouldAsk = false;
-            synchronized (LOCK) {
-                pendingOpens.add(new PendingOpen(appContext, owner, cmd));
-                if (!askingPermission) {
-                    askingPermission = true;
-                    shouldAsk = true;
-                }
-            }
-            if (shouldAsk) {
-                act.requestPermissions(new String[]{RecordingService.PERMISSION}, PERMISSION_REQUEST);
             }
         });
     }
@@ -545,7 +509,7 @@ final class VoiceSession {
                 }
                 Audio.acquireCommunicationMode(context);
                 holdsCommMode = true;
-                applyRoute(route);
+                CallRoute.setCall(context, this, route);
                 requestFocus();
                 registerObservers();
                 running = true;
@@ -598,6 +562,7 @@ final class VoiceSession {
                 }
                 unregisterObservers();
                 abandonFocus();
+                CallRoute.endCall(context, this);
                 if (holdsCommMode) {
                     Audio.releaseCommunicationMode(context);
                     holdsCommMode = false;
@@ -863,52 +828,11 @@ final class VoiceSession {
             }
         }
 
-        @SuppressWarnings("deprecation")
+        /** Before the call starts, and while it is paused, the route only waits for start. */
         String applyRoute(int newRoute) {
-            this.route = newRoute;
-            AudioManager am = context.getSystemService(AudioManager.class);
-            if (am == null) return "AudioManager unavailable";
-            try {
-                if (Build.VERSION.SDK_INT >= 31) {
-                    if (newRoute == Audio.ROUTE_DEFAULT) {
-                        am.clearCommunicationDevice();
-                        return "";
-                    }
-                    int wantType = AudioDeviceInfo.TYPE_BUILTIN_SPEAKER;
-                    if (newRoute == Audio.ROUTE_EARPIECE) {
-                        wantType = AudioDeviceInfo.TYPE_BUILTIN_EARPIECE;
-                    } else if (newRoute == Audio.ROUTE_BLUETOOTH) {
-                        wantType = AudioDeviceInfo.TYPE_BLUETOOTH_SCO;
-                    }
-                    for (AudioDeviceInfo dev : am.getAvailableCommunicationDevices()) {
-                        int t = dev.getType();
-                        if (t == wantType || (newRoute == Audio.ROUTE_BLUETOOTH && t == AudioDeviceInfo.TYPE_BLE_HEADSET)) {
-                            am.setCommunicationDevice(dev);
-                            return "";
-                        }
-                    }
-                    return "";
-                }
-                if (newRoute == Audio.ROUTE_SPEAKER) {
-                    am.stopBluetoothSco();
-                    am.setBluetoothScoOn(false);
-                    am.setSpeakerphoneOn(true);
-                } else if (newRoute == Audio.ROUTE_EARPIECE) {
-                    am.stopBluetoothSco();
-                    am.setBluetoothScoOn(false);
-                    am.setSpeakerphoneOn(false);
-                } else if (newRoute == Audio.ROUTE_BLUETOOTH) {
-                    am.setSpeakerphoneOn(false);
-                    am.startBluetoothSco();
-                    am.setBluetoothScoOn(true);
-                } else {
-                    am.stopBluetoothSco();
-                    am.setBluetoothScoOn(false);
-                    am.setSpeakerphoneOn(false);
-                }
-                return "";
-            } catch (RuntimeException e) {
-                return String.valueOf(e.getMessage());
+            synchronized (stateLock) {
+                route = newRoute;
+                return running ? CallRoute.setCall(context, this, newRoute) : "";
             }
         }
 

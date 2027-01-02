@@ -47,6 +47,12 @@ func TestDefaultPolicyLeavesUnmarkedPackagesToTheirManager(t *testing.T) {
 		{"unknown owned by dpkg", updater.Origin{Manager: "dpkg", Package: "hello", Direct: true}, updater.ActionNone},
 		{"Windows setup", setupCopy, updater.ActionPackage},
 		{"Windows setup, read-only", updater.Origin{Kind: updater.OriginPackage, Manager: "setup", Package: "dev.nsgo.hello", Direct: true}, updater.ActionPage},
+		{"winget's setup", updater.Origin{Kind: updater.OriginPackage, Manager: "winget", Package: "Example.Hello", Direct: true, Writable: true}, updater.ActionPackage},
+		{"winget's setup, read-only", updater.Origin{Kind: updater.OriginPackage, Manager: "winget", Package: "Example.Hello", Direct: true}, updater.ActionPage},
+		{"winget's portable package", updater.Origin{Kind: updater.OriginPackage, Manager: "winget", Package: "Example.Hello", Writable: true}, updater.ActionNone},
+		{"Scoop", updater.Origin{Kind: updater.OriginPackage, Manager: "Scoop", Package: "hello", Writable: true}, updater.ActionNone},
+		{"MSIX", updater.Origin{Kind: updater.OriginPackage, Manager: "MSIX", Package: "Example.Hello_8wekyb3d8bbwe"}, updater.ActionNone},
+		{"Homebrew cask", updater.Origin{Kind: updater.OriginBundle, Manager: "Homebrew", Package: "hello", Writable: true, Path: "/Applications/Hello.app"}, updater.ActionReplace},
 		{"writable portable", portable, updater.ActionReplace},
 		{"read-only portable", roPortable, updater.ActionPage},
 	} {

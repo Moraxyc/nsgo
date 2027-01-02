@@ -23,7 +23,7 @@ curl -fsSL https://github.com/me/hello/releases/latest/download/install.sh | sh 
 irm https://github.com/me/hello/releases/latest/download/install.ps1 | iex         # Windows
 ```
 
-Betikler sağlama toplamlarını denetler, ardından disk görüntüsünü, Linux paket yöneticisini veya sessiz Windows yükleyicisini kullanır. `HELLO_VERSION=1.1.0` (uygulamanızın adı büyük harflerle) bir sürüm seçer.
+Betikler sağlama toplamlarını denetler, ardından disk görüntüsünü, Linux paket yöneticisini veya sessiz Windows yükleyicisini kullanır. `HELLO_VERSION=1.1.0` (uygulamanızın adı büyük harflerle) bir sürüm seçer. Betikler `build.targets` içindeki tüm masaüstü sistemlerini kapsar; birkaç makine `-target` ile bunların birer bölümünü derliyorsa herhangi birinin betiklerini yüklemek yeterlidir.
 
 ## itch.io'da yayınlamak
 
@@ -168,7 +168,7 @@ Kanal, uygulamayı kimin güncelleyeceğine karar verir. `-channel`, `updates.ch
 | `steam` | Steam | Steam günceller ([depolar](stores.md#steam-depoları)) |
 | `none` | Linux dağıtımları ve yeniden paketleyiciler | Hiçbir şey |
 
-Doğrudan bir derlemeyi asla bir mağazaya yüklemeyin. Doğrudan sürümler ayrıca `dist/releases` içine bir Homebrew cask'ı ve bir winget manifesti yazar. Bir mağaza, Flatpak, Nix veya TestFlight tarafından kurulan bir uygulama güncellemeleri ona bırakır.
+Doğrudan bir derlemeyi asla bir mağazaya yüklemeyin. Doğrudan sürümler ayrıca `dist/releases` içine bir Homebrew cask'ı ve bir winget manifesti yazar. Bir mağaza, Flatpak, Nix, Scoop veya TestFlight tarafından kurulan bir uygulama güncellemeleri ona bırakır.
 
 ### Linux kopyaları
 
@@ -200,11 +200,12 @@ Windows'ta kurulumun yüklediği klasördeki kopya, bir sonraki sürümün kurul
 
 | Kopya | Varsayılan olarak |
 | --- | --- |
-| Kurulumla yüklenen | Bir sonraki kurulumu çalıştırır |
+| Kullanıcının veya winget'in çalıştırdığı kurulumla yüklenen | Bir sonraki kurulumu çalıştırır |
 | Kullanıcının yazabildiği bir klasördeki taşınabilir dosya | Kendini değiştirir, eskisini bir sonraki açılışa kadar `<name>.exe.old` olarak tutar |
 | Kullanıcının yazamadığı bir klasördeki herhangi biri | Sürümün sayfasını sunar |
+| Scoop veya bir MSIX paketiyle ya da winget tarafından taşınabilir paket olarak yüklenen | Güncellemeleri onlara bırakır |
 
-Taşınabilir dosya lisans bildirimlerini kendi içinde taşır, bu yüzden paketinde başka bir şey olmamalıdır: kaynak, kitaplık, komut ya da `windows.command_line` olmaz. `updater.Origin` kurulumu `Manager: "setup"`, taşınabilir kopyayı `OriginPortable` olarak bildirir ve aynı `Policy` karar verir.
+Taşınabilir dosya lisans bildirimlerini kendi içinde taşır, bu yüzden paketinde başka bir şey olmamalıdır: kaynak, kitaplık, komut ya da `windows.command_line` olmaz. `updater.Origin` kurulumu `Manager: "setup"`, taşınabilir kopyayı `OriginPortable` olarak bildirir ve aynı `Policy` karar verir. NSGo'nun yazdığı manifest kurulumu çalıştırdıysa veya winget taşınabilir bir paket yüklediyse `Manager` `"winget"`, Scoop ve MSIX kopyalarında `"Scoop"` ve `"MSIX"` olur. macOS'ta bir Homebrew cask'ının yüklediği uygulama, `Manager: "Homebrew"` olan bir `OriginBundle`'dır ve cask `auto_updates true` belirttiği için diğerleri gibi kendini değiştirir.
 
 ### Uygulamadan denetlemek
 
@@ -238,7 +239,7 @@ updater.Find(cx, false, func(u updater.Update) {
 })
 ```
 
-- `Find` için `true`, aşamalı dağıtımlar dahil otomatik denetimler gibi denetler.
+- `Find` için `true`, aşamalı dağıtımlar dahil otomatik denetimler gibi denetler. Kullanıcının NSGo penceresinde atladığı sürümü de bulur: `updater.Status(cx).Skipped` için bildirim göstermeyin.
 - Her sürümün `Notes` alanı, uygulamanın gösterdiği dilde, yoksa varsayılan Markdown notlardır. Manifestin yanındaki bir dosyada tutulan notların `Markdown` alanı, `updater.LoadNotes(cx, r.Notes, func(markdown string, err error) {…})` onları okuyana dek boştur. Onları `ui.TextView{Markdown: markdown}` ile gösterin.
 - `updater.Status(cx)`, güncelleme hazır olana (`PhaseReady`) kadar indirmeyi (`Phase`, `Loaded`, `Total`) izler.
 - `Install` hemen kurar ve yeniden başlatır. `InstallOnQuit` Linux, Windows ve macOS'ta uygulama kapanırken kurar; Android'in yükleyicisi kullanıcıya sorar, orada `Install` kullanın.

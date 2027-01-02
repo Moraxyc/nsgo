@@ -542,10 +542,10 @@ type KeyframeAnimation struct {
 	Easing     Curve
 	Iterations int
 	// FrameRate is how many times a second the animation updates its view at
-	// most; 0 runs at the display's rate. Android, Windows and Linux hold it
-	// to that. On macOS, iOS and tvOS it is a preference, which Core Animation
-	// may ignore while anything uncapped moves beside it. It has no effect in
-	// browsers, in mini programs or on watchOS.
+	// most; 0 runs at the display's rate. Android, Windows, Linux and watchOS
+	// hold it to that. On macOS, iOS and tvOS it is a preference, which Core
+	// Animation may ignore while anything uncapped moves beside it. It has no
+	// effect in browsers or mini programs.
 	FrameRate float64
 	Fill      KeyframeFill
 }
@@ -662,11 +662,17 @@ func (p *KeyframePacer) Step(a KeyframeAnimation, elapsed time.Duration) (due, r
 // At samples a at p's last paced step when a is rate-capped and p has
 // sampled a frame, or at time.Since(start) otherwise.
 func (p *KeyframePacer) At(a KeyframeAnimation, start time.Time) (Keyframe, bool) {
+	return p.AtElapsed(a, time.Since(start))
+}
+
+// AtElapsed samples a at p's last paced step when a is rate-capped and p has
+// sampled a frame, or at elapsed otherwise.
+func (p *KeyframePacer) AtElapsed(a KeyframeAnimation, elapsed time.Duration) (Keyframe, bool) {
 	rate := KeyframeRate(a)
 	if rate > 0 && rate < 1e6 && p.sampled {
 		return a.At(p.elapsed)
 	}
-	return a.At(time.Since(start))
+	return a.At(elapsed)
 }
 
 // KeyframeGate stops a view's keyframes under reduced motion for backends whose animations the platform runs: when the setting turns off again an endless one resumes, and a finite one is over, at what its fill holds then, instead of playing late.

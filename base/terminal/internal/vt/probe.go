@@ -2,6 +2,7 @@ package vt
 
 import (
 	"bytes"
+	"encoding/base64"
 	"fmt"
 	"strconv"
 	"unsafe"
@@ -66,10 +67,16 @@ const (
 
 const maxProbeControl = 4096
 
+// maxFilePayload bounds the base64 of a file's path, which Windows limits to
+// 32,767 UTF-16 units.
+const maxFilePayload = 128 << 10
+
 const (
 	csiStart uint8 = iota
 	csiPrivate
 	csiIgnore
+	csiNumber    // the digits of a first number
+	csiNumberEnd // the semicolon after them
 )
 
 const (
@@ -97,17 +104,22 @@ const (
 	scanOSC22
 	scanPicture  // a Sixel or iTerm2 picture is complete
 	scanGraphics // XTSMGRAPHICS
+	scanMoveRows // the final byte of IL, DL, SU, SD or RI
+	scanScroll   // what else may scroll besides plain output: IND, NEL, REP, a graphics command, or a line feed within a sequence
+	scanFile     // a graphics command ends whose file Effects.AllowFile allows
 )
 
 func (t *Terminal) resetScan() {
 	t.scan, t.scanCtrl, t.scanAbandoned, t.activeProbe = scanGround, nil, false, nil
+	t.pendingProbe = probeDecision{}
 	t.csiState, t.csiParam, t.csiHasParam, t.csiMouseMode = csiStart, 0, false, false
 	t.oscState, t.oscLen = oscStart, 0
 	t.pic = picture{next: t.pic.next}
+	t.checkMargins = false
 }
 
 // writeVT feeds p to libghostty-vt while observing Kitty graphics a=q probes,
-// mouse tracking mode transitions, RIS resets, OSC 22 pointer shapes, and the
+// output that moves rows of the screen (see rowmove.go), mouse tracking mode transitions, RIS resets, OSC 22 pointer shapes, and the
 // pictures the library does not know (see pictures.go).
 // When a handled probe ends (at the ESC or 8-bit ST byte that triggers
 // Ghostty's apc_end), bytes before it are fed with activeProbe nil, then that
@@ -118,22 +130,37 @@ func (t *Terminal) writeVT(p []byte) {
 	for i := 0; i < len(p); {
 		if t.scan == scanGround {
 			j := bytes.IndexByte(p[i:], 0x1b)
+			end := i + j
+			if j < 0 {
+				end = len(p)
+			}
+			if end > i && t.losesRows() {
+				if i > flushed {
+					t.vtWrite(p[flushed:i])
+				}
+				chunk := p[i:end]
+				t.scroll(chunk, func() { t.vtWrite(chunk) })
+				flushed = end
+			}
 			if j < 0 {
 				break
 			}
-			i += j + 1
+			i = end + 1
 			t.scan = scanEsc
 			continue
 		}
-		ev, d := t.observe(p[i])
+		t.scanFinal = t.scan
+		ev := t.observe(p[i])
 		switch ev {
 		case scanProbeEnd:
 			if t.effects.WritePTY != nil {
 				if i > flushed {
 					t.vtWrite(p[flushed:i])
 				}
-				t.writeProbeEnd(p[i:i+1], d)
+				t.writeProbeEnd(p[i : i+1])
 				flushed = i + 1
+			} else {
+				t.pendingProbe = probeDecision{}
 			}
 		case scanFeatureQuery:
 			if i > flushed {
@@ -148,9 +175,22 @@ func (t *Terminal) writeVT(p []byte) {
 				t.vtWrite([]byte{0x18})
 			}
 			flushed = i + 1
-			if t.effects.WritePTY != nil && len(d.reply) > 0 {
-				t.effects.WritePTY(d.reply)
+			reply := t.pendingProbe.reply
+			t.pendingProbe = probeDecision{}
+			if t.effects.WritePTY != nil && len(reply) > 0 {
+				t.effects.WritePTY(reply)
 			}
+		case scanFile:
+			if i > flushed {
+				t.vtWrite(p[flushed:i])
+			}
+			one := p[i : i+1]
+			t.scroll(nil, func() {
+				t.setFileMediums(true)
+				t.vtWrite(one)
+				t.setFileMediums(false)
+			})
+			flushed = i + 1
 		case scanMouseMode:
 			t.vtWrite(p[flushed : i+1])
 			flushed = i + 1
@@ -160,14 +200,37 @@ func (t *Terminal) writeVT(p []byte) {
 			flushed = i + 1
 			t.resetMouseShape()
 			t.pic = picture{next: t.pic.next}
+			t.resetMargins()
 		case scanPicture:
 			t.vtWrite(p[flushed : i+1])
 			flushed = i + 1
-			t.showPicture()
+			t.scroll(nil, t.showPicture)
 		case scanGraphics:
 			t.vtWrite(p[flushed : i+1])
 			flushed = i + 1
 			t.answerGraphics(t.csiParams[0])
+		case scanMoveRows:
+			if t.tracked == 0 || t.effects.MoveRows == nil {
+				break
+			}
+			if i > flushed {
+				t.vtWrite(p[flushed:i])
+				flushed = i
+			}
+			if m, moves := t.rowMove(p[i]); moves && !t.AltScreen() {
+				one := p[i : i+1]
+				t.effects.MoveRows(m, func() { t.vtWrite(one) })
+				flushed = i + 1
+			}
+		case scanScroll:
+			if t.losesRows() {
+				if i > flushed {
+					t.vtWrite(p[flushed:i])
+				}
+				one := p[i : i+1]
+				t.scroll(nil, func() { t.vtWrite(one) })
+				flushed = i + 1
+			}
 		case scanOSC22:
 			before := t.rawMouseShape()
 			t.vtWrite(p[flushed : i+1])
@@ -175,6 +238,18 @@ func (t *Terminal) writeVT(p []byte) {
 			t.applyOSC22(before)
 		}
 		i++
+		if t.checkMargins && t.scan == scanGround {
+			t.checkMargins = false
+			if i > flushed {
+				t.vtWrite(p[flushed:i])
+				flushed = i
+			}
+			// They are read once the primary screen, whose rows are tracked,
+			// shows, and not each time a program sets them on the other.
+			if t.marginsStale && !t.AltScreen() {
+				t.readMargins()
+			}
+		}
 	}
 	if flushed < len(p) {
 		t.vtWrite(p[flushed:])
@@ -185,14 +260,20 @@ func (t *Terminal) vtWrite(p []byte) {
 	call(fnTerminalVTWrite, t.h, uintptr(unsafe.Pointer(&p[0])), uintptr(len(p)))
 }
 
-func (t *Terminal) writeProbeEnd(b []byte, d probeDecision) {
-	t.activeProbe = &d
-	defer func() { t.activeProbe = nil }()
+func (t *Terminal) writeProbeEnd(b []byte) {
+	t.activeProbe = &t.pendingProbe
+	defer func() {
+		t.activeProbe = nil
+		t.pendingProbe = probeDecision{}
+	}()
 	t.vtWrite(b)
 }
 
-func (t *Terminal) observe(b byte) (scanEvent, probeDecision) {
+func (t *Terminal) observe(b byte) scanEvent {
 	abort := b == 0x18 || b == 0x1a // CAN, SUB end a sequence
+	if b >= '\n' && b <= '\f' && (t.scan == scanEsc || t.scan == scanEscIntermediate || t.scan == scanCSI) {
+		return scanScroll // it takes effect, and the sequence goes on
+	}
 	switch t.scan {
 	case scanGround:
 		if b == 0x1b {
@@ -202,13 +283,21 @@ func (t *Terminal) observe(b byte) (scanEvent, probeDecision) {
 		if t.pic.ending {
 			if b == '\\' {
 				t.scan = scanGround
-				return scanPicture, probeDecision{}
+				return scanPicture
 			}
 			t.pic.drop()
 		}
 		if b == 'c' {
 			t.scan = scanGround
-			return scanReset, probeDecision{}
+			return scanReset
+		}
+		if b == 'M' {
+			t.scan = scanGround
+			return scanMoveRows
+		}
+		if b == 'D' || b == 'E' {
+			t.scan = scanGround
+			return scanScroll
 		}
 		t.enterEsc(b)
 	case scanEscIntermediate:
@@ -219,6 +308,9 @@ func (t *Terminal) observe(b byte) (scanEvent, probeDecision) {
 			t.scan = scanEsc
 		case b >= 0x30 && b <= 0x7e:
 			t.scan = scanGround
+			if b == '8' { // DECALN resets the margins
+				t.marginsStale, t.checkMargins = true, true
+			}
 		}
 	case scanCSI:
 		switch {
@@ -236,6 +328,7 @@ func (t *Terminal) observe(b byte) (scanEvent, probeDecision) {
 					t.csiMouseMode = true
 				}
 				t.observeCSIParam()
+				t.checkMargins = t.marginsStale // it may have left the alternate screen
 				if t.csiSixel&sixelDisplay != 0 {
 					t.pic.display = b == 'h'
 				}
@@ -243,12 +336,22 @@ func (t *Terminal) observe(b byte) (scanEvent, probeDecision) {
 					t.pic.right = b == 'h'
 				}
 				if t.csiMouseMode {
-					return scanMouseMode, probeDecision{}
+					return scanMouseMode
 				}
 			}
 			if t.csiState == csiPrivate && b == 'S' {
 				t.observeCSIParam()
-				return scanGraphics, probeDecision{}
+				return scanGraphics
+			}
+			switch b {
+			case 'L', 'M', 'S', 'T':
+				return scanMoveRows
+			case 'b':
+				return scanScroll
+			case 'p', 'r', 's': // DECSTR, DECSTBM and DECSLRM, among others
+				if t.csiState != csiPrivate {
+					t.marginsStale, t.checkMargins = true, true
+				}
 			}
 		default:
 			t.observeCSIByte(b)
@@ -261,16 +364,16 @@ func (t *Terminal) observe(b byte) (scanEvent, probeDecision) {
 		case b == 0x07:
 			t.scan = scanGround
 			if t.oscState == osc22Payload {
-				return scanOSC22, probeDecision{}
+				return scanOSC22
 			}
 			if t.pic.kind == pictureFile {
-				return scanPicture, probeDecision{}
+				return scanPicture
 			}
 		case b == 0x1b:
 			t.scan = scanEsc
 			t.pic.ending = t.pic.kind == pictureFile
 			if t.oscState == osc22Payload {
-				return scanOSC22, probeDecision{}
+				return scanOSC22
 			}
 		default:
 			t.observeOSCByte(b)
@@ -279,7 +382,7 @@ func (t *Terminal) observe(b byte) (scanEvent, probeDecision) {
 		switch {
 		case b == 0x9c && t.pic.kind == pictureSixel:
 			t.scan = scanGround
-			return scanPicture, probeDecision{}
+			return scanPicture
 		case abort, b == 0x9c:
 			t.scan = scanGround
 			t.pic.drop()
@@ -300,7 +403,7 @@ func (t *Terminal) observe(b byte) (scanEvent, probeDecision) {
 		case b >= 0xa0:
 			// Ignored inside an APC string by the VT parser.
 		case b == 'G':
-			t.scan, t.scanCtrl, t.scanAbandoned = scanCtrl, t.scanCtrl[:0], false
+			t.scan, t.scanCtrl, t.scanAbandoned, t.scanFile = scanCtrl, t.scanCtrl[:0], false, false
 		case b == 0x1b:
 			t.scan = scanEsc
 		default:
@@ -312,6 +415,8 @@ func (t *Terminal) observe(b byte) (scanEvent, probeDecision) {
 			t.scan = scanGround
 		case b == ';':
 			t.scan = scanPayload
+			t.scanFile = t.effects.AllowFile != nil && namesFile(t.scanCtrl)
+			t.scanPath = t.scanPath[:0]
 		case b == 0x1b, b == 0x9c:
 			if b == 0x1b {
 				t.scan = scanEsc
@@ -344,9 +449,11 @@ func (t *Terminal) observe(b byte) (scanEvent, probeDecision) {
 			return t.endKittyAPC()
 		case b >= 0x80 && b <= 0x9f:
 			t.enterC1(b)
+		case t.scanFile && b < 0x80 && len(t.scanPath) <= maxFilePayload:
+			t.scanPath = append(t.scanPath, b)
 		}
 	}
-	return scanNone, probeDecision{}
+	return scanNone
 }
 
 // enterC1 updates the scanner when a C1 control byte (0x80..0x9f other than
@@ -372,17 +479,44 @@ func (t *Terminal) enterC1(b byte) {
 	}
 }
 
-func (t *Terminal) endKittyAPC() (scanEvent, probeDecision) {
+// namesFile reports whether a graphics command's payload is a file's path (t=f
+// and t=t). The library reads the file by the path in the one command, also with
+// more chunks to come (m=1).
+func namesFile(ctrl []byte) bool {
+	medium := controlValues(ctrl)['t']
+	return medium == "f" || medium == "t"
+}
+
+// allowsFile asks Effects.AllowFile about the path of the command that ends.
+func (t *Terminal) allowsFile() bool {
+	if len(t.scanPath) > maxFilePayload {
+		return false
+	}
+	path, err := base64.StdEncoding.DecodeString(string(t.scanPath))
+	if err != nil {
+		if path, err = base64.RawStdEncoding.DecodeString(string(t.scanPath)); err != nil {
+			return false
+		}
+	}
+	return t.effects.AllowFile(string(path))
+}
+
+func (t *Terminal) endKittyAPC() scanEvent {
 	if t.scanAbandoned {
-		return scanNone, probeDecision{}
+		return scanScroll
 	}
 	if reply, ok := t.decideFeatureQuery(t.scanCtrl); ok {
-		return scanFeatureQuery, probeDecision{reply: reply}
+		t.pendingProbe = probeDecision{reply: reply}
+		return scanFeatureQuery
 	}
 	if d, ok := t.decideProbe(t.scanCtrl); ok {
-		return scanProbeEnd, d
+		t.pendingProbe = d
+		return scanProbeEnd
 	}
-	return scanNone, probeDecision{}
+	if t.scanFile && t.allowsFile() {
+		return scanFile
+	}
+	return scanScroll
 }
 
 // enterEsc updates the scanner for the byte after an ESC in ground state.
@@ -415,16 +549,27 @@ func (t *Terminal) observeCSIByte(b byte) {
 	if b < 0x20 {
 		return
 	}
+	digit := b >= '0' && b <= '9'
 	switch t.csiState {
-	case csiStart:
-		if b == '?' {
+	case csiStart, csiNumber:
+		switch {
+		case digit:
+			t.csiState = csiNumber
+			if t.csiParam < 10000 {
+				t.csiParam = t.csiParam*10 + int(b-'0')
+			}
+		case b == ';':
+			t.csiState = csiNumberEnd
+		case b == '?' && t.csiState == csiStart:
 			t.csiState = csiPrivate
-		} else {
+		default:
 			t.csiState = csiIgnore
 		}
+	case csiNumberEnd:
+		t.csiState = csiIgnore
 	case csiPrivate:
 		switch {
-		case b >= '0' && b <= '9':
+		case digit:
 			t.csiHasParam = true
 			if t.csiParam < 10000 {
 				t.csiParam = t.csiParam*10 + int(b-'0')
@@ -450,6 +595,8 @@ const (
 // observeCSIParam takes the number a private CSI sequence just ended.
 func (t *Terminal) observeCSIParam() {
 	switch t.csiParam {
+	case 3, 69: // DECCOLM and the mode of DECSLRM reset margins
+		t.marginsStale = true
 	case 80:
 		t.csiSixel |= sixelDisplay
 	case 8452:
@@ -660,8 +807,8 @@ func concatReply(prefix []byte, msg string) []byte {
 }
 
 type kittyVal struct {
-	u      uint32
-	s      int32
+	u      uint32 // an unsigned key's value
+	s      int32  // a signed key's value (z, H, V)
 	ch     byte
 	isChar bool
 }
@@ -725,14 +872,14 @@ func (kv *kittyKV) setChar(key, ch byte) {
 
 func (kv *kittyKV) setUint(key byte, v uint32) {
 	if idx, ok := kittyKeyIndex(key); ok {
-		kv.vals[idx] = kittyVal{u: v, s: int32(v)}
+		kv.vals[idx] = kittyVal{u: v}
 		kv.present |= 1 << idx
 	}
 }
 
 func (kv *kittyKV) setSint(key byte, v int32) {
 	if idx, ok := kittyKeyIndex(key); ok {
-		kv.vals[idx] = kittyVal{s: v, u: uint32(v)}
+		kv.vals[idx] = kittyVal{s: v}
 		kv.present |= 1 << idx
 	}
 }
@@ -751,13 +898,13 @@ func parseKittyVal(key byte, v []byte) (kittyVal, bool) {
 		if !ok {
 			return kittyVal{}, false
 		}
-		return kittyVal{s: n, u: uint32(n)}, true
+		return kittyVal{s: n}, true
 	default:
 		n, ok := parseDecimalUint32(v)
 		if !ok {
 			return kittyVal{}, false
 		}
-		return kittyVal{u: n, s: int32(n)}, true
+		return kittyVal{u: n}, true
 	}
 }
 

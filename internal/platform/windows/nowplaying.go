@@ -259,6 +259,7 @@ func (w *window) loadNowPlayingArtwork(n *windowNowPlaying, src *driver.ImageSou
 	n.loadCancel = cancel
 	go func() {
 		data, _ := imageload.Load(ctx, imagedecode.AsPNG(*src), nil)
+		data = imagedecode.Upright(data)
 		w.post(func() {
 			if ctx.Err() != nil || w.nowPlaying != n {
 				return

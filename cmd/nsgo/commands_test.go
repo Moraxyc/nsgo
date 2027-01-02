@@ -43,6 +43,7 @@ func TestCommandsConfig(t *testing.T) {
 		{"commands: [{name: tool, package: ./cmd/...}]", "is not one Go package's path"},
 		{"commands: [{name: tool, package: -toolexec=x}]", "is not one Go package's path"},
 		{"commands: [{name: tool, package: ./cmd/tool, ldflags: [-X main.channel=beta]}]", ""},
+		{"commands: [{name: tool, package: ./cmd/tool, link: false}]", ""},
 	} {
 		dir := t.TempDir()
 		manifest := "name: Notes\nid: dev.example.notes\n" + c.yaml + "\n"
@@ -300,11 +301,12 @@ func TestSignUniversalAdHocSignsCommands(t *testing.T) {
 // The Debian and Arch packages install the commands beside the app and own a link to each in /usr/bin, which removing them removes; the AppImage holds them beside the app.
 func TestLinuxPackagesLinkCommands(t *testing.T) {
 	dir := t.TempDir()
-	writeFiles(t, dir, map[string]string{"App": "binary", "tool": "command", "dev.example.app.png": "icon"})
+	writeFiles(t, dir, map[string]string{"App": "binary", "tool": "command", "helper": "started by the app", "dev.example.app.png": "icon"})
 	os.Chmod(filepath.Join(dir, "App"), 0o755)
 	os.Chmod(filepath.Join(dir, "tool"), 0o755)
+	os.Chmod(filepath.Join(dir, "helper"), 0o755)
 	p := &project{Dir: dir, Name: "App", ID: "dev.example.app", Version: "1.0.0"}
-	p.Commands = []command{{Name: "tool", Package: "./cmd/tool"}}
+	p.Commands = []command{{Name: "tool", Package: "./cmd/tool"}, {Name: "helper", Package: "./cmd/helper", Link: new(false)}}
 	files, err := linuxPackageFiles(p, dir)
 	if err != nil {
 		t.Fatal(err)
@@ -318,6 +320,13 @@ func TestLinuxPackagesLinkCommands(t *testing.T) {
 	}
 	if f := byName["usr/bin/tool"]; f.link != "/opt/app/tool" {
 		t.Errorf("usr/bin/tool links to %q", f.link)
+	}
+	// Two apps that ship the same helper can be installed together, as neither owns a link to it.
+	if f := byName["opt/app/helper"]; f.mode != 0o755 || string(f.data) != "started by the app" {
+		t.Errorf("opt/app/helper is %+v", f)
+	}
+	if f, ok := byName["usr/bin/helper"]; ok {
+		t.Errorf("a command with link: false is linked: %+v", f)
 	}
 	if f := byName["usr/bin/app"]; f.link != "/opt/app/App" {
 		t.Errorf("usr/bin/app links to %q", f.link)
@@ -421,7 +430,7 @@ func TestSignsWindowsCommands(t *testing.T) {
 // Homebrew's cask links each command in the app onto its PATH.
 func TestCaskLinksCommands(t *testing.T) {
 	p, _ := updatingProject(t, "")
-	p.Commands = []command{{Name: "tool", Package: "./cmd/tool"}, {Name: "tool-admin", Package: "./cmd/admin"}}
+	p.Commands = []command{{Name: "tool", Package: "./cmd/tool"}, {Name: "tool-admin", Package: "./cmd/admin"}, {Name: "helper", Package: "./cmd/helper", Link: new(false)}}
 	if err := p.cleanReleaseDir(); err != nil {
 		t.Fatal(err)
 	}
@@ -437,6 +446,9 @@ func TestCaskLinksCommands(t *testing.T) {
 	want := "  app \"Hello.app\"\n  binary \"#{appdir}/Hello.app/Contents/MacOS/tool\"\n  binary \"#{appdir}/Hello.app/Contents/MacOS/tool-admin\"\n"
 	if !strings.Contains(string(data), want) {
 		t.Errorf("cask lacks %q:\n%s", want, data)
+	}
+	if strings.Contains(string(data), "MacOS/helper") {
+		t.Errorf("cask links a command with link: false:\n%s", data)
 	}
 	checkRubySyntax(t, path)
 }

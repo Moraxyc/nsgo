@@ -176,7 +176,7 @@ func (d Dialog) render(cx *core.Scope, compact bool) core.Node {
 		if !d.Bare {
 			children = sheetContent(body, grabber, d.ContentStyle, d.ContentStyleFunc)
 		}
-		sheet := base.Sheet{Open: d.Open, OnOpenChange: d.OnOpenChange, OnClose: d.OnClose, OnCancel: d.OnCancel, OnConfirm: d.OnConfirm, NoCloseOnEscape: d.NoCloseOnEscape,
+		sheet := base.Sheet{Open: d.Open, OnOpenChange: d.OnOpenChange, OnClose: d.OnClose, OnCancel: d.OnCancel, OnConfirm: d.OnConfirm, NoAutoFocus: d.NoAutoFocus, NoCloseOnEscape: d.NoCloseOnEscape,
 			Role:                   d.Role,
 			NoCloseOnBackdropPress: d.NoCloseOnBackdropPress, CloseOnSwipe: !d.NoCloseOnBackdropPress, StartingStyle: d.StartingStyle, EndingStyle: d.EndingStyle,
 			Detents: d.Detents, Detent: d.Detent, DefaultDetent: d.DefaultDetent, OnDetentChange: d.OnDetentChange,
@@ -206,11 +206,18 @@ func (d Dialog) render(cx *core.Scope, compact bool) core.Node {
 			Gap: 8, Margin: core.Edges{Top: 8}}, Children: d.Footer})
 	}
 	// The spacers measure the spare height, from which the next layout parts it so that the fuller the window, the closer to the middle (dialogAbove).
-	above, below := core.NewSignal(cx, core.Points(0)), core.NewSignal(cx, core.Points(0))
-	spacer := func(height *core.Signal[core.Points], share func(float32) float32) core.View {
-		return core.View{PointerEvents: core.PointerEventsNone, OnLayout: func(b core.Bounds) { height.Set(b.Size.Height) },
+	var above, below core.Points
+	spare := core.NewSignal(cx, core.Points(0))
+	spacer := func(height *core.Points, share func(float32) float32) core.View {
+		return core.View{PointerEvents: core.PointerEventsNone, OnLayout: func(b core.Bounds) {
+			*height = b.Size.Height
+			// What is measured is on whole pixels, so moving the dialog can change the sum by one, and following that would move it back and forth without an end.
+			if sum := above + below; max(sum-spare.GetUntracked(), spare.GetUntracked()-sum) > 1 {
+				spare.Set(sum)
+			}
+		},
 			StyleFunc: func() core.Style {
-				part := dialogAbove(above.Get()+below.Get(), cx.Env().Window().Height, dialogInset(cx, d.Inset))
+				part := dialogAbove(spare.Get(), cx.Env().Window().Height, dialogInset(cx, d.Inset))
 				return core.Style{FlexGrow: share(part), MinHeight: core.Pt(0)}
 			}}
 	}
@@ -226,8 +233,8 @@ func (d Dialog) render(cx *core.Scope, compact bool) core.Node {
 			return d.surfaceStyle(finish.Over(dialogShape.Merge(core.Style{Background: Alpha(finish.Background, 0.96), Color: core.ColorText,
 				MaxWidth: core.Pt(max(0, window.Width-2*inset)), MaxHeight: core.Pt(max(0, window.Height-2*inset)), FlexShrink: core.NoShrink})))
 		},
-		LayerStyle: core.Style{JustifyContent: core.JustifyStart}, Before: []core.Node{spacer(above, func(f float32) float32 { return f })},
-		After:    []core.Node{spacer(below, func(f float32) float32 { return 1 - f }), dialogDragStrip(cx)},
+		LayerStyle: core.Style{JustifyContent: core.JustifyStart}, Before: []core.Node{spacer(&above, func(f float32) float32 { return f })},
+		After:    []core.Node{spacer(&below, func(f float32) float32 { return 1 - f }), dialogDragStrip(cx)},
 		Children: body, Busy: d.Busy, TestID: d.TestID, TestIDFunc: d.TestIDFunc}
 }
 

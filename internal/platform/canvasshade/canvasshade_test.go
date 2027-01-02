@@ -144,3 +144,37 @@ func equal(a, b []float64) bool {
 	}
 	return true
 }
+
+func BenchmarkPlanAndPackAtlas(b *testing.B) {
+	img := driver.ImageSource{URI: "atlas.png"}
+	sprites := make([]driver.AtlasSprite, 200)
+	for i := range sprites {
+		sprites[i] = driver.AtlasSprite{
+			Rect:      driver.Bounds{Origin: driver.Point{X: driver.Points((i % 16) * 16), Y: driver.Points((i / 16) * 16)}, Size: driver.Size{Width: 16, Height: 16}},
+			Transform: driver.AtlasTransform{A: 1.5, D: 1.5, TX: float32((i % 20) * 24), TY: float32((i / 20) * 24)},
+			Color:     driver.Color(0xff8040ff),
+		}
+	}
+	d := driver.NewDrawing(nil).SetShader(shader()).DrawAtlas(img, sprites)
+	m := Affine{A: 2, D: 2, E: 10, F: 20}
+	clip := image.Rect(0, 0, 1920, 1080)
+	info := Image{W: 256, H: 256, PixelsW: 512, PixelsH: 512}
+	b.Run("Plan", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			p, ok := Plan(d, &d.Ops[0], m, clip, info)
+			if !ok {
+				b.Fatal("planned nothing")
+			}
+			_ = p
+		}
+	})
+	p, _ := Plan(d, &d.Ops[0], m, clip, info)
+	buf := make([]float32, 0, len(p.Vertices)*Floats)
+	b.Run("Pack", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			buf = p.Pack(buf[:0], false)
+		}
+	})
+}

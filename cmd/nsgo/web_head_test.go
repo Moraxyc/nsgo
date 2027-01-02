@@ -110,6 +110,7 @@ func TestWebHeadPokiSDKAvailableInCreateHost(t *testing.T) {
 	}))
 	defer sdkServer.Close()
 
+	keyOnNSGo(t, "js/wasm")
 	root, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)

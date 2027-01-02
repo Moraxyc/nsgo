@@ -185,3 +185,38 @@ func TestCompactPickedMediaPreservesOrder(t *testing.T) {
 		t.Fatalf("got %+v, want [a.jpg b.mov]", got)
 	}
 }
+
+func TestMediaStageNamePreservesSourceExtensionWithDots(t *testing.T) {
+	tests := []struct {
+		name      string
+		srcPath   string
+		suggested string
+		want      string
+	}{
+		{
+			name:      "ios screenshot timestamp keeps heic extension",
+			srcPath:   "/tmp/UUID.HEIC",
+			suggested: "Screenshot 2026-12-26 at 23.21.01",
+			want:      "Screenshot 2026-12-26 at 23.21.01.HEIC",
+		},
+		{
+			name:      "jpeg alias does not duplicate extension",
+			srcPath:   "/tmp/UUID.jpg",
+			suggested: "Photo 2026.12.26.jpeg",
+			want:      "Photo 2026.12.26.jpeg",
+		},
+		{
+			name:      "dotted video name keeps mov extension",
+			srcPath:   "/tmp/UUID.MOV",
+			suggested: "Screen Recording 2026.12.26",
+			want:      "Screen Recording 2026.12.26.MOV",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := mediaStageName(tc.srcPath, tc.suggested, 0); got != tc.want {
+				t.Fatalf("mediaStageName(%q, %q) = %q, want %q", tc.srcPath, tc.suggested, got, tc.want)
+			}
+		})
+	}
+}

@@ -159,12 +159,6 @@ func registerInput() {
 				}
 			})
 		}},
-		{Cmd: sel("acceptsFirstResponder"), Fn: func(self objc.ID, cmd objc.SEL) bool {
-			if v := views[self]; v != nil && v.surface != nil && v.surface.suppressImplicitFocus && self.Send(selWindow) == v.surface.window {
-				return false
-			}
-			return apple.SendSuper[bool](self, cmd)
-		}},
 		{Cmd: sel("becomeFirstResponder"), Fn: fieldFocused},
 		{Cmd: selControlCommand, Fn: func(self objc.ID, _ objc.SEL, _, tv objc.ID, cmd objc.SEL) bool {
 			return inputOf(self).command(tv, cmd)
@@ -175,11 +169,11 @@ func registerInput() {
 		{Cmd: sel("didAddSubview:"), Fn: inheritLayoutDirection},
 	}
 	registerPaste()
-	fieldMethods = append(fieldMethods, contextMenuMethods(inputOf)...)
+	fieldMethods = slices.Concat(fieldMethods, inputFocusMethods(), contextMenuMethods(inputOf))
 	delegate := []*objc.Protocol{objc.GetProtocol("NSTextFieldDelegate")}
 	classField = register("NsgoField", apple.Class("NSTextField"), delegate, fieldMethods)
 	classSecureField = register("NsgoSecureField", apple.Class("NSSecureTextField"), delegate, fieldMethods)
-	classSecureEditor = register("NsgoSecureEditor", apple.Class("NSSecureTextView"), nil, slices.Concat(editorCursor(), pasteEditorMethods()))
+	classSecureEditor = register("NsgoSecureEditor", apple.Class("NSSecureTextView"), nil, slices.Concat(editorCursor(), []objc.MethodDef{editorDrawMethod()}, pasteEditorMethods()))
 	classSecureFieldCell = register("NsgoSecureFieldCell", apple.Class("NSSecureTextFieldCell"), nil, append(editorAccessMethods(true), fieldCellDrawMethod(), fieldCellEditorMethod()))
 	if superFrag := apple.Class("NSTextLayoutFragment"); superFrag != 0 {
 		classTextFragment = register("NsgoInputTextFragment", superFrag, nil, []objc.MethodDef{
@@ -236,12 +230,6 @@ func registerInput() {
 					in.keyMods = 0
 				}
 			}},
-			{Cmd: sel("acceptsFirstResponder"), Fn: func(self objc.ID, cmd objc.SEL) bool {
-				if v := views[self]; v != nil && v.surface != nil && v.surface.suppressImplicitFocus && self.Send(selWindow) == v.surface.window {
-					return false
-				}
-				return apple.SendSuper[bool](self, cmd)
-			}},
 			{Cmd: sel("becomeFirstResponder"), Fn: func(self objc.ID, cmd objc.SEL) bool {
 				ok := apple.SendSuper[bool](self, cmd)
 				if ok {
@@ -285,7 +273,7 @@ func registerInput() {
 			{Cmd: sel("validateUserInterfaceItem:"), Fn: validatePaste},
 			{Cmd: sel("scrollWheel:"), Fn: inputScrollWheel},
 			{Cmd: selInputDidScroll, Fn: func(self objc.ID, _ objc.SEL, _ objc.ID) { inputOf(self).didScroll() }},
-		}, contextMenuMethods(inputOf)))
+		}, inputFocusMethods(), contextMenuMethods(inputOf)))
 	// Overriding scrollWheel: on an NSView subclass disables AppKit's
 	// responsive scrolling on its enclosing NSScrollView unless the class
 	// opts back in via +isCompatibleWithResponsiveScrolling.
@@ -294,6 +282,31 @@ func registerInput() {
 		objc.NewIMP(func(objc.ID, objc.SEL) bool { return true }),
 		"B@:",
 	)
+}
+
+// inputFocusMethods keep text fields out of AppKit's key view loop and
+// responder chain while disabled, hidden or covered by a newer modal, and
+// suppress AppKit's implicit key-view selection when a window activates.
+func inputFocusMethods() []objc.MethodDef {
+	return []objc.MethodDef{
+		{Cmd: sel("acceptsFirstResponder"), Fn: func(self objc.ID, cmd objc.SEL) bool {
+			if v := views[self]; v != nil && v.surface != nil {
+				if !v.isTabStop() {
+					return false
+				}
+				if v.surface.suppressImplicitFocus && self.Send(selWindow) == v.surface.window {
+					return false
+				}
+			}
+			return apple.SendSuper[bool](self, cmd)
+		}},
+		{Cmd: sel("canBecomeKeyView"), Fn: func(self objc.ID, cmd objc.SEL) bool {
+			if v := views[self]; v != nil && v.surface != nil && !v.isTabStop() {
+				return false
+			}
+			return apple.SendSuper[bool](self, cmd)
+		}},
+	}
 }
 
 // editorCursor keeps a text view from setting the cursor, which is the
@@ -353,6 +366,18 @@ func fieldCellDrawMethod() objc.MethodDef {
 		Fn: func(self objc.ID, cmd objc.SEL, frame apple.CGRect, view objc.ID) {
 			apple.DrawWithFontSmoothing(currentCGContext(), inputOf(view).antialiased(), func() {
 				apple.Super(self, cmd, frame, view)
+			})
+		},
+	}
+}
+
+// editorDrawMethod has a field editor, a secure field's too, draw the text being edited, and the placeholder while there is none, with its input's font smoothing.
+func editorDrawMethod() objc.MethodDef {
+	return objc.MethodDef{
+		Cmd: sel("drawRect:"),
+		Fn: func(self objc.ID, cmd objc.SEL, rect apple.CGRect) {
+			apple.DrawWithFontSmoothing(currentCGContext(), pasteInput(self).antialiased(), func() {
+				apple.Super(self, cmd, rect)
 			})
 		},
 	}
@@ -477,6 +502,7 @@ func (v *view) setEditor(multiline, masked bool) {
 	text := ""
 	if in.field != 0 {
 		text = in.text()
+		in.resignFirstResponder()
 		in.stopObservingScroll()
 		in.clearPendingBegan()
 		in.host.Send(selRemoveFromSuperview)
@@ -680,6 +706,14 @@ func handleSetMarkedText(self objc.ID, cmd objc.SEL, str objc.ID, selected, repl
 	}
 	in := pasteInput(self)
 	if in != nil {
+		// Super can report the first edit synchronously. Later calls replace
+		// marked text, not another range of the original field.
+		if !in.fs.Composing() {
+			in.fs.CompositionReplacement = driver.TextRange{}
+			if replacement.Location != nsNotFound && replacement.Length > 0 {
+				in.fs.CompositionReplacement = driver.TextRange{Start: int(replacement.Location), End: int(replacement.Location + replacement.Length)}
+			}
+		}
 		text, clauses := extractMarkedClauses(str, self.Send(sel("effectiveAppearance")))
 		in.markedClausesText = text
 		in.markedClauses = clauses
@@ -989,6 +1023,28 @@ func (in *input) compose(composing bool, marked string, sel *driver.TextRange, c
 	} else if apply {
 		in.replaceText(value)
 	}
+	if !composing {
+		in.selectLater()
+	}
+}
+
+// selectLater selects what the app set during a composition once AppKit is done with the edit that ended it, which leaves its own caret.
+func (in *input) selectLater() {
+	if !in.fs.HoldsSelection() {
+		return
+	}
+	apple.OnMain(func() {
+		if v := views[in.field]; v != nil && v.input == in {
+			in.selectHeld()
+		}
+	})
+}
+
+// selectHeld selects what the app set during a composition, if it has ended.
+func (in *input) selectHeld() {
+	if r, ok := in.fs.TakeSelection(); ok {
+		in.setSelection(r)
+	}
 }
 
 // replaceLater puts the app's text in the field once AppKit is done with the edit that cancelled a composition: it goes on to change the text by the ranges it had before. An edit or a value that comes first wins.
@@ -1026,6 +1082,7 @@ func (in *input) commitMarked(e objc.ID) {
 	text := apple.GoString(e.Send(selString))
 	in.fs.Edited(text)
 	in.compose(false, "", nil, nil)
+	in.selectHeld()
 }
 
 // commitComposition is ItemCommitComposition: the marked text stays in the text, which the engine already knows, and the input method's session ends, so the end applies a value the app set during the composition.
@@ -1209,6 +1266,40 @@ func sameVisibleWindow(v, parentView *view, parent objc.ID) bool {
 		return false
 	}
 	return true
+}
+
+// resignFirstResponder clears the window's focus when the field or its
+// editor still holds it.
+func (in *input) resignFirstResponder() {
+	if in == nil || in.field == 0 {
+		return
+	}
+	w := in.field.Send(selWindow)
+	if w == 0 {
+		return
+	}
+	first := w.Send(selFirstResponder)
+	if first == 0 {
+		return
+	}
+	if first == in.field || (!in.multiline && first == in.field.Send(selCurrentEditor)) {
+		w.Send(selMakeFirstResponer, objc.ID(0))
+		if in.focused && !in.stillEditing() {
+			in.focusChanged(false)
+		}
+	}
+}
+
+// unfocusInputs unfocuses every input of the surface before its native view
+// leaves the window.
+func (s *surface) unfocusInputs() {
+	for v := range s.inputs {
+		if v == nil || v.input == nil {
+			continue
+		}
+		v.input.unfocus()
+		v.input.resignFirstResponder()
+	}
 }
 
 // unfocusLeavingInputs unfocuses any inputs in v's subtree (including v
@@ -1465,7 +1556,7 @@ func (in *input) command(tv objc.ID, cmd objc.SEL) bool {
 				return false
 			}
 			if blur {
-				in.unfocus()
+				in.unfocusFromReturn()
 			}
 			return true
 		case selInsertNLIgnore, selInsertLineBreak:
@@ -1496,7 +1587,7 @@ func (in *input) command(tv objc.ID, cmd objc.SEL) bool {
 			return false
 		}
 		if blur {
-			in.unfocus()
+			in.unfocusFromReturn()
 		}
 		return true
 	case selInsertNLIgnore, selInsertLineBreak:
@@ -1543,6 +1634,16 @@ func (in *input) command(tv objc.ID, cmd objc.SEL) bool {
 	return false
 }
 
+// unfocusFromReturn keeps the field as the local focus starting point before
+// blurring so an immediate Tab continues past it without waiting for the
+// engine's ItemFocusStart round-trip.
+func (in *input) unfocusFromReturn() {
+	if v := views[in.field]; v != nil && v.surface != nil && v.up != nil {
+		v.surface.focusStart, v.surface.focusStartIn = v.id, v.up.id
+	}
+	in.unfocus()
+}
+
 func (in *input) unfocus() {
 	if !in.focused {
 		if e := in.editor(); e != 0 && objc.Send[bool](e, selHasMarkedText) {
@@ -1552,6 +1653,12 @@ func (in *input) unfocus() {
 	}
 	if w := in.field.Send(selWindow); w != 0 && (in.stillEditing() || w.Send(selFirstResponder) == in.field) {
 		w.Send(selMakeFirstResponer, objc.ID(0))
+		if p := overlayPanelOfWindow(w); p != nil {
+			p.focused = false
+			if objc.Send[bool](w, sel("isKeyWindow")) && p.s.window == p.owner {
+				p.s.restoreOwnerKey()
+			}
+		}
 	}
 	if in.focused && !in.stillEditing() {
 		in.focusChanged(false)
@@ -1670,9 +1777,24 @@ func (in *input) setSelection(r driver.TextRange) {
 	in.fs.SetSelection(r)
 	in.applying = true
 	done := in.selectRange(r)
+	in.revealCaret()
 	in.applying = false
 	if !done {
 		in.pendingSelection = &r
+	}
+}
+
+// revealCaret scrolls to the end (location + length) of a focused editor's selection,
+// leaving an unfocused field's viewport where the app or user put it.
+func (in *input) revealCaret() {
+	if !in.focused {
+		return
+	}
+	if e := in.editor(); e != 0 {
+		r := objc.Send[apple.NSRange](e, selSelectedRange)
+		if r.Location != nsNotFound {
+			e.Send(sel("scrollRangeToVisible:"), apple.NSRange{Location: r.Location + r.Length})
+		}
 	}
 }
 
@@ -1710,6 +1832,7 @@ func (in *input) insertText(text string) {
 			e.Send(sel("replaceCharactersInRange:withString:"), nsRange, ns)
 			e.Send(selSetSelRange, apple.NSRange{Location: uint(edit.Caret)})
 			e.Send(sel("didChangeText"))
+			in.revealCaret()
 			done = true
 		}
 		in.clipping = false
@@ -1779,11 +1902,6 @@ func (in *input) value(text string, count uint32) {
 	}
 }
 
-const textReplacement = "TextReplacement"
-
-// substitutions are what AppKit replaces in typed text besides spelling, as NSTextView's and NSSpellChecker's properties name them.
-var substitutions = [...]string{"QuoteSubstitution", "DashSubstitution", textReplacement}
-
 // styleEditor sets the caret and selection colors and corrections of the
 // view that edits now: the window's field editor is shared, so a field
 // sets them as it takes the focus.
@@ -1810,12 +1928,11 @@ func (in *input) styleEditor() {
 		e.Send(sel("setSelectedTextAttributes:"), attrs)
 	}
 	e.Send(sel("setContinuousSpellCheckingEnabled:"), continuousSpellCheckingEnabled(*c))
-	e.Send(sel("setAutomaticSpellingCorrectionEnabled:"), !c.NoAutoCorrect)
-	// Smart quotes, smart dashes and text replacement change what is typed as a correction does. Without NoAutoCorrect AppKit's own default returns, since single-line fields share one editor: the user's setting, but no smart quotes and dashes in a single line.
+	// Set each one either way, since single-line fields share one editor.
 	checker := objc.ID(apple.Class("NSSpellChecker"))
 	for _, s := range substitutions {
-		on := !c.NoAutoCorrect && (in.multiline || s == textReplacement) && objc.Send[bool](checker, sel("isAutomatic"+s+"Enabled"))
-		e.Send(sel("setAutomatic"+s+"Enabled:"), on)
+		user := objc.Send[bool](checker, sel("isAutomatic"+s+"Enabled"))
+		e.Send(sel("setAutomatic"+s+"Enabled:"), substitutionEnabled(*c, s, user))
 	}
 	if !in.multiline && !in.masked {
 		in.styleFieldEditor(e)
@@ -1834,6 +1951,8 @@ var appAccent driver.Color
 // Multicolor leaves it to the app. An input method reads the accent as
 // its context activates, so the context activates again, unless it is
 // composing: the next focus or theme change applies the color then.
+// Only the current input context refreshes; an early focus leaves the
+// first activation to AppKit.
 func (in *input) followAccent(editor objc.ID) {
 	accent := in.fs.Config.AccentColor
 	if _, composing := in.markedText(); in.embedded || composing || accent == 0 || accent == appAccent {
@@ -1846,6 +1965,9 @@ func (in *input) followAccent(editor objc.ID) {
 	app.Send(set, nsColor(accent))
 	appAccent = accent
 	context := editor.Send(selInputContext)
+	if context == 0 || context != objc.ID(apple.Class("NSTextInputContext")).Send(sel("currentInputContext")) {
+		return
+	}
 	context.Send(sel("deactivate"))
 	context.Send(sel("activate"))
 }

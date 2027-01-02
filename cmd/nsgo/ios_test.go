@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/nsgo-dev/nsgo/internal/appstartup"
 )
 
 func TestBootSimulatorWaitsForReady(t *testing.T) {
@@ -242,16 +244,51 @@ func TestPickIOSDevice(t *testing.T) {
 	}
 }
 
+func TestGalleryStoreIdentity(t *testing.T) {
+	dir, err := filepath.Abs(filepath.Join("..", "..", "examples", "gallery"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.ID != "dev.nsgo.gallery" {
+		t.Fatalf("Gallery ID = %q, want dev.nsgo.gallery", p.ID)
+	}
+	if p.Name != "NSGoGallery" {
+		t.Errorf("Gallery bundle name = %q, want NSGoGallery", p.Name)
+	}
+	if value, ok := p.Apple.Info["ITSAppUsesNonExemptEncryption"].(bool); !ok || value {
+		t.Error("Gallery must include its system-only encryption declaration as a boolean")
+	}
+	if _, ok := p.Apple.Info["NSUserTrackingUsageDescription"]; ok {
+		t.Error("Gallery does not track users and must not declare a tracking purpose")
+	}
+	names, err := p.appNames()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if names == nil {
+		t.Fatal("Gallery must provide localized store names")
+	}
+	for lang, want := range map[string]string{"en": "NSGo Gallery", "zh-Hans": "NSGo 画廊"} {
+		if got := names.names[lang]; got != want {
+			t.Errorf("Gallery appName[%s] = %q, want %q", lang, got, want)
+		}
+	}
+}
+
 func TestIOSProject(t *testing.T) {
 	var b strings.Builder
-	p := &project{Name: "Gallery", ID: "dev.oneo.nsgo.gallery"}
+	p := &project{Name: "Gallery", ID: "dev.nsgo.gallery"}
 	err := iosProject.Execute(&b, iosProjectData(p, iOS, "TEAM123"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
 		`PRODUCT_NAME = "Gallery";`,
-		`PRODUCT_BUNDLE_IDENTIFIER = "dev.oneo.nsgo.gallery";`,
+		`PRODUCT_BUNDLE_IDENTIFIER = "dev.nsgo.gallery";`,
 		`DEVELOPMENT_TEAM = "TEAM123";`,
 		`path = "Gallery.app";`,
 		`shellScript = "set -e\n`,
@@ -269,14 +306,14 @@ func TestIOSProject(t *testing.T) {
 // extension target that Xcode signs and embeds, where an App Clip and an
 // Apple TV get none.
 func TestIOSWidgetsProject(t *testing.T) {
-	p := &project{Name: "Gallery", ID: "dev.oneo.nsgo.gallery", LiveActivities: liveActivities{Enabled: true}}
+	p := &project{Name: "Gallery", ID: "dev.nsgo.gallery", LiveActivities: liveActivities{Enabled: true}}
 	var b strings.Builder
 	if err := iosProject.Execute(&b, iosProjectData(p, iOS, "TEAM123")); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
 		`productType = "com.apple.product-type.app-extension";`,
-		`PRODUCT_BUNDLE_IDENTIFIER = "dev.oneo.nsgo.gallery.widgets";`,
+		`PRODUCT_BUNDLE_IDENTIFIER = "dev.nsgo.gallery.widgets";`,
 		`CODE_SIGN_ENTITLEMENTS = Widgets.entitlements;`,
 		`dstSubfolderSpec = 13;`,
 		`AA0000000000000000000019 /* PBXTargetDependency */,`,
@@ -306,7 +343,7 @@ func TestIOSWidgetsProject(t *testing.T) {
 
 func TestTVOSProject(t *testing.T) {
 	var b strings.Builder
-	p := &project{Name: "Gallery", ID: "dev.oneo.nsgo.gallery"}
+	p := &project{Name: "Gallery", ID: "dev.nsgo.gallery"}
 	if err := iosProject.Execute(&b, iosProjectData(p, tvOS, "TEAM123")); err != nil {
 		t.Fatal(err)
 	}
@@ -462,6 +499,35 @@ func TestSignInWithAppleEntitlement(t *testing.T) {
 	}
 	if v, _ := signed[signInWithAppleEntitlement].([]any); len(v) != 1 || v[0] != "Default" {
 		t.Errorf("signed with %v", signed)
+	}
+}
+
+// apple.push gives the app, and not its App Clip, the entitlement and the Info.plist entry the backend connects Apple's push service by.
+func TestPushEntitlement(t *testing.T) {
+	p := &project{ID: "dev.example.hello", AppClip: &appClip{Name: "Clip", ID: "dev.example.hello.Clip"}}
+	for _, push := range []bool{false, true} {
+		p.Apple.Push = push
+		for _, tc := range []struct {
+			name string
+			p    *project
+			want bool
+		}{{"app", p, push}, {"App Clip", p.clipProject(), false}} {
+			for where, ents := range map[string]map[string]any{"Xcode's": tc.p.xcodeEntitlements(false, false), "simulated": tc.p.simulatedEntitlements(iOS)} {
+				if got := ents[pushEntitlement] == "development"; got != tc.want {
+					t.Errorf("apple.push %v, %s: %s entitlements %v", push, tc.name, where, ents)
+				}
+			}
+			info, err := tc.p.RefreshInfoPlist()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := info[appstartup.PushKey] == true; got != tc.want {
+				t.Errorf("apple.push %v, %s: Info.plist %v", push, tc.name, info)
+			}
+		}
+	}
+	if info, err := p.InfoPlist(); err != nil || info[appstartup.PushKey] != nil {
+		t.Errorf("macOS's Info.plist: %v, %v", info, err)
 	}
 }
 

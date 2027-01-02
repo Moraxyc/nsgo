@@ -3,6 +3,7 @@ package core
 import (
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -187,7 +188,7 @@ func (cx *Scope) ClearTextSelection() {
 
 // ClipboardOptions say how SetClipboard puts its text on the clipboard.
 type ClipboardOptions struct {
-	// HTML is the same content with its formatting, which goes on the clipboard beside the text, for the apps pasted into to take the one they can: a rich text editor the HTML and a plain field the text. HarmonyOS, mini programs and the terminal put the text alone.
+	// HTML is the same content with its formatting, which goes on the clipboard beside the text, for the apps pasted into to take the one they can: a rich text editor the HTML and a plain field the text. Mini programs and the terminal put the text alone.
 	HTML string
 	// Sensitive marks the text a secret, such as a password or a token: clipboard history, clipboard managers, other devices and the system's previews of it leave it out where the platform has a way to say so. iOS keeps it on the device (UIPasteboard's local-only option); macOS marks it concealed and transient (nspasteboard.org's types) and keeps it off other devices (Universal Clipboard); Android marks it sensitive (ClipDescription.EXTRA_IS_SENSITIVE, which Android 13 and later honor); Windows keeps it out of the clipboard's history, its cloud sync and clipboard monitors; Linux sets x-kde-passwordManagerHint, which KDE's Klipper and other managers honor. The web, HarmonyOS and mini programs put it on the clipboard unmarked.
 	Sensitive bool
@@ -349,6 +350,14 @@ func (cx *Scope) ReadClipboardImage(done func(img ClipboardImage, ok bool, err e
 		enableService(t, driver.ClipboardImageEnabler.EnableClipboardImages)
 	}
 	cx.readClipboard(driver.ClipboardReadImage, func(ev driver.Event) {
+		if res, ok := ev.Data.(driver.ClipboardResult); ok && res.Err != nil {
+			if errors.Is(res.Err, errors.ErrUnsupported) {
+				done(ClipboardImage{}, false, Unavailable(res.Err.Error()))
+				return
+			}
+			done(ClipboardImage{}, false, res.Err)
+			return
+		}
 		img, _ := ev.Data.(*driver.ClipboardImage)
 		switch {
 		case img == nil:
@@ -672,7 +681,7 @@ func (t *Tree) fontsChangedFor(families []string) {
 			switch {
 			case n.text != nil:
 				n.text.stale = true
-				n.text.fontStale = true
+				n.text.setFlag(tfFontStale, true)
 				t.markResolve(n)
 				t.markLayout(n)
 			case n.input != nil:
@@ -714,7 +723,7 @@ func (t *Tree) FontsChanged() {
 		switch {
 		case n.text != nil:
 			n.text.stale = true
-			n.text.fontStale = false
+			n.text.setFlag(tfFontStale, false)
 			t.markLayout(n)
 		case n.input != nil:
 			n.input.lineH = 0
@@ -844,10 +853,14 @@ func (cx *Scope) RequestReview() {
 
 // PickOptions say how PickImages picks and prepares images.
 type PickOptions struct {
-	// Multiple lets the user pick several images, at most Limit (0: up
-	// to MaxPicked).
+	// Multiple lets the user pick several images, at most Limit (0:
+	// MaxPicked). Each is held in memory, so a Limit above MaxPicked is the
+	// app's to judge; PickMedia and PickFiles hold none. The system's photo
+	// picker may allow fewer.
 	Multiple bool
 	Limit    int
+	// OnOverLimit, when set, hears how many images the user chose when that is more than the limit, just before done gets the first of them. The system's dialogs on desktops, the web and iOS's and Android's for files have no limit to hold the user to; phones' photo pickers stop the user there.
+	OnOverLimit func(chosen int)
 	// MaxDimension scales images whose longer side has more pixels down
 	// to it, encoding them again; 0 keeps their size.
 	MaxDimension int
@@ -862,20 +875,28 @@ type PickOptions struct {
 
 // request is o as the platform carries it out.
 func (o PickOptions) request() driver.PickRequest {
-	return driver.PickRequest{Limit: pickLimit(o.Multiple, o.Limit), MaxDimension: max(o.MaxDimension, 0),
+	limit := pickLimit(o.Multiple, o.Limit)
+	if limit == 0 {
+		limit = driver.MaxPicked
+	}
+	return driver.PickRequest{Limit: limit, MaxDimension: max(o.MaxDimension, 0),
 		Quality: min(max(o.Quality, 0), 1), Format: o.Format}
 }
 
 // pickLimit is the most a pick answers with: 1 for a single pick, else
-// limit, up to MaxPicked (0: MaxPicked).
+// limit, 0 for no limit.
 func pickLimit(multiple bool, limit int) int {
-	switch {
-	case !multiple:
+	if !multiple {
 		return 1
-	case limit > 0:
-		return min(limit, driver.MaxPicked)
 	}
-	return driver.MaxPicked
+	return max(limit, 0)
+}
+
+// tellOverLimit calls fn, when set, with how many the user chose in the pick ev answers with got of them, when that is more than limit.
+func tellOverLimit(fn func(chosen int), ev driver.Event, got, limit int) {
+	if chosen := max(ev.Index, got); fn != nil && limit > 0 && chosen > limit {
+		fn(chosen)
+	}
 }
 
 // PickImages shows the system's photo picker and calls done with the
@@ -892,6 +913,7 @@ func (cx *Scope) PickImages(o PickOptions, done func(files []PickedFile)) {
 	enableService(t, driver.FilePickerEnabler.EnableFilePickers)
 	t.request(cx, driver.MountItem{Kind: driver.ItemPickImages, Payload: &r}, func(ev driver.Event) {
 		files, _ := ev.Data.([]driver.PickedFile)
+		tellOverLimit(o.OnOverLimit, ev, len(files), r.Limit)
 		if done != nil {
 			done(driver.FinishPick(r, files, nil))
 		}
@@ -908,8 +930,8 @@ type PhotoOptions struct {
 	Quality float32
 }
 
-// ErrNoCamera is TakePhoto's failure where Env.CanTakePhoto is false.
-var ErrNoCamera = errors.New("core: no camera to take a photo with")
+// ErrNoCamera is TakePhoto's failure where Env.CanTakePhoto is false. It carries CodeUnavailable and wraps errors.ErrUnsupported.
+var ErrNoCamera error = Unavailable("core: no camera to take a photo with")
 
 // TakePhoto shows the system's camera for the user to take one photo
 // and calls done with it, a JPEG turned upright and prepared as o says,
@@ -953,11 +975,13 @@ func (cx *Scope) TakePhoto(o PhotoOptions, done func(photo *PickedFile, err erro
 
 // PickFilesOptions say which files PickFiles offers.
 type PickFilesOptions struct {
-	// Multiple lets the user pick several files, at most Limit (0: up to
-	// MaxPicked).
+	// Multiple lets the user pick several files, at most Limit (0: as many
+	// as they choose).
 	Multiple bool
 	Limit    int
-	// Types are the files offered: media types (application/pdf), families (image/*) and extensions (.zip); none offers every file.
+	// OnOverLimit, when set, hears how many files the user chose when that is more than Limit, just before done gets the first of them. The system's dialogs on desktops, the web and iOS's and Android's for files have no limit to hold the user to.
+	OnOverLimit func(chosen int)
+	// Types are the files offered: media types (application/pdf), families (image/*) and extensions (.zip); none offers every file, but no packages. On macOS an extension offers packages too (.app), whose Path is a folder.
 	Types []string
 	// TypesName names Types in the type menu of the pickers that have one, Windows' and Linux's; "" shows the English "Files", or on Windows "All files" where every file is offered.
 	TypesName string
@@ -1018,6 +1042,7 @@ func (cx *Scope) PickFiles(o PickFilesOptions, done func(files []File, err error
 			return
 		}
 		files, _ := ev.Data.([]driver.File)
+		tellOverLimit(o.OnOverLimit, ev, len(files), r.Limit)
 		done(driver.FinishFiles(r, files), nil)
 	})
 }
@@ -1036,10 +1061,12 @@ const (
 
 // PickMediaOptions say which media items PickMedia offers.
 type PickMediaOptions struct {
-	// Multiple lets the user pick several items, at most Limit (0: up to
-	// MaxPicked).
+	// Multiple lets the user pick several items, at most Limit (0: as many
+	// as they choose, or as the system's photo picker allows).
 	Multiple bool
 	Limit    int
+	// OnOverLimit, when set, hears how many items the user chose when that is more than Limit, just before done gets the first of them. The system's dialogs on desktops, the web and iOS's and Android's for files have no limit to hold the user to; iOS's photo picker stops the user there.
+	OnOverLimit func(chosen int)
 	// Kind selects whether images, videos, or both (the zero value, MediaAll)
 	// are offered.
 	Kind MediaKind
@@ -1085,6 +1112,7 @@ func (cx *Scope) PickMedia(o PickMediaOptions, done func(files []File, err error
 			return
 		}
 		files, _ := ev.Data.([]driver.File)
+		tellOverLimit(o.OnOverLimit, ev, len(files), r.Limit)
 		done(driver.FinishFiles(r.FilesRequest(), files), nil)
 	})
 }
@@ -1111,10 +1139,12 @@ var ErrNoMediaURI = driver.ErrNoMediaURI
 
 // PickDirectoriesOptions say how PickDirectories picks folders.
 type PickDirectoriesOptions struct {
-	// Multiple lets the user pick several folders, at most Limit (0: up
-	// to MaxPicked).
+	// Multiple lets the user pick several folders, at most Limit (0: as
+	// many as they choose).
 	Multiple bool
 	Limit    int
+	// OnOverLimit, when set, hears how many folders the user chose when that is more than Limit, just before done gets the first of them. The system's dialogs on desktops, the web and iOS's and Android's for files have no limit to hold the user to.
+	OnOverLimit func(chosen int)
 	// Title, Button and Start are hints as in PickFilesOptions.
 	Title  string
 	Button string
@@ -1142,6 +1172,7 @@ func (cx *Scope) PickDirectories(o PickDirectoriesOptions, done func(dirs []Dire
 			return
 		}
 		dirs, _ := ev.Data.([]driver.Directory)
+		tellOverLimit(o.OnOverLimit, ev, len(dirs), r.Limit)
 		done(driver.FinishDirectories(r, dirs), nil)
 	})
 }
@@ -1215,7 +1246,8 @@ func (cx *Scope) ReleaseDirectory(token string, done func(err error)) {
 	})
 }
 
-// SaveOptions say what SaveFile saves: the file at Path, or else Data.
+// SaveOptions say what SaveFile saves: SourceURI, Path, Open, or Data (in that
+// order of precedence).
 type SaveOptions struct {
 	// Name is the file name the dialog suggests; Path's when empty.
 	Name string
@@ -1238,16 +1270,32 @@ type SaveOptions struct {
 	// dialog on macOS, Windows, Linux and iOS. An empty or unusable path
 	// leaves the choice to the system.
 	Start string
-	Path  string
-	Data  []byte
+	// SourceURI names an existing readable file URI to stream directly to the
+	// chosen destination without staging a full copy. On Android it accepts a
+	// content:// URI (such as from Directory.MediaURI) that the runtime copies
+	// directly from ContentResolver to the destination stream. On macOS, iOS,
+	// Windows, Linux and Android it also accepts a local file:// URL (such as
+	// from Directory.MediaURI on desktops and iOS). Other schemes and content
+	// URIs off Android fail with an error.
+	SourceURI string
+	Path      string
+	// Open opens a streaming source on demand off the engine goroutine and
+	// SaveFile closes the returned reader once writing finishes. On macOS,
+	// Windows, Linux and browsers supporting showSaveFilePicker, Open is called
+	// only after the user picks a destination (and Accept approves it), so
+	// cancelling leaves the source unopened. On Android, prefer SourceURI for
+	// files inside a picked Directory to avoid staging through cache.
+	Open func() (io.ReadCloser, error)
+	Data []byte
 	// Preflight asks the platform to check the chosen destination before saving.
 	// Setting Accept also requests this check.
 	Preflight bool
 	// Accept runs on the engine's goroutine after the user chooses where to
 	// save. A nil return approves the destination. If it returns an error,
 	// SaveFile leaves the destination untouched. On macOS, Windows and
-	// Linux's in-process GTK chooser, the dialog stays open for another choice.
-	// Cancelling after a refusal reports the refused destination and error. Elsewhere a refusal
+	// Linux, the user chooses again: the dialog stays open, or Linux's desktop
+	// portal shows another with the error as its title. Cancelling after a
+	// refusal reports the refused destination and error. Elsewhere a refusal
 	// completes the save with that destination and error.
 	// Android passes the chosen tree URI with the app's file name in its
 	// name query parameter. The web has no destination path and skips Accept.
@@ -1259,19 +1307,19 @@ type SaveOptions struct {
 // was saved, false with no error when they cancelled, and on desktops
 // the path it was saved at, which an app saves to directly next time. A
 // save that fails leaves nothing where the user chose, or the file that
-// was there. The web has no files on disk, so it saves Data: a save
+// was there. The web has no files on disk, so it saves Data or Open: a save
 // picker where the browser has one, else a download, which counts as
 // saved. An iOS or HarmonyOS save requiring preflight reports an error.
 func (cx *Scope) SaveFile(o SaveOptions, done func(saved bool, path string, err error)) {
-	cx.saveFile(o, done, false, false)
+	cx.saveFile(o, done, saveTargetFile)
 }
 
 // ChooseSaveDestination shows the system's save dialog as SaveFile does
 // but writes nothing, for an app that writes the file itself, such as a
 // download that shows its own progress. done gets the path the user chose,
 // having confirmed replacing any file there, or "" when they cancelled.
-// It ignores o.Path and o.Data. Only macOS, Windows and Linux answer a
-// path; elsewhere done gets an Unavailable error.
+// It ignores o.SourceURI, o.Path, o.Open and o.Data. Only macOS, Windows
+// and Linux answer a path; elsewhere done gets an Unavailable error.
 func (cx *Scope) ChooseSaveDestination(o SaveOptions, done func(path string, err error)) {
 	cx.saveFile(o, func(chosen bool, path string, err error) {
 		if done == nil {
@@ -1281,7 +1329,7 @@ func (cx *Scope) ChooseSaveDestination(o SaveOptions, done func(path string, err
 			path = ""
 		}
 		done(path, err)
-	}, false, true)
+	}, saveTargetChoose)
 }
 
 // PhotoSaveOptions implements mobile.PhotoSaveOptions.
@@ -1296,10 +1344,36 @@ type PhotoSaveOptions struct {
 // WRITE_EXTERNAL_STORAGE manifest permission; later Android needs none.
 // The callback runs on the engine goroutine after the library finishes.
 func (cx *Scope) SavePhoto(o PhotoSaveOptions, done func(saved bool, path string, err error)) {
-	cx.saveFile(SaveOptions{Name: o.Name, MIME: o.MIME, Path: o.Path, Data: o.Data}, done, true, false)
+	cx.saveFile(SaveOptions{Name: o.Name, MIME: o.MIME, Path: o.Path, Data: o.Data}, done, saveTargetPhoto)
 }
 
-func (cx *Scope) saveFile(o SaveOptions, done func(saved bool, path string, err error), photo, chooseOnly bool) {
+// VideoSaveOptions implements mobile.VideoSaveOptions.
+// SourceURI supplies an Android content:// URI (such as from Directory.MediaURI)
+// to stream directly without copying to disk; otherwise Path supplies a local
+// video file, or Data supplies its encoded bytes.
+type VideoSaveOptions struct {
+	Name, MIME, Path, SourceURI string
+	Data                        []byte
+}
+
+// SaveVideo implements mobile.SaveVideo for Photos on iOS and MediaStore.Video on Android.
+// iOS needs NSPhotoLibraryAddUsageDescription. Android 28 needs the
+// WRITE_EXTERNAL_STORAGE manifest permission; later Android needs none.
+// The callback runs on the engine goroutine after the library finishes.
+func (cx *Scope) SaveVideo(o VideoSaveOptions, done func(saved bool, path string, err error)) {
+	cx.saveFile(SaveOptions{Name: o.Name, MIME: o.MIME, Path: o.Path, SourceURI: o.SourceURI, Data: o.Data}, done, saveTargetVideo)
+}
+
+type saveTarget uint8
+
+const (
+	saveTargetFile saveTarget = iota
+	saveTargetChoose
+	saveTargetPhoto
+	saveTargetVideo
+)
+
+func (cx *Scope) saveFile(o SaveOptions, done func(saved bool, path string, err error), target saveTarget) {
 	answer := func(saved bool, path string, err error) {
 		if done != nil {
 			done(saved, path, err)
@@ -1309,6 +1383,9 @@ func (cx *Scope) saveFile(o SaveOptions, done func(saved bool, path string, err 
 	if t == nil || cx.denied(servicePicker, "") {
 		return
 	}
+	photo := target == saveTargetPhoto
+	video := target == saveTargetVideo
+	chooseOnly := target == saveTargetChoose
 	if chooseOnly {
 		switch cx.Env().hostUntracked() {
 		case OSMacOS, OSWindows, OSLinux:
@@ -1316,22 +1393,59 @@ func (cx *Scope) saveFile(o SaveOptions, done func(saved bool, path string, err 
 			answer(false, "", Unavailable(driver.NoSaveDestination))
 			return
 		}
-		o.Path, o.Data = "", nil
+		o.SourceURI, o.Path, o.Open, o.Data = "", "", nil, nil
 	}
-	if photo {
+	if photo || video {
 		host := cx.Env().hostUntracked()
 		idiom := cx.Env().idiom.GetUntracked()
 		if (host != OSIOS && host != OSAndroid) || idiom == IdiomWatch || idiom == IdiomTV {
-			answer(false, "", errors.New("photo library saving is available on iOS and Android"))
+			if video {
+				answer(false, "", Unavailable("video library saving is available on iOS and Android"))
+			} else {
+				answer(false, "", Unavailable("photo library saving is available on iOS and Android"))
+			}
 			return
 		}
-		if o.Path == "" && len(o.Data) == 0 {
-			answer(false, "", errors.New("the photo has no image data"))
+		if video && o.SourceURI != "" {
+			if host != OSAndroid {
+				answer(false, "", errors.New("video source URIs are supported on Android only"))
+				return
+			}
+			if !strings.HasPrefix(o.SourceURI, "content://") || len(o.SourceURI) <= len("content://") {
+				answer(false, "", errors.New("the video source URI must be a content URI"))
+				return
+			}
+			o.Path, o.Open, o.Data = "", nil, nil
+		} else if o.Path == "" && len(o.Data) == 0 {
+			if video {
+				answer(false, "", errors.New("the video has no video data"))
+			} else {
+				answer(false, "", errors.New("the photo has no image data"))
+			}
 			return
 		}
 	}
-	r := driver.SaveRequest{Photo: photo, ChooseOnly: chooseOnly, Name: o.Name, MIME: o.MIME, Path: o.Path, Data: o.Data, Preflight: o.Preflight || o.Accept != nil}
-	if !photo {
+	r := driver.SaveRequest{Photo: photo, Video: video, ChooseOnly: chooseOnly, Name: o.Name, MIME: o.MIME, Preflight: o.Preflight || o.Accept != nil}
+	switch {
+	case o.SourceURI != "":
+		srcURI, srcPath, err := parseSaveSourceURI(o.SourceURI, cx.Env().hostUntracked())
+		if err != nil {
+			answer(false, "", err)
+			return
+		}
+		r.SourceURI, r.Path = srcURI, srcPath
+	case o.Path != "":
+		if _, err := os.Stat(o.Path); err != nil {
+			answer(false, "", err)
+			return
+		}
+		r.Path = o.Path
+	case o.Open != nil:
+		r.Opener = o.Open
+	default:
+		r.Data = o.Data
+	}
+	if !photo && !video {
 		r.Types = normalizeFileTypes(o.Types)
 		r.TypesName = o.TypesName
 		r.Title, r.Button = o.Title, o.Button
@@ -1347,12 +1461,6 @@ func (cx *Scope) saveFile(o SaveOptions, done func(saved bool, path string, err 
 	if filepath.IsAbs(o.Start) {
 		r.Start = o.Start
 	}
-	if r.Path != "" {
-		if _, err := os.Stat(r.Path); err != nil {
-			answer(false, "", err)
-			return
-		}
-	}
 	if i := strings.LastIndexAny(r.Name, `/\`); i >= 0 {
 		r.Name = r.Name[i+1:]
 	}
@@ -1365,11 +1473,15 @@ func (cx *Scope) saveFile(o SaveOptions, done func(saved bool, path string, err 
 	if r.MIME == "" {
 		r.MIME = driver.MIMEForFile(r.Name)
 	}
-	if photo {
+	if photo || video {
 		mime, _, _ := strings.Cut(r.MIME, ";")
 		r.MIME = strings.ToLower(strings.TrimSpace(mime))
-		if !strings.HasPrefix(r.MIME, "image/") {
+		if photo && !strings.HasPrefix(r.MIME, "image/") {
 			answer(false, "", errors.New("the photo must have an image media type"))
+			return
+		}
+		if video && !strings.HasPrefix(r.MIME, "video/") {
+			answer(false, "", errors.New("the video must have a video media type"))
 			return
 		}
 	}
@@ -1416,6 +1528,41 @@ func (cx *Scope) saveFile(o SaveOptions, done func(saved bool, path string, err 
 		}
 		t.waits[id] = w
 	}
+}
+
+func parseSaveSourceURI(raw string, host OS) (sourceURI, path string, err error) {
+	if strings.HasPrefix(raw, "content://") {
+		if host != OSAndroid {
+			return "", "", errors.New("core: content URIs are supported on Android only")
+		}
+		u, err := parseFileURL(raw)
+		if err != nil || u.Scheme != "content" || u.Host == "" {
+			return "", "", errors.New("core: a save SourceURI must be a valid content URI")
+		}
+		return raw, "", nil
+	}
+	if strings.HasPrefix(raw, "file:") {
+		if host == OSWeb {
+			return "", "", errors.New("core: file URLs are not supported on the web")
+		}
+		u, err := parseFileURL(raw)
+		if err != nil {
+			return "", "", err
+		}
+		p, err := localPath(u)
+		if err != nil {
+			return "", "", err
+		}
+		info, err := os.Stat(p)
+		if err != nil {
+			return "", "", err
+		}
+		if info.IsDir() {
+			return "", "", fmt.Errorf("core: %q is a folder", p)
+		}
+		return "", p, nil
+	}
+	return "", "", errors.New("core: a save SourceURI must be a content URI or local file URL")
 }
 
 // resolveShared returns f as the platform hands it on, with an absolute
@@ -1545,15 +1692,15 @@ func (cx *Scope) OpenFile(f SharedFile, done func(opened bool, err error)) {
 	enableService(t, driver.FilePickerEnabler.EnableFilePickers)
 	t.request(cx, driver.MountItem{Kind: driver.ItemOpenFile, Payload: &r}, func(ev driver.Event) {
 		if ev.Text != "" {
-			answer(false, errors.New(ev.Text))
+			answer(false, filesError(ev.Text))
 			return
 		}
 		answer(ev.Finished, nil)
 	})
 }
 
-// ErrNoTrash is what TrashFile answers when the item's volume has no Trash or Recycle Bin, or its Recycle Bin would not keep the item, such as a file larger than the bin on Windows, which leaves the item where it was.
-var ErrNoTrash = errors.New("core: the volume has no trash")
+// ErrNoTrash is what TrashFile answers when the item's volume has no Trash or Recycle Bin, or its Recycle Bin would not keep the item, such as a file larger than the bin on Windows, which leaves the item where it was. It carries CodeUnavailable and wraps errors.ErrUnsupported.
+var ErrNoTrash error = Unavailable("core: the volume has no trash")
 
 // RevealFile is the core's part of desktop.RevealFile, which apps use: it opens the file manager with the file or folder at path selected, and answers an error when the path is missing or the platform has no file manager. Code held to an Access reveals what it allows with AccessOpen.
 func (cx *Scope) RevealFile(path string, done func(error)) {
@@ -1583,11 +1730,11 @@ func (cx *Scope) RevealFile(path string, done func(error)) {
 	enableService(t, driver.FilePickerEnabler.EnableFilePickers)
 	t.request(cx, driver.MountItem{Kind: driver.ItemRevealFile, Payload: &f}, func(ev driver.Event) {
 		if ev.Text != "" {
-			answer(errors.New(ev.Text))
+			answer(filesError(ev.Text))
 			return
 		}
 		if !ev.Finished {
-			answer(errors.New(driver.NoFileRevealer))
+			answer(Unavailable(driver.NoFileRevealer))
 			return
 		}
 		answer(nil)
@@ -1907,10 +2054,16 @@ func StartAgain(args []string) error {
 // ErrNoFileChooser is what PickFiles, PickDirectories, SaveFile and ChooseSaveDestination fail with on a Linux session where GTK's GSettings schemas are not installed, so GTK cannot show its file chooser, and no desktop portal shows one either. Wrapping the app so it finds the schemas, as NixOS's wrapGAppsHook does, or running a portal fixes it.
 var ErrNoFileChooser = &Error{Code: CodeUnavailable, Message: driver.NoFileChooser, Err: errors.ErrUnsupported}
 
-// filesError is the error a file picker or save dialog answered with.
+// filesError is the error a file picker, file action or save dialog answered with.
 func filesError(text string) error {
-	if text == driver.NoFileChooser {
+	switch text {
+	case driver.NoFileChooser:
 		return ErrNoFileChooser
+	case driver.NoFilePicker, driver.NoMediaPicker, driver.NoDirectoryPicker,
+		driver.NoSaveDialog, driver.NoFileOpener, driver.NoFileRevealer,
+		driver.NoShareSheet, driver.NoDirectoryPersistence:
+		return Unavailable(text)
+	default:
+		return errors.New(text)
 	}
-	return errors.New(text)
 }

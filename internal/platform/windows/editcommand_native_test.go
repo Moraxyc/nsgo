@@ -4,7 +4,6 @@ package windows
 
 import (
 	"fmt"
-	"runtime"
 	"sync"
 	"testing"
 
@@ -46,20 +45,12 @@ func TestInputContextMenuGoesToTheApp(t *testing.T) {
 			core.Input{TestID: "plain", Style: core.Style{Height: driver.Pt(30)}},
 		}}
 	}
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(app, Options{Title: title + "|start", Width: 360, Height: 240})
-	}()
-	hwnd := waitForWindow(t, title+"|0|Hello world", done)
+	rt := startRunThread(t, app, Options{Title: title + "|start", Width: 360, Height: 240})
+	hwnd := waitForWindow(t, title+"|0|Hello world", rt.done)
 	if hwnd == 0 {
 		return
 	}
-	t.Cleanup(func() {
-		postMessageW.Call(hwnd, wmClose, 0, 0)
-		<-done
-	})
+	rt.setHWND(hwnd)
 	var own *textInput
 	onMain(t, hwnd, func(w *window) {
 		for _, v := range w.views {
@@ -78,14 +69,14 @@ func TestInputContextMenuGoesToTheApp(t *testing.T) {
 			t.Error("the menu key found no field")
 		}
 	})
-	waitForText(t, hwnd, title+"|1|Hello world", done)
+	waitForText(t, hwnd, title+"|1|Hello world", rt.done)
 	if got, want := offered(0)&^core.EditPaste, core.EditCut|core.EditCopy|core.EditSelectAll; got != want {
 		t.Errorf("the menu offered %b, want Cut, Copy and Select All with nothing to undo or redo", got)
 	}
 	scope.Post(ref.Cut)
-	waitForText(t, hwnd, title+"|1|Hello ", done)
+	waitForText(t, hwnd, title+"|1|Hello ", rt.done)
 	scope.Post(ref.Undo)
-	waitForText(t, hwnd, title+"|1|Hello world", done)
+	waitForText(t, hwnd, title+"|1|Hello world", rt.done)
 	onMain(t, hwnd, func(w *window) {
 		if got := w.clipboard(); got != "world" {
 			t.Errorf("the clipboard holds %q after Cut, want world", got)
@@ -97,11 +88,11 @@ func TestInputContextMenuGoesToTheApp(t *testing.T) {
 			t.Error("the secondary click found no field")
 		}
 	})
-	waitForText(t, hwnd, title+"|2|Hello world", done)
+	waitForText(t, hwnd, title+"|2|Hello world", rt.done)
 	if got := offered(1); got&(core.EditPaste|core.EditRedo|core.EditSelectAll) != core.EditPaste|core.EditRedo|core.EditSelectAll {
 		t.Errorf("after Cut and Undo the menu offered %b, want Paste, Redo and Select All", got)
 	}
 	scope.Post(ref.SelectAll)
 	scope.Post(ref.Paste)
-	waitForText(t, hwnd, title+"|2|world", done)
+	waitForText(t, hwnd, title+"|2|world", rt.done)
 }

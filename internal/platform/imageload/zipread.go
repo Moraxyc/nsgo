@@ -2,11 +2,14 @@ package imageload
 
 import (
 	"compress/flate"
+	"context"
 	"encoding/binary"
 	"errors"
 	"io"
 	"io/fs"
 	"os"
+
+	"github.com/nsgo-dev/nsgo/internal/driver"
 )
 
 // ZipIndex indexes a read-only ZIP archive (such as an Android APK or split APK)
@@ -54,29 +57,95 @@ func (z *ZipIndex) Close() error {
 // Open returns a reader for the named entry, or fs.ErrNotExist if absent.
 // Only Stored (0) and Deflate (8) entries are supported.
 func (z *ZipIndex) Open(name string) (io.ReadCloser, error) {
+	e, sr, err := z.entry(name)
+	if err != nil {
+		return nil, err
+	}
+	if e.method == 0 {
+		return io.NopCloser(sr), nil
+	}
+	return flate.NewReader(sr), nil
+}
+
+// entry finds the named entry and its bytes as the archive holds them,
+// Stored or Deflated.
+func (z *ZipIndex) entry(name string) (zipEntry, *io.SectionReader, error) {
 	e, ok := z.entries[name]
 	if !ok {
-		return nil, fs.ErrNotExist
+		return e, nil, fs.ErrNotExist
+	}
+	if e.method != 0 && e.method != 8 {
+		return e, nil, errors.New("imageload: unsupported zip compression method")
 	}
 	var lfh [30]byte
 	if _, err := z.f.ReadAt(lfh[:], e.localOff); err != nil {
-		return nil, err
+		return e, nil, err
 	}
 	if binary.LittleEndian.Uint32(lfh[0:4]) != 0x04034b50 {
-		return nil, errors.New("imageload: invalid zip local header")
+		return e, nil, errors.New("imageload: invalid zip local header")
 	}
 	nameLen := int64(binary.LittleEndian.Uint16(lfh[26:28]))
 	extraLen := int64(binary.LittleEndian.Uint16(lfh[28:30]))
 	dataOff := e.localOff + 30 + nameLen + extraLen
-	sr := io.NewSectionReader(z.f, dataOff, e.compSize)
-	switch e.method {
-	case 0:
-		return io.NopCloser(sr), nil
-	case 8:
-		return flate.NewReader(sr), nil
-	default:
-		return nil, errors.New("imageload: unsupported zip compression method")
+	return e, io.NewSectionReader(z.f, dataOff, e.compSize), nil
+}
+
+// OpenRanges opens the named entry for ranged reads, or returns fs.ErrNotExist
+// if absent. The archive must stay open. A Deflate entry is inflated only up
+// to the end of each range, from the start again when a range is before the
+// last one, so memory stays bounded whatever its size.
+func (z *ZipIndex) OpenRanges(name string) (driver.AssetFile, error) {
+	e, sr, err := z.entry(name)
+	if err != nil {
+		return nil, err
 	}
+	return &zipRanges{size: e.uncompSize, data: sr, deflated: e.method != 0}, nil
+}
+
+type zipRanges struct {
+	size     int64
+	data     *io.SectionReader
+	deflated bool
+	inflate  io.ReadCloser // a deflated entry's reader, at pos
+	pos      int64
+}
+
+func (f *zipRanges) Size() int64 { return f.size }
+
+// Close leaves the archive open, and what inflates to the garbage collector, as a read may still use it.
+func (f *zipRanges) Close() error { return nil }
+
+func (f *zipRanges) ReadRange(ctx context.Context, p []byte, off int64) (int, error) {
+	if !f.deflated {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		return f.data.ReadAt(p, off)
+	}
+	if f.inflate == nil {
+		f.inflate = flate.NewReader(io.NewSectionReader(f.data, 0, f.data.Size()))
+	} else if off < f.pos {
+		if err := f.inflate.(flate.Resetter).Reset(io.NewSectionReader(f.data, 0, f.data.Size()), nil); err != nil {
+			return 0, err
+		}
+		f.pos = 0
+	}
+	for f.pos < off {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		n, err := io.CopyN(io.Discard, f.inflate, min(off-f.pos, 256<<10))
+		f.pos += n
+		if err != nil {
+			return 0, err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	n, err := io.ReadFull(f.inflate, p)
+	f.pos += int64(n)
+	return n, err
 }
 
 // OpenZipEntry opens a single entry from the ZIP archive at zipPath and closes

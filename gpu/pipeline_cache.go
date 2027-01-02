@@ -14,6 +14,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
 	"github.com/nsgo-dev/nsgo/internal/shaderir"
@@ -24,7 +25,7 @@ const (
 	// pipelineCacheTranslatorVersion is bumped whenever a shader translator changes
 	// its emitted backend source or metadata so persisted caches never serve stale
 	// pre-fix artifacts across upgrades.
-	pipelineCacheTranslatorVersion = 9
+	pipelineCacheTranslatorVersion = 10
 )
 
 var (
@@ -89,10 +90,10 @@ type PipelineCache struct {
 	dir          string
 	entries      map[string]*driver.GPUPipelineArtifacts
 	blobs        map[string][]byte
-	hits         uint64
-	misses       uint64
-	stores       uint64
-	compilations uint64
+	hits         atomic.Uint64
+	misses       atomic.Uint64
+	stores       atomic.Uint64
+	compilations atomic.Uint64
 }
 
 // NewPipelineCache opens or creates a persistent PipelineCache backed by dir. When dir is empty, the cache operates in memory only. Existing valid cache entries in dir are loaded immediately so a second launch hits the cache with zero shader recompilation.
@@ -136,13 +137,18 @@ func (c *PipelineCache) CacheStats() PipelineCacheStats {
 		return PipelineCacheStats{}
 	}
 	c.mu.RLock()
-	defer c.mu.RUnlock()
+	entries := len(c.entries)
+	hits := c.hits.Load()
+	misses := c.misses.Load()
+	stores := c.stores.Load()
+	compilations := c.compilations.Load()
+	c.mu.RUnlock()
 	return PipelineCacheStats{
-		Hits:         c.hits,
-		Misses:       c.misses,
-		Stores:       c.stores,
-		Entries:      len(c.entries),
-		Compilations: c.compilations,
+		Hits:         hits,
+		Misses:       misses,
+		Stores:       stores,
+		Entries:      entries,
+		Compilations: compilations,
 	}
 }
 
@@ -152,10 +158,10 @@ func (c *PipelineCache) ResetStats() {
 		return
 	}
 	c.mu.Lock()
-	c.hits = 0
-	c.misses = 0
-	c.stores = 0
-	c.compilations = 0
+	c.hits.Store(0)
+	c.misses.Store(0)
+	c.stores.Store(0)
+	c.compilations.Store(0)
 	c.mu.Unlock()
 }
 
@@ -179,10 +185,10 @@ func (c *PipelineCache) Clear() error {
 	defer c.mu.Unlock()
 	clear(c.entries)
 	clear(c.blobs)
-	c.hits = 0
-	c.misses = 0
-	c.stores = 0
-	c.compilations = 0
+	c.hits.Store(0)
+	c.misses.Store(0)
+	c.stores.Store(0)
+	c.compilations.Store(0)
 	if c.dir == "" {
 		return nil
 	}
@@ -203,6 +209,14 @@ func (c *PipelineCache) Clear() error {
 		}
 	}
 	return nil
+}
+
+// driverBlobs is where a backend keeps its compiled pipelines, nil without a folder. A cache in memory ends with the process, which has those pipelines already, and making a blob is not free: macOS starts a program for each Metal binary archive and leaves a folder behind.
+func (c *PipelineCache) driverBlobs() driver.GPUPipelineBlobCache {
+	if c == nil || c.Dir() == "" {
+		return nil
+	}
+	return c
 }
 
 // PutBackendBlob persists an opaque backend-native compiled pipeline cache blob (for example a Metal binary archive, Vulkan VkPipelineCache, or D3D11/12 PSO library) associated with key and backend name (e.g. "metal", "vulkan", "d3d11").
@@ -257,7 +271,19 @@ func (c *PipelineCache) GetBackendBlob(key, backend string) ([]byte, bool) {
 }
 
 func sanitizeCacheToken(s string) string {
+	clean := true
+	for i := range len(s) {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			clean = false
+			break
+		}
+	}
+	if clean {
+		return s
+	}
 	var b strings.Builder
+	b.Grow(len(s))
 	for _, r := range s {
 		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
 			b.WriteRune(r)
@@ -306,14 +332,15 @@ func (c *PipelineCache) lookup(key string) (*driver.GPUPipelineArtifacts, bool) 
 	if c == nil || key == "" {
 		return nil, false
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if art, ok := c.entries[key]; ok {
-		c.hits++
-		return art, true
+	c.mu.RLock()
+	art, ok := c.entries[key]
+	if ok {
+		c.hits.Add(1)
+	} else {
+		c.misses.Add(1)
 	}
-	c.misses++
-	return nil, false
+	c.mu.RUnlock()
+	return art, ok
 }
 
 func (c *PipelineCache) store(key, label string, art *driver.GPUPipelineArtifacts) {
@@ -322,8 +349,8 @@ func (c *PipelineCache) store(key, label string, art *driver.GPUPipelineArtifact
 	}
 	c.mu.Lock()
 	c.entries[key] = art
-	c.stores++
-	c.compilations++
+	c.stores.Add(1)
+	c.compilations.Add(1)
 	dir := c.dir
 	c.mu.Unlock()
 	if dir == "" {
@@ -367,31 +394,67 @@ func writeFileAtomic(dst string, data []byte) error {
 	return nil
 }
 
+var pipelineKeyHasherPool = sync.Pool{
+	New: func() any { return &pipelineKeyHasher{h: sha256.New()} },
+}
+
 type pipelineKeyHasher struct {
 	h           hash.Hash
-	buf         [8]byte
+	buf         [256]byte
+	sum         [sha256.Size]byte
+	hexBuf      [sha256.Size * 2]byte
+	n           int
 	cachedIR    *shaderir.Program
 	cachedIRRaw []byte
 	cachedIRErr error
 }
 
-func newPipelineKeyHasher() *pipelineKeyHasher {
-	return &pipelineKeyHasher{h: sha256.New()}
+func acquirePipelineKeyHasher() *pipelineKeyHasher {
+	k := pipelineKeyHasherPool.Get().(*pipelineKeyHasher)
+	k.h.Reset()
+	k.n = 0
+	k.cachedIR = nil
+	k.cachedIRRaw = nil
+	k.cachedIRErr = nil
+	return k
+}
+
+func releasePipelineKeyHasher(k *pipelineKeyHasher) {
+	k.cachedIR = nil
+	k.cachedIRRaw = nil
+	k.cachedIRErr = nil
+	pipelineKeyHasherPool.Put(k)
+}
+
+func (k *pipelineKeyHasher) flush() {
+	if k.n > 0 {
+		_, _ = k.h.Write(k.buf[:k.n])
+		k.n = 0
+	}
+}
+
+func (k *pipelineKeyHasher) ensure(need int) {
+	if k.n+need > len(k.buf) {
+		k.flush()
+	}
 }
 
 func (k *pipelineKeyHasher) writeU32(v uint32) {
-	binary.LittleEndian.PutUint32(k.buf[:4], v)
-	_, _ = k.h.Write(k.buf[:4])
+	k.ensure(4)
+	binary.LittleEndian.PutUint32(k.buf[k.n:k.n+4], v)
+	k.n += 4
 }
 
 func (k *pipelineKeyHasher) writeU64(v uint64) {
-	binary.LittleEndian.PutUint64(k.buf[:8], v)
-	_, _ = k.h.Write(k.buf[:8])
+	k.ensure(8)
+	binary.LittleEndian.PutUint64(k.buf[k.n:k.n+8], v)
+	k.n += 8
 }
 
 func (k *pipelineKeyHasher) writeU8(v uint8) {
-	k.buf[0] = v
-	_, _ = k.h.Write(k.buf[:1])
+	k.ensure(1)
+	k.buf[k.n] = v
+	k.n++
 }
 
 func (k *pipelineKeyHasher) writeBool(b bool) {
@@ -402,9 +465,33 @@ func (k *pipelineKeyHasher) writeBool(b bool) {
 	}
 }
 
+func (k *pipelineKeyHasher) writeRawBytes(p []byte) {
+	if len(p) == 0 {
+		return
+	}
+	if k.n+len(p) <= len(k.buf) {
+		k.n += copy(k.buf[k.n:], p)
+		return
+	}
+	k.flush()
+	_, _ = k.h.Write(p)
+}
+
 func (k *pipelineKeyHasher) writeStr(s string) {
 	k.writeU32(uint32(len(s)))
-	_, _ = k.h.Write([]byte(s))
+	if len(s) == 0 {
+		return
+	}
+	if k.n+len(s) <= len(k.buf) {
+		k.n += copy(k.buf[k.n:], s)
+		return
+	}
+	k.flush()
+	for len(s) > 0 {
+		copied := copy(k.buf[:], s)
+		_, _ = k.h.Write(k.buf[:copied])
+		s = s[copied:]
+	}
 }
 
 func (k *pipelineKeyHasher) writeStageIR(ir *shaderir.Program, mod *ShaderModule) {
@@ -421,6 +508,9 @@ func (k *pipelineKeyHasher) writeStageIR(ir *shaderir.Program, mod *ShaderModule
 	var err error
 	if ir == k.cachedIR {
 		raw, err = k.cachedIRRaw, k.cachedIRErr
+	} else if mod != nil && ir == mod.ir {
+		raw, err = mod.marshalDefaultIR()
+		k.cachedIR, k.cachedIRRaw, k.cachedIRErr = ir, raw, err
 	} else {
 		raw, err = shaderir.MarshalProgram(ir)
 		k.cachedIR, k.cachedIRRaw, k.cachedIRErr = ir, raw, err
@@ -428,11 +518,11 @@ func (k *pipelineKeyHasher) writeStageIR(ir *shaderir.Program, mod *ShaderModule
 	if err == nil {
 		k.writeU8(1)
 		k.writeU32(uint32(len(raw)))
-		_, _ = k.h.Write(raw)
+		k.writeRawBytes(raw)
 		return
 	}
 	k.writeU8(2)
-	_, _ = k.h.Write(ir.SourceID[:])
+	k.writeRawBytes(ir.SourceID[:])
 	k.writeStr(ir.VertexEntry)
 	k.writeStr(ir.FragmentEntry)
 	k.writeStr(ir.ComputeEntry)
@@ -461,12 +551,15 @@ func (k *pipelineKeyHasher) writeLayouts(layouts []*BindGroupLayout) {
 }
 
 func (k *pipelineKeyHasher) sumHex() string {
-	return hex.EncodeToString(k.h.Sum(nil))
+	k.flush()
+	k.h.Sum(k.sum[:0])
+	hex.Encode(k.hexBuf[:], k.sum[:])
+	return string(k.hexBuf[:])
 }
 
 // computePipelineCacheKey derives a deterministic SHA-256 hex digest from the cache and translator version, each stage's shader IR and entry point, bind group layout schemas, vertex layouts, primitive state, depth/stencil state, color targets, sample count, and math precision mode. Runtime handle IDs and pointer addresses are never hashed so keys stay identical across app launches.
 func computePipelineCacheKey(desc PipelineDesc, dd driver.GPUPipelineDesc) string {
-	k := newPipelineKeyHasher()
+	k := acquirePipelineKeyHasher()
 
 	k.writeU32(pipelineCacheFormatVersion)
 	k.writeStr(currentTranslatorVersion())
@@ -539,12 +632,14 @@ func computePipelineCacheKey(desc PipelineDesc, dd driver.GPUPipelineDesc) strin
 	if dd.PreciseMath {
 		k.writeU8(1)
 	}
-	return k.sumHex()
+	out := k.sumHex()
+	releasePipelineKeyHasher(k)
+	return out
 }
 
 // computeComputePipelineCacheKey derives a deterministic SHA-256 hex digest for a compute pipeline from the cache and translator version, compute stage shader IR and entry point, bind group layout schemas, and math precision mode.
 func computeComputePipelineCacheKey(desc ComputePipelineDesc, dd driver.GPUComputePipelineDesc) string {
-	k := newPipelineKeyHasher()
+	k := acquirePipelineKeyHasher()
 	k.writeU32(pipelineCacheFormatVersion)
 	k.writeStr(currentTranslatorVersion())
 	k.writeStr("compute")
@@ -552,7 +647,9 @@ func computeComputePipelineCacheKey(desc ComputePipelineDesc, dd driver.GPUCompu
 	k.writeStr(dd.Compute.EntryPoint)
 	k.writeLayouts(desc.Layouts)
 	k.writeBool(dd.PreciseMath)
-	return k.sumHex()
+	out := k.sumHex()
+	releasePipelineKeyHasher(k)
+	return out
 }
 
 // compilePipelineArtifactsHook optionally intercepts compilePipelineArtifacts in package-internal tests.

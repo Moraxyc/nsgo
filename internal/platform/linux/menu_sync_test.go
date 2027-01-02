@@ -456,3 +456,69 @@ func TestLinuxFirstShowStateTransitions(t *testing.T) {
 		t.Fatal("consumed flag was not cleared when closing")
 	}
 }
+
+func TestMenuMnemonics(t *testing.T) {
+	items := []driver.MenuEntry{{ID: 9, Label: "Item"}}
+	entries := []driver.MenuEntry{
+		{Separator: true},
+		{ID: 1, Label: "Quick"}, // a command, which a bar does not show
+		{Label: "Quit", Items: items},
+		{Label: "Disabled", Disabled: true, Items: items},
+		{Label: "File", Items: items},
+		{Label: "Format", Items: items},
+		{Label: "_my_menu", Items: items},
+		{Label: "2_D", Items: items},
+		{Label: "Édition", Items: items},
+		{Label: "…", Items: items},
+		{Label: "Data", Items: items},
+		{Label: "Help", Role: driver.MenuHelpMenu}, // holds nothing, so it does not show
+		{Label: "History", Items: items},
+	}
+	var labels []string
+	for _, n := range buildGTKMenuTree(entries, "en", false, gtkMenuIconLook{}) {
+		if n.submenu {
+			labels = append(labels, n.gtkLabel())
+		}
+	}
+	// The first menu with a letter has it, and a title's own underscores are doubled.
+	want := []string{"_Quit", "Disabled", "_File", "Format", "___my__menu", "_2__D", "_Édition", "…", "_Data", "_History"}
+	if !slices.Equal(labels, want) {
+		t.Errorf("bar labels = %q, want %q", labels, want)
+	}
+	all := func(*driver.MenuEntry) bool { return false }
+	for _, tc := range []struct {
+		key  rune
+		skip func(*driver.MenuEntry) bool
+		want string
+	}{
+		{'q', all, "Quick"},
+		{'q', notInBar(false), "Quit"},
+		{'f', all, "File"},
+		{'f', notInBar(false), "File"},
+		{'d', all, "Data"},
+		{'é', notInBar(false), "Édition"},
+		{'j', all, ""},
+		{0, all, ""},
+	} {
+		got := ""
+		if e := mnemonicEntry(entries, "en", tc.key, tc.skip); e != nil {
+			got = e.Label
+		}
+		if got != tc.want {
+			t.Errorf("Alt+%c has %q, want %q", tc.key, got, tc.want)
+		}
+	}
+	// A letter that passes to another menu replaces the rows it changes, which GTK's labels are bound to.
+	ops := newFakeGTKMenuOps()
+	model := ops.newMenu()
+	tree := func(first string) []gtkMenuNode {
+		return buildGTKMenuTree([]driver.MenuEntry{{Label: first, Items: items}, {Label: "Format", Items: items}}, "en", false, gtkMenuIconLook{})
+	}
+	old := tree("File")
+	syncGTKMenuItems(ops, model, nil, old)
+	before := ops.menuMutations
+	syncGTKMenuItems(ops, model, old, tree("Edit"))
+	if got := ops.menuMutations - before; got != 4 { // two removed, two inserted
+		t.Errorf("moving a letter changed the bar %d times, want 4", got)
+	}
+}

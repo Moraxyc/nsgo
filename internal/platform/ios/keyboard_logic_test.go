@@ -33,6 +33,7 @@ func TestDockedKeyboardKeepsEndFrameAndRestoresAccessoryOnDismiss(t *testing.T) 
 	insetKeys := keyboardRect{0, 178, 874, 204}
 	safeArea := keyboardRect{0, 382, 874, 20}
 	full := keyboardRect{0, 130, 874, 272}
+	insetGuide := keyboardRect{0, 182, 874, 220}
 
 	check := func(name string, frame keyboardRect, dur time.Duration, guide keyboardRect, want driver.Points, wantOK bool) {
 		t.Helper()
@@ -45,6 +46,8 @@ func TestDockedKeyboardKeepsEndFrameAndRestoresAccessoryOnDismiss(t *testing.T) 
 	check("animated with full guide keeps target", keys, 250*time.Millisecond, full, 224, true)
 	check("zero-duration restores accessory height", keys, 0, full, 272, true)
 	check("zero-duration inset keys restores accessory", insetKeys, 0, full, 272, true)
+	// UIKit posts this one right after a turn to landscape on iOS 26.
+	check("zero-duration above the docked guide", keys, 0, insetGuide, 220, true)
 	check("zero-duration with safeArea guide keeps frame", keys, 0, safeArea, 224, true)
 	check("off-window frame", keyboardRect{874, 178, 874, 224}, 0, full, 0, false)
 }
@@ -128,6 +131,32 @@ func TestHiddenKeyboardStaysHiddenOnResizeAndLateCompletion(t *testing.T) {
 	late := resized.settle(func() driver.Points { return dockedGuideInset(iphone, staleGuide, 20) })
 	if resized.height() != 0 || late != (keyboardState{}) {
 		t.Fatalf("hidden settled to resized=%+v late=%+v, want Hidden", resized, late)
+	}
+}
+
+// The frames and guides are those UIKit reports on an iPhone 18 Pro (iOS 27) while it turns to landscape and back.
+func TestTurnTakesOnlyTheKeyboardOfTheNewSize(t *testing.T) {
+	portrait, landscape := keyboardRect{0, 0, 402, 874}, keyboardRect{0, 0, 874, 402}
+	toLandscape, toPortrait := keyboardTurn{id: 1, width: 874, height: 402}, keyboardTurn{id: 2, width: 402, height: 874}
+	for _, c := range []struct {
+		name          string
+		turn          keyboardTurn
+		bounds, frame keyboardRect
+		want          bool
+	}{
+		{"the old keyboard in the new size", toLandscape, landscape, keyboardRect{0, 73, 402, 329}, false},
+		{"a frame partway", toLandscape, landscape, keyboardRect{0, 33.6, 402, 368.4}, false},
+		{"an empty frame of the new size", toLandscape, landscape, keyboardRect{0, 402, 874, 0}, false},
+		{"the new frame before the new size", toLandscape, portrait, keyboardRect{0, 178, 874, 224}, false},
+		{"the new frame", toLandscape, landscape, keyboardRect{0, 178, 874, 224}, true},
+		{"the old safe area in the new size", toPortrait, portrait, keyboardRect{0, 840, 874, 34}, false},
+		{"the new frame in portrait", toPortrait, portrait, keyboardRect{0, 545, 402, 329}, true},
+		{"a floating keyboard", toPortrait, portrait, keyboardRect{40, 400, 320, 260}, false},
+		{"any frame between turns", keyboardTurn{}, portrait, keyboardRect{0, 178, 874, 224}, true},
+	} {
+		if got := c.turn.takes(c.bounds, c.frame); got != c.want {
+			t.Errorf("%s: takes = %v, want %v", c.name, got, c.want)
+		}
 	}
 }
 

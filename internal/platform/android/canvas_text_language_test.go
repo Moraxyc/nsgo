@@ -323,9 +323,9 @@ func compileCanvasText(t *testing.T) (java, classes string) {
 	classes = t.TempDir()
 	args := []string{"-encoding", "UTF-8", "-d", classes}
 	for _, src := range []string{
-		"Protocol", "FontFallback", "Text", "CanvasNode", "CanvasSplit",
+		"Protocol", "FontFallback", "Text", "VerticalText", "LineBoxes", "LineWrap", "CanvasNode", "CanvasSplit",
 		"CanvasPart", "CanvasShadows", "CanvasDamage", "CanvasImages",
-		"Accessibility", "RasterScale",
+		"Accessibility", "RasterScale", "WidgetSymbol",
 	} {
 		args = append(args, filepath.Join("java", "dev", "oneo", "nsgo", src+".java"))
 	}
@@ -352,7 +352,7 @@ func compileCanvasText(t *testing.T) (java, classes string) {
 				return rerr
 			}
 			slash := filepath.ToSlash(rel)
-			if overridden[slash] || strings.HasPrefix(slash, "dev/oneo/nsgo/") {
+			if overridden[slash] || strings.HasPrefix(slash, "dev/oneo/nsgo/") && slash != "dev/oneo/nsgo/BrokenText.java" {
 				return nil
 			}
 			args = append(args, path)

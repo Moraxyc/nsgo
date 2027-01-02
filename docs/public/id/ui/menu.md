@@ -48,6 +48,8 @@ ui.ContextMenu{Trigger: fileRow, Children: []core.Node{
 }}
 ```
 
+Dengan `System` di [`ui.SetAdapt`](../ui.md), iOS menampilkan menu konteksnya sendiri: pemicunya terangkat, membulat sesuai `Style.CornerRadius` menu, dan item beserta submenunya tampil di sampingnya. Sistem tidak melaporkan saat menu dibuka atau ditutup, jadi menu yang memakai `Open`, `OnOpenChange`, `OnCancel`, atau `NoLongPress`, atau berisi item yang tidak bisa digambar iOS, tetap bertampilan ui.
+
 ## Keyboard
 
 Escape atau tekan di luar menutup menu. Tombol panah berpindah antar-item, Kanan membuka submenu, dan Return memilih.

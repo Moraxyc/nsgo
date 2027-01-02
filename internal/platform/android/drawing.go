@@ -183,7 +183,7 @@ func writeDrawing(w *writer, d *driver.Drawing, sendLanguage bool) {
 			arg(driver.ArgY1, op.Y1)
 			arg(driver.ArgX2, op.X2)
 			arg(driver.ArgY2, op.Y2)
-			w.flags(op.Sampling() == driver.ImageSamplingNearest, op.Tinted())
+			writeDrawImageFlags(w, d.Image(op), op.Sampling(), op.Tinted())
 			if op.Tinted() {
 				color(op.Color)
 			}
@@ -195,7 +195,7 @@ func writeDrawing(w *writer, d *driver.Drawing, sendLanguage bool) {
 				key = eff.Key()
 			}
 			w.str(key)
-			w.flags(op.Sampling() == driver.ImageSamplingNearest)
+			writeDrawImageFlags(w, d.Image(op), op.Sampling(), false)
 			vertices := d.MeshVertices(op)
 			w.u32(uint32(len(vertices)))
 			for _, v := range vertices {
@@ -241,6 +241,33 @@ func writeDrawing(w *writer, d *driver.Drawing, sendLanguage bool) {
 	w.flags(!d.Smooth(), geometric)
 }
 
+// The flags of the ops that draw images, as CanvasNode reads them.
+const (
+	drawImageNearest = 1 << iota
+	drawImageTinted
+	drawImageSized
+)
+
+// writeDrawImageFlags writes an image op's flags, then the size in points img declares if it has one and the runtime reads it (featImageSize). An offscreen drawing's is its own, which CanvasNode does not draw.
+func writeDrawImageFlags(w *writer, img *driver.ImageSource, sampling driver.ImageSampling, tinted bool) {
+	var flags byte
+	if sampling == driver.ImageSamplingNearest {
+		flags |= drawImageNearest
+	}
+	if tinted {
+		flags |= drawImageTinted
+	}
+	sized := w.imageSize && img != nil && img.Offscreen == nil && driver.ValidImageSize(img.Size)
+	if sized {
+		flags |= drawImageSized
+	}
+	w.byte(flags)
+	if sized {
+		w.points(img.Size.Width)
+		w.points(img.Size.Height)
+	}
+}
+
 // writeAtlas supplies one image key followed by the sprite records.
 func writeAtlas(w *writer, d *driver.Drawing, op *driver.DrawOp) {
 	img := d.Image(op)
@@ -254,7 +281,7 @@ func writeAtlas(w *writer, d *driver.Drawing, op *driver.DrawOp) {
 	eff := *img
 	eff.ColorSpace = d.ImageColorSpace(op)
 	w.str(eff.Key())
-	w.flags(op.Sampling() == driver.ImageSamplingNearest)
+	writeDrawImageFlags(w, img, op.Sampling(), false)
 	w.u32(uint32(len(sprites)))
 	for _, sprite := range sprites {
 		b, t := sprite.Rect, sprite.Transform

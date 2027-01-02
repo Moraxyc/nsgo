@@ -190,7 +190,7 @@ func TestWebViewUnderOverlayPickAndTracking(t *testing.T) {
 		overlayV.setNativeHidden(true)
 		p := coveredPt
 		s.test = &testWindow{}
-		s.testPointer = &p
+		s.setTestPointer(p)
 		s.pickHere()
 		if s.webOver != webV {
 			t.Fatalf("after overlay hidden: webOver = %v, want webV", s.webOver)
@@ -426,8 +426,7 @@ window.nsgo.postMessage('ready');
 			appObj := objc.ID(apple.Class("NSApplication")).Send(sel("sharedApplication"))
 			liveCursor = topmost && objc.Send[bool](appObj, sel("isActive")) && objc.Send[bool](surf.window, sel("isKeyWindow"))
 			if !aligned {
-				p := pt
-				surf.testPointer = &p
+				surf.setTestPointer(pt)
 			} else {
 				surf.testPointer = nil
 			}

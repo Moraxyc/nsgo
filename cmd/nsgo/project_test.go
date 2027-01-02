@@ -65,7 +65,7 @@ func TestHotReload(t *testing.T) {
 
 func TestAndroidPermissions(t *testing.T) {
 	dir := t.TempDir()
-	yaml := "name: Test\nandroid:\n  permissions: [REQUEST_INSTALL_PACKAGES, com.example.READ]\n"
+	yaml := "name: Test\nandroid:\n  permissions: [CAMERA, com.example.READ]\n  direct_permissions: [REQUEST_INSTALL_PACKAGES]\n"
 	if err := os.WriteFile(filepath.Join(dir, "nsgo.yaml"), []byte(yaml), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -73,8 +73,17 @@ func TestAndroidPermissions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := p.Android.Permissions; len(got) != 2 || got[0] != "android.permission.REQUEST_INSTALL_PACKAGES" || got[1] != "com.example.READ" {
-		t.Fatalf("permissions = %v", got)
+	every := []string{"android.permission.CAMERA", "com.example.READ"}
+	for channel, want := range map[string][]string{
+		"":            append(slices.Clone(every), "android.permission.REQUEST_INSTALL_PACKAGES"),
+		channelNone:   append(slices.Clone(every), "android.permission.REQUEST_INSTALL_PACKAGES"),
+		channelDirect: append(slices.Clone(every), "android.permission.REQUEST_INSTALL_PACKAGES"),
+		channelStore:  every,
+	} {
+		p.Updates.Channel = channel
+		if got := p.androidPermissions(); !slices.Equal(got, want) {
+			t.Errorf("channel %q asks for %v, want %v", channel, got, want)
+		}
 	}
 }
 

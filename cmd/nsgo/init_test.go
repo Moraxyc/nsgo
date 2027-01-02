@@ -21,6 +21,7 @@ func TestInitTemplates(t *testing.T) {
 		t.Skip("builds an app of each template")
 	}
 	t.Parallel()
+	keyOnNSGo(t, "")
 	root, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)
@@ -119,6 +120,7 @@ func TestInitServerTemplateIntoAnEnclosingModule(t *testing.T) {
 		t.Skip("builds an app of the server template")
 	}
 	t.Parallel()
+	keyOnNSGo(t, "")
 	root, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)

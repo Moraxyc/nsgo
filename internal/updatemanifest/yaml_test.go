@@ -143,7 +143,7 @@ func FuzzWriteString(f *testing.F) {
 		w.open("", "l")
 		w.value("  - ", "k", s)
 		w.value("    ", "j", s)
-		data := []byte(w.b.String())
+		data := w.b
 		root, err := parseYAML(data)
 		if err != nil {
 			t.Fatalf("parseYAML(%q): %v", data, err)

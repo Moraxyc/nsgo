@@ -335,7 +335,7 @@ func portalBus(appID string) uintptr {
 			return
 		}
 		// A sandboxed app, or a portal without the registry, refuses the registration; the portal then finds the app's ID itself, as it does for a Flatpak.
-		if appID != "" {
+		if appID := desktopAppID(appID); appID != "" {
 			gVariantUnrefNonZero(portalCall(bus, globalShortcutPath, globalRegistryIface, "Register",
 				gVariantNewString(cstr(appID)), portalVariant("a{sv}", "{}")))
 		}

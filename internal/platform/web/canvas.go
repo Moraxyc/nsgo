@@ -78,6 +78,7 @@ func (s *surface) paintChange(v *view) {
 	ctx.Call("clearRect", clip.x, clip.y, clip.w, clip.h)
 	ctx.Call("setTransform", ratio, 0, 0, ratio, -tile.x*ratio, -tile.y*ratio)
 	p := s.canvasPlayer(v, ctx, ratio, w, h, tile)
+	p.Within(clip.x, clip.y, clip.w, clip.h)
 	for i := range ops {
 		p.Play(&ops[i])
 	}
@@ -235,7 +236,7 @@ func (s *surface) paint(v *view) {
 			p := s.canvasPlayer(v, ctx, ratio, w, h, tile)
 			waited := false
 			if shared {
-				watchWaits(p, &waited)
+				s.watchWaits(p, &waited)
 			}
 			for i := range ops {
 				p.Play(&ops[i])
@@ -292,23 +293,31 @@ func releaseCanvasRaster(c js.Value) {
 	c.Set("height", 0)
 }
 
-// watchWaits has p set *waited once it draws an image that is still
-// loading.
-func watchWaits(p *canvas2d.Player, waited *bool) {
+// watchWaits has p set *waited once it draws an image that is still loading, or an offscreen drawing that still waits for one of its own.
+func (s *surface) watchWaits(p *canvas2d.Player, waited *bool) {
 	if img := p.Image; img != nil {
 		p.Image = func(src driver.ImageSource, readable bool) (js.Value, float64, bool) {
 			v, density, ok := img(src, readable)
-			*waited = *waited || !ok
+			*waited = *waited || !ok || s.offscreenWaits(src)
 			return v, density, ok
 		}
 	}
 	if tex := p.Texture; tex != nil {
 		p.Texture = func(src driver.ImageSource) canvasmesh.Texture {
 			t := tex(src)
-			*waited = *waited || len(t.Pix) == 0
+			*waited = *waited || len(t.Pix) == 0 || s.offscreenWaits(src)
 			return t
 		}
 	}
+}
+
+// offscreenWaits reports whether src is an offscreen drawing shown without an image that is still loading, so whatever draws it must be drawn again too.
+func (s *surface) offscreenWaits(src driver.ImageSource) bool {
+	if src.Offscreen == nil {
+		return false
+	}
+	e := s.offscreen[src.Offscreen.ID]
+	return e != nil && e.version != src.Offscreen.Version
 }
 
 // canvasPlayer returns a player of v's drawing, of w by h points, into
@@ -329,6 +338,7 @@ func (s *surface) canvasPlayer(v *view, ctx js.Value, ratio, w, h float64, tile 
 	if mkTex, ok := webCanvasTextures.Get(); ok {
 		p.Texture = mkTex(s, v)
 	}
+	s.attachCanvasDither(p)
 	return p
 }
 
@@ -818,7 +828,7 @@ func (s *surface) loadCanvasImage(src driver.ImageSource, v *view, readable bool
 			if el, rgba, ok := decodeCompressedCanvas(s.doc, comp); ok {
 				im.img = el
 				im.loaded = true
-				im.texture = canvasmesh.RGBA(rgba, src.Size)
+				im.texture = canvasmesh.RGBA(rgba, driver.Size{})
 				im.readTexture = true
 			} else {
 				im.failed = true
@@ -924,19 +934,24 @@ func (s *surface) meshTexture(src driver.ImageSource, v *view) (canvasmesh.Textu
 		if !e.readTexture {
 			e.texture = canvas2d.ReadTexture(s.scratchMeshCanvas(), canvas, density)
 			e.texture.Points = off.Size
-			if driver.ValidImageSize(src.Size) {
-				e.texture.Points = src.Size
-			}
 			e.readTexture = true
 		}
-		return e.texture, true
+		return sizedTexture(e.texture, src), true
 	}
 	im := s.loadImage(src, v)
 	if im.loaded && !im.readTexture {
 		im.texture = canvas2d.ReadTexture(s.scratchMeshCanvas(), im.img, im.density)
 		im.readTexture = true
 	}
-	return im.texture, im.loaded
+	return sizedTexture(im.texture, src), im.loaded
+}
+
+// sizedTexture returns tex, kept for every source of its image, at the size src declares.
+func sizedTexture(tex canvasmesh.Texture, src driver.ImageSource) canvasmesh.Texture {
+	if driver.ValidImageSize(src.Size) {
+		tex.Points = src.Size
+	}
+	return tex
 }
 
 // fontCSS is the CSS font shorthand of fnt.
@@ -1052,6 +1067,7 @@ func applyCanvasNodeAttrs(el js.Value, v *view, n *driver.CanvasNode, index int)
 	setAttr(el, "aria-valuenow", now)
 	setAttr(el, "aria-valuetext", n.ValueText)
 	setAttr(el, "aria-live", liveRegions[n.Live])
+	setAttr(el, "aria-orientation", orientations[n.Orientation])
 	text := n.Label
 	if n.Live != driver.LiveRegionNone {
 		text = n.LiveText()

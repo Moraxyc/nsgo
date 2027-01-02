@@ -142,17 +142,19 @@ var itemNames = map[ItemKind]string{
 	ItemTaskProgress: "task-progress",
 	ItemAudio:        "audio", ItemAuthSession: "auth-session", ItemSpeak: "speak",
 	ItemSignInWithApple: "sign-in-with-apple", ItemAppleCredentialState: "apple-credential-state",
-	ItemNowPlaying: "now-playing", ItemPurchase: "purchase", ItemWebCookies: "web-cookies", ItemLookUp: "look-up", ItemQuickLook: "quick-look", ItemPointerLock: "pointer-lock",
+	ItemSignInWithGoogle: "sign-in-with-google",
+	ItemNowPlaying:       "now-playing", ItemPurchase: "purchase", ItemWebCookies: "web-cookies", ItemLookUp: "look-up", ItemQuickLook: "quick-look", ItemPointerLock: "pointer-lock",
 	ItemKeepImage: "keep-image", ItemReleaseImage: "release-image", ItemHoldBackgroundTime: "hold-background-time", ItemReleaseBackgroundTime: "release-background-time",
 	ItemReleaseOffscreen:    "release-offscreen",
 	ItemRequestReview:       "request-review",
 	ItemGPU:                 "gpu",
-	ItemSavePreflightAnswer: "save-preflight-answer", ItemSaveFilePreflight: "save-file-preflight", ItemSavePhoto: "save-photo",
+	ItemSavePreflightAnswer: "save-preflight-answer", ItemSaveFilePreflight: "save-file-preflight", ItemSavePhoto: "save-photo", ItemSaveVideo: "save-video",
 	ItemSystemGestures:    "system-gestures",
 	ItemCursorPoint:       "cursor-point",
 	ItemIdleTime:          "idle-time",
 	ItemAgeRange:          "age-range",
 	ItemWatchPointer:      "watch-pointer",
+	ItemWatchIdle:         "watch-idle",
 	ItemEditMenu:          "edit-menu",
 	ItemTextLoupe:         "text-loupe",
 	ItemFocusStart:        "focus-start",
@@ -169,6 +171,17 @@ var itemNames = map[ItemKind]string{
 	ItemTreeOrder:         "tree-order",
 	ItemPickMedia:         "pick-media",
 	ItemMouseAsTouch:      "mouse-as-touch",
+}
+
+// maskedText is what the development tools print for a masked input's text.
+const maskedText = "••••••••"
+
+// MaskedText is text, a masked input's, as traces, dumps, DevTools and automation print it: the same bullets however long it is, as its length is a hint of a password, and nothing for an empty one.
+func MaskedText(text string) string {
+	if text == "" {
+		return ""
+	}
+	return maskedText
 }
 
 // TraceLine is the item as traces print it: its kind, its view and what
@@ -200,7 +213,13 @@ func (it *MountItem) TraceLine() string {
 		} else {
 			fmt.Fprintf(&b, " %q", it.Value)
 		}
-	case ItemInputValue, ItemInsertText, ItemTitle, ItemAnnounce, ItemAccessibilityLabel,
+	case ItemInputValue, ItemInsertText:
+		text := it.Value
+		if it.On {
+			text = MaskedText(text)
+		}
+		fmt.Fprintf(&b, " %q", text)
+	case ItemTitle, ItemAnnounce, ItemAccessibilityLabel,
 		ItemOpenURL, ItemInputSource, ItemKeepImage, ItemReleaseImage:
 		fmt.Fprintf(&b, " %q", it.Value)
 	case ItemViewProps:

@@ -3,6 +3,13 @@ package windows
 // testInputGate isolates a Windows test host's windows from physical user input: while a window is opened by nsgotest (w.opts.test != nil), physical mouse, pointer, touch, wheel, keyboard, gesture and context-menu messages are ignored unless they are dispatched inside a scripted testSurface step. Ordinary apps and live automation leave w.opts.test nil and accept all input. Accessed only on the window's thread.
 type testInputGate struct {
 	depth int
+	// holdsButton is set while a scripted step holds a mouse button (testSurface.MouseDown).
+	holdsButton bool
+}
+
+// keepsButton reports whether a scripted press outlives the window losing the keyboard or the mouse to taker, the window that took it: another program's, which Windows gives as 0 and which takes them by coming to the front beside the test, never ends it. A test ends one so with BlurWindow.
+func (g *testInputGate) keepsButton(isolated bool, taker uintptr) bool {
+	return isolated && g.holdsButton && g.depth == 0 && taker == 0
 }
 
 func (g *testInputGate) enter() {

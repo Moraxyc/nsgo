@@ -123,6 +123,7 @@ const (
 	textListClear
 	textListNothingFound
 	textListSearch
+	textListLoading
 	textCommandSearch
 	textCommandSearchPlaceholder
 	textCommandNoMatches
@@ -192,6 +193,7 @@ var keyOfText = [numTexts]string{
 	"listClear",
 	"listNothingFound",
 	"listSearch",
+	"listLoading",
 	"commandSearch",
 	"commandSearchPlaceholder",
 	"commandNoMatches",
@@ -259,6 +261,7 @@ Next month
 Clear
 Nothing found
 Search
+Loading
 Search commands
 Search commands…
 No matching commands
@@ -326,6 +329,7 @@ var textsJa = i18n.NewTextLines(`
 クリア
 見つかりません
 検索
+読み込み中
 コマンドを検索
 コマンドを検索…
 一致するコマンドがありません
@@ -393,6 +397,7 @@ var textsZhHans = i18n.NewTextLines(`
 清除
 未找到结果
 搜索
+正在加载
 搜索命令
 搜索命令…
 没有匹配的命令
@@ -460,6 +465,7 @@ var textsZhHant = i18n.NewTextLines(`
 清除
 找不到結果
 搜尋
+載入中
 搜尋指令
 搜尋指令…
 沒有符合的指令
@@ -1008,6 +1014,15 @@ func ListSearch(cx *core.Scope) string { return textFor(cx, textListSearch) }
 
 // ListSearch is the package's ListSearch in the language of msgs.
 func (msgs Messages) ListSearch() string { return msgs.text(textListSearch) }
+
+// ListLoading says "Loading"
+// in the language the app shows under cx.
+//
+// What screen readers say of the spinner after a list's rows while more of them load.
+func ListLoading(cx *core.Scope) string { return textFor(cx, textListLoading) }
+
+// ListLoading is the package's ListLoading in the language of msgs.
+func (msgs Messages) ListLoading() string { return msgs.text(textListLoading) }
 
 // CommandSearch says "Search commands"
 // in the language the app shows under cx.

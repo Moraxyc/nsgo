@@ -9,12 +9,19 @@ type WidgetTest[Entry, Option, Activity, Content, Options, Dismissal any] struct
 	Update     func(kind string, config map[string]string, entries []Entry) error
 	SetOptions func(kind, parameter string, options []Option) error
 	Available  func() bool
+	Placements func() ([]WidgetPlacement, error)
 
 	StartActivity     func(Activity, Content, Options) error
 	UpdateActivity    func(Activity, Content, *ActivityAlert) error
 	EndActivity       func(Activity, *Content, Dismissal) error
 	Activities        func() []Activity
 	ActivitiesEnabled func() bool
+}
+
+// WidgetPlacement is a widget the user placed and the option IDs they picked by parameter, as the platforms list them in JSON.
+type WidgetPlacement struct {
+	Kind          string            `json:"kind"`
+	Configuration map[string]string `json:"configuration"`
 }
 
 // ActivityAlert is the alert that accompanies a Live Activity update.

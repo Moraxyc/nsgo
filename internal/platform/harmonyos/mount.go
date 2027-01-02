@@ -69,6 +69,10 @@ type mounter struct {
 	// language is the app's language from driver.ItemDirection, used for any
 	// fallback dismissal action if an empty AlertConfig bypasses core.ShowAlert.
 	language string
+	// rtl says the app lays out right to left, from driver.ItemDirection.
+	rtl bool
+	// popup is the ItemPopupMenu Count of the menu the host shows, 0 without one.
+	popup uint32
 	// locale is the system's, which ArkUI shapes text in (hostFamily).
 	locale string
 	// cookieFilters tracks the filter of each in-flight WebCookiesList request so the host's reply can be filtered and ordered in Go.
@@ -94,10 +98,12 @@ type view struct {
 	// styled says the view was given a style, which the next one
 	// transitions from; trans is the transition running, if any, and drawn
 	// is the mixed style last written while trans runs.
-	styled    bool
-	trans     *driver.StyleTransition
-	drawn     *driver.ViewStyle
-	text      *driver.TextContent
+	styled bool
+	trans  *driver.StyleTransition
+	drawn  *driver.ViewStyle
+	text   *driver.TextContent
+	// spoken says the view's label is its text, whose drawn copy is broken into lines.
+	spoken    bool
 	input     *driver.InputConfig
 	value     string
 	selection driver.TextRange
@@ -184,6 +190,29 @@ func (v *view) viewStyle() *driver.ViewStyle {
 	return v.style
 }
 
+// viewProps is v's props, read-only.
+func (v *view) viewProps() *driver.ViewProps {
+	if v.props == nil {
+		return &driver.ZeroViewProps
+	}
+	return v.props
+}
+
+// ownProps gives v props of its own to change in place.
+func (v *view) ownProps() *driver.ViewProps {
+	p := *v.viewProps()
+	v.props = &p
+	return v.props
+}
+
+func (m *mounter) coverAccess() {
+	m.scene.coverAccess(func(id driver.NodeID, _ bool) {
+		if v := m.views[id]; v != nil && !v.viewProps().ElementsHidden {
+			m.emitViewProps(id, v.viewProps())
+		}
+	})
+}
+
 // mount applies a batch and hands its operations to the render layer.
 func (m *mounter) mount(b *driver.MountBatch) {
 	m.o.reset()
@@ -191,10 +220,6 @@ func (m *mounter) mount(b *driver.MountBatch) {
 		// The animator starts a run where its clock is, so bring it to now
 		// before a batch adds one.
 		m.s.clock.Step(m.s.clock.Elapsed())
-	}
-	if b.LayoutAnimation != nil && b.LayoutAnimation.Update != nil {
-		u := b.LayoutAnimation.Update
-		m.o.op("la", 0).num(float64((u.End() - u.Delay).Milliseconds())).num(float64(u.Curve))
 	}
 	var detached driver.DetachBatch[touchNode]
 	for i := range b.Items {
@@ -205,6 +230,7 @@ func (m *mounter) mount(b *driver.MountBatch) {
 		m.itemWithDetach(b, it, &detached)
 	}
 	detached.Flush((*touchNode).compactDetached)
+	m.coverAccess()
 	m.applyAnimated()
 	m.flush()
 	if len(m.pending) > 0 {
@@ -657,16 +683,16 @@ func (m *mounter) itemWithDetach(b *driver.MountBatch, it *driver.MountItem, det
 		m.o.op("ss", it.ID).num(float64(it.Size.Width)).num(float64(it.Size.Height))
 	case driver.ItemDirection:
 		// The core mirrors the frames for a right-to-left app, so the
-		// imperative tree has no global direction to set; keep the language
-		// for fallback alert labels and spoken accessibility states.
+		// imperative tree has no global direction to set; keep the direction
+		// for popup menus, and the language for fallback alert labels and
+		// spoken accessibility states.
+		m.rtl = it.RTL
 		prevLang := m.language
 		m.language = it.Language
 		if it.Language != prevLang {
 			for id, v := range m.views {
 				if v != nil && v.props != nil && v.props.Current != driver.AccessibilityCurrentNone {
-					a := harmonyAccessOfIn(v.props, m.language)
-					m.o.op("vp", id).str(v.props.TestID).num(float64(v.props.PointerEvents)).
-						str(a.label).str(a.desc).boolean(a.disabled).str(a.level).boolean(a.group)
+					m.emitViewProps(id, v.props)
 				}
 			}
 		}
@@ -704,8 +730,7 @@ func (m *mounter) itemWithDetach(b *driver.MountBatch, it *driver.MountItem, det
 	case driver.ItemDiskSpace:
 		m.s.engine.Dispatch(driver.Event{Kind: driver.EventDiskSpace, Count: it.Count, Data: driver.DiskSpaceResult{Err: driver.ErrDiskSpaceUnavailable}})
 	case driver.ItemPopupMenu:
-		// HarmonyOS reads as Android, whose popup menu the core now asks for, but no menu backs it here: it closes at once, so base.MenuButton's OnClose and desktop.PopupMenu's closed still run.
-		m.s.dispatch(driver.Event{Kind: driver.EventMenuClosed, Count: it.Count})
+		m.popupMenu(it)
 	case driver.ItemReadClipboard:
 		m.s.bridge.Call("clipread", int(it.Clipboard), int(it.Count))
 	case driver.ItemSetClipboard:
@@ -721,7 +746,7 @@ func (m *mounter) itemWithDetach(b *driver.MountBatch, it *driver.MountItem, det
 			return
 		}
 		// The host's clipset takes no sensitive mark yet (ShareOption.LOCALDEVICE is tracked in GitHub issues).
-		m.s.bridge.Call("clipset", it.Value, int(it.Count))
+		m.s.bridge.Call("clipset", clipsetArgs(it)...)
 	case driver.ItemClearClipboard:
 		// An ordinary HAP cannot read the pasteboard (ohos.permission.READ_PASTEBOARD is system_basic), so it cannot tell whether another app copied since, and an expiry leaves the text (tracked in GitHub issues).
 	case driver.ItemSetClipboardImage:
@@ -732,29 +757,13 @@ func (m *mounter) itemWithDetach(b *driver.MountBatch, it *driver.MountItem, det
 	case driver.ItemOpenURL:
 		m.s.bridge.Call("openurl", int(it.Count), it.Value)
 	case driver.ItemPickImages:
-		limit := 1
-		if it.Pick() != nil && it.Pick().Limit > 0 {
-			limit = it.Pick().Limit
-		}
-		m.s.bridge.Call("pickimages", int(it.Count), limit)
+		m.s.bridge.Call("pickimages", int(it.Count), pickerLimit(it.Pick().Limit))
 	case driver.ItemPickFiles:
-		limit := 1
-		if it.Files() != nil && it.Files().Limit > 0 {
-			limit = it.Files().Limit
-		}
-		m.s.bridge.Call("pickfiles", int(it.Count), limit)
+		m.s.bridge.Call("pickfiles", int(it.Count), pickerLimit(it.Files().Limit))
 	case driver.ItemPickMedia:
-		limit := 1
-		if it.Media() != nil && it.Media().Limit > 0 {
-			limit = it.Media().Limit
-		}
-		m.s.bridge.Call("pickfiles", int(it.Count), limit)
+		m.s.bridge.Call("pickfiles", int(it.Count), pickerLimit(it.Media().Limit))
 	case driver.ItemPickDirectories:
-		limit := 1
-		if it.Directories() != nil && it.Directories().Limit > 0 {
-			limit = it.Directories().Limit
-		}
-		m.s.bridge.Call("pickdirectories", int(it.Count), limit)
+		m.s.bridge.Call("pickdirectories", int(it.Count), pickerLimit(it.Directories().Limit))
 	case driver.ItemOpenDirectory, driver.ItemReleaseDirectory:
 		m.s.dispatch(driver.Event{Kind: driver.EventFiles, Count: it.Count, Text: driver.NoDirectoryPersistence})
 	case driver.ItemSaveFile:
@@ -856,8 +865,12 @@ func (m *mounter) itemWithDetach(b *driver.MountBatch, it *driver.MountItem, det
 			}
 		case driver.WebSendInput:
 			// Env.CanSendInput is false on HarmonyOS.
-		case driver.WebSnapshotPage:
-			m.s.dispatch(driver.Event{Kind: driver.EventFiles, Count: it.Count, Text: driver.NoWebSnapshot})
+		case driver.WebTrustCertificate:
+			// ArkWeb's OnError carries no certificate to accept.
+		case driver.WebSnapshotPage, driver.WebFindText:
+			if ev, ok := driver.NoWebAnswer(it); ok {
+				m.s.dispatch(ev)
+			}
 		default:
 			m.o.op("wcmd", it.ID).num(float64(it.WebCommand)).str(it.Value)
 		}
@@ -902,7 +915,13 @@ func (m *mounter) itemWithDetach(b *driver.MountBatch, it *driver.MountItem, det
 	case driver.ItemMatch:
 		// The created view shares the element the deleted view Before
 		// showed: the render layer starts it at Before's frame and moves
-		// it to its own over the batch's layout animation.
+		// it to its own over the "la" before it, which holds for the whole
+		// batch, or puts it there at once without a match.
+		tr := it.Transition()
+		if tr == nil {
+			break
+		}
+		m.o.op("la", 0).num(float64((tr.End() - tr.Delay).Milliseconds())).num(float64(tr.Curve))
 		m.o.op("match", it.ID).num(float64(it.Before))
 	case driver.ItemBlockNative:
 		// ArkUI cannot be kept from scrolling, but the responder keeps its touches while it does.
@@ -924,7 +943,11 @@ func (m *mounter) itemWithDetach(b *driver.MountBatch, it *driver.MountItem, det
 		// app's name.
 		m.s.bridge.Call("title", it.Value)
 	case driver.ItemAccessibilityLabel:
+		if v := m.views[it.ID]; v != nil {
+			v.ownProps().Label = it.Value
+		}
 		m.o.op("al", it.ID).str(it.Value)
+		m.speak(it.ID, it.Value)
 	case driver.ItemAnnounce:
 		m.s.bridge.Call("announce", it.Value)
 	case driver.ItemViewProps:
@@ -933,9 +956,7 @@ func (m *mounter) itemWithDetach(b *driver.MountBatch, it *driver.MountItem, det
 				v.disabled = it.ViewProps.Disabled
 				v.props = it.ViewProps
 			}
-			a := harmonyAccessOfIn(it.ViewProps, m.language)
-			m.o.op("vp", it.ID).str(it.ViewProps.TestID).num(float64(it.ViewProps.PointerEvents)).
-				str(a.label).str(a.desc).boolean(a.disabled).str(a.level).boolean(a.group)
+			m.emitViewProps(it.ID, it.ViewProps)
 		}
 	case driver.ItemImageInfo:
 		if it.Image() != nil {
@@ -1085,6 +1106,30 @@ func (m *mounter) alert(a *driver.AlertConfig) {
 	m.s.bridge.Call("alert", string(data))
 }
 
+// popupMenu has the host show it's menu as ArkUI's own, in place of the one before, and answer with "menu" for the item chosen and then "menuclosed". A menu with nothing to show closes at once, as the callbacks of desktop.PopupMenu and base.MenuButton wait for it.
+func (m *mounter) popupMenu(it *driver.MountItem) {
+	menu := marshalPopupMenu(it, m.rtl)
+	if m.s.hasBridge("popupmenu") {
+		m.s.bridge.Call("popupmenu", menu)
+	} else {
+		menu = ""
+	}
+	if menu == "" {
+		m.popup = 0
+		m.s.dispatch(driver.Event{Kind: driver.EventMenuClosed, Count: it.Count})
+		return
+	}
+	m.popup = it.Count
+}
+
+// popupClosed reports menu id closed, which the host says once for each it was given, the replaced ones included.
+func (m *mounter) popupClosed(id uint32) {
+	if m.popup == id {
+		m.popup = 0
+	}
+	m.s.dispatch(driver.Event{Kind: driver.EventMenuClosed, Count: id})
+}
+
 // saveFile hands a save to the host, which shows the system's save dialog
 // where the user chose, and answers EventFiles.
 func (m *mounter) saveFile(r *driver.SaveRequest, count uint32) {
@@ -1096,18 +1141,25 @@ func (m *mounter) saveFile(r *driver.SaveRequest, count uint32) {
 		m.s.bridge.Call("saved", int(count), false, driver.NoSavePreflight)
 		return
 	}
-	src, err := r.Open()
-	if err != nil {
-		m.s.bridge.Call("saved", int(count), false, err.Error())
+	run := func() {
+		src, err := r.Open()
+		if err != nil {
+			m.s.bridge.Call("saved", int(count), false, err.Error())
+			return
+		}
+		defer src.Close()
+		data, err := io.ReadAll(src)
+		if err != nil {
+			m.s.bridge.Call("saved", int(count), false, err.Error())
+			return
+		}
+		m.s.bridge.Call("savefile", int(count), r.Name, r.MIME, base64.StdEncoding.EncodeToString(data))
+	}
+	if r.Opener != nil {
+		go run()
 		return
 	}
-	defer src.Close()
-	data, err := io.ReadAll(src)
-	if err != nil {
-		m.s.bridge.Call("saved", int(count), false, err.Error())
-		return
-	}
-	m.s.bridge.Call("savefile", int(count), r.Name, r.MIME, base64.StdEncoding.EncodeToString(data))
+	run()
 }
 
 // style writes what a view draws: s, or the view's style mid transition.
@@ -1137,18 +1189,6 @@ func (m *mounter) style(id driver.NodeID, s *driver.ViewStyle) {
 		vs = anim.Apply(vs)
 	}
 	s = &vs
-	radius := float64(s.CornerRadius)
-	if s.Corners != (driver.Corners{}) {
-		radius = float64(s.Corners.TopLeft)
-	}
-	border := float64(s.BorderWidth)
-	borderColor := s.BorderColor
-	if s.Borders != (driver.Edges{}) {
-		border = float64(s.Borders.Top)
-	}
-	if s.BorderColors != (driver.EdgeColors{}) {
-		borderColor = s.BorderColors.Top
-	}
 	opacity := float64(s.Opacity)
 	t := s.Transform
 	sx, sy := t.ScaleX, t.ScaleY
@@ -1170,8 +1210,9 @@ func (m *mounter) style(id driver.NodeID, s *driver.ViewStyle) {
 	if s.Effects != nil {
 		_, _, blur, _ = driver.SplitFilters(s.Effects.Filters)
 	}
-	m.o.op("s", id).str(webstyle.Color(s.Background)).num(radius).num(border).
-		str(webstyle.Color(borderColor)).num(opacity).boolean(s.Hidden).
+	m.o.op("s", id).str(webstyle.Color(s.Background)).
+		raw(encodeStyleCorners(s)).raw(encodeStyleBorders(s)).
+		raw(encodeStyleBorderColors(s)).num(opacity).boolean(s.Hidden).
 		boolean(s.Clip).
 		num(float64(t.TranslateX)).num(float64(t.TranslateY)).
 		num(float64(sx)).num(float64(sy)).num(float64(t.Rotate)).
@@ -1187,8 +1228,51 @@ func (m *mounter) style(id driver.NodeID, s *driver.ViewStyle) {
 	}
 }
 
+// emitViewProps writes op "vp" with accessibility, pointer, and text selection
+// properties and refreshes the spoken label when lines were broken.
+func (m *mounter) emitViewProps(id driver.NodeID, p *driver.ViewProps) {
+	a := harmonyAccessFor(p, m.language, m.scene.isAccessCovered(id))
+	selBg, selHandle := textSelectionColors(p.SelectionColor)
+	m.o.op("vp", id).str(p.TestID).num(float64(p.PointerEvents)).
+		str(a.label).str(a.desc).boolean(a.disabled).str(a.level).boolean(a.group).
+		boolean(p.SelectionArea).num(float64(p.Selectable)).boolean(p.TouchResponder).
+		str(selBg).str(selHandle)
+	m.speak(id, a.label)
+}
+
+// speak gives a view without a label of its own, which was just written, the text of the app where the one drawn is broken into lines.
+func (m *mounter) speak(id driver.NodeID, label string) {
+	v := m.views[id]
+	if v == nil {
+		return
+	}
+	v.spoken = false
+	if v.text == nil || label != "" {
+		return
+	}
+	if l, ok := v.text.Layout.(*layout); ok && len(l.edits) > 0 {
+		m.o.op("al", id).str(drawnText(v.text.Text))
+		v.spoken = true
+	}
+}
+
 // text writes a text view's content, in its style.
 func (m *mounter) text(id driver.NodeID, t *driver.TextContent) {
+	if v := m.views[id]; v != nil {
+		label := ""
+		if v.props != nil {
+			label = v.props.Label
+		}
+		if v.spoken && label == "" {
+			m.o.op("al", id).str("")
+		}
+		m.speak(id, label)
+	}
+	if t != nil {
+		if l, ok := t.Layout.(*layout); ok {
+			t = brokenContent(t, l.edits)
+		}
+	}
 	if t == nil {
 		m.o.op("t", id).null()
 		return
@@ -1260,6 +1344,7 @@ func (m *mounter) input(id driver.NodeID, c *driver.InputConfig) {
 		f.Weight = 400
 	}
 	family, ownForms := hostFamily(f, m.locale)
+	caretColor, selBg := inputSelectionColors(c)
 	m.o.op("in", id).str(c.Placeholder).num(float64(f.Size)).num(float64(f.Weight)).
 		str(webstyle.Color(c.Style.Color)).str(webstyle.Fill(c.PlaceholderColor)).
 		boolean(c.Masked).boolean(c.Multiline).
@@ -1272,7 +1357,7 @@ func (m *mounter) input(id driver.NodeID, c *driver.InputConfig) {
 		str(family).boolean(f.Italic).num(float64(c.Style.LineHeight)).
 		num(float64(c.Style.Align)).
 		num(float64(c.MaxLength)).num(float64(c.PasteBehavior)).
-		boolean(ownForms)
+		boolean(ownForms).str(caretColor).str(selBg)
 }
 
 // setLocale takes the system's locale, and writes the texts and inputs again when it draws other Han forms than the last: which languages name a font of their own changes with it.
@@ -1680,4 +1765,15 @@ func (m *mounter) webCookies(it *driver.MountItem) {
 		m.cookieFilters[it.Count] = it.Cookies().Filter
 	}
 	m.s.bridge.Call("webcookies", int(it.Count), raw)
+}
+
+// maxPickerLimit is the most files HarmonyOS's pickers let the user choose, and the largest maxSelectNumber they take.
+const maxPickerLimit = 500
+
+// pickerLimit is the maxSelectNumber for a pick of at most limit, 0 for no limit.
+func pickerLimit(limit int) int {
+	if limit <= 0 {
+		return maxPickerLimit
+	}
+	return min(limit, maxPickerLimit)
 }

@@ -10,24 +10,24 @@ import (
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
-// The field and the button of a sheet the page opens over a dialog take the focus.
+// The field and the button of a sheet the page opens over a dialog take the focus, and Tab stays on them.
 func TestFocusInAPageSheetOverADialog(t *testing.T) {
-	focusOverADialog(t, func(open func() bool, content []core.Node) core.Node {
+	focusOverADialog(t, false, func(open func() bool, content []core.Node) core.Node {
 		return base.Sheet{Open: open, Children: content}
 	})
 }
 
-// Those of a Topmost overlay over a dialog do too.
+// Those of a Topmost overlay over a dialog do too, and Tab goes on to the dialog.
 func TestFocusInATopmostOverlayOverADialog(t *testing.T) {
-	focusOverADialog(t, func(open func() bool, content []core.Node) core.Node {
+	focusOverADialog(t, true, func(open func() bool, content []core.Node) core.Node {
 		return core.Show{When: open, Then: func(*core.Scope) core.Node {
 			return core.Overlay{Topmost: true, Style: core.Style{Top: core.Pt(200)}, Children: content}
 		}}
 	})
 }
 
-// focusOverADialog holds a field and a button in what overlay shows over a dialog to take the focus by a press, Tab and Ref.Focus and to keep it as the app goes on rendering, while the dialog covers the page's field.
-func focusOverADialog(t *testing.T, overlay func(open func() bool, content []core.Node) core.Node) {
+// focusOverADialog holds a field and a button in what overlay shows over a dialog to take the focus by a press, Tab and Ref.Focus and to keep it as the app goes on rendering, while the dialog covers the page's field. tabLeaves is whether Tab goes from what overlay shows to the dialog.
+func focusOverADialog(t *testing.T, tabLeaves bool, overlay func(open func() bool, content []core.Node) core.Node) {
 	target := nsgotest.Target()
 	if target == "ios_simulator" || target == "ios" {
 		t.Skip("covers the focus the other backends confine to a modal themselves")
@@ -92,7 +92,7 @@ func focusOverADialog(t *testing.T, overlay func(open func() bool, content []cor
 	if app.Find("id:page").Focused {
 		t.Error("Ref.Focus reached the page's field under the dialog")
 	}
-	// Tab goes around the dialog's stops and those above it; a browser's goes through its own controls too.
+	// Tab goes around the stops above the dialog, and the dialog's with tabLeaves; a browser's goes through its own controls too.
 	reached := map[string]bool{}
 	for range 8 {
 		app.Key("tab")
@@ -100,8 +100,8 @@ func focusOverADialog(t *testing.T, overlay func(open func() bool, content []cor
 			reached[id] = reached[id] || app.Find("id:"+id).Focused
 		}
 	}
-	if reached["page"] || !reached["in-dialog"] || !reached["field"] || !reached["button"] {
-		t.Errorf("Tab reached %v, want all but the page", reached)
+	if reached["page"] || reached["in-dialog"] != tabLeaves || !reached["field"] || !reached["button"] {
+		t.Errorf("Tab reached %v, want the field and the button, the dialog %v and never the page", reached, tabLeaves)
 	}
 }
 

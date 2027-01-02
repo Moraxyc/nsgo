@@ -16,7 +16,7 @@ func parseCommand(fs *flag.FlagSet, args []string, paths int) error {
 		if err := misplacedFlags(fs, patterns, rest, goTestOwnFlags); err != nil {
 			return err
 		}
-		return testPathError(rest)
+		return pathError(fs.Name(), rest)
 	}
 	if fs.NArg() <= paths {
 		return nil
@@ -38,12 +38,35 @@ func parseCommand(fs *flag.FlagSet, args []string, paths int) error {
 	return fmt.Errorf("%s: takes no positional arguments, got %q", fs.Name(), fs.Arg(0))
 }
 
-// testPathError refuses a package among the flags a run forwards: patterns go before the first flag, as go test's do.
-func testPathError(args []string) error {
+// pathError refuses arguments after the paths a command takes: paths go before the first flag. check forwards no flags, so it refuses any remaining argument, flag or not.
+func pathError(command string, args []string) error {
+	if command == "check" {
+		if len(args) > 0 {
+			return fmt.Errorf("check: takes paths before its flags, not %q after them", args[0])
+		}
+		return nil
+	}
 	if packages := packageArgs(args); len(packages) > 0 {
-		return fmt.Errorf("test: takes package patterns before its flags, not %q after them", packages[0])
+		return fmt.Errorf("%s: takes package patterns before its flags, not %q after them", command, packages[0])
 	}
 	return nil
+}
+
+// parseCheckPaths parses check's flags and returns the paths before any flags, refusing arguments or flags after them, including a trailing --.
+func parseCheckPaths(fs *flag.FlagSet, args []string) ([]string, error) {
+	if err := parseCommand(fs, args, -1); err != nil {
+		return nil, err
+	}
+	paths, _ := splitTestArgs(fs.Args())
+	if len(paths) != len(fs.Args()) {
+		return nil, fmt.Errorf("%s: takes paths before its flags, not %q after them", fs.Name(), "--")
+	}
+	return paths, nil
+}
+
+// testPathError refuses a package among the flags a run forwards: patterns go before the first flag, as go test's do.
+func testPathError(args []string) error {
+	return pathError("test", args)
 }
 
 // goTestOwnFlags are test's flags that go test defines too. After the directory they are go test's: headless runs forward them, and a target run handles or refuses them in parseTargetTestFlags.

@@ -111,4 +111,4 @@ core.HStack(row,
 
 ## Fare imleçleri
 
-Basılabilir öğelerde işaretçiye dokunmayın: platformun okunu korurlar. `Style.Cursor`, okun anlatamadığı şeyler içindir; örneğin `core.CursorText` veya `core.CursorColResize`. `Style.CursorImage` masaüstü ve web'de özel bir görsel alır.
+Basılabilir öğelerde işaretçiye dokunmayın: platformun okunu korurlar. `Style.Cursor`, okun anlatamadığı şeyler içindir; örneğin `core.CursorText` veya `core.CursorColResize`. `Style.CursorImage` masaüstü ve web'de özel bir görsel alır; yoğun ekranlar için `Image2x` ve `Image3x` vardır. Hareketli bir PNG, GIF veya WebP, etkin uygulamada işaretçi görünümün üzerinde durduğu sürece oynar.

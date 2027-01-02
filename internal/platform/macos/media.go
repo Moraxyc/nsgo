@@ -3,14 +3,18 @@
 package macos
 
 import (
+	"context"
 	"net/url"
+	"os"
 	"strings"
+	"sync"
 
 	"github.com/ebitengine/purego/objc"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
 	"github.com/nsgo-dev/nsgo/internal/logging"
 	"github.com/nsgo-dev/nsgo/internal/platform/apple"
+	"github.com/nsgo-dev/nsgo/internal/platform/objcblock"
 )
 
 // configureNative makes a native view's component on its first item and
@@ -102,6 +106,9 @@ func (s *surface) acceptFiles() {
 	types := objc.ID(apple.Class("NSMutableArray")).Send(sel("array"))
 	types.Send(sel("addObject:"), apple.NSString(pasteboardFileURL))
 	types.Send(sel("addObject:"), apple.NSString(driver.DragValuePasteboardType))
+	if promiseTypes := objc.ID(apple.Class("NSFilePromiseReceiver")).Send(sel("readableDraggedTypes")); promiseTypes != 0 {
+		types.Send(sel("addObjectsFromArray:"), promiseTypes)
+	}
 	s.native.Send(sel("registerForDraggedTypes:"), types)
 }
 
@@ -309,7 +316,7 @@ func draggingEntered(self objc.ID, cmd objc.SEL, info objc.ID) uint {
 	}
 	s := sv.surface
 	s.setValueDragTarget(nil, 0, "", nil, 0, driver.DragOperationNone, driver.Point{}, driver.Point{})
-	s.dragFiles = len(droppedFiles(info)) > 0
+	s.dragFiles = len(droppedFiles(info)) > 0 || hasFilePromises(info)
 	s.dragValue = nil
 	s.dragSessionID = 0
 	s.dragValueActions = 0
@@ -429,15 +436,23 @@ func performDrag(self objc.ID, _ objc.SEL, info objc.ID) bool {
 			return false
 		}
 		v := s.dropTarget(info)
-		uris := droppedFiles(info)
-		if v == nil || len(uris) == 0 {
+		if v == nil {
 			s.enter(nil)
 			return false
 		}
-		s.enter(v)
-		v.report(driver.Event{Kind: driver.EventFileDrop, URIs: uris})
+		if uris := droppedFiles(info); len(uris) > 0 {
+			s.enter(v)
+			v.report(driver.Event{Kind: driver.EventFileDrop, URIs: uris})
+			s.enter(nil)
+			return true
+		}
+		if receiveFilePromises(s, v, info) {
+			s.enter(v)
+			s.enter(nil)
+			return true
+		}
 		s.enter(nil)
-		return true
+		return false
 	}
 	if s.dragValue != nil {
 		clearDrag := func() {
@@ -517,6 +532,157 @@ func droppedFiles(info objc.ID) []string {
 		return nil
 	}
 	return fileURLs(info.Send(sel("draggingPasteboard")))
+}
+
+// hasFilePromises reports whether info's pasteboard carries NSFilePromiseReceiver items.
+func hasFilePromises(info objc.ID) bool {
+	if info == 0 {
+		return false
+	}
+	pb := info.Send(sel("draggingPasteboard"))
+	if pb == 0 {
+		return false
+	}
+	classes := objc.ID(apple.Class("NSArray")).Send(sel("arrayWithObject:"), objc.ID(apple.Class("NSFilePromiseReceiver")))
+	return objc.Send[bool](pb, sel("canReadObjectForClasses:options:"), classes, objc.ID(0))
+}
+
+// receiveFilePromises reads any promised files from info. For an in-process
+// LoadDragFile drag (identified by draggingSource), it runs LoadDragFile on a
+// background goroutine and delivers the loaded paths directly. For external
+// drags, it receives NSFilePromiseReceiver items into a temporary directory on
+// a background queue before delivering their file: URLs on the main thread.
+func receiveFilePromises(s *surface, v *view, info objc.ID) bool {
+	if info == 0 || s == nil || v == nil {
+		return false
+	}
+	targetID := v.id
+	if src := info.Send(sel("draggingSource")); src != 0 {
+		if sess := activeMacFileDrags[src]; sess != nil {
+			paths := append([]string(nil), sess.paths...)
+			load := sess.load
+			go func() {
+				ctx := context.Background()
+				var uris []string
+				for _, path := range paths {
+					if load != nil {
+						if err := load(ctx, path); err != nil {
+							continue
+						}
+					}
+					if _, err := os.Stat(path); err != nil {
+						continue
+					}
+					if strings.HasPrefix(path, "/") {
+						uris = append(uris, (&url.URL{Scheme: "file", Path: path}).String())
+					}
+				}
+				if len(uris) == 0 {
+					return
+				}
+				apple.OnMain(func() {
+					if s.views == nil || int(targetID) >= len(s.views) || s.views[targetID] != v || v.surface != s {
+						return
+					}
+					v.report(driver.Event{Kind: driver.EventFileDrop, URIs: uris})
+				})
+			}()
+			return true
+		}
+	}
+	pb := info.Send(sel("draggingPasteboard"))
+	if pb == 0 {
+		return false
+	}
+	classes := objc.ID(apple.Class("NSArray")).Send(sel("arrayWithObject:"), objc.ID(apple.Class("NSFilePromiseReceiver")))
+	list := pb.Send(sel("readObjectsForClasses:options:"), classes, objc.ID(0))
+	n := int(objc.Send[uint](list, sel("count")))
+	if n == 0 {
+		return false
+	}
+	destDir, err := os.MkdirTemp("", "nsgo-drop-*")
+	if err != nil {
+		return false
+	}
+	destURL := objc.ID(apple.Class("NSURL")).Send(sel("fileURLWithPath:isDirectory:"), apple.NSString(destDir), true)
+	emptyOpts := objc.ID(apple.Class("NSDictionary")).Send(sel("dictionary"))
+	queue := macFilePromiseOperationQueue()
+
+	receivers := make([]objc.ID, n)
+	perReceiver := make([]int, n)
+	total := 0
+	for i := range n {
+		r := list.Send(sel("objectAtIndex:"), uint(i))
+		receivers[i] = r
+		count := int(objc.Send[uint](r.Send(sel("fileNames")), sel("count")))
+		if count <= 0 {
+			count = 1
+		}
+		perReceiver[i] = count
+		total += count
+	}
+
+	var mu sync.Mutex
+	results := make([][]string, n)
+	remaining := total
+	finished := false
+
+	deliver := func() {
+		var uris []string
+		for _, batch := range results {
+			uris = append(uris, batch...)
+		}
+		if len(uris) == 0 {
+			_ = os.RemoveAll(destDir)
+			return
+		}
+		apple.OnMain(func() {
+			if s.views == nil || int(targetID) >= len(s.views) || s.views[targetID] != v || v.surface != s {
+				return
+			}
+			v.report(driver.Event{Kind: driver.EventFileDrop, URIs: uris})
+		})
+	}
+
+	for i, r := range receivers {
+		idx := i
+		reader := objcblock.New(func(_ objc.Block, fileURL, errObj objc.ID) {
+			var uri string
+			if errObj == 0 && fileURL != 0 {
+				apple.WithPool(func() {
+					if path := apple.GoString(fileURL.Send(sel("path"))); strings.HasPrefix(path, "/") {
+						uri = (&url.URL{Scheme: "file", Path: path}).String()
+					}
+				})
+			}
+			var done bool
+			mu.Lock()
+			if !finished && perReceiver[idx] > 0 {
+				if uri != "" {
+					results[idx] = append(results[idx], uri)
+				}
+				if errObj != 0 {
+					// On failure a receiver stops reporting further files.
+					remaining -= perReceiver[idx]
+					perReceiver[idx] = 0
+				} else {
+					perReceiver[idx]--
+					remaining--
+				}
+				if remaining <= 0 {
+					finished = true
+					done = true
+				}
+			}
+			mu.Unlock()
+			if done {
+				deliver()
+			}
+		})
+		r.Send(sel("receivePromisedFilesAtDestination:options:operationQueue:reader:"), destURL, emptyOpts, queue, reader)
+		reader.Release()
+	}
+	return true
 }
 
 // fileURLs returns the file: URLs of the local files pasteboard pb holds.

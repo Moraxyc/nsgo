@@ -37,13 +37,7 @@ public final class ScrollKeyboardCheck {
         scroll.dispatchTouchEvent(new MotionEvent(end, 20, 20, 120));
     }
 
-    static void policy(String kind, boolean consumes, int taps, boolean input, boolean handled, int end, int expected) {
-        Context ctx = new Context();
-        Host host = new Host();
-        host.input = input;
-        host.handled = handled;
-        Child child = new Child(ctx, consumes);
-        child.setSize(1000, 2000);
+    static FrameLayout scroller(String kind, Context ctx, Host host, View child, int taps) {
         FrameLayout frame = new FrameLayout(ctx);
         FrameLayout scroll;
         if (kind.equals("vertical")) scroll = new Scrolling.VScroll(ctx, host, 1, child, frame);
@@ -57,6 +51,17 @@ public final class ScrollKeyboardCheck {
         config.maxZoom = 3;
         config.taps = taps;
         ((Scrolling.Scroller) scroll).configure(config);
+        return scroll;
+    }
+
+    static void policy(String kind, boolean consumes, int taps, boolean input, boolean handled, int end, int expected) {
+        Context ctx = new Context();
+        Host host = new Host();
+        host.input = input;
+        host.handled = handled;
+        Child child = new Child(ctx, consumes);
+        child.setSize(1000, 2000);
+        FrameLayout scroll = scroller(kind, ctx, host, child, taps);
         touch(scroll, end);
         String label = kind + " consuming=" + consumes + " taps=" + taps + " input=" + input + " handled=" + handled + " end=" + end;
         check(host.dismissals == expected, label + ": dismissals=" + host.dismissals + ", expected=" + expected);
@@ -66,8 +71,39 @@ public final class ScrollKeyboardCheck {
         check(host.dismissals == expected, label + ": duplicate dismissal");
     }
 
+    /** The scroll view the finger is on judges its tap for those around it. */
+    static void nested(String outer, String inner, int innerTaps, int expected) {
+        Context ctx = new Context();
+        Host host = new Host();
+        Child child = new Child(ctx, true);
+        child.setSize(1000, 2000);
+        FrameLayout scroll = scroller(outer, ctx, host, scroller(inner, ctx, host, child, innerTaps), 0);
+        for (int i = 1; i <= 2; i++) {
+            touch(scroll, MotionEvent.ACTION_UP);
+            check(host.dismissals == i * expected, inner + " taps=" + innerTaps + " in " + outer + ": dismissals=" + host.dismissals + " after " + i + " taps");
+        }
+        check(child.presses == 2, inner + " in " + outer + ": child press lost");
+    }
+
+    /** A long press, which may have focused a field, puts no keyboard away as it lifts. */
+    static void held(String kind) {
+        Context ctx = new Context();
+        Host host = new Host();
+        Child child = new Child(ctx, true);
+        child.setSize(1000, 2000);
+        FrameLayout scroll = scroller(kind, ctx, host, child, 0);
+        scroll.dispatchTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, 20, 20, 0));
+        scroll.dispatchTouchEvent(new MotionEvent(MotionEvent.ACTION_UP, 20, 20, 700));
+        check(host.dismissals == 0, kind + ": a long press dismissed the keyboard");
+    }
+
     public static void main(String[] args) {
         for (String kind : new String[]{"vertical", "horizontal", "zoom"}) {
+            held(kind);
+            for (String inner : new String[]{"vertical", "horizontal", "zoom"}) {
+                nested(kind, inner, 1, 0); // always, in one that says never
+                nested(kind, inner, 0, 1);
+            }
             for (boolean consumes : new boolean[]{true, false}) {
                 policy(kind, consumes, 0, false, true, MotionEvent.ACTION_UP, 1); // never, even on a handled child
                 policy(kind, consumes, 1, false, false, MotionEvent.ACTION_UP, 0); // always

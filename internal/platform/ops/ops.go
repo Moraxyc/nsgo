@@ -30,15 +30,22 @@ func (w *Writer) Bytes() []byte {
 	if len(w.b) == 0 {
 		return []byte("[]")
 	}
-	return append(append([]byte{'['}, w.b[1:]...), ']')
+	out := make([]byte, len(w.b)+1)
+	copy(out, w.b)
+	out[len(w.b)] = ']'
+	return out
 }
 
 // Op starts an operation on view id; its arguments follow.
 func (w *Writer) Op(code string, id driver.NodeID) *Writer {
 	w.end()
-	w.b = append(w.b, ",[\""...)
+	if len(w.b) == 0 {
+		w.b = append(w.b, `[["`...)
+	} else {
+		w.b = append(w.b, `,["`...)
+	}
 	w.b = append(w.b, code...)
-	w.b = append(w.b, "\","...)
+	w.b = append(w.b, `",`...)
 	w.b = strconv.AppendUint(w.b, uint64(id), 10)
 	w.open = true
 	return w
@@ -63,7 +70,34 @@ func (w *Writer) Num(v float64) *Writer {
 // infinities.
 func AppendNum(b []byte, v float64) []byte {
 	if math.IsNaN(v) || math.IsInf(v, 0) {
-		v = 0
+		return append(b, '0')
+	}
+	if math.Abs(v) < 1e13 {
+		r := math.Round(v * 100)
+		c := int64(r)
+		if c == 0 {
+			if math.Signbit(r) {
+				return append(b, '-', '0')
+			}
+			return append(b, '0')
+		}
+		var u uint64
+		if c < 0 {
+			b = append(b, '-')
+			u = uint64(-c)
+		} else {
+			u = uint64(c)
+		}
+		whole := u / 100
+		frac := u % 100
+		b = strconv.AppendUint(b, whole, 10)
+		if frac == 0 {
+			return b
+		}
+		if frac%10 == 0 {
+			return append(b, '.', byte('0'+frac/10))
+		}
+		return append(b, '.', byte('0'+frac/10), byte('0'+frac%10))
 	}
 	return strconv.AppendFloat(b, math.Round(v*100)/100, 'f', -1, 64)
 }
@@ -121,10 +155,7 @@ func (j *Object) Str(k, v string) *Object { j.Key(k); j.b = AppendString(j.b, v)
 // Num adds a number member.
 func (j *Object) Num(k string, v float64) *Object {
 	j.Key(k)
-	if math.IsNaN(v) || math.IsInf(v, 0) {
-		v = 0
-	}
-	j.b = strconv.AppendFloat(j.b, math.Round(v*100)/100, 'f', -1, 64)
+	j.b = AppendNum(j.b, v)
 	return j
 }
 
@@ -152,9 +183,17 @@ func (j *Object) Bytes() []byte {
 func AppendString(b []byte, s string) []byte {
 	const hex = "0123456789abcdef"
 	b = append(b, '"')
+	start := 0
 	for i := 0; i < len(s); {
 		c := s[i]
 		if c < utf8.RuneSelf {
+			if c >= 0x20 && c != '"' && c != '\\' {
+				i++
+				continue
+			}
+			if start < i {
+				b = append(b, s[start:i]...)
+			}
 			switch {
 			case c == '"' || c == '\\':
 				b = append(b, '\\', c)
@@ -164,24 +203,35 @@ func AppendString(b []byte, s string) []byte {
 				b = append(b, '\\', 'r')
 			case c == '\t':
 				b = append(b, '\\', 't')
-			case c < 0x20:
-				b = append(b, '\\', 'u', '0', '0', hex[c>>4], hex[c&0xf])
 			default:
-				b = append(b, c)
+				b = append(b, '\\', 'u', '0', '0', hex[c>>4], hex[c&0xf])
 			}
 			i++
+			start = i
 			continue
 		}
 		r, n := utf8.DecodeRuneInString(s[i:])
 		switch {
 		case r == utf8.RuneError && n == 1:
+			if start < i {
+				b = append(b, s[start:i]...)
+			}
 			b = append(b, '\xef', '\xbf', '\xbd')
+			i++
+			start = i
 		case r == 0x2028 || r == 0x2029:
+			if start < i {
+				b = append(b, s[start:i]...)
+			}
 			b = append(b, '\\', 'u', '2', '0', '2', hex[r&0xf])
+			i += n
+			start = i
 		default:
-			b = append(b, s[i:i+n]...)
+			i += n
 		}
-		i += n
+	}
+	if start < len(s) {
+		b = append(b, s[start:]...)
 	}
 	return append(b, '"')
 }

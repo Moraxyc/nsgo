@@ -130,7 +130,7 @@ func TestAuditBoxesFollowLayoutAnimationAndRequestFrames(t *testing.T) {
 	clock := NewManualClock(time.Unix(1000, 0))
 	frameWanted := 0
 	var width *Signal[Points]
-	var scope *Scope
+	ref := &Ref{}
 	root := NewRoot(RootOptions{
 		CheckCommits: true,
 		Post:         func(fn func()) { fn() },
@@ -140,10 +140,9 @@ func TestAuditBoxesFollowLayoutAnimationAndRequestFrames(t *testing.T) {
 	tree := NewTree(root, ApproxTextEngine{})
 	tree.Resize(Size{Width: 200, Height: 200}, Geometry{})
 	tree.Mount(func(cx *Scope) Node {
-		scope = cx
 		width = NewSignal[Points](cx, 40)
 		return Group{
-			View{TestID: "box", StyleFunc: func() Style { return Style{Width: Pt(width.Get()), Height: Pt(20)} }},
+			View{Ref: ref, TestID: "box", StyleFunc: func() Style { return Style{Width: Pt(width.Get()), Height: Pt(20)} }},
 			audit,
 		}
 	})
@@ -154,7 +153,7 @@ func TestAuditBoxesFollowLayoutAnimationAndRequestFrames(t *testing.T) {
 	}
 
 	// Start a 200ms linear layout animation widening box from 40 to 140.
-	scope.AnimateLayout(LayoutAnimation{
+	ref.AnimateLayout(LayoutAnimation{
 		Update: &LayoutTransition{Curve: LayoutLinear, Duration: 200 * time.Millisecond},
 	})
 	width.Set(140)
@@ -244,7 +243,7 @@ func TestAuditBoxesFollowTransformTransitionWithDelayAndInterruption(t *testing.
 func TestAuditBoxesFollowLayoutScaleCreateAndKeyframes(t *testing.T) {
 	clock := NewManualClock(time.Unix(1000, 0))
 	var show *Signal[bool]
-	var scope *Scope
+	all := &Ref{}
 	root := NewRoot(RootOptions{
 		CheckCommits: true,
 		Post:         func(fn func()) { fn() },
@@ -254,10 +253,9 @@ func TestAuditBoxesFollowLayoutScaleCreateAndKeyframes(t *testing.T) {
 	tree := NewTree(root, ApproxTextEngine{})
 	tree.Resize(Size{Width: 200, Height: 200}, Geometry{})
 	tree.Mount(func(cx *Scope) Node {
-		scope = cx
 		show = NewSignal(cx, false)
 		return Group{
-			View{Style: Style{FlexGrow: 1}, Children: []Node{
+			View{Ref: all, Style: Style{FlexGrow: 1}, Children: []Node{
 				View{TestID: "bouncer", Style: Style{
 					Position: Absolute, Left: Pt(10), Top: Pt(100), Width: Pt(40), Height: Pt(40),
 					Animation: KeyframeAnimation{Keyframes: KeyframesBounce, Duration: 400 * time.Millisecond},
@@ -280,7 +278,7 @@ func TestAuditBoxesFollowLayoutScaleCreateAndKeyframes(t *testing.T) {
 	approxBounds(t, "bouncer at half cycle", tree.drawnBounds(bouncer), Bounds{Origin: Point{X: 10, Y: 100}, Size: Size{Width: 40, Height: 40}}, 0.5)
 
 	// Insert "pop" with LayoutScale Create transition (200ms linear).
-	scope.AnimateLayout(LayoutAnimation{
+	all.AnimateLayout(LayoutAnimation{
 		Create: &LayoutTransition{Curve: LayoutLinear, Property: LayoutScale, Duration: 200 * time.Millisecond},
 	})
 	show.Set(true)

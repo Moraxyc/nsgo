@@ -53,6 +53,10 @@ Tree.frameQueue runtime.firstFrames
 Tree.holdView node.placeholderRow
 Tree.holdView rowPlaceholder.materializeRow
 Tree.keepView SelectableOn
+Tree.materializeIncompatiblePlaceholders Tree.flushPlaceholderAsks
+Tree.materializeIncompatiblePlaceholders placeholderParent
+Tree.materializeIncompatiblePlaceholders placeholderParent.disablePlaceholders
+Tree.materializeIncompatiblePlaceholders placeholderParent.parent
 Tree.paceLeft runtime.clock
 Tree.settlePlaceholders placeholderSizer.settlePlaceholders
 Tree.syncCulled Point
@@ -62,12 +66,12 @@ Tree.wouldHoldView node.placeholderRow
 cullColumn Points
 cullColumn.ranges Point
 cullColumn.ranges Points
+cullState.allocCol Points
 findCullColumn Points
 frameCallback Scope
 frameCallback cleanup
 frameCallback.cancel cleanup.remove
 gap Points
-moves Transform
 runtime.beginWork Scope
 runtime.beginWork Scope.parent
 runtime.beginWork Scope.work
@@ -103,6 +107,7 @@ scheduler -> lifecycle
 Scope.ObserveWork runtime.check
 Tree.SetViewPacing Tree.detached
 Tree.makeCommanded Tree.detached
+Tree.materializeIncompatiblePlaceholders Tree.detached
 Tree.syncCulled Tree.detached
 
 scheduler -> text
@@ -112,9 +117,6 @@ scheduler -> layout
 Tree.keepView stateFocusWithin
 Tree.resetReleased defaultViewStyle
 Tree.resetReleased zeroViewProps
-moves Style.Animated
-moves Style.Transform
-moves Style.Transforms
 
 scheduler -> reconciler
 Deferred Node
@@ -155,6 +157,8 @@ Tree.cullColumn scrollNode.config
 Tree.cullMadeOutside Tree
 Tree.cullMadeOutside Tree.cull
 Tree.cullMadeOutside node
+Tree.cullMadeOutside node.frame
+Tree.cullMadeOutside node.nativeChildren
 Tree.cullMadeOutside node.nativeParent
 Tree.cullScope Tree
 Tree.cullScope Tree.sticky
@@ -247,6 +251,14 @@ Tree.makeNow node.created
 Tree.makeNow node.deleted
 Tree.makeNow node.nativeParent
 Tree.makeNow node.pace
+Tree.materializeIncompatiblePlaceholders Tree
+Tree.materializeIncompatiblePlaceholders Tree.placeholderAsks
+Tree.materializeIncompatiblePlaceholders Tree.placeholderSizers
+Tree.materializeIncompatiblePlaceholders Tree.views
+Tree.materializeIncompatiblePlaceholders node.deleted
+Tree.materializeIncompatiblePlaceholders node.hasOutOfFlowRow
+Tree.materializeIncompatiblePlaceholders node.hidden
+Tree.materializeIncompatiblePlaceholders node.verticalFlowChildren
 Tree.observeLayoutWork Tree
 Tree.observeLayoutWork Tree.nodes
 Tree.observeLayoutWork node.lstate
@@ -278,6 +290,7 @@ Tree.resetPace Tree.views
 Tree.resetPace Tree.waiting
 Tree.resetReleased Tree
 Tree.resetReleased Tree.forgetNativeParts
+Tree.resetReleased Tree.stickyDirty
 Tree.resetReleased flagSentVSOwned
 Tree.resetReleased node
 Tree.resetReleased node.childrenDirty
@@ -317,6 +330,7 @@ Tree.syncCulled node.cullStamp
 Tree.syncCulled node.deleted
 Tree.syncCulled node.hidden
 Tree.syncCulled node.nativeParent
+Tree.syncCulled nodeExtra.list
 Tree.syncCulled nodeExtra.scroll
 Tree.syncCulled scrollNode.config
 Tree.syncPaced Tree
@@ -336,13 +350,13 @@ Tree.wouldHoldView Tree
 Tree.wouldHoldView Tree.views
 Tree.wouldHoldView node
 Tree.wouldHoldView node.pace
-cullColumn node
 cullColumn.madeIn node
 cullColumn.madeIn node.created
 cullColumn.ranges node
+cullColumn.ranges node.cullOffset
 cullColumn.ranges node.frame
-cullColumn.ranges nodeExtra.scroll
 cullState node
+cullState.deleteCol node
 findCullColumn Tree
 findCullColumn node
 findCullColumn node.created
@@ -356,8 +370,9 @@ findCullColumn nodeExtra.list
 findCullColumn nodeExtra.scroll
 madeChildren node
 madeChildren node.created
+moves flagStyleMoves
 moves node
-moves node.style
+moves node.hasFlag
 moves nodeExtra.anim
 neverPaced Tree
 neverPaced Tree.sticky
@@ -382,6 +397,7 @@ pacesIn nodeExtra.scroll
 sight node
 sightWithin node
 sightWithin node.created
+sightWithin node.cullOffset
 sightWithin node.frame
 sightWithin node.hidden
 sightWithin node.isRoot
@@ -390,6 +406,7 @@ sightWithin nodeExtra.scroll
 sightWithin scrollNode.config
 withinSight node
 withinSight node.created
+withinSight node.cullOffset
 withinSight node.frame
 withinSight node.hidden
 withinSight node.isRoot
@@ -554,6 +571,7 @@ each.buildRow Tree
 each.buildRow Tree.mount
 each.buildRow Tree.within
 each.mount Tree
+each.mount Tree.eachRows
 each.mount Tree.newRegion
 each.mount Tree.placeholderSizers
 each.mount Tree.setChildren
@@ -573,9 +591,9 @@ eachRow.materializeRow Tree.discard
 eachRow.materializeRow Tree.newRegion
 eachRow.materializeRow node.deleted
 eachState node
-eachState.disablePlaceholders Tree
-eachState.disablePlaceholders node.children
-eachState.disablePlaceholders node.deleted
+eachState.buildPending Tree
+eachState.buildPending node.children
+eachState.buildPending node.deleted
 eachState.settlePlaceholders Tree
 eachState.settlePlaceholders node.deleted
 eachState.settlePlaceholders node.hasOutOfFlowRow
@@ -583,6 +601,7 @@ eachState.settlePlaceholders node.verticalFlowParent
 elementPlaceholder node
 elementPlaceholder.materializeRow Tree
 elementPlaceholder.materializeRow Tree.changed
+elementPlaceholder.materializeRow Tree.cull
 elementPlaceholder.materializeRow Tree.placeholderAsks
 elementPlaceholder.materializeRow node.deleted
 elementPlaceholder.materializeRow node.parent
@@ -590,8 +609,13 @@ node.placeholderRow node
 node.placeholderRow node.nodeExtra
 node.placeholderRow nodeExtra.placeholder
 placeholderParent node
+placeholderParent.disablePlaceholders Tree
+placeholderParent.disablePlaceholders node.children
+placeholderParent.disablePlaceholders node.deleted
 placeholderParent.settlePlaceholders Tree
 placeholderParent.settlePlaceholders node.deleted
+placeholderParent.settlePlaceholders node.hasOutOfFlowRow
+placeholderParent.settlePlaceholders node.verticalFlowChildren
 placeholderSizer Tree
 rowPlaceholder Tree
 runtime DragSessionID
@@ -621,6 +645,7 @@ RootOptions Attester
 RootOptions CloudStore
 RootOptions GameServices
 RootOptions Network
+RootOptions RemovableStorage
 RootOptions SecretStore
 RootOptions StandardDir
 RootOptions Store
@@ -770,6 +795,7 @@ Holder.show node.deleted
 Holder.show node.ownExtra
 Holder.show node.parent
 Holder.show nodeExtra.held
+Holder.unplace Tree.placedCount
 Holder.unplace node
 Holder.unplace node.parent
 NewHolder Node
@@ -903,8 +929,8 @@ Tree.overlayPlaced hoistNode.beyond
 Tree.overlayPlaced hoistNode.placed
 Tree.overlayPlaced node.hidden
 Tree.overlayPlaced nodeExtra.hoist
-Tree.readEnv Scope.AnimateLayout
 Tree.readEnv Tree
+Tree.readEnv Tree.animateLayout
 Tree.readEnv node
 Tree.readEnv node.nodeExtra
 Tree.readEnv node.ownExtra
@@ -1004,6 +1030,7 @@ hoistNode.beyondProps hoistNode
 hoistNode.beyondProps hoistNode.beyond
 holderPlace.Render Node
 holderPlace.mount Tree
+holderPlace.mount Tree.placedCount
 holderPlace.mount node
 holderPlace.mount node.ownExtra
 holderPlace.mount nodeExtra.place
@@ -1074,6 +1101,7 @@ windowPlacement Placement
 lifecycle -> services
 Env MiniProgramAPI
 Env networkState
+Env removableStorageState
 Env.HasMiniProgramAPI MiniProgramAPI
 Env.applyGroup audioState.otherAudio
 NewPersisted Scope.Storage
@@ -1095,20 +1123,20 @@ Scope.PostHost Scope.denied
 Scope.PostHost serviceHost
 Scope.RegisterHotKey Scope.denied
 Scope.RegisterHotKey serviceHotKey
-Scope.RequestRestart Scope.Restart
-Scope.RequestRestartWith Scope.RestartWith
 Scope.SetLaunchAtLogin Scope.denied
 Scope.SetLaunchAtLogin serviceLaunchAtLogin
 Scope.SetStatusBar Scope.denied
 Scope.SetStatusBar serviceStatusBar
 Scope.openWindow Scope.windowPointer
 Scope.openWindow titleBarHeight
+Scope.requestRestart Scope.restart
 TabBar.native Native
 TabBar.native Native.Component
 TabBar.native Native.OnEvent
 TabBar.native Native.PropsFunc
 TabBar.native Native.Style
 TabBar.native Native.TestID
+TabBar.native Native.chosen
 Tray.showMenu Tree.menuEntries
 Tray.showMenu Tree.popupClosed
 Tray.showMenu menuAction
@@ -1131,6 +1159,7 @@ Tree.surfaceEvent NotificationResponse.NotificationID
 Tree.surfaceEvent NotificationResponse.Text
 Tree.surfaceEvent Scope.setAddressValue
 Tree.surfaceEvent Tree.answer
+Tree.surfaceEvent Tree.idleCrossed
 Tree.surfaceEvent Tree.pageAddressChanged
 Tree.surfaceEvent pointerEventFromDriver
 Tree.surfaceEvent runtime.dragSessionEnd
@@ -1146,6 +1175,7 @@ Window.SetFrame Scope.SetWindowFrame
 Window.gone Tree.menuClosed
 newEnv MiniProgramAPI
 newEnv newNetworkState
+newEnv newRemovableStorageState
 runtime.reopen Scope.OrderFront
 runtime.requestQuit runtime.installOnQuit
 runtime.trimMemory audioState.trimMemory
@@ -1157,6 +1187,7 @@ Tree.batchTextBox TextAlignVertical.fraction
 Tree.batchTextBox ceil
 Tree.fitAttachmentTexts TextAlignVertical.fraction
 Tree.fitAttachmentTexts ceil
+fittedAttachmentNode.FirstBaseline node.FirstBaseline
 fittedAttachmentNode.Measure fitNatural
 fittedAttachmentNode.Measure node.Measure
 fittedAttachmentNode.apply Absolute
@@ -1235,6 +1266,7 @@ Tree.batchMeasureTexts textNode.ensurePrepared
 Tree.batchMeasureTexts textNode.hash
 Tree.batchMeasureTexts textNode.noWrap
 Tree.batchMeasureTexts textNode.resolved
+Tree.batchMeasureTexts textNode.writingMode
 Tree.batchTextBox Tree
 Tree.batchTextBox Tree.measures
 Tree.batchTextBox Tree.ratio
@@ -1251,12 +1283,8 @@ Tree.buildSelectedLeaf node.props
 Tree.buildSelectedLeaf node.text
 Tree.buildSelectedLeaf textNode.paddingOffset
 Tree.canShareLayout Tree
-Tree.canShareLayout textFitState.fitted
 Tree.canShareLayout textNode
-Tree.canShareLayout textNode.attachments
-Tree.canShareLayout textNode.fit
-Tree.canShareLayout textNode.fitState
-Tree.canShareLayout textNode.text
+Tree.canShareLayout textNode.shares
 Tree.fitAttachmentTexts Tree
 Tree.fitAttachmentTexts Tree.fullRound
 Tree.fitAttachmentTexts Tree.placeAttachments
@@ -1298,6 +1326,7 @@ Tree.fitAttachmentTexts textNode.shownBox
 Tree.fitAttachmentTexts textNode.size
 Tree.fitAttachmentTexts textNode.spans
 Tree.fitAttachmentTexts textNode.text
+Tree.fitAttachmentTexts textNode.writingMode
 Tree.formatTextSelection Tree
 Tree.formatTextSelection Tree.node
 Tree.formatTextSelection node
@@ -1862,6 +1891,7 @@ Tree.relayoutAll Tree.view
 Tree.relayoutAll node.lstyle
 Tree.relayoutBoundaries Tree
 Tree.relayoutBoundaries Tree.boundaries
+Tree.relayoutBoundaries Tree.cullScrolled
 Tree.relayoutBoundaries Tree.ratio
 Tree.relayoutBoundaries node
 Tree.relayoutBoundaries node.deleted
@@ -1869,6 +1899,7 @@ Tree.relayoutBoundaries node.layoutDirty
 Tree.relayoutBoundaries node.nativeParent
 Tree.relayoutBoundaries node.parent
 Tree.relayoutBoundaries node.queued
+Tree.relayoutBoundaries nodeExtra.list
 Tree.requestDevGeometry Tree
 Tree.requestDevGeometry Tree.changed
 Tree.requestDevGeometry Tree.devNative
@@ -1986,9 +2017,11 @@ Tree.syncContent node.hidden
 Tree.syncContent node.text
 Tree.syncContent nodeExtra.input
 Tree.syncContent nodeExtra.scroll
+Tree.syncContent nodeExtra.table
 Tree.syncContent scrollNode.config
 Tree.syncContent scrollNode.content
 Tree.syncContent scrollNode.contentEnd
+Tree.syncContent tableNode.content
 Tree.syncContent textNode.attachments
 Tree.syncContent textNode.box
 Tree.syncContent textNode.dropTextLayout
@@ -1996,7 +2029,6 @@ Tree.syncDevDrawn Tree
 Tree.syncDevDrawn Tree.devDrawn
 Tree.syncDevDrawn Tree.framesMoved
 Tree.syncDevDrawn Tree.items
-Tree.syncDevDrawn Tree.layoutAnim
 Tree.syncDevDrawn Tree.root
 Tree.syncDevDrawn Tree.tickAudit
 Tree.syncFrames Tree
@@ -2030,7 +2062,9 @@ Tree.syncFramesWalk nodeExtra.follow
 Tree.syncFramesWalk nodeExtra.hosted
 Tree.syncFramesWalk nodeExtra.input
 Tree.syncFramesWalk nodeExtra.scroll
+Tree.syncFramesWalk nodeExtra.table
 Tree.syncFramesWalk scrollNode.content
+Tree.syncFramesWalk tableNode.tableFrame
 Tree.trackClassRelations Tree
 Tree.trackClassRelations Tree.relationScopes
 Tree.trackClassRelations Tree.relationSources
@@ -2204,6 +2238,10 @@ node.Child node
 node.Child node.flatChildren
 node.ChildCount node
 node.ChildCount node.flatChildren
+node.FirstBaseline node
+node.FirstBaseline node.text
+node.FirstBaseline textNode.firstBaseline
+node.FirstBaseline textNode.ratio
 node.LayoutState node
 node.LayoutState node.lstate
 node.LayoutState node.owner
@@ -2222,6 +2260,7 @@ node.Measure textNode.noWrap
 node.Measure textNode.ratio
 node.Measure textNode.resolved
 node.Measure textNode.size
+node.Measure textNode.writingMode
 node.Style node
 node.Style node.lstyle
 node.Style node.owner
@@ -2245,6 +2284,7 @@ node.insetParent node
 node.insetParent node.isRoot
 node.insetParent node.nativeParent
 node.insetParent node.style
+node.interactionLook PartStates.Data
 node.interactionLook PartStates.Disabled
 node.interactionLook node
 node.interactionLook node.color
@@ -2255,6 +2295,7 @@ node.interactionLook node.palette
 node.interactionLook node.rtl
 node.interactionLook node.states
 node.interactionLook node.style
+node.interactionLook node.styleStates
 node.interactionLook node.takesPresses
 node.interactionLook nodeExtra.elevation
 node.interactionLook nodeExtra.material
@@ -2283,12 +2324,15 @@ node.layoutStyle nodeExtra.hoist
 node.layoutStyle nodeExtra.input
 node.layoutStyle nodeExtra.screen
 node.layoutStyle nodeExtra.scroll
+node.layoutStyle nodeExtra.table
 node.layoutStyle screenNode.pad
 node.layoutStyle screenNode.titleFills
 node.layoutStyle screenNode.titleLaidWidth
 node.layoutStyle screenNode.view
 node.layoutStyle scrollNode.config
 node.layoutStyle scrollNode.contentGrow
+node.layoutStyle tableNode.left
+node.layoutStyle tableNode.right
 node.mirrorsContent node
 node.mirrorsContent node.rtl
 node.mirrorsContent nodeExtra.scroll
@@ -2304,12 +2348,11 @@ node.reportIgnoredMinimum node.style
 node.resizeMode node
 node.resizeMode node.style
 node.resolveWithoutHoverActive PartStates.Data
-node.resolveWithoutHoverActive PartStates.Focused
 node.resolveWithoutHoverActive node
 node.resolveWithoutHoverActive node.base
 node.resolveWithoutHoverActive node.cls
 node.resolveWithoutHoverActive node.dyn
-node.resolveWithoutHoverActive node.states
+node.resolveWithoutHoverActive node.styleStates
 node.resolveWithoutHoverActive nodeExtra.part
 node.roundedLayout node
 node.roundedLayout node.lstate
@@ -2392,6 +2435,7 @@ node.Measure emNode.measure
 node.Measure emNode.naturalSize
 node.Measure iconNode.naturalSize
 node.Measure imageNode.naturalSize
+node.Measure nativeNode.control
 node.Measure nativeNode.size
 node.resizeMode resolveMode
 
@@ -2416,6 +2460,10 @@ Scope.overlayPermission Tree.request
 Scope.overlays Scope.denied
 Scope.overlays serviceOverlay
 Screen TransitionShader
+SystemList.Render systemOrNothing
+SystemListAction MenuItem
+SystemListAvailable systemControlsOn
+SystemListRow MenuItem
 Tree OffscreenImage
 Tree SensorStream
 Tree SystemGestureOptions
@@ -2457,6 +2505,7 @@ Tree.Dispatch Tree.dispatchVideo
 Tree.Dispatch Tree.popupClosed
 Tree.Dispatch Tree.sensorEvent
 Tree.Dispatch Tree.speakEvent
+Tree.Dispatch Tree.viewMenuClosed
 Tree.Dispatch UpdaterState.Releases
 Tree.Dispatch gpuNode.onEvent
 Tree.Dispatch gpuNode.surf
@@ -2474,6 +2523,7 @@ Tree.SetEnvironment audioState.notifyAllowed
 Tree.SetEnvironment audioState.notifyOtherAudio
 Tree.SetEnvironment audioState.otherAudio
 Tree.SetEnvironment networkState.setEnvironment
+Tree.SetEnvironment removableStorageState.setEnvironment
 Tree.applyElementProp alphaThreshold
 Tree.applyElementProp cloneImageSource
 Tree.applyElementProp imageNode.config
@@ -2482,6 +2532,12 @@ Tree.baselineDescent canvasNode.em
 Tree.baselineDescent emNode.descentAt
 Tree.baselineDescent nativeNode.symbol
 Tree.baselineDescent symbolNode.descentAt
+Tree.cellActions MenuItem
+Tree.cellMenu MenuItem
+Tree.cellMenu Tree.viewMenuEntries
+Tree.cellMenu menuAction
+Tree.cellMenu moveMenuActions
+Tree.cellMenu sameMenu
 Tree.childrenChanged Tree.queuePeerParent
 Tree.clearTextSpans Tree.forgetSpanMenus
 Tree.commit Tree.Graph
@@ -2499,6 +2555,7 @@ Tree.commitRound appAddress.pending
 Tree.discard ErrWebViewClosed
 Tree.discard Tree.clearNodeFontDeps
 Tree.discard Tree.endEvals
+Tree.discard Tree.endFinds
 Tree.emitHistory appAddress.page
 Tree.emitHistory appAddress.pending
 Tree.emitHistory appAddress.tree
@@ -2548,6 +2605,7 @@ Tree.emitParts viewMenu.dirty
 Tree.emitParts viewMenu.entries
 Tree.emitParts webNode.config
 Tree.emitParts webNode.sent
+Tree.forgetMenuEntries menuActionIDs
 Tree.forgetNativeParts canvasNode.fresh
 Tree.forgetNativeParts fxNode.fresh
 Tree.forgetNativeParts gpuNode.fresh
@@ -2596,6 +2654,7 @@ Tree.valueDropEvent DragSession.value
 attachmentCopyItem canvasNode.copyItem
 cloneCursorHeaders cloneImageSource
 handlers CanvasActionEvent
+mountedTable.mountIn Tree.enableNative
 newTree devSurface
 newTree unwrapPlatform
 node.events fxNode.onError
@@ -2609,10 +2668,10 @@ node.labelProps nativeNode.component
 node.labelProps nativeNode.props
 node.releaseMemory canvasNode.drawing
 node.releaseMemory canvasNode.effect
+node.restingFill nativeNode.paintsButton
 node.viewStyle Tree.pickScale
 node.viewStyle Tree.refuseImageOwner
 node.viewStyle canvasNode.drawing
-node.viewStyle cloneImageSource
 node.viewStyle enableService
 node.viewStyle pixelFrame
 node.viewStyle pixelFrame.of
@@ -2628,4 +2687,4 @@ nodeExtra videoNode
 nodeExtra viewMenu
 nodeExtra webNode
 replacingTwins Uniforms
-spanNode MenuItem
+spanExtra MenuItem

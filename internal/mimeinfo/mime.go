@@ -47,13 +47,40 @@ func ForExtension(ext string) string {
 
 // Extensions returns known extensions of a type or family, as image/*.
 func Extensions(media string) []string {
-	var extensions []string
 	family, wild := strings.CutSuffix(media, "/*")
-	for _, table := range []map[string]string{imageExtensions, fileTypes} {
-		for ext, m := range table {
-			if m == media || wild && strings.HasPrefix(m, family+"/") {
+	if wild {
+		prefix := family + "/"
+		var extensions []string
+		if family == "image" {
+			extensions = make([]string, 0, len(imageExtensions)+1)
+		} else {
+			extensions = make([]string, 0, 12)
+		}
+		for ext, m := range imageExtensions {
+			if strings.HasPrefix(m, prefix) {
 				extensions = append(extensions, ext)
 			}
+		}
+		for ext, m := range fileTypes {
+			if strings.HasPrefix(m, prefix) {
+				extensions = append(extensions, ext)
+			}
+		}
+		if len(extensions) == 0 {
+			return nil
+		}
+		slices.Sort(extensions)
+		return extensions
+	}
+	var extensions []string
+	for ext, m := range imageExtensions {
+		if m == media {
+			extensions = append(extensions, ext)
+		}
+	}
+	for ext, m := range fileTypes {
+		if m == media {
+			extensions = append(extensions, ext)
 		}
 	}
 	slices.Sort(extensions)

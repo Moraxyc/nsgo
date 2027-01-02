@@ -125,7 +125,7 @@ final class Services {
                 if (mime == null || !mime.startsWith("image/")) continue;
                 try {
                     byte[] bytes = read(context.getContentResolver(), uri);
-                    Bitmap bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+                    Bitmap bitmap = Upright.turn(BitmapFactory.decodeByteArray(bytes, 0, bytes.length), bytes);
                     if (bitmap == null) {
                         out.setLength(0);
                         out.append("error\tno decoder reads its ").append(mime);
@@ -175,7 +175,7 @@ final class Services {
      * pasting it read.
      */
     static void setClipboardImage(Context context, ClipboardManager cm, byte[] bytes) {
-        Bitmap bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+        Bitmap bitmap = Upright.turn(BitmapFactory.decodeByteArray(bytes, 0, bytes.length), bytes);
         if (bitmap == null || cm == null) return;
         File dir = new File(context.getCacheDir(), CLIP_DIR);
         dir.mkdirs();
@@ -201,9 +201,17 @@ final class Services {
         Clipboard.forgetText();
     }
 
-    /** Opens url in the app that handles it; false when none does. */
+    /** Opens url in the app that handles it, or a web address of the app's own links (app_links) in the browser, as iOS does; false when none does. */
     static boolean openURL(Context context, String url) {
         Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+        String scheme = intent.getData().getScheme();
+        if ("https".equalsIgnoreCase(scheme) || "http".equalsIgnoreCase(scheme)) {
+            ComponentName handler = intent.resolveActivity(context.getPackageManager());
+            if (handler != null && handler.getPackageName().equals(context.getPackageName())) {
+                // The selector picks the app, one that opens any web address: an app link's filter names a host, so it does not match a scheme alone. Some browsers lack CATEGORY_APP_BROWSER. The browser still gets the whole address.
+                intent.setSelector(new Intent(Intent.ACTION_VIEW, Uri.fromParts(scheme, "", null)).addCategory(Intent.CATEGORY_BROWSABLE));
+            }
+        }
         if (!(context instanceof Activity)) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         try {
             context.startActivity(intent);
@@ -224,6 +232,7 @@ final class Services {
             Uri uri = path.startsWith("content://") ? contentURI(path) : FileProvider.uri(context, new File(path), name, mime);
             if (mime.isEmpty()) mime = contentType(context, uri);
             intent.setDataAndType(uri, mime);
+            if (!path.startsWith("content://")) OpenedFiles.offer(uri);
         } catch (IOException e) {
             error[0] = e.getMessage();
             return false;
@@ -476,6 +485,13 @@ final class Services {
             uris.add(result.getData());
         }
         return uris;
+    }
+
+    /** How many documents a picker's result names, past any limit, which Go tells the app of. */
+    static int chosen(Intent result) {
+        if (result == null) return 0;
+        ClipData clip = result.getClipData();
+        return clip != null ? clip.getItemCount() : result.getData() != null ? 1 : 0;
     }
 
     /** A file or folder pick or a save the documents UI answers: Go's request number and what it asked for. */
@@ -972,27 +988,105 @@ final class Services {
         return files;
     }
 
+    /**
+     * Copies what another app dropped into a directory of its own in the cache, on a worker thread while the drop's
+     * permissions last, and returns the copies' paths. What cannot be read, such as a folder, is left out. Only for
+     * a drag of the app's own (own) are the URIs of its own provider read.
+     */
+    static List<String> copyDropped(Context context, List<Uri> uris, boolean own) {
+        List<String> paths = new ArrayList<>();
+        ContentResolver resolver = context.getContentResolver();
+        File dir = null;
+        for (Uri uri : uris) {
+            File to = null;
+            try {
+                if (!own && !IncomingShare.granted(context, uri)) continue;
+                if (dir == null) dir = filesDir(context, "drop");
+                String name = typedName(resolver, uri);
+                to = new File(dir, name);
+                for (int n = 2; to.exists(); n++) to = new File(dir, n + " " + name);
+                copy(resolver, uri, to);
+                paths.add(to.getAbsolutePath());
+            } catch (IOException | RuntimeException e) {
+                android.util.Log.w("NsgoFileDrop", "cannot read a dropped file", e);
+                if (to != null) to.delete();
+            }
+        }
+        if (dir != null && paths.isEmpty()) remove(dir);
+        return paths;
+    }
+
+    /** Copies a document another app opened into a directory of its own in the cache, under its name. */
+    static File copyOpened(Context context, Uri uri) throws IOException {
+        ContentResolver resolver = context.getContentResolver();
+        File dir = filesDir(context, "open");
+        try {
+            File to = new File(dir, typedName(resolver, uri));
+            copy(resolver, uri, to);
+            return to;
+        } catch (IOException | RuntimeException e) {
+            remove(dir);
+            throw e;
+        }
+    }
+
+    /** A document's name, safe as a file name, with the extension of its type where it has none. */
+    private static String typedName(ContentResolver resolver, Uri uri) {
+        String mime = resolver.getType(uri);
+        return Protocol.fileName(rawName(resolver, uri),
+                mime == null ? null : android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mime));
+    }
+
+    /** Deletes what copyDropped copied. */
+    static void discardDropped(List<String> paths) {
+        for (String path : paths) {
+            File file = new File(path);
+            file.delete();
+            // Fails until the last one is deleted.
+            file.getParentFile().delete();
+        }
+    }
+
     /** A document's name as the user saw it, safe as a file name. */
     private static String displayName(ContentResolver resolver, Uri uri) {
+        String name = rawName(resolver, uri);
+        if (name != null) name = Protocol.sanitizeField(name.replace('/', '_').replace('\0', '_')).trim();
+        return name == null || name.isEmpty() || name.equals(".") || name.equals("..") ? "file" : name;
+    }
+
+    /** A document's name as its provider gives it, or the URI's last segment. */
+    private static String rawName(ContentResolver resolver, Uri uri) {
         String name = null;
         try (Cursor c = resolver.query(uri, new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
             if (c != null && c.moveToFirst() && !c.isNull(0)) name = c.getString(0);
         } catch (RuntimeException e) {
             // A provider without the column leaves the URI's last segment.
         }
-        if (name == null) name = uri.getLastPathSegment();
-        if (name != null) name = Protocol.sanitizeField(name.replace('/', '_').replace('\0', '_')).trim();
-        return name == null || name.isEmpty() || name.equals(".") || name.equals("..") ? "file" : name;
+        return name == null ? uri.getLastPathSegment() : name;
     }
 
     /**
-     * Copies the file at from into the document the user created,
-     * streaming it; a copy that fails deletes the document, which holds
-     * only part of the file.
+     * Opens a save source: a content:// URI through ContentResolver so large
+     * SAF documents stream directly without staging, or a local file path.
+     */
+    private static InputStream openSource(Context context, String from) throws IOException {
+        if (from.startsWith("content://")) {
+            Uri uri = contentURI(from);
+            InputStream in = context.getContentResolver().openInputStream(uri);
+            if (in == null) throw new IOException("no stream for " + uri);
+            return in;
+        }
+        return new FileInputStream(from);
+    }
+
+    /**
+     * Copies the file or content URI at from into the document the user
+     * created, streaming it; a copy that fails deletes the document, which
+     * holds only part of the file.
      */
     static void save(Context context, String from, Uri to) throws IOException {
         ContentResolver resolver = context.getContentResolver();
-        try (InputStream in = new java.io.FileInputStream(from); OutputStream o = resolver.openOutputStream(to, "w")) {
+        try (InputStream in = openSource(context, from); OutputStream o = resolver.openOutputStream(to, "w")) {
             if (o == null) throw new IOException("no stream for " + to);
             copy(in, o);
         } catch (IOException | RuntimeException e) {
@@ -1036,6 +1130,55 @@ final class Services {
             }
         }
         return created;
+    }
+
+    static Uri saveVideo(Context context, String from, String name, String mime) throws IOException {
+        ContentResolver resolver = context.getContentResolver();
+        try (InputStream in = openSaveInput(resolver, from)) {
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.Video.Media.DISPLAY_NAME, name);
+            values.put(MediaStore.Video.Media.MIME_TYPE, mime);
+            if (Build.VERSION.SDK_INT >= 29) {
+                values.put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES);
+                values.put(MediaStore.Video.Media.IS_PENDING, 1);
+            } else {
+                File folder = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES);
+                if (!folder.isDirectory() && !folder.mkdirs()) throw new IOException("could not create Movies folder");
+                File file = File.createTempFile("nsgo-", "-" + name, folder);
+                values.put(MediaStore.Video.Media.DATA, file.getAbsolutePath());
+                file.delete();
+            }
+            Uri created = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values);
+            if (created == null) throw new IOException("the media store could not create the video");
+            try (OutputStream out = resolver.openOutputStream(created, "w")) {
+                if (out == null) throw new IOException("the media store could not open the video");
+                copy(in, out);
+            } catch (IOException | RuntimeException e) {
+                try { resolver.delete(created, null, null); } catch (RuntimeException ignored) {}
+                throw e;
+            }
+            if (Build.VERSION.SDK_INT >= 29) {
+                values.clear();
+                values.put(MediaStore.Video.Media.IS_PENDING, 0);
+                try {
+                    if (resolver.update(created, values, null, null) != 1) throw new IOException("the media store could not publish the video");
+                } catch (IOException | RuntimeException e) {
+                    try { resolver.delete(created, null, null); } catch (RuntimeException ignored) {}
+                    throw e;
+                }
+            }
+            return created;
+        }
+    }
+
+    private static InputStream openSaveInput(ContentResolver resolver, String from) throws IOException {
+        if (from.startsWith("content://")) {
+            Uri source = contentURI(from);
+            InputStream in = resolver.openInputStream(source);
+            if (in == null) throw new IOException("no stream for " + from);
+            return in;
+        }
+        return new FileInputStream(from);
     }
 
     /** Creates and writes the approved name under the user's directory grant. */
@@ -1125,7 +1268,14 @@ final class Services {
                 bounds.inJustDecodeBounds = true;
                 BitmapFactory.decodeFile(file.getPath(), bounds);
                 int w = bounds.outWidth, h = bounds.outHeight;
-                if (turned(file)) {
+                int left; // what ImageDecoder does not turn
+                boolean turned;
+                try (Exif.Source header = new Exif.Source(() -> new FileInputStream(file))) {
+                    int orientation = Exif.orientation(header);
+                    left = Upright.leftByImageDecoder(header, orientation);
+                    turned = Exif.quarter(orientation) || orientation == 1 && turned(file);
+                }
+                if (turned) {
                     int t = w;
                     w = h;
                     h = t;
@@ -1146,6 +1296,7 @@ final class Services {
                                             Math.max(1, Math.round((float) ih * max / longer)));
                                 }
                             });
+                    bitmap = Upright.turn(bitmap, left);
                     try {
                         boolean asPNG = png && scale;
                         float quality = p.quality > 0 ? Math.min(p.quality, 1f) : 0.9f;
@@ -1176,7 +1327,7 @@ final class Services {
         return out.toString();
     }
 
-    /** Whether an image's EXIF orientation turns it a quarter. */
+    /** Whether the EXIF orientation of an image Upright does not read, such as a HEIC, turns it a quarter. */
     private static boolean turned(File file) {
         try {
             int o = new ExifInterface(file.getPath())

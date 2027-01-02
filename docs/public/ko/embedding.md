@@ -56,6 +56,45 @@ view.register(component: "host.badge") { context in Badge(context) }
 - 호스트의 개인정보 매니페스트에 NSGo가 쓰는 API `CA92.1`, `C617.1`, `35F9.1`을 선언합니다(`-dynamic` 프레임워크는 자체적으로 가짐).
 - `base/terminal`을 쓰는 앱에는 `GhosttyVT.xcframework`도 **Embed & Sign**으로 필요합니다.
 
+### 위젯
+
+앱에 `widgets`나 실시간 현황이 있으면 iOS 빌드는 `<Name>Widgets`도 만듭니다. 그 안의 확장은 여러분의 타깃이 여러분의 번들 ID, 팀, App Group으로 서명합니다.
+
+1. **Widget Extension** 타깃을 추가하고 Xcode가 넣은 파일을 지웁니다.
+2. **Run Script** 단계를 하나만 둡니다: `"$SRCROOT/EmbeddedWidgets/copy-extension.sh"`.
+3. 다음 빌드 설정을 넣습니다.
+
+   ```
+   // The project
+   NSGO_APP_GROUP = group.com.example.host
+   NSGO_APP_GROUP[sdk=macosx*] = $(DEVELOPMENT_TEAM).com.example.host  // Mac Catalyst
+
+   // The widget extension target
+   INFOPLIST_FILE = EmbeddedWidgets/Widgets-Info.plist
+   CODE_SIGN_ENTITLEMENTS = EmbeddedWidgets/Widgets.entitlements
+   ENABLE_APP_SANDBOX = YES
+   ENTITLEMENTS_DESTINATION = Signature
+   CODE_SIGN_INJECT_BASE_ENTITLEMENTS[sdk=iphonesimulator*] = NO
+   ENABLE_USER_SCRIPT_SANDBOXING = NO
+   ```
+
+4. 앱 타깃에도 같은 App Group을 주고, `App-Info.plist`의 항목을 앱의 Info.plist에 넣습니다.
+5. `NSGoWidgetKit.xcframework`를 앱 타깃에 **Embed & Sign**으로 추가합니다.
+6. 위젯과 실시간 현황에 버튼이 있으면 그 인텐트를 앱에 포함합니다. 이미 `AppIntentsPackage`가 있으면 거기에 추가합니다.
+
+   ```swift
+   import AppIntents
+   import NSGoWidgetKit
+
+   @available(iOS 17.0, *)
+   struct HostIntents: AppIntentsPackage {
+   	static var includedPackages: [any AppIntentsPackage.Type] { [NSGoWidgetIntents.self] }
+   }
+   ```
+
+- 위젯을 탭하면 항목의 링크로 앱이 열립니다. 링크에는 여러분의 URL 스킴을 쓰고 `view.send`로 뷰에 넘기세요.
+- Mac Catalyst에서는 앱과 위젯 확장 타깃에서 **Mac Catalyst**와 **App Sandbox**(`ENABLE_APP_SANDBOX = YES`)를 켜고, `NSGO_APP_GROUP[sdk=macosx*]`를 `$(DEVELOPMENT_TEAM).com.example.host` 같은 팀 접두사 App Group으로 설정합니다(`$(TeamIdentifierPrefix)`는 Xcode가 `Info.plist`에서 확장하지 않으므로 사용하지 마세요). 실시간 현황은 iOS 전용입니다.
+
 ## Android
 
 AAR를 추가하고 네이티브 라이브러리를 풀린 채로 둡니다.
@@ -106,10 +145,13 @@ app.attachToEngine(engine);
 engine.destroy();
 ```
 
+- 액티비티가 다시 만들어지는 동안에도 앱을 계속 돌리려면 엔진을 포그라운드 서비스에 두세요. 새 뷰는 이전 뷰가 분리된 상태를 이어받고, 다른 뷰와 함께 붙인 뷰는 자신의 서피스를 열며 `destroySurface()`로 끝냅니다. 각 뷰의 `surfaceId()`를 엔진의 `engineId()`와 함께 저장해 두면 다시 만들어진 액티비티가 `attachToEngine(engine, surfaceId)`로 각 뷰에 원래 서피스를 돌려줄 수 있습니다. 다시 만들어질 때 이전 뷰는 `detachFromEngine()`으로 분리하세요. 뷰들은 앱 함수가 `nsgo.SetMainView` 전에 만든 시그널을 공유합니다([예제](https://github.com/nsgo-dev/nsgo/tree/main/examples/embed-android)).
+- 연결된 뷰가 없는 동안에도 알림, Now Playing, PCM 출력, 비디오 프레임, 네트워크 변경, 이미 허용된 카메라와 마이크는 동작합니다. 권한 요청이나 `microphone.RecordWAV` 시작처럼 액티비티가 필요한 일은 바로 실패합니다.
 - `setBackgroundVideoPlaybackEnabled(true)`는 자신의 `mediaPlayback` 서비스와 함께 `core.Video`를 백그라운드에서 계속 재생합니다.
 - Google Play 업데이트 확인에는 `com.google.android.play:app-update:2.1.0`을 추가하고 그 클래스를 유지합니다([규칙](https://github.com/nsgo-dev/nsgo/blob/main/internal/platform/android/runtime/play-review.pro)).
 - `mobile.asset_packs`를 쓸 때는 빌드가 `asset-packs/`에 쓰는 각 모듈을 Gradle settings에 include하고, 앱의 `assetPacks`에 나열하고, `com.google.android.play:asset-delivery`를 추가합니다. 그러면 Play가 내려받은 `fast-follow` 팩을 읽을 수 있습니다([스토어 에셋 팩](building/stores.md#스토어-에셋-팩)).
 - 로그인 세션에는 액티비티에 콜백 스킴을 선언하고, 그 링크를 `view.openLink`로 전달합니다.
+- AAR은 `file_types`를 등록하지 않습니다. 액티비티에 자체 `VIEW` 필터를 선언하고 문서는 호스트에서 여세요.
 - 앱의 `widgets`는 AAR에 들어 있고 호스트 빌드가 병합하므로 프로바이더를 쓰지 않습니다. 위젯을 탭하면 항목의 링크를 인텐트 데이터로 담아 호스트의 런처 액티비티가 열립니다. `onCreate`와 `onNewIntent`에서 `view.openLink`로 넘기세요. 다른 액티비티를 열려면 application의 `<meta-data android:name="dev.oneo.nsgo.widget.activity" android:value="…" />`에 전체 이름으로 지정하세요. 탭하면 그 액티비티가 태스크 맨 위로 오고 그 위의 액티비티는 닫힙니다. 번들된 Android 런타임이 임베디드 호스트의 위젯보다 오래된 NSGo는 경고와 함께 위젯을 AAR에서 뺍니다.
 
 ## 데스크톱

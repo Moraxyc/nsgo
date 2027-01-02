@@ -59,7 +59,7 @@ row.Reveal(core.RevealOptions{Vertical: core.ScrollAlignCenter, Animated: true})
 
 `OnScroll` 报告偏移；`OffsetValues` 每帧跟随它，用于随滚动收起的标题栏。
 
-`AnchorContent` 在上方添加内容时保持阅读位置，比如加载更早的聊天消息时。
+`AnchorContent` 在上方添加内容时保持阅读位置，比如加载更早的聊天消息时。设置 `AnchorContentPastStart` 后，停在起点的滚动视图不会随之滚动，上方新增的内容会直接显示。
 
 ## 边缘
 

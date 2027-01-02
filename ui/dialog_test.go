@@ -88,6 +88,30 @@ func TestDialogPlacement(t *testing.T) {
 	}
 }
 
+// TestDialogSettles lays an open dialog out no more once it has its place, whatever its height rounds to on a screen of one pixel to a point.
+func TestDialogSettles(t *testing.T) {
+	for height := core.Points(600); height < 760; height++ {
+		laid := 0
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			return SettingsDialog{Open: func() bool { return true }, Label: "Settings", Content: func(func() bool) core.Node {
+				return core.View{Style: core.Style{FlexGrow: 1}, OnLayout: func(core.Bounds) { laid++ }}
+			}}
+		}, nsgotest.Size(1008, height), nsgotest.Environment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop, PixelRatio: 1, ReduceMotion: true}))
+		app.Settle()
+		before := laid
+		for range 3 {
+			app.Post(func() {})
+			app.Settle()
+		}
+		if laid != before {
+			t.Errorf("in a window %v high the dialog was laid out %d times more with nothing changed", height, laid-before)
+		}
+		if before > 4 {
+			t.Errorf("in a window %v high the dialog was laid out %d times to open", height, before)
+		}
+	}
+}
+
 func TestDialogTitleActions(t *testing.T) {
 	for _, e := range []core.Environment{desktopEnv, phoneEnv} {
 		t.Run(string(e.OS), func(t *testing.T) {
@@ -659,6 +683,39 @@ func TestDialogBackdrop(t *testing.T) {
 			t.Fatalf("backdrop background = %v, want transparent", bg.Style.Background)
 		}
 	})
+}
+
+// TestDialogCompactFocus checks that a compact ui.Dialog is a sheet and follows base.Sheet's desktop focus rules, including NoAutoFocus.
+func TestDialogCompactFocus(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		no   bool
+		want string
+	}{{"first control", false, "first"}, {"NoAutoFocus", true, "outside"}} {
+		t.Run(c.name, func(t *testing.T) {
+			var open *core.Signal[bool]
+			row := core.Style{Width: core.Pt(120), Height: core.Pt(30)}
+			app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+				cx.SetTheme(core.DefaultTheme())
+				SetAdapt(cx, Adapt{Compact: CompactOn})
+				open = core.NewSignal(cx, false)
+				return core.View{Children: []core.Node{
+					core.Input{AutoFocus: true, TestID: "outside", Style: row},
+					Dialog{Open: open.Get, NoAutoFocus: c.no, NoGrabber: true, Title: "Edit", TestID: "dialog",
+						Children: []core.Node{Button{Text: "First", TestID: "first", Style: row}},
+						Footer:   []core.Node{Button{Text: "Cancel", TestID: "cancel", OnPress: func() { open.Set(false) }}}},
+				}}
+			}, nsgotest.Size(500, 700), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en-US"}))
+			if !app.Find("id:outside").Focused {
+				t.Fatal("the page control has no focus to begin with")
+			}
+			app.Post(func() { open.Set(true) })
+			app.Advance(300 * time.Millisecond)
+			if !app.Find("id:" + c.want).Focused {
+				t.Fatalf("%s has no focus", c.want)
+			}
+		})
+	}
 }
 
 func TestDialogSheetRespondsToKeyboardHeight(t *testing.T) {

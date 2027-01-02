@@ -183,6 +183,10 @@ func (t *Tree) batchMeasureTexts(root *node, space Size, fill bool) {
 		if tn := n.text; tn != nil {
 			if tn.noWrap {
 				enqueue(tn, Auto)
+			} else if tn.writingMode.IsVertical() {
+				if alsoAuto {
+					enqueue(tn, Auto)
+				}
 			} else {
 				if alsoAuto {
 					enqueue(tn, Auto)
@@ -492,9 +496,7 @@ func (t *Tree) tryReuseSharedLayout(tn *textNode, box Bounds) bool {
 	return true
 }
 
-func (t *Tree) canShareLayout(tn *textNode) bool {
-	return tn.attachments == 0 && len(tn.text.Attachments) == 0 && !tn.fit && (tn.fitState == nil || tn.fitState.fitted == nil)
-}
+func (t *Tree) canShareLayout(tn *textNode) bool { return tn.shares() }
 
 func (t *Tree) applyLayoutBatch(nodes []*node, boxes []Bounds, reqs []driver.TextLayoutRequest) {
 	if len(reqs) <= 1 {

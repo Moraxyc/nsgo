@@ -32,8 +32,10 @@ type scrollState struct {
 	content driver.Size  // unzoomed
 	at      driver.Point // last observed contentOffset
 	zoom    objc.ID      // the zoom view, while it zooms
+	scale   float64      // the zoom scale last observed, 0 while it does not zoom
 	refresh objc.ID      // the UIRefreshControl, while refreshable
 	tap     objc.ID      // the keyboard's tap recognizer
+	tapAt   float64      // when the touch it follows landed, in system uptime
 
 	zoomPanYield objc.ID // the single-finger pan gate on iOS, while zoomable
 
@@ -238,7 +240,9 @@ func (v *view) configureScroll(c *driver.ScrollConfig) {
 	}
 	if s.zoom != 0 {
 		if c.ZoomScale != old.ZoomScale {
-			n.Send(sel("setZoomScale:animated:"), float64(c.ZoomScale), true)
+			// A new view starts at its scale, and one whose limits change with it, as in a rotation, takes it at once: an animation would still run while the batch lays the view and its content out, which then keep the place and the content size of that moment.
+			animated := old.ZoomScale != 0 && c.MinZoomScale == old.MinZoomScale && c.MaxZoomScale == old.MaxZoomScale
+			n.Send(sel("setZoomScale:animated:"), float64(c.ZoomScale), animated)
 		}
 		v.layoutZoom()
 	}
@@ -508,7 +512,7 @@ func (v *view) setZoomable(on bool) {
 		}
 		v.native.Send(sel("setZoomScale:"), 1.0)
 		z := s.zoom
-		s.zoom = 0
+		s.zoom, s.scale = 0, 0
 		for _, child := range subviews(z) {
 			host.Send(selInsertBelow, child, z)
 		}
@@ -523,6 +527,7 @@ func (v *view) setZoomable(on bool) {
 func (v *view) layoutZoom() {
 	s := v.sc
 	z := objc.Send[float64](v.native, selZoomScale)
+	s.scale = z
 	w, h := float64(s.content.Width), float64(s.content.Height)
 	// Bounds and center, never the frame: the view has a zoom transform.
 	s.zoom.Send(sel("setBounds:"), apple.Rect(0, 0, w, h))
@@ -585,7 +590,7 @@ func (v *view) scrollEvent(kind driver.EventKind) {
 }
 
 func scrollView(self objc.ID) *view {
-	if v := views[self]; v != nil && v.sc != nil {
+	if v := views[self]; v != nil && v.native == self && v.sc != nil {
 		return v
 	}
 	return nil
@@ -593,6 +598,7 @@ func scrollView(self objc.ID) *view {
 
 func scrollWillDrag(self objc.ID, _ objc.SEL, _ objc.ID) {
 	if v := scrollView(self); v != nil {
+		v.surface.turned.scrolled(v)
 		if n := v.sc.follow.Cancel(); n > 0 {
 			v.sc.applied += n
 			delete(v.surface.scrollFollows, v)
@@ -625,6 +631,7 @@ func scrollWillEndDrag(self objc.ID, _ objc.SEL, _ objc.ID, velocity apple.CGPoi
 		return
 	}
 	if !v.sc.config.Behavior.Snaps() {
+		v.settleTitle((*apple.CGPoint)(target))
 		return
 	}
 	c := &v.sc.config
@@ -695,8 +702,9 @@ func scrollDidZoom(self objc.ID, _ objc.SEL, _ objc.ID) {
 	if v == nil || v.sc.zoom == 0 {
 		return
 	}
+	z := objc.Send[float64](self, selZoomScale)
+	v.sc.scale = z
 	if v.sc.config.CenterContent {
-		z := objc.Send[float64](self, selZoomScale)
 		seen := objc.Send[apple.CGRect](self, selBounds).Size
 		in := v.sc.config.Behavior.ContentInset
 		w, h := float64(v.sc.content.Width)*z, float64(v.sc.content.Height)*z
@@ -726,15 +734,26 @@ func scrollSafeAreaChanged(self objc.ID, cmd objc.SEL) {
 	}
 }
 
+// uikitLongPress is how long, in seconds, UIKit's long press holds a finger by default.
+const uikitLongPress = 0.5
+
 func dismissKeyboardTap(self objc.ID, _ objc.SEL, _ objc.ID) {
+	// A finger held for a long press makes no tap: the press may just have focused a field.
+	v := scrollView(self)
+	if v == nil || webUptime()-v.sc.tapAt >= uikitLongPress {
+		return
+	}
 	if w := self.Send(sel("window")); w != 0 {
+		// UIKit tells its recognizers of a tap before the view under it hears the finger lift. The field ends first, so a value it commits as it does is there for the press, and the page stays where it is until the press is over.
+		v.surface.holdKeyboard()
 		w.Send(sel("endEditing:"), true)
 	}
 }
 
 // scrollTapReceives lets the keyboard's tap see a touch as
 // KeyboardShouldPersistTaps says: never on a field, and with "handled"
-// only where nothing takes presses. Other recognizers receive every touch.
+// only where nothing takes presses. A touch in a scroll view inside this
+// one is that one's to judge. Other recognizers receive every touch.
 func scrollTapReceives(self objc.ID, cmd objc.SEL, r, touch objc.ID) bool {
 	v := scrollView(self)
 	if v == nil || r != v.sc.tap {
@@ -744,6 +763,12 @@ func scrollTapReceives(self objc.ID, cmd objc.SEL, r, touch objc.ID) bool {
 		return true
 	}
 	under := touch.Send(selView)
+	for p := under; p != 0 && p != self; p = p.Send(selSuperview) {
+		if scrollView(p) != nil {
+			return false
+		}
+	}
+	v.sc.tapAt = objc.Send[float64](touch, selTimestamp)
 	switch v.sc.config.Behavior.KeyboardShouldPersistTaps {
 	case driver.KeyboardTapsAlways:
 		return false
@@ -768,7 +793,7 @@ func onInput(view, scroll objc.ID) bool {
 // looking no further than scroll unless it is 0.
 func handlesTouches(view, scroll objc.ID) bool {
 	for p := view; p != 0 && p != scroll; p = p.Send(selSuperview) {
-		if v := views[p]; v != nil && (v.events.Has(driver.EventPress) || v.events.Has(driver.EventLongPress) ||
+		if v := views[p]; v != nil && v.native == p && (v.events.Has(driver.EventPress) || v.events.Has(driver.EventLongPress) ||
 			v.events.Has(driver.EventPressDown) || v.events.Has(driver.EventPan) ||
 			v.viewProps().TouchResponder) {
 			return true

@@ -96,6 +96,12 @@ func TestWebElementFullScreen(t *testing.T) {
 		a.WaitUntil(20*time.Second, func() bool { return len(answered) > 0 })
 		return <-answered
 	}
+	if got := evaluate("typeof own.requestFullscreen + ' ' + document.fullscreenEnabled"); target == "macos" && got != "function true" {
+		t.Fatalf("the page may not ask for full screen: %s", got)
+	}
+	if target == "macos" && inVirtualMac() {
+		t.Skip("WebKit's own full screen window never opens in a virtual Mac, even in an app without NSGo")
+	}
 	if evaluate("document.visibilityState") == "hidden" {
 		t.Skip("another app's window covers the test's, where WebKit refuses full screen")
 	}

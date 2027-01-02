@@ -654,3 +654,67 @@ func TestTestHostRunsTwoAppsOnOneThread(t *testing.T) {
 		}
 	}
 }
+
+// TestAlertFieldComposes has the system's input method compose in an alert's field: Return and a press on a button first commit what it composes, which is in the answer.
+func TestAlertFieldComposes(t *testing.T) {
+	const title = "nsgo-alert-ime"
+	hwnd := startAlertField(t, title, core.AlertInput{Value: "去"})
+	var ts *testSurface
+	var before uintptr
+	onMain(t, hwnd, func(w *window) {
+		ts = &testSurface{w: w}
+		before, _, _ = activeKeyboardLayout.Call(0)
+	})
+	defer onMain(t, hwnd, func(w *window) { activateKeyboardLayout.Call(before, 0) })
+	compose := func(text string) {
+		t.Helper()
+		if err := ts.Compose(text); errors.Is(err, testhost.ErrNoInputMethod) && !testhost.RequireInputMethod() {
+			t.Skip(err)
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		waitForAlert(t, hwnd, "the field composes nothing", func(w *window) bool { return w.alertField().isComposing() })
+	}
+	compose("旅行")
+	onMain(t, hwnd, func(w *window) {
+		w.alertKey(vkReturn, false, false, false)
+		if w.alert == nil {
+			t.Fatal("the Return that commits a composition answered the alert")
+		}
+	})
+	waitForAlertText(t, hwnd, "去旅行")
+	compose("吧")
+	onMain(t, hwnd, func(w *window) { w.chooseAlert(2) })
+	waitForTitle(t, hwnd, title+"|2 去旅行吧", 5*time.Second)
+}
+
+// TestTestHostHoldsAButtonAsAnotherProgramComesForward sends a test window what Windows does as another program comes to the front between a button's press and release, as one tested beside it may: the button comes up once, with its aux click (#7751).
+func TestTestHostHoldsAButtonAsAnotherProgramComesForward(t *testing.T) {
+	if testing.Short() {
+		t.Skip("opens a window")
+	}
+	var log heard
+	test := &testOpen{ready: make(chan *window, 1), options: testhost.Options{Environment: testhost.EnvironmentPin{Full: &driver.Environment{}}}}
+	hwnd := startAppWith(t, func(*core.Scope) core.Node {
+		return core.View{Style: core.Style{Width: core.Pct(100), Height: core.Pct(100)},
+			OnMouseUp:  func(core.MouseButtonEvent) { log.add("up") },
+			OnAuxClick: func(core.AuxClickEvent) { log.add("aux") }}
+	}, Options{Title: "nsgo-held-button", Width: 320, Height: 240, test: test})
+	windows[hwnd].engine.Sync()
+	ts := &testSurface{w: windows[hwnd], test: test}
+	at := driver.Point{X: 60, Y: 50}
+	if err := ts.MouseDown(at, driver.MouseButtonForward, driver.Modifiers{}); err != nil {
+		t.Fatal(err)
+	}
+	onMain(t, hwnd, func(*window) {
+		sendMessage.Call(hwnd, wmCaptureChanged, 0, 0)
+		sendMessage.Call(hwnd, wmKillFocus, 0, 0)
+	})
+	if err := ts.MouseUp(at, driver.MouseButtonForward, driver.Modifiers{}); err != nil {
+		t.Fatal(err)
+	}
+	ts.Sync()
+	if got, want := log.take(), []string{"up", "aux"}; !slices.Equal(got, want) {
+		t.Errorf("heard %v, want %v", got, want)
+	}
+}

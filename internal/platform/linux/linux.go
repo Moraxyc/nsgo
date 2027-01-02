@@ -41,6 +41,7 @@ import (
 	"github.com/nsgo-dev/nsgo/internal/engine"
 	"github.com/nsgo-dev/nsgo/internal/platform/appimage"
 	"github.com/nsgo-dev/nsgo/internal/platform/caption"
+	"github.com/nsgo-dev/nsgo/internal/platform/customcursor"
 	"github.com/nsgo-dev/nsgo/internal/platform/finger"
 	"github.com/nsgo-dev/nsgo/internal/platform/hover"
 	"github.com/nsgo-dev/nsgo/internal/platform/imageload"
@@ -58,6 +59,8 @@ import (
 type Options struct {
 	Title         string
 	Width, Height driver.Points
+	// Frame is where the window opens (nsgo.WindowFrame).
+	Frame driver.WindowFrame
 	// Hidden keeps the backend's root window out of the screen while it hosts app-level services such as tray icons.
 	Hidden bool
 	// PlatformMain says the app's visible main window is the backend's own, so
@@ -71,6 +74,8 @@ type Options struct {
 	Name string
 	// InstanceKey scopes the single-instance lock; empty keeps one lock per ID.
 	InstanceKey string
+	// DesktopEntry names the desktop entry the process belongs to, without .desktop; empty takes ID (nsgo.DesktopEntry).
+	DesktopEntry string
 	// ShortcutLinks are app URLs passed via --nsgo-shortcut=<link> from a .desktop Action.
 	ShortcutLinks []string
 	// LaunchFiles replaces the command-line file scan (nsgo.LaunchFiles).
@@ -170,10 +175,14 @@ type window struct {
 	opener          *window
 	memPressureStop func()
 	session         *sessionMonitor
+	sessionClient   *sessionClient
+	shutdownWatch   *shutdownWatch
 	login           *portalLogin
 	kind            driver.SurfaceKind
 	hideOnBlur      bool
 	visible         bool
+	// shownOnce records that the window has already been shown at least once, so reopening it while unmapped clears GTK 4's sticky minimize_initially flag without canceling a minimize requested before first show.
+	shownOnce bool
 	// trayID is the tray icon a SurfaceTrayIcon draws (traydraw.go); trayDrawPending coalesces its redraws, trayWalk is set while it walks the views to draw them, and trayScale is the highest pixels-per-point scale published in trayIconSizes so canvases and SVG icons rasterize sharply.
 	trayID          uint32
 	trayDrawPending bool
@@ -198,6 +207,7 @@ type window struct {
 	anchorBounds            driver.Bounds
 	panelSide               driver.WindowPlacement
 	panelFramed             bool
+	panelMotion             panelMotion
 	panelOrigin             driver.Point
 	panelAlign              driver.WindowAlign
 	// level is the level SetWindowLevel last asked for, which X11 asks the window manager for again as the window maps once levelWatched.
@@ -256,7 +266,9 @@ type window struct {
 	// overlayPopups are the popovers its anchored overlays show in past it,
 	// and overlayRoom the room its root view was last given while
 	// overlayRoomSent (overlaypopup.go).
-	overlayPopups   []*overlayPopup
+	overlayPopups []*overlayPopup
+	// pendingOverlays are root snapshots of overlays waiting for their popup to open (overlaypopup.go).
+	pendingOverlays map[*view]pendingOverlay
 	overlayRoom     driver.Size
 	overlayRoomSent bool
 	// popupGap is what GTK takes of a popover's gap to its box (overlaypopup.go).
@@ -330,37 +342,45 @@ type window struct {
 	backdrops            map[*view]uintptr
 	backdropClock        uintptr
 	backdropClockHandler uint64
-	entries              map[uintptr]*view
-	caret                caretState
-	natives              map[uintptr]*view  // by the objects of hosted widgets
-	nativeTargets        map[*view]struct{} // views holding a native widget that takes its own pointer events
-	pickCovers           map[*view]struct{} // views drawn over a native target (syncPickCovers)
-	pickCoversStale      bool               // a native target came or went, or a view turned fully transparent or back, since syncPickCovers
-	appID                string
-	keys                 []driver.KeyBinding
-	keyMatcher           driver.KeyMatcher
-	keyNaming            driver.KeyLayout
-	dockMenu             *launcherMenu
-	hotKeys              *globalHotKeys
-	colorPick            *portalColorPick
-	fileChoices          []*portalFileChoice
-	discovery            avahiDiscovery
-	scanner              *codeScanner
-	held                 map[uint32]heldKey                  // the keys down, by keycode (keyPressedCallback)
-	heldKeys             bool                                // the app follows every key going down and up (driver.MountItem.HeldKeys)
-	typing               driver.NodeID                       // the text field that takes typed text while nothing has the focus (driver.MountItem.Field)
-	heldMouse            bool                                // the app follows every mouse button going down and up (driver.MountItem.HeldMouseButtons)
-	mouseHeld            map[driver.MouseButton]heldMouseBtn // mouse buttons reported going down and not yet up
-	aux                  driver.AuxClicks                    // presses of buttons other than the left one toward an aux click
-	mouseClicks          map[driver.MouseButton]buttonClicks
-	lastPointerDevice    uintptr                // last GdkDevice seen on pointer press/motion (for gdk_drag_begin)
-	device               driver.PointerState    // the pen behind the pointer event being handled, zero for the mouse (pen.go)
-	deviceSamples        []driver.PointerSample // the samples GDK merged into the motion being handled
-	keyLayoutGroup       int32
-	animating            []*view
-	hiddenKeyframes      map[*view]bool
-	keyframePacers       map[*view]*driver.KeyframePacer
-	ticking              bool
+	// blurCache and blurEntries track cached GdkTexture handles for blurred
+	// views under a per-window LRU byte budget (blurcache.go).
+	blurCache         blurCachePool
+	blurEntries       map[*view]*blurCacheEntry
+	entries           map[uintptr]*view
+	caret             caretState
+	imCursor          imCursorTracker
+	imCursorQueued    bool
+	imCursorForce     bool
+	natives           map[uintptr]*view  // by the objects of hosted widgets
+	nativeTargets     map[*view]struct{} // views holding a native widget that takes its own pointer events
+	pickCovers        map[*view]struct{} // views drawn over a native target (syncPickCovers)
+	pickCoversStale   bool               // a native target came or went, or a view turned fully transparent or back, since syncPickCovers
+	appID             string
+	keys              []driver.KeyBinding
+	keyMatcher        driver.KeyMatcher
+	keyNaming         driver.KeyLayout
+	dockMenu          *launcherMenu
+	hotKeys           *globalHotKeys
+	colorPick         *portalColorPick
+	fileChoices       []*portalFileChoice
+	discovery         avahiDiscovery
+	scanner           *codeScanner
+	held              map[uint32]heldKey                  // the keys down, by keycode (keyPressedCallback)
+	heldKeys          bool                                // the app follows every key going down and up (driver.MountItem.HeldKeys)
+	typing            driver.NodeID                       // the text field that takes typed text while nothing has the focus (driver.MountItem.Field)
+	heldMouse         bool                                // the app follows every mouse button going down and up (driver.MountItem.HeldMouseButtons)
+	mouseHeld         map[driver.MouseButton]heldMouseBtn // mouse buttons reported going down and not yet up
+	releasedEarly     driver.EarlyReleases                // mouse buttons reported up before they came up: a later up of theirs is not a second release
+	aux               driver.AuxClicks                    // presses of buttons other than the left one toward an aux click
+	mouseClicks       map[driver.MouseButton]buttonClicks
+	lastPointerDevice uintptr                // last GdkDevice seen on pointer press/motion (for gdk_drag_begin)
+	device            driver.PointerState    // the pen behind the pointer event being handled, zero for the mouse (pen.go)
+	deviceSamples     []driver.PointerSample // the samples GDK merged into the motion being handled
+	keyLayoutGroup    int32
+	animating         []*view
+	hiddenKeyframes   map[*view]bool
+	keyframePacers    map[*view]*driver.KeyframePacer
+	ticking           bool
 	// tickID is the surface's tick callback, watchID the timer watching it
 	// while the clock runs, and deadlineID a one-shot timer for suppressed
 	// finite animations.
@@ -413,7 +433,6 @@ type window struct {
 	components driver.NativeComponents
 	drop       fileDrop
 	valueDrop  valueDrop
-	dragOut    fileDragOut
 
 	// surfaceCursor is the cursor last set on the surface, once surfaceCursorSet: the style's over the view the hit test finds.
 	surfaceCursor    driver.Cursor
@@ -424,7 +443,7 @@ type window struct {
 	// made it targetable). GTK4's update_cursor stops walking parents at the
 	// grabbed widget, so w.surface's cursor is mirrored onto it while held.
 	grabCursorWidget uintptr
-	customCursors    *customCursorCache
+	customCursors    *customcursor.Cursors[uintptr]
 
 	lastPointer  driver.Point
 	cursorText   *view         // the text whose span's or selection cursor the surface shows
@@ -439,7 +458,6 @@ type window struct {
 	shielding    bool          // a press kept from a hosted control goes on
 	shieldScroll shieldScroll  // a touchpad scroll kept from a hosted control goes on
 	panning      *pan
-	bars         []*view  // the scroll views under the pointer, which show their bars
 	barDrag      *barDrag // the bar the pointer drags
 	pinching     *twoFinger
 	// wheelTaker is the view with OnWheel a touchpad scroll goes to, and wheelDeclined says every view with OnWheel declined the scroll's first event, which leaves the rest to the scroll views.
@@ -464,6 +482,7 @@ type window struct {
 	textGate        textWaitGate
 	fontExtents     fontExtentCache
 	measureMap      [2]uintptr                    // Pango contexts (LTR and RTL), on GTK's main thread (windowed) or under headlessPangoMu (windowless)
+	measureVertical uintptr                       // Pango context for vertical-rl text (PANGO_GRAVITY_EAST)
 	extents         map[fontKey]driver.FontExtent // cached font metrics
 	capHeights      map[fontKey]driver.Points     // and capital heights
 	lineMetrics     map[fontKey]lineMetrics       // and decoration lines
@@ -542,14 +561,17 @@ type window struct {
 	focusScopeCache *view
 	focusScopeValid bool
 	modalCount      int     // live KindModal views in this window
+	contextMenus    bool    // whether a view has listened for context menus (syncMenuActions)
 	accessCovers    []*view // the outermost views the newest modal covers (coverAccess)
 	// covered are the fields and stops modals covered while they had the keyboard focus, oldest first (focus.go).
 	covered      []*view
 	pinchTimeout uint32
+	keyWait      keyWait
 	alerts       []driver.AlertConfig
 	alerting     bool
 	alertingID   uint32
-	alertShown   driver.AlertConfig // the alert showing, for a test host
+	alertShown   driver.AlertConfig // the alert showing
+	alertField   *alertField        // its text field, if it shows one
 	menuCounter  uint32
 	menuModel    uintptr
 	menuTree     []gtkMenuNode
@@ -613,7 +635,7 @@ func ResolveUpdates(c updates.Config, decide func(driver.UpdateOrigin) driver.Up
 // Run opens a window showing app and runs GTK's main loop. Call it from
 // main; it returns when the window closes.
 func Run(app engine.App, opts Options) {
-	args, err := engine.Launched(opts.LaunchFiles, opts.LaunchData)
+	args, err := engine.Launched(opts.LaunchFiles, opts.LaunchData, opts.LaunchedAtLogin)
 	if err != nil {
 		engine.FailLaunch(err)
 		return
@@ -633,6 +655,7 @@ func Run(app engine.App, opts Options) {
 		panic("nsgo: " + err.Error())
 	}
 	w.watchSession()
+	defer watchTermination(terminateGrace, func() { w.post(func() { w.shutdown(true) }) })()
 	if instance != nil {
 		instance.SetDelivery(func(args engine.Launch) { w.post(func() { w.launched(args) }) })
 	}
@@ -667,6 +690,7 @@ func claimRunInstance(opts Options, args engine.Launch) (*instance, bool) {
 
 // launched hands the running app what a second launch asked of it: non-empty Data delivers EventLaunchData before any files or links and suppresses EventReopen, a launch to open links alone brings the app's window to the front, as opening a link does on macOS, any other launch reopens the app, and the files and links it names open.
 func (w *window) launched(args engine.Launch) {
+	dropActivationToken()
 	grantActivation(args.Token)
 	switch {
 	case len(args.Data) > 0:
@@ -697,6 +721,9 @@ func start(app engine.App, opts Options) (*window, error) {
 	if err := openLibs(); err != nil {
 		return nil, fmt.Errorf("the Linux backend needs GTK 4, Pango and Cairo: %w", err)
 	}
+	if opts.DesktopEntry != "" {
+		desktopEntry = opts.DesktopEntry
+	}
 	setProgramIdentity(desktopAppID(opts.ID))
 	runtime.LockOSThread()
 	markGtkThread()
@@ -710,8 +737,14 @@ func start(app engine.App, opts Options) (*window, error) {
 	}
 	startUIFont()
 	w := newWindow(opts, false)
+	var frame driver.WindowFrame
 	if !opts.Hidden {
-		w.devFrame.restore(&opts)
+		frame = openingFrame(opts.Frame, opts.Constraints)
+		if frame = w.devFrame.restore(frame); frame.Width > 0 && frame.Height > 0 {
+			size := opts.Constraints.Normalized().Clamp(driver.Size{Width: frame.Width, Height: frame.Height})
+			opts.Width, opts.Height = size.Width, size.Height
+			frame.Width, frame.Height = size.Width, size.Height
+		}
 	}
 	w.primary, w.app, w.opts = true, app, opts
 	w.createWindow(opts)
@@ -723,6 +756,12 @@ func start(app engine.App, opts Options) (*window, error) {
 			w.setMaximized(true)
 		}
 	}
+	size := driver.Size{Width: opts.Width, Height: opts.Height}
+	if frame.Width > 0 && frame.Height > 0 {
+		frame = w.reachableFrame(frame)
+		w.setFrame(frame)
+		size = driver.Size{Width: frame.Width, Height: frame.Height}
+	}
 	w.devFrame.start(w)
 	w.env = w.environmentLazy()
 
@@ -731,7 +770,7 @@ func start(app engine.App, opts Options) (*window, error) {
 	w.startAppShortcuts()
 	// Start the engine before setting GTK's color scheme so the engine builds
 	// its first frame in parallel while GTK reloads theme stylesheets.
-	w.startEngine(app, opts, driver.Size{Width: opts.Width, Height: opts.Height})
+	w.startEngine(app, opts, size)
 	w.setAppearance(opts.Appearance)
 	w.refreshMaterial()
 	w.setupSettings()
@@ -770,15 +809,17 @@ func (w *window) startEngine(app engine.App, opts Options, size driver.Size) {
 		host.OnError = opts.OnError
 	}
 	eopts := engine.Options{
-		ReadAsset:         imageload.ReadAsset,
-		ReadAssetProgress: imageload.ReadAssetProgress,
-		Updater:           opts.Updates.State(false),
-		Size:              size,
-		Environment:       w.env,
-		NetworkWatcher:    networkWatcher{},
-		EnvProbe:          linuxEnvProbe{appID: w.appID},
-		Appearance:        opts.Appearance,
-		Host:              host,
+		ReadAsset:               imageload.ReadAsset,
+		ReadAssetProgress:       imageload.ReadAssetProgress,
+		OpenAsset:               imageload.OpenAsset,
+		Updater:                 opts.Updates.State(false),
+		Size:                    size,
+		Environment:             w.env,
+		NetworkWatcher:          networkWatcher{},
+		RemovableStorageWatcher: removableStorageWatcher{},
+		EnvProbe:                linuxEnvProbe{appID: w.appID},
+		Appearance:              opts.Appearance,
+		Host:                    host,
 		// The app's own window takes its global shortcuts; a host's widget leaves them to the host.
 		HotKeys:      !w.embedded,
 		Tray:         !w.embedded,
@@ -787,7 +828,7 @@ func (w *window) startEngine(app engine.App, opts Options, size driver.Size) {
 	}
 	if opts.Hidden || opts.PlatformMain {
 		eopts.Windows = &engine.WindowOptions{Title: opts.Title, Width: opts.Width, Height: opts.Height,
-			Material: opts.Material, Constraints: opts.Constraints, Transparent: opts.Transparent, NoShadow: opts.NoShadow, SkipTaskbar: opts.SkipTaskbar, ExcludeFromCapture: opts.ExcludeFromCapture, Hidden: opts.MainHidden, Maximized: opts.Maximized,
+			Frame: opts.Frame, Material: opts.Material, Constraints: opts.Constraints, Transparent: opts.Transparent, NoShadow: opts.NoShadow, SkipTaskbar: opts.SkipTaskbar, ExcludeFromCapture: opts.ExcludeFromCapture, Hidden: opts.MainHidden, Maximized: opts.Maximized,
 			TitleBar: opts.TitleBar, TitleBarHeight: opts.TitleBarHeight}
 	}
 	eopts.SetDirs(engine.AppDirs(opts.ID))
@@ -810,6 +851,15 @@ func (w *window) startEngine(app engine.App, opts Options, size driver.Size) {
 // openSurface creates a window on GTK's existing main loop and attaches its tree to the root engine. Panels use a borderless GTK window and can hide on blur; one that never takes the focus is an unmanaged X11 window on X11 (panel.go), and tray anchoring remains separate work.
 func (w *window) openSurface(cfg driver.SurfaceConfig) {
 	opts := w.opts
+	var devFrame devWindowFrame
+	if cfg.Main {
+		if cfg.Frame = devFrame.restore(cfg.Frame); cfg.Frame.Width > 0 && cfg.Frame.Height > 0 {
+			size := cfg.Constraints.Normalized().Clamp(driver.Size{Width: cfg.Frame.Width, Height: cfg.Frame.Height})
+			cfg.Width, cfg.Height = size.Width, size.Height
+			cfg.Frame.Width, cfg.Frame.Height = size.Width, size.Height
+		}
+	}
+	opts.Frame = cfg.Frame
 	if cfg.Title != "" {
 		opts.Title = cfg.Title
 	}
@@ -838,7 +888,7 @@ func (w *window) openSurface(cfg driver.SurfaceConfig) {
 		opts.Hidden = true
 	}
 	child := newWindow(opts, false)
-	child.surfaceID = cfg.ID
+	child.surfaceID, child.devFrame = cfg.ID, devFrame
 	// The engine pins the environment of every surface it attaches, so a window reads its reduced motion as the app does: a test's pin, not the machine's setting.
 	child.envPin = w.envPin
 	if cfg.ParentMain {
@@ -892,8 +942,19 @@ func (w *window) openSurface(cfg driver.SurfaceConfig) {
 		}
 	}
 	if cfg.Frame.Move || cfg.Frame.Width > 0 || cfg.Frame.Height > 0 {
+		if normalWindow {
+			if cfg.Frame.Width > 0 && cfg.Frame.Height > 0 {
+				size := cfg.Constraints.Normalized().Clamp(driver.Size{Width: cfg.Frame.Width, Height: cfg.Frame.Height})
+				cfg.Frame.Width, cfg.Frame.Height = size.Width, size.Height
+			}
+			cfg.Frame = child.reachableFrame(cfg.Frame)
+		}
 		child.setFrame(cfg.Frame)
+		if normalWindow && cfg.Frame.Width > 0 && cfg.Frame.Height > 0 {
+			opts.Width, opts.Height = cfg.Frame.Width, cfg.Frame.Height
+		}
 	}
+	child.devFrame.start(child)
 	child.setPointerEvents(cfg.PointerEvents)
 	child.env = child.environmentLazy()
 	child.refreshMaterial()
@@ -1166,6 +1227,7 @@ func (w *window) stop() {
 		w.closing.Store(true)
 	}
 	w.cancelPinchTimeout()
+	w.cancelKeyWait(nil)
 	w.stopCaretBlink()
 	w.closeText()
 	drainPangoWork(false)
@@ -1177,6 +1239,8 @@ func (w *window) stop() {
 	w.closeEditors()
 	w.closeImages()
 	w.clearBackdrops()
+	w.clearBlurCache()
+	w.dropPendingOverlays()
 	w.detachInputAnswer()
 	w.destroyOwnedWindows()
 	w.closeTasks()
@@ -1564,8 +1628,10 @@ func (w *window) shutdown(forced bool) {
 		return
 	}
 	w.closePopups()
+	w.devFrame.close()
 	w.closing.Store(true)
 	w.cancelPinchTimeout()
+	w.cancelKeyWait(nil)
 	w.stopCaretBlink()
 	if g := gpus.Load(); g != nil {
 		g.closeAll(w)
@@ -1581,6 +1647,7 @@ func (w *window) shutdown(forced bool) {
 		engine.SyncStorage()
 	}
 	w.unwatchSession()
+	w.unwatchSessionEnd()
 	w.login.close()
 	if w.opener != nil && w.opener.login != nil {
 		w.opener.login.ownerClosed(w)
@@ -1615,6 +1682,7 @@ func (w *window) shutdown(forced bool) {
 	}
 	w.closeHotKeys()
 	w.stopPointerWatch()
+	w.stopIdleWatches()
 
 	if fn, ok := linuxFilePickerClose.Get(); ok {
 		fn(w)
@@ -1711,6 +1779,7 @@ func (w *window) releaseSurface() {
 	w.clearValueDropController()
 	w.stopMemoryPressure()
 	w.cancelPinchTimeout()
+	w.cancelKeyWait(nil)
 	w.stopCaretBlink()
 	// The views still leaving are in w.layouts alone, and the tick that would bury them stopped with the surface.
 	for _, v := range w.layouts {
@@ -1727,6 +1796,8 @@ func (w *window) releaseSurface() {
 		}
 	}
 	w.clearBackdrops()
+	w.clearBlurCache()
+	w.dropPendingOverlays()
 	w.detachInputAnswer()
 	w.destroyOwnedWindows()
 	if len(w.settingsHandlers) > 0 {
@@ -1807,7 +1878,7 @@ func (w *window) apply(b *driver.MountBatch) {
 			scrollSync = append(scrollSync, sv)
 		}
 	}
-	var focusSingles, focusSubtrees []*view
+	var focusSingles, focusSubtrees, menuSubtrees, pressSingles, pressSubtrees []*view
 	var focusTreeDirty, pointerTargetsDirty, cursorDirty, inputRegionDirty bool
 	type focusChange struct {
 		v     *view
@@ -1815,7 +1886,7 @@ func (w *window) apply(b *driver.MountBatch) {
 	}
 	var focus []focusChange
 	var selections map[*view]bool
-	lb := w.newLayoutBatch(b)
+	now := time.Now()
 	w.prepareRoles(b)
 	wasSuppressed := w.animator.Running() && !w.animatorWantsFrames()
 	preStepped := false
@@ -1838,9 +1909,6 @@ func (w *window) apply(b *driver.MountBatch) {
 		switch it.Kind {
 		case driver.ItemCreate:
 			w.create(it.ID, it.View)
-			if lb != nil {
-				lb.created[it.ID] = true
-			}
 			continue
 		case driver.ItemPointerLock:
 			if fn, ok := linuxPointerLocks.Get(); ok {
@@ -2012,7 +2080,7 @@ func (w *window) apply(b *driver.MountBatch) {
 			w.saves.Answer(*it)
 			continue
 		case driver.ItemPopupMenu:
-			w.popupMenu(it.Menu(), it.Point, it.Count)
+			w.popupMenu(it.Menu(), it.Point, it.Frame, it.Count)
 			continue
 		case driver.ItemDockMenu:
 			w.setDockMenu(it.Menu())
@@ -2048,6 +2116,8 @@ func (w *window) apply(b *driver.MountBatch) {
 			continue
 		case driver.ItemMouseAsTouch:
 			setMouseAsTouch(it.On)
+		case driver.ItemWatchIdle:
+			w.setIdleWatch(it.Count, it.On, it.Time)
 			continue
 		case driver.ItemWatchPointer:
 			w.setPointerWatch(it.On)
@@ -2134,6 +2204,7 @@ func (w *window) apply(b *driver.MountBatch) {
 			imageload.Trim()
 			pictures.evict(0)
 			w.releaseRasterCache()
+			w.clearBlurCache()
 			w.sharedBackdrop = nil
 			if fn, ok := linuxCanvasTrim.Get(); ok {
 				fn(w)
@@ -2223,7 +2294,11 @@ func (w *window) apply(b *driver.MountBatch) {
 					queueScrollSync(p)
 				}
 				w.keyframeChanged(p)
-				w.inserted(v, p, lb)
+				w.inserted(v, it.Transition(), now)
+				menuSubtrees = append(menuSubtrees, v)
+				if oldParent != p && v.born != w.batch {
+					pressSubtrees = append(pressSubtrees, v) // moved, maybe out of or into a disabled view
+				}
 				if v.kind == driver.KindModal || w.modalCount > 0 {
 					focusTreeDirty = true
 				} else {
@@ -2281,9 +2356,9 @@ func (w *window) apply(b *driver.MountBatch) {
 			case v.parent != nil && v.parent.dying:
 				detached.Flush((*view).compactDetached)
 				w.retireInner(v)
-			case w.retiring(v, lb):
+			case w.retiring(v, it.Transition()):
 				detached.Flush((*view).compactDetached)
-				w.retire(v, lb)
+				w.retire(v, it.Transition(), now)
 			default:
 				if v.fx != nil || v.pickNatives > 0 {
 					detached.Flush((*view).compactDetached)
@@ -2307,12 +2382,12 @@ func (w *window) apply(b *driver.MountBatch) {
 			v.overflow, v.transformedKids = it.Frame, it.Transformed
 			pointerTargetsDirty = true
 		case driver.ItemMatch:
-			w.match(v, w.view(it.Before), lb)
+			w.match(v, w.view(it.Before), it.Transition(), now)
 			pointerTargetsDirty, cursorDirty, inputRegionDirty = true, true, true
 		case driver.ItemFrame:
 			oldFrame := v.shownFrame()
 			oldTarget := v.frame.Size
-			w.framed(v, it, lb)
+			w.framed(v, it, now)
 			if v.imagePending || v.source.validated || v.placeholder.validated {
 				loads = append(loads, v)
 			}
@@ -2326,7 +2401,8 @@ func (w *window) apply(b *driver.MountBatch) {
 			if inv != invalidateNone {
 				pointerTargetsDirty, cursorDirty, inputRegionDirty = true, true, true
 			}
-			if v.kind == driver.KindScroll && resized {
+			// The laid out size, as clampOffset has it: a layout animation still shows the old one here.
+			if v.kind == driver.KindScroll && v.frame.Size != oldTarget {
 				rescroll = append(rescroll, v)
 			}
 			if v.kind == driver.KindImage && v.frame.Size != oldTarget {
@@ -2368,7 +2444,11 @@ func (w *window) apply(b *driver.MountBatch) {
 				pointerTargetsDirty, cursorDirty, inputRegionDirty = true, true, true
 			}
 			inv, allocSelf := classifyStyleInvalidation(oldStyle, v.viewStyle(), hadTransition, v.transition != nil)
-			w.invalidate(v, inv)
+			if inv == invalidateDraw && !blurContentStyleChanged(oldStyle, v.viewStyle()) {
+				w.redraw(v)
+			} else {
+				w.invalidate(v, inv)
+			}
 			if allocSelf {
 				if v.widget != 0 {
 					w.queueAllocate(v.widget)
@@ -2416,7 +2496,9 @@ func (w *window) apply(b *driver.MountBatch) {
 		case driver.ItemInputValue:
 			w.setValue(v, it.Value, it.Count)
 		case driver.ItemSelection:
-			w.selectRange(v, it.Selection)
+			if !w.setSelection(v, it.Selection, it.Count) {
+				continue
+			}
 			if selections == nil {
 				selections = make(map[*view]bool)
 			}
@@ -2440,6 +2522,13 @@ func (w *window) apply(b *driver.MountBatch) {
 			oldStop := v.focusStopSelf()
 			oldHover := hover.Follows(v.events)
 			w.setEvents(v, it.Events)
+			if (oldEvents ^ v.events).Has(driver.EventContextMenu) {
+				w.contextMenus = true
+				menuSubtrees = append(menuSubtrees, v)
+			}
+			if (oldEvents ^ v.events).Has(driver.EventPress) {
+				pressSingles = append(pressSingles, v)
+			}
 			if v.imagePending {
 				loads = append(loads, v)
 			}
@@ -2457,6 +2546,7 @@ func (w *window) apply(b *driver.MountBatch) {
 		case driver.ItemViewProps:
 			if it.ViewProps != nil {
 				oldStop, oldDisabled := v.focusStopSelf(), v.viewProps().Disabled
+				oldLabelPress := v.viewProps().LabelPress
 				oldPE := v.viewProps().PointerEvents
 				oldDrag := v.viewProps().WindowDrag
 				oldSel := v.viewProps().Selectable
@@ -2468,7 +2558,11 @@ func (w *window) apply(b *driver.MountBatch) {
 					v.viewProps().Controls != it.ViewProps.Controls {
 					labels = append(labels, v)
 				}
+				activeChanged := v.viewProps().ActiveDescendant != it.ViewProps.ActiveDescendant
 				v.props = it.ViewProps
+				if activeChanged && w.contextMenus {
+					w.syncMenuAction(v)
+				}
 				if oldDocument != v.viewProps().Document {
 					accessDocumentChanged(v, oldDocument)
 				}
@@ -2485,7 +2579,11 @@ func (w *window) apply(b *driver.MountBatch) {
 					pointerTargetsDirty, cursorDirty, inputRegionDirty = true, true, true
 				}
 				w.accessChanged(v)
+				if v.viewProps().LabelPress != oldLabelPress {
+					pressSingles = append(pressSingles, v)
+				}
 				if v.viewProps().Disabled != oldDisabled {
+					pressSubtrees = append(pressSubtrees, v)
 					focusSubtrees = append(focusSubtrees, v)
 				} else if v.focusStopSelf() != oldStop {
 					focusSingles = append(focusSingles, v)
@@ -2505,7 +2603,10 @@ func (w *window) apply(b *driver.MountBatch) {
 				to = scrollbar.KeepStart(old, inset, to)
 			}
 			v.scroll = it.Scroll()
-			if v.scrollConfig().VirtualTotal != oldCfg.VirtualTotal || v.scrollConfig().VirtualOrigin != oldCfg.VirtualOrigin ||
+			if v.scrollConfig().HideIndicator {
+				v.barAlpha, v.barTicking = 0, false
+				w.changed(v)
+			} else if v.scrollConfig().VirtualTotal != oldCfg.VirtualTotal || v.scrollConfig().VirtualOrigin != oldCfg.VirtualOrigin ||
 				v.scrollConfig().Behavior.FadingEdge != oldCfg.Behavior.FadingEdge ||
 				!slices.EqualFunc(v.scrollConfig().Edges[:], oldCfg.Edges[:], func(a, b driver.ScrollEdge) bool { return a.Equal(&b) }) {
 				w.changed(v)
@@ -2577,12 +2678,17 @@ func (w *window) apply(b *driver.MountBatch) {
 				opts, _ := it.Data().(*driver.WebSnapshot)
 				data = &webSnapshotRequest{count: it.Count, opts: opts}
 			}
+			if it.WebCommand == driver.WebFindText {
+				find, _ := it.Data().(*driver.WebFind)
+				data = &webFindRequest{count: it.Count, find: find}
+			}
 			if wh := webViews.Load(); wh != nil {
 				wh.command(w, v, it.WebCommand, it.Value, data)
 			}
 		case driver.ItemVideo:
 			if vh := videos.Load(); vh != nil {
 				vh.configure(w, v, it.Video())
+				inputRegionDirty = true
 			}
 		case driver.ItemVideoSeek:
 			if vh := videos.Load(); vh != nil {
@@ -2613,8 +2719,8 @@ func (w *window) apply(b *driver.MountBatch) {
 			w.interruptScroll(v)
 			if it.Animated {
 				w.scrollAnimated(v, it.Point)
-			} else if w.scrollTo(v, it.Point) {
-				w.restScroll(v)
+			} else {
+				w.jumpTo(v, it.Point)
 			}
 			pointerTargetsDirty, cursorDirty, inputRegionDirty = true, true, true
 		case driver.ItemZoomTo:
@@ -2724,6 +2830,13 @@ func (w *window) apply(b *driver.MountBatch) {
 			w.load(v, &v.source, true)
 		}
 	}
+	w.syncMenuActions(menuSubtrees)
+	for _, v := range pressSingles {
+		v.syncPressAction()
+	}
+	for _, v := range pressSubtrees {
+		v.syncPressActions()
+	}
 	if focusTreeDirty || len(focusSingles) > 0 || len(focusSubtrees) > 0 || len(removed) > 0 || len(focus) > 0 {
 		if focusTreeDirty {
 			w.invalidateFocusScope()
@@ -2828,6 +2941,7 @@ func (w *window) setRoot(id driver.NodeID) {
 // delete drops v and its subtree. The engine deletes the children too,
 // so they are detached but their own items release what they hold.
 func (w *window) delete(v *view) {
+	w.dropPendingOverlay(v)
 	if !v.deleted {
 		w.batchDestroyWeight += viewDestroyWeight(v.kind)
 		if v.kind == driver.KindModal {
@@ -2838,6 +2952,8 @@ func (w *window) delete(v *view) {
 		sh.release(w, v)
 	}
 	w.releaseBackdrop(v)
+	w.releaseBlurCache(v)
+	w.invalidateAncestorBlurCaches(v)
 	w.forgetDestination(v)
 	w.hovered.Forget(v.id)
 	delete(w.hiddenKeyframes, v)
@@ -2910,15 +3026,13 @@ func (w *window) delete(v *view) {
 
 // windowCommand carries out a Window item.
 func (w *window) windowCommand(c *driver.WindowCommand) {
-	if w.primary && w.opts.PlatformMain {
-		if w.opts.Hidden {
-			return
-		}
-		if c.Action == driver.WindowClose {
-			// Like the close button, this can be canceled, including before first show.
-			w.requestClose()
-			return
-		}
+	if w.primary && w.opts.PlatformMain && w.opts.Hidden {
+		return
+	}
+	if c.Action == driver.WindowClose && !w.embedded && (!w.primary || w.opts.PlatformMain) {
+		// Like the close button, this can be canceled, including before first show; GTK's own close does nothing for a window never shown.
+		w.requestClose()
+		return
 	}
 	w.showFirst.command(c.Action)
 	switch c.Action {
@@ -2967,12 +3081,7 @@ func (w *window) windowCommand(c *driver.WindowCommand) {
 	case driver.WindowSetFullScreen:
 		w.setFullScreen(c.On, c.DisplayID)
 	case driver.WindowClose:
-		if w.primary || w.embedded {
-			w.close()
-		} else if !w.closing.Load() {
-			// As the title bar's close button does; GTK's own close does nothing for a window never shown.
-			w.engine.Dispatch(driver.Event{Kind: driver.EventWindowClose})
-		}
+		w.close()
 	case driver.WindowShow:
 		w.focused = false
 		if w.kind == driver.SurfacePanel {
@@ -2985,11 +3094,17 @@ func (w *window) windowCommand(c *driver.WindowCommand) {
 		}
 	case driver.WindowHide:
 		w.endFloatingDrag()
+		w.cancelPanelFrame()
 		w.visible = false
 		gtkWidgetSetVisible(w.win, 0)
+		w.releaseServerDecorations()
 		// GTK may leave the hidden window's is-active set, so its focus loss is not notified: read every window's focus again now.
 		activityCallback(0, 0, 0)
 	case driver.WindowSetFrame:
+		if w.kind == driver.SurfacePanel {
+			w.framePanel(c.Frame, false)
+			break
+		}
 		w.setFrame(c.Frame)
 	case driver.WindowOrderFront:
 		w.focused = false
@@ -3003,13 +3118,14 @@ func (w *window) windowCommand(c *driver.WindowCommand) {
 		}
 	case driver.WindowFitSize:
 		if w.kind == driver.SurfacePanel {
-			w.fitPanel(c.Frame.Width, c.Frame.Height)
+			w.framePanel(c.Frame, true)
 		}
 	case driver.WindowSetAnchor:
 		if w.kind == driver.SurfacePanel {
 			w.anchorBounds, w.panelSide, w.panelAlign = c.AnchorBounds, c.Placement, c.Align
 			if c.Placement != driver.WindowPlaceDefault {
 				w.panelFramed = false
+				w.finishPanelSize()
 			}
 			if w.visible && w.panelSide != driver.WindowPlaceDefault && !w.placePanel() {
 				w.placementFailed()
@@ -3067,13 +3183,26 @@ func (w *window) scrollTo(v *view, offset driver.Point) bool {
 	return true
 }
 
+// jumpTo scrolls v to offset at once for the core and reports where it is, also when it was there already, as at an end asked past: the core takes it to be where it asked until told.
+func (w *window) jumpTo(v *view, offset driver.Point) {
+	if w.scrollTo(v, offset) {
+		w.restScroll(v)
+		return
+	}
+	w.reportScroll(driver.Event{Kind: driver.EventScroll, ID: v.id, Point: v.clampOffset(v.offset, false), Value: v.zoomValue(), Count: v.applied})
+}
+
 // moveOffset puts v's content at offset, unclamped, and reports it.
 func (w *window) moveOffset(v *view, offset driver.Point) {
 	v.offset = offset
+	if scrollMoveShowsIndicator(v) {
+		w.showBar(v)
+	}
 	if len(w.nativeTargets) > 0 {
 		w.syncPickCovers()
 	}
 	if v.widget != 0 {
+		w.invalidateBlurCache(v)
 		w.queueAllocate(v.widget)
 		gtkWidgetQueueDraw(v.widget)
 	}
@@ -3161,6 +3290,7 @@ func (w *window) wheel(at driver.Point, dx, dy float64, notches bool) {
 		from := v.offset
 		w.interruptScrollAnimation(v) // the wheel takes over
 		if w.scrollTo(v, offset) {
+			w.showBar(v)
 			w.wheeled = v
 			w.wheelLast = now
 			w.wheelHoriz = horiz

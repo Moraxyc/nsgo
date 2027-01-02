@@ -75,6 +75,38 @@ func (l *Local) Load() (entries map[string]string, err error) {
 	return entries, nil
 }
 
+// Read returns the value localStorage now keeps for key.
+func (l *Local) Read(key string) (value string, ok bool, err error) {
+	defer Catch("localStorage read", &err)
+	ls, err := localStorageValue()
+	if err != nil {
+		return "", false, err
+	}
+	v := ls.Call("getItem", l.prefix+key)
+	if v.IsNull() {
+		return "", false, nil
+	}
+	return v.String(), true, nil
+}
+
+// Changed says what a storage event changed of this app's entries: key, all
+// of them when the storage was cleared, or, with ok false, none, as for
+// another app's key or sessionStorage, which fires the event too.
+func (l *Local) Changed(e js.Value) (key string, all, ok bool) {
+	var err error
+	defer Catch("storage event", &err)
+	ls, err := localStorageValue()
+	if err != nil || !e.Get("storageArea").Equal(ls) {
+		return "", false, false
+	}
+	k := e.Get("key")
+	if k.IsNull() {
+		return "", true, true
+	}
+	key, ok = strings.CutPrefix(k.String(), l.prefix)
+	return key, false, ok
+}
+
 // keys returns the stored keys with the app's prefix.
 func (l *Local) keys(ls js.Value) []string {
 	var keys []string

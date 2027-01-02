@@ -1,8 +1,10 @@
 package android
 
 import (
+	"fmt"
 	"math"
 	"slices"
+	"strings"
 	"testing"
 	"unicode/utf16"
 
@@ -24,6 +26,9 @@ const (
 type selectionReport struct {
 	text string
 	box  driver.Bounds
+	// ranges are a text's place from 1, start and end, a space between the texts.
+	ranges       string
+	lines, focus driver.Bounds
 }
 
 type selectionStep struct {
@@ -43,8 +48,58 @@ func readSelectionReports(r *reader) []selectionReport {
 				Size:   driver.Size{Width: driver.Points(int32(r.u32())), Height: driver.Points(int32(r.u32()))},
 			},
 		}
+		var ev driver.Event
+		readSelection(&ev, r.str())
+		out[i].ranges = selectedRanges(ev.Ranges)
+		if g := ev.SelectionGeometry; g != nil {
+			out[i].lines, out[i].focus = g.Range, g.Focus
+		}
 	}
 	return out
+}
+
+func selectedRanges(ranges []driver.SelectedRange) string {
+	var out []string
+	for _, r := range ranges {
+		out = append(out, fmt.Sprintf("%d:%d-%d", r.ID, r.Start, r.End))
+	}
+	return strings.Join(out, " ")
+}
+
+// measure is the report of what model has selected of f, whose texts are of one line each.
+func (f selectionFixtures) measure(model *driver.SelectionModel) selectionReport {
+	out := selectionReport{box: model.Extent(f)}
+	if out.box.Size.Height > 0 {
+		out.text = model.Text(f)
+	}
+	var ranges []driver.SelectedRange
+	for i, r := range model.Ranges(f) {
+		ranges = append(ranges, driver.SelectedRange{ID: driver.NodeID(f.Key(r.Text)), Start: r.Start, End: r.End})
+		b := f.RangeRects(r.Text, r.Start, r.End, nil)[0]
+		b.Origin.X += f[r.Text].frame.Origin.X
+		b.Origin.Y += f[r.Text].frame.Origin.Y
+		if i > 0 {
+			b = union(out.lines, b)
+		}
+		out.lines = b
+	}
+	out.ranges = selectedRanges(ranges)
+	if at := model.Focus(f); at.ID != 0 {
+		text := f[at.ID-1].frame
+		out.focus = driver.Bounds{Origin: driver.Point{X: text.Origin.X + driver.Points(at.Caret.Offset*10), Y: text.Origin.Y}, Size: driver.Size{Height: text.Size.Height}}
+	}
+	return out
+}
+
+func selectionBox(x, y, width, height driver.Points) driver.Bounds {
+	return driver.Bounds{Origin: driver.Point{X: x, Y: y}, Size: driver.Size{Width: width, Height: height}}
+}
+
+func union(a, b driver.Bounds) driver.Bounds {
+	x, y := min(a.Origin.X, b.Origin.X), min(a.Origin.Y, b.Origin.Y)
+	return driver.Bounds{Origin: driver.Point{X: x, Y: y}, Size: driver.Size{
+		Width:  max(a.Origin.X+a.Size.Width, b.Origin.X+b.Size.Width) - x,
+		Height: max(a.Origin.Y+a.Size.Height, b.Origin.Y+b.Size.Height) - y}}
 }
 
 func runSelectionFixture(t *testing.T, host, area driver.Point, nodes selectionFixtures, steps []selectionStep) []byte {
@@ -62,7 +117,7 @@ func runSelectionFixture(t *testing.T, host, area driver.Point, nodes selectionF
 		input.byte(step.op)
 		input.floats(float32(step.x), float32(step.y))
 	}
-	return runJavaAlgorithm(t, "selection", "SelectionCheck", input.buf, "Selection", "WordBreak", "Protocol", "TextCopy", "SelectionColors")
+	return runJavaAlgorithm(t, "selection", "SelectionCheck", input.buf, "Selection", "LineBoxes", "WordBreak", "Protocol", "TextCopy", "SelectionColors", "TextMagnifier")
 }
 
 type selectionFixture struct {
@@ -125,8 +180,7 @@ func TestSelectionMatchesJava(t *testing.T) {
 	out := runSelectionFixture(t, driver.Point{X: 12, Y: 34}, driver.Point{X: 40, Y: 60}, nodes, steps)
 	r := reader{out}
 	var model driver.SelectionModel
-	var told driver.Bounds
-	var toldText string
+	var told selectionReport
 	for _, step := range steps {
 		point := driver.Point{X: step.x, Y: step.y}
 		switch step.op {
@@ -159,15 +213,9 @@ func TestSelectionMatchesJava(t *testing.T) {
 		if want := model.Ranges(nodes); !slices.Equal(ranges, want) {
 			t.Errorf("%s: Java ranges %v, Go %v", step.name, ranges, want)
 		}
-		extent := model.Extent(nodes)
-		wantText := ""
-		if extent.Size.Height > 0 {
-			wantText = model.Text(nodes)
-		}
 		var wantReports []selectionReport
-		if extent != told || wantText != toldText {
-			told, toldText = extent, wantText
-			wantReports = []selectionReport{{text: wantText, box: extent}}
+		if want := nodes.measure(&model); want != told {
+			told, wantReports = want, []selectionReport{want}
 		}
 		if !slices.Equal(reports, wantReports) {
 			t.Errorf("%s: Java reports %+v, Go %+v", step.name, reports, wantReports)
@@ -175,6 +223,27 @@ func TestSelectionMatchesJava(t *testing.T) {
 	}
 	if len(r.buf) != 0 {
 		t.Errorf("Java wrote %d unexpected bytes", len(r.buf))
+	}
+}
+
+// A line break alone is as wide as nothing: its lines have no size, and core then takes the box of the texts, which the report keeps.
+func TestSelectionOfALineBreak(t *testing.T) {
+	nodes := selectionFixtures{{content: "alpha\n", frame: selectionBox(10, 20, 60, 20)}}
+	steps := []selectionStep{
+		{"select the word", selectionWord, 15, 25},
+		{"move its start past its end, over the line break", selectionStart, 69, 25},
+	}
+	want := []selectionReport{
+		{text: "alpha", box: nodes[0].frame, ranges: "1:0-5", lines: selectionBox(10, 20, 50, 20), focus: selectionBox(60, 20, 0, 20)},
+		{text: "\n", box: nodes[0].frame, ranges: "1:5-6", focus: selectionBox(60, 20, 0, 20)},
+	}
+	r := reader{runSelectionFixture(t, driver.Point{X: 8, Y: 16}, driver.Point{X: 20, Y: 40}, nodes, steps)}
+	for i, step := range steps {
+		_, _ = r.byte(), r.str()
+		_, _ = r.u32(), r.u32()
+		if got := readSelectionReports(&r); !slices.Equal(got, want[i:i+1]) {
+			t.Errorf("%s: Java reports %+v, want %+v", step.name, got, want[i])
+		}
 	}
 }
 
@@ -205,11 +274,12 @@ func TestSelectionInAScaledArea(t *testing.T) {
 		if i == 0 {
 			continue
 		}
-		box := nodes[0].frame
+		report := selectionReport{text: want[i], box: nodes[0].frame, ranges: "1:6-10", lines: selectionBox(70, 20, 40, 20), focus: selectionBox(110, 20, 0, 20)}
 		if i == 2 {
-			box.Size = driver.Size{Width: 110, Height: 50}
+			report.box.Size = driver.Size{Width: 110, Height: 50}
+			report.ranges, report.lines, report.focus = "1:6-10 2:0-6", selectionBox(10, 20, 100, 50), selectionBox(70, 50, 0, 20)
 		}
-		if wantReports := []selectionReport{{text: want[i], box: box}}; !slices.Equal(reports, wantReports) {
+		if wantReports := []selectionReport{report}; !slices.Equal(reports, wantReports) {
 			t.Errorf("%s: reports %+v, want %+v", step.name, reports, wantReports)
 		}
 	}
@@ -227,9 +297,9 @@ func TestSelectionRefreshReportsChanges(t *testing.T) {
 		{"detach clears and reports empty", selectionDetach, 0, 0},
 	}
 	wantReports := [][]selectionReport{
-		{{text: "first", box: driver.Bounds{Origin: driver.Point{X: 10, Y: 20}, Size: driver.Size{Width: 100, Height: 20}}}},
+		{{text: "first", box: selectionBox(10, 20, 100, 20), ranges: "1:0-5", lines: selectionBox(10, 20, 50, 20), focus: selectionBox(60, 20, 0, 20)}},
 		nil,
-		{{text: "first", box: driver.Bounds{Origin: driver.Point{X: 15, Y: 35}, Size: driver.Size{Width: 100, Height: 20}}}},
+		{{text: "first", box: selectionBox(15, 35, 100, 20), ranges: "1:0-5", lines: selectionBox(15, 35, 50, 20), focus: selectionBox(65, 35, 0, 20)}},
 		{{text: "", box: driver.Bounds{}}},
 	}
 	out := runSelectionFixture(t, driver.Point{X: 8, Y: 16}, driver.Point{X: 20, Y: 40}, nodes, steps)
@@ -251,11 +321,16 @@ func TestSelectionRefreshReportsChanges(t *testing.T) {
 }
 
 func TestSelectionHandles(t *testing.T) {
-	runJavaAlgorithm(t, "selection", "HandleCheck", nil, "Selection", "WordBreak", "Protocol", "TextCopy", "SelectionColors")
+	runJavaAlgorithm(t, "selection", "HandleCheck", nil, "Selection", "LineBoxes", "WordBreak", "Protocol", "TextCopy", "SelectionColors", "TextMagnifier")
+}
+
+// TestSelectionMagnifier checks that the system's magnifier follows the caret a finger moves and goes with what ends the drag: a lift, a cancel, a clear, a hidden or removed view and a paused window.
+func TestSelectionMagnifier(t *testing.T) {
+	runJavaAlgorithm(t, "selection", "MagnifierCheck", nil, "Selection", "LineBoxes", "WordBreak", "Protocol", "TextCopy", "SelectionColors", "TextMagnifier")
 }
 
 func TestSelectionProcessTextToolbar(t *testing.T) {
-	out := runJavaAlgorithm(t, "selection", "ProcessTextCheck", nil, "Selection", "WordBreak", "Protocol", "TextCopy", "SelectionColors")
+	out := runJavaAlgorithm(t, "selection", "ProcessTextCheck", nil, "Selection", "LineBoxes", "WordBreak", "Protocol", "TextCopy", "SelectionColors", "TextMagnifier")
 	r := reader{out}
 
 	if action, mime, flags := r.str(), r.str(), r.u32(); action != "android.intent.action.PROCESS_TEXT" || mime != "text/plain" || flags != 0 {

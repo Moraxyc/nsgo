@@ -153,6 +153,9 @@ func TestMultilineInputWheelBubblesToEnclosingScroll(t *testing.T) {
 			return cond()
 		}
 		defer func() {
+			// Stop the frame clock's stall watcher before the surface's view goes.
+			s.stopTicking()
+			invalidate(&s.link)
 			s.close()
 			window.Send(sel("close"))
 			window.Send(selRelease)

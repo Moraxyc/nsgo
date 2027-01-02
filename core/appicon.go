@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"image/png"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
 )
@@ -27,20 +26,5 @@ func (cx *Scope) SetAppIcon(image []byte) error {
 		image = bytes.Clone(image)
 	}
 	cx.rt.app(driver.NewAppIconItem(image))
-	return nil
-}
-
-// checkAppIcon decodes image as a PNG within the decoders' pixel budget, so the platform is sent only an image it can show.
-func checkAppIcon(image []byte) error {
-	cfg, err := png.DecodeConfig(bytes.NewReader(image))
-	if err != nil {
-		return fmt.Errorf("nsgo: app icon: %w", err)
-	}
-	if int64(cfg.Width)*int64(cfg.Height) > maxDecodePixels {
-		return fmt.Errorf("nsgo: app icon: %dx%d: %w", cfg.Width, cfg.Height, ErrImageTooLarge)
-	}
-	if _, err := png.Decode(bytes.NewReader(image)); err != nil {
-		return fmt.Errorf("nsgo: app icon: %w", err)
-	}
 	return nil
 }

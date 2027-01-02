@@ -34,6 +34,19 @@ public class WebView extends ViewGroup {
     /** What making a WebView throws, as without a provider; null makes one. */
     public static RuntimeException failure;
 
+    /** What a WebChromeClient's onCreateWindow answers with. */
+    public static class WebViewTransport {
+        private WebView view;
+
+        public void setWebView(WebView view) {
+            this.view = view;
+        }
+
+        public WebView getWebView() {
+            return view;
+        }
+    }
+
     public WebView(Context context) {
         super(context);
         if (failure != null) throw failure;

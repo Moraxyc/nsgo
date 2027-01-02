@@ -338,15 +338,15 @@ bits that correspond to the decoded symbol.
 bits MUST contain at least 15 (BROTLI_HUFFMAN_MAX_CODE_LENGTH) valid bits.
 */
 func decodeSymbol(bits uint32, table []huffmanCode, br *bitReader) uint32 {
-	table = table[bits&huffmanTableMask:]
-	if table[0].bits > huffmanTableBits {
-		var nbits uint32 = uint32(table[0].bits) - huffmanTableBits
+	idx := bits & huffmanTableMask
+	c := table[idx]
+	if c.bits > huffmanTableBits {
+		nbits := uint32(c.bits) - huffmanTableBits
 		dropBits(br, huffmanTableBits)
-		table = table[uint32(table[0].value)+((bits>>huffmanTableBits)&bitMask(nbits)):]
+		c = table[idx+uint32(c.value)+((bits>>huffmanTableBits)&bitMask(nbits))]
 	}
-
-	dropBits(br, uint32(table[0].bits))
-	return uint32(table[0].value)
+	dropBits(br, uint32(c.bits))
+	return uint32(c.value)
 }
 
 /*
@@ -420,9 +420,9 @@ func preloadSymbol(safe int, table []huffmanCode, br *bitReader, bits *uint32, v
 		return
 	}
 
-	table = table[getBits(br, huffmanTableBits):]
-	*bits = uint32(table[0].bits)
-	*value = uint32(table[0].value)
+	c := table[getBits(br, huffmanTableBits)]
+	*bits = uint32(c.bits)
+	*value = uint32(c.value)
 }
 
 /*
@@ -431,21 +431,21 @@ Decodes the next Huffman code using data prepared by PreloadSymbol.
 Reads 0 - 15 bits. Also peeks 8 following bits.
 */
 func readPreloadedSymbol(table []huffmanCode, br *bitReader, bits *uint32, value *uint32) uint32 {
-	var result uint32 = *value
-	var ext []huffmanCode
-	if *bits > huffmanTableBits {
-		var val uint32 = get16BitsUnmasked(br)
-		ext = table[val&huffmanTableMask:][*value:]
-		var mask uint32 = bitMask((*bits - huffmanTableBits))
-		dropBits(br, huffmanTableBits)
-		ext = ext[(val>>huffmanTableBits)&mask:]
-		dropBits(br, uint32(ext[0].bits))
-		result = uint32(ext[0].value)
+	result := *value
+	b := *bits
+	if b > huffmanTableBits {
+		val := get16BitsUnmasked(br)
+		idx := (val & huffmanTableMask) + result + ((val >> huffmanTableBits) & bitMask(b-huffmanTableBits))
+		c := table[idx]
+		dropBits(br, huffmanTableBits+uint32(c.bits))
+		result = uint32(c.value)
 	} else {
-		dropBits(br, *bits)
+		dropBits(br, b)
 	}
 
-	preloadSymbol(0, table, br, bits, value)
+	c := table[getBits(br, huffmanTableBits)]
+	*bits = uint32(c.bits)
+	*value = uint32(c.value)
 	return result
 }
 
@@ -1000,15 +1000,15 @@ func decodeContextMap(context_map_size uint32, num_htrees *uint32, context_map_a
 
 		(*num_htrees)++
 		s.context_index = 0
-		*context_map_arg = make([]byte, uint(context_map_size))
-		if *context_map_arg == nil {
-			return decoderErrorAllocContextMap
+		need := int(context_map_size)
+		if cap(*context_map_arg) < need {
+			*context_map_arg = make([]byte, need)
+		} else {
+			*context_map_arg = (*context_map_arg)[:need]
 		}
 
 		if *num_htrees <= 1 {
-			for i := 0; i < int(context_map_size); i++ {
-				(*context_map_arg)[i] = 0
-			}
+			clear(*context_map_arg)
 			return decoderSuccess
 		}
 
@@ -1813,17 +1813,25 @@ CommandInner:
 			}
 		}
 	} else {
-		var p1 byte = s.ringbuffer[(pos-1)&s.ringbuffer_mask]
-		var p2 byte = s.ringbuffer[(pos-2)&s.ringbuffer_mask]
+		rb := s.ringbuffer
+		rbSize := s.ringbuffer_size
+		htrees := s.literal_hgroup.htrees
+		ctxMap := s.context_map_slice
+		ctxLookup := s.context_lookup
+		blockLen := s.block_length[0]
+		var p1 byte = rb[(pos-1)&s.ringbuffer_mask]
+		var p2 byte = rb[(pos-2)&s.ringbuffer_mask]
 		for {
 			var context byte
 			if !checkInputAmountMaybeSafe(safe, br, 28) { /* 162 bits + 7 bytes */
+				s.block_length[0] = blockLen
 				s.state = stateCommandInner
 				result = decoderNeedsMoreInput
 				goto saveStateAndReturn
 			}
 
-			if s.block_length[0] == 0 {
+			if blockLen == 0 {
+				s.block_length[0] = 0
 				var status int
 				if safe != 0 {
 					status = safeDecodeLiteralBlockSwitch(s)
@@ -1838,16 +1846,20 @@ CommandInner:
 				if s.trivial_literal_context != 0 {
 					goto CommandInner
 				}
+				ctxMap = s.context_map_slice
+				ctxLookup = s.context_lookup
+				blockLen = s.block_length[0]
 			}
 
-			context = getContext(p1, p2, s.context_lookup)
-			hc = []huffmanCode(s.literal_hgroup.htrees[s.context_map_slice[context]])
+			context = getContext(p1, p2, ctxLookup)
+			hc = htrees[ctxMap[context]]
 			p2 = p1
 			if safe == 0 {
 				p1 = byte(readSymbol(hc, br))
 			} else {
 				var literal uint32
 				if !safeReadSymbol(hc, br, &literal) {
+					s.block_length[0] = blockLen
 					result = decoderNeedsMoreInput
 					goto saveStateAndReturn
 				}
@@ -1855,16 +1867,18 @@ CommandInner:
 				p1 = byte(literal)
 			}
 
-			s.ringbuffer[pos] = p1
-			s.block_length[0]--
+			rb[pos] = p1
+			blockLen--
 			pos++
-			if pos == s.ringbuffer_size {
+			if pos == rbSize {
+				s.block_length[0] = blockLen
 				s.state = stateCommandInnerWrite
 				i--
 				goto saveStateAndReturn
 			}
 			i--
 			if i == 0 {
+				s.block_length[0] = blockLen
 				break
 			}
 		}
@@ -2382,10 +2396,11 @@ func decoderDecompressStream(s *Reader, available_in *uint, next_in *[]byte, ava
 				bits >>= 2
 				s.num_direct_distance_codes = numDistanceShortCodes + (bits << s.distance_postfix_bits)
 				s.distance_postfix_mask = int(bitMask(s.distance_postfix_bits))
-				s.context_modes = make([]byte, uint(s.num_block_types[0]))
-				if s.context_modes == nil {
-					result = decoderErrorAllocContextModes
-					break
+				needModes := int(s.num_block_types[0])
+				if cap(s.context_modes) < needModes {
+					s.context_modes = make([]byte, needModes)
+				} else {
+					s.context_modes = s.context_modes[:needModes]
 				}
 
 				s.loop_counter = 0

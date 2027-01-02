@@ -233,6 +233,16 @@ func (s *surface) opensContextMenu(el js.Value) bool {
 	return false
 }
 
+// holdsContextMenu reports whether a view in v listens for the context menu, as a list's rows may, whose menus a key opens while the list has the focus.
+func (s *surface) holdsContextMenu(v *view) bool {
+	for _, c := range v.children {
+		if c.events.Has(driver.EventContextMenu) || s.holdsContextMenu(c) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *surface) pointerUp(e js.Value) {
 	defer s.perfWork(false)()
 	p := s.pressOf(e.Get("pointerId").Int())

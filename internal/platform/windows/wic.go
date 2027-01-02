@@ -3,6 +3,7 @@
 package windows
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"unsafe"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
+	"github.com/nsgo-dev/nsgo/internal/exif"
 	"github.com/nsgo-dev/nsgo/internal/platform/imagedecode"
 	"github.com/nsgo-dev/nsgo/internal/platform/imageload"
 )
@@ -251,9 +253,20 @@ func wicStill(data []byte) bool {
 	return false
 }
 
-// decodeWIC completes the pipeline on one COM thread. Only owned pixels
-// cross back to callers, so decoder interfaces never cross apartments.
+// decodeWIC decodes data upright: WIC gives pixels as they are stored,
+// whatever their EXIF orientation.
 func decodeWIC(ctx context.Context, data []byte, request imageDecodeRequest) (*picture, error) {
+	turn := exif.Orientation(bytes.NewReader(data))
+	pic, err := decodeWICAsStored(ctx, data, request.asStored(turn))
+	if err != nil {
+		return nil, err
+	}
+	return pic.upright(turn)
+}
+
+// decodeWICAsStored completes the pipeline on one COM thread. Only owned pixels
+// cross back to callers, so decoder interfaces never cross apartments.
+func decodeWICAsStored(ctx context.Context, data []byte, request imageDecodeRequest) (*picture, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

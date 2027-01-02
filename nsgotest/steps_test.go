@@ -1170,6 +1170,20 @@ func TestTabMovesTheFocusBetweenPressablesAndFields(t *testing.T) {
 	}
 }
 
+// A press inside a focused view of one that takes no focus, as of a table's sort button, leaves the focus on the view around it, as on every platform.
+func TestPressOfANoFocusViewKeepsTheFocusAroundIt(t *testing.T) {
+	a := Start(t, func(cx *core.Scope) core.Node {
+		return core.View{TestID: "grid", Focusable: func() bool { return true }, Children: []core.Node{
+			core.View{TestID: "sort", NoFocus: true, Style: core.Style{Height: core.Pt(20)}, OnPress: func(core.PressEvent) {}},
+		}}
+	}, Environment(driver.Environment{OS: driver.OSMacOS}))
+	a.Focus("grid")
+	a.Press("sort")
+	if !a.Find("grid").Focused {
+		t.Fatalf("the press took the focus off the grid\n%s", a.Dump())
+	}
+}
+
 func TestFocusTargetsAnyKeyboardStop(t *testing.T) {
 	pressed := 0
 	root := func(cx *core.Scope) core.Node {

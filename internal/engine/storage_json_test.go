@@ -57,6 +57,7 @@ func TestDecodeStringMapErrors(t *testing.T) {
 		"",
 		"[]",
 		`{"a": 1}`,
+		`{"a": null}`,
 		`{"a": "b",}`,
 		`{"a": "unterminated`,
 		`{"a": "\x20"}`,
@@ -65,5 +66,29 @@ func TestDecodeStringMapErrors(t *testing.T) {
 		if _, err := decodeStringMap([]byte(bad)); err == nil {
 			t.Errorf("decodeStringMap(%q) succeeded, want error", bad)
 		}
+	}
+}
+
+func TestDecodeChangeAndMapNullHandling(t *testing.T) {
+	got, err := decodeStringMap([]byte("null"))
+	if err != nil || got != nil {
+		t.Fatalf("decodeStringMap(null) = (%v, %v), want (nil, nil)", got, err)
+	}
+	got, err = decodeStringMap([]byte(`{"null-key":"value-with-null"}`))
+	if err != nil || got["null-key"] != "value-with-null" {
+		t.Fatalf("decodeStringMap(literal null substring) = (%v, %v)", got, err)
+	}
+
+	log := []byte("[\"set\",\"a\",\"1\"]\n[\"set\",null,\"2\"]\n[\"set\",\"null-k\",\"null-v\"]\n[\"remove\",null]\nnull\n[\"clear\"]\n[\"set\",\"b\",\"ok\"]\n")
+	entries := map[string]string{}
+	end, damaged := replayLog(entries, log)
+	if !damaged {
+		t.Fatalf("expected damaged=true for null log fields")
+	}
+	if int(end) != len(log) {
+		t.Fatalf("end = %d, want %d", end, len(log))
+	}
+	if len(entries) != 1 || entries["b"] != "ok" {
+		t.Fatalf("entries = %v, want map[b:ok]", entries)
 	}
 }

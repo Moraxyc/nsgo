@@ -30,6 +30,8 @@ public class WebViewClient {
 
     public void onPageStarted(WebView view, String url, Bitmap favicon) {}
 
+    public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {}
+
     public void onPageFinished(WebView view, String url) {}
 
     public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {}

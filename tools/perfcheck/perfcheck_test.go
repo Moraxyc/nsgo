@@ -750,7 +750,7 @@ func TestIngestAndroidGfxInfoPartialAndMultipleSections(t *testing.T) {
 	t.Run("120-frame gfxinfo dump for 10s 120Hz list-variable-fling is marked partial and fails check", func(t *testing.T) {
 		root := filepath.Join("..", "..")
 		tmp := t.TempDir()
-		dump := buildSection("dev.oneo.nsgo.gallery/dev.oneo.nsgo.NsgoActivity/ViewRootImpl@1 (visibility=0)",
+		dump := buildSection("dev.nsgo.gallery/dev.oneo.nsgo.NsgoActivity/ViewRootImpl@1 (visibility=0)",
 			120, 2_000_000_000, 8_333_333, 3_000_000)
 		inPath := filepath.Join(tmp, "gfxinfo.txt")
 		repPath := filepath.Join(tmp, "report.json")
@@ -796,7 +796,7 @@ func TestIngestAndroidGfxInfoPartialAndMultipleSections(t *testing.T) {
 	t.Run("multiple PROFILEDATA sections are not merged into one interval series", func(t *testing.T) {
 		secHidden := buildSection("PopupWindow:99/ViewRootImpl@2 (visibility=8)",
 			5, 1_000_000_000, 33_333_333, 25_000_000)
-		secMain := buildSection("dev.oneo.nsgo.gallery/dev.oneo.nsgo.NsgoActivity/ViewRootImpl@1 (visibility=0)",
+		secMain := buildSection("dev.nsgo.gallery/dev.oneo.nsgo.NsgoActivity/ViewRootImpl@1 (visibility=0)",
 			12, 5_000_000_000, 8_333_333, 4_000_000)
 		combined := secHidden + "\n" + secMain
 

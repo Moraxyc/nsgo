@@ -21,29 +21,38 @@ import (
 type view struct {
 	win          *window
 	widget       uintptr // NsgoView, or NsgoPassView for a box-none view
-	passWidget   bool    // widget is NsgoPassView
 	role         int32   // GtkAccessibleRole the widget was made with
+	loads        int32   // hidden pages in it that load, for which its widget stays mapped (loadHidden)
+	pickNatives  int32   // native targets v and its subtree hold (canTarget)
+	passWidget   bool    // widget is NsgoPassView
 	roleSet      bool
-	loads        int32 // hidden pages in it that load, for which its widget stays mapped (loadHidden)
-	id           driver.NodeID
-	kind         driver.ViewKind
-	parent       *view
-	children     []*view
-	frame        driver.Bounds
 	allocNeeded  bool
 	placed       bool
-	style        *driver.ViewStyle
-	pickNatives  int32 // native targets v and its subtree hold (canTarget)
-	nativeTarget bool  // v holds a native widget that takes its own pointer events
-	pickCover    bool  // v is drawn over a native target, so GTK's picking must stop at it (syncPickCovers)
-	events       driver.EventMask
-	props        *driver.ViewProps
-	overflow     driver.Bounds // where its children reach outside it (ItemOverflow)
+	nativeTarget bool // v holds a native widget that takes its own pointer events
+	pickCover    bool // v is drawn over a native target, so GTK's picking must stop at it (syncPickCovers)
 	deleted      bool
-	allocated    bool         // true once place allocated v.widget with a non-empty size
-	allocOrigin  driver.Point // shownFrame().Origin when place last allocated v.widget
+	allocated    bool // true once place allocated v.widget with a non-empty size
 	// transformedKids is ItemOverflow's Transformed: a child may be drawn transformed, outside overflow.
 	transformedKids bool
+	imagePending    bool // the image waits for its first layout to decode
+	dying           bool // deleted but still drawn while it leaves (dyingParent)
+	// keyframeDrawn is the value of drawKeyframe last recorded by step, moved,
+	// reposition, changed or a change path: a change of it reallocates the
+	// parent once.
+	keyframeDrawn            bool
+	id                       driver.NodeID
+	kind                     driver.ViewKind
+	styled                   bool
+	scrollContentPlaced      bool
+	scrollContentAllocNeeded bool
+	parent                   *view
+	children                 []*view
+	frame                    driver.Bounds
+	style                    *driver.ViewStyle
+	events                   driver.EventMask
+	props                    *driver.ViewProps
+	overflow                 driver.Bounds // where its children reach outside it (ItemOverflow)
+	allocOrigin              driver.Point  // shownFrame().Origin when place last allocated v.widget
 
 	// A text view's layout and where it goes in the view, its content
 	// and the UTF-16 range of it a selection highlights.
@@ -55,19 +64,26 @@ type view struct {
 
 	// glide is how a scroll view a finger let go comes to rest, and
 	// refreshing whether it keeps the refresh room (touchscroll.go).
+	// glideShows says v's glide is user momentum that shows its scroll indicator.
+	// presented reports whether modal came in yet.
 	glide      *scrollbar.Motion
+	modal      driver.ModalAnimation
 	refreshing bool
-
-	// modal is a modal's way in, and presented whether it came in yet.
-	modal     driver.ModalAnimation
-	presented bool
+	glideShows bool
+	presented  bool
+	// The bar: whether its fade runs on the frame clock, its opacity, and when it last showed.
+	barTicking bool
+	barAlpha   float32
+	barShown   time.Time
 
 	// access is what GTK was last told of the view, and parts a canvas's
 	// named parts (access.go). focusable and editorFocusable cache what
 	// gtk_widget_set_focusable last set on widget and its hosted input editor.
 	access          accessState
-	accessCovered   bool // a modal covers it: assistive technology does not see it
 	parts           []canvasPart
+	accessCovered   bool // a modal covers it: assistive technology does not see it
+	menuAction      bool // widget, or a multi-line field's textView, has the context menu action (syncMenuAction)
+	pressAction     bool // widget has the press action (syncPressAction)
 	focusable       bool
 	editorFocusable bool
 
@@ -107,15 +123,14 @@ type view struct {
 	// selection, which the text inserted next may replace.
 	acting, changed, deleting, replacing bool
 	entryRises                           bool // whether entry's attributes hold runRises
-	inputScrollApplied                   uint32
+	inputScrollReported                  bool
+	inputScrollApplied, lastInputApplied uint32
 	lastInputScroll                      driver.Point
 	lastInputScrollMax                   driver.Points
-	lastInputApplied                     uint32
-	inputScrollReported                  bool
-	imagePending                         bool // the image waits for its first layout to decode
 
 	// An image view's configuration, source and placeholder.
 	image               *driver.ImageConfig
+	alphaRegion         *alphaRects // what its picture, or a video's, gave a painted window's input region
 	source, placeholder imageSlot
 
 	// A canvas's drawing, and what of it must be drawn again.
@@ -135,15 +150,10 @@ type view struct {
 	fxArea uintptr
 
 	// What animates: the style after the first, and the scroll offset.
-	styled     bool
 	born       uint64 // the batch that created it
 	transition *transition
 	// keyframeStart is when the keyframe animation of style began.
 	keyframeStart time.Time
-	// keyframeDrawn is the value of drawKeyframe last recorded by step, moved,
-	// reposition, changed or a change path: a change of it reallocates the
-	// parent once.
-	keyframeDrawn bool
 	scrolling     *scrollbar.OffsetAnimation
 	// animated holds the values the animator binds over the style, nil
 	// while none are bound.
@@ -155,16 +165,13 @@ type view struct {
 	// holding its non-sticky direct children so offset-only scrolls translate
 	// one container widget and reuse its cached GskRenderNode instead of
 	// re-allocating and re-snapshotting every direct child.
-	scrollContent            uintptr
-	scrollContentSplit       int
-	scrollContentPlaced      bool
-	scrollContentAllocNeeded bool
+	scrollContent      uintptr
+	scrollContentSplit int
 	// blendingChildren counts direct children in v.children with BlendMode != BlendNormal.
 	blendingChildren int
 	// dying views are deleted but still drawn while they leave; their
 	// IDs may belong to new views already. dyingChildren counts leaving
 	// child widgets still parented to v.widget while detached from v.children.
-	dying         bool
 	dyingChildren int
 	dyingParent   *view
 }
@@ -462,6 +469,11 @@ func (v *view) PointerReach(p driver.Point) (local driver.Point, self, children 
 		return local, false, false
 	}
 	self, children = driver.ReachView(v.shownFrame().Size, v.viewProps(), v.overflow, v.transformedKids, v.shownStyle().ClipPath(), local)
+	if self && v.win != nil && v.win.input.mode == driver.WindowPointerPainted {
+		if a, ok := v.pictureAlpha(); ok {
+			self = driver.Bounds{Size: v.shownFrame().Size}.Contains(local) && a.hit(local)
+		}
+	}
 	return local, self, children
 }
 
@@ -527,7 +539,7 @@ func (w *window) onBarThumb(root *view, p driver.Point) bool {
 	if v == nil || !w.showsBar(v) {
 		return false
 	}
-	return v.bar().OnThumb(local, 4)
+	return v.bar().OnIndicatorThumb(local, 4)
 }
 
 // updatePointerCursor shows the resize-edge cursor, scroll-bar thumb arrow,
@@ -542,6 +554,7 @@ func (w *window) updatePointerCursor() {
 	root := w.view(w.root)
 	if name := w.overrideCursor(root); name != "" {
 		w.cursorText = nil
+		w.leaveCustomCursor()
 		w.setSurfaceCursorName("override:"+name, name)
 		return
 	}
@@ -607,14 +620,14 @@ func (w *window) updatePointerCursor() {
 			cursor = custom.EffectiveFallback(cursor)
 		}
 	}
+	if customCur == 0 {
+		w.leaveCustomCursor()
+	}
 	switch {
 	case w.surfaceCursorSet && customKey != "" && customKey == w.surfaceCursorKey:
 		// Already showing this custom cursor.
 	case customCur != 0:
-		gtkWidgetSetCursor(w.surface, customCur)
-		if w.grabCursorWidget != 0 {
-			gtkWidgetSetCursor(w.grabCursorWidget, customCur)
-		}
+		w.setSurfaceCursor(customCur)
 		w.surfaceCursor, w.surfaceCursorKey, w.surfaceCursorSet = cursor, customKey, true
 	case w.surfaceCursorSet && w.surfaceCursorKey == "" && cursor == w.surfaceCursor:
 		// GTK makes a new cursor for every name it is given.
@@ -801,24 +814,37 @@ func (v *view) bar() scrollbar.Bar {
 	return b
 }
 
-// hoverBars shows the bars of the scroll views under at, the pointer.
+// hoverBars shows the bars of the scroll views whose edge track at, the
+// pointer, is over, as macOS does: moving along the track keeps the bar up,
+// while crossing the content leaves it alone.
 func (w *window) hoverBars(at driver.Point) {
-	var under []*view
-	if root := w.view(w.root); root != nil && hoversMouse() {
-		under = scrollsAt(root, at, nil)
+
+	root := w.view(w.root)
+	if root == nil || !hoversMouse() {
+		return
+
 	}
-	if !slices.Equal(under, w.bars) {
-		w.bars = under
-		gtkWidgetQueueDraw(w.surface)
+	for _, v := range scrollsAt(root, at, nil) {
+		c := v.scrollConfig()
+		if c.HideIndicator || c.Behavior.NoScroll {
+			continue
+		}
+		if _, _, ok := v.bar().Indicator(); !ok {
+			continue
+		}
+		if v.bar().OnEdge(v.surfacePoint(at)) {
+			was := w.showsBar(v)
+			w.showBar(v)
+			if !was && w.pointerIn && w.barDrag == nil {
+				w.updatePointerCursor()
+			}
+		}
 	}
 }
 
-// showsBar reports whether v's scroll bar shows: while the pointer is
-// over v, drags the bar or autoscrolls a text selection.
+// showsBar reports whether v's scroll bar is visible: its opacity is above zero.
 func (w *window) showsBar(v *view) bool {
-	return !v.scrollConfig().HideIndicator && (w.barDrag != nil && w.barDrag.v == v ||
-		w.selectionAutoScroll != nil && w.selectionAutoScroll.active == v ||
-		slices.Contains(w.bars, v))
+	return v != nil && !v.scrollConfig().HideIndicator && v.barAlpha > 0
 }
 
 // pressBar starts dragging the scroll bar under at, if there is one.
@@ -828,10 +854,11 @@ func (w *window) pressBar(at driver.Point) bool {
 		return false
 	}
 	v, local := barAt(root, at)
-	if v == nil {
-		return false
+	if v == nil || !w.showsBar(v) {
+		return false // a faded bar leaves the press to the content, as macOS's does
 	}
-	w.barDrag = &barDrag{v: v, from: at, origin: driver.Point{X: at.X - local.X, Y: at.Y - local.Y}, drag: v.bar().Press(local)}
+	w.barDrag = &barDrag{v: v, from: at, origin: driver.Point{X: at.X - local.X, Y: at.Y - local.Y}, drag: v.bar().PressIndicator(local)}
+	w.showBar(v)
 	w.interruptScroll(v)
 	w.scrollEvent(v, driver.EventScrollDragStart)
 	w.updatePointerCursor()
@@ -850,12 +877,12 @@ func (w *window) dragBar(at driver.Point) {
 	local := driver.Point{X: at.X - d.origin.X, Y: at.Y - d.origin.Y}
 	if target, ok := d.drag.VirtualOffset(local); ok {
 		d.virtual, d.virtualAt = true, target
-		gtkWidgetQueueDraw(w.surface)
+		w.showBar(d.v)
+		w.changed(d.v)
 		w.engine.Dispatch(driver.Event{Kind: driver.EventVirtualScroll, ID: d.v.id, VirtualOffset: target, Count: d.v.applied})
 		return
 	}
 	w.scrollTo(d.v, d.drag.Offset(local))
-	gtkWidgetQueueDraw(w.surface)
 }
 
 func barAt(v *view, p driver.Point) (*view, driver.Point) {
@@ -943,7 +970,7 @@ func (v *view) contextIndexAt(at driver.Point) int {
 // asks for it, at p in the view's coordinates.
 func (w *window) contextMenu(at driver.Point) {
 	root := w.view(w.root)
-	if root == nil || w.inputMenuAt(at, w.down.Modifiers) {
+	if root == nil || w.inputMenuAt(at, w.down.Modifiers, w.down.Pointer) {
 		return
 	}
 	idx := 0
@@ -962,7 +989,7 @@ func (w *window) contextMenu(at driver.Point) {
 	})
 	if v != nil {
 		ev := driver.Event{Kind: driver.EventContextMenu, ID: v.id,
-			Point: v.surfacePoint(at), Page: at, Modifiers: w.down.Modifiers}
+			Point: v.surfacePoint(at), Page: at, Modifiers: w.down.Modifiers, Pointer: w.down.Pointer}
 		if v.kind == driver.KindText {
 			ev.Index = idx
 		}

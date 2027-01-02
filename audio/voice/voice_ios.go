@@ -91,23 +91,21 @@ func toSessionRoute(r OutputRoute) audiosession.OutputRoute {
 	}
 }
 
-func holdAppleSession(frameDur time.Duration, route OutputRoute) (func(), error) {
+// holdAppleSession holds the audio session for a call with route until release, and returns what changes the route during the call.
+func holdAppleSession(frameDur time.Duration, route OutputRoute) (release func(), setRoute func(OutputRoute) error, err error) {
+	call := audiosession.NewCall(toSessionRoute(route))
 	rel, err := audiosession.HoldOutput(audiosession.VoiceChat, frameDur)
 	if err != nil {
-		return nil, err
+		call.End()
+		return nil, nil, err
 	}
-	if route != RouteDefault {
-		_ = audiosession.SetOutputRoute(toSessionRoute(route))
-	}
-	return rel, nil
+	return func() {
+		rel()
+		call.End()
+	}, func(route OutputRoute) error { return call.SetRoute(toSessionRoute(route)) }, nil
 }
 
-func setAppleOutputRoute(route OutputRoute) error {
-	if isAppleVoiceUnsupported() {
-		return ErrRouteUnsupported
-	}
-	return audiosession.SetOutputRoute(toSessionRoute(route))
-}
+func appleRouteUnsupported() bool { return isAppleVoiceUnsupported() }
 
 func observeIOSNotification(center objc.ID, name objc.ID, fn func(objc.ID)) func() {
 	if center == 0 || name == 0 {

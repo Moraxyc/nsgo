@@ -195,6 +195,42 @@ func TestFieldReportsKeys(t *testing.T) {
 	}
 }
 
+// The input method's own caret or selection comes with what it composes, also as it moves alone.
+func TestFieldReportsTheCompositionsSelection(t *testing.T) {
+	for _, multiline := range []bool{false, true} {
+		t.Run(fmt.Sprint("multiline=", multiline), func(t *testing.T) {
+			f := openField(t, func(_ *core.Scope, f *fieldTest, in *core.Input) {
+				in.Multiline = multiline
+				in.OnCompositionChange = func(c core.Composition) {
+					if !c.Composing {
+						f.add("end")
+					} else if c.HasSelection {
+						f.add("%q %d-%d", c.Text, c.Selection.Start, c.Selection.End)
+					}
+				}
+			})
+			f.do(map[string]any{"op": "type", "text": "xx"})
+			f.do(map[string]any{"op": "key", "key": "left"})
+			f.heard()
+			compose := func(text string, start, end int) {
+				f.do(map[string]any{"op": "compose", "text": text, "selection": []any{start, end}})
+			}
+			compose("日😀本", 3, 3)
+			f.want("composing", `"日😀本" 3-3`)
+			compose("日😀本", 1, 1)
+			f.want("the caret alone", `"日😀本" 1-1`)
+			compose("日😀本", 1, 3)
+			f.want("a clause selected", `"日😀本" 1-3`)
+			compose("日", 0, 0)
+			f.want("a shorter text", `"日" 0-0`)
+			f.do(map[string]any{"op": "commit", "text": "日"})
+			if got := f.heard(); len(got) == 0 || got[len(got)-1] != "end" {
+				t.Errorf("the commit reported %q, want the end", got)
+			}
+		})
+	}
+}
+
 // Escape goes back, not into the field: OnKeyPress does not hear it.
 func TestFieldEscapeReportsNoKey(t *testing.T) {
 	f := openField(t, func(_ *core.Scope, f *fieldTest, in *core.Input) { hearKeys(f, in) })
@@ -492,5 +528,78 @@ func TestReadonlyEndsTheComposition(t *testing.T) {
 	f.want("turning read-only", `composing false ""`)
 	if f.value() != "ni" {
 		t.Errorf("the field holds %q, want ni", f.value())
+	}
+}
+
+// Cancelling a composition in a field whose app rewrites its value in OnChange
+// drops the composed letters instead of applying the rewritten value, while
+// committing unchanged applies the rewritten value and an external value set
+// mid-composition still wins on cancel (#7065).
+func TestCancelledCompositionInRewritingField(t *testing.T) {
+	var (
+		value *core.Signal[string]
+		post  func(func())
+	)
+	f := openField(t, func(cx *core.Scope, f *fieldTest, in *core.Input) {
+		v := core.NewSignal(cx, "")
+		value, post = v, cx.Post
+		in.Value = v.Get
+		in.OnChange = func(s string) {
+			f.add("change %q", s)
+			v.Set(strings.ToUpper(s))
+		}
+		in.OnCompositionChange = func(c core.Composition) {
+			if !c.Composing {
+				f.add("end")
+			}
+		}
+	})
+	f.do(map[string]any{"op": "type", "text": "ab"})
+	f.heard()
+	if got := f.value(); got != "AB" {
+		t.Fatalf("after typing ab, field holds %q, want AB", got)
+	}
+	f.do(map[string]any{"op": "compose", "text": "n"})
+	f.heard()
+	f.do(map[string]any{"op": "compose", "text": "ni"})
+	f.heard()
+	f.do(map[string]any{"op": "compose", "text": ""})
+	f.heard()
+	if got := f.value(); got != "AB" {
+		t.Errorf("after cancelling composition, field holds %q, want AB", got)
+	}
+	f.do(map[string]any{"op": "type", "text": "c"})
+	f.heard()
+	if got := f.value(); got != "ABC" {
+		t.Errorf("after typing c, field holds %q, want ABC", got)
+	}
+
+	// Committing the composed text unchanged applies the app's rewritten value.
+	f.do(map[string]any{"op": "compose", "text": "de"})
+	f.heard()
+	f.do(map[string]any{"op": "commit", "text": "de"})
+	f.heard()
+	if got := f.value(); got != "ABCDE" {
+		t.Errorf("after committing composed text unchanged, field holds %q, want ABCDE", got)
+	}
+
+	// Committing converted text keeps it without re-inserting cancelled letters.
+	f.do(map[string]any{"op": "compose", "text": "ni"})
+	f.heard()
+	f.do(map[string]any{"op": "commit", "text": "你"})
+	f.heard()
+	if got := f.value(); got != "ABCDE你" {
+		t.Errorf("after committing converted text, field holds %q, want ABCDE你", got)
+	}
+
+	// Setting Value externally mid-composition still overrides the field on cancel.
+	f.do(map[string]any{"op": "compose", "text": "fg"})
+	f.heard()
+	post(func() { value.Set("RESET") })
+	f.heard()
+	f.do(map[string]any{"op": "compose", "text": ""})
+	f.heard()
+	if got := f.value(); got != "RESET" {
+		t.Errorf("after external value override and cancel, field holds %q, want RESET", got)
 	}
 }

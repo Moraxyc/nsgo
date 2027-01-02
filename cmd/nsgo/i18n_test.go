@@ -362,6 +362,7 @@ func TestCatalogApp(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds a module")
 	}
+	keyOnNSGo(t, "")
 	root, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)
@@ -966,6 +967,7 @@ func TestCatalogFirstRun(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds a module")
 	}
+	keyOnNSGo(t, "")
 	root, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)
@@ -1174,6 +1176,7 @@ func assertUniqueGeneratedParams(t *testing.T, src []byte) {
 }
 
 func TestCatalogParameterCollisions(t *testing.T) {
+	keyOnNSGo(t, "")
 	root, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)

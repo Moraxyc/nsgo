@@ -59,6 +59,45 @@ view.register(component: "host.badge") { context in Badge(context) }
 - A process holds one Go runtime. A host that already links a Go archive imports that archive's exporting package from the app's main package instead, so `NSGoStart` and its own exports come from this one framework.
 - An app using `base/terminal` also needs `GhosttyVT.xcframework`, with **Embed & Sign**.
 
+### Widgets
+
+For an app with `widgets` or Live Activities, an iOS build also writes `<Name>Widgets`. A target of yours signs the extension in it, with your bundle ID, team and App Group:
+
+1. Add a **Widget Extension** target and delete the files Xcode puts in it.
+2. Give it one **Run Script** phase, `"$SRCROOT/EmbeddedWidgets/copy-extension.sh"`.
+3. Set these build settings:
+
+   ```
+   // The project
+   NSGO_APP_GROUP = group.com.example.host
+   NSGO_APP_GROUP[sdk=macosx*] = $(DEVELOPMENT_TEAM).com.example.host  // Mac Catalyst
+
+   // The widget extension target
+   INFOPLIST_FILE = EmbeddedWidgets/Widgets-Info.plist
+   CODE_SIGN_ENTITLEMENTS = EmbeddedWidgets/Widgets.entitlements
+   ENABLE_APP_SANDBOX = YES
+   ENTITLEMENTS_DESTINATION = Signature
+   CODE_SIGN_INJECT_BASE_ENTITLEMENTS[sdk=iphonesimulator*] = NO
+   ENABLE_USER_SCRIPT_SANDBOXING = NO
+   ```
+
+4. Give the app target the App Group too, and the entries of `App-Info.plist` in its Info.plist.
+5. Add `NSGoWidgetKit.xcframework` to the app target, with **Embed & Sign**.
+6. For buttons in widgets and Live Activities, include their intents in the app; an app with an `AppIntentsPackage` adds them to it:
+
+   ```swift
+   import AppIntents
+   import NSGoWidgetKit
+
+   @available(iOS 17.0, *)
+   struct HostIntents: AppIntentsPackage {
+   	static var includedPackages: [any AppIntentsPackage.Type] { [NSGoWidgetIntents.self] }
+   }
+   ```
+
+- A tap opens your app with the entry's link, in a URL scheme of yours; pass it on with `view.send`.
+- For Mac Catalyst, enable **Mac Catalyst** and **App Sandbox** (`ENABLE_APP_SANDBOX = YES`) on the app and widget extension targets, and set `NSGO_APP_GROUP[sdk=macosx*]` to a team-prefixed App Group such as `$(DEVELOPMENT_TEAM).com.example.host` (do not use `$(TeamIdentifierPrefix)`, which Xcode leaves empty in `Info.plist`). Live Activities are iOS-only.
+
 ## Android
 
 Add the AAR and keep native libraries extracted:
@@ -112,12 +151,15 @@ app.attachToEngine(engine);
 engine.destroy();
 ```
 
+- To keep the app running while its activity is recreated, hold the engine in a foreground service. A new view takes over where the old one detached; one attached beside another opens a surface of its own, which `destroySurface()` ends. To give every view of a recreated activity its own surface back, save each `surfaceId()` with the engine's `engineId()`, leave the old views with `detachFromEngine()` and call `attachToEngine(engine, surfaceId)`. The views share the signals the app's function makes before `nsgo.SetMainView` ([example](https://github.com/nsgo-dev/nsgo/tree/main/examples/embed-android)).
+- While no view is attached, notifications, Now Playing, PCM output, video frames, network changes, and the cameras and microphone the user already allowed still work. What only an activity can do, such as asking for a permission or starting `microphone.RecordWAV`, fails at once.
 - `setBackgroundVideoPlaybackEnabled(true)` keeps `core.Video` playing in the background, with your own `mediaPlayback` service.
 - `setBackgroundAudioPlaybackEnabled(true)` lets `audio.Player` start and continue playing out of its window. Retain the same view and engine in your `mediaPlayback` service. Explicit `detachFromEngine` pauses the players.
 - For Google Play Billing in-app purchases, add `com.android.billingclient:billing` in Gradle, implement `dev.oneo.nsgo.NsgoBillingBridge`, and register it with `engine.setBillingBridge(bridge)` or `app.setBillingBridge(bridge)` ([in-app purchases](accounts.md#in-app-purchases)).
 - For Google Play update checks, add `com.google.android.play:app-update:2.1.0` and keep its classes ([rules](https://github.com/nsgo-dev/nsgo/blob/main/internal/platform/android/runtime/play-review.pro)).
 - For `mobile.asset_packs`, include each module the build writes in `asset-packs/` in Gradle's settings, list them in the app's `assetPacks`, and add `com.google.android.play:asset-delivery` so `fast-follow` packs read once Play downloads them ([store asset packs](building/stores.md#store-asset-packs)).
 - For sign-in sessions, declare the callback scheme on the activity and forward its links to `view.openLink`.
+- The AAR registers no `file_types`: declare your own `VIEW` filter on the activity and open the documents in the host.
 - The app's `widgets` come in the AAR, which the host's build merges: it writes no provider. A tap on a widget opens the host's launcher activity with the entry's link as the intent's data; pass it to `view.openLink` in `onCreate` and `onNewIntent`. To open another activity, name it, fully qualified, in the application's `<meta-data android:name="dev.oneo.nsgo.widget.activity" android:value="…" />`; a tap brings it to the top of its task, closing the activities above it. An NSGo whose bundled Android runtime predates widgets in embedded hosts leaves them out of the AAR with a warning.
 
 ## Desktop
@@ -132,7 +174,10 @@ channel.HandleOpenURL(func(url string, answer func(bool)) {
 	answer(strings.HasPrefix(url, "https://example.com/orders/"))
 })
 
-view := nsgo.NewView(app.Root, nsgo.HostChannel(channel), nsgo.DataDir(dataDir))
+var view *nsgo.View
+view = nsgo.NewView(app.Root, nsgo.HostChannel(channel), nsgo.DataDir(dataDir),
+	nsgo.OnError(func(err error) { log.Print(err) }),
+	nsgo.OnStopped(func(reason error) { replace(view) })) // see "When the app stops"
 defer view.Close()
 
 view.SetTokens(core.Tokens{Values: map[string]string{"accent": "#cf222e"}})
@@ -212,10 +257,10 @@ Register it with `register(component:)` on iOS, `registerComponent` on Android o
 
 ## When the app stops
 
-On iOS, tvOS and Android a view tells its host of two things on the main thread:
+On iOS, tvOS and Android a view tells its host of two things on the main thread, and `nsgo.NewView` gives a desktop host the same two callbacks:
 
-- `onError` / `setErrorListener` hears every failure the app does not catch. The app outlives most of them, such as a panic in an event handler, so keep the view.
-- `onStopped` / `setStoppedListener` hears once that the app has stopped by itself and the view will not draw again: it failed to start, its engine failed, or its Android process ended, as when the system reclaims memory. The reason is null when none is known.
+- `onError` / `setErrorListener` / `nsgo.OnError` hears every failure the app does not catch. The app outlives most of them, such as a panic in an event handler, so keep the view.
+- `onStopped` / `setStoppedListener` / `nsgo.OnStopped` hears once that the app has stopped by itself and the view will not draw again: it failed to start, its engine failed, or its Android process ended, as when the system reclaims memory. The reason is null when none is known.
 
 Show a new view in place of the stopped one:
 

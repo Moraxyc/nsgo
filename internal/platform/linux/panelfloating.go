@@ -18,6 +18,7 @@ func (w *window) showFloatingLayer() {
 		return
 	}
 	w.visible = true
+	w.prepareShow()
 	gtkWidgetSetVisible(w.win, 1)
 	if !w.noActivate {
 		gtkWindowPresent(w.win)
@@ -94,6 +95,7 @@ func (w *window) setFloatingMargins(x, y int32) {
 }
 
 func (w *window) dragFloating(dx, dy float64) {
+	w.cancelPanelFrame()
 	m := w.windowMove
 	m.dragging = true
 	if w.floatingLayer {

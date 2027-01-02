@@ -20,6 +20,7 @@ cx.PickImages(core.PickOptions{Limit: 1, MaxDimension: 2048}, func(files []core.
 - `cx.TakePhoto` 開啟相機；`cx.Env().CanTakePhoto` 說明是否有相機。
 - `cx.ScanCode` 掃描二維碼或條形碼；請把掃到的文字當作不可信輸入。需要 `NSCameraUsageDescription` 和 Android 的 `CAMERA` 權限。
 - `cx.PickFiles` 選擇檔案，`cx.PickDirectories` 選擇資料夾，`cx.SaveFile` 顯示儲存對話框。`SaveOptions.Accept` 可以在寫入前拒絕某個位置。
+- 設定 `Multiple` 後，`PickFiles`、`PickMedia` 和 `PickDirectories` 會回傳使用者選取的全部內容，除非你設定了 `Limit`。`PickImages` 會把每張圖片都放在記憶體裡，因此預設最多 `core.MaxPicked`（100）張，可用 `Limit` 改變。多數系統對話框允許使用者選得比上限更多：此時 `OnOverLimit` 會在 `done` 收到前幾項之前告訴你使用者一共選了多少。有些系統的選擇器有自己的上限，例如 HarmonyOS 為 500，小程式為 100。
 - `PickDirectoriesOptions.Persist` 在多次啟動之間保留資料夾的訪問權限：儲存它的 `Token`，之後用 `cx.OpenDirectory` 重新開啟。
 - `PickDirectoriesOptions.Write` 讓應用用 `Directory` 的 `Create`、`Mkdir`、`Rename` 和 `Remove` 寫入資料夾，在資料夾沒有 `Path` 的 Android 上也可以用；在 Android 上要在應用的 goroutine 之外呼叫，並且只能在同一資料夾內重新命名。沒有 `Write` 時它們回傳 `fs.ErrPermission`，Web 無法寫入資料夾。
 - 在 Android 上，資料夾裡可能有提供方不說明大小的檔案，例如某些雲端檔案：它們的 `fs.FileInfo` 的 `Size()` 是 -1，只有空檔案才是 0。不要把這樣的檔案計入總量，或者在顯示它的進度時不帶總量。

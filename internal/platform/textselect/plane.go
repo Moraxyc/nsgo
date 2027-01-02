@@ -54,22 +54,25 @@ func LayoutPoint(p driver.Point, n int, text func(i int) (*Plane, driver.Bounds)
 		}
 		return p
 	}
-	out, best := p, math.Inf(1)
+	out, best2 := p, math.Inf(1)
 	for i := range n {
 		pl, box := text(i)
 		q := pl.layout(p)
 		if !finite(q) {
 			continue
 		}
-		near := p // whatever mapping there and back rounds
-		if !box.Contains(q) {
-			near = pl.drawn(driver.Point{
-				X: min(max(q.X, box.Origin.X), box.Origin.X+box.Size.Width),
-				Y: min(max(q.Y, box.Origin.Y), box.Origin.Y+box.Size.Height),
-			})
+		if box.Contains(q) {
+			out, best2 = q, 0
+			continue
 		}
-		if d := math.Hypot(float64(p.X-near.X), float64(p.Y-near.Y)); d <= best {
-			out, best = q, d
+		near := pl.drawn(driver.Point{
+			X: min(max(q.X, box.Origin.X), box.Origin.X+box.Size.Width),
+			Y: min(max(q.Y, box.Origin.Y), box.Origin.Y+box.Size.Height),
+		})
+		dx, dy := float64(p.X-near.X), float64(p.Y-near.Y)
+		d2 := dx*dx + dy*dy
+		if d2 <= best2 {
+			out, best2 = q, d2
 		}
 	}
 	return out
@@ -111,5 +114,6 @@ func mapBounds(b driver.Bounds, to func(driver.Point) driver.Point) (driver.Boun
 }
 
 func finite(p driver.Point) bool {
-	return !math.IsInf(float64(p.X), 0) && !math.IsInf(float64(p.Y), 0) && !math.IsNaN(float64(p.X)) && !math.IsNaN(float64(p.Y))
+	x, y := float64(p.X), float64(p.Y)
+	return x-x == 0 && y-y == 0
 }

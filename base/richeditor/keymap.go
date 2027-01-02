@@ -57,10 +57,13 @@ func normalizeKey(name string) string {
 // before the shifted character's.
 func Keymap(key string, bindings map[string]Command) *Plugin {
 	normal := make(map[string]Command, len(bindings))
+	bound := make(map[string]struct{}, len(bindings))
 	for name, c := range bindings {
-		normal[normalizeKey(name)] = c
+		k := normalizeKey(name)
+		normal[k] = c
+		bound[k] = struct{}{}
 	}
-	p := &Plugin{Key: key, HandleKeyDown: func(v *Session, name string) bool {
+	p := &Plugin{Key: key, boundKeys: bound, HandleKeyDown: func(v *Session, name string) bool {
 		run := func(c Command) bool {
 			return c != nil && c(v.State(), v.Dispatch)
 		}

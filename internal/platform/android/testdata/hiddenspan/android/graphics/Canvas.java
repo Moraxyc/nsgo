@@ -28,6 +28,10 @@ public final class Canvas {
         while (stack.size() >= count) restore();
     }
     public void translate(float dx, float dy) { tx += dx; ty += dy; }
+    public void rotate(float degrees) {}
+    public void drawText(String text, float x, float y, Paint paint) {
+        recordGlyphs(text, x, y, paint != null && paint.hasShadow());
+    }
     public void clipRect(float l, float t, float r, float b) {}
     public void drawColor(int color, PorterDuff.Mode mode) {}
     public void drawPath(Path path, Paint paint) { ops.add("path"); }

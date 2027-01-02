@@ -75,8 +75,38 @@ func encodeNotificationImage(ctx context.Context, src driver.ImageSource) []byte
 	return data
 }
 
+// extNotificationCommand's operations, kept in sync with Protocol.java's NOTIFICATION_* constants.
+const (
+	// notificationPermission asks what the app may do, answered in an EventNotification; notificationAsk asks the user first where they were never asked.
+	notificationPermission byte = 0
+	notificationAsk        byte = 1
+	// notificationClose removes the notification of an ID, or every one shown for none.
+	notificationClose byte = 2
+	notificationBadge byte = 3
+)
+
+// writeNotificationCommand encodes an extNotificationCommand payload (after the extended kind byte) for ProcessServices.java.
+func writeNotificationCommand(w *writer, surfaceID uint32, it *driver.MountItem) {
+	switch it.Kind {
+	case driver.ItemNotificationPermission:
+		op := notificationPermission
+		if it.On {
+			op = notificationAsk
+		}
+		w.byte(op)
+		w.u32(surfaceID)
+		w.u32(it.Count)
+	case driver.ItemCloseNotification:
+		w.byte(notificationClose)
+		w.str(it.Value)
+	case driver.ItemBadge:
+		w.byte(notificationBadge)
+		w.u32(it.Count)
+	}
+}
+
 // writeNotificationExtended encodes an extNotification payload (after the
-// extended kind byte) for NsgoView.java.
+// extended kind byte) for ProcessServices.java.
 func writeNotificationExtended(w *writer, surfaceID, count uint32, n driver.Notification, icon, image []byte) {
 	w.u32(surfaceID)
 	w.u32(count)
@@ -90,7 +120,7 @@ func writeNotificationExtended(w *writer, surfaceID, count uint32, n driver.Noti
 	}
 	w.u64(uint64(at))
 	w.byte(byte(n.Repeat))
-	w.str(notificationActionsJSON(n.Actions))
+	w.str(notificationOptionsJSON(&n))
 	w.str(n.Sound.File)
 	for _, data := range [][]byte{icon, image} {
 		if len(data) > maxNotificationImageBytes {

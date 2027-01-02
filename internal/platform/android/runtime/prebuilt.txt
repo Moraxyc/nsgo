@@ -1,0 +1,5 @@
+# The Android runtime nsgo packages, built by build.sh from the Java whose SHA-256 starts with the version. Its release's files never change: a new build gets a new version.
+version 2542c160d403
+url https://github.com/nsgo-dev/nsgo/releases/download/prebuilt-android-2542c160d403
+file classes.dex nsgo-android-runtime-2542c160d403-classes.dex 1738688 e3c8a25e99e18c6d19a466326defc35cdd2a25bdad92e8c888843111960b3d2b
+file classes.jar nsgo-android-runtime-2542c160d403-classes.jar 1502327 f89209e2caaf57164ee5235edf9b53c4e20e5eb29992c0f42cc8b951d0c05174

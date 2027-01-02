@@ -363,21 +363,48 @@ func TestDevServerStrictPortRefusesATakenPort(t *testing.T) {
 	}
 }
 
-func TestDevServerStrictPortOnEveryInterfaceRefusesATakenLoopback(t *testing.T) {
-	busy, err := net.Listen("tcp4", "127.0.0.1:0")
+// TestDevServerOnEveryInterfaceLeavesATakenPort has another server on one address of the machine alone.
+func TestDevServerOnEveryInterfaceLeavesATakenPort(t *testing.T) {
+	hosts := []string{"127.0.0.1"}
+	addrs, err := net.InterfaceAddrs()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer busy.Close()
-	port := busy.Addr().(*net.TCPAddr).Port
-
-	s, err := startDevServer("", port, true)
-	if err == nil {
-		s.close()
-		t.Fatalf("a strict dev server listened on %s while another listener held 127.0.0.1:%d", s.addr, port)
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil && !n.IP.IsLoopback() && !n.IP.IsLinkLocalUnicast() {
+			hosts = append(hosts, n.IP.String())
+			break
+		}
 	}
-	if !strings.Contains(err.Error(), "port "+strconv.Itoa(port)) || !strings.Contains(err.Error(), "-strict-port") {
-		t.Errorf("error = %q, want it to name port %d and -strict-port", err, port)
+	for _, host := range hosts {
+		t.Run(host, func(t *testing.T) {
+			busy, err := net.Listen("tcp4", net.JoinHostPort(host, "0"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer busy.Close()
+			port := busy.Addr().(*net.TCPAddr).Port
+			if port == 65535 {
+				t.Skip("no higher port to try")
+			}
+
+			s, err := startDevServer("", port, true)
+			if err == nil {
+				s.close()
+				t.Fatalf("a strict dev server listened on %s while another listener held %s", s.addr, busy.Addr())
+			}
+			if !strings.Contains(err.Error(), "port "+strconv.Itoa(port)) || !strings.Contains(err.Error(), "-strict-port") {
+				t.Errorf("error = %q, want it to name port %d and -strict-port", err, port)
+			}
+
+			if s, err = startDevServer("", port, false); err != nil {
+				t.Fatal(err)
+			}
+			defer s.close()
+			if s.addr.Port <= port {
+				t.Errorf("listener = %s, want a port above %d, which %s holds", s.addr, port, busy.Addr())
+			}
+		})
 	}
 }
 

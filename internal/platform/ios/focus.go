@@ -68,7 +68,7 @@ func pressMethods() []objc.MethodDef {
 	return []objc.MethodDef{
 		{Cmd: sel("pressesBegan:withEvent:"), Fn: func(self objc.ID, cmd objc.SEL, presses, event objc.ID) {
 			v := views[self]
-			if v == nil || !v.selects(presses) {
+			if v == nil || v.native != self || !v.selects(presses) {
 				apple.Super(self, cmd, presses, event)
 				return
 			}
@@ -81,19 +81,20 @@ func pressMethods() []objc.MethodDef {
 		}},
 		{Cmd: sel("pressesEnded:withEvent:"), Fn: func(self objc.ID, cmd objc.SEL, presses, event objc.ID) {
 			v := views[self]
-			if v == nil || !v.selects(presses) {
+			if v == nil || v.native != self || !v.selects(presses) {
 				apple.Super(self, cmd, presses, event)
 				return
 			}
 			pressed := v.pressing.Swap(false)
 			v.pressed(driver.EventPressUp)
-			if pressed && !v.longFired.Load() {
+			// A menu button's press opens its menu, which UIKit gives the focus and takes it back from as it closes.
+			if pressed && !v.longFired.Load() && !v.openMenu() {
 				v.pressed(driver.EventPress)
 			}
 		}},
 		{Cmd: sel("pressesCancelled:withEvent:"), Fn: func(self objc.ID, cmd objc.SEL, presses, event objc.ID) {
 			v := views[self]
-			if v == nil || !v.selects(presses) {
+			if v == nil || v.native != self || !v.selects(presses) {
 				apple.Super(self, cmd, presses, event)
 				return
 			}
@@ -122,7 +123,7 @@ func keyboardResponderMethods() []objc.MethodDef {
 	return []objc.MethodDef{
 		{Cmd: sel("canBecomeFirstResponder"), Fn: func(self objc.ID, _ objc.SEL) bool {
 			v := views[self]
-			return v != nil && !onTV() && v.focusable()
+			return v != nil && v.native == self && !onTV() && v.focusable()
 		}},
 		{Cmd: sel("becomeFirstResponder"), Fn: becomeKeyboardResponder},
 		{Cmd: sel("resignFirstResponder"), Fn: resignKeyboardResponder},
@@ -131,7 +132,7 @@ func keyboardResponderMethods() []objc.MethodDef {
 
 func becomeKeyboardResponder(self objc.ID, cmd objc.SEL) bool {
 	ok := apple.SendSuper[bool](self, cmd)
-	if v := views[self]; ok && v != nil && !onTV() && v.focusable() {
+	if v := views[self]; ok && v != nil && v.native == self && !onTV() && v.focusable() {
 		v.surface.focused = v
 		v.dispatch(driver.EventFocus)
 		v.surface.nativeFocusCame(v)
@@ -142,7 +143,7 @@ func becomeKeyboardResponder(self objc.ID, cmd objc.SEL) bool {
 func resignKeyboardResponder(self objc.ID, cmd objc.SEL) bool {
 	ok := apple.SendSuper[bool](self, cmd)
 	// A component moving the focus into its own views keeps the element's (nativefocus.go).
-	if v := views[self]; ok && v != nil && !onTV() && v.surface.focused == v && v.surface.nativeHanding != v {
+	if v := views[self]; ok && v != nil && v.native == self && !onTV() && v.surface.focused == v && v.surface.nativeHanding != v {
 		v.surface.focused = nil
 		v.dispatch(driver.EventBlur)
 	}
@@ -155,8 +156,11 @@ func (s *surface) activateKey(name string, mods driver.Modifiers) bool {
 		return false
 	}
 	v := s.focused
-	if v == nil || s.views[v.id] != v || !v.focusable() || !v.pressable() {
+	if v == nil || s.views[v.id] != v || !v.focusable() || (!v.pressable() && v.menuButton == 0) {
 		return false
+	}
+	if v.openMenu() {
+		return true
 	}
 	for _, kind := range []driver.EventKind{driver.EventPressDown, driver.EventPressUp, driver.EventPress} {
 		v.report(driver.Event{Kind: kind, Index: -1, Count: 1, Modifiers: mods})
@@ -170,7 +174,7 @@ func (s *surface) focusKeyUse() driver.KeyUse {
 		return driver.KeyUseText
 	}
 	if v := s.focused; v != nil && s.views[v.id] == v {
-		return driver.FocusKeyUse(v.kind, v.viewProps().Role, v.pressable())
+		return driver.FocusKeyUse(v.kind, v.viewProps().Role, v.pressable() || v.menuButton != 0)
 	}
 	return 0
 }
@@ -198,7 +202,7 @@ func (v *view) beginPress() {
 					// immediately after long-press sweeps smoothly instead of
 					// losing a race to UIScrollViewPanGestureRecognizer.
 					apple.OnMain(func() {
-						if v.pressing.Load() && v.surface != nil && !v.surface.closed && !v.surface.ending && v.native != 0 {
+						if v.pressing.Load() && v.surface != nil && !v.surface.closed && !v.surface.ending && v.surface.views[v.id] == v {
 							v.surface.blockNative(v)
 						}
 					})
@@ -405,5 +409,5 @@ func controllerPreferredFocus(self objc.ID, cmd objc.SEL) objc.ID {
 // back in s, rather than leaving the app: a screen is above another or a
 // modal is open (ItemHistory), or the focus is in a modal or capture overlay.
 func (s *surface) menuGoesBack(presses objc.ID) bool {
-	return onTV() && hasPress(presses, pressMenu) && tvMenuGoesBack(s.history, s.topModal() != nil, s.topmostCapture() != nil)
+	return onTV() && hasPress(presses, pressMenu) && tvMenuGoesBack(s.history, s.topModal() != nil, s.topmostCapture() != nil, s.shownContextMenu != nil)
 }

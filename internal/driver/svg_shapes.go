@@ -3,7 +3,7 @@ package driver
 import "fmt"
 
 // rect adds a rect element's shape.
-func (p *svgParser) rect(a map[string]string) error {
+func (p *svgParser) rect(a svgAttrList) error {
 	x, err := p.length(a, "x")
 	if err != nil {
 		return err
@@ -52,19 +52,38 @@ func (p *svgParser) rect(a map[string]string) error {
 // roundRectPath appends a rectangle with elliptical corners of radii rx
 // and ry, as an elliptical arc each, to ops.
 func roundRectPath(ops []DrawOp, x, y, w, h, rx, ry float32) []DrawOp {
-	ops = append(ops, DrawOp{Kind: DrawMoveTo, X: x + rx, Y: y},
-		DrawOp{Kind: DrawLineTo, X: x + w - rx, Y: y})
-	ops = appendCorner(ops, x+w-rx, y+ry, rx, ry, -90, 0)
-	ops = append(ops, DrawOp{Kind: DrawLineTo, X: x + w, Y: y + h - ry})
-	ops = appendCorner(ops, x+w-rx, y+h-ry, rx, ry, 0, 90)
-	ops = append(ops, DrawOp{Kind: DrawLineTo, X: x + rx, Y: y + h})
-	ops = appendCorner(ops, x+rx, y+h-ry, rx, ry, 90, 180)
-	ops = append(ops, DrawOp{Kind: DrawLineTo, X: x, Y: y + ry})
-	ops = appendCorner(ops, x+rx, y+ry, rx, ry, 180, 270)
-	return append(ops, DrawOp{Kind: DrawClosePath})
+	kx, ky := quarterArcAlpha*float64(rx), quarterArcAlpha*float64(ry)
+	frx, fry := float64(rx), float64(ry)
+	x1, y1 := x+w, y+h
+	cxR, cxL := float64(x1-rx), float64(x+rx)
+	cyT, cyB := float64(y+ry), float64(y1-ry)
+	return append(ops,
+		DrawOp{Kind: DrawMoveTo, X: x + rx, Y: y},
+		DrawOp{Kind: DrawLineTo, X: x1 - rx, Y: y},
+		DrawOp{Kind: DrawCubicTo,
+			X1: float32(cxR + kx), Y1: float32(cyT - fry),
+			X2: float32(cxR + frx), Y2: float32(cyT - ky),
+			X: float32(cxR + frx), Y: float32(cyT)},
+		DrawOp{Kind: DrawLineTo, X: x1, Y: y1 - ry},
+		DrawOp{Kind: DrawCubicTo,
+			X1: float32(cxR + frx), Y1: float32(cyB + ky),
+			X2: float32(cxR + kx), Y2: float32(cyB + fry),
+			X: float32(cxR), Y: float32(cyB + fry)},
+		DrawOp{Kind: DrawLineTo, X: x + rx, Y: y1},
+		DrawOp{Kind: DrawCubicTo,
+			X1: float32(cxL - kx), Y1: float32(cyB + fry),
+			X2: float32(cxL - frx), Y2: float32(cyB + ky),
+			X: float32(cxL - frx), Y: float32(cyB)},
+		DrawOp{Kind: DrawLineTo, X: x, Y: y + ry},
+		DrawOp{Kind: DrawCubicTo,
+			X1: float32(cxL - frx), Y1: float32(cyT - ky),
+			X2: float32(cxL - kx), Y2: float32(cyT - fry),
+			X: float32(cxL), Y: float32(cyT - fry)},
+		DrawOp{Kind: DrawClosePath},
+	)
 }
 
-func (p *svgParser) circle(a map[string]string) error {
+func (p *svgParser) circle(a svgAttrList) error {
 	cx, err := p.length(a, "cx")
 	if err != nil {
 		return err
@@ -84,7 +103,7 @@ func (p *svgParser) circle(a map[string]string) error {
 	return nil
 }
 
-func (p *svgParser) ellipse(a map[string]string) error {
+func (p *svgParser) ellipse(a svgAttrList) error {
 	cx, err := p.length(a, "cx")
 	if err != nil {
 		return err
@@ -108,7 +127,7 @@ func (p *svgParser) ellipse(a map[string]string) error {
 	return nil
 }
 
-func (p *svgParser) line(a map[string]string) error {
+func (p *svgParser) line(a svgAttrList) error {
 	x1, err := p.length(a, "x1")
 	if err != nil {
 		return err
@@ -131,18 +150,46 @@ func (p *svgParser) line(a map[string]string) error {
 	return nil
 }
 
-func (p *svgParser) polygon(a map[string]string, closed bool) error {
-	values, err := svgNumbers(a["points"], -1)
-	if err != nil {
-		return fmt.Errorf("svg: points: %w", err)
-	}
-	if len(values) < 4 || len(values)%2 != 0 {
+func (p *svgParser) polygon(a svgAttrList, closed bool) error {
+	pts := a.get("points")
+	if pts == "" {
 		return nil
 	}
+	sc := svgScanner{s: pts}
+	before := len(p.local)
 	p.begin()
-	p.lop(DrawOp{Kind: DrawMoveTo, X: values[0], Y: values[1]})
-	for i := 2; i < len(values); i += 2 {
-		p.lop(DrawOp{Kind: DrawLineTo, X: values[i], Y: values[i+1]})
+	pairs := 0
+	for {
+		sc.skip()
+		if sc.eof() {
+			break
+		}
+		x, ok := sc.number()
+		if !ok {
+			p.local = p.local[:before]
+			return fmt.Errorf("svg: points: want -1 numbers in %q", pts)
+		}
+		sc.skip()
+		if sc.eof() {
+			// Odd number of coordinates: match prior behavior (ignore shape).
+			p.local = p.local[:before]
+			return nil
+		}
+		y, ok := sc.number()
+		if !ok {
+			p.local = p.local[:before]
+			return fmt.Errorf("svg: points: want -1 numbers in %q", pts)
+		}
+		if pairs == 0 {
+			p.lop(DrawOp{Kind: DrawMoveTo, X: x, Y: y})
+		} else {
+			p.lop(DrawOp{Kind: DrawLineTo, X: x, Y: y})
+		}
+		pairs++
+	}
+	if pairs < 2 {
+		p.local = p.local[:before]
+		return nil
 	}
 	if closed {
 		p.lop(DrawOp{Kind: DrawClosePath})

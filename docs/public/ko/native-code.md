@@ -14,7 +14,8 @@ order: 58
 | Linux | purego | `nsgo-natives.yaml`에 선언한 `.so` | `GtkWidget` |
 | Android | Java 클래스를 통해 | [`android.classes`](building/configuration.md#android-네이티브-클래스)의 Java | `View` 클래스 |
 | 웹 | `syscall/js`, 페이지의 호스트 모듈 | 호스트 모듈이 가져오는 JavaScript | DOM 요소 |
-| HarmonyOS, watchOS, 미니 프로그램, 터미널 | 순수 Go만 | — | — |
+| 터미널 | 순수 Go | — | `core.TerminalRenderer` |
+| HarmonyOS, watchOS, 미니 프로그램 | 순수 Go만 | — | — |
 
 이것들로 안 되는 것(특수한 매니페스트 항목 등)은 앱을 [직접 만든 네이티브 프로젝트](#앱을-감싸는-네이티브-프로젝트)에 넣습니다.
 
@@ -38,7 +39,7 @@ core.Native{
 }
 ```
 
-텍스트 필드처럼 자체 컨트롤이 키보드 포커스를 받는 컴포넌트는 `core.NativeFocuser`를 구현합니다. `Focusable`을 설정하면 Tab이 요소에 도달하고, `Focus`는 `core.NativeFocusForward`, `NativeFocusBackward`, `NativeFocusProgrammatic` 중 하나를 받아 자체 컨트롤에 포커스를 주었는지 반환합니다. 포커스가 컴포넌트의 뷰를 떠날 때까지 요소는 `OnFocus` 상태를 유지하고, 떠나면 `Blur`가 실행됩니다. 첫 번째와 마지막 컨트롤은 `NativeContext.FocusNext`와 `FocusPrevious`로 포커스를 넘깁니다. 현재는 macOS, Windows, Linux, iOS, Android가 지원합니다.
+텍스트 필드처럼 자체 컨트롤이 키보드 포커스를 받는 컴포넌트는 `core.NativeFocuser`를 구현합니다. `Focusable`을 설정하면 Tab이 요소에 도달하고, `Focus`는 `core.NativeFocusForward`, `NativeFocusBackward`, `NativeFocusProgrammatic` 중 하나를 받아 자체 컨트롤에 포커스를 주었는지 반환합니다. 포커스가 컴포넌트의 뷰를 떠날 때까지 요소는 `OnFocus` 상태를 유지하고, 떠나면 `Blur`가 실행됩니다. 첫 번째와 마지막 컨트롤은 `NativeContext.FocusNext`와 `FocusPrevious`로 포커스를 넘깁니다. macOS, Windows, Linux, iOS, Android, 웹, 터미널이 이를 라우팅합니다. tvOS는 Tab 순서 대신 UIKit의 리모컨 포커스 엔진(`UIFocusSystem`)이 포커스를 이동하므로 `NativeFocuser`와 `FocusNext`/`FocusPrevious`가 실행되지 않습니다. 리모컨이 요소 자체에 포커스를 두게 하려면 `Focusable`을 설정하고, 컴포넌트의 UIKit 하위 뷰가 직접 리모컨 포커스를 받아야 한다면 설정하지 마세요. HarmonyOS, watchOS, 미니 프로그램은 사용자 정의 네이티브 컴포넌트를 호스팅하지 않으며 `NativeFocuser`를 라우팅하지 않습니다.
 
 ### 창 핸들
 
@@ -173,9 +174,13 @@ android:
 el := js.Global().Get("document").Call("createElement", "input")
 ```
 
-### HarmonyOS, watchOS, 미니 프로그램, 터미널
+### 터미널
 
-순수 Go만 됩니다. 이 타깃들은 네이티브 컴포넌트나 라이브러리를 받지 않습니다.
+`nsgotui` 빌드 태그 아래에서 `nsgo.Component`로 터미널 컴포넌트를 등록합니다. 컴포넌트에 `core.TerminalRenderer`를 구현하거나 `View`에서 반환해 `Set`과 `Write`로 `*core.TerminalGrid`에 셀을 그립니다. `nsgo/` 아래 이름은 예약되어 있습니다. `core.NativeFocuser`를 구현하고 `Focusable`을 설정하면 Tab 포커스에 참여하고 `NativeContext.FocusNext`와 `FocusPrevious`로 포커스를 넘길 수 있습니다.
+
+### HarmonyOS, watchOS, 미니 프로그램
+
+순수 Go만 됩니다. 이 타깃들은 사용자 정의 네이티브 컴포넌트나 라이브러리를 받지 않으므로 `core.NativeFocuser`와 `NativeContext.FocusNext`/`FocusPrevious`가 적용되지 않습니다(미니 프로그램은 `Native.OnError`로 `errors.ErrUnsupported`를 보고하며, HarmonyOS의 사전 빌드된 ArkTS 호스트는 기본 제공 `core.TabBar`만 렌더링합니다).
 
 ## 앱을 감싸는 네이티브 프로젝트
 

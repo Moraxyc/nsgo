@@ -87,7 +87,9 @@ type Node struct {
 	Label     string `json:"label,omitempty"`
 	Text      string `json:"text,omitempty"`
 	// Clipped is whether Text is the first of a longer text, ending in an ellipsis.
-	Clipped  bool       `json:"clipped,omitempty"`
+	Clipped bool `json:"clipped,omitempty"`
+	// Masked is whether the view is a masked input, whose Text is driver.MaskedText's bullets.
+	Masked   bool       `json:"masked,omitempty"`
 	Selector string     `json:"selector,omitempty"`
 	Bounds   [4]float32 `json:"bounds"`
 	Hidden   bool       `json:"hidden,omitempty"`
@@ -149,10 +151,12 @@ type Computation struct {
 
 // Step is what the user did, as a test step: Press, Type or Clear on the view Selector names, Type with Text, or ScrollTo with the Offset a scroll view came to.
 type Step struct {
-	Action   string     `json:"action"`
-	Selector string     `json:"selector"`
-	Text     string     `json:"text,omitempty"`
-	Offset   [2]float32 `json:"offset,omitempty"`
+	Action   string `json:"action"`
+	Selector string `json:"selector"`
+	Text     string `json:"text,omitempty"`
+	// Masked is whether a Type went to a masked input, which leaves Text empty.
+	Masked bool       `json:"masked,omitempty"`
+	Offset [2]float32 `json:"offset,omitempty"`
 }
 
 // registered is a surface core registered, and whether DevTools pages list it.

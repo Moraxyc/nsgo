@@ -1,6 +1,7 @@
 package richeditor
 
 import (
+	"math"
 	"time"
 	"unicode"
 
@@ -45,6 +46,8 @@ type handleDrag struct {
 	// top is where the content box was in the surface at grant, as the editor
 	// and the page around it scroll text under the finger.
 	top core.Points
+	// moved says the drag changed the selection.
+	moved bool
 }
 
 type menuKind uint8
@@ -70,7 +73,7 @@ type touchState struct {
 	hasSweep  bool
 	sweepFrom int
 	sweepTo   int
-	// dragged says the touch now ending dragged a handle: the platform may report it as a tap of the content where it went down.
+	// dragged says the touch now ending was a handle's: the platform may report it as a tap of the content where it went down.
 	dragged bool
 	// pressPage is where on the page the long press that armed the sweep is held.
 	pressPage  core.Point
@@ -496,6 +499,28 @@ func (v *rv) handleAt(edge handleEdge) (Rect2, bool) {
 	return handleBox(edge, caret), true
 }
 
+// handleUnder is the handle a finger that landed at page on edge's takes: the other one where the two overlap, as around a short word, and its middle is nearer.
+func (v *rv) handleUnder(edge handleEdge, page core.Point) handleEdge {
+	other := edgeStart
+	if edge == edgeStart {
+		other = edgeEnd
+	}
+	origin, ok := v.content.Bounds()
+	mine, ok1 := v.handleAt(edge)
+	its, ok2 := v.handleAt(other)
+	at := core.Point{X: page.X - origin.Origin.X, Y: page.Y - origin.Origin.Y}
+	if !ok || !ok1 || !ok2 || !rectContains(its, at, 0) {
+		return edge
+	}
+	from := func(r Rect2) float64 {
+		return math.Hypot(r.X+r.Width/2-float64(at.X), r.Y+r.Height/2-float64(at.Y))
+	}
+	if from(its) < from(mine) {
+		return other
+	}
+	return edge
+}
+
 func (v *rv) beginHandleDrag(edge handleEdge, page core.Point) {
 	from, to, ok := v.touchRange()
 	if !ok {
@@ -583,10 +608,27 @@ func (v *rv) handleDragTo(page core.Point) {
 	}
 	v.touch.hasRange, v.touch.from, v.touch.to = true, from, to
 	v.s.Dispatch(st.Tr().SetSelection(sel).ScrollIntoView())
+	drag.moved = true
 	v.touch.drag = &drag
 	caret, hasCaret := v.caretAt(v.s.State().Selection.Head())
 	v.showLoupe(page, caret, hasCaret)
 	v.bumpTouch()
+}
+
+// liftHandle ends the touch of a handle at page. One that dragged nothing is a tap of the text under the handle, as the last of a triple tap on a word its handles cover.
+func (v *rv) liftHandle(page core.Point) {
+	drag := v.touch.drag
+	origin, ok := v.content.Bounds()
+	if drag == nil || drag.moved || !ok || !nearPoint(drag.origin, page, sweepSlop) {
+		v.endHandleDrag()
+		return
+	}
+	v.touch.drag = nil
+	v.hideLoupe()
+	v.bumpTouch()
+	v.touch.dragged = false
+	v.tap(core.Point{X: page.X - origin.Origin.X, Y: page.Y - origin.Origin.Y}, page, core.Modifiers{}, 1)
+	v.touch.dragged = true
 }
 
 func (v *rv) endHandleDrag() {
@@ -663,7 +705,7 @@ func (v *rv) closeEditMenu() {
 	v.sinkRef.CloseEditMenu()
 }
 
-// editAction runs an action chosen from the system's touch edit menu.
+// editAction runs an action from the system's edit menu or undo manager.
 func (v *rv) editAction(act core.EditAction) {
 	v.touch.menu = editMenuState{kind: menuClosed}
 	switch act {
@@ -671,6 +713,14 @@ func (v *rv) editAction(act core.EditAction) {
 		v.copy()
 	case core.EditCut:
 		v.cut()
+	case core.EditUndo:
+		if v.s.Editable() {
+			v.s.Run(Undo)
+		}
+	case core.EditRedo:
+		if v.s.Editable() {
+			v.s.Run(Redo)
+		}
 	case core.EditSelectAll:
 		v.s.Run(SelectAll)
 		v.takeTouchSelection()
@@ -762,9 +812,9 @@ func (v *rv) handleView(cx *core.Scope, edge handleEdge) core.Node {
 		Responder: &core.Responder{
 			Claims:      []core.TouchClaim{{Ask: func(core.ResponderEvent) bool { return at.GetUntracked().ok }}},
 			Keep:        true,
-			OnGrant:     func(e core.ResponderEvent) { v.beginHandleDrag(edge, e.PagePosition) },
+			OnGrant:     func(e core.ResponderEvent) { v.beginHandleDrag(v.handleUnder(edge, e.PagePosition), e.PagePosition) },
 			OnMove:      func(e core.ResponderEvent) { v.handleDragTo(e.PagePosition) },
-			OnRelease:   func(core.ResponderEvent) { v.endHandleDrag() },
+			OnRelease:   func(e core.ResponderEvent) { v.liftHandle(e.PagePosition) },
 			OnTerminate: func(core.ResponderEvent) { v.endHandleDrag() },
 		},
 		Children: kids,

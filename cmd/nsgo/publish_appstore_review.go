@@ -7,6 +7,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -63,12 +64,14 @@ type resolvedReviewConfig struct {
 }
 
 type appStoreReviewOptions struct {
+	whatsNew repeatableStringFlag
 	listings string
 	platform string
 	version  string
 	build    string
 	dryRun   bool
 	cancel   bool
+	resubmit bool
 
 	// Injectable API client for testing.
 	client *appStoreClient
@@ -78,10 +81,12 @@ func publishAppStoreReview(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("publish review", flag.ExitOnError)
 	var o appStoreReviewOptions
 	fs.StringVar(&o.listings, "listings", "", "the store listings `directory` holding listing.yaml and review.yaml (default: nsgo.yaml's store.dir, else store)")
+	fs.Var(&o.whatsNew, "whats-new", "set What's New from a UTF-8 `locale=file` for an existing update localization (repeatable, skipped on initial release)")
 	fs.StringVar(&o.platform, "platform", "", "the App Store Connect `platform`: ios, macos, tvos or visionos (default: listing.yaml's app_store.platform, else ios)")
 	fs.StringVar(&o.version, "version", "", "the App Store Connect app `version` string (default: listing.yaml's app_store.version, else nsgo.yaml's version)")
 	fs.StringVar(&o.build, "build", "", "the processed build `number` to attach (default: nsgo.yaml's build_number, else version)")
 	fs.BoolVar(&o.dryRun, "dry-run", false, "check readiness and print what would be attached, set and submitted without writing")
+	fs.BoolVar(&o.resubmit, "resubmit", false, "resolve the sole rejected review item and resubmit the same attached -build")
 	fs.BoolVar(&o.cancel, "cancel", false, "withdraw an App Store review submission that is still waiting for review")
 	if err := parseCommand(fs, args, 1); err != nil {
 		return err
@@ -90,10 +95,16 @@ func publishAppStoreReview(ctx context.Context, args []string) error {
 }
 
 func publishAppStoreReviewWithOptions(ctx context.Context, o appStoreReviewOptions, path string) error {
+	if o.resubmit && (o.cancel || strings.TrimSpace(o.build) == "") {
+		return errors.New("publish review: -resubmit requires -build and cannot be combined with -cancel")
+	}
 	if o.cancel && strings.TrimSpace(o.build) != "" {
 		return errors.New("publish review: -cancel cannot be combined with -build")
 	}
 
+	if o.cancel && len(o.whatsNew) > 0 {
+		return errors.New("publish review: -cancel cannot be combined with -whats-new")
+	}
 	var p *project
 	baseDir := path
 	if baseDir == "" {
@@ -187,6 +198,10 @@ func publishAppStoreReviewWithOptions(ctx context.Context, o appStoreReviewOptio
 		return cancelAppStoreReviewSubmission(ctx, client, openSub, draftSub, label, version, platform, o.dryRun)
 	}
 
+	if o.resubmit && (openSub == nil || openSub.ID == "" || openSub.State != "UNRESOLVED_ISSUES" || draftSub != nil) {
+		return errors.New("publish review: -resubmit requires one unresolved submission for this version")
+	}
+
 	// Report and change nothing if this version is already waiting for or in review.
 	if openSub != nil && (openSub.State == "WAITING_FOR_REVIEW" || openSub.State == "IN_REVIEW") {
 		done("App Store version %s %s (%s) is already %s (submission %s); nothing changed", label, version, platform, openSub.State, openSub.ID)
@@ -194,20 +209,36 @@ func publishAppStoreReviewWithOptions(ctx context.Context, o appStoreReviewOptio
 	}
 	verState := ver.effectiveState()
 	if verState == "WAITING_FOR_REVIEW" || verState == "IN_REVIEW" {
+		if o.resubmit {
+			return errors.New("publish review: version is already under review")
+		}
 		done("App Store version %s %s (%s) is already %s; nothing changed", label, version, platform, verState)
 		return nil
 	}
 	if openSub != nil && openSub.State == "CANCELING" {
 		return fmt.Errorf("publish review: submission %s for %s %s is currently canceling; wait until cancellation completes before resubmitting", openSub.ID, label, version)
 	}
-	if openSub != nil && openSub.State == "UNRESOLVED_ISSUES" {
-		return fmt.Errorf("publish review: submission %s for %s %s has unresolved issues; resolve them in App Store Connect or run nsgo publish review -cancel first", openSub.ID, label, version)
+	if !o.resubmit && openSub != nil && openSub.State == "UNRESOLVED_ISSUES" {
+		return fmt.Errorf("publish review: submission %s for %s %s has unresolved issues; after correcting the issue use -resubmit -build B for the same binary or run nsgo publish review -cancel first", openSub.ID, label, version)
 	}
 
 	// Phase 2: Read-only readiness inspection (zero writes).
 	attachedBuild, err := client.getVersionBuild(ctx, ver.ID)
 	if err != nil {
 		return err
+	}
+	var correction ascResource
+	if o.resubmit {
+		if attachedBuild == nil || attachedBuild.Version != targetBuildNumber || attachedBuild.ID == "" || attachedBuild.ProcessingState != "VALID" {
+			return errors.New("publish review: -resubmit requires the exact valid build already attached to this version")
+		}
+		correction, err = client.correctionItem(ctx, openSub.ID, ver.ID)
+		if err != nil {
+			return err
+		}
+		if !slices.Contains([]string{"REJECTED", "METADATA_REJECTED", "PREPARE_FOR_SUBMISSION", "READY_FOR_REVIEW"}, verState) || (verState == "READY_FOR_REVIEW") != (correction.Attributes["state"] == "READY_FOR_REVIEW") {
+			return fmt.Errorf("publish review: cannot resubmit version in state %s", verState)
+		}
 	}
 	var targetBuild *ascBuild
 	if targetBuildNumber != "" {
@@ -235,6 +266,9 @@ func publishAppStoreReviewWithOptions(ctx context.Context, o appStoreReviewOptio
 	if err != nil {
 		return err
 	}
+	if o.resubmit && correction.Attributes["state"] == "READY_FOR_REVIEW" {
+		review = nil
+	}
 	effectiveDetail := mergeReviewDetails(existingDetail, review)
 
 	localizations, err := client.listVersionLocalizationsFull(ctx, ver.ID)
@@ -255,12 +289,18 @@ func publishAppStoreReviewWithOptions(ctx context.Context, o appStoreReviewOptio
 		return err
 	}
 
+	changes, err := planReviewNotes(o.whatsNew, localizations, isUpdate)
+	if err != nil {
+		return err
+	}
+
 	ageRating, err := client.getAgeRatingDeclaration(ctx, appID, ver.ID)
 	if err != nil {
 		return err
 	}
 
 	missing := checkAppStoreReadiness(appStoreReadinessInput{
+		resuming:          o.resubmit && correction.Attributes["state"] == "READY_FOR_REVIEW",
 		version:           ver,
 		targetBuildNumber: targetBuildNumber,
 		build:             targetBuild,
@@ -279,9 +319,15 @@ func publishAppStoreReviewWithOptions(ctx context.Context, o appStoreReviewOptio
 	needAttachBuild := attachedBuild == nil || attachedBuild.ID != targetBuild.ID
 	needReleaseUpdate := releaseType != "" && (ver.ReleaseType != releaseType || (releaseType == "SCHEDULED" && ver.EarliestReleaseDate != earliestReleaseDate))
 	needReviewWrite := review != nil
+	if o.resubmit && needReleaseUpdate {
+		return errors.New("publish review: -resubmit cannot change release settings")
+	}
 
 	// Phase 3: Dry run (zero writes; never prints demo account password).
 	if o.dryRun {
+		for _, loc := range changes {
+			note("dry-run: would update What's New for %s", loc.Locale)
+		}
 		if needAttachBuild {
 			note("dry-run: would attach build %s (%s) to version %s (%s)", targetBuild.Version, targetBuild.ID, version, ver.ID)
 		} else {
@@ -313,7 +359,9 @@ func publishAppStoreReviewWithOptions(ctx context.Context, o appStoreReviewOptio
 				note("dry-run: would upload %d App Review attachment(s): %s", len(review.Attachments), strings.Join(names, ", "))
 			}
 		}
-		if draftSub != nil {
+		if o.resubmit {
+			note("dry-run: would resubmit %s with the same build %s and review item %s", openSub.ID, targetBuild.Version, correction.ID)
+		} else if draftSub != nil {
 			note("dry-run: would submit existing draft review submission %s for %s %s (%s)", draftSub.ID, label, version, platform)
 		} else {
 			note("dry-run: would create and submit review submission for %s %s (%s)", label, version, platform)
@@ -323,11 +371,23 @@ func publishAppStoreReviewWithOptions(ctx context.Context, o appStoreReviewOptio
 	}
 
 	// Phase 4: Apply changes and submit for review.
+	if o.resubmit {
+		if err := client.verifyCorrection(ctx, openSub.ID, ver.ID, targetBuild.ID, correction); err != nil {
+			return err
+		}
+	}
 	if needAttachBuild {
 		if err := client.attachBuildToVersion(ctx, ver.ID, targetBuild.ID); err != nil {
 			return err
 		}
 		event("attached build %s (%s) to version %s", targetBuild.Version, targetBuild.ID, version)
+	}
+
+	for _, loc := range changes {
+		body := ascSingleResponse{Data: ascResource{ID: loc.ID, Type: "appStoreVersionLocalizations", Attributes: map[string]any{"whatsNew": loc.WhatsNew}}}
+		if err := client.doJSON(ctx, http.MethodPatch, "/v1/appStoreVersionLocalizations/"+url.PathEscape(loc.ID), body, nil); err != nil {
+			return fmt.Errorf("publish review: update What's New for %s: %w", loc.Locale, err)
+		}
 	}
 
 	if needReleaseUpdate {
@@ -343,13 +403,24 @@ func publishAppStoreReviewWithOptions(ctx context.Context, o appStoreReviewOptio
 			return redactAppStoreSecret(err, review.DemoAccountPassword)
 		}
 		if len(review.Attachments) > 0 {
-			if err := client.replaceReviewAttachments(ctx, detailID, review.Attachments); err != nil {
+			upload := client.replaceReviewAttachments
+			if o.resubmit {
+				upload = client.addCorrectionEvidence
+			}
+			if err := upload(ctx, detailID, review.Attachments); err != nil {
 				return err
 			}
 		}
 		event("wrote App Review details (%s)", detailID)
 	}
 
+	if o.resubmit {
+		if err := client.resubmitCorrection(ctx, openSub.ID, ver.ID, targetBuild.ID, correction); err != nil {
+			return err
+		}
+		done("resubmitted %s %s (%s) for App Review (submission %s)", label, version, platform, openSub.ID)
+		return nil
+	}
 	subID, err := client.submitVersionForReview(ctx, appID, platform, ver.ID, draftSub)
 	if err != nil {
 		return err
@@ -635,6 +706,48 @@ type ascVersionLocalization struct {
 	Keywords    string
 	SupportURL  string
 	WhatsNew    string
+}
+
+// Apply proposed notes to the in-memory readiness check before changing the store.
+func planReviewNotes(specs []string, localizations []ascVersionLocalization, isUpdate bool) ([]ascVersionLocalization, error) {
+	var changes []ascVersionLocalization
+	seen := map[string]bool{}
+	for _, spec := range specs {
+		locale, file, ok := strings.Cut(spec, "=")
+		if !ok || !validAppStoreLocales[locale] || file == "" || seen[locale] {
+			return nil, fmt.Errorf("publish review: -whats-new requires unique App Store locale=file pairs, got locale %q", locale)
+		}
+		seen[locale] = true
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return nil, fmt.Errorf("publish review: -whats-new: %w", err)
+		}
+		notes := strings.TrimSpace(string(data))
+		if notes == "" || !utf8.Valid(data) || utf8.RuneCountInString(notes) > appStoreReleaseNotesMax {
+			return nil, fmt.Errorf("publish review: -whats-new for %s must contain 1–%d UTF-8 characters", locale, appStoreReleaseNotesMax)
+		}
+		if !isUpdate {
+			continue
+		}
+		var match *ascVersionLocalization
+		for i := range localizations {
+			if localizations[i].Locale != locale {
+				continue
+			}
+			if match != nil {
+				return nil, fmt.Errorf("publish review: duplicate localization for %s", locale)
+			}
+			match = &localizations[i]
+		}
+		if match == nil || match.ID == "" {
+			return nil, fmt.Errorf("publish review: missing existing localization for %s", locale)
+		}
+		if match.WhatsNew != notes {
+			match.WhatsNew = notes
+			changes = append(changes, *match)
+		}
+	}
+	return changes, nil
 }
 
 type ascReviewSubmission struct {
@@ -1064,6 +1177,76 @@ func (c *appStoreClient) findSubmissionVersionItem(ctx context.Context, submissi
 	return "", nil
 }
 
+// A correction must never resolve other items in the same submission.
+func (c *appStoreClient) correctionItem(ctx context.Context, submission, version string) (ascResource, error) {
+	var list ascListResponse
+	if err := c.doJSON(ctx, http.MethodGet, "/v1/reviewSubmissions/"+url.PathEscape(submission)+"/items?include=appStoreVersion&limit=2", nil, &list); err != nil {
+		return ascResource{}, err
+	}
+	if len(list.Data) != 1 || list.Links.Next != "" {
+		return ascResource{}, errors.New("publish review: expected exactly one submission item")
+	}
+	item := list.Data[0]
+	var ref struct{ ID, Type string }
+	state, _ := item.Attributes["state"].(string)
+	if item.ID == "" || item.Type != "reviewSubmissionItems" || json.Unmarshal(item.Relationships["appStoreVersion"].Data, &ref) != nil || ref.ID != version || ref.Type != "appStoreVersions" || (state != "REJECTED" && state != "READY_FOR_REVIEW") {
+		return ascResource{}, errors.New("publish review: expected the rejected or resolved item for this app version")
+	}
+	return item, nil
+}
+
+func (c *appStoreClient) verifyCorrection(ctx context.Context, submission, version, build string, item ascResource) error {
+	var sub ascSingleResponse
+	if err := c.doJSON(ctx, http.MethodGet, "/v1/reviewSubmissions/"+url.PathEscape(submission), nil, &sub); err != nil {
+		return err
+	}
+	if sub.Data.ID != submission || sub.Data.Attributes["state"] != "UNRESOLVED_ISSUES" {
+		return errors.New("publish review: submission state changed during correction")
+	}
+	current, err := c.correctionItem(ctx, submission, version)
+	if err != nil {
+		return err
+	}
+	b, err := c.getVersionBuild(ctx, version)
+	if err != nil {
+		return err
+	}
+	if current.ID != item.ID || current.Attributes["state"] != item.Attributes["state"] || b == nil || b.ID != build || b.Expired || b.ProcessingState != "VALID" {
+		return errors.New("publish review: the item or attached build changed during correction")
+	}
+	return nil
+}
+
+func (c *appStoreClient) resubmitCorrection(ctx context.Context, submission, version, build string, item ascResource) error {
+	if item.Attributes["state"] == "REJECTED" {
+		if err := c.verifyCorrection(ctx, submission, version, build, item); err != nil {
+			return err
+		}
+		body := ascSingleResponse{Data: ascResource{Type: "reviewSubmissionItems", ID: item.ID, Attributes: map[string]any{"resolved": true}}}
+		var reply ascSingleResponse
+		if err := c.doJSON(ctx, http.MethodPatch, "/v1/reviewSubmissionItems/"+url.PathEscape(item.ID), body, &reply); err != nil {
+			return err
+		}
+		if reply.Data.ID != item.ID || reply.Data.Type != item.Type || reply.Data.Attributes["state"] != "READY_FOR_REVIEW" {
+			return errors.New("publish review: resolution not confirmed, check status before retrying")
+		}
+		item = reply.Data
+	}
+	if err := c.verifyCorrection(ctx, submission, version, build, item); err != nil {
+		return err
+	}
+	body := ascSingleResponse{Data: ascResource{Type: "reviewSubmissions", ID: submission, Attributes: map[string]any{"submitted": true}}}
+	var reply ascSingleResponse
+	if err := c.doJSON(ctx, http.MethodPatch, "/v1/reviewSubmissions/"+url.PathEscape(submission), body, &reply); err != nil {
+		return err
+	}
+	state, _ := reply.Data.Attributes["state"].(string)
+	if reply.Data.ID != submission || reply.Data.Type != "reviewSubmissions" || (state != "WAITING_FOR_REVIEW" && state != "IN_REVIEW") {
+		return errors.New("publish review: resubmission not confirmed, check status before retrying")
+	}
+	return nil
+}
+
 func (c *appStoreClient) attachBuildToVersion(ctx context.Context, versionID, buildID string) error {
 	body := map[string]any{
 		"data": map[string]string{
@@ -1135,6 +1318,53 @@ func (c *appStoreClient) upsertReviewDetail(ctx context.Context, versionID strin
 		return "", err
 	}
 	return created.Data.ID, nil
+}
+
+// Corrections retain prior evidence. Do not resolve until Apple confirms delivery.
+func (c *appStoreClient) addCorrectionEvidence(ctx context.Context, detail string, files []string) error {
+	path := "/v1/appStoreReviewDetails/" + url.PathEscape(detail) + "/appStoreReviewAttachments"
+	for _, file := range files {
+		sum, err := fileMD5Hex(file)
+		if err != nil {
+			return err
+		}
+		name := filepath.Base(file)
+		id := ""
+		for {
+			existing, err := c.listAll(ctx, path)
+			if err != nil {
+				return err
+			}
+			confirmed := false
+			for _, asset := range existing {
+				if id != "" && asset.ID != id {
+					continue
+				}
+				if id == "" && ascResAttrString(asset, "fileName") != name {
+					continue
+				}
+				delivery, _ := asset.Attributes["assetDeliveryState"].(map[string]any)
+				if delivery["state"] != "COMPLETE" || !strings.EqualFold(ascResAttrString(asset, "sourceFileChecksum"), sum) {
+					return fmt.Errorf("publish review: %s is not complete or has a different checksum; check delivery or choose a new filename", name)
+				}
+				confirmed = true
+			}
+			if confirmed {
+				break
+			}
+			if id != "" {
+				return fmt.Errorf("publish review: %s delivery not confirmed, retry once processing completes", name)
+			}
+			id, err = c.uploadMediaAsset(ctx, "appStoreReviewAttachments", "/v1/appStoreReviewAttachments", "appStoreReviewDetail", "appStoreReviewDetails", detail, file, "")
+			if err != nil {
+				return err
+			}
+			if id == "" {
+				return fmt.Errorf("publish review: missing attachment ID for %s", name)
+			}
+		}
+	}
+	return nil
 }
 
 func (c *appStoreClient) replaceReviewAttachments(ctx context.Context, reviewDetailID string, files []string) error {
@@ -1263,6 +1493,7 @@ func mergeReviewDetails(existing *ascReviewDetail, cfg *resolvedReviewConfig) *a
 }
 
 type appStoreReadinessInput struct {
+	resuming          bool
 	version           *ascAppStoreVersion
 	targetBuildNumber string
 	build             *ascBuild
@@ -1327,7 +1558,7 @@ func checkAppStoreReadiness(in appStoreReadinessInput) []string {
 	var missing []string
 
 	// 1. Version state must be editable.
-	if state := in.version.effectiveState(); state != "" && !slices.Contains(editableAppStoreVersionStates, state) {
+	if state := in.version.effectiveState(); state != "" && !(in.resuming && state == "READY_FOR_REVIEW") && !slices.Contains(editableAppStoreVersionStates, state) {
 		missing = append(missing, fmt.Sprintf("version state: version %s is in non-editable state %s", in.version.VersionString, state))
 	}
 

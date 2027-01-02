@@ -24,6 +24,7 @@ func TestLinuxAutomationEndToEnd(t *testing.T) {
 	if os.Getenv("NSGO_AUTOMATION_E2E") == "" {
 		t.Skip("set NSGO_AUTOMATION_E2E=1 in a Linux desktop session or under xvfb-run")
 	}
+	keyOnNSGo(t, "")
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatal(err)

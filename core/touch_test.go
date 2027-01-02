@@ -1184,3 +1184,74 @@ func TestTouchPassiveProps(t *testing.T) {
 		}
 	}
 }
+
+func TestResponderCancelPressFreshSequenceAndMultiTouch(t *testing.T) {
+	var log []string
+	h := newHost(t, Size{Width: 400, Height: 200}, func(*Scope) Node {
+		return View{
+			TestID:  "game",
+			Style:   Style{Width: Pt(400), Height: Pt(200)},
+			OnPress: func(PressEvent) { log = append(log, "game-press") },
+			Responder: &Responder{Claims: []TouchClaim{
+				{Ask: func(ev ResponderEvent) bool { return ev.Position.X < 100 }},
+			}},
+			Children: []Node{View{
+				TestID:  "menu",
+				Style:   Style{Position: Absolute, Top: Pt(0), Right: Pt(0), Width: Pt(50), Height: Pt(50)},
+				OnPress: func(PressEvent) { log = append(log, "menu-press") },
+			}},
+		}
+	})
+	h.commit()
+	game, menu := h.find("game"), h.find("menu")
+
+	// A second finger's dropped press while the responder is held does not clear cancellation.
+	h.tree.Dispatch(driver.Event{Kind: driver.EventTouch, Phase: GestureBegan,
+		Touches: []Touch{{ID: 1, PagePosition: Point{X: 50, Y: 100}, Changed: true}}})
+	h.tree.Dispatch(driver.Event{Kind: driver.EventPressDown, ID: game.id})
+	h.tree.Dispatch(driver.Event{Kind: driver.EventTouch, Phase: GestureBegan,
+		Touches: []Touch{
+			{ID: 1, PagePosition: Point{X: 50, Y: 100}, Changed: false},
+			{ID: 2, PagePosition: Point{X: 375, Y: 25}, Changed: true},
+		}})
+	h.tree.Dispatch(driver.Event{Kind: driver.EventPressDown, ID: menu.id})
+	h.tree.Dispatch(driver.Event{Kind: driver.EventTouch, Phase: GestureEnded,
+		Touches: []Touch{
+			{ID: 1, PagePosition: Point{X: 50, Y: 100}, Changed: false},
+			{ID: 2, PagePosition: Point{X: 375, Y: 25}, Changed: true},
+		}})
+	h.tree.Dispatch(driver.Event{Kind: driver.EventPressUp, ID: menu.id})
+	h.tree.Dispatch(driver.Event{Kind: driver.EventPress, ID: menu.id})
+	h.tree.Dispatch(driver.Event{Kind: driver.EventTouch, Phase: GestureEnded,
+		Touches: []Touch{{ID: 1, PagePosition: Point{X: 50, Y: 100}, Changed: true}}})
+	h.tree.Dispatch(driver.Event{Kind: driver.EventPressUp, ID: game.id})
+	h.tree.Dispatch(driver.Event{Kind: driver.EventPress, ID: game.id})
+	if len(log) != 0 {
+		t.Fatalf("cancelled claim delivered presses: %v", log)
+	}
+
+	// A fresh press immediately after the cancelled gesture runs normally.
+	h.tree.Dispatch(driver.Event{Kind: driver.EventPressDown, ID: menu.id})
+	h.tree.Dispatch(driver.Event{Kind: driver.EventPressUp, ID: menu.id})
+	h.tree.Dispatch(driver.Event{Kind: driver.EventPress, ID: menu.id})
+	if !slices.Equal(log, []string{"menu-press"}) {
+		t.Fatalf("fresh press after cancel: log = %v, want [menu-press]", log)
+	}
+
+	// If the platform loses the end of a claimed touch sequence, a new all-changed
+	// GestureBegan clears the stale cancellation before terminating the responder.
+	log = nil
+	h.tree.Dispatch(driver.Event{Kind: driver.EventTouch, Phase: GestureBegan,
+		Touches: []Touch{{ID: 3, PagePosition: Point{X: 50, Y: 100}, Changed: true}}})
+	// Lost GestureEnded for finger 3; new touch starts outside the claimed region.
+	h.tree.Dispatch(driver.Event{Kind: driver.EventTouch, Phase: GestureBegan,
+		Touches: []Touch{{ID: 4, PagePosition: Point{X: 375, Y: 25}, Changed: true}}})
+	h.tree.Dispatch(driver.Event{Kind: driver.EventPressDown, ID: menu.id})
+	h.tree.Dispatch(driver.Event{Kind: driver.EventTouch, Phase: GestureEnded,
+		Touches: []Touch{{ID: 4, PagePosition: Point{X: 375, Y: 25}, Changed: true}}})
+	h.tree.Dispatch(driver.Event{Kind: driver.EventPressUp, ID: menu.id})
+	h.tree.Dispatch(driver.Event{Kind: driver.EventPress, ID: menu.id})
+	if !slices.Equal(log, []string{"menu-press"}) {
+		t.Fatalf("press after lost-end touch sequence: log = %v, want [menu-press]", log)
+	}
+}

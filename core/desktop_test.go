@@ -924,6 +924,67 @@ func TestIdleTimeAnswersOnceAndReportsUnsupported(t *testing.T) {
 	}
 }
 
+func TestWatchIdleHearsThePlatformUntilStopped(t *testing.T) {
+	h := newHost(t, Size{Width: 100, Height: 100}, func(*Scope) Node { return View{} })
+	watches := func() []driver.MountItem {
+		var out []driver.MountItem
+		for _, it := range h.commit().Items {
+			if it.Kind == driver.ItemWatchIdle {
+				out = append(out, it)
+			}
+		}
+		return out
+	}
+	// A platform that gives the idle time has nothing of its own to say.
+	for _, env := range []Environment{{OS: OSMacOS, CanReadIdleTime: true}, {OS: OSLinux}, {OS: OSLinux, CanWatchIdle: true, Simulated: true}} {
+		h.tree.SetEnvironment(env)
+		if _, ok := h.root.WatchIdle(time.Minute, func(bool) {}); ok || len(watches()) != 0 {
+			t.Fatalf("environment %+v watched", env)
+		}
+		if got := Untracked(h.root, h.root.CanWatchIdle); got != env.CanReadIdleTime {
+			t.Fatalf("environment %+v: CanWatchIdle = %v", env, got)
+		}
+	}
+	h.tree.SetEnvironment(Environment{OS: OSLinux, CanWatchIdle: true})
+	if !Untracked(h.root, h.root.CanWatchIdle) || Untracked(h.root, h.root.CanReadIdleTime) {
+		t.Fatal("a platform that only watches does not say so")
+	}
+	restricted := h.root.Child()
+	restricted.Run(func() {
+		restricted.ProvideAccess(allows(func(req AccessRequest) bool { return req.Permission != AccessIdleTime }))
+		if _, ok := restricted.WatchIdle(time.Minute, func(bool) {}); ok || Untracked(restricted, restricted.CanWatchIdle) {
+			t.Fatal("a scope without AccessIdleTime watches")
+		}
+	})
+	var changes []bool
+	child := h.root.Child()
+	child.Run(func() {
+		if _, ok := child.WatchIdle(5*time.Minute, func(idle bool) { changes = append(changes, idle) }); !ok {
+			t.Fatal("the platform's watch did not start")
+		}
+	})
+	started := watches()
+	if len(started) != 1 || !started[0].On || started[0].Time != 5*time.Minute {
+		t.Fatalf("started %+v", started)
+	}
+	id := started[0].Count
+	for _, idle := range []bool{true, false} {
+		h.tree.Dispatch(driver.Event{Kind: driver.EventIdleWatch, Count: id, Finished: idle})
+	}
+	h.tree.Dispatch(driver.Event{Kind: driver.EventIdleWatch, Count: id + 1, Finished: true})
+	if !slices.Equal(changes, []bool{true, false}) {
+		t.Fatalf("changes = %v, want [true false]", changes)
+	}
+	child.Dispose()
+	if ended := watches(); len(ended) != 1 || ended[0].On || ended[0].Count != id {
+		t.Fatalf("disposal sent %+v", ended)
+	}
+	h.tree.Dispatch(driver.Event{Kind: driver.EventIdleWatch, Count: id, Finished: true})
+	if len(changes) != 2 {
+		t.Fatal("a disposed watch still hears the platform")
+	}
+}
+
 func TestWatchPointerLifecycleAndSharedHook(t *testing.T) {
 	h := newHost(t, Size{Width: 100, Height: 100}, func(*Scope) Node { return View{} })
 	h.tree.SetEnvironment(Environment{OS: OSMacOS, CanWatchPointer: true})

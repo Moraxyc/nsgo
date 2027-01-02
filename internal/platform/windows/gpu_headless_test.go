@@ -13,10 +13,10 @@ import (
 	"github.com/nsgo-dev/nsgo/internal/platform/gputest"
 )
 
-// d3d11Host makes Direct3D 11 devices of one driver type, where headlessHost prefers OpenGL and refuses WARP.
+// d3d11Host makes Direct3D 11 devices of one driver type, whatever adapter is asked for, where headlessHost prefers OpenGL on hardware.
 type d3d11Host struct{ driverType uintptr }
 
-func (h d3d11Host) NewGPUHeadless(cfg driver.GPUViewConfig, width, height int, emit func(*driver.GPUEvent)) (driver.GPUHeadless, error) {
+func (h d3d11Host) NewGPUHeadless(cfg driver.GPUViewConfig, width, height int, _ bool, emit func(*driver.GPUEvent)) (driver.GPUHeadless, error) {
 	d3d, err := createD3D(h.driverType)
 	if err != nil {
 		return nil, err
@@ -95,7 +95,7 @@ func TestD3D11HeadlessHardwareAdapter(t *testing.T) {
 		if r != nil {
 			defer r.Close()
 		}
-		if createErr != nil || (desc.vendorID == 0x1414 && desc.deviceID == 0x008c) || d3dCompile.Find() != nil {
+		if createErr != nil || desc.isWARP() || d3dCompile.Find() != nil {
 			if r != nil || !errors.Is(err, gpu.ErrUnsupported) {
 				t.Fatalf("NewHardwareRenderer without a usable hardware adapter: renderer created = %t, error = %v; want ErrUnsupported", r != nil, err)
 			}

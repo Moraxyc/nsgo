@@ -9,6 +9,61 @@ import (
 	"github.com/nsgo-dev/nsgo/internal/platform/apple"
 )
 
+var classDocumentUndo objc.Class
+
+// A custom editor's native field holds a moving window. Undoing an edit
+// recorded in a different window could replace unrelated text or use a
+// range outside the field. Give UIKit the document's history instead.
+func documentUndoMethods() []objc.MethodDef {
+	if onTV() {
+		return nil
+	}
+	owner := func(manager objc.ID, action driver.EditAction) *input {
+		in := inputOf(manager)
+		if in == nil || !in.focused || in.fs.Config.DocumentHistory()&action == 0 {
+			return nil
+		}
+		return in
+	}
+	perform := func(action driver.EditAction) func(objc.ID, objc.SEL) {
+		return func(self objc.ID, _ objc.SEL) {
+			if in := owner(self, action); in != nil {
+				in.closeEditMenu()
+				in.commitComposition()
+				in.fs.Dispatch(driver.Event{Kind: driver.EventEditAction, ID: in.fs.ID, Count: uint32(action)})
+			}
+		}
+	}
+	classDocumentUndo = register("NsgoDocumentUndoManager", apple.Class("NSUndoManager"), nil, []objc.MethodDef{
+		{Cmd: sel("canUndo"), Fn: func(self objc.ID, _ objc.SEL) bool { return owner(self, driver.EditUndo) != nil }},
+		{Cmd: sel("canRedo"), Fn: func(self objc.ID, _ objc.SEL) bool { return owner(self, driver.EditRedo) != nil }},
+		{Cmd: sel("undo"), Fn: perform(driver.EditUndo)},
+		{Cmd: sel("undoNestedGroup"), Fn: perform(driver.EditUndo)},
+		{Cmd: sel("redo"), Fn: perform(driver.EditRedo)},
+	})
+	return []objc.MethodDef{{Cmd: sel("undoManager"), Fn: func(self objc.ID, cmd objc.SEL) objc.ID {
+		in := inputOf(self)
+		if in == nil || !in.fs.Config.ReportHistory {
+			return apple.SendSuper[objc.ID](self, cmd)
+		}
+		if in.undo == 0 {
+			in.undo = objc.ID(classDocumentUndo).Send(selNew)
+			// Only the document records steps, never edits of its temporary window.
+			in.undo.Send(sel("disableUndoRegistration"))
+			views[in.undo] = views[self]
+		}
+		return in.undo
+	}}}
+}
+
+func (in *input) dropUndo() {
+	if in.undo != 0 {
+		delete(views, in.undo)
+		in.undo.Send(selRelease)
+		in.undo = 0
+	}
+}
+
 // An input that asks for its context menus (EventContextMenu) has them in
 // place of UIKit's edit menu, from iOS 16: as a long press, a tap on the
 // selection or a pointer's secondary click asks the editor's delegate for

@@ -13,6 +13,13 @@ func TestAndroidNativePackagedView(t *testing.T) {
 	if os.Getenv("NSGO_ANDROID_E2E") != "1" {
 		t.Skip("set NSGO_ANDROID_E2E=1 to run tests on an Android device")
 	}
+	t.Run("classes", testAndroidPackagedClasses)
+	t.Run("shared_engine", testAndroidSharedEngine)
+	t.Run("process_services", testAndroidProcessServices)
+}
+
+// testAndroidPackagedClasses shows a view of an app's android.classes.
+func testAndroidPackagedClasses(t *testing.T) {
 	ctx := t.Context()
 	d, err := adbDevice(ctx, os.Getenv("NSGO_ANDROID_DEVICE"))
 	if err != nil {
@@ -25,6 +32,7 @@ func TestAndroidNativePackagedView(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	keyOnNSGo(t, "android/arm64", "examples/android-native")
 	p, err := load(filepath.Join("..", "..", "examples", "android-native"))
 	if err != nil {
 		t.Fatal(err)

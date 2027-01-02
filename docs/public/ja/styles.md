@@ -111,4 +111,4 @@ core.HStack(row,
 
 ## カーソル
 
-押せる要素のポインタは変えず、プラットフォームの矢印のままにしてください。`Style.Cursor` は矢印では表せないもの、たとえば `core.CursorText` や `core.CursorColResize` のためのものです。`Style.CursorImage` はデスクトップと Web でカスタム画像を使います。
+押せる要素のポインタは変えず、プラットフォームの矢印のままにしてください。`Style.Cursor` は矢印では表せないもの、たとえば `core.CursorText` や `core.CursorColResize` のためのものです。`Style.CursorImage` はデスクトップと Web でカスタム画像を使い、高密度ディスプレイには `Image2x` と `Image3x` を指定できます。アニメーション PNG、GIF、WebP は、アプリがアクティブで、ポインタがそのビューの上にある間だけ再生されます。

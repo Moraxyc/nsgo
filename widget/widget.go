@@ -14,7 +14,7 @@
 //		}},
 //	})
 //
-// A kind whose parameters nsgo.yaml lists lets the user pick, as they add or edit a widget, one of the options the app sets with SetOptions for each, and shows the timeline UpdateConfigured gives that configuration.
+// A kind whose parameters nsgo.yaml lists lets the user pick, as they add or edit a widget, one of the options the app sets with SetOptions for each, and shows the timeline UpdateConfigured gives that configuration. Placements reports which configurations the user's widgets have.
 //
 // Apple extensions draw the views with SwiftUI and Android providers with the Java runtime, running none of the app's Go code: a widget shows what the app wrote last, until it writes again, and a tap outside its Buttons opens the app. Update can be called from any goroutine, before nsgo.Run too. Elsewhere than macOS, iOS and Android, and in an app not built with its widgets, it reports why it cannot show them. Like microphone, the package reaches the system directly and stands apart from the engine.
 //
@@ -60,8 +60,11 @@ type Entry struct {
 	Families map[Family]View
 	// Background fills the widget behind its view, past the margins the
 	// system keeps around the view: a Rectangle of a color, or an Image
-	// that covers. Without one, the widget has the system's background.
-	Background View
+	// that covers. FamilyBackgrounds gives each family its own background
+	// in place of Background. Without one, the widget has the system's
+	// background.
+	Background        View
+	FamilyBackgrounds map[Family]View
 	// URL opens with the app when the widget is tapped; without it, a tap
 	// only opens the app.
 	URL string

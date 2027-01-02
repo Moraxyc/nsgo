@@ -78,6 +78,7 @@ const (
 	Scroll     = "scroll"
 	Drag       = "drag"
 	Hover      = "hover"
+	SelectTab  = "select_tab"
 	Menu       = "menu"
 	Alert      = "alert"
 	Wait       = "wait"
@@ -103,7 +104,7 @@ var Params = map[string]func() any{
 	Find: func() any { return &FindParams{} }, Press: func() any { return &PressParams{} },
 	Type: func() any { return &TypeParams{} }, Key: func() any { return &KeyParams{} },
 	Scroll: func() any { return &ScrollParams{} }, Drag: func() any { return &DragParams{} },
-	Hover: func() any { return &HoverParams{} }, Menu: func() any { return &MenuParams{} },
+	Hover: func() any { return &HoverParams{} }, SelectTab: func() any { return &SelectTabParams{} }, Menu: func() any { return &MenuParams{} },
 	Alert: func() any { return &AlertParams{} }, Wait: func() any { return &WaitParams{} },
 	Screenshot: func() any { return &ScreenshotParams{} },
 	Status:     func() any { return &StatusParams{} }, Logs: func() any { return &LogsParams{} },
@@ -183,6 +184,14 @@ type DragParams struct {
 type HoverParams struct {
 	Window   uint32 `json:"window,omitempty" jsonschema:"a window ID as windows lists it; the newest window by default"`
 	Selector string `json:"selector" jsonschema:"an nsgotest selector: id:<test ID>, label:<label>, text:<text>, role:<role> <name>, view:<ref> (a ref snapshot printed), a >> b looks inside a, and >> nth=<i> keeps one match"`
+	Snapshot bool   `json:"snapshot,omitempty" jsonschema:"answer with the window's snapshot after the step"`
+}
+
+// SelectTabParams choose a tab of the system's tab bar.
+type SelectTabParams struct {
+	Window   uint32 `json:"window,omitempty" jsonschema:"a window ID as windows lists it; the newest window by default"`
+	Selector string `json:"selector" jsonschema:"the tab bar, as id:<test ID> or view:<ref> (a ref snapshot printed)"`
+	Index    int    `json:"index" jsonschema:"the tab's place in the bar, from 0, as snapshot prints it"`
 	Snapshot bool   `json:"snapshot,omitempty" jsonschema:"answer with the window's snapshot after the step"`
 }
 

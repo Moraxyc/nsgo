@@ -41,20 +41,38 @@ func TintPremultiplied(pix []byte, layout Layout, color driver.Color) {
 	r := uint32((color >> 24) & 0xff)
 	g := uint32((color >> 16) & 0xff)
 	b := uint32((color >> 8) & 0xff)
-	for i := 0; i+3 < len(pix); i += 4 {
-		a := uint32(pix[i+3])
+	n := len(pix) &^ 3
+	pix = pix[:n]
+	if layout == BGRA {
+		for i := 0; i < n; i += 4 {
+			p := pix[i : i+4 : i+4]
+			a := uint32(p[3])
+			if a == 0 {
+				p[0], p[1], p[2] = 0, 0, 0
+				continue
+			}
+			tb := b*a + 127
+			tg := g*a + 127
+			tr := r*a + 127
+			p[0] = byte((tb + 1 + (tb >> 8)) >> 8)
+			p[1] = byte((tg + 1 + (tg >> 8)) >> 8)
+			p[2] = byte((tr + 1 + (tr >> 8)) >> 8)
+		}
+		return
+	}
+	for i := 0; i < n; i += 4 {
+		p := pix[i : i+4 : i+4]
+		a := uint32(p[3])
 		if a == 0 {
-			pix[i], pix[i+1], pix[i+2] = 0, 0, 0
+			p[0], p[1], p[2] = 0, 0, 0
 			continue
 		}
-		pr := byte((r*a + 127) / 255)
-		pg := byte((g*a + 127) / 255)
-		pb := byte((b*a + 127) / 255)
-		if layout == BGRA {
-			pix[i], pix[i+1], pix[i+2] = pb, pg, pr
-		} else {
-			pix[i], pix[i+1], pix[i+2] = pr, pg, pb
-		}
+		tr := r*a + 127
+		tg := g*a + 127
+		tb := b*a + 127
+		p[0] = byte((tr + 1 + (tr >> 8)) >> 8)
+		p[1] = byte((tg + 1 + (tg >> 8)) >> 8)
+		p[2] = byte((tb + 1 + (tb >> 8)) >> 8)
 	}
 }
 
@@ -64,23 +82,43 @@ func EncodePNG(pix []byte, width, height int, layout Layout) ([]byte, error) {
 		return nil, errors.New("imagedecode: invalid bitmap for PNG")
 	}
 	img := image.NewNRGBA(image.Rect(0, 0, width, height))
-	for i := 0; i < width*height*4; i += 4 {
-		a := pix[i+3]
-		if a == 0 {
-			continue
+	n := width * height * 4
+	dst := img.Pix[:n]
+	src := pix[:n]
+	if layout == BGRA {
+		for i := 0; i < n; i += 4 {
+			s := src[i : i+4 : i+4]
+			a := s[3]
+			if a == 0 {
+				continue
+			}
+			b, g, r := s[0], s[1], s[2]
+			if a < 255 {
+				e := unpremulLUT[a]
+				r = byte(min((uint64(r)*e.mul+e.bias)>>24, 255))
+				g = byte(min((uint64(g)*e.mul+e.bias)>>24, 255))
+				b = byte(min((uint64(b)*e.mul+e.bias)>>24, 255))
+			}
+			d := dst[i : i+4 : i+4]
+			d[0], d[1], d[2], d[3] = r, g, b, a
 		}
-		var r, g, b byte
-		if layout == BGRA {
-			b, g, r = pix[i], pix[i+1], pix[i+2]
-		} else {
-			r, g, b = pix[i], pix[i+1], pix[i+2]
+	} else {
+		for i := 0; i < n; i += 4 {
+			s := src[i : i+4 : i+4]
+			a := s[3]
+			if a == 0 {
+				continue
+			}
+			r, g, b := s[0], s[1], s[2]
+			if a < 255 {
+				e := unpremulLUT[a]
+				r = byte(min((uint64(r)*e.mul+e.bias)>>24, 255))
+				g = byte(min((uint64(g)*e.mul+e.bias)>>24, 255))
+				b = byte(min((uint64(b)*e.mul+e.bias)>>24, 255))
+			}
+			d := dst[i : i+4 : i+4]
+			d[0], d[1], d[2], d[3] = r, g, b, a
 		}
-		if a < 255 {
-			r = byte(min(255, (uint32(r)*255+uint32(a)/2)/uint32(a)))
-			g = byte(min(255, (uint32(g)*255+uint32(a)/2)/uint32(a)))
-			b = byte(min(255, (uint32(b)*255+uint32(a)/2)/uint32(a)))
-		}
-		img.Pix[i], img.Pix[i+1], img.Pix[i+2], img.Pix[i+3] = r, g, b, a
 	}
 	var buf bytes.Buffer
 	if err := png.Encode(&buf, img); err != nil {

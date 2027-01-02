@@ -2,8 +2,11 @@ package editor
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
+	"unicode"
 	"unicode/utf16"
 
 	"github.com/nsgo-dev/nsgo/base/internal/syntax"
@@ -12,21 +15,34 @@ import (
 )
 
 func TestSearchMatcherParity(t *testing.T) {
+	// Verify that U+017F (ſ) and U+212A (K) are the only non-ASCII runes whose
+	// Unicode SimpleFold orbit intersects ASCII.
+	for r := rune(0x80); r <= unicode.MaxRune; r++ {
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			if f < 0x80 && r != '\u017f' && r != '\u212a' {
+				t.Fatalf("unexpected non-ASCII rune %U folds to ASCII %U", r, f)
+			}
+		}
+	}
+
 	doc := strings.Join([]string{
 		"func handleItem(name string) bool {",
 		"\treturn strings.ToLower(name) == \"needle_13\" // NEEDLE_13",
 		"a.b a.c a. d (return) return_val _return",
 		"Kelvin kelvin ſimple simple needle_99",
+		"// 中文注释 — NEEDLE_13 ✓ 中文return中文 (return) a.b",
 		"aaaa aab aaaa",
 	}, "\n")
 	r := newRope(doc)
 	queries := []Search{
 		{Query: "needle_13"},
 		{Query: "needle_13", CaseSensitive: true},
+		{Query: "strings.ToLower"},
 		{Query: "strings.ToLower", CaseSensitive: true},
 		{Query: "return", WholeWord: true},
 		{Query: "return", WholeWord: true, CaseSensitive: true},
 		{Query: "a.", WholeWord: true},
+		{Query: "a."},
 		{Query: "kelvin"},
 		{Query: "simple"},
 		{Query: "aa"},
@@ -54,6 +70,32 @@ func TestSearchMatcherParity(t *testing.T) {
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("query %+v:\n got=%v\nwant=%v", q, got, want)
 		}
+	}
+
+	// Non-matching searches allocate zero objects on Unicode lines without
+	// foldable K/S runes, and for queries without K/S even when K/ſ appear.
+	reMissNoKS, err := compile(Search{Query: "needle_999"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if allocs := testing.AllocsPerRun(50, func() {
+		if m := findAll(r, reMissNoKS, nil); len(m) != 0 {
+			t.Fatalf("expected 0 matches, got %d", len(m))
+		}
+	}); allocs != 0 {
+		t.Fatalf("non-matching search (no K/S) allocated %.2f times, want 0", allocs)
+	}
+	rUnicode := newRope("// 中文注释 — 测试 ✓\nfunc item() string { return \"ok\" }\n")
+	reMissKS, err := compile(Search{Query: "absent_token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if allocs := testing.AllocsPerRun(50, func() {
+		if m := findAll(rUnicode, reMissKS, nil); len(m) != 0 {
+			t.Fatalf("expected 0 matches, got %d", len(m))
+		}
+	}); allocs != 0 {
+		t.Fatalf("non-matching Unicode search allocated %.2f times, want 0", allocs)
 	}
 }
 
@@ -141,5 +183,80 @@ func TestRowSpansFastPathWithTabsAndFold(t *testing.T) {
 	app.Settle()
 	if len(fspans) == 0 || fspans[len(fspans)-1].Content != " ⋯ " {
 		t.Fatalf("folded rowSpans(0) = %+v, want trailing fold placeholder", fspans)
+	}
+}
+
+func TestLiveFindHighlightPoolingAndBufferReuse(t *testing.T) {
+	doc := buildGoFile(2500)
+	matchColor := core.RGBA(0xfbbf24, 0.25)
+	curColor := core.RGBA(0xfbbf24, 0.55)
+	altMatchColor := core.RGBA(0x38bdf8, 0.3)
+
+	var q *core.Signal[Search]
+	var altTheme *core.Signal[bool]
+	ref := &Ref{}
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		q = core.NewSignal(cx, Search{})
+		altTheme = core.NewSignal(cx, false)
+		return Editor{
+			Ref:            ref,
+			DefaultValue:   doc,
+			Search:         q.Get,
+			NoHighlighting: true,
+			StylesFunc: func() Styles {
+				bg := matchColor
+				if altTheme.Get() {
+					bg = altMatchColor
+				}
+				return Styles{
+					SearchMatch:        core.Style{Background: bg},
+					CurrentSearchMatch: core.Style{Background: curColor},
+				}
+			},
+			Style: core.Style{Width: core.Pt(600), Height: core.Pt(360)},
+		}
+	}, nsgotest.Size(600, 360))
+	app.Settle()
+
+	queries := []string{"e", "re", "return", "needle_13", "zzz_no_match", "return", ""}
+	for _, term := range queries {
+		app.Post(func() { q.Set(Search{Query: term}) })
+		app.Settle()
+		if term != "" {
+			app.WaitUntil(5*time.Second, func() bool {
+				return ref.e != nil && ref.e.searchComplete
+			})
+			app.Settle()
+		}
+		var wantMatches []span
+		if term != "" {
+			re, err := compile(Search{Query: term})
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantMatches = findAll(ref.e.st.r(), re, nil)
+		}
+		if !slices.Equal(ref.e.matches, wantMatches) {
+			t.Fatalf("query %q: matches len=%d, want %d", term, len(ref.e.matches), len(wantMatches))
+		}
+		wantRects := len(ref.e.matchRects())
+		gotViews := len(findViewsByBg(app.Find("id:editor-text"), matchColor))
+		if gotViews != wantRects {
+			t.Fatalf("query %q: mounted visible match views=%d, want %d", term, gotViews, wantRects)
+		}
+	}
+
+	// Verify theme update invalidates cached merged CurrentSearchMatch style.
+	app.Post(func() { q.Set(Search{Query: "return"}) })
+	app.Settle()
+	app.WaitUntil(5*time.Second, func() bool { return ref.e.searchComplete })
+	app.Settle()
+	app.Post(func() { altTheme.Set(true) })
+	app.Settle()
+	if got := len(findViewsByBg(app.Find("id:editor-text"), altMatchColor)); got == 0 {
+		t.Fatal("expected updated theme match color on pooled highlight views")
+	}
+	if got := len(findViewsByBg(app.Find("id:editor-text"), matchColor)); got != 0 {
+		t.Fatalf("expected 0 stale match color views after theme update, got %d", got)
 	}
 }

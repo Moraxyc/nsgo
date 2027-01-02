@@ -537,17 +537,27 @@ func (t *tabBar) displayScale() float64 {
 // svgTabBarImage rasterizes d into a 24-point template UIImage at scale so
 // UITabBar tints it for selected and idle states just like an SF Symbol.
 func svgTabBarImage(d *driver.Drawing, scale float64) objc.ID {
-	cg := apple.RasterizeDrawing(d, tabBarIconPoints, tabBarIconPoints, scale)
+	return drawingImage(d, tabBarIconPoints, scale, uiImageRenderingModeAlwaysTemplate)
+}
+
+// drawingImage rasterizes d into a UIImage points square at scale, in a rendering mode of UIImage's, or returns 0 when it draws nothing.
+func drawingImage(d *driver.Drawing, points, scale float64, mode int) objc.ID {
+	cg := apple.RasterizeDrawing(d, points, points, scale)
 	if cg == 0 {
 		return 0
 	}
 	defer apple.Release(cg)
+	return cgUIImage(cg, scale, mode)
+}
+
+// cgUIImage returns cg as a UIImage of scale pixels a point in a rendering mode of UIImage's, or 0.
+func cgUIImage(cg uintptr, scale float64, mode int) objc.ID {
 	img := objc.ID(apple.Class("UIImage")).Send(sel("imageWithCGImage:scale:orientation:"),
 		cg, scale, uiImageOrientationUp)
 	if img == 0 {
 		return 0
 	}
-	return img.Send(sel("imageWithRenderingMode:"), uiImageRenderingModeAlwaysTemplate)
+	return img.Send(sel("imageWithRenderingMode:"), mode)
 }
 
 // tabItemImage returns spec's icon: a template image the bar tints, or one drawn

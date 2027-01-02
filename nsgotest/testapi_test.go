@@ -258,9 +258,9 @@ func TestSpansAreFoundByTestIDBeforeText(t *testing.T) {
 	}
 }
 
-// Shift+F10 opens a focused field's context menu on Windows and Linux, as their fields do, at the field's bottom-start corner; macOS has no such key.
-func TestShiftF10OpensAFocusedFieldsContextMenu(t *testing.T) {
-	for system, want := range map[core.OS]int{core.OSWindows: 1, core.OSLinux: 1, core.OSMacOS: 0} {
+// Shift+F10 on Windows and Linux and Control+Return on macOS open a focused field's context menu, as their fields do, at the field's bottom-start corner.
+func TestKeyOpensAFocusedFieldsContextMenu(t *testing.T) {
+	for system, keys := range map[core.OS][2]string{core.OSWindows: {"shift+f10", "ctrl+enter"}, core.OSLinux: {"shift+f10", "ctrl+enter"}, core.OSMacOS: {"ctrl+enter", "shift+f10"}} {
 		t.Run(string(system), func(t *testing.T) {
 			var menus []core.ContextMenuEvent
 			app := Start(t, func(*core.Scope) core.Node {
@@ -268,16 +268,18 @@ func TestShiftF10OpensAFocusedFieldsContextMenu(t *testing.T) {
 					OnContextMenu: func(e core.ContextMenuEvent) { menus = append(menus, e) }}}}
 			}, Environment(driver.Environment{OS: system, Idiom: core.IdiomDesktop}))
 			app.Focus("id:field")
-			app.Key("shift+f10")
-			if len(menus) != want {
-				t.Fatalf("Shift+F10 opened %d context menus, want %d", len(menus), want)
+			app.Key(keys[0])
+			if len(menus) != 1 {
+				t.Fatalf("%s opened %d context menus, want 1", keys[0], len(menus))
 			}
-			if want == 1 && (menus[0].Position != core.Point{Y: 30} || !menus[0].Modifiers.Shift) {
-				t.Errorf("the menu opened with %+v, want at the field's bottom-start with Shift", menus[0])
+			if e := menus[0]; e.Position != (core.Point{Y: 30}) || !e.Modifiers.Shift && !e.Modifiers.Control {
+				t.Errorf("the menu opened with %+v, want at the field's bottom-start with the key's modifier", e)
 			}
-			app.Key("f10")
-			if len(menus) != want {
-				t.Errorf("F10 alone opened a context menu")
+			for _, key := range []string{"f10", "enter", keys[1]} {
+				app.Key(key)
+				if len(menus) != 1 {
+					t.Errorf("%s opened a context menu", key)
+				}
 			}
 		})
 	}

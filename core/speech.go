@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
@@ -31,6 +32,14 @@ const (
 )
 
 func (e SpeechError) Error() string { return "nsgo: speech: " + string(e) }
+
+// Unwrap lets SpeechUnavailable match errors.ErrUnsupported via errors.Is.
+func (e SpeechError) Unwrap() error {
+	if e == SpeechUnavailable {
+		return errors.ErrUnsupported
+	}
+	return nil
+}
 
 // SpeechOptions are a speech session's, as NSH's Speech.start takes them.
 type SpeechOptions struct {

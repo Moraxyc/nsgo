@@ -298,6 +298,84 @@ func TestLiveSurfaceAlertsMenusAndScreenshot(t *testing.T) {
 		t.Fatal("duplicate Answer succeeded")
 	}
 
+	// AnswerInput types into an editable modal, enforces Required, and refuses
+	// alerts whose mini-program modal shows no field (plain, Secure, >2 actions).
+	m.mount(&driver.MountBatch{Items: []driver.MountItem{
+		{Kind: driver.ItemAlert, Payload: &driver.AlertConfig{
+			ID:      8,
+			Title:   "Plain",
+			Actions: []driver.AlertAction{{Label: "OK"}},
+		}},
+		{Kind: driver.ItemAlert, Payload: &driver.AlertConfig{
+			ID:      9,
+			Title:   "Rename",
+			Input:   &driver.AlertInput{Value: "Trip", Placeholder: "Name", Required: true},
+			Actions: []driver.AlertAction{{Label: "Cancel", Role: driver.AlertCancel}, {Label: "Save"}},
+		}},
+		{Kind: driver.ItemAlert, Payload: &driver.AlertConfig{
+			ID:      10,
+			Title:   "Keep",
+			Input:   &driver.AlertInput{Value: "Trip", Required: true},
+			Actions: []driver.AlertAction{{Label: "Cancel", Role: driver.AlertCancel}, {Label: "Save"}},
+		}},
+		{Kind: driver.ItemAlert, Payload: &driver.AlertConfig{
+			ID:      11,
+			Title:   "Unlock",
+			Input:   &driver.AlertInput{Value: "hunter2", Required: true, Secure: true},
+			Actions: []driver.AlertAction{{Label: "Cancel", Role: driver.AlertCancel}, {Label: "Unlock"}},
+		}},
+		{Kind: driver.ItemAlert, Payload: &driver.AlertConfig{
+			ID:    12,
+			Title: "Many",
+			Input: &driver.AlertInput{Value: "Trip"},
+			Actions: []driver.AlertAction{
+				{Label: "Cancel", Role: driver.AlertCancel},
+				{Label: "Copy"},
+				{Label: "Save"},
+			},
+		}},
+	}})
+	if err := s.AnswerInput(8, 0, "hi"); err == nil {
+		t.Fatal("AnswerInput on plain alert succeeded")
+	}
+	if err := s.AnswerInput(9, 1, ""); err == nil {
+		t.Fatal("AnswerInput allowed non-cancel button with empty required field")
+	}
+	h.events = nil
+	if err := s.AnswerInput(9, 1, "Holiday"); err != nil {
+		t.Fatalf("AnswerInput(9): %v", err)
+	}
+	if err := s.Answer(10, 0); err != nil {
+		t.Fatalf("Answer(10): %v", err)
+	}
+	if err := s.AnswerInput(11, 1, "pw"); err == nil {
+		t.Fatal("AnswerInput on Secure alert succeeded")
+	}
+	if err := s.Answer(11, 1); err != nil {
+		t.Fatalf("Answer(11): %v", err)
+	}
+	if err := s.AnswerInput(12, 2, "x"); err == nil {
+		t.Fatal("AnswerInput on >2-action alert succeeded")
+	}
+	if err := s.Answer(12, 2); err != nil {
+		t.Fatalf("Answer(12): %v", err)
+	}
+	if len(h.events) != 4 {
+		t.Fatalf("alert input events = %+v, want 4", h.events)
+	}
+	if ev := h.events[0]; ev.Count != 9 || ev.Index != 1 || ev.Text != "Holiday" || !ev.Finished {
+		t.Fatalf("events[0] = %+v, want alert 9 Holiday finished=true", ev)
+	}
+	if ev := h.events[1]; ev.Count != 10 || ev.Index != 0 || ev.Text != "Trip" || !ev.Finished {
+		t.Fatalf("events[1] = %+v, want alert 10 Trip finished=true", ev)
+	}
+	if ev := h.events[2]; ev.Count != 11 || ev.Index != 1 || ev.Text != "" || ev.Finished {
+		t.Fatalf("events[2] = %+v, want secure alert 11 unfinished", ev)
+	}
+	if ev := h.events[3]; ev.Count != 12 || ev.Index != 2 || ev.Text != "" || ev.Finished {
+		t.Fatalf("events[3] = %+v, want >2-action alert 12 unfinished", ev)
+	}
+
 	// Menus and IME composition report unsupported sentinel errors.
 	if !errors.Is(s.ChooseMenu(1), testhost.ErrNoMenu) || !errors.Is(s.ChooseDockMenu(1), testhost.ErrNoMenu) || !errors.Is(s.ChoosePopup(1), testhost.ErrNoMenu) {
 		t.Fatal("menus did not report ErrNoMenu")

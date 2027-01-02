@@ -17,9 +17,12 @@ type ToggleButton struct {
 	Icon      func() *core.SVG
 	Label     string
 	LabelFunc func() string
-	On        func() bool
-	OnChange  func(on bool)
-	Disabled  func() bool
+	// KeyShortcuts tells assistive technology which keys press it, as core.View's; it binds none.
+	KeyShortcuts     string
+	KeyShortcutsFunc func() string
+	On               func() bool
+	OnChange         func(on bool)
+	Disabled         func() bool
 	// OnFocusIn and OnFocusOut are base.Toggle's.
 	OnFocusIn, OnFocusOut func()
 	TestID                string
@@ -84,7 +87,7 @@ func (b ToggleButton) Render(_ *core.Scope) core.Node {
 		}
 		return toggleOffFace
 	}
-	return base.Toggle{Label: label, LabelFunc: labelFunc, TestID: b.TestID, OnFocusIn: b.OnFocusIn, OnFocusOut: b.OnFocusOut, Pressed: b.On, Disabled: b.Disabled, OnChange: b.OnChange,
+	return base.Toggle{Label: label, LabelFunc: labelFunc, KeyShortcuts: b.KeyShortcuts, KeyShortcutsFunc: b.KeyShortcutsFunc, TestID: b.TestID, OnFocusIn: b.OnFocusIn, OnFocusOut: b.OnFocusOut, Pressed: b.On, Disabled: b.Disabled, OnChange: b.OnChange,
 		Style:    core.Style{Group: "button", CornerRadius: RadiusControl, FocusVisible: FocusRing(2), Disabled: Dimmed()},
 		Children: []core.Node{core.View{Style: baseFace, StyleFunc: face, Children: children}}}
 }

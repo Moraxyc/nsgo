@@ -266,3 +266,74 @@ func TestLinuxPackagesSelection(t *testing.T) {
 		t.Errorf("linux.packages [appimage] selection = %v", p.Linux.Packages)
 	}
 }
+
+func TestDebInstallsAnAppArmorProfileForWebViews(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		features *coreFeatureUsage
+		schemes  []string
+		want     map[string]string
+	}{
+		{"web views", &coreFeatureUsage{webView: true}, nil, map[string]string{"postinst": "apparmor_parser --replace", "prerm": "apparmor_parser --remove"}},
+		{"web views and URL schemes", &coreFeatureUsage{webView: true}, []string{"app"}, map[string]string{"postinst": "apparmor_parser --replace", "prerm": "apparmor_parser --remove", "postrm": "update-desktop-database"}},
+		{"no web views", &coreFeatureUsage{}, []string{"app"}, map[string]string{"postinst": "update-desktop-database", "postrm": "update-desktop-database"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &project{Name: "My {App}", ID: "dev.nsgo.test.apparmor", Version: "1.0.0", URLSchemes: tc.schemes}
+			p.coreFeatures = tc.features
+			deb, err := debPackage(p, nil, "amd64")
+			if err != nil {
+				t.Fatal(err)
+			}
+			scripts := map[string]string{}
+			for name, data := range debMember(t, deb, "control.tar.gz") {
+				if name != "control" && name != "md5sums" {
+					scripts[name] = data
+				}
+			}
+			for name, want := range tc.want {
+				if !strings.HasPrefix(scripts[name], "#!/bin/sh\nset -e\n") || !strings.Contains(scripts[name], want) {
+					t.Errorf("%s is %q, want a script with %q", name, scripts[name], want)
+				}
+				delete(scripts, name)
+			}
+			if len(scripts) > 0 {
+				t.Errorf("unexpected scripts %q", scripts)
+			}
+			profile, installed := debMember(t, deb, "data.tar.gz")["etc/apparmor.d/dev.nsgo.test.apparmor"]
+			if installed != tc.features.webView {
+				t.Fatalf("profile installed = %t, want %t", installed, tc.features.webView)
+			}
+			if path := `"/opt/` + p.packageSlug() + `/My \{App\}"`; installed && (!strings.Contains(profile, "profile dev.nsgo.test.apparmor "+path+" flags=(unconfined) {\n  userns,\n") || strings.Count(profile, ",\n") != 2) {
+				t.Errorf("profile grants more than userns, or not to %s:\n%s", path, profile)
+			}
+		})
+	}
+}
+
+// debMember returns the files of a Debian package's tar member by path.
+func debMember(t *testing.T, deb []byte, member string) map[string]string {
+	t.Helper()
+	gz, err := gzip.NewReader(bytes.NewReader(arMembers(t, deb)[member]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gz.Close()
+	files := map[string]string{}
+	for archive := tar.NewReader(gz); ; {
+		h, err := archive.Next()
+		if err == io.EOF {
+			return files
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		if h.Typeflag != tar.TypeReg {
+			continue
+		}
+		data, err := io.ReadAll(archive)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[strings.TrimPrefix(h.Name, "./")] = string(data)
+	}
+}

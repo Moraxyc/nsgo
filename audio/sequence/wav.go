@@ -1,7 +1,6 @@
 package sequence
 
 import (
-	"bufio"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -168,8 +167,10 @@ func waveFormat(data []byte) (waveFile, error) {
 
 type waveReader struct {
 	file           waveFile
+	src            io.Reader
 	closer         io.Closer
-	input          *bufio.Reader
+	buf            [4096]byte
+	off, end       int
 	previous, next [2]float32
 	read, left     int64
 	phase, rate    int64
@@ -183,7 +184,7 @@ func newWaveReader(r io.ReadSeekCloser, file waveFile, rate int, frames, start i
 	if _, err := r.Seek(file.data+at*int64(file.bytes*file.channels), io.SeekStart); err != nil {
 		return nil, err
 	}
-	w := &waveReader{file: file, closer: r, input: bufio.NewReader(r), read: at, left: frames - start, rate: int64(rate), phase: phase}
+	w := &waveReader{file: file, src: r, closer: r, read: at, left: frames - start, rate: int64(rate), phase: phase}
 	if err := w.advance(); err != nil {
 		return nil, err
 	}
@@ -193,64 +194,263 @@ func newWaveReader(r io.ReadSeekCloser, file waveFile, rate int, frames, start i
 	return w, nil
 }
 
+func (w *waveReader) readBytes(need int) ([]byte, error) {
+	if w.end-w.off >= need {
+		p := w.buf[w.off : w.off+need]
+		w.off += need
+		return p, nil
+	}
+	rem := copy(w.buf[:], w.buf[w.off:w.end])
+	w.off, w.end = 0, rem
+	for w.end < need {
+		n, err := w.src.Read(w.buf[w.end:])
+		w.end += n
+		if err != nil {
+			if w.end >= need {
+				break
+			}
+			if errors.Is(err, io.EOF) {
+				return nil, io.ErrUnexpectedEOF
+			}
+			return nil, err
+		}
+	}
+	p := w.buf[:need]
+	w.off = need
+	return p, nil
+}
+
+func (w *waveReader) decodeFrame(raw []byte) (left, right float32) {
+	switch w.file.bytes {
+	case 2:
+		const inv16 = 1.0 / 32768.0
+		left = float32(int16(binary.LittleEndian.Uint16(raw))) * inv16
+		if w.file.channels == 1 {
+			return left, left
+		}
+		return left, float32(int16(binary.LittleEndian.Uint16(raw[2:]))) * inv16
+	case 1:
+		const inv8 = 1.0 / 128.0
+		left = float32(int(raw[0])-128) * inv8
+		if w.file.channels == 1 {
+			return left, left
+		}
+		return left, float32(int(raw[1])-128) * inv8
+	case 3:
+		const inv32 = 1.0 / (1 << 31)
+		v0 := int32(raw[0])<<8 | int32(raw[1])<<16 | int32(raw[2])<<24
+		left = float32(v0) * inv32
+		if w.file.channels == 1 {
+			return left, left
+		}
+		v1 := int32(raw[3])<<8 | int32(raw[4])<<16 | int32(raw[5])<<24
+		return left, float32(v1) * inv32
+	default: // 4
+		bits0 := binary.LittleEndian.Uint32(raw)
+		if w.file.float {
+			left = math.Float32frombits(bits0)
+			if w.file.channels == 1 {
+				return left, left
+			}
+			return left, math.Float32frombits(binary.LittleEndian.Uint32(raw[4:]))
+		}
+		const inv32 = 1.0 / (1 << 31)
+		left = float32(int32(bits0)) * inv32
+		if w.file.channels == 1 {
+			return left, left
+		}
+		return left, float32(int32(binary.LittleEndian.Uint32(raw[4:]))) * inv32
+	}
+}
+
 func (w *waveReader) advance() error {
 	w.previous = w.next
 	if w.read == w.file.frames {
 		return nil
 	}
-	var raw [8]byte
-	if _, err := io.ReadFull(w.input, raw[:w.file.bytes*w.file.channels]); err != nil {
-		if errors.Is(err, io.EOF) {
-			return io.ErrUnexpectedEOF
-		}
+	raw, err := w.readBytes(w.file.bytes * w.file.channels)
+	if err != nil {
 		return err
 	}
-	for n := range w.file.channels {
-		p := raw[n*w.file.bytes:]
-		switch w.file.bytes {
-		case 1:
-			w.next[n] = float32(int(p[0])-128) / 128
-		case 2:
-			w.next[n] = float32(int16(binary.LittleEndian.Uint16(p))) / 32768
-		case 3:
-			value := int32(p[0])<<8 | int32(p[1])<<16 | int32(p[2])<<24
-			w.next[n] = float32(value) / (1 << 31)
-		case 4:
-			bits := binary.LittleEndian.Uint32(p)
-			if w.file.float {
-				w.next[n] = math.Float32frombits(bits)
-			} else {
-				w.next[n] = float32(int32(bits)) / (1 << 31)
-			}
-		}
-	}
-	if w.file.channels == 1 {
-		w.next[1] = w.next[0]
-	}
+	w.next[0], w.next[1] = w.decodeFrame(raw)
 	w.read++
 	return nil
 }
 
-func (w *waveReader) ReadFrames(out []float32) (int, error) {
-	frames := min(w.left, int64(len(out)/2))
-	for i := range frames {
-		fraction := float32(w.phase) / float32(w.rate)
-		for channel := range 2 {
-			before := w.previous[channel]
-			out[2*i+int64(channel)] = before + (w.next[channel]-before)*fraction
+func (w *waveReader) refill() {
+	rem := copy(w.buf[:], w.buf[w.off:w.end])
+	w.off, w.end = 0, rem
+	n, _ := w.src.Read(w.buf[w.end:])
+	w.end += n
+}
+
+func (w *waveReader) decodeBulk(dst []float32, src []byte, frames int) {
+	if frames <= 0 {
+		return
+	}
+	dst = dst[:frames*2]
+	switch {
+	case w.file.bytes == 2 && w.file.channels == 1:
+		const inv16 = 1.0 / 32768.0
+		src = src[:frames*2]
+		i := 0
+		for ; i+3 < frames; i += 4 {
+			s := src[2*i : 2*i+8 : 2*i+8]
+			d := dst[2*i : 2*i+8 : 2*i+8]
+			v0 := float32(int16(binary.LittleEndian.Uint16(s[0:2]))) * inv16
+			v1 := float32(int16(binary.LittleEndian.Uint16(s[2:4]))) * inv16
+			v2 := float32(int16(binary.LittleEndian.Uint16(s[4:6]))) * inv16
+			v3 := float32(int16(binary.LittleEndian.Uint16(s[6:8]))) * inv16
+			d[0], d[1] = v0, v0
+			d[2], d[3] = v1, v1
+			d[4], d[5] = v2, v2
+			d[6], d[7] = v3, v3
 		}
-		w.left--
-		if w.left == 0 {
-			return int(i + 1), io.EOF
+		for ; i < frames; i++ {
+			v := float32(int16(binary.LittleEndian.Uint16(src[2*i:]))) * inv16
+			dst[2*i], dst[2*i+1] = v, v
 		}
-		w.phase += int64(w.file.rate)
-		for w.phase >= w.rate {
-			w.phase -= w.rate
-			if err := w.advance(); err != nil {
-				return int(i + 1), err
-			}
+	case w.file.bytes == 2 && w.file.channels == 2:
+		const inv16 = 1.0 / 32768.0
+		src = src[:frames*4]
+		i := 0
+		for ; i+1 < frames; i += 2 {
+			s := src[4*i : 4*i+8 : 4*i+8]
+			d := dst[2*i : 2*i+4 : 2*i+4]
+			d[0] = float32(int16(binary.LittleEndian.Uint16(s[0:2]))) * inv16
+			d[1] = float32(int16(binary.LittleEndian.Uint16(s[2:4]))) * inv16
+			d[2] = float32(int16(binary.LittleEndian.Uint16(s[4:6]))) * inv16
+			d[3] = float32(int16(binary.LittleEndian.Uint16(s[6:8]))) * inv16
+		}
+		for ; i < frames; i++ {
+			dst[2*i] = float32(int16(binary.LittleEndian.Uint16(src[4*i:]))) * inv16
+			dst[2*i+1] = float32(int16(binary.LittleEndian.Uint16(src[4*i+2:]))) * inv16
+		}
+	case w.file.bytes == 4 && w.file.float && w.file.channels == 2:
+		src = src[:frames*8]
+		for i := range frames {
+			s := src[8*i : 8*i+8 : 8*i+8]
+			dst[2*i] = math.Float32frombits(binary.LittleEndian.Uint32(s[0:4]))
+			dst[2*i+1] = math.Float32frombits(binary.LittleEndian.Uint32(s[4:8]))
+		}
+	case w.file.bytes == 4 && w.file.float && w.file.channels == 1:
+		src = src[:frames*4]
+		for i := range frames {
+			v := math.Float32frombits(binary.LittleEndian.Uint32(src[4*i:]))
+			dst[2*i], dst[2*i+1] = v, v
+		}
+	default:
+		step := w.file.bytes * w.file.channels
+		for i := range frames {
+			dst[2*i], dst[2*i+1] = w.decodeFrame(src[i*step:])
 		}
 	}
+}
+
+func (w *waveReader) ReadFrames(out []float32) (int, error) {
+	frames := min(w.left, int64(len(out)/2))
+	if frames <= 0 {
+		return 0, nil
+	}
+	frameBytes := w.file.bytes * w.file.channels
+	if w.phase == 0 && int64(w.file.rate) == w.rate {
+		var i int64
+		for i < frames {
+			rem := frames - i
+			maxSafe := min(rem, w.left-1, w.file.frames-w.read)
+			if maxSafe >= 2 {
+				avail := int64((w.end - w.off) / frameBytes)
+				if avail < 2 {
+					w.refill()
+					avail = int64((w.end - w.off) / frameBytes)
+				}
+				chunk := min(maxSafe, avail)
+				if chunk >= 2 {
+					n := int(chunk)
+					dst := out[2*i : 2*(i+chunk)]
+					dst[0], dst[1] = w.previous[0], w.previous[1]
+					dst[2], dst[3] = w.next[0], w.next[1]
+					src := w.buf[w.off : w.off+n*frameBytes]
+					w.decodeBulk(dst[4:], src, n-2)
+					w.previous[0], w.previous[1] = w.decodeFrame(src[(n-2)*frameBytes:])
+					w.next[0], w.next[1] = w.decodeFrame(src[(n-1)*frameBytes:])
+					w.off += n * frameBytes
+					w.read += chunk
+					w.left -= chunk
+					i += chunk
+					continue
+				}
+			}
+			out[2*i] = w.previous[0]
+			out[2*i+1] = w.previous[1]
+			w.left--
+			i++
+			if w.left == 0 {
+				return int(i), io.EOF
+			}
+			if err := w.advance(); err != nil {
+				return int(i), err
+			}
+		}
+		return int(frames), nil
+	}
+	invRate := 1 / float32(w.rate)
+	out = out[:frames*2]
+	prev0, prev1 := w.previous[0], w.previous[1]
+	next0, next1 := w.next[0], w.next[1]
+	diff0, diff1 := next0-prev0, next1-prev1
+	phase := w.phase
+	rate := w.rate
+	fileRate := int64(w.file.rate)
+	eof := frames == w.left
+	mono := w.file.channels == 1
+	for i := range frames {
+		fraction := float32(phase) * invRate
+		if mono {
+			s := prev0 + diff0*fraction
+			out[2*i] = s
+			out[2*i+1] = s
+		} else {
+			out[2*i] = prev0 + diff0*fraction
+			out[2*i+1] = prev1 + diff1*fraction
+		}
+		if eof && i == frames-1 {
+			w.previous[0], w.previous[1] = prev0, prev1
+			w.next[0], w.next[1] = next0, next1
+			w.phase = phase
+			w.left = 0
+			return int(frames), io.EOF
+		}
+		phase += fileRate
+		if phase >= rate {
+			for phase >= rate {
+				phase -= rate
+				prev0, prev1 = next0, next1
+				if w.read < w.file.frames {
+					if w.end-w.off >= frameBytes {
+						next0, next1 = w.decodeFrame(w.buf[w.off : w.off+frameBytes])
+						w.off += frameBytes
+						w.read++
+					} else {
+						w.previous[0], w.previous[1] = prev0, prev1
+						w.next[0], w.next[1] = next0, next1
+						if err := w.advance(); err != nil {
+							w.phase = phase
+							w.left -= i + 1
+							return int(i + 1), err
+						}
+						prev0, prev1 = w.previous[0], w.previous[1]
+						next0, next1 = w.next[0], w.next[1]
+					}
+				}
+			}
+			diff0, diff1 = next0-prev0, next1-prev1
+		}
+	}
+	w.previous[0], w.previous[1] = prev0, prev1
+	w.next[0], w.next[1] = next0, next1
+	w.phase = phase
+	w.left -= frames
 	return int(frames), nil
 }
 

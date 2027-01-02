@@ -117,6 +117,7 @@ func NotificationEncoded(src driver.ImageSource, load func(driver.ImageSource) (
 		if err != nil || len(raw) == 0 {
 			return nil, ""
 		}
+		raw = Upright(raw)
 		switch Sniff(raw) {
 		case PNG:
 			return raw, ".png"

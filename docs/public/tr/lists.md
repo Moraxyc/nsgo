@@ -19,8 +19,9 @@ Kaydırma çubuğunun kenarda kalması için iç boşluğu kaydırma görünüm�
 
 - `Behavior` sayfalama, yapışma, sekme ve klavyenin ne zaman gizleneceğini ayarlar.
 - `OnRefresh` ve `Refreshing` yenilemek için çekmeyi ekler.
+- `OnLoadMore`, sonraki sayfayı yüklemek için sona yakın çalışır; `LoadingMore` true döndürürken çalışmaz.
 - `MinZoomScale` ve `MaxZoomScale` iki parmakla yakınlaştırmaya izin verir.
-- `OnScroll` kaymayı bildirir; `Ref`, `ScrollTo`, `ScrollToEnd` ve `ScrollBy` ile koddan kaydırır.
+- `OnScroll` kaymayı bildirir; `Ref`, `ScrollTo`, `ScrollToEnd` ve `ScrollBy` ile koddan, `RevealKey` ile de bir `core.Each`'in satırına kaydırır.
 
 ```go
 page := core.Scroll{
@@ -64,6 +65,10 @@ Satırlar yeniden kullanılır: `r.Index()`'i satırı oluştururken bir kez de�
 core.List{Ref: list, Count: count, EstimatedSize: 64, Row: row, OnLoadMore: loadMore,
 	StickyHeaderIndices: headers(cx), Footer: core.View{Style: core.Style{Height: core.Pt(24)}}}
 ```
+
+## Gruplanmış listeler
+
+`ui.FormList`, ayarlar veya güne göre öğeler gibi satırları kartlar üzerinde, başlıklı bölümler halinde gösterir; `ui.Adapt.System` açıkken iOS'ta sistemin kendi tablosudur: [satırlardan oluşan bir sayfa](forms.md#satırlardan-oluşan-bir-sayfa).
 
 ## Tablolar
 

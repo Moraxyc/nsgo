@@ -3,11 +3,14 @@
 package linux
 
 import (
+	"bytes"
 	"context"
 	"image"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
+	"github.com/nsgo-dev/nsgo/internal/exif"
 	"github.com/nsgo-dev/nsgo/internal/platform/imagedecode"
+	"github.com/nsgo-dev/nsgo/internal/platform/imageload"
 	"github.com/nsgo-dev/nsgo/internal/platform/raster"
 	"github.com/nsgo-dev/nsgo/internal/platform/raster/gofallback"
 )
@@ -22,6 +25,15 @@ func (imageDecodeHost) ReadRaster(ctx context.Context, r raster.Request) (driver
 	var d driver.DecodedImage
 	if !glycinReads(imagedecode.Sniff(r.Header)) {
 		return d, driver.ErrImageDecodeUnsupported
+	}
+	prefixed := false
+	if r.Path != "" {
+		prefixed = imageload.LocalFile{Path: r.Path}.PrefixedWebP(r.Header)
+	} else {
+		prefixed = exif.PrefixedWebP(bytes.NewReader(r.Data))
+	}
+	if prefixed {
+		return d, driver.ErrImageDecodeUnsupported // glycin does not turn it upright: Go's codec does
 	}
 	if r.Probe {
 		var size driver.Size

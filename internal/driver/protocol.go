@@ -115,6 +115,7 @@ const (
 	payloadPageHead
 	payloadPageAddressOptional
 	payloadLayoutTransitionOptional
+	payloadFrameMotionOptional
 	payloadInputConfig
 	payloadScrollConfig
 	payloadImageConfig
@@ -149,6 +150,7 @@ const (
 	payloadAuthRequest
 	payloadWebCookiesRequest
 	payloadAppleSignInRequest
+	payloadGoogleSignInRequest
 	payloadSpeakRequest
 	payloadPurchaseRequest
 	payloadAgeRangeRequest
@@ -188,11 +190,11 @@ type itemSpec struct {
 var itemSpecs = [256]itemSpec{
 	// Render domain: view tree, geometry, styles, media, shaders, GPU, scrolling, caches, animation.
 	ItemCreate:             {DomainRender, payloadNone},
-	ItemInsert:             {DomainRender, payloadNone},
+	ItemInsert:             {DomainRender, payloadLayoutTransitionOptional},
 	ItemRemove:             {DomainRender, payloadNone},
 	ItemTreeOrder:          {DomainRender, payloadNodeIDsOptional},
-	ItemDelete:             {DomainRender, payloadNone},
-	ItemFrame:              {DomainRender, payloadLayoutTransitionOptional},
+	ItemDelete:             {DomainRender, payloadLayoutTransitionOptional},
+	ItemFrame:              {DomainRender, payloadFrameMotionOptional},
 	ItemViewStyle:          {DomainRender, payloadNone},
 	ItemText:               {DomainRender, payloadNone},
 	ItemViewProps:          {DomainRender, payloadNone},
@@ -223,7 +225,7 @@ var itemSpecs = [256]itemSpec{
 	ItemNative:             {DomainRender, payloadNativeConfig},
 	ItemNativeCommand:      {DomainRender, payloadAny},
 	ItemAnimation:          {DomainRender, payloadAnimationOps},
-	ItemMatch:              {DomainRender, payloadNone},
+	ItemMatch:              {DomainRender, payloadLayoutTransitionOptional},
 
 	// Input domain: focus, text fields, IME, shortcuts, pointer & touch routing, accessibility focus.
 	ItemInput:              {DomainInput, payloadInputConfig},
@@ -248,6 +250,7 @@ var itemSpecs = [256]itemSpec{
 	ItemPointerLock:        {DomainInput, payloadNone},
 	ItemIdleTime:           {DomainInput, payloadNone},
 	ItemWatchPointer:       {DomainInput, payloadNone},
+	ItemWatchIdle:          {DomainInput, payloadNone},
 	ItemStartDrag:          {DomainInput, payloadDragSessionConfig},
 	ItemCancelDrag:         {DomainInput, payloadDragSessionConfig},
 	ItemEditCommand:        {DomainInput, payloadNone},
@@ -304,6 +307,7 @@ var itemSpecs = [256]itemSpec{
 	ItemSavePreflightAnswer:    {DomainService, payloadUint32Optional},
 	ItemSaveFilePreflight:      {DomainService, payloadSaveRequest},
 	ItemSavePhoto:              {DomainService, payloadSaveRequest},
+	ItemSaveVideo:              {DomainService, payloadSaveRequest},
 	ItemPickScreenColor:        {DomainService, payloadNone},
 	ItemPickDirectories:        {DomainService, payloadDirectoriesRequest},
 	ItemOpenDirectory:          {DomainService, payloadNone},
@@ -340,6 +344,7 @@ var itemSpecs = [256]itemSpec{
 	ItemReleaseAwake:           {DomainService, payloadNone},
 	ItemAuthSession:            {DomainService, payloadAuthRequest},
 	ItemSignInWithApple:        {DomainService, payloadAppleSignInRequest},
+	ItemSignInWithGoogle:       {DomainService, payloadGoogleSignInRequest},
 	ItemAppleCredentialState:   {DomainService, payloadNone},
 	ItemPurchase:               {DomainService, payloadPurchaseRequest},
 	ItemWebCookies:             {DomainService, payloadWebCookiesRequest},
@@ -478,6 +483,14 @@ func validatePayload(m *MountItem, pk payloadKind) error {
 		if p != nil {
 			if _, ok := p.(*LayoutTransition); !ok {
 				return payloadMismatch(m.Kind, "nil or *driver.LayoutTransition", p)
+			}
+		}
+	case payloadFrameMotionOptional:
+		if p != nil {
+			switch p.(type) {
+			case *LayoutTransition, LayoutContinue:
+			default:
+				return payloadMismatch(m.Kind, "nil, *driver.LayoutTransition or driver.LayoutContinue", p)
 			}
 		}
 	case payloadInputConfig:
@@ -632,6 +645,10 @@ func validatePayload(m *MountItem, pk payloadKind) error {
 		if v, ok := p.(*AppleSignInRequest); !ok || v == nil {
 			return payloadMismatch(m.Kind, "*driver.AppleSignInRequest", p)
 		}
+	case payloadGoogleSignInRequest:
+		if v, ok := p.(*GoogleSignInRequest); !ok || v == nil {
+			return payloadMismatch(m.Kind, "*driver.GoogleSignInRequest", p)
+		}
 	case payloadSpeakRequest:
 		if v, ok := p.(*SpeakRequest); !ok || v == nil {
 			return payloadMismatch(m.Kind, "*driver.SpeakRequest", p)
@@ -777,9 +794,19 @@ func validateWebCommandPayload(m *MountItem) error {
 			return payloadMismatch(m.Kind, "*driver.WebSnapshot", p)
 		}
 		return nil
+	case WebFindText:
+		if v, ok := p.(*WebFind); !ok || v == nil {
+			return payloadMismatch(m.Kind, "*driver.WebFind", p)
+		}
+		return nil
 	case WebDecideDownload:
 		if v, ok := p.(*WebDownloadDecision); !ok || v == nil {
 			return payloadMismatch(m.Kind, "*driver.WebDownloadDecision", p)
+		}
+		return nil
+	case WebTrustCertificate:
+		if v, ok := p.(*WebTrust); !ok || v == nil {
+			return payloadMismatch(m.Kind, "*driver.WebTrust", p)
 		}
 		return nil
 	default:
@@ -883,9 +910,9 @@ func NewDockMenuItem(entries []MenuEntry) MountItem {
 	return it
 }
 
-// NewPopupMenuItem builds an ItemPopupMenu mount item.
-func NewPopupMenuItem(count uint32, at Point, entries []MenuEntry) MountItem {
-	return MountItem{Kind: ItemPopupMenu, Count: count, Point: at, Payload: entries}
+// NewPopupMenuItem builds an ItemPopupMenu mount item that opens from the bottom left corner of from, a point when it is empty.
+func NewPopupMenuItem(count uint32, from Bounds, entries []MenuEntry) MountItem {
+	return MountItem{Kind: ItemPopupMenu, Count: count, Point: Point{X: from.Origin.X, Y: from.Origin.Y + from.Size.Height}, Frame: from, Payload: entries}
 }
 
 // NewViewMenuItem builds an ItemViewMenu mount item for view id's primary-tap menu (On == false): entries, or none to take its menu away.
@@ -963,6 +990,11 @@ func NewWebSendInputItem(id NodeID, in *WebInput) MountItem {
 // NewWebSnapshotItem builds an ItemWebCommand(WebSnapshotPage) mount item.
 func NewWebSnapshotItem(id NodeID, count uint32, opts *WebSnapshot) MountItem {
 	return MountItem{Kind: ItemWebCommand, ID: id, Count: count, WebCommand: WebSnapshotPage, Payload: opts}
+}
+
+// NewWebFindItem builds an ItemWebCommand(WebFindText) mount item.
+func NewWebFindItem(id NodeID, count uint32, find *WebFind) MountItem {
+	return MountItem{Kind: ItemWebCommand, ID: id, Count: count, WebCommand: WebFindText, Payload: find}
 }
 
 // NewWebDownloadDecisionItem builds an ItemWebCommand(WebDecideDownload) mount item.
@@ -1142,6 +1174,11 @@ func NewAuthSessionItem(count uint32, req *AuthRequest) MountItem {
 // NewSignInWithAppleItem builds an ItemSignInWithApple mount item.
 func NewSignInWithAppleItem(count uint32, req *AppleSignInRequest) MountItem {
 	return MountItem{Kind: ItemSignInWithApple, Count: count, Payload: req}
+}
+
+// NewSignInWithGoogleItem builds an ItemSignInWithGoogle mount item.
+func NewSignInWithGoogleItem(count uint32, req *GoogleSignInRequest) MountItem {
+	return MountItem{Kind: ItemSignInWithGoogle, Count: count, Payload: req}
 }
 
 // NewPurchaseItem builds an ItemPurchase mount item.

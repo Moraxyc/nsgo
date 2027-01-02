@@ -62,8 +62,9 @@ func TestMain(m *testing.M) {
 - **按下与输入**：`Press`、`DoublePress`、`LongPress`、`Type`、`Clear`、`Key("mod+a")`。
 - **指针**：`Hover`、`RightClick`、`Drag`、`DragTo`、`Touch`、`TouchWith`（带压力和倾斜的笔）、`Pan`、`Pinch`、`Wheel`、`Scroll`、`ScrollIntoView`。
 - **焦点**：`Focus`，然后 `Key("Return")`。
-- **菜单与提醒框**：`ChooseMenu`、`ChoosePopup`；在 iOS 的 `Environment` 下，`Press` 一个 `base.MenuButton` 会把它的菜单（`View.Menu`）作为 `app.PopupMenu` 打开，供 `ChoosePopup` 选择；`Alerts()` 列出提醒框，`Answer` 选择操作，`AnswerInput` 先往提醒框的文本框里输入；Windows、Linux 或手表的环境不显示文本框。未回答的提醒框会得到它的取消操作。
-- **窗口**：`Surfaces()` 列出窗口、面板和托盘图标；`Surface("title:Settings")` 操作其中一个。`CloseWindow` 和 `RequestQuit` 测试关闭。
+- 在 iOS 环境的无窗口测试里，`Ref.Undo` 和 `Ref.Redo` 可验证当前聚焦编辑器的 `IOS.HistoryActions`。UIKit 自带的撤销历史需在目标平台上测试。
+- **菜单与提醒框**：`ChooseMenu`、`ChoosePopup`；在 iOS 的 `Environment` 下，`Press` 一个 `base.MenuButton` 会把它的菜单（`View.Menu`）作为 `app.PopupMenu` 打开，供 `ChoosePopup` 选择，`LongPress` 和 `RightClick` 也会这样打开 `ui.ContextMenu` 在 `ui.Adapt.System` 下的系统右键菜单（`View.ContextMenu`）；`Alerts()` 列出提醒框，`Answer` 选择操作，`AnswerInput` 先往提醒框的文本框里输入；手表的环境不显示文本框。未回答的提醒框会得到它的取消操作。
+- **窗口**：`Surfaces()` 列出窗口、面板和托盘图标；`Surface("title:Settings")` 操作其中一个。`CloseWindow`、`RequestQuit` 和 `RequestRestart` 测试关闭和重启。
 - **系统**：`OpenLinks`、`ReceiveShare`、`DropFiles`、`DragFilesOut`，以及应用发出的请求，比如 `app.Shares`。
 - **保存文件**：在无窗口测试和 macOS、Windows、Linux 原生测试中，让 `app.SaveFile` 返回 `t.TempDir()` 下的路径。回调为 `nil` 或返回空路径时取消保存。即使应用拒绝了保存位置，`app.Saves` 也会记录请求。等操作完成后再检查写入的字节。
 - **更新**：无窗口模式下，`app.Update` 应答更新检查，`app.DownloadUpdate` 以进度和错误应答下载，`app.InstallPackage` 应答安装（[测试更新](#测试更新)）。
@@ -99,6 +100,7 @@ finish <- nil // 或返回错误，如取消下载时返回 context.Canceled
 app.WaitFor("text:Restart to update", 5*time.Second)
 ```
 
+- `app.HoldUpdates = true` 让每次检查保持进行中（`updater.Status(cx).Checking` 为 true），直到 `app.AnswerUpdate(core.UpdateCheck{...})` 应答它，用来查看按钮的忙碌状态。
 - 未设置 `DownloadUpdate` 时，每次下载都会立即成功。
 - `app.InstallPackage` 返回安装的错误，`app.Installs` 列出已安装的包，`app.Restarts` 统计 `updater.Install` 请求重启的次数。
 - `app.RequestQuit(false)` 模拟用户退出应用，会安装由 `updater.InstallOnQuit` 就绪的更新。
@@ -187,11 +189,18 @@ img, err := nsgotest.Render(app.Find("id:score").Drawing, core.Size{Width: 600, 
 - `nsgotest.PlatformTextEngine()` 在桌面上使用系统真实的文字度量。
 - `GPUReadPixels` 读取 GPU 视图的像素；软件 GPU 在同一架构上结果完全一致，跨机器比较时请留出少量容差。
 - `nsgotest.NoGPU()` 测试没有 GPU 时的回退。
+- `nsgotest.NoGPUCompute()` 让 GPU 视图只有 WebGL 2 和 OpenGL ES 3.0 在没有扩展时共有的能力和限制：没有计算着色器、压缩纹理和 16 位归一化纹理，只有一个颜色目标，32 位浮点纹理只能用 `textureLoad` 读取（用 `Device.SupportsFormatUsage` 查询）。
+- `nsgotest.EditGPUFeatures` 单独关闭某项能力并保留计算着色器，也能修改 `NoGPUCompute` 留下的能力：
+
+  ```go
+  nsgotest.EditGPUFeatures(func(f *nsgotest.GPUFeatures) { f.ExtendedFormats = false })
+  ```
+- `nsgotest.GPUSDRWhiteScale(2.5)` 让使用 `gpu.ColorSpaceExtendedLinearSRGB` 的 GPU 视图如同处于 SDR 白为该值的显示器上，`app.SetGPUSDRWhiteScale(selector, 6)` 则像 SDR 亮度滑块一样改变其中一个（[显示器](windows.md#显示器)）。
 - `nsgotest.TranslateShader` 检查着色器能为每个后端编译。
 
 ## 小组件与实时活动
 
-`nsgotest.Widgets(true)` 记录应用发布的内容；`app.Widgets()` 读取时间线，`app.WidgetTimeline(kind, config)` 读取某个配置的小组件显示的内容，`app.WidgetOptions(kind, parameter)` 读取它提供的选项。`nsgotest.LiveActivities(true)` 记录实时活动；`app.LiveActivities()` 读取它们。传入 `false` 测试不可用的情况。
+`nsgotest.Widgets(true)` 记录应用发布的内容；`app.Widgets()` 读取时间线，`app.WidgetTimeline(kind, config)` 读取某个配置的小组件显示的内容，`app.WidgetOptions(kind, parameter)` 读取它提供的选项。`nsgotest.PlacedWidgets(...)` 设置应用启动时 `widget.Placements` 报告的小组件，`app.SetPlacedWidgets(...)` 在运行中更改它们。`nsgotest.LiveActivities(true)` 记录实时活动；`app.LiveActivities()` 读取它们。传入 `false` 测试不可用的情况。
 
 ## 媒体报告
 

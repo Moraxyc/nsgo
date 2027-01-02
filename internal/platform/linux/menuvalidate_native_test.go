@@ -210,7 +210,7 @@ func TestMenuBarValidatesEditingRoles(t *testing.T) {
 	waitForTitle(t, w, title+"|2|1|1")
 }
 
-// TestPopupMenuValidatesEditingRoles shows a context menu of editing roles over a selected field, whose Copy alone is enabled in a read-only one.
+// TestPopupMenuValidatesEditingRoles shows a context menu of editing roles over a selected field, whose Copy alone is enabled in a read-only one, also while the window is inactive (#6936).
 func TestPopupMenuValidatesEditingRoles(t *testing.T) {
 	if testing.Short() {
 		t.Skip("opens a window")
@@ -219,10 +219,18 @@ func TestPopupMenuValidatesEditingRoles(t *testing.T) {
 		return core.Input{DefaultValue: "locked", Readonly: true, Style: core.Style{Width: core.Pt(180), Height: core.Pt(30)}}
 	}, Options{Title: "nsgo-popup-validate", Width: 240, Height: 120})
 	entries := []driver.MenuEntry{{Role: driver.MenuCopy}, {Role: driver.MenuCut}, {Role: driver.MenuCut, ID: 7}}
-	enabled := func() map[menuRef]bool {
+	var input *view
+	enabled := func(inactive bool) map[menuRef]bool {
 		got := map[menuRef]bool{}
 		w.onLoop(t, func() {
-			w.popupMenu(entries, driver.Point{X: 10, Y: 10}, 3)
+			if inactive {
+				// The server moving the focus away leaves the input the window's focus widget.
+				entryFocusLeaveCallback(input.entry, w.handle)
+				if w.focus != nil {
+					t.Error("the input kept the focus")
+				}
+			}
+			w.popupMenu(entries, driver.Point{X: 10, Y: 10}, driver.Bounds{}, 3)
 			for action, ref := range w.popupRefs {
 				got[ref] = gActionGetEnabled(action) != 0
 			}
@@ -231,19 +239,30 @@ func TestPopupMenuValidatesEditingRoles(t *testing.T) {
 		return got
 	}
 	copyRole, cutRole, ownCut := menuRef{role: driver.MenuCopy}, menuRef{role: driver.MenuCut}, menuRef{role: driver.MenuCut, id: 7}
-	if got := enabled(); got[copyRole] || got[cutRole] || !got[ownCut] {
+	if got := enabled(false); got[copyRole] || got[cutRole] || !got[ownCut] {
 		t.Errorf("with nothing focused: %v, want the item with an ID alone", got)
 	}
-	w.onLoop(t, func() {
-		for _, v := range w.entries {
-			w.focusEntry(v)
-			gtkEditableSelectRegion(v.entry, 0, 3)
-			break
+	// The window may open before its first frame mounts the input.
+	for deadline := time.Now().Add(10 * time.Second); input == nil; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the input was not mounted")
 		}
+		w.onLoop(t, func() {
+			for _, v := range w.entries {
+				input = v
+			}
+		})
+	}
+	w.onLoop(t, func() {
+		w.focusEntry(input)
+		gtkEditableSelectRegion(input.entry, 0, 3)
 	})
 	waitForFocusOrSkip(t, w, "the input focused", func() bool { return w.focus != nil })
-	if got := enabled(); !got[copyRole] || got[cutRole] || got[ownCut] {
+	if got := enabled(false); !got[copyRole] || got[cutRole] || got[ownCut] {
 		t.Errorf("over a read-only selection: %v, want Copy alone", got)
+	}
+	if got := enabled(true); !got[copyRole] || got[cutRole] || got[ownCut] {
+		t.Errorf("over a read-only selection in an inactive window: %v, want Copy alone", got)
 	}
 	waitForFocusOrSkip(t, w, "the input focused again after the menu", func() bool { return w.focus != nil })
 }
@@ -319,4 +338,135 @@ func TestMenuBarBlendsWithTheTitleBar(t *testing.T) {
 		w.windowCommand(&driver.WindowCommand{Action: driver.WindowSetTitleBar, TitleBar: driver.TitleBarSystem})
 	})
 	wait("the system's title bar", light, func(l look) bool { return l.bg == 0 })
+}
+
+// TestEditMenuRoutesToFocusedControlBindings verifies that opening the GTK Edit
+// menu while a non-input focusable view (such as a canvas or custom editor)
+// holds focus neither blurs it nor drops its OnFocus/OnBlur-scoped bindings,
+// enables Undo/Redo/Cut/Copy/Paste/Select All, and invokes each key binding (#5484).
+func TestEditMenuRoutesToFocusedControlBindings(t *testing.T) {
+	if testing.Short() {
+		t.Skip("opens a window")
+	}
+	const title = "nsgo-edit-menu-bindings"
+	var (
+		scope  *core.Scope
+		canvas core.Ref
+		blurs  *core.Signal[int]
+	)
+	app := func(cx *core.Scope) core.Node {
+		scope = cx
+		bound := core.NewSignal(cx, false)
+		blurs = core.NewSignal(cx, 0)
+		counts := make([]*core.Signal[int], 6)
+		for i := range counts {
+			counts[i] = core.NewSignal(cx, 0)
+		}
+		bump := func(s *core.Signal[int]) func() {
+			return func() { s.Update(func(n int) int { return n + 1 }) }
+		}
+		cx.SetApplicationMenu([]core.MenuItem{{Label: "Edit", Items: []core.MenuItem{
+			{Role: core.MenuUndo},
+			{Role: core.MenuRedo},
+			{Role: core.MenuCut},
+			{Role: core.MenuCopy},
+			{Role: core.MenuPaste},
+			{Role: core.MenuSelectAll},
+		}}})
+		cx.Effect(func() {
+			cx.SetTitle(fmt.Sprintf("%s|%d,%d,%d,%d,%d,%d|b=%d",
+				title, counts[0].Get(), counts[1].Get(), counts[2].Get(), counts[3].Get(), counts[4].Get(), counts[5].Get(), blurs.Get()))
+		})
+		return core.View{Children: []core.Node{
+			core.View{
+				Ref:       &canvas,
+				TestID:    "canvas",
+				Style:     core.Style{Width: core.Pt(180), Height: core.Pt(40)},
+				Focusable: func() bool { return true },
+				OnFocus:   func() { bound.Set(true) },
+				OnBlur: func() {
+					bound.Set(false)
+					blurs.Update(func(n int) int { return n + 1 })
+				},
+			},
+			core.Show{When: bound.Get, Then: func(cx *core.Scope) core.Node {
+				cx.OnKey("mod+z", bump(counts[0]))
+				cx.OnKey("mod+shift+z", bump(counts[1]))
+				cx.OnKey("mod+x", bump(counts[2]))
+				cx.OnKey("mod+c", bump(counts[3]))
+				cx.OnKey("mod+v", bump(counts[4]))
+				cx.OnKey("mod+a", bump(counts[5]))
+				return core.View{}
+			}},
+		}}
+	}
+	w := startTestWindow(t, app, Options{Title: title, Width: 240, Height: 140})
+	waitForTitle(t, w, title+"|0,0,0,0,0,0|b=0")
+
+	leaves := func() (out []*gtkMenuNode) {
+		eachGTKMenuLeaf(w.menuTree, func(n *gtkMenuNode) { out = append(out, n) })
+		return out
+	}
+
+	// Focus canvas and wait until all 6 bindings mount.
+	scope.Post(canvas.Focus)
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		var ready bool
+		w.onLoop(t, func() { ready = len(w.keys) == 6 && w.controlFocus != nil && w.focus == nil })
+		if ready {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("canvas focus and key bindings did not mount")
+		}
+	}
+
+	roleNames := []string{"undo", "redo", "cut", "copy", "paste", "select all"}
+	wantCounts := [6]int{}
+	for i, name := range roleNames {
+		w.onLoop(t, func() {
+			gtkPopoverPopup(barMenu(w, 0))
+			items := leaves()
+			if len(items) != 6 {
+				t.Fatalf("Edit menu leaf count = %d, want 6", len(items))
+			}
+			for j, n := range items {
+				if gActionGetEnabled(n.action) == 0 {
+					t.Errorf("before %s: %s disabled, want enabled", name, roleNames[j])
+				}
+			}
+			if w.controlFocus == nil {
+				t.Errorf("opening Edit menu before %s cleared controlFocus", name)
+			}
+			gActionActivate(items[i].action, 0)
+			gtkPopoverPopdown(barMenu(w, 0))
+		})
+		wantCounts[i]++
+		wantTitle := fmt.Sprintf("%s|%d,%d,%d,%d,%d,%d|b=0",
+			title, wantCounts[0], wantCounts[1], wantCounts[2], wantCounts[3], wantCounts[4], wantCounts[5])
+		waitForTitle(t, w, wantTitle)
+	}
+
+	// Blurring the canvas unmounts its bindings and disables all 6 Edit menu items.
+	scope.Post(canvas.Blur)
+	waitForTitle(t, w, title+"|1,1,1,1,1,1|b=1")
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		var done bool
+		w.onLoop(t, func() { done = len(w.keys) == 0 && w.controlFocus == nil })
+		if done {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("canvas blur did not unmount key bindings")
+		}
+	}
+	w.onLoop(t, func() {
+		gtkPopoverPopup(barMenu(w, 0))
+		for j, n := range leaves() {
+			if gActionGetEnabled(n.action) != 0 {
+				t.Errorf("after blur: %s enabled, want disabled", roleNames[j])
+			}
+		}
+		gtkPopoverPopdown(barMenu(w, 0))
+	})
 }

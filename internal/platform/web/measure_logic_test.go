@@ -3,7 +3,31 @@ package web
 import (
 	"math"
 	"testing"
+
+	"github.com/nsgo-dev/nsgo/internal/driver"
 )
+
+func TestTabStopCSS(t *testing.T) {
+	tests := []struct {
+		name          string
+		eightSpaces   driver.Points
+		letterSpacing driver.Points
+		want          string
+	}{
+		{"unavailable zero", 0, 0, "8"},
+		{"unavailable negative", -1, 0, "8"},
+		{"unavailable NaN", driver.Points(math.NaN()), 0, "8"},
+		{"plain", 30.296875, 0, "30.296875px"},
+		{"positive letter spacing", 30.296875, 2, "46.296875px"},
+		{"negative letter spacing", 30.296875, -1, "22.296875px"},
+		{"clamped at zero", 30.296875, -5, "0px"},
+	}
+	for _, tc := range tests {
+		if got := tabStopCSS(tc.eightSpaces, tc.letterSpacing); got != tc.want {
+			t.Errorf("%s: tabStopCSS(%v, %v) = %q, want %q", tc.name, tc.eightSpaces, tc.letterSpacing, got, tc.want)
+		}
+	}
+}
 
 func TestLineMetricsIncludesHalfLeading(t *testing.T) {
 	near := func(a, b float64) bool { return math.Abs(a-b) < 1e-6 }

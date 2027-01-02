@@ -3,7 +3,6 @@ package terminal
 import (
 	"fmt"
 	"math"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -57,14 +56,18 @@ func mouseAt(app *nsgotest.App, ref *Ref, col, row int) core.Point {
 // The marker shares the actual input queue, so an empty expected report is checked after earlier writes have drained rather than by a timing sleep.
 func mouseInput(t *testing.T, app *nsgotest.App, term *Terminal, conn *recordingConn, want string) {
 	t.Helper()
+	if got := drainInput(app, term, conn); got != want {
+		t.Fatalf("program input = %q, want %q", got, want)
+	}
+}
+
+// drainInput returns what the program received since the last one.
+func drainInput(app *nsgotest.App, term *Terminal, conn *recordingConn) string {
 	const marker = "\x00mouse-input-barrier\x00"
 	term.Send([]byte(marker))
 	var got string
 	app.WaitUntil(5*time.Second, func() bool { got += conn.take(); return strings.Contains(got, marker) })
-	got = strings.TrimSuffix(got, marker)
-	if got != want {
-		t.Fatalf("program input = %q, want %q", got, want)
-	}
+	return strings.TrimSuffix(got, marker)
 }
 
 // wheelCaptured reports whether the hit layer takes every wheel and touchpad
@@ -254,9 +257,77 @@ func TestShiftKeepsSelectionWhileMouseReportsEnabled(t *testing.T) {
 	}
 }
 
+// Each policy decides who takes a Shift+click, before and after the program asks with XTSHIFTESCAPE.
+func TestMouseShiftCapturePolicies(t *testing.T) {
+	const ask, decline = "\x1b[>1s", "\x1b[>0s"
+	for _, tc := range []struct {
+		name                  string
+		policy                MouseShiftCapture
+		unset, asked, decline bool
+	}{
+		{"off", MouseShiftCaptureOff, false, true, false},
+		{"on", MouseShiftCaptureOn, true, true, false},
+		{"never", MouseShiftCaptureNever, false, false, false},
+		{"always", MouseShiftCaptureAlways, true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if nsgotest.Target() == "web" && tc.policy != MouseShiftCaptureOff {
+				t.Skip("a page shows one app")
+			}
+			conn := newRecordingConn()
+			term := newTerminal(t, Options{Conn: conn})
+			ref := &Ref{}
+			app := nsgotest.Start(t, func(*core.Scope) core.Node {
+				return View{Terminal: term, Ref: ref, TestID: "terminal", MouseShiftCapture: tc.policy,
+					Style: core.Style{Width: core.Pct(100), Height: core.Pct(100)}}
+			}, nsgotest.Size(640, 320), nsgotest.Environment(core.Environment{OS: core.OSLinux, Idiom: core.IdiomDesktop}))
+			app.WaitUntil(5*time.Second, func() bool { return len(app.Query("id:terminal-screen")) == 1 && ref.v.cols > 0 })
+			mouseMode(app, term, "hello world\x1b[?1003h\x1b[?1006h", true)
+			const screen = "id:terminal-screen"
+			shift := core.Modifiers{Shift: true}
+			from, to := mouseAt(app, ref, 1, 0), mouseAt(app, ref, 3, 0)
+			check := func(what string, program bool) {
+				t.Helper()
+				// A click the program takes clears the selection.
+				app.MouseDownAt(screen, from, core.MouseButtonLeft)
+				app.MouseUpAt(screen, from, core.MouseButtonLeft)
+				app.KeyDown("shift")
+				drainInput(app, term, conn) // the pointer's move as a modifier changes
+				app.MouseDownAtWith(screen, from, core.MouseButtonLeft, shift)
+				app.HoverAt(screen, to)
+				app.MouseUpAtWith(screen, to, core.MouseButtonLeft, shift)
+				want := ""
+				if program {
+					want = "\x1b[<4;2;1M\x1b[<36;4;1M\x1b[<4;4;1m"
+				}
+				mouseInput(t, app, term, conn, want)
+				app.KeyUp("shift")
+				app.PressAtWith(screen, from, shift)
+				app.PressAtWith(screen, from, shift)
+				var selected bool
+				app.Post(func() { selected = ref.Selected() })
+				app.Settle()
+				if selected == program {
+					t.Errorf("%s: Shift selected %v, want %v", what, selected, !program)
+				}
+			}
+			check("unset", tc.unset)
+			term.Feed([]byte(ask))
+			check("asked", tc.asked)
+			term.Feed([]byte(decline))
+			check("declined", tc.decline)
+			// Nothing is selected without a button, so the program follows the pointer whatever the policy.
+			app.KeyDown("shift")
+			drainInput(app, term, conn)
+			app.HoverAt(screen, mouseAt(app, ref, 9, 2))
+			mouseInput(t, app, term, conn, "\x1b[<39;10;3M")
+		})
+	}
+}
+
 func TestTerminalNativeMouseAndTouchpad(t *testing.T) {
-	if os.Getenv("NSGO_TEST_TARGET") != "macos" {
-		t.Skip("actual AppKit mouse and touchpad acceptance")
+	if target := nsgotest.Target(); target != "macos" && target != "windows" && target != "linux" {
+		t.Skip("checks the desktops' native mouse and touchpad")
 	}
 	app, term, conn, ref := mouseApp(t, nil)
 	mouseMode(app, term, "\x1b[?1000h\x1b[?1006h", true)

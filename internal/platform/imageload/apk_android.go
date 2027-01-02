@@ -47,8 +47,28 @@ func PeekAPKAsset(path string, buf []byte) ([]byte, error) {
 	return buf[:n], nil
 }
 
+// OpenAPKAsset opens path in the APK's assets for ranged reads: an
+// uncompressed asset in place, and a compressed one by inflating up to the
+// range asked for.
+func OpenAPKAsset(path string) (driver.AssetFile, error) {
+	r, err := openAPK(path)
+	if err != nil {
+		return nil, err
+	}
+	return r.OpenRanges("assets/" + path)
+}
+
 // openAPKAsset opens path in the assets of the APK the app runs from.
 func openAPKAsset(path string) (io.ReadCloser, error) {
+	r, err := openAPK(path)
+	if err != nil {
+		return nil, err
+	}
+	return r.Open("assets/" + path)
+}
+
+// openAPK opens the APK the app runs from, to read the asset at path.
+func openAPK(path string) (*ZipIndex, error) {
 	if !driver.ValidAssetPath(path) {
 		return nil, fmt.Errorf("imageload: invalid asset path %q", path)
 	}
@@ -62,9 +82,5 @@ func openAPKAsset(path string) (io.ReadCloser, error) {
 		}
 		apk.r, apk.err = OpenZipIndex(filepath.Join(filepath.Dir(exe), "..", "..", "base.apk"))
 	})
-	r, err := apk.r, apk.err
-	if err != nil {
-		return nil, err
-	}
-	return r.Open("assets/" + path)
+	return apk.r, apk.err
 }

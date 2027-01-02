@@ -183,6 +183,11 @@ type MenuIconEnabler interface {
 	EnableMenuIcons()
 }
 
+// ViewMenuIconEnabler is MenuIconEnabler for the menus views open (ItemViewMenu), which iOS alone has: any app may show one, so other backends leave it out to keep their menu icons unlinked.
+type ViewMenuIconEnabler interface {
+	EnableViewMenuIcons()
+}
+
 // DownloadEnabler is implemented by backends whose background download host links on demand.
 type DownloadEnabler interface {
 	EnableDownloads()
@@ -226,6 +231,11 @@ type DiscoveryEnabler interface {
 // AppleSignInEnabler is implemented by backends whose Sign in with Apple handling links on demand.
 type AppleSignInEnabler interface {
 	EnableAppleSignIn()
+}
+
+// GoogleSignInEnabler is implemented by backends whose Google ID sign-in handling (ItemSignInWithGoogle) links on demand.
+type GoogleSignInEnabler interface {
+	EnableGoogleSignIn()
 }
 
 // CaptureEnabler is implemented by backends whose view/window screenshot capture (ItemCapture) links on demand.

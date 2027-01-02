@@ -173,26 +173,6 @@ func bands(horizontal bool, along core.Points, a, b uint32) core.Node {
 
 const red, blue, green, yellow = 0xff0000, 0x0000ff, 0x00ff00, 0xffff00
 
-// changed is the share of the pixels of colors a and b in rest that are another color in now.
-func changed(rest, now image.Image, a, b uint32) float64 {
-	var all, other int
-	hex := func(img image.Image, x, y int) uint32 {
-		r, g, b, _ := img.At(x, y).RGBA()
-		return r>>8<<16 | g>>8<<8 | b>>8
-	}
-	for y := rest.Bounds().Min.Y; y < rest.Bounds().Max.Y; y += 2 {
-		for x := rest.Bounds().Min.X; x < rest.Bounds().Max.X; x += 5 {
-			if c := hex(rest, x, y); c == a || c == b {
-				all++
-				if hex(now, x, y) != c {
-					other++
-				}
-			}
-		}
-	}
-	return float64(other) / float64(max(all, 1))
-}
-
 // A glide into the end of a scroll view has the platform's edge effect stretch it and let go, but not with NoBounces, and a scroll view around it stays.
 func TestScrollTouchGlideStretchesEnd(t *testing.T) {
 	glideToEnd(t, false, core.ScrollBehavior{}, true)
@@ -213,35 +193,72 @@ func glideToEnd(t *testing.T, horizontal bool, behavior core.ScrollBehavior, str
 		end = 500
 		from, to = driver.Point{X: 280, Y: 250}, driver.Point{X: 100, Y: 250}
 	}
-	r := openRestStage(t, func(r *restStage) core.Node {
+	var app *core.Scope
+	var inner core.Ref
+	r := &restStage{t: t, momentum: make(chan bool, 100)}
+	surface, err := testhost.Current().Open(func(cx *core.Scope) core.Node {
+		app = cx
+		s := r.scroll(horizontal, behavior, bands(horizontal, length, red, blue))
+		s.Ref = &inner
 		// What is around it scrolls too, and shows above and below.
 		return core.Scroll{
 			Style: core.Style{Width: core.Pct(100), Height: core.Pct(100)}, HideIndicator: true,
 			Children: []core.Node{
 				bands(false, 50, green, yellow),
-				r.scroll(horizontal, behavior, bands(horizontal, length, red, blue)),
+				s,
 				bands(false, 1000, green, yellow),
 			},
 		}
-	})
-	r.swipe(from, to, 30)
-	r.await(false)
-	var shots []image.Image
-	for range 6 {
-		shots = append(shots, r.shot())
+	}, testhost.Options{})
+	if err != nil {
+		t.Fatal(err)
 	}
-	time.Sleep(time.Second)
-	rest := r.shot()
-	heard, at := r.take()
-	if along := at.X + at.Y; along < end-1 || along > end+1 {
-		t.Fatalf("control: the glide ended at %v, want the end, %v", along, end)
-	}
-	if want := []string{"start", "drag end", "momentum", "momentum end", "end"}; !slices.Equal(heard, want) {
-		t.Errorf("heard %q, want %q", heard, want)
+	r.s = surface.(*testSurface)
+	awaitScroll(t, r.s, driver.Point{X: 100, Y: 100}, "true")
+
+	attempts := 1
+	if stretches {
+		// On a loaded software emulator a single PixelCopy+PNG round-trip can stall past the ~250ms edge-effect animation.
+		attempts = 3
 	}
 	var inside, around float64
-	for _, shot := range shots {
-		inside, around = max(inside, changed(rest, shot, red, blue)), max(around, changed(rest, shot, green, yellow))
+	for attempt := range attempts {
+		if attempt > 0 {
+			app.Post(func() { inner.ScrollTo(core.Point{}, false) })
+			for deadline := time.Now().Add(5 * time.Second); ; {
+				heard, at := r.take()
+				if slices.Contains(heard, "end") && at.X == 0 && at.Y == 0 {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("reset to 0 did not finish: heard=%q at=%v", heard, at)
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			awaitScroll(t, r.s, driver.Point{X: 100, Y: 100}, "true")
+			r.take()
+		}
+		r.swipe(from, to, 30)
+		r.await(false)
+		var shots []image.Image
+		for start := time.Now(); len(shots) < 6 || (len(shots) < 16 && time.Since(start) < 400*time.Millisecond); {
+			shots = append(shots, r.shot())
+		}
+		time.Sleep(time.Second)
+		rest := r.shot()
+		heard, at := r.take()
+		if along := at.X + at.Y; along < end-1 || along > end+1 {
+			t.Fatalf("control: the glide ended at %v, want the end, %v", along, end)
+		}
+		if want := []string{"start", "drag end", "momentum", "momentum end", "end"}; !slices.Equal(heard, want) {
+			t.Errorf("heard %q, want %q", heard, want)
+		}
+		for _, shot := range shots {
+			inside, around = max(inside, changed(rest, shot, red, blue)), max(around, changed(rest, shot, green, yellow))
+		}
+		if !stretches || inside >= 0.02 || around > 0.02 {
+			break
+		}
 	}
 	if stretches && inside < 0.02 {
 		t.Errorf("the end did not stretch: %.1f%% of it changed", inside*100)

@@ -213,6 +213,35 @@ func TestInputInsertTextAndNativeUndo(t *testing.T) {
 		t.Fatalf("timed out waiting for %s", desc)
 	}
 
+	// flushEngine drains pending GTK tasks/batches and waits for the engine
+	// goroutine to process every event dispatched up to this point.
+	flushEngine := func() {
+		t.Helper()
+		w.onLoop(t, func() {})
+		w.engine.Sync()
+	}
+
+	dumpField := func(id string, changes *[]string, sel *core.TextRange) func() string {
+		return func() string {
+			mu.Lock()
+			gotChanges := slices.Clone(*changes)
+			gotSel := *sel
+			mu.Unlock()
+			var state string
+			w.onLoop(t, func() {
+				v := findField(id)
+				if v == nil {
+					state = fmt.Sprintf("<%s editor not found>", id)
+					return
+				}
+				s, e := w.selection(v)
+				state = fmt.Sprintf("text=%q sel=%d..%d known=%q count=%d acting=%v changed=%v deleting=%v replacing=%v",
+					w.editorText(v), s, e, v.fs.Known(), v.fs.Count, v.acting, v.changed, v.deleting, v.replacing)
+			})
+			return fmt.Sprintf("changes=%q onSel=%+v %s", gotChanges, gotSel, state)
+		}
+	}
+
 	// Wait until editors are mounted.
 	waitCond("editors mounted", func() bool {
 		var ok bool
@@ -236,6 +265,7 @@ func TestInputInsertTextAndNativeUndo(t *testing.T) {
 		})
 	})
 	waitForTitle(t, w, title+"|Hello Ada|Hello world")
+	flushEngine()
 	w.onLoop(t, func() {
 		v := findField("ctrl")
 		if got := w.editorText(v); got != "Hello Ada" {
@@ -272,7 +302,13 @@ func TestInputInsertTextAndNativeUndo(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		return ctrlPastes == 1
+	}, func() string {
+		mu.Lock()
+		pastes := ctrlPastes
+		mu.Unlock()
+		return fmt.Sprintf("ctrlPastes=%d %s", pastes, dumpField("ctrl", &ctrlChanges, &ctrlSel)())
 	})
+	flushEngine()
 	w.onLoop(t, func() {
 		v := findField("ctrl")
 		if got := w.editorText(v); got != "Hello Ada" {
@@ -302,7 +338,8 @@ func TestInputInsertTextAndNativeUndo(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		return slices.Equal(multiChanges, []string{"Hello Ada\nLovelace"})
-	})
+	}, dumpField("multi", &multiChanges, &multiSel))
+	flushEngine()
 	w.onLoop(t, func() {
 		v := findField("multi")
 		want := "Hello Ada\nLovelace"
@@ -329,6 +366,9 @@ func TestInputInsertTextAndNativeUndo(t *testing.T) {
 			t.Fatalf("multi after 1st undo = %q, want %q", got, "Hello world")
 		}
 	})
+	// Drain async OnChange/OnSelectionChange events dispatched by the native
+	// undo above before resetting multiChanges and setting up the next edit.
+	flushEngine()
 
 	// Multiline collapsed caret insertion with emoji + 1-step native undo.
 	w.onLoop(t, func() {
@@ -345,20 +385,8 @@ func TestInputInsertTextAndNativeUndo(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		return slices.Equal(multiChanges, []string{"Hi 👋 🎉 world"})
-	}, func() string {
-		mu.Lock()
-		changes := slices.Clone(multiChanges)
-		mu.Unlock()
-		var text string
-		w.onLoop(t, func() {
-			if v := findField("multi"); v != nil {
-				text = w.editorText(v)
-			} else {
-				text = "<multi editor not found>"
-			}
-		})
-		return fmt.Sprintf("multiChanges=%q multiText=%q", changes, text)
-	})
+	}, dumpField("multi", &multiChanges, &multiSel))
+	flushEngine()
 	w.onLoop(t, func() {
 		v := findField("multi")
 		want := "Hi 👋 🎉 world"
@@ -372,6 +400,7 @@ func TestInputInsertTextAndNativeUndo(t *testing.T) {
 			t.Fatalf("multi emoji after 1st undo = %q, want %q", got, "Hi 👋 world")
 		}
 	})
+	flushEngine()
 
 	// 4. Uncontrolled single-line (GtkEntry): collapsed caret insertion with
 	// emoji & flattened newlines (1-step text.undo), empty insert at collapsed
@@ -382,6 +411,7 @@ func TestInputInsertTextAndNativeUndo(t *testing.T) {
 		w.setText(v, "Hi 👋 world")
 		w.selectRange(v, driver.TextRange{Start: 5, End: 5})
 	})
+	flushEngine()
 	mu.Lock()
 	unctrlChanges = nil
 	mu.Unlock()
@@ -391,7 +421,8 @@ func TestInputInsertTextAndNativeUndo(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		return slices.Equal(unctrlChanges, []string{wantFlat})
-	})
+	}, dumpField("unctrl", &unctrlChanges, &unctrlSel))
+	flushEngine()
 	w.onLoop(t, func() {
 		v := findField("unctrl")
 		wantCaret := driver.UTF16Len("Hi 👋 🎉 line2 3")
@@ -450,7 +481,18 @@ func TestInputInsertTextAndNativeUndo(t *testing.T) {
 			}
 		})
 		return got == "ab12"
+	}, func() string {
+		var text string
+		w.onLoop(t, func() {
+			if v := findField("max"); v != nil {
+				text = w.editorText(v)
+			} else {
+				text = "<max editor not found>"
+			}
+		})
+		return fmt.Sprintf("maxText=%q", text)
 	})
+	flushEngine()
 	w.onLoop(t, func() {
 		maxV := findField("max")
 		if s, e := w.selection(maxV); s != 4 || e != 4 {

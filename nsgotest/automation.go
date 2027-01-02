@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/internal/automation"
@@ -393,7 +394,9 @@ func (g *agent) do(req automation.Request) (any, *automation.Error) {
 		}
 		return g.step(p.Window, p.Selector, p.Snapshot, step, func(sel string) string { return pressLine(sel, p.Mode, p.At) })
 	case *automation.TypeParams:
-		return g.step(p.Window, p.Selector, p.Snapshot, func(a *App) {
+		masked := false
+		r, err := g.step(p.Window, p.Selector, p.Snapshot, func(a *App) {
+			masked = p.Text != "" && a.masksText(p.Selector)
 			if p.Clear {
 				a.Clear(p.Selector)
 			}
@@ -406,23 +409,45 @@ func (g *agent) do(req automation.Request) (any, *automation.Error) {
 			if !p.Clear && p.Text == "" && !p.Submit {
 				a.Focus(p.Selector)
 			}
-		}, func(sel string) string { return typeLine(sel, p) })
+		}, func(sel string) string {
+			if masked {
+				hidden := *p
+				hidden.Text = maskedPlaceholder
+				return typeLine(sel, &hidden)
+			}
+			return typeLine(sel, p)
+		})
+		return notedMasked(r, masked), err
 	case *automation.KeyParams:
 		if p.Key == "" {
 			return nil, automation.Errorf(automation.InvalidRequest, "key names no key")
 		}
-		return g.step(p.Window, p.Selector, p.Snapshot, func(a *App) {
+		// A key that types a character into a masked input is a part of its text.
+		masked, focused := false, ""
+		r, err := g.step(p.Window, p.Selector, p.Snapshot, func(a *App) {
+			if utf8.RuneCountInString(p.Key) == 1 {
+				if p.Selector != "" {
+					masked = a.masksText(p.Selector)
+				} else if v := a.focusedMasked(); v != nil {
+					masked = true
+					focused, _, _ = stableSelector(fmt.Sprintf("view:%d", v.ID), a.resolve)
+				}
+			}
 			if p.Selector != "" {
 				a.KeyPress(p.Selector, p.Key)
 			} else {
 				a.Key(p.Key)
 			}
 		}, func(sel string) string {
+			if masked {
+				return appCall("Type", cmp.Or(sel, focused), maskedPlaceholder)
+			}
 			if sel != "" {
 				return appCall("KeyPress", sel, p.Key)
 			}
 			return appCall("Key", p.Key)
 		})
+		return notedMasked(r, masked), err
 	case *automation.ScrollParams:
 		if p.By == 0 && p.To == nil {
 			return nil, automation.Errorf(automation.InvalidRequest, "scroll needs by or to")
@@ -462,6 +487,8 @@ func (g *agent) do(req automation.Request) (any, *automation.Error) {
 		}, func(sel string) string { return dragLine(sel, at, path) })
 	case *automation.HoverParams:
 		return g.step(p.Window, p.Selector, p.Snapshot, func(a *App) { a.Hover(p.Selector) }, func(sel string) string { return appCall("Hover", sel) })
+	case *automation.SelectTabParams:
+		return g.step(p.Window, p.Selector, p.Snapshot, func(a *App) { a.SelectTab(p.Selector, p.Index) }, func(sel string) string { return fmt.Sprintf("app.SelectTab(%s, %d)", goString(sel), p.Index) })
 	case *automation.MenuParams:
 		return g.menu(p)
 	case *automation.AlertParams:
@@ -584,6 +611,7 @@ func (g *agent) prepare(f *followed) {
 	f.app.target.surface = s
 	f.app.target.coverColumns()
 	f.app.target.placeHeaderViews()
+	f.app.target.placeTables()
 }
 
 // match checks selector before a step: it reads, and a view shown matches it.
@@ -1007,6 +1035,7 @@ func outline(a *App, all, bounds bool) string {
 			b.WriteString(line(element(v, bounds)))
 			b.WriteByte('\n')
 			depth++
+			writeTabs(&b, v, depth)
 			named = v.Props.Role != driver.RoleNone && v.Props.Label == "" && v.Kind != KindText
 		}
 		for _, c := range v.Children {
@@ -1019,10 +1048,27 @@ func outline(a *App, all, bounds bool) string {
 	return b.String()
 }
 
+// writeTabs lists the tabs of the system's tab bar v, which are no views of the app: `- tab "Settings" index=3 selected`.
+func writeTabs(b *strings.Builder, v *View, depth int) {
+	if v.Component != driver.TabBarComponent {
+		return
+	}
+	items, _ := v.NativeProps["items"].([]any)
+	for i, item := range items {
+		tab, _ := item.(map[string]any)
+		title, _ := tab["title"].(string)
+		fmt.Fprintf(b, "%s- tab %q index=%d", strings.Repeat("  ", depth), title, i)
+		if v.NativeProps["selectedIndex"] == float64(i) {
+			b.WriteString(" selected")
+		}
+		b.WriteByte('\n')
+	}
+}
+
 // listed reports whether a snapshot lists v when it lists the named views alone.
 func listed(v *View) bool {
 	switch {
-	case v.Props.Role != driver.RoleNone, v.Props.TestID != "", v.Props.Label != "", v.Kind == KindInput:
+	case v.Props.Role != driver.RoleNone, v.Props.TestID != "", v.Props.Label != "", v.Kind == KindInput, v.Component == driver.TabBarComponent:
 		return true
 	case v.Kind == KindText:
 		return strings.TrimSpace(driver.VisibleText(v.Text, v.Spans)) != ""
@@ -1045,7 +1091,7 @@ func element(v *View, bounds bool) automation.Element {
 	case v.Kind == KindText:
 		e.Text = driver.VisibleText(v.Text, v.Spans)
 	case v.Kind == KindInput:
-		e.Text = v.Text
+		e.Text = v.printedText()
 		if e.Name == "" {
 			e.Name = v.Input.Placeholder
 		}

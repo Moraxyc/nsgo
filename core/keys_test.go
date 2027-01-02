@@ -272,7 +272,7 @@ func TestAllSurfaceBindingsFollowTheirHomeVisibility(t *testing.T) {
 	}
 }
 
-// On macOS one menu bar shows the menu a surface sent last, the app's own surface's while a window sets none, so a YieldsToMenu binding in any window leaves its key to an enabled item of that menu, and takes it back as the item is disabled. On Windows and Linux each window shows its own menu bar, and the app surface's menu takes no window's key (#446).
+// On macOS one menu bar shows the menu a surface sent last, the app's own surface's while a window sets none, so a YieldsToMenu binding in any window leaves its key to an enabled item of that menu, and takes it back as the item is disabled. On Windows and Linux each window shows its own menu bar, and a shortcut its menu lacks goes to the app surface's menu, so the binding follows that one alike.
 func TestYieldingBindingsFollowTheMenuBarShown(t *testing.T) {
 	for _, os := range []OS{OSMacOS, OSWindows, OSLinux} {
 		var enabled *Signal[bool]
@@ -294,12 +294,6 @@ func TestYieldingBindingsFollowTheMenuBarShown(t *testing.T) {
 		enabled.Set(true)
 		w.commit()
 		items := w.take(1, driver.ItemKeymap)
-		if os != OSMacOS {
-			if len(items) > 0 && len(items[len(items)-1].Keys()) != 1 {
-				t.Fatalf("%s: with the app's menu item enabled, the main window was sent %+v, want mod+r kept", os, items)
-			}
-			continue
-		}
 		if len(items) == 0 || len(items[len(items)-1].Keys()) != 0 {
 			t.Fatalf("%s: with the app's menu item enabled, the main window was sent %+v, want mod+r left to the menu", os, items)
 		}
@@ -573,6 +567,7 @@ func TestKeyLabelsFollowThePlatform(t *testing.T) {
 		{"+", OSLinux, false, "+"},
 		{"mod++ shift++", OSMacOS, true, "⌘+ ⇧+"},
 		{"ctrl+print", OSWindows, false, "Ctrl+PrtSc"},
+		{"shift+contextmenu", OSWindows, false, "Shift+Menu"},
 		{"ctrl+shift+prtsc", OSLinux, false, "Ctrl+Shift+PrtSc"},
 		{"ctrl+shift+printscreen", OSMacOS, true, "⌃⇧PrtSc"},
 	} {
@@ -1402,6 +1397,48 @@ func TestKeysDownFollowsTheKeysHeld(t *testing.T) {
 	if bound != 1 {
 		t.Fatalf("a binding's press ran %d bindings", bound)
 	}
+}
+
+// A modal-aware read reports nothing while a modal covers the scope's views, treating a key held when the modal opens as released, while the window-wide reads keep reporting it; keys pressed after the modal closes read normally (#5826).
+func TestKeysDownInRespectsModalCoverage(t *testing.T) {
+	var open *Signal[bool]
+	h := newHost(t, Size{Width: 200, Height: 100}, func(cx *Scope) Node {
+		open = NewSignal(cx, false)
+		return View{Children: []Node{
+			Text{TestID: "keys", ContentFunc: func() string {
+				return fmt.Sprintf("%v %v %v %v | %v %v", KeysDownIn(cx), KeyCodesDownIn(cx), KeyHeldIn(cx, "z"), KeyCodeHeldIn(cx, "KeyW"), KeysDown(cx), KeyCodesDown(cx))
+			}},
+			Show{When: open.Get, Then: func(*Scope) Node {
+				return Modal{Children: []Node{Text{Content: "dialog"}}}
+			}},
+		}}
+	})
+	shows := func(want string) {
+		t.Helper()
+		h.commit()
+		if s := h.find("keys").text.content; s != want {
+			t.Fatalf("shows %q, want %q", s, want)
+		}
+	}
+	down := func(key, code string) {
+		h.tree.Dispatch(driver.Event{Kind: driver.EventKeyDown, Text: key, KeyCode: code})
+	}
+	up := func(key, code string) {
+		h.tree.Dispatch(driver.Event{Kind: driver.EventKeyUp, Text: key, KeyCode: code})
+	}
+	shows("[] [] false false | [] []")
+	down("z", "KeyW")
+	shows("[z] [KeyW] true true | [z] [KeyW]")
+	open.Set(true)
+	shows("[] [] false false | [z] [KeyW]")
+	up("z", "KeyW")
+	shows("[] [] false false | [] []")
+	open.Set(false)
+	shows("[] [] false false | [] []")
+	down("a", "KeyA")
+	shows("[a] [KeyA] false false | [a] [KeyA]")
+	up("a", "KeyA")
+	shows("[] [] false false | [] []")
 }
 
 func TestKeyNamesAndPositionsChangeTogether(t *testing.T) {

@@ -87,3 +87,54 @@ func TestPopoverOnPressVetoesOpening(t *testing.T) {
 		}
 	})
 }
+
+// TestPopoverPopupLabel names the popup dialog independently from its trigger and updates in place with PopupLabelFunc.
+func TestPopoverPopupLabel(t *testing.T) {
+	each(t, func(t *testing.T, e core.Environment) {
+		var popupLabel *core.Signal[string]
+		app, _ := start(t, e, func(cx *core.Scope) core.Node {
+			popupLabel = core.NewSignal(cx, "Appearance")
+			return core.View{Style: core.Style{AlignItems: core.AlignStart}, Children: []core.Node{
+				Popover{
+					TestID:     "static",
+					Label:      "Look",
+					PopupLabel: "Look options",
+					Trigger:    Button{Text: "Open"},
+					Children:   []core.Node{Button{Text: "One", TestID: "one"}},
+				},
+				Popover{
+					TestID:         "dynamic",
+					Label:          "Display",
+					PopupLabel:     "Ignored",
+					PopupLabelFunc: popupLabel.Get,
+					Trigger:        Button{Text: "Display"},
+					Children:       []core.Node{Button{Text: "Apply", TestID: "apply"}},
+				},
+			}}
+		})
+
+		app.Press("id:static")
+		if got := app.Find("id:static").Props.Label; got != "Look" {
+			t.Fatalf("static trigger label = %q, want Look", got)
+		}
+		if got := app.Find("role:dialog Look options").Props.Label; got != "Look options" {
+			t.Fatalf("static popup label = %q, want Look options", got)
+		}
+		app.Key("Escape")
+
+		app.Press("id:dynamic")
+		before := app.Find("role:dialog Appearance")
+		if e.Idiom == core.IdiomDesktop {
+			app.Focus("id:apply")
+		}
+		app.Post(func() { popupLabel.Set("Apparence") })
+		app.Settle()
+		after := app.Find("role:dialog Apparence")
+		if after.ID != before.ID {
+			t.Fatalf("popup remounted on PopupLabelFunc update: %v -> %v", before.ID, after.ID)
+		}
+		if e.Idiom == core.IdiomDesktop && !app.Find("id:apply").Focused {
+			t.Fatal("PopupLabelFunc update lost focus inside the popup")
+		}
+	})
+}

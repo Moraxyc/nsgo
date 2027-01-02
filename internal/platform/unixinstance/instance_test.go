@@ -410,3 +410,26 @@ func privateTempDir(t *testing.T) string {
 	}
 	return dir
 }
+
+// A launch at login can reach the owner before its window exists. It must
+// not look like the user reopening the app, even with an activation token.
+func TestLoginHandoffDoesNotReopen(t *testing.T) {
+	var owner Instance
+	var got []engine.Launch
+	send := func(raw string) {
+		t.Helper()
+		l, _, err := engine.UnmarshalLaunchJSON([]byte(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		owner.enqueue(l)
+	}
+	send(`{"atLogin":true,"token":"login"}`)
+	send(`{"token":"user"}`)
+	owner.SetDelivery(func(l engine.Launch) { got = append(got, l) })
+	send(`{"atLogin":true}`)
+	send(`{"atLogin":true,"files":["note.txt"]}`)
+	if len(got) != 2 || got[0].Token != "user" || !slices.Equal(got[1].Files, []string{"note.txt"}) {
+		t.Fatalf("delivered %+v, want just the user reopen and the file", got)
+	}
+}

@@ -10,7 +10,6 @@ import (
 	neturl "net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -61,21 +60,9 @@ func TestWebProcessGoneReloads(t *testing.T) {
 		}
 	}
 	title := "NSGo web process test"
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(app, Options{Title: title, Width: 200, Height: 100})
-	}()
-	hwnd := waitForWindow(t, title, done)
-	t.Cleanup(func() {
-		postMessageW.Call(hwnd, wmClose, 0, 0)
-		select {
-		case <-done:
-		case <-time.After(10 * time.Second):
-			t.Error("the window did not close")
-		}
-	})
+	rt := startRunThread(t, app, Options{Title: title, Width: 200, Height: 100})
+	hwnd := waitForWindow(t, title, rt.done)
+	rt.setHWND(hwnd)
 	loaded := func(step string) {
 		t.Helper()
 		select {
@@ -276,21 +263,9 @@ func TestWebProcessTerminationRecoveryAndPolicies(t *testing.T) {
 	}
 
 	title := "NSGo web process recovery test"
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(app, Options{Title: title, Width: 240, Height: 140})
-	}()
-	hwnd := waitForWindow(t, title, done)
-	t.Cleanup(func() {
-		postMessageW.Call(hwnd, wmClose, 0, 0)
-		select {
-		case <-done:
-		case <-time.After(10 * time.Second):
-			t.Error("the window did not close")
-		}
-	})
+	rt := startRunThread(t, app, Options{Title: title, Width: 240, Height: 140})
+	hwnd := waitForWindow(t, title, rt.done)
+	rt.setHWND(hwnd)
 
 	waitMsg := func(want string) {
 		t.Helper()

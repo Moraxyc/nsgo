@@ -48,6 +48,8 @@ ui.ContextMenu{Trigger: fileRow, Children: []core.Node{
 }}
 ```
 
+Con `System` en [`ui.SetAdapt`](../ui.md), iOS muestra su propio menú contextual: levanta el disparador, redondeado según el `Style.CornerRadius` del menú, y muestra los elementos a su lado, submenús incluidos. El sistema no avisa cuando se abre o se cierra, así que un menú con `Open`, `OnOpenChange`, `OnCancel` o `NoLongPress`, o con un elemento que iOS no puede dibujar, conserva la apariencia de ui.
+
 ## Teclado
 
 Escape o una pulsación fuera cierran un menú. Las flechas recorren los elementos, Derecha abre un submenú y Retorno elige.

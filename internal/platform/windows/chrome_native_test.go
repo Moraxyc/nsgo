@@ -4,7 +4,6 @@ package windows
 
 import (
 	"fmt"
-	"runtime"
 	"testing"
 	"time"
 	"unsafe"
@@ -30,20 +29,12 @@ func TestHiddenTitleBarNoSystemCaptionButtonsOnMaximize(t *testing.T) {
 		c.SetTitleBar(core.TitleBarHidden, 48)
 		return core.View{Style: core.Style{FlexGrow: 1}}
 	}
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(app, Options{Title: title, Width: 500, Height: 340, Material: driver.WindowMaterialMica})
-	}()
-	hwnd := waitForWindow(t, title, done)
+	rt := startRunThread(t, app, Options{Title: title, Width: 500, Height: 340, Material: driver.WindowMaterialMica})
+	hwnd := waitForWindow(t, title, rt.done)
 	if hwnd == 0 {
 		return
 	}
-	defer func() {
-		postMessageW.Call(hwnd, wmClose, 0, 0)
-		<-done
-	}()
+	rt.setHWND(hwnd)
 	for deadline := time.Now().Add(3 * time.Second); ; {
 		ready := false
 		onMain(t, hwnd, func(w *window) { ready = w.hidden() })
@@ -242,20 +233,12 @@ func TestHiddenTitleBarAnimatesMaximizeAndRestore(t *testing.T) {
 		c.SetTitleBar(core.TitleBarHidden, 48)
 		return core.View{Style: core.Style{FlexGrow: 1, Background: core.RGB(0xff0000)}}
 	}
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(app, Options{Title: title, Width: 500, Height: 340, Material: driver.WindowMaterialMica})
-	}()
-	hwnd := waitForWindow(t, title, done)
+	rt := startRunThread(t, app, Options{Title: title, Width: 500, Height: 340, Material: driver.WindowMaterialMica})
+	hwnd := waitForWindow(t, title, rt.done)
 	if hwnd == 0 {
 		return
 	}
-	defer func() {
-		postMessageW.Call(hwnd, wmClose, 0, 0)
-		<-done
-	}()
+	rt.setHWND(hwnd)
 
 	// extent returns the first and last red pixels of the screen row y, -1 for none.
 	width, _, _ := getSystemMetrics.Call(0) // SM_CXSCREEN
@@ -361,20 +344,12 @@ func TestHiddenTitleBarCaptionHitTestAndClientButtons(t *testing.T) {
 			OnPress: func(core.PressEvent) { viewPressed = true },
 		}
 	}
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(app, Options{Title: title, Width: 500, Height: 340})
-	}()
-	hwnd := waitForWindow(t, title, done)
+	rt := startRunThread(t, app, Options{Title: title, Width: 500, Height: 340})
+	hwnd := waitForWindow(t, title, rt.done)
 	if hwnd == 0 {
 		return
 	}
-	defer func() {
-		postMessageW.Call(hwnd, wmClose, 0, 0)
-		<-done
-	}()
+	rt.setHWND(hwnd)
 	for deadline := time.Now().Add(3 * time.Second); ; {
 		ready := false
 		onMain(t, hwnd, func(w *window) { ready = w.buttons() })

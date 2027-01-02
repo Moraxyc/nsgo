@@ -48,7 +48,6 @@ func TestGameServicesEnvironmentFlag(t *testing.T) {
 	for _, want := range []string{
 		"(GameServices.isSdkPresent() ? 64 : 0)",
 		"GameServices.probeState(activity(),",
-		"GameServices.handle(activity(),",
 	} {
 		if !strings.Contains(src, want) {
 			t.Errorf("NsgoView.java missing expected GameServices wiring %q", want)

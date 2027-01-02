@@ -4,13 +4,11 @@ package macos
 
 import (
 	"container/list"
-	"context"
 
 	"github.com/ebitengine/purego/objc"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
 	"github.com/nsgo-dev/nsgo/internal/platform/apple"
-	"github.com/nsgo-dev/nsgo/internal/platform/imageload"
 	"github.com/nsgo-dev/nsgo/internal/platform/svgdecode"
 )
 
@@ -132,7 +130,7 @@ func buildMenuNSImage(icon driver.MenuIcon) objc.ID {
 		if pix2x, err := svgdecode.Rasterize(icon.SVG, menuIconPoints*2, menuIconPoints*2, driver.RGB(0x000000)); err == nil && len(pix2x) > 0 {
 			addRep(pix2x, menuIconPoints*2, menuIconPoints*2)
 		}
-	} else if dec := decodeMacMenuIcon(icon); dec != nil && len(dec.Pix) > 0 && dec.Width > 0 && dec.Height > 0 {
+	} else if dec := apple.DecodeMenuIcon(icon, menuIconPoints*2); dec != nil && len(dec.Pix) > 0 && dec.Width > 0 && dec.Height > 0 {
 		pix, w, h := dec.Pix, dec.Width, dec.Height
 		if w != h || w > menuIconPoints*2 {
 			target := menuIconPoints * 2
@@ -151,41 +149,4 @@ func buildMenuNSImage(icon driver.MenuIcon) objc.ID {
 	}
 	nsImg.Send(sel("setTemplate:"), icon.IsTemplate())
 	return nsImg
-}
-
-func decodeMacMenuIcon(icon driver.MenuIcon) *apple.StillRGBA {
-	if len(icon.Data) > 0 {
-		img, err := apple.DecodeStillRGBA(icon.Data, menuIconPoints*2, 0)
-		if err != nil {
-			return nil
-		}
-		return img
-	}
-	src := icon.Source
-	if src.Empty() {
-		return nil
-	}
-	if src.Pixels != nil && !src.Pixels.Rect.Empty() {
-		pix, w, h := svgdecode.CopyPixels(src.Pixels)
-		return &apple.StillRGBA{Pix: pix, Width: w, Height: h, Size: driver.Size{Width: driver.Points(w), Height: driver.Points(h)}}
-	}
-	if len(src.Data) > 0 {
-		img, err := apple.DecodeStillRGBA(src.Data, menuIconPoints*2, 0)
-		if err != nil {
-			return nil
-		}
-		return img
-	}
-	if isRemoteURI(src.URI) {
-		return nil
-	}
-	data, err := imageload.Load(context.Background(), src, nil)
-	if err != nil || len(data) == 0 {
-		return nil
-	}
-	img, err := apple.DecodeStillRGBA(data, menuIconPoints*2, 0)
-	if err != nil {
-		return nil
-	}
-	return img
 }

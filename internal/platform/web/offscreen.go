@@ -76,7 +76,7 @@ func (s *surface) offscreenCanvas(off *driver.OffscreenCanvas, v *view) (js.Valu
 	p.NewCanvas = s.scratchCanvas
 	p.Image = func(src driver.ImageSource, readable bool) (js.Value, float64, bool) {
 		im := s.loadCanvasImage(src, v, readable)
-		if !im.loaded {
+		if !im.loaded || s.offscreenWaits(src) {
 			waited = true
 		}
 		return im.img, im.density, im.loaded
@@ -84,9 +84,10 @@ func (s *surface) offscreenCanvas(off *driver.OffscreenCanvas, v *view) (js.Valu
 	p.MeshCanvas = s.scratchMeshCanvas
 	p.Texture = func(src driver.ImageSource) canvasmesh.Texture {
 		tex, ok := s.meshTexture(src, v)
-		waited = waited || !ok
+		waited = waited || !ok || s.offscreenWaits(src)
 		return tex
 	}
+	s.attachCanvasDither(p)
 	if off.Drawing != nil {
 		for i := range off.Drawing.Ops {
 			p.Play(&off.Drawing.Ops[i])

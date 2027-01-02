@@ -9,9 +9,12 @@ import (
 
 // AvatarGroupMember is one person of an AvatarGroup.
 type AvatarGroupMember struct {
-	Name   string
-	Image  core.ImageSource
-	Status AvatarStatus
+	Name       string
+	NameFunc   func() string
+	Image      core.ImageSource
+	ImageFunc  func() core.ImageSource
+	Status     AvatarStatus
+	StatusFunc func() AvatarStatus
 	// Label is what assistive technology reads, Name when empty.
 	Label     string
 	LabelFunc func() string
@@ -68,9 +71,10 @@ func (g AvatarGroup) Render(cx *core.Scope) core.Node {
 	}
 	children := make([]core.Node, 0, len(g.Members))
 	for i, m := range g.Members {
-		node := Avatar{Name: m.Name, Image: m.Image, Status: m.Status, Size: d, Label: m.Label, LabelFunc: m.LabelFunc}.render(cx, 2, fan)
+		node := Avatar{Name: m.Name, NameFunc: m.NameFunc, Image: m.Image, ImageFunc: m.ImageFunc, Status: m.Status, StatusFunc: m.StatusFunc, Size: d, Label: m.Label, LabelFunc: m.LabelFunc}.render(cx, 2, fan)
 		if hasPointer {
-			node = core.View{Tooltip: tooltipBubble(cx, m.Name, nil), Children: []core.Node{node}}
+			name, nameFunc := textPair(m.Name, m.NameFunc)
+			node = core.View{Tooltip: tooltipBubble(cx, name, nameFunc), Children: []core.Node{node}}
 		}
 		children = append(children, core.View{Style: slot(i), Children: []core.Node{node}})
 	}

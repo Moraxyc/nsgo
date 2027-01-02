@@ -4,6 +4,7 @@ package linux
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"testing"
 	"time"
@@ -81,9 +82,12 @@ func (c *frameXClient) outerPosition(window uintptr) driver.Point {
 	var child uintptr
 	c.translate(c.display, outer, c.root, 0, 0, &x, &y, &child)
 	position := driver.Point{X: driver.Points(x), Y: driver.Points(y)}
-	if shadow := c.property(window, "_GTK_FRAME_EXTENTS", desktopXACardinal); len(shadow) == 4 {
-		position.X += driver.Points(shadow[0])
-		position.Y += driver.Points(shadow[2])
+	// The invisible shadow is the window's own, or, under Mutter, its frame window's.
+	for _, shadowed := range slices.Compact([]uintptr{window, outer}) {
+		if shadow := c.property(shadowed, "_GTK_FRAME_EXTENTS", desktopXACardinal); len(shadow) == 4 {
+			position.X += driver.Points(shadow[0])
+			position.Y += driver.Points(shadow[2])
+		}
 	}
 	return position
 }
@@ -192,6 +196,146 @@ func TestWindowFrameMovesOnX11AndReportsNativeMoves(t *testing.T) {
 			c.move(c.display, xid, int32(90*scale), int32(70*scale))
 			desktopXlib.sync(c.display, 0)
 			waitAt(90, 70)
+		})
+	}
+}
+
+func TestWindowFrameOpensAtSavedPositionOnX11(t *testing.T) {
+	if testing.Short() {
+		t.Skip("opens a window")
+	}
+	probe, closeProbe := openTestWindow(t, func(cx *core.Scope) core.Node {
+		return core.View{}
+	}, Options{Title: "nsgo-window-frame-probe", Width: 200, Height: 120})
+	t.Cleanup(closeProbe)
+	var placed bool
+	var scale driver.Points
+	var screens []driver.DisplayInfo
+	probe.onLoop(t, func() {
+		placed, screens = probe.canPlace(), displays()
+		scale = driver.Points(max(gtkWidgetGetScaleFactor(probe.win), 1))
+	})
+	closeProbe()
+	if !placed || len(screens) == 0 {
+		t.Skip("the display server places windows itself")
+	}
+	c := openFrameXClient(t)
+
+	open := func(t *testing.T, appRoot bool, opts Options) (*window, *core.Scope, func()) {
+		t.Helper()
+		ready := make(chan *core.Scope, 1)
+		view := func(cx *core.Scope) core.Node {
+			select {
+			case ready <- cx:
+			default:
+			}
+			return core.View{Style: core.Style{Background: core.RGB(0xffffff)}}
+		}
+		app := view
+		if appRoot {
+			app = core.AppRoot(func(cx *core.Scope) { cx.SetMainView(view) })
+			opts.Hidden = true
+		} else {
+			opts.PlatformMain = true
+		}
+		root, closeWin := openTestWindow(t, app, opts)
+		t.Cleanup(closeWin)
+		var cx *core.Scope
+		select {
+		case cx = <-ready:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the window did not render")
+		}
+		w := root
+		if appRoot {
+			waitFrameCondition(t, "opening the app's main window", func() bool {
+				root.onLoop(t, func() {
+					windowHandles.Range(func(_, value any) bool {
+						if child := value.(*window); child.opener == root && !child.closing.Load() {
+							w = child
+						}
+						return true
+					})
+				})
+				return w != root
+			})
+		}
+		waitFrameCondition(t, "mapping the window", func() bool {
+			var mapped bool
+			w.onLoop(t, func() { mapped = gtkWidgetGetMapped(w.win) != 0 && gtkWidgetGetWidth(w.surface) > 0 })
+			return mapped
+		})
+		return w, cx, closeWin
+	}
+
+	waitAt := func(t *testing.T, w *window, cx *core.Scope, want driver.Point, wantSize driver.Size) {
+		t.Helper()
+		var xid uintptr
+		w.onLoop(t, func() { _, xid, _ = w.x11Window() })
+		if xid == 0 {
+			t.Fatal("the window has no X11 surface")
+		}
+		wantNative := driver.Point{X: want.X * scale, Y: want.Y * scale}
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			got := c.outerPosition(xid)
+			if got == wantNative {
+				break
+			}
+			if time.Now().After(deadline) {
+				var detail string
+				w.onLoop(t, func() {
+					position, _ := w.framePosition()
+					detail = fmt.Sprintf("native size=%dx%d, pending=%+v, reported=%v", gtkWidgetGetWidth(w.win), gtkWidgetGetHeight(w.win), w.frameState.pending, position)
+				})
+				t.Fatalf("native X position = %v, want %v; %s", got, wantNative, detail)
+			}
+		}
+		waitFrameCondition(t, "the app did not observe the opening window frame", func() bool {
+			answer := make(chan bool, 1)
+			cx.Post(func() {
+				f := cx.Env().WindowFrame()
+				answer <- cx.Env().CanPlaceWindows() && f.Move && f.X == want.X && f.Y == want.Y &&
+					f.Width == wantSize.Width && f.Height == wantSize.Height
+			})
+			return <-answer
+		})
+	}
+
+	for _, appRoot := range []bool{false, true} {
+		name := "root view"
+		if appRoot {
+			name = "app root"
+		}
+		t.Run(name, func(t *testing.T) {
+			// Place on the last connected monitor when several exist.
+			target := screens[len(screens)-1].VisibleFrame
+			frameSize := driver.Size{Width: 300, Height: 220}
+			dx := min(driver.Points(173), driver.Points(int(max(target.Size.Width-frameSize.Width, 0))/2))
+			dy := min(driver.Points(129), driver.Points(int(max(target.Size.Height-frameSize.Height, 0))/2))
+			saved := driver.WindowFrame{
+				X:      target.Origin.X + dx,
+				Y:      target.Origin.Y + dy,
+				Move:   true,
+				Width:  frameSize.Width,
+				Height: frameSize.Height,
+			}
+
+			w, cx, closeWin := open(t, appRoot, Options{Title: "nsgo-window-frame-saved", Width: 240, Height: 160, Frame: saved})
+			waitAt(t, w, cx, driver.Point{X: saved.X, Y: saved.Y}, frameSize)
+			closeWin()
+
+			// A frame on a monitor that went away opens centered on the primary monitor.
+			offscreen := driver.WindowFrame{X: 20000, Y: 9000, Move: true, Width: frameSize.Width, Height: frameSize.Height}
+			w, cx, closeWin = open(t, appRoot, Options{Title: "nsgo-window-frame-offscreen", Width: 240, Height: 160, Frame: offscreen})
+			var primary driver.Bounds
+			w.onLoop(t, func() { primary = displays()[0].VisibleFrame })
+			centeredSize := driver.Size{Width: min(offscreen.Width, primary.Size.Width), Height: min(offscreen.Height, primary.Size.Height)}
+			centered := driver.Point{
+				X: driver.Points(math.Round(float64((primary.Origin.X+(primary.Size.Width-centeredSize.Width)/2)*scale))) / scale,
+				Y: driver.Points(math.Round(float64((primary.Origin.Y+(primary.Size.Height-centeredSize.Height)/2)*scale))) / scale,
+			}
+			waitAt(t, w, cx, centered, centeredSize)
+			closeWin()
 		})
 	}
 }

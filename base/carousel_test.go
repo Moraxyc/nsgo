@@ -1,8 +1,10 @@
 package base_test
 
 import (
+	"bytes"
 	"fmt"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -251,5 +253,39 @@ func TestLoopingCarouselKeepsItsSlideAsItResizes(t *testing.T) {
 		if index := shows(); index != 2 || len(changes) != 0 {
 			t.Errorf("%v wide, slide %d shows and the app heard of %v, want slide 2 and nothing", w, index, changes)
 		}
+	}
+}
+
+// Resized slides and the scroll that keeps the one shown in place reach the platform in one batch, so no frame shows the new slides at the old offset.
+func TestCarouselResizesInOneBatch(t *testing.T) {
+	var trace bytes.Buffer
+	var width *core.Signal[core.Points]
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		width = core.NewSignal(cx, core.Points(300))
+		size := func() core.Style { return core.Style{Width: core.Pt(width.Get()), Height: core.Pt(100)} }
+		var items []core.Node
+		for range 4 {
+			items = append(items, base.CarouselItem{StyleFunc: func() core.Style {
+				return size().Merge(core.Style{FlexShrink: core.NoShrink})
+			}})
+		}
+		return core.View{Style: core.Style{AlignItems: core.AlignStart}, Children: []core.Node{
+			base.Carousel{DefaultIndex: 2, Label: "Photos", Children: []core.Node{
+				base.CarouselContent{TestID: "content", StyleFunc: size, Children: items},
+			}}}}
+	}, nsgotest.Size(400, 300), nsgotest.Trace(&trace))
+	app.Settle()
+	app.Advance(time.Second)
+	if x := app.Find("id:content").Offset.X; x != 600 {
+		t.Fatalf("slide 2 of 300 points rests at %v, want 600", x)
+	}
+	trace.Reset()
+	app.Post(func() { width.Set(220) })
+	app.Settle()
+	if x := app.Find("id:content").Offset.X; x != 440 {
+		t.Errorf("slide 2 of 220 points rests at %v, want 440", x)
+	}
+	if n := strings.Count(trace.String(), "── "); n != 1 {
+		t.Errorf("the resize took %d batches, want 1\n%s", n, trace.String())
 	}
 }

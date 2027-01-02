@@ -138,6 +138,10 @@ type RootOptions struct {
 	NetworkWatcher interface {
 		WatchNetwork(changed func(Network)) (initial Network, stop func())
 	}
+	// RemovableStorageWatcher supplies removable storage state when the app first reads or observes it.
+	RemovableStorageWatcher interface {
+		WatchRemovableStorage(changed func(RemovableStorage)) (initial RemovableStorage, stop func())
+	}
 	// EnvProbe resolves deferred environment capability groups on first read.
 	EnvProbe interface {
 		ProbeEnv(surface uint32, group uint32, env *Environment)
@@ -146,6 +150,8 @@ type RootOptions struct {
 	ReadAsset func(context.Context, string) ([]byte, error)
 	// ReadAssetProgress reads a slash-separated resource path on a worker goroutine while reporting byte progress (total 0 when unknown); when nil, ReadAssetWith falls back to ReadAsset and reports completion once.
 	ReadAssetProgress func(context.Context, string, func(loaded, total int64)) ([]byte, error)
+	// OpenAsset opens a slash-separated resource path for ranged reads, on the caller's goroutine; when nil, Scope.OpenAsset reads the whole file with ReadAsset.
+	OpenAsset func(context.Context, string) (driver.AssetFile, error)
 	// Updater is the initial state of package updater, supplied by the platform.
 	Updater UpdaterState
 	// UpdaterMirrors are nsgo.yaml's updates.mirrors (UpdaterMirrors).
@@ -195,8 +201,8 @@ func NewRoot(opts RootOptions) *Scope {
 		opts.Clock = SystemClock{}
 	}
 	rt := &runtime{graphOwner: newGraphOwner(opts.CheckCommits), post: opts.Post, clock: opts.Clock, report: opts.Report, checkCommits: opts.CheckCommits,
-		store: opts.Storage, secrets: opts.Secrets, readAsset: opts.ReadAsset, readAssetProgress: opts.ReadAssetProgress, gameServices: opts.GameServices, attest: opts.Attest, cloud: opts.Cloud, dataDir: opts.DataDir, cacheDir: opts.CacheDir, logsDir: opts.LogsDir, configDir: opts.ConfigDir, userDir: opts.UserDir,
-		requestFrame: opts.RequestFrame, requestSurfaceFrame: opts.RequestSurfaceFrame, setFrameRate: opts.SetFrameRate, windows: opts.Windows, platformMain: opts.PlatformMain, takesHotKeys: opts.HotKeys, tray: opts.Tray, networkWatcher: opts.NetworkWatcher, envProbe: opts.EnvProbe,
+		store: opts.Storage, secrets: opts.Secrets, readAsset: opts.ReadAsset, readAssetProgress: opts.ReadAssetProgress, openAsset: opts.OpenAsset, gameServices: opts.GameServices, attest: opts.Attest, cloud: opts.Cloud, dataDir: opts.DataDir, cacheDir: opts.CacheDir, logsDir: opts.LogsDir, configDir: opts.ConfigDir, userDir: opts.UserDir,
+		requestFrame: opts.RequestFrame, requestSurfaceFrame: opts.RequestSurfaceFrame, setFrameRate: opts.SetFrameRate, windows: opts.Windows, platformMain: opts.PlatformMain, takesHotKeys: opts.HotKeys, tray: opts.Tray, networkWatcher: opts.NetworkWatcher, removableStorageWatcher: opts.RemovableStorageWatcher, envProbe: opts.EnvProbe,
 		maxCompRuns: opts.MaxComputationRuns, maxFlushRuns: opts.MaxFlushRuns}
 	rt.root = &Scope{rt: rt}
 	if devtools.Enabled {
@@ -330,6 +336,7 @@ type runtime struct {
 	styles           styleIntern
 	layoutStyles     layoutStyleIntern
 	viewStyles       parse.Cache[driver.ViewStyle, *driver.ViewStyle]
+	viewProps        parse.Cache[driver.ViewProps, *driver.ViewProps]
 	textFieldCache   parse.Cache[textFields, *textFields]
 	iconDrawings     parse.Cache[iconDrawingKey, *driver.Drawing]
 	textIconDrawings parse.Cache[textIconDrawingKey, *driver.Drawing]
@@ -343,6 +350,7 @@ type runtime struct {
 	cleanupDepth int          // nested cleanups run immediately during or after final disposal
 	guardDepth   int          // nested rt.guard frames on the call stack
 	batch        int
+	untrack      int
 	flushing     bool
 	committing   bool
 
@@ -369,36 +377,38 @@ type runtime struct {
 
 	// firstFrames serves the first tree and scopes with no tree. Every
 	// other surface keeps its own queue and cadence.
-	firstFrames         frameQueue
-	frameRequested      bool   // a request to a host with one shared clock
-	frameSeq            uint64 // display frames run so far, for package gamepad (FrameState)
-	inFrame             bool   // set while a frame's callbacks run, for package gamepad
-	requestFrame        func()
-	requestSurfaceFrame func(uint32)
-	setFrameRate        func(uint32, FrameRateRange)
-	env                 *Env
-	tree                *Tree
-	root                *Scope
-	appScope            *Scope // the scope AppRoot ran in, which owns the main window and further scenes
-	store               *Store
-	storage             *storageWatch
-	secrets             driver.SecretStore
-	readAsset           func(context.Context, string) ([]byte, error)
-	readAssetProgress   func(context.Context, string, func(loaded, total int64)) ([]byte, error)
-	gameServices        driver.GameServices
-	attest              driver.Attester
-	cloud               CloudStore
-	dataDir             string
-	cacheDir            string
-	logsDir             string
-	configDir           string
-	userDir             func(StandardDir) string
-	host                *hostApp
-	networkWatcher      driver.NetworkWatcher
-	envProbe            driver.EnvProbe
-	updater             *Signal[UpdaterState]
-	updaterMirrors      []string
-	updateDownload      func() func(context.Context, UpdateCheck, string, func(UpdateDownloadProgress)) (string, error)
+	firstFrames             frameQueue
+	frameRequested          bool   // a request to a host with one shared clock
+	frameSeq                uint64 // display frames run so far, for package gamepad (FrameState)
+	inFrame                 bool   // set while a frame's callbacks run, for package gamepad
+	requestFrame            func()
+	requestSurfaceFrame     func(uint32)
+	setFrameRate            func(uint32, FrameRateRange)
+	env                     *Env
+	tree                    *Tree
+	root                    *Scope
+	appScope                *Scope // the scope AppRoot ran in, which owns the main window and further scenes
+	store                   *Store
+	storage                 *storageWatch
+	secrets                 driver.SecretStore
+	readAsset               func(context.Context, string) ([]byte, error)
+	readAssetProgress       func(context.Context, string, func(loaded, total int64)) ([]byte, error)
+	openAsset               func(context.Context, string) (driver.AssetFile, error)
+	gameServices            driver.GameServices
+	attest                  driver.Attester
+	cloud                   CloudStore
+	dataDir                 string
+	cacheDir                string
+	logsDir                 string
+	configDir               string
+	userDir                 func(StandardDir) string
+	host                    *hostApp
+	networkWatcher          driver.NetworkWatcher
+	removableStorageWatcher driver.RemovableStorageWatcher
+	envProbe                driver.EnvProbe
+	updater                 *Signal[UpdaterState]
+	updaterMirrors          []string
+	updateDownload          func() func(context.Context, UpdateCheck, string, func(UpdateDownloadProgress)) (string, error)
 	// restricted says an owner was given an Access (ProvideAccess), so
 	// requests look for one, and access hooks check services and sources against it.
 	restricted bool
@@ -459,9 +469,21 @@ type runtime struct {
 	taskProgressSent bool
 	// updateActive says an in-app update downloads or installs (UpdateActive).
 	updateActive atomic.Bool
-	// updateStaged is the update a download staged, which waits to be installed, and updateOnQuit hears it installed as the app quits (InstallStagedUpdateOnQuit).
-	updateStaged *stagedUpdate
-	updateOnQuit func(app *Scope, update UpdateCheck, path string, err error)
+	// updateChecks counts the checks for a newer version that wait for their answer (UpdaterState.Checking).
+	updateChecks int
+	// updateStaged is the update a download staged, which waits to be installed, and updateOnQuit hears it installed as the app quits (InstallStagedUpdateOnQuit; updateOnQuitWhen asks whether it still applies).
+	updateStaged     *stagedUpdate
+	updateOnQuit     func(app *Scope, update UpdateCheck, path string, err error)
+	updateOnQuitWhen func(app *Scope) bool
+	// updateChosen is what the user chose while an update downloads (ChooseUpdate)
+	updateChosen func(app *Scope)
+	// updateCancel ends the update download that runs (CancelUpdateDownload), updateWindow is package updater's, the window it shows updates in (UpdaterWindow), and updateInstalled the update installed that waits for a restart (InstalledUpdate)
+	updateCancel    func()
+	updateWindow    any
+	updateInstalled *UpdateCheck
+	// updateIcon is the icon LoadUpdaterIcon read, once updateIconRead is set.
+	updateIcon     []byte
+	updateIconRead bool
 	// updateNotes are the release notes files LoadUpdateNotes read, by their SHA-256.
 	updateNotes map[string]string
 	// windows are the main window's options where the platform opens
@@ -538,6 +560,9 @@ type runtime struct {
 	onPaletteScope    func(*Scope)
 	// confined is set once a scope is confined (Scope.Confine), as apps without one skip finding its frames and its owners (confinement).
 	confined bool
+	// hasCarried is set once Scope.Carry mounts a carried scope in this graph,
+	// so provided() skips the carriedKey{} map lookup in graphs that never carry.
+	hasCarried bool
 	// devKeep holds per-graph dev-restart state counters in nsgodev builds (empty in release builds).
 	devKeep devKeepState
 }
@@ -987,7 +1012,11 @@ func (cx *Scope) Untrack(fn func()) {
 	rt := cx.rt
 	prev := rt.observer
 	rt.observer = nil
-	defer func() { rt.observer = prev }()
+	rt.untrack++
+	defer func() {
+		rt.untrack--
+		rt.observer = prev
+	}()
 	fn()
 }
 
@@ -1248,6 +1277,7 @@ type carriedKey struct{}
 // carried between them was made, the nearest first.
 func provided(from *Scope, k any) (any, bool) {
 	var made []*Scope
+	checkCarried := from != nil && from.rt != nil && from.rt.hasCarried
 	for s := from; s != nil; s = s.parent {
 		if s.values == nil {
 			continue
@@ -1255,8 +1285,10 @@ func provided(from *Scope, k any) (any, bool) {
 		if v, ok := s.values[k]; ok {
 			return v, true
 		}
-		if m, ok := s.values[carriedKey{}].(*Scope); ok && !m.Disposed() {
-			made = append(made, m)
+		if checkCarried {
+			if m, ok := s.values[carriedKey{}].(*Scope); ok && !m.Disposed() {
+				made = append(made, m)
+			}
 		}
 	}
 	// Each was made before what carries it, so this ends.

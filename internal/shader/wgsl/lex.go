@@ -8,7 +8,7 @@ import (
 )
 
 // tokKind is what a token is.
-type tokKind int
+type tokKind uint8
 
 const (
 	tEOF tokKind = iota
@@ -20,17 +20,17 @@ const (
 
 // lexeme is one of the source's tokens, at a byte offset.
 type lexeme struct {
-	kind tokKind
 	text string
-	// suffix is a number's: "", "i", "u", "f" or "h".
-	suffix string
-	pos    int
+	pos  int32
+	kind tokKind
+	// suffix is a number's: 0, 'i', 'u', 'f' or 'h'.
+	suffix byte
 }
 
 // lex splits src into tokens, skipping blanks and comments; block comments
 // nest, as WGSL's do.
 func lex(src string) ([]lexeme, error) {
-	out := make([]lexeme, 0, len(src)/4+4)
+	out := make([]lexeme, 0, len(src)/3+4)
 	i := 0
 	n := len(src)
 	for i < n {
@@ -69,7 +69,7 @@ func lex(src string) ([]lexeme, error) {
 			if err != nil {
 				return nil, errorAt(i, "%s", err)
 			}
-			t.pos = i
+			t.pos = int32(i)
 			out = append(out, t)
 			i += adv
 			continue
@@ -91,7 +91,7 @@ func lex(src string) ([]lexeme, error) {
 				}
 				break
 			}
-			out = append(out, lexeme{kind: tIdent, text: src[start:i], pos: start})
+			out = append(out, lexeme{kind: tIdent, text: src[start:i], pos: int32(start)})
 			continue
 		case c >= utf8.RuneSelf:
 			start := i
@@ -113,18 +113,18 @@ func lex(src string) ([]lexeme, error) {
 			if i == start {
 				return nil, errorAt(i, "unexpected character %q", src[i])
 			}
-			out = append(out, lexeme{kind: tIdent, text: src[start:i], pos: start})
+			out = append(out, lexeme{kind: tIdent, text: src[start:i], pos: int32(start)})
 			continue
 		}
 		if p := punct(src[i:]); p != "" {
-			out = append(out, lexeme{kind: tPunct, text: p, pos: i})
+			out = append(out, lexeme{kind: tPunct, text: p, pos: int32(i)})
 			i += len(p)
 			continue
 		}
 		r, _ := utf8.DecodeRuneInString(src[i:])
 		return nil, errorAt(i, "unexpected character %q", r)
 	}
-	return append(out, lexeme{kind: tEOF, pos: n}), nil
+	return append(out, lexeme{kind: tEOF, pos: int32(n)}), nil
 }
 
 // punct matches WGSL's operators and separators, longest first. `>>` and
@@ -309,25 +309,25 @@ func lexNumber(s string) (lexeme, int, error) {
 		}
 	}
 	text := s[:i]
-	suffix := ""
+	var suffix byte
 	if i < len(s) {
 		switch s[i] {
 		case 'i':
 			if !float {
-				suffix = "i"
+				suffix = 'i'
 				i++
 			}
 		case 'u':
 			if !float {
-				suffix = "u"
+				suffix = 'u'
 				i++
 			}
 		case 'f':
-			suffix = "f"
+			suffix = 'f'
 			i++
 			float = true
 		case 'h':
-			suffix = "h"
+			suffix = 'h'
 			i++
 			float = true
 		}

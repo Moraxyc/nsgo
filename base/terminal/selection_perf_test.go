@@ -6,6 +6,7 @@ import (
 	"image"
 	imagecolor "image/color"
 	"image/draw"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -19,7 +20,7 @@ import (
 )
 
 // allTerminalCanvases returns all canvas views under id:term in mount order:
-// index 0 is the main terminal screen canvas, index 1 is the selection overlay.
+// the screen, the row past the viewport and, last, the selection overlay.
 func allTerminalCanvases(t *testing.T, app *nsgotest.App) []*nsgotest.View {
 	t.Helper()
 	var out []*nsgotest.View
@@ -33,47 +34,67 @@ func allTerminalCanvases(t *testing.T, app *nsgotest.App) []*nsgotest.View {
 		}
 	}
 	walk(app.Find("id:term"))
-	if len(out) < 2 {
-		t.Fatalf("found %d terminal canvases, want at least 2 (main + selection overlay)", len(out))
+	if len(out) < 3 {
+		t.Fatalf("found %d terminal canvases, want at least 3 (screen, next row, selection overlay)", len(out))
 	}
 	return out
 }
 
 func selectionOverlayCanvas(t *testing.T, app *nsgotest.App) *nsgotest.View {
 	t.Helper()
-	return allTerminalCanvases(t, app)[1]
+	canvases := allTerminalCanvases(t, app)
+	return canvases[len(canvases)-1]
 }
 
-// compositeTerminalPixels renders the main canvas and selection overlay (if
-// drawn) using nsgotest.Render and composites the overlay over the main image.
-// Any live animation slots are detached on a shallow copy so blinking cursors
-// render at their current alpha snapshot.
+// compositeTerminalPixels renders what the terminal shows: its views' colors
+// and canvases where their frames, transforms and clips put them. Any live
+// animation slots are detached on a shallow copy so blinking cursors render at
+// their current alpha snapshot.
 func compositeTerminalPixels(t *testing.T, app *nsgotest.App, size core.Size, scale float64) (*image.RGBA, bool) {
 	t.Helper()
-	staticDrawing := func(d *driver.Drawing) *driver.Drawing {
-		if d == nil || len(d.Slots) == 0 {
-			return d
+	px := func(p core.Points) int { return int(math.Round(float64(p) * scale)) }
+	out := image.NewRGBA(image.Rect(0, 0, px(size.Width), px(size.Height)))
+	var paint func(v *nsgotest.View, x, y core.Points, clip image.Rectangle) error
+	paint = func(v *nsgotest.View, x, y core.Points, clip image.Rectangle) error {
+		if v.Style.Hidden || v.Kind == nsgotest.KindScroll || v.Kind == nsgotest.KindInput {
+			return nil
 		}
-		cp := *d
-		cp.Slots = nil
-		return &cp
+		x += v.Frame.Origin.X + v.Style.Transform.TranslateX
+		y += v.Frame.Origin.Y + v.Style.Transform.TranslateY
+		box := image.Rect(px(x), px(y), px(x+v.Frame.Size.Width), px(y+v.Frame.Size.Height))
+		if c := v.Style.Background; c != 0 {
+			fill := image.NewUniform(imagecolor.NRGBA{R: uint8(c >> 24), G: uint8(c >> 16), B: uint8(c >> 8), A: uint8(c)})
+			draw.Draw(out, box.Intersect(clip), fill, image.Point{}, draw.Over)
+		}
+		if v.Drawing != nil && len(v.Drawing.Ops) > 0 {
+			d := *v.Drawing
+			d.Slots = nil
+			img, err := nsgotest.Render(&d, v.Frame.Size, scale)
+			if err != nil {
+				return err
+			}
+			at := box.Intersect(clip)
+			draw.Draw(out, at, img, at.Min.Sub(box.Min), draw.Over)
+		}
+		if v.Style.Clip {
+			clip = clip.Intersect(box)
+		}
+		for _, c := range v.Children {
+			if err := paint(c, x, y, clip); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
-	canvases := allTerminalCanvases(t, app)
-	mainImg, err := nsgotest.Render(staticDrawing(canvases[0].Drawing), size, scale)
+	root := app.Find("id:term")
+	err := paint(root, -root.Frame.Origin.X, -root.Frame.Origin.Y, out.Bounds())
 	if errors.Is(err, nsgotest.ErrNoPlayer) {
 		return nil, false
 	}
 	if err != nil {
-		t.Fatalf("render main canvas: %v", err)
+		t.Fatalf("render the terminal: %v", err)
 	}
-	if canvases[1].Drawing != nil && len(canvases[1].Drawing.Ops) > 0 {
-		selImg, err := nsgotest.Render(staticDrawing(canvases[1].Drawing), size, scale)
-		if err != nil {
-			t.Fatalf("render selection canvas: %v", err)
-		}
-		draw.Draw(mainImg, mainImg.Bounds(), selImg, image.Point{}, draw.Over)
-	}
-	return mainImg, true
+	return out, true
 }
 
 // hostRendersDrawings reports whether the app's platform plays drawings into pixels off the screen, which the selection's cached offscreen image needs.
@@ -952,7 +973,8 @@ func TestSelectionCorrectnessScenarios(t *testing.T) {
 		v.mouseMove(core.MouseEvent{Position: h.cellPoint(10, 2, 0.8, 0.5)})
 		h.drain()
 
-		// Sub-row scroll that stays on the same row must emit 0 redraws.
+		// A scroll that stays on the row moves the rows' layer and draws no
+		// canvas again.
 		mainBefore := v.mainDraws
 		curY := v.scrollY
 		v.scrolled(core.ScrollEvent{
@@ -960,9 +982,12 @@ func TestSelectionCorrectnessScenarios(t *testing.T) {
 			Size:        core.Size{Width: 480, Height: 240},
 			ContentSize: core.Size{Width: 480, Height: v.content.GetUntracked()},
 		})
-		h.drain()
-		if v.mainDraws != mainBefore {
-			t.Fatalf("sub-row scroll with unchanged row redrew main canvas %d times, want 0", v.mainDraws-mainBefore)
+		commits, _ := h.drain()
+		if canvases, _ := countCanvasItems(commits); v.mainDraws != mainBefore || canvases != 0 {
+			t.Fatalf("a scroll within a row drew the screen %d times and sent %d canvases, want none", v.mainDraws-mainBefore, canvases)
+		}
+		if past := v.layer.past.GetUntracked(); past != 1 {
+			t.Fatalf("a scroll by a point within a row moved the rows by %v", past)
 		}
 
 		// Scrolling up by 5 rows with pointer near the top of the new viewport

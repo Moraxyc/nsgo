@@ -156,6 +156,7 @@ func (w *window) wheelZoom(p driver.Point, delta float64) bool {
 		if next != z || at != v.offset {
 			v.zoom = next
 			w.moveOffset(v, at)
+			w.showBar(v)
 		}
 		return true
 	}
@@ -195,14 +196,19 @@ func (w *window) interruptScrollAnimation(v *view) {
 }
 
 // wheelDelta is how far a wheel turn of dx and dy moves v: notches scale
-// by v's viewport along each axis, touchpad points pass through.
+// by v's viewport along each axis, and touchpad surface points scale by
+// touchpadScrollFactor (2.5) to match GtkScrolledWindow's MAGIC_SCROLL_FACTOR.
 func (v *view) wheelDelta(dx, dy float64, notches bool) driver.Point {
-	d := driver.Point{X: driver.Points(dx), Y: driver.Points(dy)}
 	if notches {
-		d.X *= wheelNotchStep(v.frame.Size.Width)
-		d.Y *= wheelNotchStep(v.frame.Size.Height)
+		return driver.Point{
+			X: driver.Points(dx) * wheelNotchStep(v.frame.Size.Width),
+			Y: driver.Points(dy) * wheelNotchStep(v.frame.Size.Height),
+		}
 	}
-	return d
+	return driver.Point{
+		X: driver.Points(dx * touchpadScrollFactor),
+		Y: driver.Points(dy * touchpadScrollFactor),
+	}
 }
 
 // wheelTurned follows a wheel turn that moved snapping view v by d; the
@@ -212,10 +218,12 @@ func (w *window) wheelTurned(v *view, d driver.Points) {
 	w.animate(v)
 }
 
-// wheelGlide lets the view the touchpad moved glide on at (vx, vy) points
-// per millisecond as the fingers lift, stopping at the edge it reaches:
-// touchpads do not bounce here. Snapping views settle once the wheel rests
-// instead.
+// wheelGlide lets the view the touchpad moved glide on from GTK's
+// surface-unit release velocity (vx, vy) in points per millisecond as the
+// fingers lift, scaling by touchpadScrollFactor and decelerating with
+// touchpadDecelerationRate (unless the view sets DecelerationRate) to match
+// GtkScrolledWindow, stopping at the edge it reaches: touchpads do not
+// bounce here. Snapping views settle once the wheel rests instead.
 func (w *window) wheelGlide(vx, vy float32) {
 	v := w.wheeled
 	if v == nil || v.deleted || v.scrollConfig().Behavior.Snaps() || w.motionReduced() {
@@ -223,14 +231,19 @@ func (w *window) wheelGlide(vx, vy float32) {
 	}
 	c := *v.scrollConfig()
 	c.Behavior.NoBounces = true
+	c.Behavior.DecelerationRate = touchpadGlideRate(c.Behavior.DecelerationRate)
 	at := v.touchView()
 	at.Config = &c
-	m := at.Release(driver.Point{X: driver.Points(vx), Y: driver.Points(vy)}, time.Now())
+	m := at.Release(driver.Point{
+		X: driver.Points(float64(vx) * touchpadScrollFactor),
+		Y: driver.Points(float64(vy) * touchpadScrollFactor),
+	}, time.Now())
 	if !m.Moves() {
 		return
 	}
 	v.wheel = scrollbar.Wheel{}
-	v.glide, w.wheelMotion = &m, &m
+	v.glide, v.glideShows, w.wheelMotion = &m, true, &m
+	w.showBar(v)
 	w.scrollEvent(v, driver.EventMomentumStart)
 	w.animate(v)
 }
@@ -269,6 +282,37 @@ func (w *window) settle(v *view, velocity float32) {
 	host.Settle(v.scrollConfig(), v.frame.Size, v.size, v.offset, velocity, w.motionReduced())
 }
 
+// showBar shows v's overlay indicator from now and fades it out once the
+// user stops scrolling and the pointer leaves its edge track, as macOS's
+// does: IndicatorHold at full, then IndicatorFade to nothing. A held thumb
+// stays until it is let go.
+func (w *window) showBar(v *view) {
+	if v == nil || v.deleted || v.scrollConfig().HideIndicator || v.scrollConfig().Behavior.NoScroll {
+		return
+	}
+	if _, _, ok := v.bar().Indicator(); !ok {
+		return // nothing to scroll: no bar to show
+	}
+	v.barShown = time.Now()
+	if !v.barTicking {
+		v.barTicking = true
+		if w.surface != 0 {
+			w.animate(v)
+		}
+	}
+	if v.barAlpha != 1 {
+		v.barAlpha = 1
+		w.changed(v)
+	}
+}
+
+// scrollMoveShowsIndicator reports whether an offset move is user momentum or
+// a glide that keeps the overlay indicator visible. App-owned ScrollTo,
+// ScrollBy and animated moves leave the indicator alone.
+func scrollMoveShowsIndicator(v *view) bool {
+	return v.scrolling != nil && v.scrolling.Momentum || v.glide != nil && v.glideShows
+}
+
 // releaseBar ends dragging the scroll bar: a snapping view settles.
 func (w *window) releaseBar() {
 	d := w.barDrag
@@ -280,8 +324,12 @@ func (w *window) releaseBar() {
 	if d.v.deleted {
 		return
 	}
+	d.v.barShown = time.Now()
+	if d.v.barTicking {
+		w.animate(d.v)
+	}
 	if d.virtual {
-		gtkWidgetQueueDraw(w.surface)
+		w.changed(d.v)
 	}
 	w.scrollEvent(d.v, driver.EventScrollDragEnd)
 	w.settle(d.v, 0)

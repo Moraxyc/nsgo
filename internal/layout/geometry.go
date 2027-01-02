@@ -363,6 +363,21 @@ func optsAspectRatio(s Size[Opt], ratio Opt) Size[Opt] {
 	return s
 }
 
+// transferAspectRatio fills a size's missing axis from a definite other
+// axis through ratio, clamped by the transferred min and max sizes
+// (https://www.w3.org/TR/css-sizing-4/#aspect-ratio-automatic). The axis
+// already present is left as it is.
+func transferAspectRatio(s Size[Opt], definite Size[bool], ratio Opt, minSize, maxSize Size[Opt]) Size[Opt] {
+	if !ratio.Valid || s.Width.Valid == s.Height.Valid {
+		return s
+	}
+	if s.Width.Valid && !definite.Width || s.Height.Valid && !definite.Height {
+		return s
+	}
+	derived := optsClamp(optsAspectRatio(s, ratio), minSize, maxSize)
+	return Size[Opt]{s.Width.OrOpt(derived.Width), s.Height.OrOpt(derived.Height)}
+}
+
 // Rect helpers.
 
 func (r Rect[T]) mainStart(dir FlexDirection) T {

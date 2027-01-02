@@ -3,10 +3,13 @@ package android.media;
 import android.content.Context;
 import android.content.res.AssetFileDescriptor;
 import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.Surface;
 import java.io.IOException;
 import java.util.Map;
 
+/** Refuses calls from any thread but the one that made it, as a call the network holds up would hold up that thread too. */
 public class MediaPlayer {
     public static final int MEDIA_INFO_VIDEO_RENDERING_START = 3;
     public static final int MEDIA_INFO_BUFFERING_START = 701;
@@ -24,10 +27,16 @@ public class MediaPlayer {
     public static int nextDuration = 120_000;
     public static boolean nextFailSeek;
 
-    private final PlaybackParams params = new PlaybackParams();
+    private float speed = 1.0f;
+    public float maxSupportedRate = Float.POSITIVE_INFINITY;
+    public RuntimeException getParamsFailure;
+    public RuntimeException setParamsFailure;
+    public int getParamsCalls;
+    public int setParamsCalls;
     private OnPreparedListener preparedListener;
     private OnVideoSizeChangedListener sizeListener;
     private OnInfoListener infoListener;
+    private OnSeekCompleteListener seekListener;
     private OnErrorListener errorListener;
     public int duration = nextDuration;
     public int videoWidth = 640;
@@ -38,59 +47,90 @@ public class MediaPlayer {
     public int seekCalls;
     public long lastSeekMs = -1;
 
+    private final Looper home = Looper.myLooper();
+    public Surface surface;
+    public boolean released;
+
     public MediaPlayer() {
+        require(home != Looper.getMainLooper(), "made on the UI thread");
         lastInstance = this;
     }
+
+    private static void require(boolean ok, String why) {
+        if (!ok) throw new AssertionError("MediaPlayer " + why);
+    }
+    private void onHome() { require(Looper.myLooper() == home, "called off its own thread"); }
+    /** Runs a listener as the real player does, on the thread that made it. */
+    private void event(Runnable r) { new Handler(home).post(r); }
 
     public void setOnPreparedListener(OnPreparedListener l) { preparedListener = l; }
     public void setOnVideoSizeChangedListener(OnVideoSizeChangedListener l) { sizeListener = l; }
     public void setOnCompletionListener(OnCompletionListener l) {}
-    public void setOnSeekCompleteListener(OnSeekCompleteListener l) {}
+    public void setOnSeekCompleteListener(OnSeekCompleteListener l) { seekListener = l; }
     public void setOnInfoListener(OnInfoListener l) { infoListener = l; }
     public void setOnErrorListener(OnErrorListener l) { errorListener = l; }
-    public void setSurface(Surface s) {}
-    public void setAudioAttributes(AudioAttributes a) {}
-    public void setDataSource(Context ctx, Uri uri) throws IOException {}
-    public void setDataSource(Context ctx, Uri uri, Map<String, String> headers) throws IOException {}
-    public void setDataSource(AssetFileDescriptor fd) throws IOException {}
-    public void setDataSource(String path) throws IOException {}
-    public void prepareAsync() {}
+    public void setSurface(Surface s) { onHome(); surface = s; }
+    public void setAudioAttributes(AudioAttributes a) { onHome(); }
+    public void setDataSource(Context ctx, Uri uri) throws IOException { onHome(); }
+    public void setDataSource(Context ctx, Uri uri, Map<String, String> headers) throws IOException { onHome(); }
+    public void setDataSource(AssetFileDescriptor fd) throws IOException { onHome(); }
+    public void setDataSource(String path) throws IOException { onHome(); }
+    public void prepareAsync() { onHome(); }
     public void triggerPrepared() {
-        if (preparedListener != null) preparedListener.onPrepared(this);
+        if (preparedListener != null) event(() -> preparedListener.onPrepared(this));
     }
     public void triggerInfo(int what, int extra) {
-        if (infoListener != null) infoListener.onInfo(this, what, extra);
+        if (infoListener != null) event(() -> infoListener.onInfo(this, what, extra));
+    }
+    public void triggerSeekComplete() {
+        if (seekListener != null) event(() -> seekListener.onSeekComplete(this));
     }
     public void triggerVideoSizeChanged(int w, int h) {
         videoWidth = w;
         videoHeight = h;
-        if (sizeListener != null) sizeListener.onVideoSizeChanged(this, w, h);
+        if (sizeListener != null) event(() -> sizeListener.onVideoSizeChanged(this, w, h));
     }
     public void triggerError(int what, int extra) {
-        if (errorListener != null) errorListener.onError(this, what, extra);
+        if (errorListener != null) event(() -> errorListener.onError(this, what, extra));
     }
-    public void start() { playing = true; }
-    public void pause() { playing = false; }
-    public void release() { playing = false; }
-    public void setVolume(float left, float right) {}
+    public void start() { onHome(); playing = true; }
+    public void pause() { onHome(); playing = false; }
+    public void release() { onHome(); playing = false; released = true; }
+    public void setVolume(float left, float right) { onHome(); }
     public void seekTo(int msec) {
+        onHome();
         seekCalls++;
         if (failSeek) throw new IllegalStateException("simulated seek failure");
         lastSeekMs = msec;
         currentPosition = msec;
     }
     public void seekTo(long msec, int mode) {
+        onHome();
         seekCalls++;
         if (failSeek) throw new IllegalStateException("simulated seek failure");
         lastSeekMs = msec;
         currentPosition = (int) msec;
     }
-    public boolean isPlaying() { return playing; }
-    public int getDuration() { return duration; }
-    public int getCurrentPosition() { return currentPosition; }
-    public int getVideoWidth() { return videoWidth; }
-    public int getVideoHeight() { return videoHeight; }
-    public int getAudioSessionId() { return 0; }
-    public PlaybackParams getPlaybackParams() { return params; }
-    public void setPlaybackParams(PlaybackParams p) {}
+    public boolean isPlaying() { onHome(); return playing; }
+    public int getDuration() { onHome(); return duration; }
+    public int getCurrentPosition() { onHome(); return currentPosition; }
+    public int getVideoWidth() { onHome(); return videoWidth; }
+    public int getVideoHeight() { onHome(); return videoHeight; }
+    public int getAudioSessionId() { onHome(); return 0; }
+    public PlaybackParams getPlaybackParams() {
+        onHome();
+        getParamsCalls++;
+        if (getParamsFailure != null) throw getParamsFailure;
+        return new PlaybackParams().setSpeed(speed);
+    }
+    public float currentSpeed() { return speed; }
+    public void setPlaybackParams(PlaybackParams p) {
+        onHome();
+        setParamsCalls++;
+        if (setParamsFailure != null) throw setParamsFailure;
+        if (p.getSpeed() > maxSupportedRate) {
+            throw new IllegalArgumentException("unsupported playback rate " + p.getSpeed());
+        }
+        speed = p.getSpeed();
+    }
 }

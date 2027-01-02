@@ -199,7 +199,39 @@ func TestInputInsertTextAndNativeUndo(t *testing.T) {
 		return nil
 	}
 
-	waitCond := func(desc string, cond func() bool) {
+	// syncEngine waits for the window thread to finish dispatching events from
+	// any applied batches or native edits, then drains the engine goroutine so
+	// async callbacks (OnChange, OnSelectionChange, OnPaste) have run.
+	syncEngine := func() {
+		var eng interface{ Sync() }
+		onMain(t, hwnd, func(w *window) {
+			w.applyBatches()
+			eng = w.engine
+		})
+		if eng != nil {
+			eng.Sync()
+		}
+	}
+
+	fieldState := func(id string) string {
+		var state string
+		onMain(t, hwnd, func(w *window) {
+			in := findField(w, id)
+			if in == nil {
+				state = fmt.Sprintf("%s=<field not found>", id)
+				return
+			}
+			if in.re == nil {
+				state = fmt.Sprintf("%s=<RichEdit nil model=%q sel=%+v>", id, in.model.text, in.selectionUnits())
+				return
+			}
+			s, e := in.re.getSel()
+			state = fmt.Sprintf("%sText=%q %sSel=%d..%d", id, in.re.getText(), id, s, e)
+		})
+		return state
+	}
+
+	waitCond := func(desc string, cond func() bool, dump ...func() string) {
 		t.Helper()
 		deadline := time.Now().Add(5 * time.Second)
 		for time.Now().Before(deadline) {
@@ -207,6 +239,9 @@ func TestInputInsertTextAndNativeUndo(t *testing.T) {
 				return
 			}
 			time.Sleep(15 * time.Millisecond)
+		}
+		if len(dump) > 0 && dump[0] != nil {
+			t.Fatalf("timed out waiting for %s: %s", desc, dump[0]())
 		}
 		t.Fatalf("timed out waiting for %s", desc)
 	}
@@ -228,6 +263,7 @@ func TestInputInsertTextAndNativeUndo(t *testing.T) {
 		})
 	})
 	waitForTitle(t, hwnd, title+"|Hello Ada|Hello world", 5*time.Second)
+	syncEngine()
 
 	onMain(t, hwnd, func(w *window) {
 		in := findField(w, "ctrl")
@@ -254,6 +290,7 @@ func TestInputInsertTextAndNativeUndo(t *testing.T) {
 		}
 	})
 	waitForTitle(t, hwnd, title+"|Hello world|Hello world", 5*time.Second)
+	syncEngine()
 
 	// 2. Declining the paste leaves text and selection intact.
 	mu.Lock()
@@ -274,7 +311,13 @@ func TestInputInsertTextAndNativeUndo(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		return ctrlPastes == 1
+	}, func() string {
+		mu.Lock()
+		pastes, changes, sel := ctrlPastes, slices.Clone(ctrlChanges), ctrlSel
+		mu.Unlock()
+		return fmt.Sprintf("ctrlPastes=%d ctrlChanges=%q ctrlSel=%+v %s", pastes, changes, sel, fieldState("ctrl"))
 	})
+	syncEngine()
 	onMain(t, hwnd, func(w *window) {
 		in := findField(w, "ctrl")
 		if got := in.re.getText(); got != "Hello world" {
@@ -308,7 +351,13 @@ func TestInputInsertTextAndNativeUndo(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		return slices.Equal(unctrlChanges, []string{"Hello Ada"})
+	}, func() string {
+		mu.Lock()
+		changes, pastes, sel := slices.Clone(unctrlChanges), unctrlPastes, unctrlSel
+		mu.Unlock()
+		return fmt.Sprintf("unctrlChanges=%q unctrlPastes=%d unctrlSel=%+v %s", changes, pastes, sel, fieldState("unctrl"))
 	})
+	syncEngine()
 	onMain(t, hwnd, func(w *window) {
 		in := findField(w, "unctrl")
 		if got := in.re.getText(); got != "Hello Ada" {
@@ -338,6 +387,7 @@ func TestInputInsertTextAndNativeUndo(t *testing.T) {
 		// "Hi 👋" is 5 UTF-16 units: H(1) i(1) space(1) 👋(2).
 		in.selectRange(driver.TextRange{Start: 5, End: 5})
 	})
+	syncEngine()
 	mu.Lock()
 	unctrlChanges = nil
 	mu.Unlock()
@@ -347,7 +397,13 @@ func TestInputInsertTextAndNativeUndo(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		return len(unctrlChanges) == 1 && unctrlChanges[0] == wantEmoji
+	}, func() string {
+		mu.Lock()
+		changes, sel := slices.Clone(unctrlChanges), unctrlSel
+		mu.Unlock()
+		return fmt.Sprintf("unctrlChanges=%q unctrlSel=%+v %s", changes, sel, fieldState("unctrl"))
 	})
+	syncEngine()
 	onMain(t, hwnd, func(w *window) {
 		in := findField(w, "unctrl")
 		wantCaret := driver.UTF16Len("Hi 👋 🎉 line2 3")
@@ -416,6 +472,7 @@ func TestInputInsertTextAndNativeUndo(t *testing.T) {
 		w.setFocus(in)
 		in.selectRange(driver.TextRange{Start: 6, End: 11})
 	})
+	syncEngine()
 	mu.Lock()
 	multiChanges = nil
 	mu.Unlock()
@@ -424,7 +481,13 @@ func TestInputInsertTextAndNativeUndo(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		return slices.Equal(multiChanges, []string{"Hello line1\nline2"})
+	}, func() string {
+		mu.Lock()
+		changes, sel := slices.Clone(multiChanges), multiSel
+		mu.Unlock()
+		return fmt.Sprintf("multiChanges=%q multiSel=%+v %s", changes, sel, fieldState("multi"))
 	})
+	syncEngine()
 	onMain(t, hwnd, func(w *window) {
 		in := findField(w, "multi")
 		wantCaret := driver.UTF16Len("Hello line1\nline2")
@@ -463,7 +526,13 @@ func TestInputInsertTextAndNativeUndo(t *testing.T) {
 			}
 		})
 		return got == "ab12"
+	}, func() string {
+		mu.Lock()
+		changes := slices.Clone(roChanges)
+		mu.Unlock()
+		return fmt.Sprintf("roChanges=%q %s %s %s", changes, fieldState("max"), fieldState("ro"), fieldState("dis"))
 	})
+	syncEngine()
 	onMain(t, hwnd, func(w *window) {
 		maxIn := findField(w, "max")
 		if s, e := maxIn.re.getSel(); s != 4 || e != 4 {

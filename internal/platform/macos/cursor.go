@@ -3,127 +3,150 @@
 package macos
 
 import (
-	"container/list"
 	"context"
+	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/ebitengine/purego/objc"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
 	"github.com/nsgo-dev/nsgo/internal/platform/apple"
+	"github.com/nsgo-dev/nsgo/internal/platform/customcursor"
 	"github.com/nsgo-dev/nsgo/internal/platform/imageload"
 	"github.com/nsgo-dev/nsgo/internal/platform/svgdecode"
 )
 
-const maxCustomCursors = 64
+// appCursors is the app's custom cursors and the animated one playing, on the main thread: every surface shares the one pointer. playingSurface is the one it plays over.
+var (
+	appCursors     customcursor.Cursors[objc.ID]
+	playingSurface *surface
+)
 
-type customCursorEntry struct {
-	key    string
-	cursor objc.ID // retained NSCursor, or 0 on decode failure
-}
-
-// customCursorCache keeps decoded NSCursors on the main thread, bounded by
-// maxCustomCursors, releasing evicted cursors so swaps never leak.
-var customCursorCache = struct {
-	order   *list.List
-	entries map[string]*list.Element
-	loading map[string]bool
-}{}
-
-func initCustomCursorCache() {
-	if customCursorCache.order == nil {
-		customCursorCache.order = list.New()
-		customCursorCache.entries = map[string]*list.Element{}
-		customCursorCache.loading = map[string]bool{}
-	}
-}
-
-func customCursorGet(key string) (objc.ID, bool) {
-	if el, ok := customCursorCache.entries[key]; ok {
-		customCursorCache.order.MoveToFront(el)
-		return el.Value.(*customCursorEntry).cursor, true
-	}
-	return 0, false
-}
-
-func customCursorPut(key string, cur objc.ID) {
-	initCustomCursorCache()
-	if el, ok := customCursorCache.entries[key]; ok {
-		ent := el.Value.(*customCursorEntry)
-		if ent.cursor != 0 && ent.cursor != cur {
-			ent.cursor.Send(selRelease)
+func init() {
+	appCursors.Free = func(c objc.ID) { c.Send(selRelease) }
+	appCursors.Post = apple.OnMain
+	appCursors.Step = func(c, was objc.ID) bool {
+		// The app hears of no move onto another app's window above, nor of a system cursor taking over, such as a resize over the window's edge.
+		if playingSurface == nil || !playingSurface.showsCursor(was) {
+			return false
 		}
-		ent.cursor = cur
-		customCursorCache.order.MoveToFront(el)
-		return
-	}
-	el := customCursorCache.order.PushFront(&customCursorEntry{key: key, cursor: cur})
-	customCursorCache.entries[key] = el
-	for customCursorCache.order.Len() > maxCustomCursors {
-		back := customCursorCache.order.Back()
-		ent := back.Value.(*customCursorEntry)
-		customCursorCache.order.Remove(back)
-		delete(customCursorCache.entries, ent.key)
-		if ent.cursor != 0 {
-			ent.cursor.Send(selRelease)
-		}
+		apple.Msg(c, selSetCursor)
+		return true
 	}
 }
 
-func clearCustomCursorCache() {
-	if customCursorCache.order == nil {
-		return
+// appIsActive reports whether the app's cursors show; tests replace it, as their process is not the active app.
+var appIsActive = func() bool { return objc.Send[bool](nsApp(), sel("isActive")) }
+
+// currentCursor is the cursor the app set last.
+func currentCursor() objc.ID {
+	return objc.ID(apple.Msg(objc.ID(apple.Class("NSCursor")), selCurrentCursor))
+}
+
+// showsCursor reports whether the pointer is over the surface's content and shows c.
+func (s *surface) showsCursor(c objc.ID) bool {
+	if s.closed || s.window == 0 || !appIsActive() || currentCursor() != c {
+		return false
 	}
-	for el := customCursorCache.order.Front(); el != nil; el = el.Next() {
-		if cur := el.Value.(*customCursorEntry).cursor; cur != 0 {
-			cur.Send(selRelease)
-		}
+	loc := s.windowMouseLocation()
+	return s.hitAt(loc) != 0 && s.windowVisibleAt(loc)
+}
+
+// followCursorPlay stops the animated cursor showing as the app is no longer active or a lock hides the pointer, and plays it again under a still pointer after.
+func (s *surface) followCursorPlay() {
+	load, ok := customCursors.Get()
+	switch {
+	case !ok || s.closed:
+	case lockedPointer.owner == nil && appIsActive():
+		s.pickHere()
+	default:
+		load(s, nil)
 	}
-	customCursorCache.order.Init()
-	clear(customCursorCache.entries)
-	clear(customCursorCache.loading)
 }
 
 func isRemoteURI(uri string) bool {
 	return strings.HasPrefix(uri, "http://") || strings.HasPrefix(uri, "https://")
 }
 
-// customNSCursor returns a cached NSCursor for cc, creating it synchronously
-// for local/embedded/pixel sources or loading asynchronously for remote URLs.
-// Returns 0 while loading or if cc is empty/invalid.
+// customNSCursor returns the NSCursor to show for cc under the pointer, an
+// animated one's frame, which it plays, creating it synchronously for
+// local/embedded/pixel sources or loading asynchronously for remote URLs.
+// Returns 0 while loading or if cc is empty/invalid. A nil cc stops the
+// animated cursor playing over s, as the pointer shows another or none.
 func (s *surface) customNSCursor(cc *driver.CustomCursor) objc.ID {
 	if cc.Empty() {
-		return 0
-	}
-	key := cc.Key()
-	if cur, ok := customCursorGet(key); ok {
-		return cur
-	}
-	if isRemoteURI(cc.Image.URI) || isRemoteURI(cc.Image2x.URI) {
-		initCustomCursorCache()
-		if !customCursorCache.loading[key] {
-			customCursorCache.loading[key] = true
-			spec := *cc
-			go func() {
-				img1x := decodeCursorSource(spec.Image, 1)
-				img2x := decodeCursorSource(spec.Image2x, 2)
-				apple.OnMain(func() {
-					delete(customCursorCache.loading, key)
-					cur := buildNSCursor(&spec, img1x, img2x)
-					customCursorPut(key, cur)
-					if s != nil && s.window != 0 {
-						s.pickHere()
-					}
-				})
-			}()
+		if playingSurface == s {
+			appCursors.Stop()
+			playingSurface = nil
 		}
 		return 0
 	}
-	img1x := decodeCursorSource(cc.Image, 1)
-	img2x := decodeCursorSource(cc.Image2x, 2)
-	cur := buildNSCursor(cc, img1x, img2x)
-	customCursorPut(key, cur)
-	return cur
+	// An animated cursor is made of one density's frames, a still one of every density.
+	_, density := cc.SelectSource(s.env.PixelRatio)
+	key := fmt.Sprintf("%s|%dx", cc.Key(), density)
+	cursor, ok := appCursors.Get(key)
+	if !ok {
+		images := driver.CursorImages(cc)
+		if slices.ContainsFunc(images[:], func(src *driver.ImageSource) bool { return isRemoteURI(src.URI) }) {
+			if !appCursors.Loading(key) {
+				spec := *cc
+				go func() {
+					images, frames := loadCursor(&spec, density)
+					apple.OnMain(func() {
+						appCursors.Put(key, makeCursor(&spec, density, images, frames))
+						if !s.closed && s.window != 0 {
+							s.pickHere()
+						}
+					})
+				}()
+			}
+			return 0
+		}
+		decoded, frames := loadCursor(cc, density)
+		cursor = makeCursor(cc, density, decoded, frames)
+		appCursors.Put(key, cursor)
+	}
+	c, _ := appCursors.Show(cursor, lockedPointer.owner == nil)
+	playingSurface = nil
+	if appCursors.Playing() {
+		playingSurface = s
+	}
+	return c
+}
+
+// cursorImages are the decoded images of a cursor, by density from 1x.
+type cursorImages [3]*apple.StillRGBA
+
+// loadCursor loads the frames of cc's image of density, not decoded yet, when it is animated, and otherwise every image of cc.
+func loadCursor(cc *driver.CustomCursor, density int) (images cursorImages, frames *customcursor.Frames) {
+	for i, image := range driver.CursorImages(cc) {
+		src := *image
+		if i == density-1 && src.Pixels == nil {
+			data, err := imageload.Load(context.Background(), src, nil)
+			if err != nil {
+				continue
+			}
+			if frames = customcursor.Open(data); frames != nil {
+				return cursorImages{}, frames
+			}
+			src.Data = data // not loaded again
+		}
+		images[i] = decodeCursorSource(src, float32(i+1))
+	}
+	return images, nil
+}
+
+// makeCursor makes cc's cursor of its images, or of its animation's frames of density.
+func makeCursor(cc *driver.CustomCursor, density int, images cursorImages, frames *customcursor.Frames) *customcursor.Cursor[objc.ID] {
+	if frames == nil {
+		return customcursor.Still(buildNSCursor(cc, images))
+	}
+	return customcursor.Animated(frames, func(pix []byte) objc.ID {
+		var frame cursorImages
+		frame[density-1] = &apple.StillRGBA{Pix: pix, Width: frames.Width, Height: frames.Height}
+		return buildNSCursor(cc, frame)
+	})
 }
 
 func decodeCursorSource(src driver.ImageSource, scale float32) *apple.StillRGBA {
@@ -145,42 +168,29 @@ func decodeCursorSource(src driver.ImageSource, scale float32) *apple.StillRGBA 
 	return img
 }
 
-// buildNSCursor constructs a retained NSCursor with both 1x and 2x
-// NSBitmapImageRep representations on one NSImage when both are provided so
-// AppKit automatically chooses 2x on Retina displays.
-func buildNSCursor(cc *driver.CustomCursor, img1x, img2x *apple.StillRGBA) objc.ID {
-	if img1x == nil && img2x == nil {
+// buildNSCursor constructs a retained NSCursor whose NSImage has an
+// NSBitmapImageRep of each density in images, of which AppKit shows the one
+// that suits the display.
+func buildNSCursor(cc *driver.CustomCursor, images cursorImages) objc.ID {
+	first := slices.IndexFunc(images[:], func(img *apple.StillRGBA) bool { return img != nil })
+	if first < 0 {
 		return 0
 	}
+	img, src := images[first], driver.CursorImages(cc)[first]
 	var logical driver.Size
 	switch {
-	case img1x != nil:
-		switch {
-		case cc.Image.Size.Width > 0 && cc.Image.Size.Height > 0:
-			logical = cc.Image.Size
-		case img1x.IsSVG && img1x.Size.Width > 0 && img1x.Size.Height > 0:
-			logical = img1x.Size
-		default:
-			d := cc.Image.Density()
-			if d <= 0 {
-				d = 1
-			}
-			logical = driver.Size{
-				Width:  max(driver.Points(1), driver.Points(img1x.Width)/driver.Points(d)),
-				Height: max(driver.Points(1), driver.Points(img1x.Height)/driver.Points(d)),
-			}
-		}
+	case src.Size.Width > 0 && src.Size.Height > 0:
+		logical = src.Size
+	case img.IsSVG && img.Size.Width > 0 && img.Size.Height > 0:
+		logical = img.Size
 	default:
-		switch {
-		case cc.Image2x.Size.Width > 0 && cc.Image2x.Size.Height > 0:
-			logical = cc.Image2x.Size
-		case img2x.IsSVG && img2x.Size.Width > 0 && img2x.Size.Height > 0:
-			logical = img2x.Size
-		default:
-			logical = driver.Size{
-				Width:  max(driver.Points(1), driver.Points(img2x.Width)/2),
-				Height: max(driver.Points(1), driver.Points(img2x.Height)/2),
-			}
+		d := float32(first + 1)
+		if first == 0 && src.Density() > 0 {
+			d = src.Density()
+		}
+		logical = driver.Size{
+			Width:  max(driver.Points(1), driver.Points(img.Width)/driver.Points(d)),
+			Height: max(driver.Points(1), driver.Points(img.Height)/driver.Points(d)),
 		}
 	}
 	if logical.Width <= 0 || logical.Height <= 0 {
@@ -212,8 +222,9 @@ func buildNSCursor(cc *driver.CustomCursor, img1x, img2x *apple.StillRGBA) objc.
 		nsImg.Send(sel("addRepresentation:"), rep)
 		added = true
 	}
-	addRep(img1x)
-	addRep(img2x)
+	for _, img := range images {
+		addRep(img)
+	}
 	if !added {
 		return 0
 	}

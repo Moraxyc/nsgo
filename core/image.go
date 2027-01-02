@@ -34,6 +34,8 @@ const (
 	CompressedBC1RGBAUnormSRGB   = driver.CompressedBC1RGBAUnormSRGB
 	CompressedBC3RGBAUnorm       = driver.CompressedBC3RGBAUnorm
 	CompressedBC3RGBAUnormSRGB   = driver.CompressedBC3RGBAUnormSRGB
+	CompressedBC4RUnorm          = driver.CompressedBC4RUnorm
+	CompressedBC5RGUnorm         = driver.CompressedBC5RGUnorm
 	CompressedBC6HRGBUfloat      = driver.CompressedBC6HRGBUfloat
 	CompressedBC6HRGBFloat       = driver.CompressedBC6HRGBFloat
 	CompressedBC7RGBAUnorm       = driver.CompressedBC7RGBAUnorm
@@ -42,6 +44,8 @@ const (
 	CompressedETC2RGB8UnormSRGB  = driver.CompressedETC2RGB8UnormSRGB
 	CompressedETC2RGBA8Unorm     = driver.CompressedETC2RGBA8Unorm
 	CompressedETC2RGBA8UnormSRGB = driver.CompressedETC2RGBA8UnormSRGB
+	CompressedEACR11Unorm        = driver.CompressedEACR11Unorm
+	CompressedEACRG11Unorm       = driver.CompressedEACRG11Unorm
 	CompressedASTC4x4Unorm       = driver.CompressedASTC4x4Unorm
 	CompressedASTC4x4UnormSRGB   = driver.CompressedASTC4x4UnormSRGB
 )

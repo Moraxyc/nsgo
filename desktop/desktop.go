@@ -141,7 +141,7 @@ func SetTitleBar(cx *core.Scope, style TitleBarStyle, height core.Points) {
 	cx.SetTitleBar(style, height)
 }
 
-// TitleBar returns what a hidden title bar covers: Top is its height, Left and Right the widths the system's window controls take at its ends. It is zero while the system draws the title bar, in a transparent window, in full screen and off desktops. A window opened with a hidden title bar (WindowOptions.TitleBar, nsgo.WindowTitleBar) reads the bar's height on top as its content mounts, and the platform's area, the controls' widths and its own height for 0 included, from the first frame it shows; one hidden with SetTitleBar reads it once the platform applies it.
+// TitleBar returns what a hidden title bar covers: Top is its height, Left and Right the widths the system's window controls take at its ends. It is zero while the system draws the title bar, in a transparent window, in full screen and off desktops, but for a window on an iPad with iPadOS 26 or later: its controls lie over the app's content, and Left or Right is their width past the safe area, with Top zero. A window opened with a hidden title bar (WindowOptions.TitleBar, nsgo.WindowTitleBar) reads the bar's height on top as its content mounts, and the platform's area, the controls' widths and its own height for 0 included, from the first frame it shows; one hidden with SetTitleBar reads it once the platform applies it.
 func TitleBar(cx *core.Scope) core.Edges { return cx.Env().TitleBar() }
 
 // SetWindowControls hides the system's window controls in a hidden title bar, or moves macOS's traffic lights or Windows' and Linux's caption buttons in it, from any time on:

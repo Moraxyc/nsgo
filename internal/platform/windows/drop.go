@@ -86,10 +86,11 @@ type dropTarget struct {
 	vtbl *[7]uintptr
 	refs atomic.Int32
 	w    *window
-	// offered is whether the drag in progress carries files; target is
-	// the view it would drop them on.
-	offered bool
-	target  *view
+	// offered is whether the drag in progress carries files (CF_HDROP or
+	// CFSTR_FILEDESCRIPTORW); target is the view it would drop them on.
+	offered        bool
+	offeredVirtual bool
+	target         *view
 	// Active value-drag state (mutually exclusive with offered).
 	valueDrag      *driver.DragValue
 	valueSessionID uint64
@@ -203,6 +204,7 @@ func (t *dropTarget) clearValueDrag() {
 
 func dropLeave(t *dropTarget) uintptr {
 	t.offered = false
+	t.offeredVirtual = false
 	t.setTarget(nil)
 	t.setValueTarget(nil, 0, "", nil, 0, driver.DragOperationNone, driver.Point{}, driver.Point{})
 	t.clearValueDrag()
@@ -227,7 +229,9 @@ func (t *dropTarget) enter(data *comObject, at point, effect *uint32) uintptr {
 
 	f := hdropFormat()
 	t.endText()
-	t.offered = data != nil && data.call(dataQueryGetData, uintptr(unsafe.Pointer(&f))) == sOK
+	hasHDrop := data != nil && data.call(dataQueryGetData, uintptr(unsafe.Pointer(&f))) == sOK
+	t.offeredVirtual = !hasHDrop && hasFileDescriptorFormat(data)
+	t.offered = hasHDrop || t.offeredVirtual
 	if !t.offered && data != nil {
 		if sid, val, offered, inProc, ok := resolveWinValueDrag(data, allowed); ok {
 			v := val
@@ -336,18 +340,29 @@ func (t *dropTarget) drop(data *comObject, at point, effect *uint32) uintptr {
 	}
 	if t.offered {
 		t.overNoHelper(at, effect)
-		var uris []string
-		if dest := t.target; dest != nil && data != nil {
-			uris = droppedFiles(data)
-			if len(uris) > 0 {
-				t.w.engine.Dispatch(driver.Event{Kind: driver.EventFileDrop, ID: dest.id, URIs: uris})
-			}
-		}
-		if len(uris) == 0 && effect != nil {
-			*effect = dropEffectNone
-		}
+		virtual := t.offeredVirtual
+		dest := t.target
 		t.offered = false
-		t.setTarget(nil)
+		t.offeredVirtual = false
+		if dest != nil && data != nil {
+			if virtual {
+				t.setTarget(nil)
+				dropVirtualFiles(t.w, dest, data, effect)
+			} else {
+				uris := droppedFiles(data)
+				if len(uris) > 0 {
+					t.w.engine.Dispatch(driver.Event{Kind: driver.EventFileDrop, ID: dest.id, URIs: uris})
+				} else if effect != nil {
+					*effect = dropEffectNone
+				}
+				t.setTarget(nil)
+			}
+		} else {
+			if effect != nil {
+				*effect = dropEffectNone
+			}
+			t.setTarget(nil)
+		}
 	} else if t.text.data != nil && data != nil && effect != nil {
 		t.dropText(data, at, effect)
 	} else if t.valueDrag != nil || data != nil {

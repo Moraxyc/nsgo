@@ -20,7 +20,7 @@ func Root(cx *core.Scope) core.Node {
 
 - `Touch`：按鈕高 40、44 和 48 點，輸入框與預設按鈕等高，表單列至少 48 點。`ui.TouchAuto` 在觸控螢幕上（包括手機瀏覽器）開啟。
 - `Compact`：對話框、選單和選擇器從底部彈出面板。`ui.CompactAuto` 在視窗窄於 600 點時開啟。
-- `System`：使用平台自己的開關。`ui.SystemAuto` 在 macOS 和 iOS 上開啟；`ui.SystemOn` 再加上 Android。
+- `System`：使用平台自己的開關。`ui.SystemAuto` 在 macOS 和 iOS 上開啟；`ui.SystemOn` 再加上 Android。在 iOS 上，按鈕、選單、選擇框、分段標籤、進度列、計量條和載入指示也使用 UIKit 自己的控制項，iOS 26 起為液態玻璃，`ui.FormList` 就是它的表格（[整頁的行](forms.md#整頁的行)），其他地方的表單分組採用系統的尺寸；UIKit 控制項做不到的用法（例如可搜尋的選擇框）保持 ui 的外觀。在 `Icon` 之外設定 `Symbol`，這些控制項在 iOS 上就改用對應的 SF Symbol，例如 `ui.Button{Icon: lucide.Share, Symbol: "square.and.arrow.up"}`。
 - 每項預設關閉；`ui.TouchOn` 和 `ui.CompactOn` 在所有裝置上開啟。更深處的 `SetAdapt` 只作用於它自己的子樹；只改一項時，修改 `ui.AdaptOf(cx)` 再設回去。
 
 ## 操作

@@ -32,7 +32,7 @@ return nav.Stack(core.Style{FlexGrow: 1}, func(cx *core.Scope, route string, dep
 - 页面自己的 `Header` 替换标题，比如放一个搜索框。
 - `HeaderLargeTitle` 显示大标题，页面滚动时收起。
 - `HeaderTitleStyle` 设置标题字体。
-- `cx.OnBackPress` 在返回前运行，用于处理未保存的修改。历史导航处理器可通过 `cx.OnBackPressWith` 设置 `core.BackOptions.IgnoreEscape` 以忽略 Esc 键而仍响应返回按钮、触控板滑动和 `Cmd-[` / `Alt+Left`，用 `cx.OnForwardPress` 响应前进导航，并用 `cx.OnSwipeNav`（`core.SwipeNavEvent`）读取 macOS 触控板双指水平滑动的实时进度。在 Android 14+ 上用 `cx.OnBackPressWith` 搭配 `core.BackOptions.OnProgress` 可从 `core.BackProgress`（`Edge`、`[0, 1]` 内的 `Progress` 以及 `BackGestureStart`/`Move`/`Cancel`/`Finish` 阶段）驱动自定义预测式返回手势；最顶层模态框内的处理器在关闭模态框前优先生效，而模态框背后的处理器在模态框打开期间暂停响应。`NoPopOnSwipe` 关闭 iOS 的滑动返回。
+- `cx.OnBackPress` 在返回前运行，用于处理未保存的修改。历史导航处理器可通过 `cx.OnBackPressWith` 设置 `core.BackOptions.IgnoreEscape` 以忽略 Esc 键而仍响应返回按钮、触控板滑动和 `Cmd-[` / `Alt+Left`，用 `cx.OnForwardPress` 响应前进导航，并用 `cx.OnSwipeNav`（`core.SwipeNavEvent`）读取 macOS 触控板双指水平滑动的实时进度。在 Android 14+ 上用 `cx.OnBackPressWith` 搭配 `core.BackOptions.OnProgress` 可从 `core.BackProgress`（`Edge`、`[0, 1]` 内的 `Progress` 以及 `BackGestureStart`/`Move`/`Cancel`/`Finish` 阶段）驱动自定义预测式返回手势；最顶层模态框内的处理器在关闭模态框前优先生效，而模态框背后的处理器在模态框打开期间暂停响应。在 iOS 26+ 上，除屏幕边缘外，在页面内容区向右（RTL 下向左）滑动也可触发原生交互式返回，并自动让步给横向滚动视图、`OnPan`、非被动 `OnTouch`/触控响应器、滑块、行侧滑操作、文本选区手柄、WebView 与地图。`NoPopOnSwipe` 会同时关闭 iOS 的边缘和全屏内容滑动返回。
 
 ## 全屏
 
@@ -60,7 +60,7 @@ ui.Dialog{
 
 ## 菜单
 
-`ui.Menu` 从按钮打开菜单项。`ui.ContextMenu` 在右键或长按时打开。`ui.Popover`、`ui.HoverCard` 和 `ui.Tooltip` 在控件旁显示其他内容。
+`ui.Menu` 从按钮打开菜单项。`ui.ContextMenu` 在右键或长按时打开。`ui.Popover`、`ui.HoverCard` 和 `ui.Tooltip` 在控件旁显示其他内容。在 `ui.Popover` 和 `base.Popover` 上，`Label`/`LabelFunc` 为触发器命名，`PopupLabel`/`PopupLabelFunc` 为屏幕阅读器命名弹层对话框。
 
 ```go
 ui.Menu{Trigger: ui.Button{Text: "操作", Variant: ui.ButtonSecondary}, Children: []core.Node{
@@ -101,7 +101,7 @@ return base.SplitView{
 ## 标签
 
 - `ui.Tabs` 是分段控件或标签列表。
-- `ui.Sidebar` 放桌面侧栏的分区。`SidebarItem` 支持紧凑双行项（`Subtitle`/`SubtitleFunc`、与 `Icon` 对齐的 `SubtitleIcon`、`Trailing`、`SubtitleTrailing` 和 `Dimmed`），且 `SectionsFunc` 按 `ID` 保留行视图，重排时原地移动而不重建。
+- `ui.Sidebar` 放桌面侧栏的分区，可通过 `Label`/`LabelFunc` 为屏幕阅读器命名。`SidebarItem` 支持紧凑双行项（`Subtitle`/`SubtitleFunc`、与 `Icon` 对齐的 `SubtitleIcon`、`Trailing`、`SubtitleTrailing` 和 `Dimmed`），且 `SectionsFunc` 按 `ID` 保留行视图，重排时原地移动而不重建。`RowStyle` 调整行的样式：选中行的底色和字重写在它的 `Selected` 里；同时设了 `Hover` 时写在 `AriaSelected` 里，指针移上去也不会变。
 - `ui.TabShell` 把应用的顶层分区放在标签栏旁边。当所有标签都是带 `SystemIcon` 或 `Icon` 的分区时，在 iOS 和 Android 上用系统标签栏，其他平台自己绘制。`BarHidden` 在详情页隐藏它。
   - `ShellTab.TestID` 命名绘制栏里的标签或操作按钮（以及系统栏项的标识符），方便测试按 ID 点击和断言选中态；需要命名分区容器视图时用 `ShellTab.SectionTestID`。
   - 设置 `ShellTab.OnPress`（可搭配 `Variant: ui.ShellTabAccent`，纯图标操作搭配 `Label`/`LabelFunc`）可在栏里放一个操作按钮（例如打开面板的 `+`）：点击时只执行回调、不改变 `Selected`，无障碍角色为按钮而非标签。包含操作项的 `TabShell` 在所有平台都会回退到绘制栏。

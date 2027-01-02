@@ -1,6 +1,7 @@
 package nsgotest
 
 import (
+	"io"
 	"slices"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -9,6 +10,7 @@ import (
 
 // ImagePick records the app's photo picker or camera options.
 type ImagePick struct {
+	// Limit is the most images the user picks: 1 for a single pick.
 	Limit        int
 	MaxDimension int
 	Quality      float32
@@ -36,6 +38,7 @@ func codeScan(r driver.ScanRequest) CodeScan {
 
 // FilePick records the app's options for picking files.
 type FilePick struct {
+	// Limit is the most files the user picks: 1 for a single pick, 0 for no limit.
 	Limit     int
 	Title     string
 	Button    string
@@ -54,6 +57,7 @@ func filePick(r driver.FilesRequest) FilePick {
 // MediaPick records the app's options for picking media from the photo library
 // or system file dialog.
 type MediaPick struct {
+	// Limit is the most items the user picks: 1 for a single pick, 0 for no limit.
 	Limit  int
 	Kind   core.MediaKind
 	Title  string
@@ -69,6 +73,7 @@ func mediaPick(r driver.MediaRequest) MediaPick {
 
 // DirectoryPick records the app's options for picking directories.
 type DirectoryPick struct {
+	// Limit is the most folders the user picks: 1 for a single pick, 0 for no limit.
 	Limit   int
 	Title   string
 	Button  string
@@ -83,20 +88,23 @@ func directoryPick(r driver.DirectoriesRequest) DirectoryPick {
 }
 
 // FileSave records the app's suggested file name and what it wants to
-// save, from the file at Path when given or from Data.
+// save, from SourceURI, Path, Open, or Data.
 type FileSave struct {
 	Photo     bool
+	Video     bool
 	Name      string
 	MIME      string
 	Types     []string
 	TypesName string
 	// Filters are the entries of the dialog's type menu, where the app gave several.
-	Filters []core.SaveFilter
-	Title   string
-	Button  string
-	Start   string
-	Path    string
-	Data    []byte
+	Filters   []core.SaveFilter
+	Title     string
+	Button    string
+	Start     string
+	SourceURI string
+	Path      string
+	Open      func() (io.ReadCloser, error)
+	Data      []byte
 	// Preflight asks the platform to confirm the destination before writing.
 	Preflight bool
 	// ChooseOnly asks for the destination without writing to it.
@@ -105,7 +113,7 @@ type FileSave struct {
 
 func fileSave(r driver.SaveRequest) FileSave {
 	return FileSave{
-		Photo: r.Photo, Name: r.Name, MIME: r.MIME, Types: slices.Clone(r.Types), TypesName: r.TypesName,
-		Filters: slices.Clone(r.Filters), Title: r.Title, Button: r.Button, Start: r.Start, Path: r.Path, Data: slices.Clone(r.Data), Preflight: r.Preflight, ChooseOnly: r.ChooseOnly,
+		Photo: r.Photo, Video: r.Video, Name: r.Name, MIME: r.MIME, Types: slices.Clone(r.Types), TypesName: r.TypesName,
+		Filters: slices.Clone(r.Filters), Title: r.Title, Button: r.Button, Start: r.Start, SourceURI: r.SourceURI, Path: r.Path, Open: r.Opener, Data: slices.Clone(r.Data), Preflight: r.Preflight, ChooseOnly: r.ChooseOnly,
 	}
 }

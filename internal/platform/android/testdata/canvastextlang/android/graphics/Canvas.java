@@ -106,6 +106,18 @@ public class Canvas {
         if (g != null) g.scale(sx, sy);
     }
 
+    public void translate(float dx, float dy) {
+        Graphics2D g = active();
+        if (g != null) g.translate(dx, dy);
+    }
+
+    public void rotate(float degrees) {
+        Graphics2D g = active();
+        if (g != null) g.rotate(Math.toRadians(degrees));
+    }
+
+    public void drawRoundRect(RectF rect, float rx, float ry, Paint paint) {}
+
     public void concat(Matrix matrix) {
         currentMatrix.preConcat(matrix);
         Graphics2D g = active();

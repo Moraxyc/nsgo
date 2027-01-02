@@ -272,10 +272,6 @@ func TestSceneKeyboardInsetFollowsFocus(t *testing.T) {
 		return []core.Node{core.Input{TestID: "keyboard", Style: core.Style{Width: core.Pt(200), Height: core.Pt(44)}}}
 	}}
 	_, first, second := openSecondScene(t, a)
-	// The keys an earlier test pressed leave the simulator with a hardware keyboard, which keeps the software one hidden.
-	if err := ios.DetachHardwareKeyboardForTest(); err != nil {
-		t.Fatal(err)
-	}
 	for i, sc := range []ios.SceneForTest{second, first, second} {
 		if err := ios.ActivateSceneForTest(sc, sceneWait); err != nil {
 			t.Fatal(err)

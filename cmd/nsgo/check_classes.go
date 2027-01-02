@@ -26,24 +26,45 @@ type unknownClassFinding struct {
 	Class  string
 }
 
-// checkUnknownClasses scans non-test Go files in p.Dir for unknown static
+// checkUnknownClasses scans non-test Go files in dirs (default p.Dir) for unknown static
 // Tailwind classes and reports each as a warning without failing the check.
-func checkUnknownClasses(ctx context.Context, p *project) {
+func checkUnknownClasses(ctx context.Context, p *project, dirs ...string) {
 	if p == nil || p.Dir == "" {
 		return
 	}
-	findings := findUnknownClasses(p.Dir)
-	for _, f := range findings {
-		text := fmt.Sprintf("%s:%d:%d: unknown class `%s`", f.File, f.Line, f.Column, f.Class)
-		checkWarn(ctx, checkDiagnostic{
-			Code:     "nsgo-unknown-class",
-			Severity: severityWarning,
-			Source:   "nsgo",
-			File:     f.File,
-			Line:     f.Line,
-			Column:   f.Column,
-			Message:  fmt.Sprintf("unknown class `%s`", f.Class),
-		}, text)
+	if len(dirs) == 0 {
+		dirs = []string{p.Dir}
+	}
+	root, err := filepath.Abs(p.Dir)
+	if err != nil {
+		root = p.Dir
+	}
+	for _, dir := range dirs {
+		findings := findUnknownClasses(dir)
+		absDir, err := filepath.Abs(dir)
+		if err != nil {
+			absDir = dir
+		}
+		prefix := ""
+		if rel, err := filepath.Rel(root, absDir); err == nil && rel != "." {
+			prefix = rel
+		}
+		for _, f := range findings {
+			file := f.File
+			if prefix != "" {
+				file = filepath.ToSlash(filepath.Join(prefix, f.File))
+			}
+			text := fmt.Sprintf("%s:%d:%d: unknown class `%s`", file, f.Line, f.Column, f.Class)
+			checkWarn(ctx, checkDiagnostic{
+				Code:     "nsgo-unknown-class",
+				Severity: severityWarning,
+				Source:   "nsgo",
+				File:     file,
+				Line:     f.Line,
+				Column:   f.Column,
+				Message:  fmt.Sprintf("unknown class `%s`", f.Class),
+			}, text)
+		}
 	}
 }
 

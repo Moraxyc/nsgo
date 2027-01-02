@@ -11,7 +11,7 @@ order: 55
 nsgo dev
 ```
 
-`dev` compila e apre l'app, e la ricompila e riavvia a ogni salvataggio. In una sessione, la finestra mantiene la sua posizione e le pile di navigazione le loro pagine; `core.DevKeep` conserva altro stato tra i riavvii.
+`dev` compila e apre l'app, e la ricompila e riavvia a ogni salvataggio. In una sessione, la finestra mantiene le dimensioni, lo schermo intero e, tranne su Wayland, la posizione, e le pile di navigazione le loro pagine; `core.DevKeep` conserva altro stato tra i riavvii.
 
 Eseguila altrove con `-target`, e scegli un dispositivo con `-device`:
 
@@ -103,7 +103,7 @@ Scegli dati di esempio, una lingua, chiaro o scuro, una dimensione e una direzio
 
 Una compilazione fallita o un panic durante il rendering compare sopra l'app, con pulsanti per copiarlo e ricompilare. Cmd+R (Ctrl+R altrove) ricompila in qualsiasi momento. L'output di `log.Print` compare nel terminale.
 
-`nsgo check` verifica l'app; `-target all` verifica tutte le piattaforme da un Mac.
+`nsgo check` verifica l'app, controlla i cataloghi, segnala le classi Tailwind statiche sconosciute e avvisa quando il codice utilizza un'API NSGo non protetta contrassegnata come non supportata o parzialmente supportata su una destinazione dichiarata in `nsgo.yaml` (o passata a `-target`); proteggi gli usi intenzionali con build tag Go, controlli a runtime (come `cx.Env().HasWebView()`, `desktop.IsAvailable(cx)`, `cx.Env().OS()`, `runtime.GOOS` o `core.Show`) oppure un commento `// nsgo:allow-capability`. Più percorsi prima dei flag (ciascuno una directory o un albero `dir/...`) vengono controllati insieme quando condividono un modulo, e uno alla volta altrimenti. `-target all` verifica tutte le piattaforme da un Mac, e `-format json` stampa ogni errore e avviso come un unico documento JSON su stdout (`version`, `ok`, `root`, `errors`, `warnings`, `diagnostics`) mantenendo le righe di avanzamento su stderr.
 
 ### Log delle app Apple impacchettate
 

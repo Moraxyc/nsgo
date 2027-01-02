@@ -24,6 +24,11 @@ func startAnchorStage(t *testing.T, anchored bool) *anchorStage {
 
 func startAnchorStageWith(t *testing.T, anchored bool, behavior core.ScrollBehavior) *anchorStage {
 	t.Helper()
+	return startAnchorStageOptions(t, anchored, false, behavior)
+}
+
+func startAnchorStageOptions(t *testing.T, anchored, pastStart bool, behavior core.ScrollBehavior) *anchorStage {
+	t.Helper()
 	s := &anchorStage{ref: &core.Ref{}, refs: map[int]*core.Ref{}}
 	s.app = nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		first := make([]int, 30)
@@ -31,7 +36,7 @@ func startAnchorStageWith(t *testing.T, anchored bool, behavior core.ScrollBehav
 			first[i] = 100 + i
 		}
 		s.rows = core.NewSignalFunc(cx, first, nil)
-		return core.Scroll{TestID: "page", Ref: s.ref, AnchorContent: anchored, Behavior: behavior, Style: core.Style{Width: core.Pt(300), Height: core.Pt(400)}, Children: []core.Node{
+		return core.Scroll{TestID: "page", Ref: s.ref, AnchorContent: anchored, AnchorContentPastStart: pastStart, Behavior: behavior, Style: core.Style{Width: core.Pt(300), Height: core.Pt(400)}, Children: []core.Node{
 			// The rows stand in a column inside the padding, as a transcript's turns do.
 			core.View{Style: core.Style{Padding: core.All(8)}, Children: []core.Node{core.View{Children: []core.Node{
 				core.Each(s.rows.Get, func(n int) int { return n }, func(cx *core.Scope, n func() int, _ func() int) core.Node {
@@ -129,6 +134,64 @@ func TestScrollAnchorContentAtTheStartPassesOverNewRows(t *testing.T) {
 				t.Fatalf("offset %v, want %v and the 200 points prepended", got, start)
 			}
 		})
+	}
+}
+
+// With AnchorContentPastStart, rows added above a view resting at its start
+// stay below the viewport's start and the new row shows.
+func TestScrollAnchorContentPastStartKeepsTheStart(t *testing.T) {
+	t.Run("top", func(t *testing.T) {
+		var rows *core.Signal[[]int]
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			initial := make([]int, 21)
+			for i := range initial {
+				initial[i] = 100 + i
+			}
+			rows = core.NewSignalFunc(cx, initial, nil)
+			return core.Scroll{TestID: "page", AnchorContent: true, AnchorContentPastStart: true, Style: core.Style{Width: core.Pt(300), Height: core.Pt(400)}, Children: []core.Node{
+				core.Each(rows.Get, func(n int) int { return n }, func(_ *core.Scope, n func() int, _ func() int) core.Node {
+					return core.View{TestID: "row-" + strconv.Itoa(n()), Style: core.Style{Height: core.Pt(50)}}
+				}),
+			}}
+		}, nsgotest.Size(300, 400))
+		rows.Set(append([]int{99}, rows.Get()...))
+		app.Settle()
+		if got := app.Find("id:page").Offset.Y; got != 0 {
+			t.Fatalf("offset %v, want 0", got)
+		}
+		if got, page := app.Find("id:row-99").WindowFrame().Origin.Y, app.Find("id:page").WindowFrame().Origin.Y; got != page {
+			t.Fatalf("new row at %v, want the viewport's start %v", got, page)
+		}
+	})
+
+	t.Run("inset", func(t *testing.T) {
+		s := startAnchorStageOptions(t, true, true, core.ScrollBehavior{ContentInset: core.Edges{Top: 30}})
+		s.ref.ScrollTo(core.Point{Y: -30}, false)
+		s.app.Settle()
+		start := s.app.Find("id:page").Offset.Y
+		before := s.app.Find("id:row-100").WindowFrame().Origin.Y
+		s.prepend(5)
+		if got := s.app.Find("id:page").Offset.Y; got != start {
+			t.Fatalf("offset %v, want the start %v", got, start)
+		}
+		if got := s.app.Find("id:row-95").WindowFrame().Origin.Y; got != before {
+			t.Fatalf("new row at %v, want row 100's place %v", got, before)
+		}
+	})
+}
+
+// With AnchorContentPastStart at any other offset, the first row showing
+// stays in place as it does without it.
+func TestScrollAnchorContentPastStartAnchorsPastTheStart(t *testing.T) {
+	s := startAnchorStageOptions(t, true, true, core.ScrollBehavior{})
+	s.app.Scroll("id:page", 500)
+	before := s.app.Find("id:row-112").WindowFrame()
+	s.prepend(5)
+	if got := s.app.Find("id:row-112").WindowFrame(); got.Origin.Y != before.Origin.Y {
+		t.Fatalf("row 112 moved from %v to %v", before.Origin.Y, got.Origin.Y)
+	}
+	if got := s.app.Find("id:page").Offset.Y; got != 700 {
+		t.Fatalf("offset %v, want 700", got)
 	}
 }
 

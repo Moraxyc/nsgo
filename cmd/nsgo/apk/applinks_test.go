@@ -58,3 +58,33 @@ func TestManifestVerifiedAppLinkHosts(t *testing.T) {
 		}
 	}
 }
+
+// An App Link with a path takes that path alone, or with a * at its end every path starting so, and one without takes the host.
+func TestManifestAppLinkPaths(t *testing.T) {
+	m := Manifest{Package: "dev.nsgo.links", AppLinks: []string{"example.com/orders/*", "example.com/invite", "shop.example.com/*", "example.org"}}
+	data, err := EncodeManifest(androidruntime.Manifest, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	filters := decodeXML(t, data).root.child(t, "application").child(t, "activity").kids[1:]
+	for i, want := range []map[string]string{
+		{"host": "example.com", "pathPrefix": "/orders/"},
+		{"host": "example.com", "path": "/invite"},
+		{"host": "shop.example.com", "pathPrefix": "/"},
+		{"host": "example.org"},
+	} {
+		if attr := filters[i].attr(t, "autoVerify"); attr.data != ^uint32(0) {
+			t.Errorf("link %d is not verified", i)
+		}
+		want["scheme"] = "https"
+		data := filters[i].child(t, "data")
+		if len(data.attrs) != len(want) {
+			t.Errorf("link %d has %d attributes, want %v", i, len(data.attrs), want)
+		}
+		for name, value := range want {
+			if got := data.string(t, name); got != value {
+				t.Errorf("link %d: %s = %q, want %q", i, name, got, value)
+			}
+		}
+	}
+}

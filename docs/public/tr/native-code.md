@@ -14,7 +14,8 @@ Platform kodu yazmadan önce NSGo'nun [platform servislerine](services.md) bakı
 | Linux | purego | `nsgo-natives.yaml` içinde bir `.so` | Bir `GtkWidget` |
 | Android | Bir Java sınıfı aracılığıyla | [`android.classes`](building/configuration.md#android-yerel-sınıfları) içinde Java | Bir `View` sınıfı |
 | Web | `syscall/js`; sayfanın ana makine modülü | Ana makine modülünün içe aktardığı JavaScript | Bir DOM öğesi |
-| HarmonyOS, watchOS, mini programlar, terminal | Yalnızca saf Go | — | — |
+| Terminal | Saf Go | — | Bir `core.TerminalRenderer` |
+| HarmonyOS, watchOS, mini programlar | Yalnızca saf Go | — | — |
 
 Bunların hiçbirinin yapamadığı şeyler için, örneğin olağandışı bir manifest girdisi, uygulamayı [kendi yerel projenize](#uygulamanın-etrafında-yerel-bir-proje) koyun.
 
@@ -38,7 +39,7 @@ core.Native{
 }
 ```
 
-Metin alanı gibi kendi denetimleri klavye odağını alan bir bileşen `core.NativeFocuser` uygular. `Focusable` ayarlandığında Tab öğeye ulaşır; `Focus`, `core.NativeFocusForward`, `NativeFocusBackward` veya `NativeFocusProgrammatic` alır ve kendi denetimlerinden birine odak verip vermediğini bildirir. Odak bileşenin görünümlerinden çıkana kadar öğe `OnFocus` durumunu korur, çıkınca `Blur` çalışır; ilk ve son denetimler odağı `NativeContext.FocusNext` ve `FocusPrevious` ile devreder. Şimdilik macOS, Windows, Linux, iOS ve Android yönlendirir.
+Metin alanı gibi kendi denetimleri klavye odağını alan bir bileşen `core.NativeFocuser` uygular. `Focusable` ayarlandığında Tab öğeye ulaşır; `Focus`, `core.NativeFocusForward`, `NativeFocusBackward` veya `NativeFocusProgrammatic` alır ve kendi denetimlerinden birine odak verip vermediğini bildirir. Odak bileşenin görünümlerinden çıkana kadar öğe `OnFocus` durumunu korur, çıkınca `Blur` çalışır; ilk ve son denetimler odağı `NativeContext.FocusNext` ve `FocusPrevious` ile devreder. macOS, Windows, Linux, iOS, Android, web ve terminaller bunu yönlendirir. tvOS odak hareketini bir Tab sırası yerine UIKit'in kumanda odak motoruna (`UIFocusSystem`) bırakır; bu yüzden `NativeFocuser` ile `FocusNext`/`FocusPrevious` orada çalışmaz: kumandanın öğenin kendisine odaklanması için `Focusable` ayarlayın, bileşenin kendi UIKit alt görünümlerinin doğrudan kumanda odağını alması gerekiyorsa ayarlamayın. HarmonyOS, watchOS ve mini programlar özel yerel bileşen barındırmaz ve `NativeFocuser` yönlendirmez.
 
 ### Bir pencerenin tanıtıcısı
 
@@ -173,9 +174,13 @@ android:
 el := js.Global().Get("document").Call("createElement", "input")
 ```
 
-### HarmonyOS, watchOS, mini programlar ve terminal
+### Terminal
 
-Yalnızca saf Go: bu hedefler yerel bileşen veya kitaplık almaz.
+`nsgotui` derleme etiketi altında `nsgo.Component` ile bir terminal bileşeni kaydedin. `*core.TerminalGrid` içine `Set` ve `Write` ile hücre çizmek için bileşende `core.TerminalRenderer` uygulayın (veya `View` içinden döndürün); `nsgo/` altındaki adlar ayrılmıştır. Tab odağına katılmak ve `NativeContext.FocusNext` ile `FocusPrevious` kullanarak odağı devretmek için `core.NativeFocuser` uygulayın ve `Focusable` ayarlayın.
+
+### HarmonyOS, watchOS ve mini programlar
+
+Yalnızca saf Go: bu hedefler özel yerel bileşen veya kitaplık almaz, bu nedenle `core.NativeFocuser` ile `NativeContext.FocusNext`/`FocusPrevious` geçerli değildir (mini programlar `Native.OnError` üzerinden `errors.ErrUnsupported` bildirir, HarmonyOS'un önceden derlenmiş ArkTS ana makinesi ise yalnızca yerleşik `core.TabBar` bileşenini çizer).
 
 ## Uygulamanın etrafında yerel bir proje
 

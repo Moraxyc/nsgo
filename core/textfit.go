@@ -65,14 +65,18 @@ func (t *Tree) fitAttachmentTexts(n *node) {
 					prepared = fs.fitted
 				}
 				box := tn.box
-				if fraction := tn.alignV.fraction(); fraction > 0 {
+				if fraction := tn.alignV.fraction(); fraction > 0 && !tn.writingMode.IsVertical() {
 					if height := tn.size(box.Size.Width).Height; height < box.Size.Height {
 						box.Origin.Y += fraction * (box.Size.Height - height)
 						box.Size.Height = height
 					}
 				}
 				if tn.noWrap {
-					box.Size.Width = max(box.Size.Width, ceil(prepared.Measure(Auto).Width, t.ratio))
+					if tn.writingMode.IsVertical() {
+						box.Size.Height = max(box.Size.Height, ceil(prepared.Measure(Auto).Height, t.ratio))
+					} else {
+						box.Size.Width = max(box.Size.Width, ceil(prepared.Measure(Auto).Width, t.ratio))
+					}
 				}
 				tn.pending = makeTextContent(text, prepared, box)
 			}
@@ -160,6 +164,10 @@ func (f *fittedAttachmentNode) Measure(known layout.Size[layout.Opt], available 
 	}
 	size := fitNatural(natural, known)
 	return layout.Size[float32]{Width: known.Width.Or(float32(size.Width)), Height: known.Height.Or(float32(size.Height))}
+}
+
+func (f *fittedAttachmentNode) FirstBaseline(content layout.Size[float32]) layout.Opt {
+	return f.n.FirstBaseline(content)
 }
 
 func (f *fittedAttachmentNode) descent(align VerticalAlign) Points {

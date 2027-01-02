@@ -68,6 +68,7 @@ func CompileComputeWithOptions(p *shaderir.Program, opts CompileOptions) (Comput
 		return ComputeModule{}, fmt.Errorf("spirv: program has no compute entry point")
 	}
 
+	p = p.WithoutDeadCode()
 	entry := p.ComputeEntry
 	if entry == "" {
 		entry = "main"
@@ -177,32 +178,21 @@ func newBuilder(p *shaderir.Program) *builder {
 		p:            p,
 		usesRayQuery: p.UsesRayQuery(),
 		nextID:       1,
-		capsAdded:    map[uint32]bool{},
-		extsAdded:    map[string]bool{},
 		debugNames:   make([]uint32, 0, 32),
 		annotations:  make([]uint32, 0, 64),
 		typesGlobals: make([]uint32, 0, 128),
 		functions:    make([]uint32, 0, 256),
-		vecTypes:     map[vecTypeKey]uint32{},
-		matTypes:     map[matTypeKey]uint32{},
-		ptrTypes:     map[ptrTypeKey]uint32{},
-		funcTypes:    map[string]uint32{},
-		imageTypes:   map[imageTypeKey]uint32{},
-		sampledImgs:  map[uint32]uint32{},
-		logicalTypes: map[string]uint32{},
-		layoutTypes:  map[string]uint32{},
-		boolConsts:   map[bool]uint32{},
-		intConsts:    map[int32]uint32{},
-		uintConsts:   map[uint32]uint32{},
-		floatConsts:  map[uint32]uint32{},
-		nullConsts:   map[uint32]uint32{},
-		ifaceSeen:    map[uint32]bool{},
-		builtinVars:  map[shaderir.StageBuiltin]uint32{},
-		funcIDs:      make(map[int]uint32, len(p.Funcs)),
-		funcByIdx:    make(map[int]*shaderir.Func, len(p.Funcs)),
+		vecTypes:     make(map[vecTypeKey]uint32, 4),
+		ptrTypes:     make(map[ptrTypeKey]uint32, 8),
+		uintConsts:   make(map[uint32]uint32, 8),
+		floatConsts:  make(map[uint32]uint32, 8),
 	}
-	for i := range p.Funcs {
-		b.funcByIdx[p.Funcs[i].Index] = &p.Funcs[i]
+	if len(p.Funcs) > 0 {
+		b.funcIDs = make(map[int]uint32, len(p.Funcs))
+		b.funcByIdx = make(map[int]*shaderir.Func, len(p.Funcs))
+		for i := range p.Funcs {
+			b.funcByIdx[p.Funcs[i].Index] = &p.Funcs[i]
+		}
 	}
 	return b
 }
@@ -219,6 +209,9 @@ func emitOp(buf *[]uint32, op uint16, operands ...uint32) {
 }
 
 func (b *builder) addCapability(c uint32) {
+	if b.capsAdded == nil {
+		b.capsAdded = make(map[uint32]bool, 4)
+	}
 	if b.capsAdded[c] {
 		return
 	}
@@ -227,6 +220,9 @@ func (b *builder) addCapability(c uint32) {
 }
 
 func (b *builder) addExtension(name string) {
+	if b.extsAdded == nil {
+		b.extsAdded = make(map[string]bool, 2)
+	}
 	if b.extsAdded[name] {
 		return
 	}
@@ -243,6 +239,24 @@ func (b *builder) addName(id uint32, name string) {
 	b.debugNames = appendEncodedString(b.debugNames, name)
 }
 
+func (b *builder) addPrefixedName(id uint32, prefix byte, idx int) {
+	var buf [24]byte
+	buf[0] = prefix
+	s := strconv.AppendInt(buf[:1], int64(idx), 10)
+	words := len(s)/4 + 1
+	b.debugNames = append(b.debugNames, encodeWord(opName, 2+words), id)
+	for i := range words {
+		var w uint32
+		for j := range 4 {
+			k := i*4 + j
+			if k < len(s) {
+				w |= uint32(s[k]) << (8 * j)
+			}
+		}
+		b.debugNames = append(b.debugNames, w)
+	}
+}
+
 func (b *builder) addDecorate(target uint32, dec uint32, lits ...uint32) {
 	b.annotations = append(b.annotations, encodeWord(opDecorate, 3+len(lits)), target, dec)
 	b.annotations = append(b.annotations, lits...)
@@ -254,6 +268,9 @@ func (b *builder) addMemberDecorate(structID uint32, member uint32, dec uint32, 
 }
 
 func (b *builder) addInterface(varID uint32) {
+	if b.ifaceSeen == nil {
+		b.ifaceSeen = make(map[uint32]bool, 8)
+	}
 	if b.ifaceSeen[varID] {
 		return
 	}
@@ -273,7 +290,9 @@ func (b *builder) compileCompute(entry string, ws [3]uint32) error {
 	}
 
 	b.glslExtID = b.allocID()
-	emitOp(&b.extInstImport, opExtInstImport, append([]uint32{b.glslExtID}, encodeString("GLSL.std.450")...)...)
+	const glslExtName = "GLSL.std.450"
+	b.extInstImport = append(b.extInstImport, encodeWord(opExtInstImport, 2+encodedStringWords(glslExtName)), b.glslExtID)
+	b.extInstImport = appendEncodedString(b.extInstImport, glslExtName)
 
 	// Declare bindings, privates, and workgroup variables.
 	if err := b.declareBindings(); err != nil {
@@ -287,26 +306,30 @@ func (b *builder) compileCompute(entry string, ws [3]uint32) error {
 	}
 
 	// Pre-allocate function IDs for helper functions reachable from @compute.
-	reachable := map[int]bool{}
-	for _, f := range b.p.ReachableFuncsFromBlock(b.p.ComputeFunc.Block) {
-		reachable[f.Index] = true
-	}
-	var ordered []shaderir.Func
-	for _, f := range b.p.FuncsInCallOrder() {
-		if !reachable[f.Index] {
-			continue
-		}
-		ordered = append(ordered, f)
-		id := b.allocID()
-		b.funcIDs[f.Index] = id
-		b.addName(id, "F"+strconv.Itoa(f.Index))
-	}
+	if len(b.p.Funcs) > 0 {
+		reached := b.p.ReachableFuncsFromBlock(b.p.ComputeFunc.Block)
+		if len(reached) > 0 {
+			reachable := make(map[int]bool, len(reached))
+			for _, f := range reached {
+				reachable[f.Index] = true
+			}
+			ordered := make([]shaderir.Func, 0, len(reached))
+			for _, f := range b.p.FuncsInCallOrder() {
+				if !reachable[f.Index] {
+					continue
+				}
+				ordered = append(ordered, f)
+				id := b.allocID()
+				b.funcIDs[f.Index] = id
+				b.addPrefixedName(id, 'F', f.Index)
+			}
 
-	// Emit helper functions in dependency order.
-	for _, f := range ordered {
-		fn := f
-		if err := b.emitHelperFunc(&fn); err != nil {
-			return err
+			// Emit helper functions in dependency order.
+			for i := range ordered {
+				if err := b.emitHelperFunc(&ordered[i]); err != nil {
+					return err
+				}
+			}
 		}
 	}
 
@@ -318,10 +341,9 @@ func (b *builder) compileCompute(entry string, ws [3]uint32) error {
 	}
 
 	// Emit OpEntryPoint and OpExecutionMode after all globals/builtins are registered.
-	epWords := []uint32{execModelGLCompute, entryID}
-	epWords = append(epWords, encodeString(entry)...)
-	epWords = append(epWords, b.interfaceIDs...)
-	emitOp(&b.entryPoints, opEntryPoint, epWords...)
+	b.entryPoints = append(b.entryPoints, encodeWord(opEntryPoint, 3+encodedStringWords(entry)+len(b.interfaceIDs)), execModelGLCompute, entryID)
+	b.entryPoints = appendEncodedString(b.entryPoints, entry)
+	b.entryPoints = append(b.entryPoints, b.interfaceIDs...)
 	emitOp(&b.execModes, opExecutionMode, entryID, execModeLocalSize, ws[0], ws[1], ws[2])
 	if b.preserveNaNInf {
 		emitOp(&b.execModes, opExecutionMode, entryID, execModeSignedZeroInfNanPreserve, 32)
@@ -355,7 +377,7 @@ func (b *builder) declareBindings() error {
 			emitOp(&b.typesGlobals, opVariable, ptrID, varID, storageClassUniform)
 			b.addDecorate(varID, decorDescriptorSet, bind.Group)
 			b.addDecorate(varID, decorBinding, bind.Binding)
-			b.addName(varID, "B"+strconv.Itoa(i))
+			b.addPrefixedName(varID, 'B', i)
 			b.addInterface(varID)
 			b.bindingVars[i] = bindingVar{
 				varID:        varID,
@@ -382,7 +404,7 @@ func (b *builder) declareBindings() error {
 			if readOnly {
 				b.addDecorate(varID, decorNonWritable)
 			}
-			b.addName(varID, "B"+strconv.Itoa(i))
+			b.addPrefixedName(varID, 'B', i)
 			b.addInterface(varID)
 			b.bindingVars[i] = bindingVar{
 				varID:        varID,
@@ -405,7 +427,7 @@ func (b *builder) declareBindings() error {
 			emitOp(&b.typesGlobals, opVariable, ptrID, varID, storageClassUniformConstant)
 			b.addDecorate(varID, decorDescriptorSet, bind.Group)
 			b.addDecorate(varID, decorBinding, bind.Binding)
-			b.addName(varID, "B"+strconv.Itoa(i))
+			b.addPrefixedName(varID, 'B', i)
 			b.addInterface(varID)
 			b.bindingVars[i] = bindingVar{
 				varID:        varID,
@@ -426,7 +448,7 @@ func (b *builder) declareBindings() error {
 			} else if bind.StorageAccess == shaderir.StorageAccessRead {
 				b.addDecorate(varID, decorNonWritable)
 			}
-			b.addName(varID, "B"+strconv.Itoa(i))
+			b.addPrefixedName(varID, 'B', i)
 			b.addInterface(varID)
 			b.bindingVars[i] = bindingVar{
 				varID:        varID,
@@ -442,7 +464,7 @@ func (b *builder) declareBindings() error {
 			emitOp(&b.typesGlobals, opVariable, ptrID, varID, storageClassUniformConstant)
 			b.addDecorate(varID, decorDescriptorSet, bind.Group)
 			b.addDecorate(varID, decorBinding, bind.Binding)
-			b.addName(varID, "B"+strconv.Itoa(i))
+			b.addPrefixedName(varID, 'B', i)
 			b.addInterface(varID)
 			b.bindingVars[i] = bindingVar{
 				varID:        varID,
@@ -458,7 +480,7 @@ func (b *builder) declareBindings() error {
 			emitOp(&b.typesGlobals, opVariable, ptrID, varID, storageClassUniformConstant)
 			b.addDecorate(varID, decorDescriptorSet, bind.Group)
 			b.addDecorate(varID, decorBinding, bind.Binding)
-			b.addName(varID, "B"+strconv.Itoa(i))
+			b.addPrefixedName(varID, 'B', i)
 			b.addInterface(varID)
 			b.bindingVars[i] = bindingVar{
 				varID:        varID,
@@ -485,7 +507,7 @@ func (b *builder) declarePrivates() error {
 		initID := b.constNull(tID)
 		varID := b.allocID()
 		emitOp(&b.typesGlobals, opVariable, ptrID, varID, storageClassPrivate, initID)
-		b.addName(varID, "P"+strconv.Itoa(i))
+		b.addPrefixedName(varID, 'P', i)
 		b.addInterface(varID)
 		b.privateVars[i] = varID
 	}
@@ -502,7 +524,7 @@ func (b *builder) declareWorkgroups() error {
 		ptrID := b.ptrType(storageClassWorkgroup, tID)
 		varID := b.allocID()
 		emitOp(&b.typesGlobals, opVariable, ptrID, varID, storageClassWorkgroup)
-		b.addName(varID, "W"+strconv.Itoa(i))
+		b.addPrefixedName(varID, 'W', i)
 		b.addInterface(varID)
 		b.wgVars[i] = varID
 	}
@@ -546,6 +568,9 @@ func (b *builder) builtinInputVar(bi shaderir.StageBuiltin) (uint32, error) {
 	b.addDecorate(varID, decorBuiltIn, spvBuiltIn)
 	b.addName(varID, name)
 	b.addInterface(varID)
+	if b.builtinVars == nil {
+		b.builtinVars = make(map[shaderir.StageBuiltin]uint32, 4)
+	}
 	b.builtinVars[bi] = varID
 	return varID, nil
 }

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -33,7 +34,9 @@ type nativeWindowPointer struct {
 // TestWindowPointerModesRouteNativeEvents overlays two actual 600x400 windows
 // and injects through the display server, never through NSGo's hit test. X11
 // needs XTest and a window manager; Wayland opts into a private Sway with
-// NSGO_TEST_SWAY_POINTER naming its swaymsg executable.
+// NSGO_TEST_SWAY_POINTER naming its swaymsg executable, or into a private
+// GNOME Shell in unsafe mode with NSGO_TEST_GNOME_POINTER=1.
+// TestWindowPointerModesOnPrivateDesktops starts all three.
 func TestWindowPointerModesRouteNativeEvents(t *testing.T) {
 	if testing.Short() {
 		t.Skip("opens windows and injects native pointer input")
@@ -48,7 +51,7 @@ func TestWindowPointerModesRouteNativeEvents(t *testing.T) {
 				OnPress: func(core.PressEvent) { lower.press.Add(1) }, OnWheel: func(core.WheelEvent) bool { lower.wheel.Add(1); return true },
 				OnMouseEnter: func(core.MouseEvent) { lower.enter.Add(1) }}
 		})
-		cx.OpenWindow(core.WindowOptions{Title: upperTitle, Width: 600, Height: 400, NoShadow: true}, func(cx *core.Scope) core.Node {
+		cx.OpenWindow(core.WindowOptions{Title: upperTitle, Width: 600, Height: 400}, func(cx *core.Scope) core.Node {
 			ready <- cx
 			return core.View{Style: core.Style{FlexGrow: 1}, Children: []core.Node{
 				core.View{Style: abs(100, 100, 200, 200, core.RGB(0x2244aa)),
@@ -58,6 +61,9 @@ func TestWindowPointerModesRouteNativeEvents(t *testing.T) {
 						Style: abs(0, 0, 200, 40, 0), OnPress: func(core.PressEvent) { upper.press.Add(1) }, Children: []core.Node{
 							core.View{Style: abs(0, 0, 50, 40, 0), OnPress: func(core.PressEvent) { upper.press.Add(1) }},
 						}}}},
+				// Only the right half of this picture takes the pointer.
+				core.Image{Source: core.ImageSource{Pixels: rightHalf(2, 1)}, ResizeMode: core.Stretch, HitTestAlpha: 0.5,
+					Style: abs(400, 100, 100, 100, 0), OnPress: func(core.PressEvent) { upper.press.Add(1) }},
 			}}
 		})
 	})
@@ -127,6 +133,13 @@ func TestWindowPointerModesRouteNativeEvents(t *testing.T) {
 		}
 	}
 	setMode(core.WindowPointerNone)
+	// The compositor may still be showing the windows, so no press goes out before the lower one hears the pointer.
+	pointerWait(t, "the pointer to reach the lower window", func() bool {
+		before := lower.enter.Load()
+		moveTo(200, 220)
+		time.Sleep(50 * time.Millisecond)
+		return lower.enter.Load() > before
+	})
 	click(200, 220, &lower.press, &upper.press)
 	entered, scrolled := lower.enter.Load(), lower.wheel.Load()
 	moveTo(500, 350)
@@ -144,6 +157,19 @@ func TestWindowPointerModesRouteNativeEvents(t *testing.T) {
 	pointerWait(t, "native hover and wheel on the painted island", func() bool {
 		return upper.enter.Load() > entered && upper.wheel.Load() > scrolled
 	})
+	click(500, 350, &lower.press, &upper.press)
+	click(475, 150, &upper.press, &lower.press)
+	click(425, 150, &lower.press, &upper.press)
+	// A new title makes GTK allocate the window, and so set the region of its own again, but not the content, whose size stays.
+	for _, title := range []string{"a longer title", upperTitle} {
+		cx.Post(func() { cx.SetTitle(title) })
+		pointerWait(t, "the title "+title, func() bool {
+			var is bool
+			host.onLoop(t, func() { is = goString(gtkWindowGetTitle(top.win)) == title })
+			return is
+		})
+		time.Sleep(200 * time.Millisecond)
+	}
 	click(500, 350, &lower.press, &upper.press)
 	entered, scrolled = lower.enter.Load(), lower.wheel.Load()
 	mouse.raise(top)
@@ -226,10 +252,13 @@ func windowPointerNativeInput(t *testing.T, host, bottom, top *window) nativeWin
 	if sway := os.Getenv("NSGO_TEST_SWAY_POINTER"); sway != "" {
 		return windowPointerSwayInput(t, host, sway)
 	}
+	if os.Getenv("NSGO_TEST_GNOME_POINTER") == "1" {
+		return windowPointerGNOMEInput(t, host, bottom, top)
+	}
 	var x11 bool
 	host.onLoop(t, func() { x11 = drawsOnX11() })
 	if !x11 {
-		t.Skip("Wayland native input requires NSGO_TEST_SWAY_POINTER in a private Sway instance")
+		t.Skip("Wayland native input requires NSGO_TEST_SWAY_POINTER in a private Sway or NSGO_TEST_GNOME_POINTER in a private GNOME Shell")
 	}
 	lib, err := purego.Dlopen("libX11.so.6", purego.RTLD_NOW|purego.RTLD_LOCAL)
 	if err != nil {
@@ -355,6 +384,68 @@ func windowPointerSwayInput(t *testing.T, host *window, sway string) nativeWindo
 	}
 	input.raise = func(w *window) { call("-r", "[title="+strconv.Quote(w.opts.Title)+"] focus") }
 	return input
+}
+
+// windowPointerGNOMEInput moves a virtual mouse of the compositor itself, through the Eval method a GNOME Shell in unsafe mode answers: Mutter has no virtual pointer protocol for clients.
+func windowPointerGNOMEInput(t *testing.T, host, bottom, top *window) nativeWindowPointer {
+	t.Helper()
+	eval := func(script string) string {
+		t.Helper()
+		out, err := exec.Command("gdbus", "call", "--session", "--dest", "org.gnome.Shell", "--object-path", "/org/gnome/Shell",
+			"--method", "org.gnome.Shell.Eval", script).CombinedOutput()
+		result, ok := strings.CutPrefix(strings.TrimSpace(string(out)), "(true, '")
+		if err != nil || !ok {
+			t.Fatalf("private GNOME Shell: %v: %s\n%s", err, out, script)
+		}
+		return strings.TrimSuffix(result, "')")
+	}
+	meta := func(w *window) string {
+		return fmt.Sprintf("global.get_window_actors().map(a => a.meta_window).find(m => m.title === %q)", w.opts.Title)
+	}
+	eval(`Main.overview.hide();
+		globalThis.nsgoMouse = imports.gi.Clutter.get_default_backend().get_default_seat().create_virtual_device(imports.gi.Clutter.InputDeviceType.POINTER_DEVICE); 1`)
+	t.Cleanup(func() { eval("globalThis.nsgoMouse = null; 1") })
+	rect := func(w *window) (x, y, width, height int) {
+		t.Helper()
+		out := eval("(() => { const m = " + meta(w) + "; if (!m) return '0 0 0 0'; const r = m.get_frame_rect(); return [r.x, r.y, r.width, r.height].join(' '); })()")
+		if _, err := fmt.Sscanf(strings.Trim(out, `"`), "%d %d %d %d", &x, &y, &width, &height); err != nil {
+			t.Fatalf("window rectangle %q: %v", out, err)
+		}
+		return
+	}
+	pointerWait(t, "GNOME Shell to place both windows", func() bool {
+		for _, w := range []*window{bottom, top} {
+			if _, _, width, height := rect(w); width != 600 || height < 400 {
+				return false
+			}
+			eval("(() => { const m = " + meta(w) + "; m.move_frame(true, 50, 50); m.activate(global.get_current_time()); return 1; })()")
+		}
+		bx, by, _, _ := rect(bottom)
+		tx, ty, _, _ := rect(top)
+		return bx == 50 && by == 50 && tx == 50 && ty == 50
+	}, func() string {
+		return eval("global.get_window_actors().map(a => a.meta_window).map(m => { const r = m.get_frame_rect(); return [m.title, r.x, r.y, r.width, r.height].join(' '); }).join('; ')")
+	})
+	// The lower window takes presses too, which must not raise it over the other.
+	eval(meta(top) + ".make_above(); 1")
+	now := "imports.gi.GLib.get_monotonic_time()"
+	return nativeWindowPointer{
+		position: func(w *window) driver.Point {
+			x, y, _, _ := rect(w)
+			// The content starts below the title bar the window draws.
+			var content graphenePoint
+			host.onLoop(t, func() { gtkWidgetComputePoint(w.surface, w.win, &graphenePoint{}, &content) })
+			return driver.Point{X: driver.Points(x) + driver.Points(content.x), Y: driver.Points(y) + driver.Points(content.y)}
+		},
+		move: func(x, y float64) { eval(fmt.Sprintf("nsgoMouse.notify_absolute_motion(%s, %v, %v); 1", now, x, y)) },
+		button: func(button uint32, down bool) {
+			eval(fmt.Sprintf("nsgoMouse.notify_button(%s, %d, %d); 1", now, button, boolInt(down)))
+		},
+		wheel: func() {
+			eval(fmt.Sprintf("nsgoMouse.notify_discrete_scroll(%s, imports.gi.Clutter.ScrollDirection.DOWN, imports.gi.Clutter.ScrollSource.WHEEL); 1", now))
+		},
+		raise: func(w *window) { eval(meta(w) + ".activate(global.get_current_time()); 1") },
+	}
 }
 
 // keepWindowPointerDevice gives the isolated headless compositor a persistent

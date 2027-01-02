@@ -23,7 +23,7 @@ curl -fsSL https://github.com/me/hello/releases/latest/download/install.sh | sh 
 irm https://github.com/me/hello/releases/latest/download/install.ps1 | iex         # Windows
 ```
 
-Skrip memeriksa checksum, lalu memakai disk image, pengelola paket Linux, atau installer Windows senyap. `HELLO_VERSION=1.1.0` (nama aplikasi Anda dalam huruf kapital) memilih rilis.
+Skrip memeriksa checksum, lalu memakai disk image, pengelola paket Linux, atau installer Windows senyap. `HELLO_VERSION=1.1.0` (nama aplikasi Anda dalam huruf kapital) memilih rilis. Skrip ini mencakup setiap sistem desktop di `build.targets`, jadi bila beberapa mesin masing-masing membangun sebagian dengan `-target`, unggah skrip dari salah satunya saja.
 
 ## Menerbitkan di itch.io
 
@@ -168,7 +168,7 @@ Kanal menentukan siapa yang memperbarui aplikasi. `-channel` menimpa `updates.ch
 | `steam` | Steam | Steam yang mengurus ([depot](stores.md#depot-steam)) |
 | `none` | Distribusi Linux dan pengemas ulang | Tidak ada |
 
-Jangan pernah mengunggah build langsung ke toko. Rilis langsung juga menulis cask Homebrew dan manifest winget ke `dist/releases`. Aplikasi yang dipasang toko, Flatpak, Nix, atau TestFlight menyerahkan pembaruan kepada mereka.
+Jangan pernah mengunggah build langsung ke toko. Rilis langsung juga menulis cask Homebrew dan manifest winget ke `dist/releases`. Aplikasi yang dipasang toko, Flatpak, Nix, Scoop, atau TestFlight menyerahkan pembaruan kepada mereka.
 
 ### Salinan di Linux
 
@@ -200,11 +200,12 @@ Di Windows, salinan di folder tempat setup memasangnya menjalankan setup rilis b
 
 | Salinan | Bawaan |
 | --- | --- |
-| Dipasang oleh setup | Menjalankan setup berikutnya |
+| Dipasang oleh setup, yang dijalankan pengguna atau winget | Menjalankan setup berikutnya |
 | Executable portabel, di folder yang bisa ditulisi pengguna | Mengganti dirinya sendiri, menyimpan yang lama sebagai `<name>.exe.old` sampai peluncuran berikutnya |
 | Keduanya, di folder yang tidak bisa ditulisi pengguna | Menawarkan halaman rilis |
+| Dipasang oleh Scoop atau paket MSIX, atau oleh winget sebagai paket portabel | Menyerahkan pembaruan kepada mereka |
 
-Executable portabel membawa pemberitahuan lisensinya di dalamnya, jadi paketnya tidak boleh berisi apa pun lagi: tanpa resource, library, perintah, atau `windows.command_line`. `updater.Origin` melaporkan setup sebagai `Manager: "setup"` dan salinan portabel sebagai `OriginPortable`, dan `Policy` yang sama yang memutuskan.
+Executable portabel membawa pemberitahuan lisensinya di dalamnya, jadi paketnya tidak boleh berisi apa pun lagi: tanpa resource, library, perintah, atau `windows.command_line`. `updater.Origin` melaporkan setup sebagai `Manager: "setup"` dan salinan portabel sebagai `OriginPortable`, dan `Policy` yang sama yang memutuskan. `Manager` bernilai `"winget"` jika manifest yang ditulis NSGo menjalankan setup atau winget memasang paket portabel, dan `"Scoop"` atau `"MSIX"` untuk salinan mereka. Di macOS, aplikasi yang dipasang cask Homebrew adalah `OriginBundle` dengan `Manager: "Homebrew"`, yang mengganti dirinya sendiri seperti yang lain, karena cask menyatakan `auto_updates true`.
 
 ### Memeriksa dari aplikasi
 
@@ -238,7 +239,7 @@ updater.Find(cx, false, func(u updater.Update) {
 })
 ```
 
-- `true` pada `Find` memeriksa seperti pemeriksaan otomatis, termasuk peluncuran bertahap.
+- `true` pada `Find` memeriksa seperti pemeriksaan otomatis, termasuk peluncuran bertahap. Ini juga menemukan versi yang dilewati pengguna di jendela NSGo: jangan beri tahu tentang `updater.Status(cx).Skipped`.
 - `Notes` setiap rilis berupa Markdown dalam bahasa yang ditampilkan aplikasi, atau catatan bawaan. Catatan yang disimpan dalam file di sebelah manifes memiliki `Markdown` kosong sampai `updater.LoadNotes(cx, r.Notes, func(markdown string, err error) {…})` membacanya. Tampilkan dengan `ui.TextView{Markdown: markdown}`.
 - `updater.Status(cx)` mengikuti unduhan (`Phase`, `Loaded`, `Total`) sampai pembaruan siap (`PhaseReady`).
 - `Install` memasang sekarang dan memulai ulang. `InstallOnQuit` memasang saat aplikasi ditutup, di Linux, Windows, dan macOS; installer Android bertanya kepada pengguna, jadi pakai `Install` di sana.

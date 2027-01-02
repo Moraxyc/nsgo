@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/png"
 
+	"github.com/nsgo-dev/nsgo/internal/exif"
 	"github.com/nsgo-dev/nsgo/internal/platform/imagedecode"
 )
 
@@ -34,6 +35,7 @@ func setAppIcon(data []byte) bool {
 		if err != nil || img.Bounds().Empty() {
 			return false
 		}
+		img = exif.Upright(img, data)
 		big, small = scaledIcon(img, smCxIcon, 32), scaledIcon(img, smCxSmIcon, 16)
 		if big == 0 || small == 0 {
 			destroyIcons(big, small)

@@ -77,10 +77,15 @@ type Composition struct {
 	Selection TextRange
 	// HasSelection reports whether the input method reported Selection.
 	HasSelection bool
+	// Replacement is the nonempty UTF-16 range explicitly replaced by
+	// macOS at composition start, in the field's text before composition.
+	// It stays the same on updates. A stale or missing range and the end
+	// event leave it nil.
+	Replacement *TextRange
 	// Clauses are how the input method styles Text, for a view that
 	// draws the composition itself, such as a terminal or rich editor: nil
 	// where the platform does not say, which draws a solid line under the
-	// whole text. Windows and macOS report them.
+	// whole text. macOS, Windows, Linux and Android report them.
 	Clauses []CompositionClause
 }
 
@@ -91,12 +96,14 @@ const (
 )
 
 // SetSelection selects start to end, in UTF-16 units, in the element, a
-// text field; equal offsets place the caret.
+// text field; equal offsets place the caret. While an input method composes, the
+// last one set waits for the composition's end, as a Value does, and is dropped
+// if the text is edited before.
 func (r *Ref) SetSelection(start, end int) {
 	if r.n == nil || r.n.deleted || r.n.input == nil {
 		return
 	}
-	r.t.commands = append(r.t.commands, driver.MountItem{Kind: driver.ItemSelection, ID: r.n.id, Selection: TextRange{Start: start, End: end}})
+	r.t.selectText(r.n, TextRange{Start: start, End: end})
 	r.t.changed = true
 }
 
@@ -109,7 +116,7 @@ func (r *Ref) InsertText(text string) {
 	if r == nil || r.n == nil || r.n.deleted || r.n.input == nil {
 		return
 	}
-	r.t.commands = append(r.t.commands, driver.MountItem{Kind: driver.ItemInsertText, ID: r.n.id, Value: text})
+	r.t.commands = append(r.t.commands, driver.MountItem{Kind: driver.ItemInsertText, ID: r.n.id, Value: text, On: r.n.input.config.Masked})
 	r.t.changed = true
 }
 
@@ -184,7 +191,7 @@ func (r *Ref) CloseEditMenu() {
 }
 
 // ShowTextLoupe shows or updates the platform's native text selection
-// magnifier (UITextLoupeSession on iOS 17+) for the element, with point the
+// magnifier (UITextLoupeSession on iOS 17+, Magnifier on Android) for the element, with point the
 // touch center and caret the active caret or handle box, both in the surface's
 // points. Passing a zero-height caret tracks point directly. It is a no-op
 // where the platform has none.
@@ -224,14 +231,35 @@ func (r *Ref) HideTextLoupe() {
 // defaultInputWidth is a field's width when its style sets none.
 const defaultInputWidth Points = 160
 
-func (p *preparedInput) set(e driver.TextEngine, at driver.AttributedText) bool {
-	if p.prepared != nil && at.Equal(&p.text) {
+// set prepares at, by editor when it is not nil, and reports whether that changed what p measures.
+func (p *preparedInput) set(t *Tree, editor driver.InputTextEngine, at driver.AttributedText) bool {
+	if p.prepared != nil && at.Equal(&p.text) && p.editor == editor && (editor == nil || p.ratio == t.ratio) {
 		return false
 	}
 	p.release()
-	p.text = at
-	p.prepared = e.Prepare(&p.text)
+	p.text, p.editor, p.ratio = at, editor, t.ratio
+	if editor != nil {
+		p.prepared = editor.PrepareInput(&p.text, p.ratio)
+	} else {
+		p.prepared = t.text.Prepare(&p.text)
+	}
 	return true
+}
+
+// setValue has p measure a multiline field's value as its editor lays it out, or its placeholder, which is drawn as a text, while it is empty.
+func (p *preparedInput) setValue(t *Tree, in *inputNode) bool {
+	if in.value == "" {
+		return p.set(t, nil, inputText(in.config.Placeholder, &in.config))
+	}
+	return p.set(t, t.inputText, inputText(in.value, &in.config))
+}
+
+// height returns how tall the text is wrapped at width.
+func (p *preparedInput) height(width Points) Points {
+	if in, ok := p.prepared.(driver.PreparedInput); ok {
+		return in.Height(width)
+	}
+	return p.prepared.Measure(width).Height
 }
 
 func (p *preparedInput) release() {
@@ -283,25 +311,32 @@ func (t *Tree) prepareInput(n *node) {
 		if !inputContentAffectsLayout(n) {
 			in.measured.release()
 			in.measuredDirty = true
+			in.measuredOK, in.fitValid = false, false
 		} else {
-			s := in.value
-			if s == "" {
-				s = c.Placeholder
-			}
-			if in.measured.set(t.text, inputText(s, c)) {
+			if in.measured.setValue(t, in) {
+				in.measuredOK = false
 				in.platformScroll = Size{}
 				t.markLayout(n)
+			}
+			if !in.inGrowing {
+				in.inGrowing = true
+				t.growingInputs = append(t.growingInputs, n)
 			}
 			in.measuredDirty = false
 		}
 	} else if in.measured.prepared != nil {
 		in.measured.release()
 		in.measuredDirty = false
+		in.measuredOK, in.fitValid = false, false
 		in.platformScroll = Size{}
 		t.markLayout(n)
 	}
 	if in.contentSize != nil && in.value != "" {
-		in.sized.set(t.text, inputText(in.value, c))
+		editor := t.inputText
+		if !c.Multiline {
+			editor = nil
+		}
+		in.sized.set(t, editor, inputText(in.value, c))
 	} else {
 		in.sized.release()
 	}
@@ -312,6 +347,7 @@ func (t *Tree) prepareInput(n *node) {
 func (in *inputNode) measure(known layout.Size[layout.Opt], available layout.Size[layout.AvailableSpace]) Size {
 	m := Size{Width: defaultInputWidth, Height: ceil(in.lineH, in.ratio)}
 	if in.measured.prepared == nil {
+		in.measuredOK = false
 		return m
 	}
 	width := defaultInputWidth
@@ -320,8 +356,74 @@ func (in *inputNode) measure(known layout.Size[layout.Opt], available layout.Siz
 	} else if known.Width.Valid {
 		width = Points(known.Width.Value)
 	}
-	m.Height = max(m.Height, ceil(in.measured.prepared.Measure(max(width, 0)).Height, in.ratio))
+	width = max(width, 0)
+	at := roundPixel(width, in.ratio)
+	if in.fitValid && in.fitRatio == in.ratio && in.fitFor == width {
+		at = in.fitWidth
+	}
+	m.Height = max(m.Height, ceil(in.measured.height(at), in.ratio))
+	in.measureWidth, in.measuredAt, in.measuredH, in.measuredOK = width, at, m.Height, true
 	return m
+}
+
+// refitInputs re-lays out growing multiline inputs whose rounded content width
+// differs from the width they were measured at, so a fractional width or
+// position neither hides a line nor leaves an empty one.
+func (t *Tree) refitInputs() {
+	var refitCount map[*node]int
+	for range 3 {
+		changed := false
+		w := 0
+		for _, n := range t.growingInputs {
+			in := n.input
+			if n.deleted || in == nil || in.measured.prepared == nil {
+				if in != nil {
+					in.inGrowing = false
+				}
+				continue
+			}
+			t.growingInputs[w] = n
+			w++
+			if n.hidden {
+				continue
+			}
+			if _, fixed := n.style.Height.Points(); fixed {
+				continue
+			}
+			width := roundPixel(in.config.Content.Size.Width, t.ratio)
+			if in.measuredOK && in.measuredAt == width {
+				continue
+			}
+			h := max(ceil(in.lineH, t.ratio), ceil(in.measured.height(width), t.ratio))
+			if (in.measuredOK && h == in.measuredH) || h == roundPixel(in.config.Content.Size.Height, t.ratio) {
+				in.measuredAt, in.measuredH, in.measuredOK = width, h, true
+				if !in.fitValid || in.fitRatio != t.ratio {
+					in.fitFor, in.fitWidth, in.fitRatio, in.fitValid = in.measureWidth, width, t.ratio, true
+				} else if in.fitFor == in.measureWidth {
+					in.fitWidth = width
+				}
+				continue
+			}
+			in.fitFor, in.fitWidth, in.fitRatio, in.fitValid = in.measureWidth, width, t.ratio, true
+			if refitCount == nil {
+				refitCount = make(map[*node]int)
+			}
+			if refitCount[n] >= 2 && in.measuredOK && h < in.measuredH {
+				// Keep the taller height if a cyclic layout oscillates width with height.
+				in.fitWidth = in.measuredAt
+				continue
+			}
+			refitCount[n]++
+			t.markLayout(n)
+			changed = true
+		}
+		clear(t.growingInputs[w:])
+		t.growingInputs = t.growingInputs[:w]
+		if !changed {
+			return
+		}
+		t.layout()
+	}
 }
 
 // reportContentSize queues OnContentSizeChange when the size of field n's
@@ -377,11 +479,7 @@ func (t *Tree) inputScrollContent(n *node) Size {
 		return n.frame.Size
 	}
 	if in.measuredDirty {
-		s := in.value
-		if s == "" {
-			s = in.config.Placeholder
-		}
-		in.measured.set(t.text, inputText(s, &in.config))
+		in.measured.setValue(t, in)
 		in.measuredDirty = false
 	}
 	size := n.frame.Size
@@ -389,7 +487,7 @@ func (t *Tree) inputScrollContent(n *node) Size {
 		return size
 	}
 	w := max(in.config.Content.Size.Width, 0)
-	textH := ceil(in.measured.prepared.Measure(w).Height, t.ratio)
+	textH := ceil(in.measured.height(w), t.ratio)
 	overflow := max(textH-in.config.Content.Size.Height, 0)
 	return Size{Width: size.Width, Height: size.Height + overflow}
 }

@@ -7,8 +7,7 @@ import (
 )
 
 // unwrapPlatform unwraps platform wrappers (such as engine's observed) without the wrapper referencing any optional feature enabler interface.
-func unwrapPlatform(te driver.TextEngine) any {
-	var p any = te
+func unwrapPlatform(p any) any {
 	for {
 		u, ok := p.(driver.PlatformUnwrapper)
 		if !ok {
@@ -16,6 +15,35 @@ func unwrapPlatform(te driver.TextEngine) any {
 		}
 		p = u.UnwrapPlatform()
 	}
+}
+
+// surfaceText prepares text for the one surface that shows it, and unwraps to the first surface's platform, which has the app's features and services.
+type surfaceText struct {
+	driver.TextEngine
+	app driver.TextEngine
+}
+
+// UnwrapPlatform implements driver.PlatformUnwrapper.
+func (s surfaceText) UnwrapPlatform() any { return s.app }
+
+// useSurfaceText has t prepare its text with p, the surface it mounts on, where each surface keeps its own (driver.SurfaceTextEngine). What t prepared before, with the first surface's, it prepares again.
+func (t *Tree) useSurfaceText(p any) {
+	own, ok := unwrapPlatform(p).(driver.SurfaceTextEngine)
+	if !ok {
+		return
+	}
+	app := t.text
+	if s, ok := app.(surfaceText); ok {
+		app = s.app
+	}
+	t.text = surfaceText{TextEngine: own, app: app}
+	for _, n := range t.nodes {
+		if n != nil && n.canvas != nil {
+			// Its drawings measure with the engine they were made with.
+			n.canvas.pool = nil
+		}
+	}
+	t.FontsChanged()
 }
 
 func (t *Tree) enableShaders() {

@@ -13,6 +13,6 @@ func init() { driver.GPUHeadlessHost = headlessHost{} }
 
 type headlessHost struct{}
 
-func (headlessHost) NewGPUHeadlessCompute(cfg driver.GPUViewConfig, emit func(*driver.GPUEvent)) (driver.GPUHeadless, error) {
-	return vkgpu.NewHeadless(cfg, 1, 1, emit)
+func (headlessHost) NewGPUHeadlessCompute(cfg driver.GPUViewConfig, software bool, emit func(*driver.GPUEvent)) (driver.GPUHeadless, error) {
+	return vkgpu.NewHeadless(cfg, 1, 1, software, emit)
 }

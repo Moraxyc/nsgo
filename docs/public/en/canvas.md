@@ -48,8 +48,8 @@ It is off by default. What it dithers depends on the platform; the rest is drawn
 | --- | --- | --- | --- |
 | Linux | Yes | Yes | Yes |
 | Apple platforms | Yes | The system does already | Yes |
-| Windows | No | No | Yes |
-| Web | No | Up to the browser | Yes |
+| Windows | Yes | Yes | Yes |
+| Web | Yes | Translucent ones (opaque up to the browser) | Yes |
 | Android, HarmonyOS, mini programs | No | No | No |
 
 - Solid colors stay exact. A translucent color that a gradient or shader keeps constant may alternate between its two nearest levels.
@@ -72,7 +72,7 @@ d.DrawSVGIn(badge, 12, 12, 180, 60)
 - `SetImageSmoothing(false)` keeps pixel art sharp.
 - `cx.Env().CanvasBackend()` names the 2D API that draws the canvas: `core.CanvasBackendCoreGraphics` on Apple's platforms, `CanvasBackendDirect2D` on Windows, `CanvasBackendCairo` on Linux, `CanvasBackendSkia` on Android, `CanvasBackendCanvas2D` on the web, mini programs and HarmonyOS, and `CanvasBackendTerminal` in a terminal.
 - `ImageSource.ColorSpace` and `Drawing.SetColorSpace` tag pixel buffers and canvas image draws as `core.ImageColorSpaceSRGB` (the default), `core.ImageColorSpaceDisplayP3` or `core.ImageColorSpaceExtendedLinearSRGB` on Apple, Windows, Android and the web; Linux (Cairo) draws sRGB only. Check `cx.Env().WideColor()` to see whether the current surface can display colors outside sRGB.
-- `DrawAtlas` draws many sprites from one image with per-sprite 2×3 affine transforms (`core.AtlasTransform`, including mirroring) and multiply tint colors (`core.AtlasSprite`); `DrawVertices` draws a textured mesh; `DrawTintedImage` tints one.
+- `DrawAtlas` draws many sprites from one image with per-sprite 2×3 affine transforms (`core.AtlasTransform`, including mirroring) and multiply tint colors (`core.AtlasSprite`); `DrawVertices` draws a textured mesh; `DrawTintedImage` tints one. Transparent black, such as `core.RGBA(0x000000, 0)` or `core.ParseColor("transparent")`, is the zero `core.Color`, which `AtlasSprite.Color` and `CanvasVertex.Color` take as opaque white: use `core.RGBA(0xffffff, 0)` to draw nothing.
 - `SetTextRendering(core.TextRenderingGeometricPrecision)` lets moving text glide instead of snapping to pixels.
 
 ## Accessibility
@@ -81,16 +81,17 @@ d.DrawSVGIn(badge, 12, 12, 180, 60)
 
 ```go
 d.Node(core.CanvasNode{
-	ID:        "volume",
-	Bounds:    core.Bounds{Origin: core.Point{X: x, Y: y}, Size: core.Size{Width: w, Height: h}},
-	Role:      core.RoleAdjustable,
-	Label:     "Volume",
-	Hint:      "Swipe up or down to adjust",
-	Value:     level,
-	Min:       0,
-	Max:       100,
-	Step:      10,
-	ValueText: fmt.Sprintf("%.0f%%", level),
+	ID:          "volume",
+	Bounds:      core.Bounds{Origin: core.Point{X: x, Y: y}, Size: core.Size{Width: w, Height: h}},
+	Role:        core.RoleAdjustable,
+	Label:       "Volume",
+	Hint:        "Swipe up or down to adjust",
+	Value:       level,
+	Min:         0,
+	Max:         100,
+	Step:        10,
+	ValueText:   fmt.Sprintf("%.0f%%", level),
+	Orientation: core.AccessibilityVertical,
 })
 ```
 
@@ -164,6 +165,7 @@ core.Shader{
 ```
 
 - `RenderScale` draws the frames at a share of the view's pixels a side, from above 0 to 1, stretched over the box: a soft background, such as a gradient or clouds, looks the same at half the pixels for a quarter of the GPU's work.
+- `FrameRate` caps how many times a second a WGSL program's `nsh.time` moves, so a slow background redraws less often: the animation keeps its speed, and a change of size, uniforms or images still draws at once. It steps on display frames, so 24 draws 20 times a second on a 60 Hz screen.
 - A canvas can shade too: `d.DrawShader` shades a rectangle, and `d.SetShader` shades the images drawn after it, such as glyphs from a distance-field atlas:
 
 ```go

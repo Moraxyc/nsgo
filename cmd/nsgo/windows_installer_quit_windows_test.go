@@ -29,6 +29,7 @@ func TestWindowsInstallerQuitsTheAppNative(t *testing.T) {
 		runKey      = `Software\Microsoft\Windows\CurrentVersion\Run`
 		approvedKey = `Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run`
 	)
+	keyOnNSGo(t, "", "internal/testhost/testdata/installedapp")
 	p, err := load(filepath.Join("..", "..", "internal", "testhost", "testdata", "installedapp"))
 	if err != nil {
 		t.Fatal(err)

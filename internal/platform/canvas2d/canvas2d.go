@@ -6,6 +6,7 @@
 package canvas2d
 
 import (
+	"image"
 	"math"
 	"strings"
 	"syscall/js"
@@ -48,7 +49,7 @@ type Player struct {
 	// Font is the context's font shorthand of a font.
 	Font func(driver.Font) string
 	// Image returns the loaded image an op draws and its pixels per
-	// point; false while it loads, when the op draws nothing.
+	// point without a Size; false while it loads, when the op draws nothing.
 	Image func(driver.ImageSource, bool) (img js.Value, density float64, ok bool)
 	// NewCanvas creates a scratch canvas for tinting.
 	NewCanvas func(width, height int) js.Value
@@ -60,138 +61,205 @@ type Player struct {
 	// image op under SetShader, reporting whether it did; nil, or a false
 	// report, leaves a DrawShader out and draws an image op plain.
 	Shade func(op *driver.DrawOp) bool
-	// fill and stroke are the gradients painting, whose own transforms
-	// apply as they paint, and width the line width; saved and widths
-	// keep them for Restore.
-	fill, stroke *driver.CanvasGradient
-	saved        []*driver.CanvasGradient
-	width        float64
-	widths       []float64
+	// DitherGradient builds a dithered CanvasPattern for a translucent gradient
+	// g under alpha over the canvas pixel rectangle r (with global canvas pixel
+	// offset ox, oy for the pattern), given ctx and its transform m (user space
+	// to canvas pixels). Returning a falsy value leaves the gradient to the
+	// browser.
+	DitherGradient func(ctx js.Value, g *driver.CanvasGradient, m [6]float64, alpha float64, r image.Rectangle, ox, oy int) js.Value
+	// DitherShadow blurs mask (whose pixels cover canvas pixel rect area) by
+	// sigma pixels, colors it with c, dithers it at canvas pixels offset by
+	// (ox, oy), and draws the result over out onto ctx (at identity transform
+	// with shadow disabled). Returning false leaves the shadow to the browser.
+	DitherShadow func(ctx, mask js.Value, area, out image.Rectangle, sigma float64, c driver.Color, ox, oy int) bool
+	// ReadShadowMask reports whether DitherShadow reads the mask back on the
+	// CPU, so the mask requests a willReadFrequently 2D context.
+	ReadShadowMask func() bool
+
+	// st is the current graphics state and saved holds the Save stack.
+	st    drawState
+	saved []drawState
+	// path records the current path's verbs and transforms when dithering is
+	// enabled, so dithered shadows can replay the path into a mask canvas.
+	path     []pathStep
+	ctm      [6]float64
+	ctmValid bool
+	// atlasSlice overrides Drawing.AtlasSprites(op) while ditheredShadow plays
+	// one sprite at a time.
+	atlasSlice driver.AtlasSprites
+	// reach follows the pixels the ops can reach, for meshes and dithering.
+	reach reach
 	// tints keeps the tinted copies of offscreen drawings for this play only (tintsOf).
 	tints tintCache
 	// lang is the language the text ops gave the context.
 	lang canvaslang.Lang
 }
 
+type drawState struct {
+	fill, stroke           *driver.CanvasGradient
+	fillColor, strokeColor driver.Color
+	width, miter           float64
+	cap                    driver.LineCap
+	join                   driver.LineJoin
+	dash                   []float32
+	dashOffset             float64
+	alpha                  float64
+	composite              driver.CompositeOp
+	shadow                 driver.DrawOp
+}
+
+type pathStep struct {
+	op  driver.DrawOp
+	ctm [6]float64
+}
+
+func defaultDrawState() drawState {
+	return drawState{
+		fillColor:   driver.RGB(0),
+		strokeColor: driver.RGB(0),
+		width:       1,
+		miter:       10,
+		alpha:       1,
+	}
+}
+
 // NewPlayer returns a player into ctx, whose canvas has ratio pixels per
 // point and a diagonal of size points.
 func NewPlayer(ctx js.Value, ratio, size float64) *Player {
-	return &Player{Ctx: ctx, Ratio: ratio, Size: size, width: 1}
+	return &Player{Ctx: ctx, Ratio: ratio, Size: size, st: defaultDrawState(), reach: newReach()}
 }
 
 // Depth is how many saves the ops played so far left unrestored.
-func (p *Player) Depth() int { return len(p.saved) / 2 }
+func (p *Player) Depth() int { return len(p.saved) }
+
+func (p *Player) ditherEnabled() bool {
+	return p.DitherGradient != nil || p.DitherShadow != nil
+}
 
 // Play plays op.
 func (p *Player) Play(op *driver.DrawOp) {
+	ctx := p.Ctx
+	dither := p.ditherEnabled()
+	if len(p.Drawing.Vertices) > 0 || dither {
+		p.reach.play(ctx, op)
+	}
+	if op.Dither() && ditherShadowOp != nil && p.DitherShadow != nil && p.hasShadow() &&
+		op.Kind.Paints() && op.Kind != driver.DrawClear && !p.clearsAround() &&
+		ditherShadowOp(p, op) {
+		return
+	}
+	p.playOp(op)
+}
+
+func (p *Player) playOp(op *driver.DrawOp) {
 	ctx := p.Ctx
 	f := func(x float32) float64 { return float64(x) }
 	switch op.Kind {
 	case driver.DrawSave:
 		ctx.Call("save")
-		p.saved = append(p.saved, p.fill, p.stroke)
-		p.widths = append(p.widths, p.width)
+		p.saved = append(p.saved, p.st)
 	case driver.DrawRestore:
 		ctx.Call("restore")
 		p.lang.Restored()
-		if n := len(p.saved); n >= 2 {
-			p.fill, p.stroke = p.saved[n-2], p.saved[n-1]
-			p.saved = p.saved[:n-2]
-			p.width = p.widths[len(p.widths)-1]
-			p.widths = p.widths[:len(p.widths)-1]
+		p.ctmValid = false
+		if n := len(p.saved); n > 0 {
+			p.st = p.saved[n-1]
+			p.saved = p.saved[:n-1]
 		}
 	case driver.DrawTranslate:
+		p.ctmValid = false
 		ctx.Call("translate", f(op.X), f(op.Y))
 	case driver.DrawScale:
+		p.ctmValid = false
 		ctx.Call("scale", f(op.X), f(op.Y))
 	case driver.DrawRotate:
+		p.ctmValid = false
 		ctx.Call("rotate", f(op.A()))
 	case driver.DrawTransform:
+		p.ctmValid = false
 		ctx.Call("transform", f(op.X1), f(op.Y1), f(op.X2), f(op.Y2), f(op.X), f(op.Y))
 	case driver.DrawSetTransform:
+		p.ctmValid = false
 		r := p.Ratio
 		ctx.Call("setTransform", r*f(op.X1), r*f(op.Y1), r*f(op.X2), r*f(op.Y2), r*(f(op.X)-p.OriginX), r*(f(op.Y)-p.OriginY))
 	case driver.DrawBeginPath:
+		p.path = p.path[:0]
 		ctx.Call("beginPath")
-	case driver.DrawMoveTo:
-		ctx.Call("moveTo", f(op.X), f(op.Y))
-	case driver.DrawLineTo:
-		ctx.Call("lineTo", f(op.X), f(op.Y))
-	case driver.DrawQuadTo:
-		ctx.Call("quadraticCurveTo", f(op.X1), f(op.Y1), f(op.X), f(op.Y))
-	case driver.DrawCubicTo:
-		ctx.Call("bezierCurveTo", f(op.X1), f(op.Y1), f(op.X2), f(op.Y2), f(op.X), f(op.Y))
-	case driver.DrawArc:
-		ctx.Call("arc", f(op.X), f(op.Y), math.Max(f(op.R()), 0), f(op.A0()), f(op.A1()), op.CCW())
-	case driver.DrawRect:
-		ctx.Call("rect", f(op.X), f(op.Y), f(op.W), f(op.H))
-	case driver.DrawRoundRect:
-		// arcTo rather than roundRect, which older browsers lack.
-		x, y, w, h := f(op.X), f(op.Y), f(op.W), f(op.H)
-		r := math.Max(math.Min(f(op.R()), math.Min(math.Abs(w), math.Abs(h))/2), 0)
-		ctx.Call("moveTo", x+r, y)
-		ctx.Call("arcTo", x+w, y, x+w, y+h, r)
-		ctx.Call("arcTo", x+w, y+h, x, y+h, r)
-		ctx.Call("arcTo", x, y+h, x, y, r)
-		ctx.Call("arcTo", x, y, x+w, y, r)
-		ctx.Call("closePath")
-	case driver.DrawEllipse:
-		x, y := f(op.X), f(op.Y)
-		ctx.Call("moveTo", x+math.Max(f(op.R()), 0), y)
-		ctx.Call("ellipse", x, y, math.Max(f(op.R()), 0), math.Max(f(op.RY()), 0), 0, 0, 2*math.Pi)
-		ctx.Call("closePath")
-	case driver.DrawClosePath:
-		ctx.Call("closePath")
+	case driver.DrawMoveTo, driver.DrawLineTo, driver.DrawQuadTo, driver.DrawCubicTo,
+		driver.DrawArc, driver.DrawRect, driver.DrawRoundRect, driver.DrawEllipse, driver.DrawClosePath:
+		if p.ditherEnabled() {
+			p.recordPath(op)
+		}
+		playPathOp(ctx, op)
 	case driver.DrawFill:
-		p.paint(p.fill, func() { ctx.Call("fill", rule(op.EvenOdd())) }, false)
+		p.paintOp(op, p.st.fill, func() { ctx.Call("fill", rule(op.EvenOdd())) }, false)
 	case driver.DrawStroke:
-		p.paint(p.stroke, func() { ctx.Call("stroke") }, true)
+		p.paintOp(op, p.st.stroke, func() { ctx.Call("stroke") }, true)
 	case driver.DrawClip:
 		ctx.Call("clip", rule(op.EvenOdd()))
 	case driver.DrawFillColor:
-		p.fill = nil
+		p.st.fill = nil
+		p.st.fillColor = op.Color
 		ctx.Set("fillStyle", webstyle.Color(op.Color))
 	case driver.DrawStrokeColor:
-		p.stroke = nil
+		p.st.stroke = nil
+		p.st.strokeColor = op.Color
 		ctx.Set("strokeStyle", webstyle.Color(op.Color))
 	case driver.DrawFillGradient:
 		if gr := p.Drawing.OpGradient(op); gr != nil {
 			if g := p.gradient(gr); g.Truthy() {
-				p.fill = gr
+				p.st.fill = gr
 				ctx.Set("fillStyle", g)
 			}
 		}
 	case driver.DrawStrokeGradient:
 		if gr := p.Drawing.OpGradient(op); gr != nil {
 			if g := p.gradient(gr); g.Truthy() {
-				p.stroke = gr
+				p.st.stroke = gr
 				ctx.Set("strokeStyle", g)
 			}
 		}
 	case driver.DrawLineWidth:
-		p.width = f(op.W)
+		if w := f(op.W); w > 0 && !math.IsInf(w, 0) && !math.IsNaN(w) {
+			p.st.width = w
+		}
 		ctx.Set("lineWidth", f(op.W))
 	case driver.DrawLineCap:
+		p.st.cap = op.Cap()
 		ctx.Set("lineCap", lineCaps[op.Cap()])
 	case driver.DrawLineJoin:
+		p.st.join = op.Join()
 		ctx.Set("lineJoin", lineJoins[op.Join()])
 	case driver.DrawMiterLimit:
+		if m := f(op.W); m > 0 && !math.IsInf(m, 0) && !math.IsNaN(m) {
+			p.st.miter = m
+		}
 		ctx.Set("miterLimit", f(op.W))
 	case driver.DrawLineDash:
 		var dash []any
 		if d := p.Drawing.OpDash(op); d != nil {
-			for _, l := range *d {
-				dash = append(dash, float64(l))
+			p.st.dash = *d
+			dash = make([]any, len(*d))
+			for i, l := range *d {
+				dash[i] = float64(l)
 			}
+		} else {
+			p.st.dash = nil
 		}
 		ctx.Call("setLineDash", dash)
 	case driver.DrawLineDashOffset:
+		p.st.dashOffset = f(op.W)
 		ctx.Set("lineDashOffset", f(op.W))
 	case driver.DrawAlpha:
+		if a := f(op.A()); a >= 0 && a <= 1 {
+			p.st.alpha = a
+		}
 		ctx.Set("globalAlpha", f(op.A()))
 	case driver.DrawComposite:
+		p.st.composite = op.Composite()
 		ctx.Set("globalCompositeOperation", op.Composite().Name())
 	case driver.DrawShadow:
+		p.st.shadow = *op
 		// Shadows ignore the transform: their lengths are the canvas's
 		// pixels.
 		ctx.Set("shadowColor", webstyle.Color(op.Color))
@@ -202,12 +270,12 @@ func (p *Player) Play(op *driver.DrawOp) {
 		font := p.Drawing.OpFont(op)
 		p.textFont(font)
 		x, y := f(op.X+op.X1), f(op.Y+op.Y1)
-		p.paint(p.fill, func() { drawText(ctx, "fillText", p.Drawing.OpText(op), font, op.TextRendering(), x, y) }, false)
+		p.paintOp(op, p.st.fill, func() { drawText(ctx, "fillText", p.Drawing.OpText(op), font, op.TextRendering(), x, y) }, false)
 	case driver.DrawStrokeText:
 		font := p.Drawing.OpFont(op)
 		p.textFont(font)
 		x, y := f(op.X+op.X1), f(op.Y+op.Y1)
-		p.paint(p.stroke, func() { drawText(ctx, "strokeText", p.Drawing.OpText(op), font, op.TextRendering(), x, y) }, true)
+		p.paintOp(op, p.st.stroke, func() { drawText(ctx, "strokeText", p.Drawing.OpText(op), font, op.TextRendering(), x, y) }, true)
 	case driver.DrawClear:
 		ctx.Call("clearRect", f(op.X), f(op.Y), f(op.W), f(op.H))
 	case driver.DrawImage:
@@ -254,6 +322,15 @@ func rule(evenOdd bool) string {
 	return "nonzero"
 }
 
+// paintOp runs draw with g, dithering a translucent gradient when requested,
+// and applying g's own transform otherwise.
+func (p *Player) paintOp(op *driver.DrawOp, g *driver.CanvasGradient, draw func(), stroke bool) {
+	if g != nil && op.Dither() && ditherGradientOp != nil && p.DitherGradient != nil && ditherGradientOp(p, op, g, draw, stroke) {
+		return
+	}
+	p.paint(g, draw, stroke)
+}
+
 // paint runs draw with the gradient's own transform added for it, as
 // SVG's gradientTransform says; a stroke keeps its line width.
 func (p *Player) paint(g *driver.CanvasGradient, draw func(), stroke bool) {
@@ -268,7 +345,7 @@ func (p *Player) paint(g *driver.CanvasGradient, draw func(), stroke bool) {
 	if stroke {
 		// The width in the gradient's space that strokes as wide.
 		if det := math.Sqrt(math.Abs(float64(m[0]*m[3] - m[1]*m[2]))); det > 0 {
-			ctx.Set("lineWidth", p.width/det)
+			ctx.Set("lineWidth", p.st.width/det)
 		}
 	}
 	draw()
@@ -279,6 +356,10 @@ func (p *Player) paint(g *driver.CanvasGradient, draw func(), stroke bool) {
 // transform is folded into its points; the others take it as they paint.
 // Repeating linear gradients repeat their stops across the canvas.
 func (p *Player) gradient(g *driver.CanvasGradient) js.Value {
+	return p.gradientOn(p.Ctx, g)
+}
+
+func (p *Player) gradientOn(ctx js.Value, g *driver.CanvasGradient) js.Value {
 	if g == nil || len(g.Stops) == 0 {
 		return js.Null()
 	}
@@ -287,21 +368,56 @@ func (p *Player) gradient(g *driver.CanvasGradient) js.Value {
 	var gr js.Value
 	switch {
 	case g.Conic:
-		gr = p.Ctx.Call("createConicGradient", f(g.Angle), f(g.X1), f(g.Y1))
+		gr = ctx.Call("createConicGradient", f(g.Angle), f(g.X1), f(g.Y1))
 	case g.Radial:
-		gr = p.Ctx.Call("createRadialGradient", f(g.X1), f(g.Y1), math.Max(f(g.R1), 0), f(g.X2), f(g.Y2),
+		gr = ctx.Call("createRadialGradient", f(g.X1), f(g.Y1), math.Max(f(g.R1), 0), f(g.X2), f(g.Y2),
 			math.Max(f(g.R2), 0))
 	default:
 		x1, y1, x2, y2 := linearInUserSpace(g)
 		if g.Spread != driver.SpreadPad {
 			x1, y1, x2, y2, stops = p.repeat(g, x1, y1, x2, y2)
 		}
-		gr = p.Ctx.Call("createLinearGradient", x1, y1, x2, y2)
+		gr = ctx.Call("createLinearGradient", x1, y1, x2, y2)
 	}
 	for _, s := range stops {
 		gr.Call("addColorStop", math.Min(math.Max(f(s.Offset), 0), 1), webstyle.Color(s.Color))
 	}
 	return gr
+}
+
+func playPathOp(ctx js.Value, op *driver.DrawOp) {
+	f := func(x float32) float64 { return float64(x) }
+	switch op.Kind {
+	case driver.DrawMoveTo:
+		ctx.Call("moveTo", f(op.X), f(op.Y))
+	case driver.DrawLineTo:
+		ctx.Call("lineTo", f(op.X), f(op.Y))
+	case driver.DrawQuadTo:
+		ctx.Call("quadraticCurveTo", f(op.X1), f(op.Y1), f(op.X), f(op.Y))
+	case driver.DrawCubicTo:
+		ctx.Call("bezierCurveTo", f(op.X1), f(op.Y1), f(op.X2), f(op.Y2), f(op.X), f(op.Y))
+	case driver.DrawArc:
+		ctx.Call("arc", f(op.X), f(op.Y), math.Max(f(op.R()), 0), f(op.A0()), f(op.A1()), op.CCW())
+	case driver.DrawRect:
+		ctx.Call("rect", f(op.X), f(op.Y), f(op.W), f(op.H))
+	case driver.DrawRoundRect:
+		// arcTo rather than roundRect, which older browsers lack.
+		x, y, w, h := f(op.X), f(op.Y), f(op.W), f(op.H)
+		r := math.Max(math.Min(f(op.R()), math.Min(math.Abs(w), math.Abs(h))/2), 0)
+		ctx.Call("moveTo", x+r, y)
+		ctx.Call("arcTo", x+w, y, x+w, y+h, r)
+		ctx.Call("arcTo", x+w, y+h, x, y+h, r)
+		ctx.Call("arcTo", x, y+h, x, y, r)
+		ctx.Call("arcTo", x, y, x+w, y, r)
+		ctx.Call("closePath")
+	case driver.DrawEllipse:
+		x, y := f(op.X), f(op.Y)
+		ctx.Call("moveTo", x+math.Max(f(op.R()), 0), y)
+		ctx.Call("ellipse", x, y, math.Max(f(op.R()), 0), math.Max(f(op.RY()), 0), 0, 0, 2*math.Pi)
+		ctx.Call("closePath")
+	case driver.DrawClosePath:
+		ctx.Call("closePath")
+	}
 }
 
 // linearInUserSpace returns the points of the linear gradient that paints
@@ -334,7 +450,7 @@ func (p *Player) repeat(g *driver.CanvasGradient, x1, y1, x2, y2 float64) (float
 	}
 	n := int(min(math.Ceil(p.Size/period)+1, 32))
 	total := 2*n + 1
-	var stops []driver.GradientStop
+	stops := make([]driver.GradientStop, 0, total*len(g.Stops))
 	for k := -n; k <= n; k++ {
 		flip := g.Spread == driver.SpreadReflect && k%2 != 0
 		for i := range g.Stops {
@@ -351,6 +467,18 @@ func (p *Player) repeat(g *driver.CanvasGradient, x1, y1, x2, y2 float64) (float
 	return x1 - float64(n)*dx, y1 - float64(n)*dy, x2 + float64(n)*dx, y2 + float64(n)*dy, stops
 }
 
+// blank draws an image that has not loaded as a transparent one: the operators that clear the canvas around what is drawn clear all of it within the clip. Skipped instead, destination-in would leave the unmasked drawing below it to show until the image loads.
+func (p *Player) blank() {
+	if !p.st.composite.Unbounded() {
+		return
+	}
+	side := p.Size * p.Ratio
+	p.Ctx.Call("save")
+	p.Ctx.Call("setTransform", 1, 0, 0, 1, 0, 0)
+	p.Ctx.Call("clearRect", 0, 0, side, side)
+	p.Ctx.Call("restore")
+}
+
 // image draws op's image once it has loaded.
 func (p *Player) image(op *driver.DrawOp) {
 	imgSrc := p.Drawing.Image(op)
@@ -362,6 +490,7 @@ func (p *Player) image(op *driver.DrawOp) {
 	tinted := op.Tinted() && op.Color != 0xffffffff
 	img, density, ok := p.Image(effSrc, tinted)
 	if !ok {
+		p.blank()
 		return
 	}
 	f := func(x float32) float64 { return float64(x) }
@@ -380,17 +509,17 @@ func (p *Player) image(op *driver.DrawOp) {
 			return
 		}
 	}
+	kx, ky := effSrc.PixelScales(nw, nh, density)
 	w, h := f(op.W), f(op.H)
 	if w == 0 && h == 0 {
-		w, h = nw/density, nh/density
+		w, h = nw/kx, nh/ky
 	}
 	p.Ctx.Set("imageSmoothingEnabled", op.Sampling() != driver.ImageSamplingNearest)
 	if op.X2 == 0 && op.Y2 == 0 {
 		p.Ctx.Call("drawImage", img, f(op.X), f(op.Y), w, h)
 		return
 	}
-	k := density
-	p.Ctx.Call("drawImage", img, f(op.X1)*k, f(op.Y1)*k, f(op.X2)*k, f(op.Y2)*k, f(op.X), f(op.Y), w, h)
+	p.Ctx.Call("drawImage", img, f(op.X1)*kx, f(op.Y1)*ky, f(op.X2)*kx, f(op.Y2)*ky, f(op.X), f(op.Y), w, h)
 }
 
 // tintedImage returns img multiplied by tint in a canvas of its own, which the caller draws through the player's current transform, clip and composition state, and keeps the copy in cache for the draws after it.

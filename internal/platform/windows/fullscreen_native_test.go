@@ -3,7 +3,6 @@
 package windows
 
 import (
-	"runtime"
 	"testing"
 	"time"
 	"unsafe"
@@ -17,21 +16,9 @@ func TestExplicitFullScreenRestoresWindowFrame(t *testing.T) {
 		t.Skip("opens a window")
 	}
 	const title = "nsgo-explicit-full-screen"
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(func(*core.Scope) core.Node { return core.View{} }, Options{Title: title, Width: 320, Height: 220})
-	}()
-	hwnd := waitForWindow(t, title, done)
-	t.Cleanup(func() {
-		postMessageW.Call(hwnd, wmClose, 0, 0)
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Error("the app did not close")
-		}
-	})
+	rt := startRunThread(t, func(*core.Scope) core.Node { return core.View{} }, Options{Title: title, Width: 320, Height: 220})
+	hwnd := waitForWindow(t, title, rt.done)
+	rt.setHWND(hwnd)
 	onMain(t, hwnd, func(w *window) {
 		placements := monitorLayout()
 		if len(placements) == 0 {
@@ -126,24 +113,19 @@ func TestF11TogglesTheWindowItWentTo(t *testing.T) {
 		cx.OpenWindow(core.WindowOptions{Title: title + "-second", Width: 240, Height: 160}, func(*core.Scope) core.Node { return core.View{} })
 		panels <- cx.OpenPanel(core.PanelOptions{Width: 120, Height: 80}, func(*core.Scope) core.Node { return core.View{} })
 	})
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(app, Options{Title: title, Width: 240, Height: 160, Hidden: true})
-	}()
-	root := waitForWindow(t, title, done)
-	cx := <-scopes
-	t.Cleanup(func() {
-		// The panel keeps the app running past its root's close.
-		cx.Post(cx.Quit)
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Error("the app did not quit")
-		}
-	})
-	first, second := waitForWindow(t, title+"-first", done), waitForWindow(t, title+"-second", done)
+	rt := startRunThread(t, app, Options{Title: title, Width: 240, Height: 160, Hidden: true})
+	root := waitForWindow(t, title, rt.done)
+	var cx *core.Scope
+	select {
+	case cx = <-scopes:
+	case <-rt.done:
+		t.Fatal("the app exited before starting")
+	case <-time.After(5 * time.Second):
+		t.Fatal("the app did not start")
+	}
+	// The panel keeps the app running past its root's close.
+	rt.setCloser(func() { cx.Post(cx.Quit) })
+	first, second := waitForWindow(t, title+"-first", rt.done), waitForWindow(t, title+"-second", rt.done)
 	select {
 	case <-panels:
 	case <-time.After(5 * time.Second):

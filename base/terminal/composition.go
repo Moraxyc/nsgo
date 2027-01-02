@@ -36,6 +36,19 @@ func drawClauses(d *core.Drawing, text string, clauses []core.CompositionClause,
 	}
 }
 
+// composeCaret is where c's caret or selection is in its text: at the end
+// when the input method does not say.
+func composeCaret(c core.Composition) core.TextRange {
+	if c.HasSelection {
+		return c.Selection
+	}
+	n := 0
+	for _, r := range c.Text {
+		n += max(utf16.RuneLen(r), 1)
+	}
+	return core.TextRange{Start: n, End: n}
+}
+
 // utf16Byte returns the byte offset in s of its UTF-16 unit units,
 // clamped to s.
 func utf16Byte(s string, units int) int {

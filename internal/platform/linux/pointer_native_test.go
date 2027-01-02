@@ -55,6 +55,10 @@ type xtestMouse struct {
 	aim    func(x, y float64) func()
 	move   func(x, y float64)
 	button func(number uint32, down bool)
+	// key presses a key, which needs no focus to hold a modifier over the pointer's events.
+	key func(sym uint, down bool)
+	// scale is how many device pixels a point has.
+	scale float64
 }
 
 // drag presses the first button at x, y and moves the pointer right to toX.
@@ -74,10 +78,15 @@ func (m xtestMouse) click(number uint32) {
 // startPointerWindow opens app in a window of 400 by 300 points under an X server's pointer.
 func startPointerWindow(t *testing.T, app func(cx *core.Scope) core.Node) (*window, xtestMouse) {
 	t.Helper()
+	return startPointerWindowSized(t, app, 400, 300)
+}
+
+func startPointerWindowSized(t *testing.T, app func(cx *core.Scope) core.Node, width, height driver.Points) (*window, xtestMouse) {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("opens a window")
 	}
-	w := startTestWindow(t, app, Options{Title: t.Name(), Width: 400, Height: 300})
+	w := startTestWindow(t, app, Options{Title: t.Name(), Width: width, Height: height})
 	var x11 bool
 	w.onLoop(t, func() { x11 = drawsOnX11() })
 	if !x11 {
@@ -98,6 +107,8 @@ func startPointerWindow(t *testing.T, app func(cx *core.Scope) core.Node) (*wind
 		translate    func(uintptr, uintptr, uintptr, int32, int32, *int32, *int32, *uintptr) int32
 		motion       func(uintptr, int32, int32, int32, uintptr) int32
 		button       func(uintptr, uint32, int32, uintptr) int32
+		key          func(uintptr, uint32, int32, uintptr) int32
+		keycode      func(uintptr, uint) uint8
 	)
 	purego.RegisterLibFunc(&open, lib, "XOpenDisplay")
 	purego.RegisterLibFunc(&closeDisplay, lib, "XCloseDisplay")
@@ -105,6 +116,8 @@ func startPointerWindow(t *testing.T, app func(cx *core.Scope) core.Node) (*wind
 	purego.RegisterLibFunc(&translate, lib, "XTranslateCoordinates")
 	purego.RegisterLibFunc(&motion, xtst, "XTestFakeMotionEvent")
 	purego.RegisterLibFunc(&button, xtst, "XTestFakeButtonEvent")
+	purego.RegisterLibFunc(&key, xtst, "XTestFakeKeyEvent")
+	purego.RegisterLibFunc(&keycode, lib, "XKeysymToKeycode")
 	display := open(nil)
 	if display == 0 {
 		t.Skip("cannot open the X display")
@@ -112,7 +125,7 @@ func startPointerWindow(t *testing.T, app func(cx *core.Scope) core.Node) (*wind
 	t.Cleanup(func() { closeDisplay(display) })
 	pointerWait(t, "the window to show", func() bool {
 		var shown bool
-		w.onLoop(t, func() { shown = gtkWidgetGetMapped(w.surface) != 0 && gtkWidgetGetWidth(w.surface) >= 400 })
+		w.onLoop(t, func() { shown = gtkWidgetGetMapped(w.surface) != 0 && gtkWidgetGetWidth(w.surface) >= int32(width) })
 		return shown
 	})
 	time.Sleep(200 * time.Millisecond) // the first frame's input regions
@@ -131,10 +144,14 @@ func startPointerWindow(t *testing.T, app func(cx *core.Scope) core.Node) (*wind
 		translate(display, xid, x11LevelRoot(display), int32(sx*scale), int32(sy*scale), &rootX, &rootY, &child)
 		return func() { motion(display, -1, rootX, rootY, 0); sync(display, 0) }
 	}
+	var scale float64
+	w.onLoop(t, func() { scale = float64(max(gtkWidgetGetScaleFactor(w.surface), 1)) })
 	return w, xtestMouse{
 		aim:    aim,
 		move:   func(x, y float64) { aim(x, y)(); settle() },
 		button: func(number uint32, down bool) { button(display, number, boolInt(down), 0); settle() },
+		key:    func(sym uint, down bool) { key(display, uint32(keycode(display, sym)), boolInt(down), 0); settle() },
+		scale:  scale,
 	}
 }
 

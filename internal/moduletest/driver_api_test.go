@@ -33,7 +33,7 @@ func allowedPublicDriverType(name string) bool {
 		"Interpolation", "KeyboardAppearance", "KeyboardDismissMode", "KeyboardTaps",
 		"KeyboardType", "Keyframe", "KeyframeAnimation", "KeyframeFill", "Keyframes", "KeyframeStep",
 		"LayoutAnimation", "LayoutCurve", "LayoutProperty", "LayoutTransition",
-		"Length", "Lifecycle", "LineCap", "LineDash",
+		"Length", "Lifecycle", "LineBreak", "LineCap", "LineDash",
 		"LineJoin", "LiveRegion", "LocaleSettings", "LocationFix",
 		"LocationOptions", "LowPowerMode", "Matrix3D", "MemoryPressure", "MemorySecrets", "MenuBarMode",
 		"MenuIcon", "MenuRole", "ModalAnimation", "ModalPresentation", "Modifiers",
@@ -48,7 +48,7 @@ func allowedPublicDriverType(name string) bool {
 		"PickFormat", "PickedFile", "PictureInPictureState", "Pictures",
 		"Pointer", "PointerEvents", "PointerKind", "PointerSample", "PointerState", "PositionAxis",
 		"PreparedText", "Product", "ProductType", "PromotionalOffer",
-		"Region", "RenewalState", "ResizeMode", "ReturnKeyType", "Ripple",
+		"Region", "RemovableStorage", "RemovableStorageChange", "RemovableStorageVolume", "RenewalState", "ResizeMode", "ReturnKeyType", "Ripple",
 		"Role", "SVG", "ScannedCode", "ScreenAnimation",
 		"ScrollBehavior", "ScrollEdge", "SecretAccessible", "SecretBackend", "SecretBackendKind", "SecretItem",
 		"SecretStore", "Selectable", "SelectionAction", "SensorNumber", "SensorQuaternion",
@@ -62,11 +62,11 @@ func allowedPublicDriverType(name string) bool {
 		"TitleBarStyle", "Touch", "Transaction", "TransactionOffer", "Transform",
 		"Transition", "TransitionProperty", "VerticalAlign", "VerticalBarEdge",
 		"ViewPaint", "ViewPaintKind", "Voice", "WebCookie",
-		"WebCookieFilter", "WebDownload", "WebDownloadRequest", "WebDownloadState", "WebInput",
+		"WebCookieFilter", "WebDownload", "WebDownloadRequest", "WebDownloadState", "WebFind", "WebFindResult", "WebInput",
 		"WebInputFeatures", "WebInputKind", "WebMedia", "WebNavigation", "WebProxy", "WebSameSite", "WebSnapshot", "WebSubresources",
 		"WebSource", "WebViewCapabilities", "WheelActivation", "WheelSource", "WindowCapabilities", "WindowConstraints", "WindowControls", "WindowControlsStyle",
 		"WindowDrag", "WindowFrame", "WindowLevel", "WindowMaterial",
-		"WindowPlacement", "WindowPointerEvents", "WindowWorkspaces":
+		"WindowPlacement", "WindowPointerEvents", "WindowWorkspaces", "WritingMode":
 		return true
 	// Protocol types still exported by the existing API. Move callers
 	// to app-facing types as these entries are removed (#181).

@@ -48,8 +48,8 @@ Standardmäßig ist es aus. Was gerastert wird, hängt von der Plattform ab; der
 | --- | --- | --- | --- |
 | Linux | Ja | Ja | Ja |
 | Apple-Plattformen | Ja | Macht das System bereits | Ja |
-| Windows | Nein | Nein | Ja |
-| Web | Nein | Entscheidet der Browser | Ja |
+| Windows | Ja | Ja | Ja |
+| Web | Ja | Durchscheinende (deckende entscheidet der Browser) | Ja |
 | Android, HarmonyOS, Miniprogramme | Nein | Nein | Nein |
 
 - Volltonfarben bleiben exakt. Eine durchscheinende Farbe, die ein Verlauf oder Shader konstant hält, kann zwischen ihren zwei nächsten Stufen wechseln.
@@ -79,16 +79,17 @@ d.DrawSVGIn(badge, 12, 12, 180, 60)
 
 ```go
 d.Node(core.CanvasNode{
-	ID:        "volume",
-	Bounds:    core.Bounds{Origin: core.Point{X: x, Y: y}, Size: core.Size{Width: w, Height: h}},
-	Role:      core.RoleAdjustable,
-	Label:     "Volume",
-	Hint:      "Swipe up or down to adjust",
-	Value:     level,
-	Min:       0,
-	Max:       100,
-	Step:      10,
-	ValueText: fmt.Sprintf("%.0f%%", level),
+	ID:          "volume",
+	Bounds:      core.Bounds{Origin: core.Point{X: x, Y: y}, Size: core.Size{Width: w, Height: h}},
+	Role:        core.RoleAdjustable,
+	Label:       "Volume",
+	Hint:        "Swipe up or down to adjust",
+	Value:       level,
+	Min:         0,
+	Max:         100,
+	Step:        10,
+	ValueText:   fmt.Sprintf("%.0f%%", level),
+	Orientation: core.AccessibilityVertical,
 })
 ```
 
@@ -162,6 +163,7 @@ core.Shader{
 ```
 
 - `RenderScale` zeichnet die Frames mit einem Anteil der Pixel der Ansicht je Seite, über 0 bis 1, über die Box gestreckt: Ein weicher Hintergrund, etwa ein Verlauf oder Wolken, sieht mit halb so vielen Pixeln gleich aus, für ein Viertel der GPU-Arbeit.
+- `FrameRate` begrenzt, wie oft pro Sekunde `nsh.time` eines WGSL-Programms fortschreitet, damit ein langsamer Hintergrund seltener neu zeichnet: Die Animation behält ihr Tempo, und eine Änderung von Größe, Uniforms oder Bildern wird weiterhin sofort gezeichnet. Die Zeit schreitet mit den Display-Frames fort, daher zeichnet 24 auf einem 60-Hz-Bildschirm 20-mal pro Sekunde.
 - Auch eine Leinwand kann schattieren: `d.DrawShader` schattiert ein Rechteck, und `d.SetShader` schattiert die danach gezeichneten Bilder, etwa Glyphen aus einem Distanzfeld-Atlas:
 
 ```go

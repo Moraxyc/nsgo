@@ -84,7 +84,7 @@ func TestATouchpadGlidesWithinAZoomedView(t *testing.T) {
 	v.size, v.zoom, v.offset = v.frame.Size, 3, driver.Point{X: 200, Y: 400}
 	w.wheelBegin()
 	w.wheel(driver.Point{X: 150, Y: 200}, 5, 10, false)
-	if want := (driver.Point{X: 205, Y: 410}); v.offset != want {
+	if want := (driver.Point{X: 212.5, Y: 425}); v.offset != want {
 		t.Fatalf("the scroll moved to %v, want %v", v.offset, want)
 	}
 	w.wheelDecelerate(0, 200, 400, true)
@@ -93,8 +93,8 @@ func TestATouchpadGlidesWithinAZoomedView(t *testing.T) {
 	}
 	w.stepGlide(v, time.Now().Add(time.Minute))
 	// Three times 300x400 in 300x400 leaves 600x800 to scroll.
-	if v.offset.X <= 205 || v.offset.X > 600 || v.offset.Y <= 410 || v.offset.Y > 800 {
-		t.Errorf("flicked down and right from {205 410} the view went to %v", v.offset)
+	if v.offset.X <= 212.5 || v.offset.X > 600 || v.offset.Y <= 425 || v.offset.Y > 800 {
+		t.Errorf("flicked down and right from {212.5 425} the view went to %v", v.offset)
 	}
 }
 

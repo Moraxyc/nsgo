@@ -30,7 +30,7 @@ func tabsCard(cx *core.Scope) core.Node {
 		return ui.Tabs[int]{Variant: variant, Size: size, Equal: equal.Get(), Options: choices, Value: selected.Get, Label: tr.DemoTabs(),
 			OnChange: selected.Set}
 	}
-	return Playground{Title: "Tabs", Base: baseTabsForm(cx, selected, disabled), Stage: func() core.Node {
+	return Playground{Title: "Tabs", Adapt: adaptSystem, Base: baseTabsForm(cx, selected, disabled), Stage: func() core.Node {
 		return stageRows(tabs(ui.TabsSegmented, ui.SizeDefault), tabs(ui.TabsUnderline, ui.SizeDefault))
 	}, Sizes: func() core.Node {
 		return stageRows(tabs(ui.TabsSegmented, ui.SizeSmall), tabs(ui.TabsSegmented, ui.SizeDefault), tabs(ui.TabsSegmented, ui.SizeLarge))
@@ -138,7 +138,7 @@ func sidebarCard(cx *core.Scope) core.Node {
 		return core.VStack(
 			core.Style{Width: core.Pt(220), Height: core.Pt(230)},
 			buttons,
-			ui.Sidebar{Selected: selected.Get, OnSelect: selected.Set,
+			ui.Sidebar{Label: tr.ControlsApps(), Selected: selected.Get, OnSelect: selected.Set,
 				Sections: []ui.SidebarSection{{Title: tr.ControlsApps(), Collapsible: true, Items: items,
 					Trailing: core.Text{Content: fmt.Sprint(len(items)), Style: core.Style{FontSize: 11, Color: core.ColorTextMuted}}}}},
 		)

@@ -245,6 +245,10 @@ func arcSweep(a0, a1 float64, ccw bool) float64 {
 	return -mod(a0 - a1)
 }
 
+// quarterArcAlpha is 4/3 * tan(pi/8), the cubic Bézier handle ratio for a
+// 90-degree elliptical arc.
+var quarterArcAlpha = 4.0 / 3.0 * math.Tan(math.Pi/8)
+
 // appendEllipseArc appends an arc of the ellipse around (x, y) turned by
 // rotation as cubic curves, after a line to its start, or a move there
 // when the path has no current point.
@@ -253,8 +257,38 @@ func appendEllipseArc(ops []DrawOp, has bool, x, y, rx, ry, rotation, a0, a1 flo
 		return ops
 	}
 	sweep := arcSweep(float64(a0), float64(a1), ccw)
-	sinR, cosR := math.Sincos(float64(rotation))
 	cx, cy, frx, fry := float64(x), float64(y), float64(rx), float64(ry)
+	kind := DrawLineTo
+	if !has {
+		kind = DrawMoveTo
+	}
+	if rotation == 0 {
+		s0, c0 := math.Sincos(float64(a0))
+		x0, y0 := cx+frx*c0, cy+fry*s0
+		if sweep == 0 {
+			return append(ops, DrawOp{Kind: kind, X: float32(x0), Y: float32(y0)})
+		}
+		d0x, d0y := -frx*s0, fry*c0
+		n := max(int(math.Ceil(math.Abs(sweep)/(math.Pi/2)-1e-6)), 1)
+		ops = slices.Grow(ops, n+1)
+		ops = append(ops, DrawOp{Kind: kind, X: float32(x0), Y: float32(y0)})
+		step := sweep / float64(n)
+		k := 4.0 / 3 * math.Tan(step/4)
+		t := float64(a0)
+		for range n {
+			t += step
+			s1, c1 := math.Sincos(t)
+			x1, y1 := cx+frx*c1, cy+fry*s1
+			d1x, d1y := -frx*s1, fry*c1
+			ops = append(ops, DrawOp{Kind: DrawCubicTo,
+				X1: float32(x0 + k*d0x), Y1: float32(y0 + k*d0y),
+				X2: float32(x1 - k*d1x), Y2: float32(y1 - k*d1y),
+				X: float32(x1), Y: float32(y1)})
+			x0, y0, d0x, d0y = x1, y1, d1x, d1y
+		}
+		return ops
+	}
+	sinR, cosR := math.Sincos(float64(rotation))
 	at := func(t float64) (px, py, dx, dy float64) {
 		s, c := math.Sincos(t)
 		ex, ey := frx*c, fry*s
@@ -264,10 +298,6 @@ func appendEllipseArc(ops []DrawOp, has bool, x, y, rx, ry, rotation, a0, a1 flo
 		return
 	}
 	x0, y0, d0x, d0y := at(float64(a0))
-	kind := DrawLineTo
-	if !has {
-		kind = DrawMoveTo
-	}
 	if sweep == 0 {
 		return append(ops, DrawOp{Kind: kind, X: float32(x0), Y: float32(y0)})
 	}
@@ -307,37 +337,61 @@ func appendEllipse(ops []DrawOp, x, y, rx, ry float32) []DrawOp {
 // radius per corner from the top left one clockwise, scaled down together
 // where they overlap, then a subpath at (x, y).
 func appendRoundRect(ops []DrawOp, x, y, w, h float32, r [4]float32) []DrawOp {
-	for i, v := range r {
-		r[i] = max(v, 0)
-	}
+	r0, r1, r2, r3 := max(r[0], 0), max(r[1], 0), max(r[2], 0), max(r[3], 0)
 	if w < 0 {
 		x, w = x+w, -w
-		r[0], r[1], r[2], r[3] = r[1], r[0], r[3], r[2]
+		r0, r1, r2, r3 = r1, r0, r3, r2
 	}
 	if h < 0 {
 		y, h = y+h, -h
-		r[0], r[1], r[2], r[3] = r[3], r[2], r[1], r[0]
+		r0, r1, r2, r3 = r3, r2, r1, r0
 	}
 	scale := float32(1)
-	for _, f := range [...]struct{ side, a, b float32 }{
-		{w, r[0], r[1]}, {h, r[1], r[2]}, {w, r[2], r[3]}, {h, r[3], r[0]},
-	} {
-		if s := f.a + f.b; s > f.side && s > 0 {
-			scale = min(scale, f.side/s)
-		}
+	if s := r0 + r1; s > w && s > 0 {
+		scale = min(scale, w/s)
 	}
-	for i := range r {
-		r[i] *= scale
+	if s := r1 + r2; s > h && s > 0 {
+		scale = min(scale, h/s)
 	}
-	ops = slices.Grow(ops, 11)
-	ops = append(ops, DrawOp{Kind: DrawMoveTo, X: x + r[0], Y: y},
-		DrawOp{Kind: DrawLineTo, X: x + w - r[1], Y: y})
-	ops = appendCorner(ops, x+w-r[1], y+r[1], r[1], r[1], -90, 0)
-	ops = append(ops, DrawOp{Kind: DrawLineTo, X: x + w, Y: y + h - r[2]})
-	ops = appendCorner(ops, x+w-r[2], y+h-r[2], r[2], r[2], 0, 90)
-	ops = append(ops, DrawOp{Kind: DrawLineTo, X: x + r[3], Y: y + h})
-	ops = appendCorner(ops, x+r[3], y+h-r[3], r[3], r[3], 90, 180)
-	ops = append(ops, DrawOp{Kind: DrawLineTo, X: x, Y: y + r[0]})
-	ops = appendCorner(ops, x+r[0], y+r[0], r[0], r[0], 180, 270)
-	return append(ops, DrawOp{Kind: DrawClosePath}, DrawOp{Kind: DrawMoveTo, X: x, Y: y})
+	if s := r2 + r3; s > w && s > 0 {
+		scale = min(scale, w/s)
+	}
+	if s := r3 + r0; s > h && s > 0 {
+		scale = min(scale, h/s)
+	}
+	if scale < 1 {
+		r0, r1, r2, r3 = r0*scale, r1*scale, r2*scale, r3*scale
+	}
+	alpha := quarterArcAlpha
+	k0, k1, k2, k3 := alpha*float64(r0), alpha*float64(r1), alpha*float64(r2), alpha*float64(r3)
+	x1, y1 := x+w, y+h
+	cx1, cy1 := float64(x1-r1), float64(y+r1)
+	cx2, cy2 := float64(x1-r2), float64(y1-r2)
+	cx3, cy3 := float64(x+r3), float64(y1-r3)
+	cx0, cy0 := float64(x+r0), float64(y+r0)
+	return append(ops,
+		DrawOp{Kind: DrawMoveTo, X: x + r0, Y: y},
+		DrawOp{Kind: DrawLineTo, X: x1 - r1, Y: y},
+		DrawOp{Kind: DrawCubicTo,
+			X1: float32(cx1 + k1), Y1: float32(cy1 - float64(r1)),
+			X2: float32(cx1 + float64(r1)), Y2: float32(cy1 - k1),
+			X: float32(cx1 + float64(r1)), Y: float32(cy1)},
+		DrawOp{Kind: DrawLineTo, X: x1, Y: y1 - r2},
+		DrawOp{Kind: DrawCubicTo,
+			X1: float32(cx2 + float64(r2)), Y1: float32(cy2 + k2),
+			X2: float32(cx2 + k2), Y2: float32(cy2 + float64(r2)),
+			X: float32(cx2), Y: float32(cy2 + float64(r2))},
+		DrawOp{Kind: DrawLineTo, X: x + r3, Y: y1},
+		DrawOp{Kind: DrawCubicTo,
+			X1: float32(cx3 - k3), Y1: float32(cy3 + float64(r3)),
+			X2: float32(cx3 - float64(r3)), Y2: float32(cy3 + k3),
+			X: float32(cx3 - float64(r3)), Y: float32(cy3)},
+		DrawOp{Kind: DrawLineTo, X: x, Y: y + r0},
+		DrawOp{Kind: DrawCubicTo,
+			X1: float32(cx0 - float64(r0)), Y1: float32(cy0 - k0),
+			X2: float32(cx0 - k0), Y2: float32(cy0 - float64(r0)),
+			X: float32(cx0), Y: float32(cy0 - float64(r0))},
+		DrawOp{Kind: DrawClosePath},
+		DrawOp{Kind: DrawMoveTo, X: x, Y: y},
+	)
 }

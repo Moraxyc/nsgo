@@ -19,8 +19,9 @@ Put padding on the content, not around the scroll view, so the scroll bar stays 
 
 - `Behavior` sets paging, snapping, bouncing and when the keyboard hides.
 - `OnRefresh` and `Refreshing` add pull to refresh.
+- `OnLoadMore` runs as the end comes near, for the next page, and not while `LoadingMore` returns true.
 - `MinZoomScale` and `MaxZoomScale` allow pinch zoom.
-- `OnScroll` reports the offset; `Ref` scrolls from code with `ScrollTo`, `ScrollToEnd` and `ScrollBy`.
+- `OnScroll` reports the offset; `Ref` scrolls from code with `ScrollTo`, `ScrollToEnd` and `ScrollBy`, and to the row of a `core.Each` with `RevealKey`.
 
 ```go
 page := core.Scroll{
@@ -56,10 +57,13 @@ Rows are recycled: read `r.Index()` inside functions such as `ContentFunc`, not 
 - `Header`, `Footer`, `Empty` and `Separator` fill around and between rows.
 - `NumColumns` makes a grid; `Horizontal` scrolls across.
 - `StickyHeaderIndices` pins rows, such as section headers.
+- `StickySpans` lays one `StickyAccessory` over each range of rows in a single-column list that is not inverted, such as a sender's avatar beside their messages. What it holds with `Position: core.Sticky` stays pinned across the whole range.
 - `OnLoadMore` runs near the end, for loading the next page.
 - `OnPrefetch` reports item ranges up to 6 rows past the render window in the direction of travel so you can warm images or data ahead of rendering.
 - `OnContentSizeChange` reports committed measured content-size changes without requiring a scroll event.
 - `Alignment: core.ListAlignEnd` starts at the end and follows new rows, as a chat does.
+- `FollowEnd` returns false to pause end-following, such as while the list shows an older part of a chat.
+- `Ref.ListItemRange` gives a row's start and size in the content, estimated while the row is unmeasured.
 - `AnimateFollowEnd` animates large follow-end jumps (at least a quarter of the viewport) on non-inverted lists while keeping small increments immediate, retargeting mid-flight growth, cancelling on drag, and falling back to immediate following under reduced motion.
 - `Ref.ScrollToIndex` scrolls to a row; `Ref.RevealIndex` scrolls the least distance to show a row whole, or its start when taller than the list.
 - `RowType` pools spare cells by a comparable row kind (read inside `Row` via `r.Type()`), so lists with mixed row shapes recycle each kind without `Dynamic` rebuilding native views.
@@ -70,6 +74,10 @@ Rows are recycled: read `r.Index()` inside functions such as `ContentFunc`, not 
 core.List{Ref: list, Count: count, EstimatedSize: 64, Row: row, OnLoadMore: loadMore,
 	StickyHeaderIndices: headers(cx), Footer: core.View{Style: core.Style{Height: core.Pt(24)}}}
 ```
+
+## Rows in a Dynamic
+
+`core.Each` keeps rows with their items by key when items arrive, go or reorder. A `core.Dynamic` that builds rows has no keys: give each row a `TestID` of its item, or use `core.Each`, when rows can change. A `Dynamic` run moves the focus and the typed text of an uncontrolled field to a rebuilt view only when the item is certain: a `TestID` match, or the same number of views of that form at every level. Otherwise the focus is dropped. Call `Ref.Focus` to move the focus to a neighbour on purpose.
 
 ## Cards in columns
 
@@ -92,6 +100,10 @@ ui.Masonry{
 - `Key` keeps each card as the cards change, moving it to its new place.
 - It builds every card: for many rows of one height, use a list.
 
+## Grouped lists
+
+`ui.FormList` shows rows on cards, in sections with titles, such as settings or items by day, and on iOS as the system's own table when `ui.Adapt.System` is on: [a page of rows](forms.md#a-page-of-rows).
+
 ## Tables
 
-`base/datatable` shows a million rows with a sticky header, fixed columns, sorting, selection, and resizing and moving columns. `base.Table` is a plain table for small data, and `base/plot` draws charts.
+`base/datatable` shows a million rows with a sticky header, fixed columns, sorting, selection, and resizing and moving columns. `DataTable.ContentInset` adds space inside its scrolled content above the first row and below the last. `base.Table` is a plain table for small data, and `base/plot` draws charts.
