@@ -64,6 +64,12 @@ public class WebSettings {
 
     public void setDisplayZoomControls(boolean enabled) {}
 
+    public boolean multipleWindows;
+
+    public void setSupportMultipleWindows(boolean support) {
+        multipleWindows = support;
+    }
+
     public void setUserAgentString(String ua) {
         userAgent = ua;
     }

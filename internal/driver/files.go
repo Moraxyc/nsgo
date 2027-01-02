@@ -22,8 +22,8 @@ import (
 
 // FilesRequest is a file pick as the platform carries it out.
 type FilesRequest struct {
-	// Limit is the most files the user picks: 1 for a single pick, at
-	// most MaxPicked.
+	// Limit is the most files the user picks: 1 for a single pick, 0 for
+	// no limit.
 	Limit int
 	// Title is the dialog's title or message where the target has one.
 	Title string
@@ -37,6 +37,19 @@ type FilesRequest struct {
 	// (application/pdf), families (image/*) and extensions (.zip). None
 	// offers every file.
 	Types []string
+}
+
+// PicksSeveral reports whether a pick of files, media or folders of at
+// most limit lets the user choose several.
+func PicksSeveral(limit int) bool { return limit != 1 }
+
+// WithinLimit returns how many of the n files, media or folders chosen a
+// pick of at most limit answers with: all of them when limit is 0.
+func WithinLimit(n, limit int) int {
+	if limit <= 0 {
+		return n
+	}
+	return min(n, limit)
 }
 
 // MediaKind selects which media types a photo-library pick offers.
@@ -54,8 +67,8 @@ const (
 // MediaRequest is a disk-backed photo-library pick (images, videos, or both)
 // as the platform carries it out. The platform answers with EventFiles.
 type MediaRequest struct {
-	// Limit is the most media items the user picks: 1 for a single pick, at
-	// most MaxPicked.
+	// Limit is the most media items the user picks: 1 for a single pick, 0
+	// for no limit.
 	Limit int
 	// Kind selects whether images, videos, or both are offered.
 	Kind MediaKind
@@ -121,8 +134,8 @@ func (f File) Open() (io.ReadCloser, error) {
 
 // DirectoriesRequest is a folder pick as the platform carries it out.
 type DirectoriesRequest struct {
-	// Limit is the most folders the user picks: 1 for a single pick, at
-	// most MaxPicked.
+	// Limit is the most folders the user picks: 1 for a single pick, 0 for
+	// no limit.
 	Limit int
 	// Title is the dialog's title or message where the target has one.
 	Title string
@@ -352,18 +365,26 @@ const NoDirectoryPicker = "this platform has no folder picker"
 const NoDirectoryPersistence = "this platform does not persist directory access"
 
 // SaveRequest is a save as the platform carries it out: the file the
-// dialog suggests and what goes in it, the file at Path or else Data.
+// dialog suggests and what goes in it, from SourceURI, Path, Opener, or Data.
 type SaveRequest struct {
 	// Photo adds the image to the device's photo library instead of
 	// asking where to save it (mobile.SavePhoto).
 	Photo bool
+	// Video adds the video to the device's photo or video library instead of
+	// asking where to save it (mobile.SaveVideo).
+	Video bool
 	// Name is a file name without directories, never empty.
 	Name string
 	MIME string
 	// Start is the absolute starting directory, or empty for the system's.
 	Start string
-	Path  string
-	Data  []byte
+	// SourceURI is an Android content:// URI streamed directly to the
+	// destination without staging a local copy.
+	SourceURI string
+	Path      string
+	// Opener opens a streaming source on demand off the engine goroutine.
+	Opener func() (io.ReadCloser, error)
+	Data   []byte
 	// Preflight asks the platform to report the destination before writing.
 	Preflight bool
 	// ChooseOnly answers the chosen destination without writing to it, on
@@ -437,8 +458,21 @@ func (r SaveRequest) SaveFilterTypes() []string {
 
 // Open opens what r saves.
 func (r SaveRequest) Open() (io.ReadCloser, error) {
+	if r.SourceURI != "" {
+		return nil, errors.New("core: save source URI cannot be opened as a local file")
+	}
 	if r.Path != "" {
 		return os.Open(r.Path)
+	}
+	if r.Opener != nil {
+		rc, err := r.Opener()
+		if err != nil {
+			return nil, err
+		}
+		if rc == nil {
+			return nil, errors.New("core: save opener returned nil reader")
+		}
+		return rc, nil
 	}
 	return io.NopCloser(bytes.NewReader(r.Data)), nil
 }
@@ -525,6 +559,8 @@ type ShareRequest struct {
 
 // Reasons a platform gives when a file service is unavailable.
 const (
+	NoFilePicker   = "this platform has no file picker"
+	NoMediaPicker  = "this platform has no media picker"
 	NoFileOpener   = "this platform opens no files in other apps"
 	NoShareSheet   = "this platform has no share sheet"
 	NoFileRevealer = "this platform has no file manager"
@@ -577,11 +613,16 @@ func (f SharedFile) Stage(dir string) (string, error) {
 
 // FinishFiles returns files as the app gets them: at most r.Limit, each
 // with a name, a type and, for one on disk, its size and modification
-// time.
+// time. It removes the copies the platform made of files past the limit,
+// which the app never hears of.
 func FinishFiles(r FilesRequest, files []File) []File {
-	if n := max(r.Limit, 1); len(files) > n {
-		files = files[:n]
+	n := WithinLimit(len(files), r.Limit)
+	for _, f := range files[n:] {
+		if f.Temporary && f.Path != "" {
+			os.Remove(f.Path)
+		}
 	}
+	files = files[:n]
 	for i := range files {
 		f := &files[i]
 		if f.Name == "" {
@@ -631,9 +672,7 @@ func FinishDirectory(d Directory, write bool) Directory {
 // FinishDirectories returns dirs as the app gets them: at most r.Limit,
 // each finished as FinishDirectory does.
 func FinishDirectories(r DirectoriesRequest, dirs []Directory) []Directory {
-	if n := max(r.Limit, 1); len(dirs) > n {
-		dirs = dirs[:n]
-	}
+	dirs = dirs[:WithinLimit(len(dirs), r.Limit)]
 	for i := range dirs {
 		dirs[i] = FinishDirectory(dirs[i], r.Write)
 	}

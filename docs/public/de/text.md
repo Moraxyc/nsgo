@@ -73,7 +73,7 @@ core.Text{Spans: []core.Span{
 
 Text folgt der Textgröße des Nutzers, außer mit `NoFontScaling`; `MaxFontSizeMultiplier` begrenzt sie.
 
-`FontSmoothing: core.FontSmoothingAntialiased` oder die Klasse `antialiased` zeichnet hellere, graustufen-geglättete Glyphen auf macOS und im Web, wie CSS' `-webkit-font-smoothing: antialiased`, wobei Eingabefelder auf macOS die Darstellung des Systems behalten; Text erbt es, und `FontSmoothingAuto` (`subpixel-antialiased`) stellt die Darstellung der Plattform wieder her.
+`FontSmoothing: core.FontSmoothingAntialiased` oder die Klasse `antialiased` zeichnet hellere, graustufen-geglättete Glyphen auf macOS (auch in Eingabefeldern) und im Web, wie CSS' `-webkit-font-smoothing: antialiased`; Text und Eingabefelder erben es, und `FontSmoothingAuto` (`subpixel-antialiased`) stellt die Darstellung der Plattform wieder her.
 
 ## Auswahl
 

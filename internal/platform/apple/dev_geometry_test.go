@@ -163,3 +163,20 @@ func TestAnimationEndingHandlesGroupsAndEndless(t *testing.T) {
 		t.Fatal("endless animation must keep LayerGeometryAnimating true and LayerGeometryEnding false")
 	}
 }
+
+// UIRefreshControl keeps finite animations that never begin on a layer whose time stands still, which kept each step on a page with pull to refresh waiting for five seconds.
+func TestAnimationOnAStoppedLayerIsNotEnding(t *testing.T) {
+	layer := objc.ID(objc.GetClass("CALayer")).Send(selNew)
+	defer layer.Send(selRelease)
+	fade := objc.ID(Class("CABasicAnimation")).Send(sel("animationWithKeyPath:"), NSString("opacity"))
+	fade.Send(sel("setDuration:"), 1.0)
+	layer.Send(selAddAnimation, fade, NSString("opacity"))
+	held := layer.Send(sel("animationForKey:"), NSString("opacity"))
+	if !AnimationEnding(layer, held) {
+		t.Fatal("an animation that is to begin was reported finished")
+	}
+	layer.Send(sel("setSpeed:"), float32(0))
+	if AnimationEnding(layer, held) {
+		t.Error("an animation on a stopped layer counts as playing")
+	}
+}

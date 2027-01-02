@@ -30,6 +30,7 @@ func TestDiscoverDeferredChunks(t *testing.T) {
 	}
 	// Minimal stub for github.com/nsgo-dev/nsgo/core isn't needed when testing parser directly via fake local package;
 	// use replace pointing to the real repo root so `go list` resolves core cleanly.
+	keyOnNSGo(t, "js/wasm")
 	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatal(err)
@@ -301,6 +302,7 @@ func TestWebLazyWOFFLoaderAndSplit(t *testing.T) {
 	// Compile a small js/wasm module that calls driver.NormalizeFontData (as
 	// NSGo's web backend does) with nsgo_lazy_woff and verify wasmsplit carves
 	// DecodeWOFF / decodeWOFF2 / internal/brotli into a lazy "woff" chunk.
+	keyOnNSGo(t, "js/wasm")
 	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatal(err)
@@ -391,6 +393,7 @@ func TestListedPackagesRegisterFonts(t *testing.T) {
 // A web release leaves the WOFF decoder out only of an app that has no use for it, and keeps it for everything the build cannot tell.
 func TestWebNeedsNoWOFF(t *testing.T) {
 	env := []string{"GOOS=js", "GOARCH=wasm"}
+	keyOnNSGo(t, "js/wasm", "cmd/nsgo/testdata/web-batches")
 	plain := func() *project {
 		p, err := load("testdata/web-batches")
 		if err != nil {
@@ -430,6 +433,7 @@ func TestWebReleaseLeavesOutWOFF(t *testing.T) {
 	dictionary := brotli.DictionaryBytes()[:256]
 	for _, split := range []string{"", "off"} {
 		t.Run("split "+cmp.Or(split, "auto"), func(t *testing.T) {
+			keyOnNSGo(t, "js/wasm", "cmd/nsgo/testdata/web-batches")
 			p, err := load("testdata/web-batches")
 			if err != nil {
 				t.Fatal(err)

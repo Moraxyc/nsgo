@@ -140,7 +140,15 @@ func (l Length) maybeResolve(basis Opt) Opt {
 }
 
 // resolveOrZero is maybeResolve with absent values as 0.
-func (l Length) resolveOrZero(basis Opt) float32 { return l.maybeResolve(basis).Or(0) }
+func (l Length) resolveOrZero(basis Opt) float32 {
+	if l.Unit == UnitPx {
+		return l.Value
+	}
+	if l.Unit == UnitPercent && basis.Valid {
+		return basis.Value * l.Value
+	}
+	return 0
+}
 
 // resolveToOption resolves a length-percentage-auto against a known basis:
 // auto is absent.

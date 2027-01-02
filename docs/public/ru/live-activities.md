@@ -13,6 +13,7 @@ Live Activity следит за событием по ходу дела, нап�
 live_activities:
   enabled: true
   # frequent_updates: true   # iOS: more updates than the system's budget, as the user allows
+  # push: false              # iOS: only the app updates its activities, no server does, so nsgo sign leaves the push capability out
 ```
 
 ## Запуск, обновление и завершение
@@ -38,7 +39,7 @@ a.End(nil, widget.DismissAt(time.Now().Add(2*time.Hour)))
 
 ## Что она показывает
 
-Обе платформы показывают заголовок, текст, статус или таймер, прогресс, до трёх действий и оттенок. На iOS представления из `widget` могут заменять части экрана блокировки и Dynamic Island:
+Обе платформы показывают заголовок, текст, статус или таймер, прогресс, до трёх действий и оттенок. Android показывает вместо `Symbol` значок приложения, а у действий значков нет. На iOS представления из `widget` могут заменять части экрана блокировки и Dynamic Island:
 
 ```go
 widget.ActivityContent{

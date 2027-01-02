@@ -20,7 +20,7 @@ func progressCard(cx *core.Scope) core.Node {
 	indeterminate := core.NewSignal(cx, false)
 	percent := func() float32 { return float32(value.Get()) }
 	axis, inverted := core.NewSignal(cx, base.Horizontal), core.NewSignal(cx, false)
-	return Playground{Title: "Progress", Fill: true, Base: baseProgressForm(cx, value, indeterminate, axis, inverted), Stage: func() core.Node {
+	return Playground{Title: "Progress", Adapt: adaptSystem, Fill: true, Base: baseProgressForm(cx, value, indeterminate, axis, inverted), Stage: func() core.Node {
 		return alongAxis(axis.Get(), func(style core.Style) core.Node {
 			return ui.Progress{Label: tr.LibProgress(), Value: percent, Indeterminate: indeterminate.Get, Axis: axis.Get(), Inverted: inverted.Get(), Style: style}
 		})
@@ -60,7 +60,7 @@ func spinnerPlayground(cx *core.Scope) core.Node {
 func meterCard(cx *core.Scope) core.Node {
 	value, marker := core.NewSignal(cx, 0.6), core.NewSignal(cx, 0.8)
 	variant := core.NewSignal(cx, ui.MeterAccent)
-	return Playground{Title: "Meter", UIOnly: true, Fill: true, Stage: func() core.Node {
+	return Playground{Title: "Meter", Adapt: adaptSystem, UIOnly: true, Fill: true, Stage: func() core.Node {
 		return ui.Meter{Value: value.Get, Variant: variant.Get(), Marker: marker.Get()}
 	}, Knobs: []core.Node{
 		numberKnob("Value", value, 0, 1, 0.05),

@@ -964,7 +964,7 @@ func startTriggers(t *testing.T) (*nsgotest.App, *triggerStage) {
 	}
 	app := start(t, desktopEnv, func(cx *core.Scope) core.Node {
 		s.draft, s.attached = core.NewSignal(cx, ""), core.NewSignal(cx, "")
-		return Composer{Draft: s.draft.Get, OnDraftChange: func(v string) { s.changes++; s.draft.Set(v) }, Label: "Message", SendLabel: "Send", SuggestLabel: "Files",
+		return Composer{Draft: s.draft.Get, OnDraftChange: func(v string) { s.changes++; s.draft.Set(v) }, Label: "Message", SendLabel: "Send", SuggestLabel: "Files", SuggestSeveral: true,
 			OnSend:         func() { s.sent = append(s.sent, s.draft.GetUntracked()); s.draft.Set("") },
 			Suggest:        matching(file("readme", "README.md")),
 			Attachments:    func(*core.Scope) core.Node { return core.Text{ContentFunc: s.attached.Get} },
@@ -1054,6 +1054,22 @@ func TestComposerTriggerOnAccept(t *testing.T) {
 	app.Press("role:option 12 Crash")
 	if want := []string{"issue-13@1", "issue-12@0"}; !slices.Equal(s.accepted, want) || s.draft.GetUntracked() != "fix  now " {
 		t.Fatalf("accepted %q, draft %q", s.accepted, s.draft.GetUntracked())
+	}
+}
+
+// TestComposerTakesSeveralRows attaches two issues and inserts a file for one query each time the command key is down, and sends nothing.
+func TestComposerTakesSeveralRows(t *testing.T) {
+	app, s := startTriggers(t)
+	app.Type("id:composer", "fix #1")
+	app.Key("mod+enter")
+	app.Key("down")
+	app.Key("mod+enter")
+	if want := []string{"issue-12@0", "issue-13@1"}; !slices.Equal(s.accepted, want) || s.draft.GetUntracked() != "fix #1" || len(s.sent) != 0 || !app.Exists("id:composer-suggestions") {
+		t.Fatalf("accepted %q, draft %q, sent %q, list shown %v", s.accepted, s.draft.GetUntracked(), s.sent, app.Exists("id:composer-suggestions"))
+	}
+	app.Key("enter")
+	if s.draft.GetUntracked() != "fix " || app.Exists("id:composer-suggestions") {
+		t.Fatalf("draft %q, list shown %v after Return", s.draft.GetUntracked(), app.Exists("id:composer-suggestions"))
 	}
 }
 

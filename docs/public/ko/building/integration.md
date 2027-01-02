@@ -16,9 +16,18 @@ apps:
     autostart: app.desktop
 ```
 
+Flatpak은 기본적으로 이 설정을 읽을 수 없습니다. `desktop.LaunchAtLogin`은 이번 실행에서 포털이 마지막으로 준 응답을 돌려주고, 다시 시작한 뒤에는 앱이 다시 설정할 때까지 false를 돌려줍니다. 앱 밖에서 바뀐 경우까지 시스템의 상태를 읽으려면, 빌드할 때마다 파일이 새로 쓰이므로 따로 복사해 둔 `flatpak/<id>.yml`의 `finish-args`에 자동 시작 폴더를 추가하세요.
+
+```yaml
+finish-args:
+  - --filesystem=xdg-config/autostart:ro
+```
+
+`nsgo build`가 만드는 `.flatpak`에는 이 권한이 없습니다. 사용자는 `flatpak override --user --filesystem=xdg-config/autostart:ro <id>`로 허용할 수 있습니다.
+
 ## 파일 형식
 
-`file_types`는 macOS, Windows, Linux, iOS에서 앱이 여는 문서를 등록합니다.
+`file_types`는 macOS, Windows, Linux, iOS, Android, HarmonyOS에서 앱이 여는 문서를 등록합니다.
 
 ```yaml
 file_types:
@@ -38,7 +47,8 @@ desktop.OnOpenFiles(cx, func(paths []string) { open(paths[0]) })
 ```
 
 - Windows와 Linux에서는 실행 인자의 파일 경로가 열립니다. `nsgo.LaunchFiles(parse)`로 명령줄 앱은 어떤 인자가 파일인지 직접 정합니다.
-- iOS는 문서를 임시 파일로 복사합니다. 남기려면 `cx.DataDir()`로 옮기세요.
+- iOS, Android, HarmonyOS는 문서를 임시 파일로 복사합니다. 남기려면 `cx.DataDir()`로 옮기세요.
+- Android는 확장자가 아니라 미디어 유형으로 앱을 고르므로, 자체 확장자를 등록한 앱은 유형을 알 수 없는 모든 파일에 후보로 표시됩니다. 이를 피하려면 `platforms`를 `android` 없이 지정하세요.
 - `desktop.AddRecentFile`은 최근 항목과 점프 목록에 더합니다.
 - `desktop.SetDockMenu`는 Dock이나 작업 표시줄 아이콘에 동작을 둡니다.
 - `desktop.SetAppIcon`은 실행 중인 앱의 아이콘을 Dock이나 창의 작업 표시줄 버튼에서 바꾸고, `nil`은 패키지의 아이콘으로 되돌립니다. 앱이 끝날 때까지만 유지되니 실행할 때 다시 설정하세요. Linux에서는 `desktop.CanSetAppIcon`이 false입니다.
@@ -69,6 +79,8 @@ desktop.OnOpenLinks(cx, func(links []string) { show(links[0]) })
 ```yaml
 app_links: [example.com, shop.example.com]
 ```
+
+경로가 있는 항목은 그 경로만, 끝에 `*`를 붙이면 그것으로 시작하는 모든 경로를 받습니다: `example.com/invite`, `example.com/orders/*`. iOS에서는 호스트의 `apple-app-site-association` 파일이 경로를 정합니다.
 
 각 호스트는 앱 ID와 인증서 지문이 담긴 `/.well-known/assetlinks.json`을 제공합니다([Android 안내](https://developer.android.com/training/app-links/verify-applinks)).
 

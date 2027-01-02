@@ -222,20 +222,27 @@ final class TextCache {
                 int layout = in.readInt();
                 Surface owner = surface(trailingSurface(in, Float.BYTES));
                 Prepared text = owner.text(id);
-                StaticLayout value = text.value.layout(in.readFloat() * text.density);
-                if (text.value.hasAttachments()) {
-                    float[] places = Text.attachments(value);
-                    out.writeInt(places.length / 2);
-                    for (float p : places) out.writeFloat(p / text.density);
-                } else {
+                float extent = in.readFloat() * text.density;
+                if (text.value.isVertical()) {
+                    VerticalText.Layout vlayout = text.value.layoutVertical(extent);
                     out.writeInt(0);
+                    owner.addLayout(layout, new Layout(vlayout, text));
+                } else {
+                    StaticLayout value = text.value.layout(extent);
+                    if (text.value.hasAttachments()) {
+                        float[] places = Text.attachments(value);
+                        out.writeInt(places.length / 2);
+                        for (float p : places) out.writeFloat(p / text.density);
+                    } else {
+                        out.writeInt(0);
+                    }
+                    owner.addLayout(layout, new Layout(value, text));
                 }
-                owner.addLayout(layout, new Layout(value, text));
                 break;
             }
             case Protocol.TEXT_LAYOUT_LINES: {
                 Layout layout = surface(trailingSurface(in, 0)).layout(id);
-                float[][] lines = Text.lines(layout.value);
+                float[][] lines = layout.vertical != null ? layout.vertical.lines() : Text.lines(layout.value);
                 out.writeInt(lines.length);
                 for (float[] line : lines) {
                     out.writeInt((int) line[0]);
@@ -246,7 +253,7 @@ final class TextCache {
             }
             case Protocol.TEXT_CARETS: {
                 Layout layout = surface(trailingSurface(in, 0)).layout(id);
-                out.write(Text.carets(layout.value, layout.density));
+                out.write(layout.vertical != null ? layout.vertical.carets(layout.density) : Text.carets(layout.value, layout.density));
                 break;
             }
             default:
@@ -288,10 +295,12 @@ final class TextCache {
                 spans.get(i).link = Protocol.flag(flags, 1);
             }
         }
-        // A first-line indent in points comes last, only when the text has one.
+        // A first-line indent in points, where lines break, and writing mode come last, only when set.
         float indent = in.available() >= suffix + Float.BYTES ? in.readFloat() * density : 0;
+        int lineBreak = in.available() > suffix ? in.readUnsignedByte() : 0;
+        int writingMode = in.available() > suffix ? in.readUnsignedByte() : Protocol.WRITING_MODE_HORIZONTAL;
         if (in.available() != suffix) throw new IOException("invalid text prepare surface");
-        Prepared prepared = new Prepared(new Text.Prepared(text, style, maxLines, ellipsize, shadow, spans, attachments, indent), density, !scoped);
+        Prepared prepared = new Prepared(new Text.Prepared(text, style, maxLines, ellipsize, shadow, spans, attachments, indent, lineBreak, writingMode), density, !scoped);
         return () -> owner.prepared.put(id, prepared);
     }
 
@@ -347,6 +356,7 @@ final class TextCache {
 
     static final class Layout {
         final StaticLayout value;
+        final VerticalText.Layout vertical;
         final float density;
         final int clip;
         final Text.Shadow shadow;
@@ -356,6 +366,17 @@ final class TextCache {
 
         Layout(StaticLayout value, Prepared text) {
             this.value = value;
+            this.vertical = null;
+            density = text.density;
+            clip = text.value.clipLines();
+            shadow = text.value.shadow();
+            linkRanges = text.value.linkRanges();
+            legacy = text.legacy;
+        }
+
+        Layout(VerticalText.Layout vertical, Prepared text) {
+            this.value = null;
+            this.vertical = vertical;
             density = text.density;
             clip = text.value.clipLines();
             shadow = text.value.shadow();

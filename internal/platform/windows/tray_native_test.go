@@ -113,6 +113,31 @@ func TestDrawnTrayTracksItsView(t *testing.T) {
 			t.Skip("the shell accepted the icon but exposes no notification rectangle in this session")
 		}
 	})
+	t.Run("AddedByItsDrawing", func(t *testing.T) {
+		// The shell refused the first add, as while Explorer is busy at login, and takes the one the view's drawing makes.
+		var added, unseen bool
+		onMain(t, hwnd, func(w *window) {
+			tr := w.trays[id]
+			data := w.trayData(tr.cfg, tr.icon)
+			data.Size = uint32(unsafe.Sizeof(data))
+			shellNotifyIcon.Call(nimDelete, uintptr(unsafe.Pointer(&data)))
+			tr.added = false
+			w.reportTrayUnseen(tr, true)
+			for _, child := range windows {
+				if child.hostWindow == w && child.kind == driver.SurfaceTrayIcon {
+					child.drawTray()
+				}
+			}
+			added, unseen = tr.added, tr.unseen
+			changed = tr.icon
+		})
+		if !added {
+			t.Skip("this Windows desktop has no notification-area host")
+		}
+		if unseen {
+			t.Error("the app was not told that the icon can be seen again")
+		}
+	})
 	ctl.cx.Post(ctl.tray.Remove)
 	nativeTrayWait(t, "removal of the icon and its attached surface", func() bool {
 		var gone bool

@@ -99,6 +99,27 @@ func TestClosingASurfaceReleasesItsGhosts(t *testing.T) {
 	})
 }
 
+// A bare view answers neither nsgoTick: nor nsgoWatch:, so the frame clock
+// must not start on it or leave a timer that sends those selectors to it.
+func TestFrameClockSkipsAViewWithoutItsSelectors(t *testing.T) {
+	onMain(func() {
+		loadAppKit()
+		s := &surface{native: objc.ID(classView).Send(selNew), animator: driver.NewAnimator(nil), epoch: time.Now()}
+		defer func() {
+			s.stopTicking()
+			invalidate(&s.link)
+			s.native.Send(selRelease)
+		}()
+		s.startTicking()
+		if s.ticking || s.watcher != 0 || s.timer != 0 || s.link != 0 {
+			t.Fatalf("frame clock started on a bare view: ticking=%v watcher=%d timer=%d link=%d", s.ticking, s.watcher, s.timer, s.link)
+		}
+		// Pumping past stallAfter must not send nsgoWatch: or nsgoTick: to the bare view.
+		until := objc.ID(apple.Class("NSDate")).Send(sel("dateWithTimeIntervalSinceNow:"), 0.15)
+		mainLoop().Send(sel("runUntilDate:"), until)
+	})
+}
+
 func TestTransitionsRunBesideAnimatedValues(t *testing.T) {
 	onMain(func() {
 		loadAppKit()

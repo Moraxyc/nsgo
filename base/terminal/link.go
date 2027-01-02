@@ -193,7 +193,9 @@ func linkAtDirectory(term *vt.Terminal, col, row int, dir string, allow func(str
 	} else if uri == "" || !allow(uri) {
 		return link{}
 	}
+	// One row past the viewport's shows while it is scrolled between rows.
 	_, rows := term.Size()
+	rows++
 	return link{url: uri, path: path, found: found, line: line, column: column, spans: linkSpans(term, cells[start:end], y-row, rows)}
 }
 
@@ -391,9 +393,94 @@ func existingPath(raw, dir string) string {
 		}
 	}
 	path = filepath.Clean(path)
+	if runtime.GOOS == "windows" && !localOnWindows(path) {
+		return ""
+	}
 	info, err := os.Stat(path)
 	if err != nil || !info.IsDir() && !info.Mode().IsRegular() {
 		return ""
 	}
 	return path
+}
+
+// windowsNames reports whether each name in a clean path of Windows is one a
+// file can have there. Windows drops the dots and spaces a name ends with, so
+// "file.go." at the end of a sentence would open file.go, and takes some names
+// for devices, which looking for a file would reach. It reads neither into a
+// path after \\?\, which is as it is written.
+func windowsNames(path string) bool {
+	if rest, ok := strings.CutPrefix(path, `\\?\`); ok {
+		return len(rest) > 1 && rest[1] == ':'
+	}
+	if strings.HasPrefix(path, `\\.\`) {
+		return false
+	}
+	for name := range strings.SplitSeq(path, `\`) {
+		if strings.HasSuffix(name, ".") || strings.HasSuffix(name, " ") {
+			return false
+		}
+		// An extension or a stream does not make a device's name a file's on
+		// every version of Windows.
+		if i := strings.IndexAny(name, ".:"); i >= 0 {
+			name = name[:i]
+		}
+		if windowsDevice.MatchString(strings.TrimRight(name, " ")) {
+			return false
+		}
+	}
+	return true
+}
+
+var windowsDevice = regexp.MustCompile(`(?i)^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[0-9¹²³])$`)
+
+// windowsDrive reports whether a clean path of Windows is on a drive with a
+// letter. Any other, such as \\host\share, \\?\UNC\host\share, \??\UNC\host\share
+// and the names of devices, may be on another machine, which Windows connects
+// to just to look for a file.
+func windowsDrive(path string) bool {
+	path = strings.TrimPrefix(path, `\\?\`)
+	return len(path) > 2 && path[1] == ':' && path[2] == '\\' && ('a' <= path[0]|0x20 && path[0]|0x20 <= 'z')
+}
+
+// localOnWindows reports whether looking for the file of a clean path a program
+// printed stays on this machine and opens no device.
+func localOnWindows(path string) bool { return windowsNames(path) && onWindowsDrives(path) }
+
+// onWindowsDrives reports whether a path stays on drives through the links in
+// it. It reads each link before anything is looked for beyond it.
+func onWindowsDrives(path string) bool {
+	for range 40 {
+		if !windowsDrive(path) {
+			return false
+		}
+		next := ""
+		for i := strings.Index(path, `:\`) + 2; i < len(path) && next == ""; {
+			end := len(path)
+			if n := strings.IndexByte(path[i:], '\\'); n >= 0 {
+				end = i + n
+			}
+			info, err := os.Lstat(path[:end])
+			if err != nil {
+				return false
+			}
+			if info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+				// What is no link, such as a file kept online, has no target,
+				// and a volume mounted in a folder has one without a letter.
+				if to, err := os.Readlink(path[:end]); err == nil && !strings.HasPrefix(to, `\\?\Volume{`) {
+					if !filepath.IsAbs(to) && !strings.HasPrefix(to, `\`) {
+						to = path[:strings.LastIndexByte(path[:end], '\\')+1] + to
+					} else if !filepath.IsAbs(to) {
+						to = filepath.VolumeName(path) + to
+					}
+					next = filepath.Clean(to + path[end:])
+				}
+			}
+			i = end + 1
+		}
+		if next == "" {
+			return true
+		}
+		path = next
+	}
+	return false
 }

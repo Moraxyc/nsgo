@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -22,13 +23,13 @@ import (
 // disable or read-only (#1563), in-place focused setValue, and native
 // Editable.replace selection replacement (InputField.insertText, #4599).
 func TestInputFieldCompositionEndsBeforeBlur(t *testing.T) {
-	runJavaAlgorithm(t, "inputfield", "InputFieldCheck", nil, "Protocol", "HardwareKeys", "InputField", "SelectionColors", "NumberKeys", "NumericChars")
+	runJavaAlgorithm(t, "inputfield", "InputFieldCheck", nil, "Protocol", "HardwareKeys", "InputField", "ComposingSpans", "SelectionColors", "NumberKeys", "NumericChars", "FileDrop")
 }
 
 // TestInputFieldEdits runs InputEditsCheck: the edits InputField takes, the
 // keys and pastes it reports, and props that go back to the theme's.
 func TestInputFieldEdits(t *testing.T) {
-	runJavaAlgorithm(t, "inputfield", "InputEditsCheck", nil, "Protocol", "HardwareKeys", "InputField", "SelectionColors", "NumberKeys", "NumericChars")
+	runJavaAlgorithm(t, "inputfield", "InputEditsCheck", nil, "Protocol", "HardwareKeys", "InputField", "ComposingSpans", "SelectionColors", "NumberKeys", "NumericChars", "FileDrop")
 }
 
 // TestCaretAfterMatchesDriver runs InputField.caretAfter over every caret in
@@ -70,7 +71,7 @@ func TestCaretAfterMatchesDriver(t *testing.T) {
 		}
 	}
 	input := append(binary.BigEndian.AppendUint32(nil, count), in.Bytes()...)
-	got := strings.Fields(string(runJavaAlgorithm(t, "inputfield", "CaretCheck", input, "Protocol", "HardwareKeys", "InputField", "SelectionColors", "NumberKeys", "NumericChars")))
+	got := strings.Fields(string(runJavaAlgorithm(t, "inputfield", "CaretCheck", input, "Protocol", "HardwareKeys", "InputField", "ComposingSpans", "SelectionColors", "NumberKeys", "NumericChars", "FileDrop")))
 	if len(got) != len(want) {
 		t.Fatalf("Java answered %d of %d cases", len(got), len(want))
 	}
@@ -173,5 +174,29 @@ func TestClearTextSelectionHandshakeBackwardsCompatibility(t *testing.T) {
 	}
 	if repNew.NegotiatedFeatures&featClearTextSelection == 0 {
 		t.Fatal("featClearTextSelection not negotiated when both peers advertise it")
+	}
+}
+
+// TestReadComposition reads what ComposingSpans.describe writes in the event's data: ARGB colors become the engine's, and a detail cut short keeps what came whole.
+func TestReadComposition(t *testing.T) {
+	caret := driver.TextRange{Start: 2, End: 2}
+	red, blue := int32(-65536), int32(-0x7fffff01) // 0xffff0000 and 0x800000ff
+	for detail, want := range map[string]driver.Event{
+		"":      {},
+		"2 2":   {CompositionSelection: caret, HasCompositionSelection: true},
+		"-1 -1": {},
+		"0 0":   {HasCompositionSelection: true},
+		"2 x":   {},
+		fmt.Sprintf("2 2 0 3 1 %d 0 %d 3 5 0 0 0 0", red, blue): {CompositionSelection: caret, HasCompositionSelection: true, Clauses: []driver.CompositionClause{
+			{Range: driver.TextRange{Start: 0, End: 3}, Color: 0xff0000ff, LineColor: 0x0000ff80},
+			{Range: driver.TextRange{Start: 3, End: 5}, Underline: driver.CompositionUnderlineNone},
+		}},
+		"2 2 0 3 1 0 0 0 3": {CompositionSelection: caret, HasCompositionSelection: true, Clauses: []driver.CompositionClause{{Range: driver.TextRange{Start: 0, End: 3}}}},
+	} {
+		var got driver.Event
+		readComposition(&got, detail)
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%q: %+v, want %+v", detail, got, want)
+		}
 	}
 }

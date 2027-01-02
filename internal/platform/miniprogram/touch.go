@@ -212,6 +212,10 @@ func (m *mounter) touch(id driver.NodeID, seq int, phase driver.GesturePhase, ch
 		t.pointers = kept
 		if len(t.pointers) == 0 {
 			t.touching = false
+			if m.blockNative(nil) {
+				// No responder outlives its touches, nor does what a long press kept for one that never claimed.
+				m.flush()
+			}
 		}
 	}
 }
@@ -319,10 +323,18 @@ func (m *mounter) shownFrame(v *view) driver.Bounds {
 }
 
 func (m *mounter) shownStyle(v *view) driver.ViewStyle {
-	if v.animated.Set != 0 {
-		return v.animated.Apply(*v.viewStyle())
+	st := *v.viewStyle()
+	if v.trans != nil {
+		var done bool
+		st, done = v.trans.At(m.currentTime())
+		if done {
+			v.trans = nil
+		}
 	}
-	return *v.viewStyle()
+	if v.animated.Set != 0 {
+		return v.animated.Apply(st)
+	}
+	return st
 }
 
 func scaleAroundCenter(size driver.Size, s float64) driver.Matrix3D {
@@ -403,6 +415,50 @@ func (m *mounter) surfacePoint(v *view, p driver.Point) (driver.Point, bool) {
 		}
 	}
 	return driver.IntoView(m.shownFrame(v), m.pointerMatrix(v), p)
+}
+
+// outOfViewTo maps a point of v's viewport into stop's viewport, or into page
+// coordinates when stop is nil: surfacePoint's inverse. It reports false when
+// perspective projects the point at or behind the viewer.
+func (m *mounter) outOfViewTo(v, stop *view, p driver.Point) (driver.Point, bool) {
+	for ; v != nil && v != stop; v = v.parent {
+		f := m.shownFrame(v)
+		mat := m.pointerMatrix(v)
+		if mat != driver.Identity3D {
+			w := mat[3]*float64(p.X) + mat[7]*float64(p.Y) + mat[15]
+			if w <= 1e-12 || math.IsNaN(w) || math.IsInf(w, 0) {
+				return driver.Point{}, false
+			}
+			x, y := mat.Apply(float64(p.X), float64(p.Y))
+			p = driver.Point{X: driver.Points(x), Y: driver.Points(y)}
+		}
+		p.X += f.Origin.X
+		p.Y += f.Origin.Y
+		if v.kind == driver.KindModal {
+			break
+		}
+		if o := v.parent; o != nil && o.kind == driver.KindScroll {
+			p.X -= o.offset.X
+			p.Y -= o.offset.Y
+		}
+	}
+	return p, true
+}
+
+// outOfView maps a point of v's viewport into page coordinates: surfacePoint's
+// inverse, returning infinity when the point shows nowhere.
+func (m *mounter) outOfView(v *view, p driver.Point) driver.Point {
+	if q, ok := m.outOfViewTo(v, nil, p); ok {
+		return q
+	}
+	inf := driver.Points(math.Inf(1))
+	return driver.Point{X: inf, Y: inf}
+}
+
+// drawnAway reports whether v is drawn elsewhere in its parent than its frame
+// and sticky shift put it: transformed, animating or under parent perspective.
+func (m *mounter) drawnAway(v *view) bool {
+	return m.pointerMatrix(v) != driver.Identity3D
 }
 
 func (m *mounter) hasTransformedDescendant(v *view) bool {

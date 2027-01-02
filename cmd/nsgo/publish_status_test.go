@@ -256,6 +256,56 @@ func newFakeStatusASCServer(t *testing.T, state *fakeStatusASCState) *appStoreCl
 	}
 }
 
+// A newer upload must not hide whether testers can install the build before it.
+func TestPublishStatusTestFlightStateOfEachBuild(t *testing.T) {
+	build := func(id, number string) map[string]any {
+		return map[string]any{
+			"type": "builds", "id": id,
+			"attributes":    map[string]any{"version": number, "processingState": "VALID"},
+			"relationships": map[string]any{"buildBetaDetail": map[string]any{"data": map[string]any{"type": "buildBetaDetails", "id": "detail-" + id}}},
+		}
+	}
+	detail := func(id, internal, external string) map[string]any {
+		return map[string]any{
+			"type": "buildBetaDetails", "id": "detail-" + id,
+			"attributes": map[string]any{"internalBuildState": internal, "externalBuildState": external},
+		}
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/builds" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{}})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": []any{build("c", "42"), build("b", "41"), build("a", "40")},
+			"included": []any{
+				detail("c", "MISSING_EXPORT_COMPLIANCE", "MISSING_EXPORT_COMPLIANCE"),
+				detail("b", "IN_BETA_TESTING", "READY_FOR_BETA_SUBMISSION"),
+			},
+		})
+	}))
+	t.Cleanup(server.Close)
+	client := &appStoreClient{
+		baseURL:    server.URL,
+		httpClient: server.Client(),
+		tokenFunc:  func(context.Context) (string, error) { return "test-asc-jwt", nil },
+	}
+	builds, _, err := fetchAppStoreBuildsAndTestFlight(t.Context(), client, "app-123", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := json.Marshal(builds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `[{"id":"c","buildNumber":"42","processingState":"VALID","internalBuildState":"MISSING_EXPORT_COMPLIANCE","externalBuildState":"MISSING_EXPORT_COMPLIANCE"},` +
+		`{"id":"b","buildNumber":"41","processingState":"VALID","internalBuildState":"IN_BETA_TESTING","externalBuildState":"READY_FOR_BETA_SUBMISSION"},` +
+		`{"id":"a","buildNumber":"40","processingState":"VALID"}]`
+	if string(got) != want {
+		t.Errorf("the builds are\n%s\nwant\n%s", got, want)
+	}
+}
+
 type fakeStatusPlayState struct {
 	mu           sync.Mutex
 	pkg          string

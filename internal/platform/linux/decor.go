@@ -52,6 +52,7 @@ var (
 	gskTransformRotate         func(uintptr, float32) uintptr
 	gskTransformSkew           func(uintptr, float32, float32) uintptr
 	gskTransformScale          func(uintptr, float32, float32) uintptr
+	gskRenderNodeGetBounds     func(uintptr, *grapheneRect)
 )
 
 const (
@@ -89,6 +90,7 @@ func bindDecor() {
 	gtk(&gskTransformRotate, "gsk_transform_rotate")
 	gtk(&gskTransformSkew, "gsk_transform_skew")
 	gtk(&gskTransformScale, "gsk_transform_scale")
+	bindSyscall(&gskRenderNodeGetBounds, gtkLib, "gsk_render_node_get_bounds")
 }
 
 // aligned16 returns n float32s at a 16-byte boundary, as graphene's SIMD

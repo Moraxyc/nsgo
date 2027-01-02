@@ -2,6 +2,7 @@ package watchos
 
 import (
 	"math"
+	"slices"
 	"testing"
 	"time"
 
@@ -187,5 +188,167 @@ func TestAffinePointerMatrixLayoutScaleAndNonAffineFallback(t *testing.T) {
 	}
 	if got := affinePointerMatrix(persp, frame, driver.Keyframe{Opacity: 1, Scale: 1}, 1); got != driver.Identity3D {
 		t.Fatalf("non-affine matrix = %v, want Identity3D", got)
+	}
+}
+
+// TestLongPressKeepsTheTouchOfAResponder moves quickly after a long press and
+// starts the enclosing scroll view before ItemBlockNative arrives: a view with
+// ViewProps.TouchResponder locks the scroll view and keeps its touches until
+// the finger lifts; a plain or disabled view, or a quick sweep without a hold,
+// loses the touch to the scroll view.
+func TestLongPressKeepsTheTouchOfAResponder(t *testing.T) {
+	const pressTouch = 1<<driver.EventPress | 1<<driver.EventPressDown | 1<<driver.EventPressUp | 1<<driver.EventLongPress | 1<<driver.EventTouch
+	t0 := time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
+
+	type timer struct {
+		at time.Time
+		fn func()
+	}
+	var tr watchTree
+	tr.initTree(t0)
+	var wt watchTouch
+	now := t0
+	var timers []timer
+	var events []driver.Event
+
+	env := touchEnv{
+		tree: &tr,
+		now:  func() time.Time { return now },
+		after: func(d time.Duration, fn func()) {
+			timers = append(timers, timer{at: now.Add(d), fn: fn})
+		},
+		report: func(n *watchNode, ev driver.Event) {
+			if n.events.Has(ev.Kind) && !n.deleted {
+				ev.ID = n.id
+				events = append(events, ev)
+			}
+		},
+		dispatch: func(ev driver.Event) {
+			events = append(events, ev)
+		},
+	}
+	advance := func(d time.Duration) {
+		now = now.Add(d)
+		for {
+			idx := -1
+			for i, tm := range timers {
+				if !tm.at.After(now) && (idx < 0 || tm.at.Before(timers[idx].at)) {
+					idx = i
+				}
+			}
+			if idx < 0 {
+				return
+			}
+			fn := timers[idx].fn
+			timers = slices.Delete(timers, idx, idx+1)
+			fn()
+		}
+	}
+
+	root := tr.createNode(driver.KindView, 1)
+	tr.root = 1
+	root.frame = driver.Bounds{Size: driver.Size{Width: 200, Height: 400}}
+	root.style = &driver.DefaultViewStyle
+
+	scroll := tr.createNode(driver.KindScroll, 2)
+	scroll.parent = root
+	root.children = []*watchNode{scroll}
+	scroll.frame = driver.Bounds{Size: driver.Size{Width: 200, Height: 400}}
+	scroll.style = &driver.DefaultViewStyle
+	scroll.events = 1 << driver.EventPan
+
+	addChild := func(id driver.NodeID, y, h driver.Points, props *driver.ViewProps) *watchNode {
+		n := tr.createNode(driver.KindView, id)
+		n.parent = scroll
+		scroll.children = append(scroll.children, n)
+		n.frame = driver.Bounds{Origin: driver.Point{Y: y}, Size: driver.Size{Width: 200, Height: h}}
+		n.style = &driver.DefaultViewStyle
+		n.events = pressTouch
+		n.props = props
+		return n
+	}
+	responder := addChild(3, 0, 150, &driver.ViewProps{TouchResponder: true})
+	addChild(4, 150, 150, nil)
+	addChild(5, 300, 100, &driver.ViewProps{TouchResponder: true, Disabled: true})
+	takeOps(t, &tr)
+
+	lockFlags := func(ops []decodedOp, hostID driver.NodeID) []bool {
+		var out []bool
+		for _, op := range ops {
+			if op.op == opLock && op.id == hostID {
+				out = append(out, op.flag)
+			}
+		}
+		return out
+	}
+
+	ts := 1.0
+	for _, c := range []struct {
+		name  string
+		y     driver.Points
+		hold  time.Duration
+		keeps bool
+	}{
+		{"responder held", 50, longPressDelay, true},
+		{"responder swept", 50, 0, false},
+		{"plain held", 200, longPressDelay, false},
+		{"disabled responder held", 350, longPressDelay, false},
+	} {
+		events = nil
+		takeOps(t, &tr)
+		wt.down(env, driver.Point{X: 100, Y: c.y}, ts)
+		advance(c.hold)
+		afterHold := lockFlags(takeOps(t, &tr), scroll.hostID)
+		if wantLock := c.keeps; slices.Contains(afterHold, true) != wantLock {
+			t.Errorf("%s: opLock after hold = %v, want lock=%v", c.name, afterHold, wantLock)
+		}
+		ts += 0.52
+		wt.move(env, driver.Point{X: 100, Y: c.y - 30}, ts)
+		wt.touchesTaken(env)
+		ts += 0.016
+		wt.move(env, driver.Point{X: 100, Y: c.y - 60}, ts)
+		ts += 0.016
+		wt.up(env, driver.Point{X: 100, Y: c.y - 60}, ts, false)
+		afterUp := lockFlags(takeOps(t, &tr), scroll.hostID)
+
+		var phases []driver.GesturePhase
+		var pans []driver.GesturePhase
+		for _, ev := range events {
+			switch ev.Kind {
+			case driver.EventTouch:
+				phases = append(phases, ev.Phase)
+			case driver.EventPan:
+				pans = append(pans, ev.Phase)
+			}
+		}
+		if keeps := !slices.Contains(phases, driver.GestureCancelled); keeps != c.keeps {
+			t.Errorf("%s: touch phases = %v, kept %v, want %v", c.name, phases, keeps, c.keeps)
+		}
+		if c.keeps {
+			if len(pans) != 0 {
+				t.Errorf("%s: enclosing pan ran after long press: %v", c.name, pans)
+			}
+			if !slices.Contains(afterUp, false) {
+				t.Errorf("%s: scroll view was not unlocked on touch up: ops=%v", c.name, afterUp)
+			}
+		}
+		if wt.blockView != nil || len(wt.blocked) != 0 {
+			t.Errorf("%s: block state still held after lift: blockView=%v blocked=%v", c.name, wt.blockView, wt.blocked)
+		}
+		advance(time.Second)
+	}
+
+	// Deleting the responder while it holds the long-press block unlocks the scroll view.
+	takeOps(t, &tr)
+	wt.down(env, driver.Point{X: 100, Y: 50}, ts+1)
+	advance(longPressDelay)
+	takeOps(t, &tr)
+	responder.deleted = true
+	wt.forget(&tr, responder)
+	if got := lockFlags(takeOps(t, &tr), scroll.hostID); !slices.Equal(got, []bool{false}) {
+		t.Errorf("forgetting blocked responder emitted opLock %v, want [false]", got)
+	}
+	if wt.blockView != nil || len(wt.blocked) != 0 {
+		t.Errorf("block state remained after forget: blockView=%v blocked=%v", wt.blockView, wt.blocked)
 	}
 }

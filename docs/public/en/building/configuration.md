@@ -128,6 +128,7 @@ build_number: 1         # CFBundleVersion and Android's versionCode; else from v
 # licenses: { unknown: error, copyleft: warn, allow: [example.org/reviewed-module], notices: [{ path: THIRD_PARTY_NOTICES.md }, { name: Fox model, license: CC-BY-4.0, author: Example Studio, source: https://example.com/fox }] }  # license checks and extra non-Go asset notices bundled into THIRD_PARTY_NOTICES.txt and core.ThirdPartyNotices()
 # appearance: dark      # light or dark whatever the system's
 # single_instance: strict  # for data two processes must never share: dev builds also take the one-copy lock, quitting beside a running copy, the app does not start without the lock, and nsgo dev stops the old process before a reload starts the new one
+# resources: [resources, ../shared/resources]  # the directories whose files ship, instead of resources/ alone (files.md#bundled-assets)
 # i18n: { dir: locales, source: en, coverage: warn }  # coverage: off allows dependency translations to fall back without a warning
 icon:
   apple: assets/AppIcon.icon  # macOS, iOS and watchOS, or an .icns for macOS
@@ -164,6 +165,7 @@ build:
 # apple: { sign_in_with_apple: true }  # the Sign in with Apple entitlement, for iOS, tvOS and Mac App Store builds
 # apple: { keychain_access_groups: [dev.example.shared] }  # extra Apple keychain access groups alongside <TEAM>.<id> (validated against signing profiles)
 # apple: { app_attest: production }    # the App Attest entitlement ("development" or "production"), for iOS, tvOS and Mac App Store builds
+# apple: { push: true }  # the push entitlement, for messages from the app's server through Apple's service on iOS, for mobile.OnPush (push.md)
 # apple: { services_id: com.example.hello.web }  # Services ID for Sign in with Apple on the web and non-Apple platforms
 # apple: { purchases: true }  # StoreKit's library, which in-app purchases go through, in macOS, iOS and tvOS packages
 # ios: { declared_age_range: true }  # Apple Declared Age Range helper framework and com.apple.developer.declared-age-range entitlement on iOS 26+
@@ -175,12 +177,15 @@ build:
 # apple: { info: { UIBackgroundModes: [audio] } }  # background playback for iOS Picture in Picture
 # background: { refresh: true, processing: true }  # core.OnBackgroundRefresh and core.OnBackgroundProcessing on iOS, tvOS and Android: BGTaskScheduler tasks/modes in Info.plist, BackgroundRefreshService in the Android manifest (background.md)
 # shortcuts: [{ id: new, title: New Note, subtitle: Blank note, icon: square.and.pencil, link: myapp://notes/new }]  # static shortcuts on iOS (UIApplicationShortcutItems), Android (res/xml/shortcuts.xml), macOS Dock, Windows Jump Lists and Linux .desktop Actions
-# android: { permissions: [REQUEST_INSTALL_PACKAGES] }  # manifest permissions beyond the runtime's
+# android: { permissions: [CAMERA] }  # manifest permissions beyond the runtime's
+# android: { direct_permissions: [REQUEST_INSTALL_PACKAGES] }  # permissions that a store's build (-channel store) leaves out
 # android: { recording: true }  # the microphone service microphone.RecordWAV records in, with RECORD_AUDIO, the foreground-service permissions and POST_NOTIFICATIONS, which RecordWAV asks for so its notification shows from Android 13; a refusal still records
 # android: { uses_cleartext_traffic: true }  # allow plain HTTP to any host in the APK and App Bundle
 # android: { background_downloads: true }  # dataSync foreground service for cx.Download
 # android: { data_sync: true }  # generic dataSync foreground service for mobile.StartDataSync
 # android: { media_playback: true }  # mediaPlayback foreground service for cx.SetNowPlaying and background playback
+# android: { push: unifiedpush }  # messages from the app's server through the UnifiedPush distributor the user installs, such as ntfy, for mobile.OnPush (push.md)
+# android: { fcm: { vapid: B..., endpoint: https://fcm.googleapis.com/fcm/send/ } }  # Google Play services or microG as one more distributor, over FCM Web Push directly or through a gateway (push.md)
 # android: { background_motion: true }  # explicit finite motion shortService; streams also need a notification title
 # android: { loopback_cleartext: true }  # allow plain HTTP to loopback in the APK and App Bundle
 # android: { allow_backup: false }  # keep the app's data out of Android's backups and device-to-device transfers (android:allowBackup="false" and data extraction rules)
@@ -198,10 +203,11 @@ build:
 # windows: { publisher: Example Ltd }  # the company the Windows executable's details, its installer and the uninstall entry name; else windows.store.publisher_name
 # windows: { before_uninstall: [--restore] }  # the uninstaller runs <name>.exe --restore before it removes the app
 # windows: { remove_on_uninstall: [cache/pages] }  # delete this subtree under %APPDATA%\<id> on uninstall
+# windows: { remove_cache_on_uninstall: [games, WebView2] }  # delete these subtrees under %LOCALAPPDATA%\<id> on uninstall
 # windows: { portable: true }  # also release the executable alone, which updates itself where the user put it; the package must hold nothing else
 # linux: { maintainer: "Jane Doe <jane@example.com>" }  # the Linux packages' maintainer, else the app's name
 # linux: { categories: [Office, Dictionary] }  # the freedesktop menu categories of the app's desktop entry, at least one a main category such as Office, Utility or Game, else menus file it under Other; your own start with X-
-# linux: { desktop: { DBusActivatable: "true", Implements: org.freedesktop.Terminal1, X-TerminalArgExec: "-e" } }  # extra freedesktop Desktop Entry keys emitted across staged, deb, Arch, AppImage and Flatpak .desktop files; NSGo-owned keys are refused
+# linux: { desktop: { DBusActivatable: "true", Implements: org.freedesktop.Terminal1, X-TerminalArgExec: "-e" } }  # extra freedesktop Desktop Entry keys emitted across staged, deb, Arch, AppImage and Flatpak .desktop files; NSGo-owned keys are refused, and a package without a D-Bus service leaves out its activation: see Installers
 # linux: { share: packaging/share }  # files the .deb and Arch package install under /usr/share and the AppImage in its usr/share, such as metainfo/<id>.metainfo.xml or bash-completion/completions/<command>
 # linux: { depends: { deb: [gstreamer1.0-plugins-good], arch: [gst-plugins-good] }, recommends: { deb: [gstreamer1.0-libav], arch: ["gst-libav: H.264 and AAC video"] } }  # packages the .deb and Arch package also depend on and recommend, after GTK 4 and WebKitGTK 6, each as dpkg or pacman writes it
 # linux: { packages: [deb, appimage] }  # the Linux installers to write: deb, arch and appimage; all when omitted

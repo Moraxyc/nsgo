@@ -232,7 +232,16 @@ func (s Settings) layout(cx *core.Scope, narrow bool) core.Node {
 	} else if s.HideSidebar && !s.HideSearch {
 		page = append(page, core.View{Style: core.Style{Padding: core.Edges{Right: 12, Bottom: 12, Left: 12}}, Children: []core.Node{s.search(cx)}})
 	}
-	page = append(page, core.Scroll{Style: FillRest, Children: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
+	// Another category or query is another page, which shows from its top.
+	scroll := &core.Ref{}
+	type shown struct {
+		category int
+		query    string
+	}
+	core.Watch(cx, func() shown { return shown{s.selected(), s.query()} }, func(shown) {
+		scroll.ScrollTo(core.Point{}, false)
+	})
+	page = append(page, core.Scroll{Ref: scroll, Style: FillRest, Children: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
 		results, selected, query := SearchSettings(s.Categories, s.query()), s.selected(), s.query()
 		return core.Func(func(cx *core.Scope) core.Node { return s.rows(cx, narrow, results, selected, query != "") })
 	})}})
@@ -308,7 +317,8 @@ func (s Settings) sidebar(cx *core.Scope) core.Node {
 		}
 		last.Items = append(last.Items, SidebarItem{ID: c.ID, Text: c.Title, TextFunc: c.TitleFunc, Icon: c.Icon, Dimmed: c.Dimmed, TestID: "settings-nav-" + c.ID})
 	}
-	return Sidebar{Sections: sections, OnSelect: s.choose, Selected: func() string {
+	label, labelFunc := textPair(s.Title, s.TitleFunc)
+	return Sidebar{Label: label, LabelFunc: labelFunc, Sections: sections, OnSelect: s.choose, Selected: func() string {
 		if i := s.selected(); i >= 0 {
 			return s.Categories[i].ID
 		}
@@ -477,7 +487,8 @@ func (s Settings) formRow(cx *core.Scope, item SettingsItem, testID string) core
 		return FormRow{Title: title, TitleFunc: titleFunc, Detail: detail, DetailFunc: detailFunc, Control: item.Control, TestID: testID}
 	}
 	row := s.row(cx, item, item.Stacked, testID).(core.View)
-	row.Style.MinHeight, row.Style.Padding = core.Pt(formRowHeightFor(cx)), core.Symmetric(8, formRowPad)
+	m := formMeasuresOf(cx)
+	row.Style.MinHeight, row.Style.Padding = core.Pt(m.height), core.Symmetric(8, m.pad)
 	row.Style.JustifyContent = core.JustifyCenter
 	return row
 }

@@ -3,7 +3,6 @@
 package windows
 
 import (
-	"runtime"
 	"testing"
 	"time"
 	"unsafe"
@@ -132,22 +131,10 @@ func TestAppLifecycleFollowsItsWindows(t *testing.T) {
 		cx.OpenWindow(core.WindowOptions{Title: title + "-first", Width: 240, Height: 160}, content(first))
 		cx.OpenWindow(core.WindowOptions{Title: title + "-second", Width: 240, Height: 160}, content(second))
 	})
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(app, Options{Title: title, Width: 240, Height: 160, Hidden: true})
-	}()
-	root := waitForWindow(t, title, done)
-	t.Cleanup(func() {
-		postMessageW.Call(root, wmClose, 0, 0)
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Error("the app did not close")
-		}
-	})
-	firstWindow, secondWindow := waitForWindow(t, title+"-first", done), waitForWindow(t, title+"-second", done)
+	rt := startRunThread(t, app, Options{Title: title, Width: 240, Height: 160, Hidden: true})
+	root := waitForWindow(t, title, rt.done)
+	rt.setHWND(root)
+	firstWindow, secondWindow := waitForWindow(t, title+"-first", rt.done), waitForWindow(t, title+"-second", rt.done)
 	cxApp, cxFirst, cxSecond := <-appScope, <-first, <-second
 	type state struct {
 		lifecycle core.Lifecycle

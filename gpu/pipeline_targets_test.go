@@ -244,7 +244,7 @@ func TestPipelineSampleAndDepthMismatchesSkipTheDraw(t *testing.T) {
 		}
 	})
 	t.Run("single-sample pipeline on a 4-sample swapchain", func(t *testing.T) {
-		sr := gpu.NewSoftwareRendererWithConfig(8, 8, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 4)
+		sr := gpu.NewSoftwareRendererFromConfig(8, 8, gpu.SoftwareRendererConfig{ColorFormat: gpu.FormatRGBA8Unorm, SampleCount: 4})
 		dev := sr.Device()
 		vertices, err := dev.CreateBuffer(nil, gpu.BufferDesc{Usage: gpu.UsageVertex, Data: quad})
 		if err != nil {

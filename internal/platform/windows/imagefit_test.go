@@ -9,6 +9,7 @@ import (
 	"image/color"
 	"image/png"
 	"testing"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
 )
@@ -111,5 +112,27 @@ func TestImageReplacementCancelsRefit(t *testing.T) {
 	slot.reset(driver.ImageSource{})
 	if ctx.Err() == nil || slot.redecode != nil || slot.asked != 0 {
 		t.Fatal("source replacement kept the pending refit")
+	}
+}
+
+// TestImageDecodesAtTheFrameAMoveEndsAt checks that an image is sized for the frame its layout animation ends at, never the ones it passes through.
+func TestImageDecodesAtTheFrameAMoveEndsAt(t *testing.T) {
+	w := &window{ticking: true, scale: 1, epoch: time.Now()}
+	frame := func(size driver.Points) driver.Bounds {
+		return driver.Bounds{Size: driver.Size{Width: size, Height: size}}
+	}
+	v := &view{kind: driver.KindImage, image: &driver.ImageConfig{}, frame: frame(40)}
+	for _, end := range []driver.Points{400, 80} { // the second retargets the first midway
+		w.setFrame(v, &driver.MountItem{Frame: frame(end), Payload: &driver.LayoutTransition{Duration: time.Second}}, w.clockAt(time.Now()))
+		if v.moving == nil {
+			t.Fatal("the frame did not animate")
+		}
+		v.moving.motion.Step(w.clockAt(time.Now().Add(400 * time.Millisecond)))
+		if shown := frameOf(v).Size; shown == frame(end).Size {
+			t.Fatalf("the move already shows its end %v", shown)
+		}
+		if got := w.imageDecodeRequest(v, &v.source).view; got != frame(end).Size || got != v.moving.motion.Target().Size {
+			t.Fatalf("an image moving to %v decodes for %v", frame(end).Size, got)
+		}
 	}
 }

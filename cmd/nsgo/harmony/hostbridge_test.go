@@ -460,6 +460,10 @@ func TestHostWiresMeasureAndCoalescing(t *testing.T) {
 		"this.dispatcher().enqueueCoalesced('zoom:' + id,",
 		"this.dispatcher().enqueue(js);",
 		"setClipboardWith(",
+		"writeClipboardData<pasteboard.PasteData>(",
+		"clipset(text: string, id: number, html?: string): void {",
+		"pasteboard.MIMETYPE_TEXT_PLAIN",
+		"data.addRecord(pasteboard.MIMETYPE_TEXT_HTML, markup);",
 	} {
 		if !strings.Contains(src, want) {
 			t.Errorf("Index.ets missing HostBridge wiring %q", want)
@@ -467,14 +471,27 @@ func TestHostWiresMeasureAndCoalescing(t *testing.T) {
 	}
 }
 
-// TestHostSetClipboardWith runs the actual ArkTS setClipboardWith helper for
-// resolved promises, rejected pasteboard promises, synchronous createData
-// throws, fire-and-forget writes (id == 0), and duplicate settlement guards.
+// TestHostSetClipboardWith runs the actual ArkTS setClipboardWith and
+// writeClipboardData helpers for plain text, plain text + HTML, omitted/empty
+// HTML, resolved and rejected pasteboard promises, synchronous createData or
+// addRecord throws, and fire-and-forget writes (id == 0).
 func TestHostSetClipboardWith(t *testing.T) {
 	vm := loadHostBridge(t)
 	if _, err := vm.RunString(`
 	(function() {
-		globalThis.__clip = { errors: [], replies: [] };
+		globalThis.__clip = { errors: [], replies: [], writes: [] };
+		globalThis.__writePasteData = function(text, html) {
+			return hostbridge.writeClipboardData(
+				text,
+				html,
+				function(plain) { return { records: [['text/plain', plain]] }; },
+				function(data, markup) { data.records.push(['text/html', markup]); },
+				function(data) {
+					__clip.writes.push(data.records);
+					return Promise.resolve();
+				}
+			);
+		};
 	})()
 	`); err != nil {
 		t.Fatal(err)
@@ -488,15 +505,25 @@ func TestHostSetClipboardWith(t *testing.T) {
 		return v.String()
 	}
 
-	// 1. Resolved Promise with id > 0 answers ok=true; with id == 0 emits no reply.
+	// 1. Plain text with empty or undefined HTML adds no HTML record; non-empty HTML adds a text/html record on the same PasteData.
 	run(`
-		hostbridge.setClipboardWith('hello', 12,
-			function(v) { return v === 'hello' ? Promise.resolve() : Promise.reject(new Error('wrong')); },
+		hostbridge.setClipboardWith('hello', 12, '',
+			__writePasteData,
 			function(e) { __clip.errors.push(e); },
 			function(id, ok, err) { __clip.replies.push([id, ok, err]); }
 		);
-		hostbridge.setClipboardWith('silent', 0,
-			function() { return Promise.resolve(); },
+		hostbridge.setClipboardWith('legacy', 0, undefined,
+			__writePasteData,
+			function(e) { __clip.errors.push(e); },
+			function(id, ok, err) { __clip.replies.push([id, ok, err]); }
+		);
+		hostbridge.setClipboardWith('Bold', 15, '<b>Bold</b>',
+			__writePasteData,
+			function(e) { __clip.errors.push(e); },
+			function(id, ok, err) { __clip.replies.push([id, ok, err]); }
+		);
+		hostbridge.setClipboardWith('SilentRich', 0, '<i>SilentRich</i>',
+			__writePasteData,
 			function(e) { __clip.errors.push(e); },
 			function(id, ok, err) { __clip.replies.push([id, ok, err]); }
 		);
@@ -504,28 +531,47 @@ func TestHostSetClipboardWith(t *testing.T) {
 	`)
 	// 2. Rejected Promise reports BusinessError message once.
 	run(`
-		hostbridge.setClipboardWith('denied', 13,
-			function() { return Promise.reject(new Error('pasteboard service denied')); },
+		hostbridge.setClipboardWith('denied', 13, '<b>denied</b>',
+			function(v, h) {
+				if (v !== 'denied' || h !== '<b>denied</b>') return Promise.resolve();
+				return Promise.reject(new Error('pasteboard service denied'));
+			},
 			function(e) { __clip.errors.push(e); },
 			function(id, ok, err) { __clip.replies.push([id, ok, err]); }
 		);
 		'queued';
 	`)
-	// 3. Synchronous throw in createData reports failure immediately.
+	// 3. Synchronous throw in createData or addRecord reports failure immediately.
 	run(`
-		hostbridge.setClipboardWith('too-big', 14,
+		hostbridge.setClipboardWith('too-big', 14, '',
 			function() { throw new Error('payload exceeds pasteboard limit'); },
+			function(e) { __clip.errors.push(e); },
+			function(id, ok, err) { __clip.replies.push([id, ok, err]); }
+		);
+		hostbridge.setClipboardWith('bad-html', 16, '<b>bad</b>',
+			function(v, h) {
+				return hostbridge.writeClipboardData(
+					v, h,
+					function(plain) { return { records: [['text/plain', plain]] }; },
+					function() { throw new Error('addRecord rejected html'); },
+					function() { return Promise.resolve(); }
+				);
+			},
 			function(e) { __clip.errors.push(e); },
 			function(id, ok, err) { __clip.replies.push([id, ok, err]); }
 		);
 		'queued';
 	`)
 
-	wantReplies := `[[12,true,""],[13,false,"pasteboard service denied"],[14,false,"payload exceeds pasteboard limit"]]`
+	wantWrites := `[[["text/plain","hello"]],[["text/plain","legacy"]],[["text/plain","Bold"],["text/html","<b>Bold</b>"]],[["text/plain","SilentRich"],["text/html","<i>SilentRich</i>"]]]`
+	if got := run(`JSON.stringify(__clip.writes)`); got != wantWrites {
+		t.Fatalf("writes = %s, want %s", got, wantWrites)
+	}
+	wantReplies := `[[12,true,""],[15,true,""],[13,false,"pasteboard service denied"],[14,false,"payload exceeds pasteboard limit"],[16,false,"addRecord rejected html"]]`
 	if got := run(`JSON.stringify(__clip.replies)`); got != wantReplies {
 		t.Fatalf("replies = %s, want %s", got, wantReplies)
 	}
-	wantErrors := `["pasteboard service denied","payload exceeds pasteboard limit"]`
+	wantErrors := `["pasteboard service denied","payload exceeds pasteboard limit","addRecord rejected html"]`
 	if got := run(`JSON.stringify(__clip.errors)`); got != wantErrors {
 		t.Fatalf("errors = %s, want %s", got, wantErrors)
 	}

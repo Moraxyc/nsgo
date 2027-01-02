@@ -75,7 +75,7 @@ func spot(t *testing.T, app *nsgotest.App, s *Session, needle string, part float
 		}
 		return at < 0
 	})
-	r, ok := s.PageCoordsAtPos(at, 1)
+	r, ok := PageCoordsIn(app, s, at, 1)
 	if at < 0 || !ok {
 		t.Fatalf("%q is not shown", needle)
 	}
@@ -500,7 +500,7 @@ func TestHandleLandsWhereTheLineShows(t *testing.T) {
 							continue
 						}
 						// A closed fold's text goes with its summary.
-						at, ok := s.PageCoordsAtPos(startOf(s, text), 1)
+						at, ok := PageCoordsIn(app, s, startOf(s, text), 1)
 						if ok && core.Points(at.Y+at.Height/2) < line || !ok && len(below) == 0 {
 							above = append(above, text)
 						} else {

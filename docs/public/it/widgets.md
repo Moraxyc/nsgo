@@ -21,7 +21,7 @@ widgets:
 # apple: { app_group: group.dev.example.hello }  # the shared App Group, group.<id> by default
 ```
 
-`build` compila l'estensione widget di Apple con il compilatore Swift di Xcode; Android disegna lo stesso contenuto come App Widget. `name` e `description` possono essere chiavi di catalogo, per tradurli.
+`build` compila l'estensione widget di Apple con il compilatore Swift di Xcode; Android disegna lo stesso contenuto come App Widget. `name` e `description` possono essere chiavi di catalogo, per tradurli. In una build iOS `-embed`, il progetto Xcode dell'host firma l'estensione ([incorporamento](embedding.md#ios-e-tvos)).
 
 Una build per il Mac App Store richiede `apple.app_group` e i profili `sign.macos_profile` e `sign.widgets_profile` ([store](building/stores.md)).
 
@@ -61,7 +61,7 @@ widget.Entry{
 
 ## Pulsanti
 
-`widget.Button` esegue `widget.OnAction` senza aprire l'app, su iOS 17 e macOS 14 e successivi. Registra il gestore in `main`, prima di `nsgo.Run`, e chiama `widget.Update` prima che ritorni:
+`widget.Button` esegue `widget.OnAction` senza aprire l'app, su Android e su iOS 17 e macOS 14 e successivi. Registra il gestore in `main`, prima di `nsgo.Run`, e chiama `widget.Update` prima che ritorni:
 
 ```go
 widget.Button{Action: "refresh", Children: []widget.View{
@@ -71,4 +71,4 @@ widget.Button{Action: "refresh", Children: []widget.View{
 
 ## Android
 
-Il launcher sceglie una famiglia in base alla dimensione del widget. I link aprono l'app tramite uno schema in `url_schemes`. Le voci future possono arrivare in ritardo in background. Usa `Image` per le illustrazioni, perché vengono disegnati solo i simboli comuni. Un AAR `-embed` porta anche i widget, così un host Gradle li ha insieme a Play Billing ([incorporamento](embedding.md#android)).
+Il launcher sceglie una famiglia in base alla dimensione del widget. I link aprono l'app tramite uno schema in `url_schemes`. Le voci future possono arrivare in ritardo in background. Un `Timer` mantiene peso, design e corsivo del suo font, ma Android non ha un design arrotondato e, prima di Android 12, i pesi 200, 600 e 800 appaiono come il più vicino del font di sistema. Apple concede i suoi simboli solo per le proprie piattaforme, quindi dai a ogni `Symbol` un `SVG` da disegnare qui, come `lucide.Droplet()`: il suo `currentColor` prende il colore dello stile e i colori propri restano. Senza, pochi nomi semplici, come `plus`, mostrano un carattere, mentre ogni altro non disegna nulla e registra un avviso. Un AAR `-embed` porta anche i widget, così un host Gradle li ha insieme a Play Billing ([incorporamento](embedding.md#android)). Se l'app non è in esecuzione, la pressione di un pulsante la avvia in background, senza le sue viste. Android può chiuderla poco dopo il ritorno del gestore, quindi salva ciò che modifica in un file, per esempio in `core.AppDirs(id).Data`. Le pressioni possono arrivare in ritardo se l'utente limita l'uso della batteria dell'app e, dopo un arresto forzato, i pulsanti non fanno nulla finché l'app non viene aperta.

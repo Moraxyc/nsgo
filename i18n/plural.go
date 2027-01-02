@@ -35,6 +35,27 @@ func operandsOf(n float64) pluralOperands {
 			}
 			return pluralOperands{i: overflowOperand}
 		}
+		// Fast path for non-halfway decimals in [0, 1e9): scaled = abs*1000
+		// has ULP < 2^-12 (< 0.00025), so away from the .5 rounding boundary
+		// math.Round(scaled) matches strconv.FormatFloat(abs, 'f', 3, 64) exactly.
+		if abs < 1e9 {
+			scaled := abs * 1000
+			frac := scaled - math.Floor(scaled)
+			if math.Abs(frac-0.5) > 0.001 {
+				m := int(math.Round(scaled))
+				rem := m % 1000
+				if rem == 0 {
+					return pluralOperands{i: m / 1000}
+				}
+				if rem%10 != 0 {
+					return pluralOperands{i: m / 1000, v: 3, f: rem}
+				}
+				if rem%100 != 0 {
+					return pluralOperands{i: m / 1000, v: 2, f: rem / 10}
+				}
+				return pluralOperands{i: m / 1000, v: 1, f: rem / 100}
+			}
+		}
 		var buf [32]byte
 		b := strconv.AppendFloat(buf[:0], abs, 'f', 3, 64)
 		return parseDecimalBytes(b)
@@ -144,6 +165,12 @@ func parseFracDigitsString(s string) int {
 }
 
 func langBase(lang string) string {
+	if len(lang) >= 2 && (len(lang) == 2 || lang[2] == '-' || lang[2] == '_') {
+		c0, c1 := lang[0], lang[1]
+		if c0 >= 'a' && c0 <= 'z' && c1 >= 'a' && c1 <= 'z' {
+			return lang[:2]
+		}
+	}
 	end := len(lang)
 	needsLower := false
 	for j := 0; j < len(lang); j++ {
@@ -192,9 +219,15 @@ func cardinalCategory(lang string, n float64) Category {
 // cardinalOf returns the cardinal category of a number of operands op.
 func cardinalOf(lang string, op pluralOperands) Category {
 	i, v, f := op.i, op.v, op.f
-	i10, i100 := i%10, i%100
+	base := langBase(lang)
+	if base == "en" {
+		if i == 1 && v == 0 {
+			return One
+		}
+		return Other
+	}
 
-	switch langBase(lang) {
+	switch base {
 	// No plural distinction (other only).
 	case "zh", "yue", "ja", "ko", "vi", "th", "lo", "km", "my", "id", "ms", "jv", "su", "tr", "az", "ka", "kk", "ky", "uz", "mn", "bo", "dz", "ug", "yo", "ig", "wo", "bm", "sg", "to", "sm", "haw", "mi":
 		return Other
@@ -237,24 +270,10 @@ func cardinalOf(lang string, op pluralOperands) Category {
 		}
 		return Other
 
-	// East Slavic: Russian, Ukrainian.
-	case "ru", "uk":
+	// East Slavic: Russian, Ukrainian, Belarusian.
+	case "ru", "uk", "be":
 		if v == 0 {
-			if i10 == 1 && i100 != 11 {
-				return One
-			}
-			if i10 >= 2 && i10 <= 4 && (i100 < 12 || i100 > 14) {
-				return Few
-			}
-			if i10 == 0 || (i10 >= 5 && i10 <= 9) || (i100 >= 11 && i100 <= 14) {
-				return Many
-			}
-		}
-		return Other
-
-	// Belarusian.
-	case "be":
-		if v == 0 {
+			i10, i100 := i%10, i%100
 			if i10 == 1 && i100 != 11 {
 				return One
 			}
@@ -273,6 +292,7 @@ func cardinalOf(lang string, op pluralOperands) Category {
 			if i == 1 {
 				return One
 			}
+			i10, i100 := i%10, i%100
 			if i10 >= 2 && i10 <= 4 && (i100 < 12 || i100 > 14) {
 				return Few
 			}
@@ -297,6 +317,7 @@ func cardinalOf(lang string, op pluralOperands) Category {
 
 	// Bosnian, Croatian, Serbian.
 	case "bs", "hr", "sr":
+		i10, i100 := i%10, i%100
 		f10, f100 := f%10, f%100
 		if (v == 0 && i10 == 1 && i100 != 11) || (f10 == 1 && f100 != 11) {
 			return One
@@ -309,7 +330,7 @@ func cardinalOf(lang string, op pluralOperands) Category {
 	// Slovenian.
 	case "sl":
 		if v == 0 {
-			switch i100 {
+			switch i % 100 {
 			case 1:
 				return One
 			case 2:
@@ -322,20 +343,23 @@ func cardinalOf(lang string, op pluralOperands) Category {
 
 	// Arabic.
 	case "ar":
-		if v == 0 && i == 0 {
-			return Zero
-		}
-		if v == 0 && i == 1 {
-			return One
-		}
-		if v == 0 && i == 2 {
-			return Two
-		}
-		if v == 0 && i100 >= 3 && i100 <= 10 {
-			return Few
-		}
-		if v == 0 && i100 >= 11 && i100 <= 99 {
-			return Many
+		if v == 0 {
+			if i == 0 {
+				return Zero
+			}
+			if i == 1 {
+				return One
+			}
+			if i == 2 {
+				return Two
+			}
+			i100 := i % 100
+			if i100 >= 3 && i100 <= 10 {
+				return Few
+			}
+			if i100 >= 11 && i100 <= 99 {
+				return Many
+			}
 		}
 		return Other
 
@@ -354,13 +378,14 @@ func cardinalOf(lang string, op pluralOperands) Category {
 		if i == 1 && v == 0 {
 			return One
 		}
-		if v != 0 || i == 0 || (i != 1 && i100 >= 1 && i100 <= 19) {
+		if v != 0 || i == 0 || (i != 1 && i%100 >= 1 && i%100 <= 19) {
 			return Few
 		}
 		return Other
 
 	// Lithuanian.
 	case "lt":
+		i10, i100 := i%10, i%100
 		if i10 == 1 && (i100 < 11 || i100 > 19) {
 			return One
 		}
@@ -374,6 +399,7 @@ func cardinalOf(lang string, op pluralOperands) Category {
 
 	// Latvian.
 	case "lv":
+		i10, i100 := i%10, i%100
 		f10, f100 := f%10, f%100
 		if i10 == 0 || (i100 >= 11 && i100 <= 19) || (v == 2 && f100 >= 11 && f100 <= 19) {
 			return Zero
@@ -425,20 +451,15 @@ func cardinalOf(lang string, op pluralOperands) Category {
 		return Other
 
 	// Icelandic, Macedonian.
-	case "is":
-		if (v == 0 && i10 == 1 && i100 != 11) || f%10 == 1 && f%100 != 11 {
-			return One
-		}
-		return Other
-	case "mk":
-		if (v == 0 && i10 == 1 && i100 != 11) || (f%10 == 1 && f%100 != 11) {
+	case "is", "mk":
+		if (v == 0 && i%10 == 1 && i%100 != 11) || (f%10 == 1 && f%100 != 11) {
 			return One
 		}
 		return Other
 
 	// Filipino / Tagalog.
 	case "fil", "tl":
-		if v == 0 && (i == 1 || i == 2 || i == 3) || (v == 0 && i10 != 4 && i10 != 6 && i10 != 9) || (v != 0 && f%10 != 4 && f%10 != 6 && f%10 != 9) {
+		if v == 0 && (i == 1 || i == 2 || i == 3) || (v == 0 && i%10 != 4 && i%10 != 6 && i%10 != 9) || (v != 0 && f%10 != 4 && f%10 != 6 && f%10 != 9) {
 			return One
 		}
 		return Other

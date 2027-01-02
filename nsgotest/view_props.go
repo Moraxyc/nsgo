@@ -1,6 +1,7 @@
 package nsgotest
 
 import (
+	"context"
 	"slices"
 	"time"
 
@@ -44,7 +45,9 @@ type ViewProps struct {
 	// ARIA's aria-description; Hint says what activating it does.
 	Description string
 	Hint        string
-	Disabled    bool
+	// KeyShortcuts are the shortcuts the view tells assistive technology of (core.View.KeyShortcuts), as core.NormalizeShortcut writes them: "ctrl+k f5", "mod" being "meta" under Env.AppleKeys, and "" for a value it ignored.
+	KeyShortcuts string
+	Disabled     bool
 	// Selected, Checked and Indeterminate (mixed) are reported to
 	// assistive technology, and Expanded when Expandable.
 	Selected bool
@@ -128,6 +131,8 @@ type ViewProps struct {
 	// DragFiles are the paths a drag on the view carries out of the app (core.DesktopViewProps.DragFiles), nil for none. The model owns a copy; read it with DragFileList. DragFilesMove lets the destination move them.
 	DragFiles     *[]string
 	DragFilesMove bool
+	// LoadDragFile writes one of DragFiles once the destination asks for it (core.DesktopViewProps.LoadDragFile), nil for none.
+	LoadDragFile *func(ctx context.Context, path string) error
 	// AcceptsValueDrop reports whether the view accepts desktop value drops (core.DesktopViewProps.OnValueDrop != nil). DropValueTypes, when non-nil and non-empty, restricts accepted types; read it with DropValueTypeList. DropValueActions restricts accepted DragActions (zero accepts any offered action).
 	AcceptsValueDrop bool
 	DropValueActions core.DragActions
@@ -204,6 +209,7 @@ func viewProps(p driver.ViewProps) ViewProps {
 		Controls:         controls,
 		Description:      p.Description,
 		Hint:             p.Hint,
+		KeyShortcuts:     p.KeyShortcuts,
 		Disabled:         p.Disabled,
 		Selected:         p.Selected,
 		MultiSelectable:  p.MultiSelectable,
@@ -248,6 +254,7 @@ func viewProps(p driver.ViewProps) ViewProps {
 		Ripple:           ripple,
 		DragFiles:        dragFiles,
 		DragFilesMove:    p.DragFilesMove,
+		LoadDragFile:     p.LoadDragFile,
 		AcceptsValueDrop: p.AcceptsValueDrop,
 		DropValueActions: core.DragActions(p.DropValueActions),
 		DropValueTypes:   dropValueTypes,
@@ -267,6 +274,7 @@ func (p ViewProps) driverProps() driver.ViewProps {
 		Controls:         p.Controls,
 		Description:      p.Description,
 		Hint:             p.Hint,
+		KeyShortcuts:     p.KeyShortcuts,
 		Disabled:         p.Disabled,
 		Selected:         p.Selected,
 		MultiSelectable:  p.MultiSelectable,
@@ -311,6 +319,7 @@ func (p ViewProps) driverProps() driver.ViewProps {
 		Ripple:           p.Ripple,
 		DragFiles:        p.DragFiles,
 		DragFilesMove:    p.DragFilesMove,
+		LoadDragFile:     p.LoadDragFile,
 		AcceptsValueDrop: p.AcceptsValueDrop,
 		DropValueActions: driver.DragActions(p.DropValueActions),
 		DropValueTypes:   p.DropValueTypes,

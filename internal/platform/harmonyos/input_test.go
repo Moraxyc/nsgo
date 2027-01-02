@@ -27,8 +27,8 @@ func TestInputSendsEditability(t *testing.T) {
 		if err := json.Unmarshal(m.o.bytes(), &got); err != nil {
 			t.Fatal(err)
 		}
-		if len(got) != 1 || len(got[0]) != 27 || got[0][0] != "in" {
-			t.Fatalf("input operations %v, want one in of 27 elements", got)
+		if len(got) != 1 || len(got[0]) != 29 || got[0][0] != "in" {
+			t.Fatalf("input operations %v, want one in of 29 elements", got)
 		}
 		o := got[0]
 		if o[13] != c.Readonly || o[14] != c.Disabled || o[19] != c.HideIndicator {
@@ -72,8 +72,8 @@ func TestInputUpdatesMaxLengthAndPasteBehavior(t *testing.T) {
 		if err := json.Unmarshal(m.o.bytes(), &got); err != nil {
 			t.Fatal(err)
 		}
-		if len(got) != 1 || len(got[0]) != 27 || got[0][0] != "in" {
-			t.Fatalf("input ops = %v, want single 27-element in op", got)
+		if len(got) != 1 || len(got[0]) != 29 || got[0][0] != "in" {
+			t.Fatalf("input ops = %v, want single 29-element in op", got)
 		}
 		if got[0][24] != float64(step.maxLen) || got[0][25] != float64(step.paste) {
 			t.Errorf("encoded (%v, %v), want (%d, %d)", got[0][24], got[0][25], step.maxLen, step.paste)

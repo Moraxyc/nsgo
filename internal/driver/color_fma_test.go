@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/nsgo-dev/nsgo/internal/fullmatrix"
 )
 
 // fmaInstruction matches arm64's fused multiply-add and multiply-subtract instructions in go tool objdump's output.
@@ -25,6 +27,9 @@ func TestColorHelpersEmitNoFusedMultiplyAdd(t *testing.T) {
 		t.Skip("the go tool is not on PATH")
 	}
 	exe := filepath.Join(t.TempDir(), "fmaprobe")
+	if _, err := fullmatrix.Inputs("", nil, "./testdata/fmaprobe"); err != nil {
+		t.Fatal(err)
+	}
 	if out, err := exec.Command(goTool, "build", "-o", exe, "./testdata/fmaprobe").CombinedOutput(); err != nil {
 		t.Fatalf("go build ./testdata/fmaprobe: %v\n%s", err, out)
 	}

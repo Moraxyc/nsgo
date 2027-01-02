@@ -1,6 +1,10 @@
 package core
 
-import "github.com/nsgo-dev/nsgo/internal/driver"
+import (
+	"slices"
+
+	"github.com/nsgo-dev/nsgo/internal/driver"
+)
 
 // interactionLookSingle packs an InteractionLook with its Rest patch and one
 // state patch (Hover or Active) into a single heap allocation.
@@ -67,13 +71,14 @@ func (n *node) interactionLook(current driver.ViewStyle, prev *driver.Interactio
 		}
 	}
 
+	shown := statesOf(n.styleStates()&^(stateHovered|statePressed), &p, n.part.Data)
 	var hoverPatch, activePatch driver.VisualPatch
 	var okHover, okActive bool
 	if hasHover {
-		okHover = fillVisualOnlyPatch(&hoverPatch, restStyle, s.Hover, restVS, n.frame.Size, n.color, n.rtl, pal)
+		okHover = fillVisualOnlyPatch(&hoverPatch, restStyle, s.outranked(s.Hover, hoverState, &shown), restVS, n.frame.Size, n.color, n.rtl, pal)
 	}
 	if hasActive {
-		okActive = fillVisualOnlyPatch(&activePatch, restStyle, s.Active, restVS, n.frame.Size, n.color, n.rtl, pal)
+		okActive = fillVisualOnlyPatch(&activePatch, restStyle, s.outranked(s.Active, activeState, &shown), restVS, n.frame.Size, n.color, n.rtl, pal)
 	}
 	if !okHover && !okActive {
 		return nil
@@ -86,6 +91,26 @@ func (n *node) interactionLook(current driver.ViewStyle, prev *driver.Interactio
 		return prev
 	}
 	return newInteractionLook(restPatch, okHover, hoverPatch, okActive, activePatch)
+}
+
+// outranked returns st, the style of the state in slot, with the styles of the shown states that rank above it merged over it, so the native look keeps the order withStates merges them in. It returns st itself when there are none.
+func (s *Style) outranked(st *Style, slot int, shown *shownStates) *Style {
+	styles := s.states()
+	out := st
+	over := func(on bool, above *Style) {
+		if !on || above == nil {
+			return
+		}
+		merged := mergeStyles(*out, *above)
+		out = &merged
+	}
+	for i := slot + 1; i < stateCount; i++ {
+		over(shown.on[i], *styles.slots[i])
+	}
+	for _, d := range *styles.data {
+		over(slices.Contains(shown.data, d.Name), d.Style)
+	}
+	return out
 }
 
 func visualPatchMatches(prev *driver.VisualPatch, has bool, cur driver.VisualPatch) bool {
@@ -130,10 +155,7 @@ func (n *node) resolveWithoutHoverActive(p *driver.ViewProps) Style {
 		own = own.Merge(*n.dyn)
 	}
 	merged := n.withClasses(own)
-	st := n.states &^ (stateHovered | statePressed)
-	if n.part.Focused {
-		st |= stateFocused
-	}
+	st := n.styleStates() &^ (stateHovered | statePressed)
 	out := merged.withStates(statesOf(st, p, n.part.Data), shownStates{})
 	if n.cls != nil && n.cls.related && n.cls.important != &zeroStyle {
 		out = mergeStyles(out, *n.cls.important)
@@ -189,7 +211,7 @@ func isVisualOnlyStyle(s *Style) bool {
 		s.FontSize != 0 || s.FontWeight != 0 || s.FontStyle != 0 || s.FontVariant != 0 ||
 		s.LineHeight != 0 || s.LineHeightMultiple != 0 || s.LineHeightEm != 0 ||
 		s.LetterSpacing != 0 || s.LetterSpacingEm != 0 ||
-		s.TextAlign != 0 || s.TextIndent != 0 || s.TextDecoration != 0 || s.TextDecorationStyle != 0 ||
+		s.TextAlign != 0 || s.TextIndent != 0 || s.LineBreak != 0 || s.TextDecoration != 0 || s.TextDecorationStyle != 0 ||
 		s.TextDecorationColor != 0 || s.TextDecorationThickness != (Length{}) || s.TextUnderlineOffset != (Length{}) ||
 		s.TextTransform != 0 || s.FontSmoothing != 0 ||
 		s.TextShadowColor != 0 || s.TextShadowOffset != (Point{}) || s.TextShadowRadius != 0 ||

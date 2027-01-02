@@ -21,14 +21,19 @@ func TestAnAnimatedScrollKeepsGoingAsItsTargetMoves(t *testing.T) {
 	v := waitViewByTestID(t, s, mount, "scroll")
 	time.Sleep(200 * time.Millisecond)
 	to := driver.Points(10000)
-	for range 30 {
+	// Starting over from rest at each move, the scroll would hardly leave its start in five seconds; a busy machine draws few frames in one.
+	for deadline := time.Now().Add(5 * time.Second); v.offset().Y < 5000; {
+		if time.Now().After(deadline) {
+			t.Fatalf("five seconds on, the scroll is at %v on its way to %v", v.offset().Y, to)
+		}
 		to += 10
 		s.mount(&driver.MountBatch{Items: []driver.MountItem{{Kind: driver.ItemScrollTo, ID: v.id, Point: driver.Point{Y: to}, Animated: true}}})
 		time.Sleep(16 * time.Millisecond)
 	}
-	if at := v.offset().Y; at < 5000 {
-		t.Errorf("half a second on, the scroll is at %v on its way to %v", at, to)
+	for deadline := time.Now().Add(5 * time.Second); ends == 0 && time.Now().Before(deadline); {
+		time.Sleep(16 * time.Millisecond)
 	}
+	// Long enough for a second end to come.
 	time.Sleep(600 * time.Millisecond)
 	if at := v.offset().Y; at != to {
 		t.Errorf("the scroll rests at %v, want %v", at, to)

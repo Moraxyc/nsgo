@@ -162,6 +162,17 @@ func TestCursorImageCommitDiffAndPixelsCopy(t *testing.T) {
 		t.Fatalf("bumped pixel Version did not commit new pixels: %+v", got)
 	}
 
+	// Image3x's Pixels are copied too.
+	curSig.Set(&CustomCursor{Image3x: ImageSource{Pixels: pix, Version: 2}})
+	got = styleItems(h.commit())
+	if len(got) != 1 || got[0].CursorImage == nil || got[0].CursorImage.Image3x.Pixels == nil || got[0].CursorImage.Image3x.Pixels == pix {
+		t.Fatalf("Image3x's Pixels are not a copy: %+v", got)
+	}
+	curSig.Set(&CustomCursor{Image3x: ImageSource{Pixels: pix, Version: 2}})
+	if got := styleItems(h.commit()); len(got) != 0 {
+		t.Fatalf("an unchanged Image3x emitted %d ItemViewStyle(s), want 0", len(got))
+	}
+
 	// Clearing CursorImage back to nil emits an ItemViewStyle with CursorImage == nil.
 	curSig.Set(nil)
 	b = h.commit()

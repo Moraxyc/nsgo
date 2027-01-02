@@ -9,9 +9,9 @@ import (
 	"os"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
+	"github.com/nsgo-dev/nsgo/internal/exif"
 	"github.com/nsgo-dev/nsgo/internal/platform/imagedecode"
 	"github.com/nsgo-dev/nsgo/internal/platform/imageload"
-	"github.com/nsgo-dev/nsgo/internal/platform/picked"
 	"github.com/nsgo-dev/nsgo/internal/platform/raster"
 )
 
@@ -23,14 +23,17 @@ func (Reader) ReadFallback(ctx context.Context, r raster.Request, nativeErr erro
 	return Read(ctx, r, nativeErr)
 }
 
-// Read decodes or probes r with imagedecode and applies JPEG EXIF orientation.
+// Read decodes or probes r with imagedecode, which turns it upright.
 func Read(ctx context.Context, r raster.Request, nativeErr error) (driver.DecodedImage, error) {
 	var d driver.DecodedImage
 	format := imagedecode.Sniff(r.Header)
 	if format == imagedecode.Unknown {
 		return d, nativeErr
 	}
-	var src io.ReadSeeker = bytes.NewReader(r.Data)
+	var src interface {
+		io.ReadSeeker
+		io.ReaderAt
+	} = bytes.NewReader(r.Data)
 	if r.Path != "" {
 		// A file's size is checked from its header before it is read whole, so a file too large is refused without reading it into memory.
 		file, err := os.Open(r.Path)
@@ -60,14 +63,7 @@ func Read(ctx context.Context, r raster.Request, nativeErr error) (driver.Decode
 	if err != nil {
 		return d, err
 	}
-	d.Width, d.Height = cfg.Width, cfg.Height
-	turn := 1
-	if format == imagedecode.JPEG {
-		turn = picked.JPEGOrientation(src.(io.ReaderAt))
-		if turn >= 5 {
-			d.Width, d.Height = d.Height, d.Width
-		}
-	}
+	d.Width, d.Height = exif.UprightSize(cfg.Width, cfg.Height, exif.Orientation(src))
 	if r.Probe || ctx.Err() != nil {
 		return d, ctx.Err()
 	}
@@ -79,9 +75,6 @@ func Read(ctx context.Context, r raster.Request, nativeErr error) (driver.Decode
 		return driver.DecodedImage{}, image.ErrFormat
 	}
 	d.Image = &image.RGBA{Pix: img.Frames[0].Pix, Stride: 4 * img.Width, Rect: image.Rect(0, 0, img.Width, img.Height)}
-	if turn > 1 {
-		d.Image = picked.Orient(d.Image, turn)
-	}
 	return d, nil
 }
 

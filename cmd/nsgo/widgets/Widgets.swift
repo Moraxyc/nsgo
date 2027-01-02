@@ -4,7 +4,8 @@
 // of the app group they share (NSGoAppGroup in the Info.plist), or on
 // macOS in a directory of the user's home (NSGoWidgetsPath), which the
 // extension's sandbox lets it read. It runs none of the app's code.
-// Kinds.swift, which nsgo build writes, declares the kinds of nsgo.yaml.
+// Kinds.swift, which nsgo build writes, declares the kinds of nsgo.yaml,
+// and KindIntents.swift what the user picks for their parameters.
 
 import AppIntents
 import CryptoKit
@@ -95,8 +96,9 @@ struct WFont: Decodable {
 
 final class WNode: Decodable {
     let t: String
-    let text, symbol, image: String?
+    let text, symbol, image, darkImage: String?
     let cover: Bool?
+    let accentedRendering: String?
     let date: Double?
     let dateStyle: String?
     let effect, transition: String?
@@ -116,6 +118,10 @@ final class WNode: Decodable {
     let textAlign: String?
     let accent: Bool?
     let action: String?
+
+    func imageName(for scheme: ColorScheme) -> String? {
+        (scheme == .dark ? darkImage : nil) ?? image
+    }
 }
 
 struct WEntry: Decodable {
@@ -123,7 +129,12 @@ struct WEntry: Decodable {
     let view: WNode?
     let families: [String: WNode]?
     let bg: WNode?
+    let familyBgs: [String: WNode]?
     let url: String?
+
+    func background(for family: String) -> WNode? {
+        familyBgs?[family] ?? bg
+    }
 }
 
 struct WTimeline: Decodable {
@@ -133,22 +144,6 @@ struct WTimeline: Decodable {
 
 /// The version of timelines this extension reads.
 let timelineVersion = 1
-
-/// The directory of a kind's timeline.
-func kindDirectory(_ kind: String) -> URL? {
-    let info = Bundle.main.infoDictionary ?? [:]
-    var dir: URL
-    if let group = info["NSGoAppGroup"] as? String {
-        guard let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) else { return nil }
-        dir = container.appendingPathComponent("NSGoWidgets", isDirectory: true)
-    } else if let path = info["NSGoWidgetsPath"] as? String, let pw = getpwuid(getuid()) {
-        // The user's home, not the sandbox's, which is the container.
-        dir = URL(fileURLWithPath: String(cString: pw.pointee.pw_dir), isDirectory: true).appendingPathComponent(path, isDirectory: true)
-    } else {
-        return nil
-    }
-    return dir.appendingPathComponent(kind, isDirectory: true)
-}
 
 // MARK: Configurations
 
@@ -164,35 +159,6 @@ func configurationDirectory(_ values: [String: String]) -> String {
         }
     }
     return "c-" + SHA256.hash(data: data).prefix(16).map { String(format: "%02x", $0) }.joined()
-}
-
-struct WOption: Decodable {
-    let id: String
-    let title: String
-}
-
-struct WOptions: Decodable {
-    let v: Int
-    let options: [WOption]
-}
-
-/// The version of options files this extension reads.
-let optionsVersion = 1
-
-/// widgetOptions are the options the app set for a parameter of a kind (widget.SetOptions), in its order.
-func widgetOptions(kind: String, parameter: String) -> [WOption] {
-    guard let dir = kindDirectory(kind),
-          let data = try? Data(contentsOf: dir.appendingPathComponent("options-\(parameter).json")),
-          let options = try? JSONDecoder().decode(WOptions.self, from: data),
-          options.v <= optionsVersion
-    else { return [] }
-    return options.options
-}
-
-/// NSGoConfigurationIntent is the intent of a kind with parameters, which Kinds.swift declares: values are the IDs the user picked by parameter.
-@available(iOS 17.0, macOS 14.0, *)
-protocol NSGoConfigurationIntent: WidgetConfigurationIntent {
-    var values: [String: String] { get }
 }
 
 /// NSGoIntentProvider gives the widgets of a kind with parameters the timeline of their configuration.
@@ -327,8 +293,9 @@ struct NSGoEntryView: View {
     @Environment(\.colorScheme) var scheme
 
     var body: some View {
+        let bg = entry.entry?.background(for: familyName(family))
         content
-            .widgetBackground(entry.entry?.bg.map { NodeView(node: $0, dir: entry.dir) })
+            .widgetBackground(bg.map { NodeView(node: $0, dir: entry.dir) })
             .widgetURL(entry.entry?.url.flatMap { URL(string: $0) })
     }
 
@@ -436,7 +403,10 @@ struct NodeView: View {
         case "symbol":
             symbol
         case "image":
-            ImageNode(url: dir.flatMap { d in node.image.map { d.appendingPathComponent($0) } }, cover: node.cover == true)
+            let name = node.imageName(for: scheme)
+            ImageNode(url: dir.flatMap { d in name.map { d.appendingPathComponent($0) } },
+                      cover: node.cover == true,
+                      accentedRendering: node.accentedRendering)
         case "date":
             text(dateText)
         case "column", "button":
@@ -603,10 +573,11 @@ extension View {
 struct ImageNode: View {
     let url: URL?
     let cover: Bool
+    let accentedRendering: String?
 
     var body: some View {
         if let image = url.flatMap(thumbnail) {
-            let img = Image(decorative: image, scale: 1).resizable()
+            let img = rendered(Image(decorative: image, scale: 1).resizable())
             if cover {
                 Color.clear.overlay(img.scaledToFill()).clipped()
             } else {
@@ -614,6 +585,20 @@ struct ImageNode: View {
             }
         } else {
             Color.clear
+        }
+    }
+
+    @ViewBuilder func rendered(_ image: Image) -> some View {
+        if #available(iOS 18.0, macOS 15.0, *) {
+            switch accentedRendering {
+            case "accented": image.widgetAccentedRenderingMode(.accented)
+            case "desaturated": image.widgetAccentedRenderingMode(.desaturated)
+            case "accentedDesaturated": image.widgetAccentedRenderingMode(.accentedDesaturated)
+            case "fullColor": image.widgetAccentedRenderingMode(.fullColor)
+            default: image
+            }
+        } else {
+            image
         }
     }
 

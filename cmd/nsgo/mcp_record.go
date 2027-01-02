@@ -31,7 +31,7 @@ import (
 // nsgo mcp records the steps an agent takes and exports them as an nsgotest test. The app's agent answers each step with its nsgotest line (package nsgotest's automation_record.go); the recorder keeps them here, in the tool, as the app starts again on every save and would lose them.
 
 // mcpRecorded are the methods whose lines a recording keeps: the steps, and find and wait, which assert what they found.
-var mcpRecorded = []string{automation.Press, automation.Type, automation.Key, automation.Scroll, automation.Drag, automation.Hover, automation.Menu, automation.Alert, automation.Wait, automation.Find}
+var mcpRecorded = []string{automation.Press, automation.Type, automation.Key, automation.Scroll, automation.Drag, automation.Hover, automation.SelectTab, automation.Menu, automation.Alert, automation.Wait, automation.Find}
 
 // mcpRecorder keeps the lines of the steps an agent took while recording.
 type mcpRecorder struct {
@@ -478,7 +478,7 @@ func readMainPackage(dir, skip string) (*mainPackage, error) {
 // nsgoPath is the import path of package nsgo, whose Run an app's main calls.
 const nsgoPath = "github.com/nsgo-dev/nsgo"
 
-// findRoot returns what the files' nsgo.Run runs: a function of the package, started with Start when it returns a view and StartApp when it is the app's function, a variable, which a TSX app's Root is, or another package's name, as examples/embedded's app.Root is.
+// findRoot returns what the files' nsgo.Run runs: a function of the package, started with Start when it returns a view and StartApp when it is the app's function, a variable, which a TSX app's Root is, or another package's name, as examples/embedded's app.App is, which counts as a view: only the package's own files are read, so export's app param says it is the app's function.
 func findRoot(files []*ast.File) testRoot {
 	funcs := map[string]*ast.FuncType{}
 	vars := map[string]*ast.ValueSpec{}
@@ -592,7 +592,7 @@ func rootOf(arg ast.Expr, funcs map[string]*ast.FuncType, vars map[string]*ast.V
 		}
 	case *ast.SelectorExpr:
 		if pkg, ok := x.X.(*ast.Ident); ok && imports[pkg.Name] != "" {
-			// Another package's root view, as Run's other form is a function of the app's own.
+			// Another package's declaration is not read, so it is taken for a root view.
 			return testRoot{expr: pkg.Name + "." + x.Sel.Name, imp: imports[pkg.Name]}
 		}
 	}

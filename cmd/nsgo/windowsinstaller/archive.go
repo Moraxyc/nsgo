@@ -182,13 +182,22 @@ func openDestination(destination string) (*os.Root, error) {
 
 // removeAppData removes only the entries the registered installation opted into. Upgrades and stale uninstallers never call it.
 func removeAppData(appData string, m Manifest) error {
-	if len(m.RemoveOnUninstall) == 0 {
+	return removeUninstallPaths(appData, "APPDATA", "app data", m.ID, m.RemoveOnUninstall, false)
+}
+
+// removeCacheData removes only the cache entries the registered installation opted into, waiting for WebView2's browser processes to let go of their files as the app exits.
+func removeCacheData(localAppData string, m Manifest) error {
+	return removeUninstallPaths(localAppData, "LOCALAPPDATA", "app cache", m.ID, m.RemoveCacheOnUninstall, true)
+}
+
+func removeUninstallPaths(base, env, kind, id string, names []string, wait bool) error {
+	if len(names) == 0 {
 		return nil
 	}
-	if !filepath.IsAbs(appData) {
-		return fmt.Errorf("missing or relative APPDATA")
+	if !filepath.IsAbs(base) {
+		return fmt.Errorf("missing or relative %s", env)
 	}
-	root, err := os.OpenRoot(appData)
+	root, err := os.OpenRoot(base)
 	if os.IsNotExist(err) {
 		return nil
 	}
@@ -196,9 +205,16 @@ func removeAppData(appData string, m Manifest) error {
 		return err
 	}
 	defer root.Close()
-	for _, name := range m.RemoveOnUninstall {
-		if err := removeDataPath(root, m.ID+"/"+name); err != nil {
-			return fmt.Errorf("removing app data %q: %w", name, err)
+	deadline := time.Now().Add(busyTimeout)
+	for _, name := range names {
+		var err error
+		if wait {
+			err = waitWhileBusy(deadline, func() error { return removeDataPath(root, id+"/"+name) })
+		} else {
+			err = removeDataPath(root, id+"/"+name)
+		}
+		if err != nil {
+			return fmt.Errorf("removing %s %q: %w", kind, name, err)
 		}
 	}
 	return nil

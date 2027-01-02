@@ -2,26 +2,32 @@ package vkgpu
 
 import (
 	"encoding/binary"
+	"fmt"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
 	"github.com/nsgo-dev/nsgo/internal/shader/wgsl"
 )
 
-// TestPreciseMathPreservesNaNInf runs on software implementations too, which NewHeadless refuses.
 func TestPreciseMathPreservesNaNInf(t *testing.T) {
+	for _, software := range []bool{false, true} {
+		t.Run(fmt.Sprintf("software=%v", software), func(t *testing.T) { checkPreciseMath(t, software) })
+	}
+}
+
+func checkPreciseMath(t *testing.T, software bool) {
 	var errs []*driver.GPUEvent
 	readbacks := map[uint64]*driver.GPUEvent{}
-	h, err := newHeadless(driver.GPUViewConfig{ColorFormat: driver.GPUFormatRGBA8Unorm}, 1, 1, func(ev *driver.GPUEvent) {
+	h, err := NewHeadless(driver.GPUViewConfig{ColorFormat: driver.GPUFormatRGBA8Unorm}, 1, 1, software, func(ev *driver.GPUEvent) {
 		switch ev.Kind {
 		case driver.GPUEventError:
 			errs = append(errs, ev)
 		case driver.GPUEventReadback:
 			readbacks[ev.ReadbackID] = ev
 		}
-	}, true)
+	})
 	if err != nil {
-		t.Skipf("no Vulkan compute device: %v", err)
+		t.Skip(err)
 	}
 	defer h.Release()
 	if !h.preservesNaNInf {
@@ -94,6 +100,7 @@ fn main() {
 	// A device without the support compiles other SPIR-V for the same cache key, so its blob must not take this one's place.
 	h.preservesNaNInf = false
 	h.createComputePipeline(5, pipeline)
+	h.pipelines[5].handle()
 	if len(errs) > 0 {
 		t.Fatalf("Vulkan errors without the support: %+v", errs[0])
 	}

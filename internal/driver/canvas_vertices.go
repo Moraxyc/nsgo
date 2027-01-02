@@ -9,6 +9,9 @@ import (
 // points. TexCoord is in image points, as in DrawImageFrom. Color
 // multiplies the sampled texture. Its zero value is opaque white;
 // RGB(0xffffff) is also white and RGBA(0xffffff, 0) is transparent.
+// Transparent black (RGBA(0x000000, 0), ParseColor("transparent") or
+// ParseColor("#00000000")) is that zero value too and so draws opaque
+// white: use RGBA(0xffffff, 0) to draw nothing.
 type CanvasVertex struct {
 	Position Point
 	TexCoord Point

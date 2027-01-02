@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -48,9 +49,10 @@ func (p *project) notaryCredentials() ([]string, error) {
 }
 
 // checkNotarizing refuses to notarize what the service would refuse, an
-// app without a Developer ID signature, before anything is built.
-func (p *project) checkNotarizing() error {
-	if !p.notarizing() {
+// app without a Developer ID signature, before anything is built. Only
+// macOS packages are notarized, so builds of other targets need none.
+func (p *project) checkNotarizing(targets []string) error {
+	if !p.notarizing() || !slices.ContainsFunc(targets, func(t string) bool { return strings.HasPrefix(t, "macos_") }) {
 		return nil
 	}
 	if p.Sign.Identity == "" || p.Sign.Identity == "-" {

@@ -1,6 +1,7 @@
 package dev.oneo.nsgo;
 
 import android.app.Activity;
+import android.content.Context;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -8,13 +9,46 @@ import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
+import java.util.function.Consumer;
 
 /** Exercises the real Speech.java on the JVM against minimal Android speech stubs. */
 public final class SpeechCheck {
+    private static final class TestHost implements Speech.Host {
+        final Activity act;
+        boolean hasActivity = true;
+        final List<String> events = new ArrayList<>();
+        Consumer<Boolean> pendingPrompt;
+
+        TestHost(Activity act) {
+            this.act = act;
+        }
+
+        @Override public Context context() { return act; }
+
+        @Override public boolean askPermission(Consumer<Boolean> answered) {
+            if (!hasActivity) return false;
+            act.requestPermissions(new String[] {Speech.PERMISSION}, Speech.PERMISSION_REQUEST);
+            pendingPrompt = answered;
+            return true;
+        }
+
+        void answerPrompt(boolean granted) {
+            Consumer<Boolean> p = pendingPrompt;
+            pendingPrompt = null;
+            if (p != null) p.accept(granted);
+        }
+
+        @Override public void answer(int surface, long count, int phase, String text, boolean finalResult, String error) {
+            events.add(surface + ":" + count + ":" + phase + ":" + text + ":" + finalResult + ":" + error);
+        }
+    }
+
     public static void main(String[] args) {
         availability();
         missingManifestPermission();
         permissionPromptFlow();
+        viewlessSpeech();
         stopWhileWaitingPermission();
         abortAndReplace();
         errorMapping();
@@ -42,30 +76,32 @@ public final class SpeechCheck {
         SpeechRecognizer.onDeviceAvailable = false;
         Activity act = new Activity();
         act.pm.info.requestedPermissions = new String[] {"android.permission.INTERNET"};
-        NsgoView view = new NsgoView(act);
-        Speech.handle(view, 1, Speech.START, "en-US", true);
+        TestHost host = new TestHost(act);
+        Speech speech = new Speech(host);
+        speech.handle(0, 1, Speech.START, "en-US", true);
         check(act.requestCalls == 0, "should not prompt when manifest omits RECORD_AUDIO");
-        check(view.events.equals(Arrays.asList("1:2::false:not-allowed")), "events=" + view.events);
+        check(host.events.equals(Arrays.asList("0:1:2::false:not-allowed")), "events=" + host.events);
     }
 
     private static void permissionPromptFlow() {
         Activity act = new Activity();
         act.pm.info.requestedPermissions = new String[] {Speech.PERMISSION};
         act.selfPermission = PackageManager.PERMISSION_DENIED;
-        NsgoView view = new NsgoView(act);
+        TestHost host = new TestHost(act);
+        Speech speech = new Speech(host);
 
         // Denied permission ends not-allowed.
-        Speech.handle(view, 2, Speech.START, "en-US", true);
+        speech.handle(0, 2, Speech.START, "en-US", true);
         check(act.requestCalls == 1 && act.requestedCode == Speech.PERMISSION_REQUEST, "expected permission prompt");
-        Speech.permissionResult(view, false);
-        check(view.events.equals(Arrays.asList("2:2::false:not-allowed")), "denied events=" + view.events);
+        host.answerPrompt(false);
+        check(host.events.equals(Arrays.asList("0:2:2::false:not-allowed")), "denied events=" + host.events);
 
         // Granted permission starts recognizer, reports ready, partial, stop, final, end.
-        view.events.clear();
-        Speech.handle(view, 3, Speech.START, "en-US", true);
+        host.events.clear();
+        speech.handle(0, 3, Speech.START, "en-US", true);
         check(act.requestCalls == 2, "expected second prompt");
         act.selfPermission = PackageManager.PERMISSION_GRANTED;
-        Speech.permissionResult(view, true);
+        host.answerPrompt(true);
         SpeechRecognizer rec = SpeechRecognizer.lastCreated;
         check(rec != null && rec.starts == 1, "recognizer did not start");
         check("en-US".equals(rec.lastIntent.extras.get(RecognizerIntent.EXTRA_LANGUAGE)), "lang=" + rec.lastIntent.extras);
@@ -73,64 +109,94 @@ public final class SpeechCheck {
 
         rec.listener.onReadyForSpeech(new Bundle());
         rec.listener.onPartialResults(bundleOf("hello"));
-        Speech.handle(view, 3, Speech.STOP, "", false);
+        speech.handle(0, 3, Speech.STOP, "", false);
         check(rec.stops == 1, "stopListening not called");
         rec.listener.onResults(bundleOf("hello world"));
         check(rec.destroys == 1, "recognizer not destroyed");
-        check(view.events.equals(Arrays.asList(
-                "3:0::false:",
-                "3:1:hello:false:",
-                "3:1:hello world:true:",
-                "3:2:hello world:false:"
-        )), "full events=" + view.events);
+        check(host.events.equals(Arrays.asList(
+                "0:3:0::false:",
+                "0:3:1:hello:false:",
+                "0:3:1:hello world:true:",
+                "0:3:2:hello world:false:"
+        )), "full events=" + host.events);
 
         // Interim: false suppresses partial results.
-        view.events.clear();
-        Speech.handle(view, 4, Speech.START, "ja-JP", false);
+        host.events.clear();
+        speech.handle(0, 4, Speech.START, "ja-JP", false);
         SpeechRecognizer rec4 = SpeechRecognizer.lastCreated;
         rec4.listener.onReadyForSpeech(new Bundle());
         rec4.listener.onPartialResults(bundleOf("ignored"));
         rec4.listener.onResults(bundleOf("final text"));
-        check(view.events.equals(Arrays.asList(
-                "4:0::false:",
-                "4:1:final text:true:",
-                "4:2:final text:false:"
-        )), "non-interim events=" + view.events);
+        check(host.events.equals(Arrays.asList(
+                "0:4:0::false:",
+                "0:4:1:final text:true:",
+                "0:4:2:final text:false:"
+        )), "non-interim events=" + host.events);
+    }
+
+    private static void viewlessSpeech() {
+        Activity act = new Activity();
+        act.pm.info.requestedPermissions = new String[] {Speech.PERMISSION};
+        act.selfPermission = PackageManager.PERMISSION_DENIED;
+        TestHost host = new TestHost(act);
+        host.hasActivity = false;
+        Speech speech = new Speech(host);
+
+        // Without an activity and without RECORD_AUDIO, fails immediately with not-allowed.
+        speech.handle(7, 10, Speech.START, "en-US", false);
+        check(act.requestCalls == 0, "should not prompt without an activity");
+        check(host.events.equals(Arrays.asList("7:10:2::false:not-allowed")), "viewless ungranted=" + host.events);
+
+        // Without an activity once RECORD_AUDIO is granted, recognizes speech on the application context.
+        host.events.clear();
+        act.selfPermission = PackageManager.PERMISSION_GRANTED;
+        speech.handle(7, 11, Speech.START, "en-US", false);
+        SpeechRecognizer rec = SpeechRecognizer.lastCreated;
+        check(rec != null && rec.starts == 1, "viewless recognizer did not start");
+        rec.listener.onReadyForSpeech(new Bundle());
+        rec.listener.onResults(bundleOf("from background"));
+        check(host.events.equals(Arrays.asList(
+                "7:11:0::false:",
+                "7:11:1:from background:true:",
+                "7:11:2:from background:false:"
+        )), "viewless granted=" + host.events);
     }
 
     private static void stopWhileWaitingPermission() {
         Activity act = new Activity();
         act.pm.info.requestedPermissions = new String[] {Speech.PERMISSION};
         act.selfPermission = PackageManager.PERMISSION_DENIED;
-        NsgoView view = new NsgoView(act);
+        TestHost host = new TestHost(act);
+        Speech speech = new Speech(host);
         SpeechRecognizer.lastCreated = null;
 
-        Speech.handle(view, 5, Speech.START, "", true);
-        Speech.handle(view, 5, Speech.STOP, "", false);
-        Speech.permissionResult(view, true);
+        speech.handle(0, 5, Speech.START, "", true);
+        speech.handle(0, 5, Speech.STOP, "", false);
+        host.answerPrompt(true);
         check(SpeechRecognizer.lastCreated == null, "late grant started stopped session");
-        check(view.events.equals(Arrays.asList("5:2::false:")), "stop while waiting=" + view.events);
+        check(host.events.equals(Arrays.asList("0:5:2::false:")), "stop while waiting=" + host.events);
     }
 
     private static void abortAndReplace() {
         Activity act = new Activity();
         act.pm.info.requestedPermissions = new String[] {Speech.PERMISSION};
         act.selfPermission = PackageManager.PERMISSION_GRANTED;
-        NsgoView view = new NsgoView(act);
+        TestHost host = new TestHost(act);
+        Speech speech = new Speech(host);
 
-        Speech.handle(view, 6, Speech.START, "", true);
+        speech.handle(0, 6, Speech.START, "", true);
         SpeechRecognizer rec6 = SpeechRecognizer.lastCreated;
-        Speech.handle(view, 6, Speech.ABORT, "", false);
+        speech.handle(0, 6, Speech.ABORT, "", false);
         check(rec6.cancels == 1 && rec6.destroys == 1, "abort did not teardown");
-        check(view.events.isEmpty(), "abort emitted events=" + view.events);
+        check(host.events.isEmpty(), "abort emitted events=" + host.events);
 
-        Speech.handle(view, 7, Speech.START, "", true);
+        speech.handle(0, 7, Speech.START, "", true);
         SpeechRecognizer rec7 = SpeechRecognizer.lastCreated;
-        Speech.handle(view, 8, Speech.START, "", true);
+        speech.handle(0, 8, Speech.START, "", true);
         SpeechRecognizer rec8 = SpeechRecognizer.lastCreated;
         check(rec7.cancels == 1 && rec7.destroys == 1, "replacement did not teardown old");
-        Speech.releaseView(view);
-        check(rec8.cancels == 1 && rec8.destroys == 1, "releaseView did not teardown");
+        speech.close();
+        check(rec8.cancels == 1 && rec8.destroys == 1, "close did not teardown");
     }
 
     private static void errorMapping() {

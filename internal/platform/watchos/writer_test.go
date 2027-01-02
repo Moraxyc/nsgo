@@ -126,6 +126,9 @@ func TestWatchAlertWireFormatAndLargeActionCount(t *testing.T) {
 					t.Fatalf("action[%d].role = %d, want %d", i, role, want)
 				}
 			}
+			if hasInput := readTestU8(t, w.buf, &at); hasInput != 0 {
+				t.Fatalf("hasInput = %d, want 0", hasInput)
+			}
 			// Trailing op must align with zero stream desync.
 			if op := readTestU8(t, w.buf, &at); op != opCrown {
 				t.Fatalf("trailing op = %d, want opCrown (%d)", op, opCrown)
@@ -137,6 +140,66 @@ func TestWatchAlertWireFormatAndLargeActionCount(t *testing.T) {
 				t.Fatalf("consumed %d bytes of %d", at, len(w.buf))
 			}
 		})
+	}
+}
+
+func TestWatchAlertInputWireFormat(t *testing.T) {
+	cfg := &driver.AlertConfig{
+		ID:      88,
+		Title:   "Unlock",
+		Message: "Enter passcode",
+		Input:   &driver.AlertInput{Value: "1234", Placeholder: "Passcode", Required: true, Secure: true},
+		Actions: []driver.AlertAction{{Label: "Cancel", Role: driver.AlertCancel}, {Label: "Unlock"}},
+	}
+	var w writer
+	w.alert(cfg)
+	w.crown(crownModeDetent)
+
+	at := 0
+	if op := readTestU8(t, w.buf, &at); op != opAlert {
+		t.Fatalf("op = %d, want opAlert (%d)", op, opAlert)
+	}
+	if id := readTestU32(t, w.buf, &at); id != 88 {
+		t.Fatalf("id = %d, want 88", id)
+	}
+	if title := readTestStr(t, w.buf, &at); title != "Unlock" {
+		t.Fatalf("title = %q", title)
+	}
+	if msg := readTestStr(t, w.buf, &at); msg != "Enter passcode" {
+		t.Fatalf("message = %q", msg)
+	}
+	if n := readTestU32(t, w.buf, &at); n != 2 {
+		t.Fatalf("action count = %d, want 2", n)
+	}
+	if label, role := readTestStr(t, w.buf, &at), readTestU8(t, w.buf, &at); label != "Cancel" || role != 1 {
+		t.Fatalf("action[0] = (%q, %d)", label, role)
+	}
+	if label, role := readTestStr(t, w.buf, &at), readTestU8(t, w.buf, &at); label != "Unlock" || role != 0 {
+		t.Fatalf("action[1] = (%q, %d)", label, role)
+	}
+	if hasInput := readTestU8(t, w.buf, &at); hasInput != 1 {
+		t.Fatalf("hasInput = %d, want 1", hasInput)
+	}
+	if val := readTestStr(t, w.buf, &at); val != "1234" {
+		t.Fatalf("value = %q, want 1234", val)
+	}
+	if ph := readTestStr(t, w.buf, &at); ph != "Passcode" {
+		t.Fatalf("placeholder = %q, want Passcode", ph)
+	}
+	if req := readTestU8(t, w.buf, &at); req != 1 {
+		t.Fatalf("required = %d, want 1", req)
+	}
+	if sec := readTestU8(t, w.buf, &at); sec != 1 {
+		t.Fatalf("secure = %d, want 1", sec)
+	}
+	if op := readTestU8(t, w.buf, &at); op != opCrown {
+		t.Fatalf("trailing op = %d, want opCrown", op)
+	}
+	if mode := readTestU8(t, w.buf, &at); mode != crownModeDetent {
+		t.Fatalf("trailing crown = %d", mode)
+	}
+	if at != len(w.buf) {
+		t.Fatalf("consumed %d bytes of %d", at, len(w.buf))
 	}
 }
 

@@ -473,6 +473,8 @@ const (
 	textWelcomeSummary
 	textDemoConversation
 	textDemoConversationDetail
+	textDemoComposer
+	textDemoComposerDetail
 	textDemoText
 	textDemoTextDetail
 	textDemoScroll
@@ -1261,6 +1263,10 @@ const (
 	textTextLinesBreakBetweenCharactersNever
 	textTextChineseParagraph
 	textTextJapaneseKanaKanjiAndLatin
+	textTextVertical
+	textTextVerticalDescription
+	textTextVerticalHeading
+	textTextVerticalColumns
 	textTextRightToLeft
 	textTextArabicAndHebrewMixedWith
 	textTextArabicParagraph
@@ -2302,6 +2308,8 @@ const (
 	textLibPreviousPage
 	textLibNextPage
 	textLibOneTimeCode
+	textLibShortcut
+	textLibRecordShortcut
 	textLibStarred
 	textLibHold
 	textLibDeleted
@@ -2731,6 +2739,8 @@ var keyOfText = [numTexts]string{
 	"welcomeSummary",
 	"demoConversation",
 	"demoConversationDetail",
+	"demoComposer",
+	"demoComposerDetail",
 	"demoText",
 	"demoTextDetail",
 	"demoScroll",
@@ -3519,6 +3529,10 @@ var keyOfText = [numTexts]string{
 	"textLinesBreakBetweenCharactersNever",
 	"textChineseParagraph",
 	"textJapaneseKanaKanjiAndLatin",
+	"textVertical",
+	"textVerticalDescription",
+	"textVerticalHeading",
+	"textVerticalColumns",
 	"textRightToLeft",
 	"textArabicAndHebrewMixedWith",
 	"textArabicParagraph",
@@ -4560,6 +4574,8 @@ var keyOfText = [numTexts]string{
 	"libPreviousPage",
 	"libNextPage",
 	"libOneTimeCode",
+	"libShortcut",
+	"libRecordShortcut",
 	"libStarred",
 	"libHold",
 	"libDeleted",
@@ -4938,7 +4954,7 @@ var keyOfText = [numTexts]string{
 
 // textsEn are the messages without arguments in en, one a line.
 var textsEn = i18n.NewTextLines(`
-Gallery
+NSGo Gallery
 History
 Activated
 English
@@ -4987,6 +5003,8 @@ Native UI on every platform, written in Go
 Every component in one app, drawn with native views. Try them, set their props and see how they feel.
 Conversation
 A conversation with its composer and toolbar
+Composer
+A message editor with Send and Stop, stacked or in one row
 Text
 Fonts, spans, inline views, decorations, truncation, languages
 Scroll
@@ -5775,6 +5793,10 @@ Chinese and Japanese
 Lines break between characters, never before closing punctuation
 Chinese paragraph
 Japanese: kana, kanji and Latin
+Vertical text
+Top-to-bottom lines stacking right to left for Chinese and Japanese headings
+Heading and mixed punctuation
+Wrapped columns and truncation
 Right to left
 Arabic and Hebrew, mixed with Latin text and numbers
 Arabic paragraph
@@ -6816,6 +6838,8 @@ Pages
 Previous page
 Next page
 One-time code
+Shortcut
+Record shortcut
 Starred
 Hold to confirm
 Deleted
@@ -7194,7 +7218,7 @@ Program clipboard writes
 
 // textsZhHans are the messages without arguments in zh-Hans, one a line.
 var textsZhHans = i18n.NewTextLines(`
-画廊
+NSGo 画廊
 历史
 已激活
 简体中文
@@ -7243,6 +7267,8 @@ nsgo.yaml 中的版本、构建号和开发状态。
 "所有组件都在这一个应用里，由原生视图绘制。\n打开看看，改改属性，试试手感。"
 对话
 对话内容、消息输入框和底部工具栏
+消息输入框
+带发送和停止按钮的消息输入框，可分两行或排成一行
 文本
 字体、文本片段、内联视图、装饰线、截断、多语言
 滚动
@@ -8031,6 +8057,10 @@ MaxLines 和 EllipsizeMode
 在字符之间断行，不会在闭合标点前断行
 中文段落
 日文：假名、汉字和拉丁字母
+竖排文本
+行自上而下、列自右向左排布的中日文标题
+标题与标点混排
+定高换列与截断
 从右到左
 阿拉伯文和希伯来文，混排拉丁文字和数字
 阿拉伯文段落
@@ -9072,6 +9102,8 @@ UI 线程
 上一页
 下一页
 验证码
+快捷键
+录制快捷键
 已加星标
 按住确认
 已删除
@@ -10261,7 +10293,7 @@ func (msgs Messages) arg(s string) string {
 	return s
 }
 
-// AppName says "Gallery"
+// AppName says "NSGo Gallery"
 // in the language the app shows under cx.
 //
 // The app's name, which its packages list it under in each language.
@@ -10670,6 +10702,20 @@ func DemoConversationDetail(cx *core.Scope) string { return textFor(cx, textDemo
 
 // DemoConversationDetail is the package's DemoConversationDetail in the language of msgs.
 func (msgs Messages) DemoConversationDetail() string { return msgs.text(textDemoConversationDetail) }
+
+// DemoComposer says "Composer"
+// in the language the app shows under cx.
+func DemoComposer(cx *core.Scope) string { return textFor(cx, textDemoComposer) }
+
+// DemoComposer is the package's DemoComposer in the language of msgs.
+func (msgs Messages) DemoComposer() string { return msgs.text(textDemoComposer) }
+
+// DemoComposerDetail says "A message editor with Send and Stop, stacked or in one row"
+// in the language the app shows under cx.
+func DemoComposerDetail(cx *core.Scope) string { return textFor(cx, textDemoComposerDetail) }
+
+// DemoComposerDetail is the package's DemoComposerDetail in the language of msgs.
+func (msgs Messages) DemoComposerDetail() string { return msgs.text(textDemoComposerDetail) }
 
 // DemoText says "Text"
 // in the language the app shows under cx.
@@ -17878,6 +17924,34 @@ func TextJapaneseKanaKanjiAndLatin(cx *core.Scope) string {
 func (msgs Messages) TextJapaneseKanaKanjiAndLatin() string {
 	return msgs.text(textTextJapaneseKanaKanjiAndLatin)
 }
+
+// TextVertical says "Vertical text"
+// in the language the app shows under cx.
+func TextVertical(cx *core.Scope) string { return textFor(cx, textTextVertical) }
+
+// TextVertical is the package's TextVertical in the language of msgs.
+func (msgs Messages) TextVertical() string { return msgs.text(textTextVertical) }
+
+// TextVerticalDescription says "Top-to-bottom lines stacking right to left for Chinese and Japanese headings"
+// in the language the app shows under cx.
+func TextVerticalDescription(cx *core.Scope) string { return textFor(cx, textTextVerticalDescription) }
+
+// TextVerticalDescription is the package's TextVerticalDescription in the language of msgs.
+func (msgs Messages) TextVerticalDescription() string { return msgs.text(textTextVerticalDescription) }
+
+// TextVerticalHeading says "Heading and mixed punctuation"
+// in the language the app shows under cx.
+func TextVerticalHeading(cx *core.Scope) string { return textFor(cx, textTextVerticalHeading) }
+
+// TextVerticalHeading is the package's TextVerticalHeading in the language of msgs.
+func (msgs Messages) TextVerticalHeading() string { return msgs.text(textTextVerticalHeading) }
+
+// TextVerticalColumns says "Wrapped columns and truncation"
+// in the language the app shows under cx.
+func TextVerticalColumns(cx *core.Scope) string { return textFor(cx, textTextVerticalColumns) }
+
+// TextVerticalColumns is the package's TextVerticalColumns in the language of msgs.
+func (msgs Messages) TextVerticalColumns() string { return msgs.text(textTextVerticalColumns) }
 
 // TextRightToLeft says "Right to left"
 // in the language the app shows under cx.
@@ -31691,6 +31765,20 @@ func LibOneTimeCode(cx *core.Scope) string { return textFor(cx, textLibOneTimeCo
 
 // LibOneTimeCode is the package's LibOneTimeCode in the language of msgs.
 func (msgs Messages) LibOneTimeCode() string { return msgs.text(textLibOneTimeCode) }
+
+// LibShortcut says "Shortcut"
+// in the language the app shows under cx.
+func LibShortcut(cx *core.Scope) string { return textFor(cx, textLibShortcut) }
+
+// LibShortcut is the package's LibShortcut in the language of msgs.
+func (msgs Messages) LibShortcut() string { return msgs.text(textLibShortcut) }
+
+// LibRecordShortcut says "Record shortcut"
+// in the language the app shows under cx.
+func LibRecordShortcut(cx *core.Scope) string { return textFor(cx, textLibRecordShortcut) }
+
+// LibRecordShortcut is the package's LibRecordShortcut in the language of msgs.
+func (msgs Messages) LibRecordShortcut() string { return msgs.text(textLibRecordShortcut) }
 
 // LibStarred says "Starred"
 // in the language the app shows under cx.

@@ -14,7 +14,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -31,6 +30,16 @@ var (
 	mapWindowPoints = user32.NewProc("MapWindowPoints")
 )
 
+// allowMotion lets the window animate where Windows has its animations off, as Windows Server does by default.
+func allowMotion(t *testing.T, hwnd uintptr) {
+	t.Helper()
+	onMain(t, hwnd, func(w *window) {
+		w.envPin = func(e driver.Environment) driver.Environment { e.ReduceMotion = false; return e }
+		w.env.ReduceMotion = false
+		w.engine.SetEnvironment(w.env)
+	})
+}
+
 // startWith runs app in a window with opts and returns it, closed when
 // the test ends.
 func startWith(t *testing.T, app engine.App, opts Options) uintptr {
@@ -38,12 +47,7 @@ func startWith(t *testing.T, app engine.App, opts Options) uintptr {
 	if testing.Short() {
 		t.Skip("opens a window")
 	}
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(app, opts)
-	}()
+	rt := startRunThread(t, app, opts)
 	// The app may retitle the window at once: find it by its class.
 	var hwnd uintptr
 	deadline := time.Now().Add(5 * time.Second)
@@ -54,7 +58,7 @@ func startWith(t *testing.T, app engine.App, opts Options) uintptr {
 			break
 		}
 		select {
-		case <-done:
+		case <-rt.done:
 			t.Skip("no desktop could create the test window")
 		default:
 		}
@@ -63,14 +67,7 @@ func startWith(t *testing.T, app engine.App, opts Options) uintptr {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Cleanup(func() {
-		postMessageW.Call(hwnd, wmClose, 0, 0)
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Error("the window did not close")
-		}
-	})
+	rt.setHWND(hwnd)
 	return hwnd
 }
 
@@ -468,15 +465,15 @@ func TestAnimatedValuesDrawWithoutTheEngine(t *testing.T) {
 func TestLayoutAnimationMovesFadesAndRemoves(t *testing.T) {
 	title := "nsgo-layout"
 	app := func(cx *core.Scope) core.Node {
-		on := core.NewSignal(cx, false)
+		on, all := core.NewSignal(cx, false), &core.Ref{}
 		cx.Effect(func() { cx.SetTitle(fmt.Sprint(title, "|", on.Get())) })
 		box := func(c driver.Color) core.Node {
 			return core.View{Style: core.Style{Width: driver.Pt(50), Height: driver.Pt(40), Background: c}}
 		}
-		return core.View{Style: core.Style{Width: driver.Pt(300), Height: driver.Pt(200), Background: driver.RGB(0xffffff), Gap: 10},
+		return core.View{Ref: all, Style: core.Style{Width: driver.Pt(300), Height: driver.Pt(200), Background: driver.RGB(0xffffff), Gap: 10},
 			Children: []core.Node{
 				core.View{Style: core.Style{Height: driver.Pt(30), Background: driver.RGB(0x123456)}, OnPress: func(core.PressEvent) {
-					cx.AnimateLayout(driver.LayoutAnimation{
+					all.AnimateLayout(driver.LayoutAnimation{
 						Create: &driver.LayoutTransition{Duration: 2 * time.Second},
 						Update: &driver.LayoutTransition{Duration: 2 * time.Second},
 						Delete: &driver.LayoutTransition{Duration: 2 * time.Second},
@@ -498,6 +495,7 @@ func TestLayoutAnimationMovesFadesAndRemoves(t *testing.T) {
 			}}
 	}
 	hwnd := startWith(t, app, Options{Title: title + "|false", Width: 300, Height: 200})
+	allowMotion(t, hwnd)
 	// The rows: the button 0-30, the moving box 40-80, the swapped box
 	// 90-130.
 	rowMove, rowSwap := px(60), px(110)

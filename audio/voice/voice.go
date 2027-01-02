@@ -56,7 +56,7 @@ type OutputRoute = core.AudioOutputRoute
 const (
 	// RouteDefault lets the system pick the route (wired headset, Bluetooth headset, or earpiece during a voice call).
 	RouteDefault = core.AudioOutputRouteDefault
-	// RouteSpeaker routes voice-call audio to the built-in loudspeaker.
+	// RouteSpeaker routes voice-call audio to the built-in loudspeaker instead of the earpiece. A connected wired, USB or Bluetooth headset goes before it, also one that connects during the call.
 	RouteSpeaker = core.AudioOutputRouteSpeaker
 	// RouteEarpiece routes voice-call audio to the built-in earpiece/receiver.
 	RouteEarpiece = core.AudioOutputRouteEarpiece
@@ -158,7 +158,7 @@ type Config struct {
 	// uses the system default communications output.
 	OutputDevice string
 	// Route selects the initial mobile voice-call output route on iOS and Android
-	// (default, speaker, earpiece, or bluetooth).
+	// (default, speaker, earpiece, or bluetooth). On iOS it ends with the session.
 	Route OutputRoute
 
 	// DisableEchoCancellation disables OS acoustic echo cancellation (AEC).
@@ -292,16 +292,23 @@ func Supported(cx *core.Scope) bool {
 // begin synchronized capture and playback. Disposing cx closes the session
 // automatically.
 //
+// Call Open with a non-nil cx on cx's graph goroutine, for example from an
+// event handler or inside Scope.Post. A call from another goroutine panics in
+// builds that check ownership. With a nil cx, Open touches no graph and may
+// run on any goroutine.
+//
 // On macOS, iOS, Android, and the web, Open ensures microphone permission is
 // granted (requesting it if needed and returning ErrDenied or
 // ErrNoUsageDescription when refused). Request core.PermissionMicrophone ahead
-// of time when calling Open from the UI goroutine to avoid stalling UI updates
-// while an OS permission sheet is visible.
+// of time to avoid stalling UI updates while an OS permission sheet is visible.
 //
 // Open returns once the devices are open, which can take seconds with a
 // Bluetooth headset. On Linux it returns ErrUnavailable if that takes longer
 // than 8 seconds.
 func Open(cx *core.Scope, cfg Config) (*Session, error) {
+	if driver.ScopeCheckGraph != nil {
+		driver.ScopeCheckGraph(cx)
+	}
 	if cx != nil && cx.Disposed() {
 		return nil, ErrClosed
 	}

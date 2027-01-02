@@ -19,8 +19,9 @@ Pon el padding en el contenido, no alrededor de la vista de desplazamiento, para
 
 - `Behavior` establece paginación, ajuste, rebote y cuándo se oculta el teclado.
 - `OnRefresh` y `Refreshing` añaden tirar para actualizar.
+- `OnLoadMore` se ejecuta cerca del final, para cargar la página siguiente, y no mientras `LoadingMore` devuelve true.
 - `MinZoomScale` y `MaxZoomScale` permiten el zoom con pellizco.
-- `OnScroll` informa del desplazamiento; `Ref` desplaza desde código con `ScrollTo`, `ScrollToEnd` y `ScrollBy`.
+- `OnScroll` informa del desplazamiento; `Ref` desplaza desde código con `ScrollTo`, `ScrollToEnd` y `ScrollBy`, y hasta la fila de un `core.Each` con `RevealKey`.
 
 ```go
 page := core.Scroll{
@@ -64,6 +65,10 @@ Las filas se reciclan: lee `r.Index()` dentro de funciones como `ContentFunc`, n
 core.List{Ref: list, Count: count, EstimatedSize: 64, Row: row, OnLoadMore: loadMore,
 	StickyHeaderIndices: headers(cx), Footer: core.View{Style: core.Style{Height: core.Pt(24)}}}
 ```
+
+## Listas agrupadas
+
+`ui.FormList` muestra filas en tarjetas, en secciones con títulos, como ajustes o elementos por día, y en iOS como la tabla propia del sistema cuando `ui.Adapt.System` está activado: [una página de filas](forms.md#una-página-de-filas).
 
 ## Tablas
 

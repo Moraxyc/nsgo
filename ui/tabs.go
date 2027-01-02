@@ -40,7 +40,10 @@ var (
 
 // Tabs picks one of Options: a tab list whose content the app shows beside
 // it, or a segmented control. One indicator marks the selected tab and
-// slides to the next, resizing to it.
+// slides to the next, resizing to it. As Adapt.System says, on iOS a
+// TabsSegmented one is the system's segmented control (core.SystemSegmented),
+// which shows an option's label, or its Icon when it has none, unless it sets
+// TabStyle or IndicatorStyle or an option in Options has Content.
 type Tabs[T comparable] struct {
 	Variant TabsVariant
 	Options []Option[T]
@@ -71,18 +74,28 @@ type Tabs[T comparable] struct {
 
 // Render implements core.Node.
 func (t Tabs[T]) Render(cx *core.Scope) core.Node {
-	underline := t.Variant == TabsUnderline
-	options := func() []Option[T] {
-		if t.OptionsFunc != nil {
-			return t.OptionsFunc()
-		}
-		return t.Options
+	if t.Variant != TabsSegmented || !t.TabStyle.IsZero() || !t.IndicatorStyle.IsZero() || slices.ContainsFunc(t.Options, func(o Option[T]) bool { return o.Content != nil }) {
+		return t.own(cx)
 	}
+	return systemForm(cx, core.SystemSegmentedAvailable, t.own, t.system)
+}
+
+// own is the tab list in ui's look.
+func (t Tabs[T]) own(cx *core.Scope) core.Node {
+	underline := t.Variant == TabsUnderline
+	staticOpts, optsFn := t.Options, t.OptionsFunc
+	options := func() []Option[T] {
+		if optsFn != nil {
+			return optsFn()
+		}
+		return staticOpts
+	}
+	valFn := t.Value
 	selectedMemo := core.NewMemo(cx, func() int {
-		if t.Value == nil {
+		if valFn == nil {
 			return 0
 		}
-		v := t.Value()
+		v := valFn()
 		return slices.IndexFunc(options(), func(o Option[T]) bool { return o.Value == v })
 	})
 	selected := selectedMemo.Get
@@ -133,6 +146,12 @@ func (t Tabs[T]) Render(cx *core.Scope) core.Node {
 	})
 	env := cx.Env()
 	hasIndicatorStyle := !t.IndicatorStyle.IsZero()
+	var indicatorStyle core.Style
+	if hasIndicatorStyle {
+		indicatorStyle = t.IndicatorStyle
+	}
+	indicatorFit := t.IndicatorFit
+	indicatorColor := t.IndicatorColor
 	indicator := core.View{PointerEvents: core.PointerEventsNone, OnTransitionEnd: func() { sliding.Set(false) }, StyleFunc: func() core.Style {
 		var f core.Bounds
 		selectedIndex := selected()
@@ -152,7 +171,7 @@ func (t Tabs[T]) Render(cx *core.Scope) core.Node {
 		if underline {
 			const inset, height = 6, 2
 			indicatorLeft, indicatorWidth := left+inset, max(0, f.Size.Width-2*inset)
-			if t.IndicatorFit == TabsIndicatorContent && selectedIndex >= 0 {
+			if indicatorFit == TabsIndicatorContent && selectedIndex >= 0 {
 				content := contentFrame(options()[selectedIndex].Value).Get()
 				indicatorWidth = content.Size.Width
 				if env.RTL() {
@@ -163,12 +182,12 @@ func (t Tabs[T]) Render(cx *core.Scope) core.Node {
 			}
 			s.Left, s.Top, s.Width, s.Height = core.Pt(indicatorLeft), core.Pt(f.Origin.Y+f.Size.Height-height), core.Pt(indicatorWidth), core.Pt(height)
 			color := core.ColorAccent
-			if t.IndicatorColor != nil {
-				color = t.IndicatorColor()
+			if indicatorColor != nil {
+				color = indicatorColor()
 			}
 			s.CornerRadius, s.Background = height/2, color
 			if hasIndicatorStyle {
-				return s.Merge(t.IndicatorStyle)
+				return s.Merge(indicatorStyle)
 			}
 			return s
 		}
@@ -178,13 +197,13 @@ func (t Tabs[T]) Render(cx *core.Scope) core.Node {
 			s.Background = Alpha(core.ColorText, 0.14)
 			s.Shadows = tabsDarkPillShadows
 			if hasIndicatorStyle {
-				return s.Merge(t.IndicatorStyle)
+				return s.Merge(indicatorStyle)
 			}
 			return s
 		}
 		s = FinOf(cx).Pill().Over(s)
 		if hasIndicatorStyle {
-			return s.Merge(t.IndicatorStyle)
+			return s.Merge(indicatorStyle)
 		}
 		return s
 	}}
@@ -203,26 +222,28 @@ func (t Tabs[T]) Render(cx *core.Scope) core.Node {
 		}
 	}
 	var contentWrapStyle core.Style
-	if underline && t.IndicatorFit == TabsIndicatorContent {
+	if underline && indicatorFit == TabsIndicatorContent {
 		look := tab
 		if hasTabStyle {
 			look = look.Merge(t.TabStyle)
 		}
 		contentWrapStyle = core.Style{Direction: look.Direction, AlignItems: look.AlignItems, Gap: look.Gap}
 	}
+	tabSize := t.Size
+	onChange := t.OnChange
 	tabs := []core.Node{indicator, core.Each(options, func(o Option[T]) T { return o.Value }, func(rowCx *core.Scope, item func() Option[T], index func() int) core.Node {
 		o := item()
 		label := func() string { return item().label() }
 		f := frame(o.Value)
 		var content *core.Signal[core.Bounds]
-		if underline && t.IndicatorFit == TabsIndicatorContent {
+		if underline && indicatorFit == TabsIndicatorContent {
 			content = contentFrame(o.Value)
 		}
 		var children []core.Node
 		if o.Content != nil {
 			children = []core.Node{o.Content}
 		} else {
-			hasLabel := t.OptionsFunc != nil || o.LabelFunc != nil || o.Label != ""
+			hasLabel := optsFn != nil || o.LabelFunc != nil || o.Label != ""
 			capN := 0
 			if o.Icon != nil {
 				capN++
@@ -233,7 +254,7 @@ func (t Tabs[T]) Render(cx *core.Scope) core.Node {
 			if capN > 0 {
 				children = make([]core.Node, 0, capN)
 				if o.Icon != nil {
-					sz := t.Size.mark()
+					sz := tabSize.mark()
 					children = append(children, core.Icon{SVGFunc: o.Icon, Style: core.Style{Width: core.Pt(sz), Height: core.Pt(sz)}})
 				}
 				if hasLabel {
@@ -253,8 +274,8 @@ func (t Tabs[T]) Render(cx *core.Scope) core.Node {
 		}
 		return base.Tab{Selected: func() bool { return selected() == index() }, Disabled: func() bool { return item().Disabled != nil && item().Disabled() },
 			OnPress: func(core.PressEvent) {
-				if t.OnChange != nil && core.Untracked(cx, selected) != index() {
-					t.OnChange(item().Value)
+				if onChange != nil && core.Untracked(cx, selected) != index() {
+					onChange(item().Value)
 				}
 			},
 			OnLayout: f.Set, Style: mergedTab, Children: children, LabelFunc: label, TestID: o.TestID}
@@ -262,10 +283,14 @@ func (t Tabs[T]) Render(cx *core.Scope) core.Node {
 	hasStyle := !t.Style.IsZero()
 	var listStyleFunc func() core.Style
 	if t.Equal {
+		var tabListStyle core.Style
+		if hasStyle {
+			tabListStyle = t.Style
+		}
 		listStyleFunc = func() core.Style {
 			s := core.Style{GridTemplateColumns: core.GridTracks("repeat(" + strconv.Itoa(max(1, len(options()))) + ", minmax(0, 1fr))")}
 			if hasStyle {
-				return s.Merge(t.Style)
+				return s.Merge(tabListStyle)
 			}
 			return s
 		}

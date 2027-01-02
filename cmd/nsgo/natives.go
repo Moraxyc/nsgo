@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"debug/macho"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -13,10 +14,10 @@ import (
 )
 
 // Native libraries the app's packages ship: base/terminal's
-// libghostty-vt, which its library package holds by GOOS-GOARCH and the
-// tool puts into the apps that link it, signed with them.
+// libghostty-vt, which the tool finds or fetches for the library package
+// (ghosttyLibrary) and puts into the apps that link it, signed with them.
 
-// ghosttyPackage is the package holding libghostty-vt's builds.
+// ghosttyPackage is the package that finds libghostty-vt's builds.
 const ghosttyPackage = "github.com/nsgo-dev/nsgo/base/terminal/internal/library"
 
 // ghosttyFileTag builds the terminal without the library embedded, for a
@@ -66,7 +67,11 @@ func addMacLibraries(ctx context.Context, p *project, app, arch string) error {
 	}
 	frameworks := filepath.Join(app, "Contents", "Frameworks")
 	if dir != "" {
-		if err := copyLibrary(filepath.Join(dir, "lib", "darwin-"+arch, "libghostty-vt.dylib"), filepath.Join(frameworks, "libghostty-vt.dylib")); err != nil {
+		library, err := ghosttyLibrary(ctx, dir, "darwin-"+arch)
+		if err != nil {
+			return err
+		}
+		if err := copyLibrary(library, filepath.Join(frameworks, "libghostty-vt.dylib")); err != nil {
 			return err
 		}
 	}
@@ -100,10 +105,13 @@ func addIOSFrameworks(ctx context.Context, p *project, sys *appleOS, app string,
 	if simulator {
 		build = sys.target + "simulator-arm64"
 	}
-	lib := filepath.Join(dir, "lib", build, "libghostty-vt.dylib")
-	if _, err := os.Stat(lib); err != nil && sys != iOS && sys != tvOS {
+	lib, err := ghosttyLibrary(ctx, dir, build)
+	if errors.Is(err, errNoGhostty) && sys != iOS && sys != tvOS {
 		detailIn(ctx, "no libghostty-vt for %s: the terminal will not start", sys.name)
 		return nil
+	}
+	if err != nil {
+		return err
 	}
 	fw := filepath.Join(app, "Frameworks", ghosttyFramework)
 	binary := filepath.Join(fw, "GhosttyVT")
@@ -170,15 +178,14 @@ func addDesktopLibraries(ctx context.Context, p *project, dir, system, arch stri
 		return err
 	}
 	if source != "" {
-		name := "libghostty-vt.so"
-		if system == "windows" {
-			name = "ghostty-vt.dll"
+		platform := system + "-" + arch
+		if source, err = ghosttyLibrary(ctx, source, platform); err != nil {
+			return err
 		}
-		source = filepath.Join(source, "lib", system+"-"+arch, name)
 		if err := validateNativeBinary(source, target); err != nil {
 			return fmt.Errorf("libghostty-vt: %w", err)
 		}
-		if err := copyLibrary(source, filepath.Join(dir, name)); err != nil {
+		if err := copyLibrary(source, filepath.Join(dir, ghosttyName(platform))); err != nil {
 			return err
 		}
 	}
@@ -267,7 +274,11 @@ func addAppleEmbeddedLibraries(ctx context.Context, p *project, sys *appleOS, di
 			if source == "" {
 				continue
 			}
-			libraries = append(libraries, filepath.Join(source, "lib", sl.ghosttyPlatform+"-"+arch, "libghostty-vt.dylib"))
+			library, err := ghosttyLibrary(ctx, source, sl.ghosttyPlatform+"-"+arch)
+			if err != nil {
+				return err
+			}
+			libraries = append(libraries, library)
 		}
 		if len(libraries) == 0 {
 			continue

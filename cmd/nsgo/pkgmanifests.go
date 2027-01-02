@@ -192,7 +192,9 @@ func (p *project) writeHomebrewCask(ctx context.Context, targets []string, base 
 	}
 	if p.commandsIncluded() {
 		for _, c := range p.Commands {
-			cask.Binaries = append(cask.Binaries, c.Name)
+			if c.Linked() {
+				cask.Binaries = append(cask.Binaries, c.Name)
+			}
 		}
 	}
 	preferUni := hasUni && (slices.Contains(targets, "macos_universal") || (!hasArm && !hasX64))
@@ -458,6 +460,7 @@ type wingetInstallerSwitches struct {
 	InstallLocation    string `yaml:"InstallLocation,omitempty"`
 	Silent             string `yaml:"Silent,omitempty"`
 	SilentWithProgress string `yaml:"SilentWithProgress,omitempty"`
+	Custom             string `yaml:"Custom,omitempty"`
 }
 
 type wingetAppsAndFeaturesEntry struct {
@@ -557,6 +560,8 @@ func (p *project) writeWingetManifest(ctx context.Context, base string) error {
 			InstallLocation:    "/D=<INSTALLPATH>",
 			Silent:             "/S",
 			SilentWithProgress: "/S",
+			// The setup records whom it ran for, which the app's updater reports (updater.Origin). winget passes it before /D, which has to be last.
+			Custom: "/WINGET=" + pkgID,
 		},
 		AppsAndFeaturesEntries: []wingetAppsAndFeaturesEntry{{
 			DisplayName:    truncateRunes(singleLine(name), 256),

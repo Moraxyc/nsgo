@@ -98,6 +98,7 @@ func (s *surface) pointerLock(it *driver.MountItem) {
 		return
 	}
 	lockedPointer.owner, lockedPointer.token, lockedPointer.start, lockedPointer.display = s, token, start, display
+	s.followCursorPlay()
 }
 
 func (s *surface) canHoldPointer() bool {
@@ -115,6 +116,7 @@ func (s *surface) releasePointer(report bool) {
 	p.associate(1)
 	p.warp(lock.start)
 	p.show(lock.display)
+	s.followCursorPlay()
 	if report && s.engine != nil {
 		s.engine.Dispatch(lock.token.Unlocked())
 	}

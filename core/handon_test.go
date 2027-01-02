@@ -3,6 +3,7 @@ package core
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
 )
@@ -399,5 +400,275 @@ func TestDynamicDoesNotStealHolderViews(t *testing.T) {
 	if h.tree.nodes[firstItemID] != firstItem || h.tree.nodes[secondItem.id] != secondItem {
 		t.Fatalf("tree node table aliased held views: first=%p want %p, second=%p want %p",
 			h.tree.nodes[firstItemID], firstItem, h.tree.nodes[secondItem.id], secondItem)
+	}
+}
+
+func TestDynamicHandedOnScrollNotifiesOnScroll(t *testing.T) {
+	var run *Signal[int]
+	var scrollY *Signal[Points]
+	var heard []ScrollEvent
+	h := newHost(t, Size{Width: 200, Height: 200}, func(cx *Scope) Node {
+		run = NewSignal(cx, 0)
+		return View{Children: []Node{Dynamic(func(cx *Scope) Node {
+			run.Get()
+			scrollY = NewSignal(cx, Points(0))
+			return Scroll{
+				TestID: "scroll",
+				Style:  Style{Width: Pt(200), Height: Pt(100)},
+				OnScroll: func(e ScrollEvent) {
+					heard = append(heard, e)
+					scrollY.Set(e.Offset.Y)
+				},
+				Children: []Node{View{Style: Style{Height: Pt(2000)}}},
+			}
+		})}}
+	})
+	defer h.root.Dispose()
+	h.commit()
+	scrollID := h.find("scroll").id
+
+	// Unscrolled Dynamic rerun should not spuriously notify OnScroll at zero offset.
+	run.Set(1)
+	h.commit()
+	if h.find("scroll").id != scrollID {
+		t.Fatalf("scroll view ID changed %d -> %d", scrollID, h.find("scroll").id)
+	}
+	if len(heard) != 0 {
+		t.Fatalf("unscrolled rerun called OnScroll: %+v", heard)
+	}
+
+	// Scroll to 1000, then rerun Dynamic: the new OnScroll must hear 1000 with laid-out sizes.
+	h.tree.Dispatch(driver.Event{Kind: driver.EventScroll, ID: scrollID, Point: Point{Y: 1000}})
+	h.commit()
+	heard = heard[:0]
+
+	run.Set(2)
+	h.commit()
+	if h.find("scroll").id != scrollID {
+		t.Fatalf("scroll view ID changed %d -> %d", scrollID, h.find("scroll").id)
+	}
+	if len(heard) != 1 {
+		t.Fatalf("handed-on scroll called OnScroll %d times (%+v), want 1", len(heard), heard)
+	}
+	if got := heard[0]; got.Offset.Y != 1000 || got.Size != (Size{Width: 200, Height: 100}) || got.ContentSize.Height != 2000 || got.Stale {
+		t.Fatalf("handed-on ScrollEvent = %+v, want Offset.Y=1000 Size=200x100 ContentSize.Height=2000 Stale=false", got)
+	}
+	if got := scrollY.GetUntracked(); got != 1000 {
+		t.Fatalf("signal updated by new OnScroll = %v, want 1000", got)
+	}
+
+	// If a fresh platform EventScroll arrives after hand-on before Commit, do not call OnScroll twice or revert.
+	heard = heard[:0]
+	run.Set(3)
+	h.tree.Dispatch(driver.Event{Kind: driver.EventScroll, ID: scrollID, Point: Point{Y: 1250}})
+	h.commit()
+	if len(heard) != 1 || heard[0].Offset.Y != 1250 {
+		t.Fatalf("pre-commit EventScroll after hand-on: heard %+v, want single Y=1250", heard)
+	}
+	if got := scrollY.GetUntracked(); got != 1250 {
+		t.Fatalf("signal after pre-commit EventScroll = %v, want 1250", got)
+	}
+}
+
+func TestDynamicHandedOnScrollBypassesThrottleAndContentOffsetZero(t *testing.T) {
+	var run *Signal[int]
+	var heard []Points
+	h := newHost(t, Size{Width: 200, Height: 200}, func(cx *Scope) Node {
+		run = NewSignal(cx, 0)
+		return View{Children: []Node{Dynamic(func(cx *Scope) Node {
+			run.Get()
+			return Scroll{
+				TestID:              "scroll",
+				ContentOffset:       Point{Y: 50},
+				ScrollEventThrottle: 100 * time.Millisecond,
+				Style:               Style{Width: Pt(200), Height: Pt(100)},
+				OnScroll:            func(e ScrollEvent) { heard = append(heard, e.Offset.Y) },
+				Children:            []Node{View{Style: Style{Height: Pt(2000)}}},
+			}
+		})}}
+	})
+	defer h.root.Dispose()
+	h.commit()
+	scrollID := h.find("scroll").id
+
+	// Platform acknowledges initial ContentOffset and user scrolls to 400.
+	h.tree.Dispatch(driver.Event{Kind: driver.EventScroll, ID: scrollID, Point: Point{Y: 400}, Count: 1})
+	h.commit()
+	heard = heard[:0]
+
+	// Immediate rerun within the 100ms throttle window must still notify the new OnScroll at once.
+	run.Set(1)
+	h.commit()
+	if !slices.Equal(heard, []Points{400}) {
+		t.Fatalf("throttled handed-on scroll heard %v, want [400]", heard)
+	}
+
+	// User scrolls back to 0 even though ContentOffset asks for 50; rerun drops ItemScrollTo(50) and tells OnScroll 0.
+	h.clock.Advance(200 * time.Millisecond)
+	h.tree.Dispatch(driver.Event{Kind: driver.EventScroll, ID: scrollID, Point: Point{Y: 0}, Count: 1})
+	h.commit()
+	heard = heard[:0]
+
+	run.Set(2)
+	h.commit()
+	if !slices.Equal(heard, []Points{0}) {
+		t.Fatalf("handed-on scroll at 0 with ContentOffset 50 heard %v, want [0]", heard)
+	}
+}
+
+func TestDynamicHandedOnScrollSignalReadByDynamicDoesNotLoop(t *testing.T) {
+	var scrollY *Signal[Points]
+	runs := 0
+	scrollCalls := 0
+	h := newHost(t, Size{Width: 200, Height: 200}, func(cx *Scope) Node {
+		scrollY = NewSignal(cx, Points(0))
+		return View{Children: []Node{Dynamic(func(cx *Scope) Node {
+			runs++
+			y := scrollY.Get()
+			return View{Children: []Node{
+				Text{TestID: "pos", Content: string(rune('0' + int(y/100)))},
+				Scroll{
+					TestID:   "scroll",
+					Style:    Style{Width: Pt(200), Height: Pt(100)},
+					OnScroll: func(e ScrollEvent) { scrollCalls++; scrollY.Set(e.Offset.Y) },
+					Children: []Node{View{Style: Style{Height: Pt(2000)}}},
+				},
+			}}
+		})}}
+	})
+	defer h.root.Dispose()
+	h.commit()
+	scrollID := h.find("scroll").id
+
+	h.tree.Dispatch(driver.Event{Kind: driver.EventScroll, ID: scrollID, Point: Point{Y: 500}})
+	h.commit()
+	if runs != 2 {
+		t.Fatalf("Dynamic ran %d times, want 2 (initial + scroll update)", runs)
+	}
+	if scrollCalls != 2 {
+		t.Fatalf("OnScroll ran %d times, want 2 (event + hand-on)", scrollCalls)
+	}
+	if b := h.tree.Commit(); b != nil {
+		t.Fatalf("extra commit after settling handed-on scroll: %v", b.Items)
+	}
+	if runs != 2 {
+		t.Fatalf("Dynamic ran %d times after follow-up commit, want 2", runs)
+	}
+	if scrollCalls != 2 {
+		t.Fatalf("OnScroll ran %d times after follow-up commit, want 2", scrollCalls)
+	}
+	if got := scrollY.GetUntracked(); got != 500 {
+		t.Fatalf("scrollY = %v, want 500", got)
+	}
+}
+
+func TestDynamicHandedOnScrollRebindsOffsetValues(t *testing.T) {
+	var step *Signal[int]
+	var latestVal *AnimatedValue
+	h := newHost(t, Size{Width: 200, Height: 200}, func(cx *Scope) Node {
+		step = NewSignal(cx, 0)
+		return View{Children: []Node{Dynamic(func(cx *Scope) Node {
+			s := step.Get()
+			sc := Scroll{
+				TestID:   "scroll",
+				Style:    Style{Width: Pt(200), Height: Pt(100)},
+				Children: []Node{View{Style: Style{Height: Pt(2000)}}},
+			}
+			if s < 2 {
+				latestVal = NewAnimatedValue(cx, 0)
+				sc.OffsetValues = AnimatedXY{Y: latestVal}
+			} else {
+				latestVal = nil
+			}
+			return sc
+		})}}
+	})
+	defer h.root.Dispose()
+	h.commit()
+	scrollID := h.find("scroll").id
+	h.tree.Dispatch(driver.Event{Kind: driver.EventScroll, ID: scrollID, Point: Point{Y: 300}})
+	h.commit()
+
+	step.Set(1)
+	batch := h.commit()
+	if h.find("scroll").id != scrollID {
+		t.Fatalf("scroll view ID changed %d -> %d", scrollID, h.find("scroll").id)
+	}
+	var boundToKept, boundToOther, setTo300 bool
+	for _, it := range batch.Items {
+		if it.Kind != driver.ItemAnimation {
+			continue
+		}
+		for _, op := range it.Animation() {
+			if op.Kind == driver.AnimBindScroll {
+				if op.View == scrollID && op.Y == latestVal.id {
+					boundToKept = true
+				} else if op.View != scrollID {
+					boundToOther = true
+				}
+			}
+			if op.Kind == driver.AnimSet && op.Node == latestVal.id && op.Value == 300 {
+				setTo300 = true
+			}
+		}
+	}
+	if !boundToKept || boundToOther {
+		t.Fatalf("AnimBindScroll after hand-on: boundToKept=%v boundToOther=%v (scrollID=%d newVal=%d)",
+			boundToKept, boundToOther, scrollID, latestVal.id)
+	}
+	if !setTo300 {
+		t.Fatalf("new OffsetValues AnimatedValue %d was not initialized to preserved offset 300", latestVal.id)
+	}
+
+	// Removing OffsetValues on a later rerun unbinds the kept view.
+	step.Set(2)
+	batch = h.commit()
+	var unbound bool
+	for _, it := range batch.Items {
+		if it.Kind != driver.ItemAnimation {
+			continue
+		}
+		for _, op := range it.Animation() {
+			if op.Kind == driver.AnimBindScroll && op.View == scrollID && op.X == 0 && op.Y == 0 {
+				unbound = true
+			}
+		}
+	}
+	if !unbound {
+		t.Fatalf("removing OffsetValues on handed-on scroll did not unbind view %d", scrollID)
+	}
+}
+
+func TestDynamicHandedOnMultilineInputNotifiesOnScroll(t *testing.T) {
+	var run *Signal[int]
+	var heard []ScrollEvent
+	h := newHost(t, Size{Width: 200, Height: 200}, func(cx *Scope) Node {
+		run = NewSignal(cx, 0)
+		return View{Children: []Node{Dynamic(func(cx *Scope) Node {
+			run.Get()
+			return Input{
+				TestID:       "field",
+				Multiline:    true,
+				DefaultValue: "a\nb\nc\nd\ne\nf\ng\nh\ni\nj",
+				Style:        Style{Width: Pt(200), Height: Pt(60)},
+				OnScroll:     func(e ScrollEvent) { heard = append(heard, e) },
+			}
+		})}}
+	})
+	defer h.root.Dispose()
+	h.commit()
+	id := h.find("field").id
+
+	h.tree.Dispatch(driver.Event{Kind: driver.EventScroll, ID: id, Point: Point{Y: 80}})
+	h.commit()
+	heard = heard[:0]
+
+	run.Set(1)
+	h.commit()
+	if h.find("field").id != id {
+		t.Fatalf("input view ID changed %d -> %d", id, h.find("field").id)
+	}
+	if len(heard) != 1 || heard[0].Offset.Y != 80 || heard[0].Stale {
+		t.Fatalf("handed-on multiline input heard %+v, want single Y=80 Stale=false", heard)
 	}
 }

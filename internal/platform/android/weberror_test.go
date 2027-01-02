@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -166,7 +167,7 @@ func TestWebNodeErrorsJava(t *testing.T) {
 			continue
 		}
 		got, ok := ev.Data.(*driver.WebFailure)
-		if !ok || got == nil || *got != *w.failure {
+		if !ok || !reflect.DeepEqual(got, w.failure) {
 			t.Errorf("event %d: Data=%#v, want %#v", i, ev.Data, w.failure)
 		}
 	}

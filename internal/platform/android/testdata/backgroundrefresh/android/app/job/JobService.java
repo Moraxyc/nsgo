@@ -9,5 +9,6 @@ public abstract class JobService extends Context {
     public final List<Boolean> finished = new ArrayList<>();
     public abstract boolean onStartJob(JobParameters params);
     public abstract boolean onStopJob(JobParameters params);
+    public void onNetworkChanged(JobParameters params) {}
     public final void jobFinished(JobParameters params, boolean wantsReschedule) { finished.add(wantsReschedule); }
 }

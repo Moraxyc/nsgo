@@ -993,6 +993,7 @@ type wglRunner struct {
 	done         chan struct{}
 	emit         func(*driver.GPUEvent)
 	onPresent    func(wglSurfaceFrame) // optional callback when a windowed gpu.View updates its swapchain
+	onLost       func(*wglRunner)      // optional callback when OpenGL runs out of memory so a gpu.View can recover
 	ready        *driver.GPUEvent
 	sourceCtx    context.Context
 	sourceCancel context.CancelFunc
@@ -1006,6 +1007,7 @@ type wglRunner struct {
 	msaa              glgpu.SwapchainMSAA
 	single            bool // whether the device's surface has 1 sample a pixel, whatever cfg asks for
 	cfg               driver.GPUViewConfig
+	generation        uint32
 	width, height     int32
 	lost              bool // whether it reported GPUEventDeviceLost
 }
@@ -1013,8 +1015,15 @@ type wglRunner struct {
 var _ driver.GPUHeadless = (*wglRunner)(nil)
 
 func newWGLRunner(cfg driver.GPUViewConfig, width, height int, emit func(*driver.GPUEvent), onPresent func(wglSurfaceFrame)) (*wglRunner, error) {
+	return newWGLRunnerGen(cfg, 1, width, height, emit, onPresent, nil)
+}
+
+func newWGLRunnerGen(cfg driver.GPUViewConfig, generation uint32, width, height int, emit func(*driver.GPUEvent), onPresent func(wglSurfaceFrame), onLost func(*wglRunner)) (*wglRunner, error) {
 	if err := opengl32.Load(); err != nil {
 		return nil, err
+	}
+	if generation == 0 {
+		generation = 1
 	}
 	if width <= 0 {
 		width = 1
@@ -1028,7 +1037,9 @@ func newWGLRunner(cfg driver.GPUViewConfig, width, height int, emit func(*driver
 		done:         make(chan struct{}),
 		emit:         emit,
 		onPresent:    onPresent,
+		onLost:       onLost,
 		cfg:          cfg,
+		generation:   generation,
 		width:        int32(width),
 		height:       int32(height),
 		sourceCtx:    sctx,
@@ -1128,7 +1139,7 @@ func (r *wglRunner) start() error {
 	}
 	r.api = api
 	renderer := api.glString(glgpu.GLRenderer)
-	if renderer == "" || glgpu.IsSoftwareRenderer(renderer) {
+	if renderer == "" || driver.IsSoftwareGPU(renderer) {
 		return fmt.Errorf("only %q, a software rasterizer, draws OpenGL", renderer)
 	}
 	if !api.SupportsCompute() {
@@ -1161,7 +1172,11 @@ func (r *wglRunner) start() error {
 	}
 	cu := cuda.ForCurrentGL()
 	feat.ImportCUDA = cu != nil
-	r.gl = glgpu.NewContext(api, false, 1, lim, feat)
+	gen := r.generation
+	if gen == 0 {
+		gen = 1
+	}
+	r.gl = glgpu.NewContext(api, false, gen, lim, feat)
 	if cu != nil {
 		r.gl.SetCUDA(cu)
 	}
@@ -1184,7 +1199,7 @@ func (r *wglRunner) start() error {
 	}
 	r.ready = &driver.GPUEvent{
 		Kind:              driver.GPUEventDeviceReady,
-		Generation:        1,
+		Generation:        gen,
 		Width:             int(r.width),
 		Height:            int(r.height),
 		SurfaceFormat:     driver.GPUFormatRGBA8Unorm,
@@ -1298,7 +1313,7 @@ func (r *wglRunner) Ready() *driver.GPUEvent { return r.ready }
 func (r *wglRunner) Resize(width, height uint32) {
 	w, h := int32(max(width, 1)), int32(max(height, 1))
 	r.work <- func() {
-		if w == r.width && h == r.height {
+		if r.lost || (w == r.width && h == r.height) {
 			return
 		}
 		had := r.msaa.FBO() != 0
@@ -1344,7 +1359,7 @@ func (r *wglRunner) Submit(frame driver.GPUFrame) {
 
 func (r *wglRunner) run(frame driver.GPUFrame) {
 	defer completeGPUFrame(frame)
-	if frame.Generation != 0 && frame.Generation != r.gl.Generation() {
+	if r.lost || (frame.Generation != 0 && frame.Generation != r.gl.Generation()) {
 		return
 	}
 	readbacks, errs := r.gl.ExecuteFrameResolved(frame, &r.msaa, r.fbo, r.width, r.height)
@@ -1365,15 +1380,21 @@ func (r *wglRunner) run(frame driver.GPUFrame) {
 		r.presentSwapchain()
 	} else if frame.Present && frame.PresentMode != driver.GPUPresentVSync {
 		// A frame of compute and offscreen passes alone reads nothing back, and nothing else waits for it: no buffer swap, and no display frame paces the loop. Its fence must not complete before the GPU has finished, as that is what bounds an unsynchronized OnFrame loop (#6018).
-		r.api.Finish()
+		if r.api != nil && r.api.finish != 0 {
+			r.api.Finish()
+		}
 	}
 }
 
-// checkMemory reports the device lost once OpenGL ran out of memory.
+// checkMemory reports the device lost once OpenGL ran out of memory and notifies
+// any owning gpuView so it can tear down this context and recover (#5507).
 func (r *wglRunner) checkMemory() {
 	if !r.lost && r.gl.RanOutOfMemory() {
 		r.lost = true
 		r.emit(&driver.GPUEvent{Kind: driver.GPUEventDeviceLost, Generation: r.gl.Generation(), LostReason: driver.GPULostOutOfMemory, Message: "OpenGL ran out of memory"})
+		if r.onLost != nil {
+			r.onLost(r)
+		}
 	}
 }
 
@@ -1384,11 +1405,12 @@ func (r *wglRunner) presentSwapchain() {
 		return
 	}
 	buf := make([]byte, w*h*4)
-	r.api.BindFramebuffer(glgpu.GLReadFramebuffer, r.fbo)
-	r.api.ReadBuffer(glgpu.GLColorAttachment0)
-	r.api.PixelStorei(wglGLPackAlignment, 1)
-	r.api.PixelStorei(wglGLPackRowLength, 0)
-	r.api.ReadPixels(0, 0, r.width, r.height, wglGLBGRA, wglGLUnsignedByte, buf)
+	gl := r.gl.GL()
+	gl.BindFramebuffer(glgpu.GLReadFramebuffer, r.fbo)
+	gl.ReadBuffer(glgpu.GLColorAttachment0)
+	gl.PixelStorei(wglGLPackAlignment, 1)
+	gl.PixelStorei(wglGLPackRowLength, 0)
+	gl.ReadPixels(0, 0, r.width, r.height, wglGLBGRA, wglGLUnsignedByte, buf)
 	// Flip bottom-up OpenGL framebuffer rows to top-down Direct2D bitmap rows.
 	stride := w * 4
 	tmp := make([]byte, stride)
@@ -1406,9 +1428,13 @@ func (r *wglRunner) Wait() {
 	r.sourceWG.Wait()
 	done := make(chan struct{})
 	r.work <- func() {
-		r.api.Finish()
-		for _, batch := range r.gl.DrainTimings(true) {
-			r.emit(&driver.GPUEvent{Kind: driver.GPUEventPassTimings, Generation: r.gl.Generation(), PassTimings: batch})
+		if !r.lost {
+			if r.api != nil && r.api.finish != 0 {
+				r.api.Finish()
+			}
+			for _, batch := range r.gl.DrainTimings(true) {
+				r.emit(&driver.GPUEvent{Kind: driver.GPUEventPassTimings, Generation: r.gl.Generation(), PassTimings: batch})
+			}
 		}
 		close(done)
 	}
@@ -1420,6 +1446,10 @@ func (r *wglRunner) Release() {
 		r.sourceCancel()
 	}
 	r.sourceWG.Wait()
-	close(r.work)
-	<-r.done
+	if r.work != nil {
+		close(r.work)
+	}
+	if r.done != nil {
+		<-r.done
+	}
 }

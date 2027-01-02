@@ -1,7 +1,9 @@
 package editor
 
 import (
+	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/base/editor"
@@ -203,5 +205,75 @@ func TestEditorStylesInlineComposition(t *testing.T) {
 	app.Settle()
 	if got := ref.Value(); got != "var x = 42" {
 		t.Fatalf("value after commit = %q, want %q", got, "var x = 42")
+	}
+}
+
+func TestEditorInDynamic(t *testing.T) {
+	var item *core.Signal[string]
+	var rev *core.Signal[int]
+	makeText := func(prefix string) string {
+		var text strings.Builder
+		for i := range 500 {
+			fmt.Fprintf(&text, "%s-%03d\n", prefix, i)
+		}
+		return text.String()
+	}
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		item = core.NewSignal(cx, "a")
+		rev = core.NewSignal(cx, 0)
+		return core.Dynamic(func(*core.Scope) core.Node {
+			cur := item.Get()
+			rev.Get()
+			return Editor{DefaultValue: makeText(cur), Style: core.Style{Width: core.Pt(300), Height: core.Pt(200)}}
+		})
+	}, nsgotest.Size(400, 400))
+	scrollID := app.Find("id:editor-scroll").ID
+	app.Scroll("id:editor-scroll", 3000)
+	app.Settle()
+
+	visibleLine := func(prefix string) string {
+		var shown []string
+		for i := range 500 {
+			s := fmt.Sprintf("%03d", i)
+			if app.Exists(fmt.Sprintf("text:%s-%s", prefix, s)) {
+				shown = append(shown, s)
+			}
+		}
+		if len(shown) == 0 {
+			return ""
+		}
+		return shown[len(shown)/2]
+	}
+	beforeLine := visibleLine("a")
+	if beforeLine == "" || beforeLine == "000" {
+		t.Fatalf("scrolled editor shows line %q, want a scrolled line past 000", beforeLine)
+	}
+
+	// Switching items hands the scroll view on and must lay out lines in view, not line 0.
+	app.Post(func() { item.Set("b") })
+	app.Settle()
+	afterSwitch := app.Find("id:editor-scroll")
+	if afterSwitch.ID != scrollID {
+		t.Fatalf("scroll view ID changed %d -> %d", scrollID, afterSwitch.ID)
+	}
+	if y := afterSwitch.Offset.Y; y != 0 && app.Exists("text:b-000") {
+		t.Fatalf("after switching item: the view is at %v, but the editor lays out its first lines", y)
+	}
+	if !app.Exists("text:b-" + beforeLine) {
+		t.Fatalf("after switching item: expected line b-%s in view at offset %v", beforeLine, afterSwitch.Offset.Y)
+	}
+
+	// Rerunning the Dynamic for the same item must keep laying out lines in view.
+	app.Post(func() { rev.Set(1) })
+	app.Settle()
+	afterSame := app.Find("id:editor-scroll")
+	if afterSame.ID != scrollID {
+		t.Fatalf("same-item rerun: scroll view ID changed %d -> %d", scrollID, afterSame.ID)
+	}
+	if y := afterSame.Offset.Y; y != 0 && app.Exists("text:b-000") {
+		t.Fatalf("after same-item rerun: the view is at %v, but the editor lays out its first lines", y)
+	}
+	if !app.Exists("text:b-" + beforeLine) {
+		t.Fatalf("after same-item rerun: expected line b-%s in view at offset %v", beforeLine, afterSame.Offset.Y)
 	}
 }

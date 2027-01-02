@@ -5,6 +5,7 @@ version: 0.1.0
 android:
   recording: true
   media_playback: true
+  loopback_cleartext: true
 
 url_schemes: [nsgo-widget]
 

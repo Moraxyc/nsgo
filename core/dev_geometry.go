@@ -9,15 +9,22 @@ import (
 
 type devGeometryState struct {
 	requested      bool
+	persistent     bool
+	leases         int
 	pending        bool
 	cleanup        bool
 	generation     uint64
+	minBirth       uint64
 	birth          map[NodeID]uint64
 	snapshot       driver.GeometrySnapshot
 	onSourceChange func(*Tree)
+	onChange       func()
+	watchers       map[uint64]func()
+	nextWatcher    uint64
+	tickStop       func()
 }
 
-// SetDevGeometrySource connects internal/devtools to the platform's displayed geometry. The engine installs it; observation starts only when bounds are read and ends when the tree goes. Callbacks may arrive on the native thread.
+// SetDevGeometrySource connects DevTools and presentation hit-testing to the platform's displayed geometry. The engine installs it; observation starts only when bounds or presentation hit-tests are read and ends when the last observer stops or the tree goes. Callbacks may arrive on the native thread.
 func (t *Tree) SetDevGeometrySource(watch func(func(driver.GeometrySnapshot))) {
 	state := t.devNative
 	if state != nil && state.requested && t.devSource != nil {
@@ -27,6 +34,10 @@ func (t *Tree) SetDevGeometrySource(watch func(func(driver.GeometrySnapshot))) {
 	if watch != nil {
 		t.devDrawn = nil
 		t.syncDevDrawnFn = nil
+		if state != nil && state.tickStop != nil {
+			state.tickStop()
+			state.tickStop = nil
+		}
 	}
 	if state == nil {
 		return
@@ -60,10 +71,16 @@ func (t *Tree) observeDevGeometry() {
 	if !state.cleanup {
 		state.cleanup = true
 		t.root.addCleanup(func() {
-			if t.devSource != nil {
-				t.devSource(nil)
-				t.devSource = nil
+			if state.tickStop != nil {
+				state.tickStop()
+				state.tickStop = nil
 			}
+			state.watchers = nil
+			if state.requested && t.devSource != nil {
+				t.devSource(nil)
+			}
+			t.devSource = nil
+			state.requested, state.persistent, state.leases, state.pending = false, false, 0, false
 			state.snapshot, state.birth = driver.GeometrySnapshot{}, nil
 		})
 	}
@@ -99,7 +116,13 @@ func (t *Tree) acceptDevGeometry(snapshot driver.GeometrySnapshot) {
 	}
 	same := maps.Equal(app, state.snapshot.Bounds) && maps.Equal(matrices, state.snapshot.Matrices) && maps.Equal(sizes, state.snapshot.Sizes)
 	state.snapshot = driver.GeometrySnapshot{Version: snapshot.Version, Bounds: app, Matrices: matrices, Sizes: sizes}
-	if same || t.highlights == nil {
+	if same {
+		return
+	}
+	if state.onChange != nil {
+		state.onChange()
+	}
+	if t.highlights == nil {
 		return
 	}
 	h := t.highlights
@@ -158,12 +181,14 @@ func (t *Tree) devGeometry() map[NodeID]Bounds { return t.devGeometryFrame().Bou
 
 func (t *Tree) devGeometryFrame() driver.GeometrySnapshot {
 	state := t.devGeometryState()
+	state.persistent = true
 	if !state.requested {
 		state.requested = true
+		birth := max(uint64(1), state.minBirth)
 		state.birth = make(map[NodeID]uint64, len(t.nodes))
 		for _, n := range t.nodes {
 			if n != nil && !n.deleted {
-				state.birth[n.id] = 1
+				state.birth[n.id] = birth
 			}
 		}
 		state.onSourceChange = func(t *Tree) {

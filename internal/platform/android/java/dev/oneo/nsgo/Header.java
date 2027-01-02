@@ -172,8 +172,8 @@ final class Header {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
     }
 
-    /** Whether the header is hidden or transparent. */
-    boolean hidden() { return toolbar.getVisibility() != View.VISIBLE; }
+    /** Whether the header is hidden: configure hides the whole of it, not only its toolbar. */
+    boolean hidden() { return view.getVisibility() != View.VISIBLE; }
     boolean transparent() { return transparent; }
     boolean followsScroll() { return large || (transparent && backgroundOnScroll); }
 

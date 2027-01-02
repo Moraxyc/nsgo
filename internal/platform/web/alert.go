@@ -84,7 +84,11 @@ func (s *surface) showAlert(c *driver.AlertConfig) {
 			"font": "inherit", "font-size": px(14), "padding": px(6) + " " + px(8), "margin-top": "4px", "border-radius": "6px",
 			"border": "1px solid " + line, "background": panel, "color": ink, "box-sizing": "border-box", "width": "100%",
 		})
-		a.input.Set("type", "text")
+		kind := "text"
+		if in.Secure {
+			kind = "password"
+		}
+		a.input.Set("type", kind)
 		a.input.Set("value", in.Value)
 		a.input.Set("placeholder", in.Placeholder)
 		a.input.Call("setAttribute", "aria-label", cmp.Or(in.Placeholder, c.Title))

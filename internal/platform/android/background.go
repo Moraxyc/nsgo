@@ -18,7 +18,16 @@ const backgroundRefreshEnv = "NSGO_BACKGROUND_REFRESH"
 // backgroundProcessingEnv is set to "1" by the runtime where its manifest declares background.processing.
 const backgroundProcessingEnv = "NSGO_BACKGROUND_PROCESSING"
 
-// backgroundCommand is what Go sends BackgroundRefreshService as extBackgroundRefresh's JSON: a schedule or its cancel, a notification to show without a view, or the end of a run.
+// pushEnv is set to "1" by the runtime where its manifest declares android.push.
+const pushEnv = "NSGO_PUSH"
+
+// widgetActionsEnv is set to "1" by the runtime where its manifest declares widgets, whose buttons' presses BackgroundRefreshService runs.
+const widgetActionsEnv = "NSGO_WIDGET_ACTIONS"
+
+// pushListWait bounds the wait for the runtime's list of push distributors.
+const pushListWait = 10 * time.Second
+
+// backgroundCommand is what Go sends BackgroundRefreshService as extBackgroundRefresh's JSON: a schedule or its cancel, a notification to show without a view, or the end of a run, before which a widget button's run says it took the press.
 type backgroundCommand struct {
 	Op string `json:"op"`
 	// Interval is a schedule's period in milliseconds.
@@ -43,6 +52,10 @@ type backgroundCommand struct {
 	Sound   string `json:"sound,omitempty"`
 	Icon    string `json:"icon,omitempty"`
 	Image   string `json:"image,omitempty"`
+	// A push_register's distributor, by its package name, the registration's instance, which a push_unregister names too, and its description.
+	Distributor string `json:"distributor,omitempty"`
+	Instance    string `json:"instance,omitempty"`
+	Description string `json:"description,omitempty"`
 }
 
 // backgroundReport is what BackgroundRefreshService sends Go as msgBackgroundRefresh's JSON: a run to start or stop, or the answer to a schedule or a notify.
@@ -52,6 +65,14 @@ type backgroundReport struct {
 	Run   int64  `json:"run"`
 	Seq   uint64 `json:"seq"`
 	Shown bool   `json:"shown"`
+	// Events are what a push run is for.
+	Events []driver.PushEvent `json:"events"`
+	// Action is the widget button a widget run is for.
+	Action string `json:"action"`
+	// Distributors answers a push_distributors.
+	Distributors []driver.PushDistributor `json:"distributors"`
+	// Registrations answers a push_registrations.
+	Registrations []driver.PushRegistration `json:"registrations"`
 	// Error is a schedule's failure: unavailable where the manifest declares no BackgroundRefreshService, else what the system said; empty once the job is scheduled.
 	Error string `json:"error"`
 }
@@ -94,10 +115,45 @@ func (b *backgroundRefresh) host() *driver.BackgroundRefreshHost {
 		Schedule: b.schedule,
 		Cancel:   func() error { return b.command(backgroundCommand{Op: "cancel"}) },
 		Notify:   b.notify,
-		DataDir:  b.dataDir,
-		Store:    b.store,
-		Secrets:  b.secrets,
+		CloseNotification: func(id string) error {
+			return b.command(backgroundCommand{Op: "close_notification", ID: id})
+		},
+		DataDir: b.dataDir,
+		Store:   b.store,
+		Secrets: b.secrets,
 	}
+}
+
+// pushHost is b as core reaches it for push messages.
+func (b *backgroundRefresh) pushHost() *driver.PushHost {
+	return &driver.PushHost{
+		Run: b.host(),
+		Distributors: func() ([]driver.PushDistributor, error) {
+			ctx, cancel := context.WithTimeout(context.Background(), pushListWait)
+			defer cancel()
+			r, err := b.ask(ctx, backgroundCommand{Op: "push_distributors"})
+			return r.Distributors, pushHostError(err)
+		},
+		Registrations: func() ([]driver.PushRegistration, error) {
+			ctx, cancel := context.WithTimeout(context.Background(), pushListWait)
+			defer cancel()
+			r, err := b.ask(ctx, backgroundCommand{Op: "push_registrations"})
+			return r.Registrations, pushHostError(err)
+		},
+		Register: func(distributor, instance, description string) error {
+			return pushHostError(b.command(backgroundCommand{Op: "push_register", Distributor: distributor, Instance: instance, Description: description}))
+		},
+		Unregister: func(instance string) error {
+			return pushHostError(b.command(backgroundCommand{Op: "push_unregister", Instance: instance}))
+		},
+	}
+}
+
+func pushHostError(err error) error {
+	if errors.Is(err, driver.ErrBackgroundRefreshUnavailable) {
+		return driver.ErrPushUnavailable
+	}
+	return err
 }
 
 // processingHost is b as core reaches it for constrained background processing tasks.
@@ -161,7 +217,7 @@ func (b *backgroundRefresh) scheduleProcessing(opts driver.BackgroundProcessingO
 
 func (b *backgroundRefresh) notify(ctx context.Context, n driver.Notification) (bool, error) {
 	c := backgroundCommand{Op: "notify", ID: n.ID, Title: n.Title, Body: n.Body, Silent: n.Silent,
-		Repeat: int(n.Repeat), Actions: notificationActionsJSON(n.Actions), Sound: n.Sound.File}
+		Repeat: int(n.Repeat), Actions: notificationOptionsJSON(&n), Sound: n.Sound.File}
 	if !n.At.IsZero() {
 		c.At = n.At.UnixMilli()
 	}
@@ -218,7 +274,7 @@ func (b *backgroundRefresh) report(payload []byte) {
 		b.mu.Lock()
 		b.runs[r.Run] = cancel
 		b.mu.Unlock()
-		go b.run(ctx, r.Run, r.Kind)
+		go b.run(ctx, r)
 	case "stop":
 		b.mu.Lock()
 		cancel := b.runs[r.Run]
@@ -226,7 +282,7 @@ func (b *backgroundRefresh) report(payload []byte) {
 		if cancel != nil {
 			cancel()
 		}
-	case "scheduled", "notified":
+	case "scheduled", "notified", "distributors", "registrations":
 		b.mu.Lock()
 		answer := b.answers[r.Seq]
 		delete(b.answers, r.Seq)
@@ -237,15 +293,26 @@ func (b *backgroundRefresh) report(payload []byte) {
 	}
 }
 
-func (b *backgroundRefresh) run(ctx context.Context, id int64, kind string) {
+func (b *backgroundRefresh) run(ctx context.Context, r backgroundReport) {
+	id, kind := r.Run, r.Kind
 	var err error
 	var noHandler bool
 	cancelOp := "cancel"
-	if kind == "processing" {
+	switch kind {
+	case "processing":
 		err = driver.RunBackgroundProcessing(ctx)
 		noHandler = errors.Is(err, driver.ErrNoBackgroundProcessingHandler)
 		cancelOp = "cancel_processing"
-	} else {
+	case "push":
+		err = driver.RunPush(ctx, r.Events)
+		noHandler = errors.Is(err, driver.ErrNoPushHandler)
+		// Its job ends with its events.
+		cancelOp = ""
+	case "widget":
+		err = driver.RunWidgetAction(ctx, r.Action, func() error { return b.command(backgroundCommand{Op: "took", Run: id}) })
+		noHandler = errors.Is(err, driver.ErrNoWidgetActionHandler)
+		cancelOp = ""
+	default:
 		err = driver.RunBackgroundRefresh(ctx)
 		noHandler = errors.Is(err, driver.ErrNoBackgroundRefreshHandler)
 	}
@@ -263,7 +330,7 @@ func (b *backgroundRefresh) run(ctx context.Context, id int64, kind string) {
 	if err := b.command(backgroundCommand{Op: "done", Run: id, OK: err == nil || noHandler}); err != nil {
 		logging.Errorf("nsgo: background %s: %v", kindOrRefresh(kind), err)
 	}
-	if noHandler {
+	if noHandler && cancelOp != "" {
 		if err := b.command(backgroundCommand{Op: cancelOp}); err != nil {
 			logging.Errorf("nsgo: background %s: %v", kindOrRefresh(kind), err)
 		}
@@ -271,8 +338,8 @@ func (b *backgroundRefresh) run(ctx context.Context, id int64, kind string) {
 }
 
 func kindOrRefresh(kind string) string {
-	if kind == "processing" {
-		return "processing"
+	if kind == "processing" || kind == "push" || kind == "widget" {
+		return kind
 	}
 	return "refresh"
 }

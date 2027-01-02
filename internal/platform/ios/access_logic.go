@@ -3,6 +3,7 @@ package ios
 import (
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/desktop/locales"
@@ -54,12 +55,13 @@ func spokenStates(p *driver.ViewProps) []string {
 }
 
 func spokenStatesIn(p *driver.ViewProps, lang string) []string {
+	m := locales.In(lang)
 	var parts []string
 	switch p.Role {
 	case driver.RoleCheckbox, driver.RoleSwitch, driver.RoleRadio, driver.RoleMenuItemCheckbox, driver.RoleMenuItemRadio:
 		switch {
 		case p.Indeterminate:
-			parts = append(parts, "mixed")
+			parts = append(parts, m.StatePartiallyChecked())
 		case p.Checked || p.Selected:
 			parts = append(parts, "1")
 		default:
@@ -67,21 +69,21 @@ func spokenStatesIn(p *driver.ViewProps, lang string) []string {
 		}
 	}
 	if p.Level > 0 && p.Role != driver.RoleHeader {
-		parts = append(parts, fmt.Sprintf("level %d", p.Level))
+		parts = append(parts, m.StateLevel(strconv.Itoa(p.Level)))
 	}
 	if p.Expandable {
 		if p.Expanded {
-			parts = append(parts, "expanded")
+			parts = append(parts, m.StateExpanded())
 		} else {
-			parts = append(parts, "collapsed")
+			parts = append(parts, m.StateCollapsed())
 		}
 	}
 	if cur := locales.CurrentState(lang, p.Current); cur != "" {
 		parts = append(parts, cur)
 	}
-	// UIKit has no trait for it, so it is spoken, as mixed is.
+	// UIKit has no trait for it, so it is spoken, as a partial check is.
 	if p.Invalid {
-		parts = append(parts, "invalid data")
+		parts = append(parts, m.StateInvalid())
 	}
 	return parts
 }

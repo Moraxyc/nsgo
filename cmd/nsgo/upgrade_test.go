@@ -20,6 +20,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/internal/driver"
+	"github.com/nsgo-dev/nsgo/internal/fullmatrix"
 	"github.com/nsgo-dev/nsgo/internal/platform/updatedownload"
 	"github.com/nsgo-dev/nsgo/internal/platform/updatefeed"
 	"github.com/nsgo-dev/nsgo/internal/platform/updates"
@@ -66,6 +67,9 @@ func buildV060Updater(t *testing.T) string {
 	cmd.Dir = filepath.Join("testdata", "v060updater")
 	// The module is its own: no workspace, and v0.6.0 from the module proxy rather than this checkout.
 	cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS="+goFlagsWith("-mod=readonly"), "CGO_ENABLED=0")
+	if _, err := fullmatrix.Inputs(cmd.Dir, cmd.Env, "."); err != nil {
+		t.Fatal(err)
+	}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("building v0.6.0's updater: %v\n%s", err, out)
 	}

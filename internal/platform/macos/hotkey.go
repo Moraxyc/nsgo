@@ -83,10 +83,16 @@ func (s *surface) hotKeys(keys []driver.KeyBinding) {
 		return
 	}
 	signature := uint64(fourCC("nsgo"))
+	system := systemHotKeys()
 	for _, k := range keys {
 		code, mods, ok := carbonKey(k.Key)
 		if !ok {
 			s.hotKeyState(k.ID, driver.HotKeyUnsupported)
+			continue
+		}
+		// Carbon does not see macOS's own shortcuts, such as Spotlight's; CopySymbolicHotKeys lists them and whether they are enabled.
+		if systemHotKeyTaken(system, code, mods) {
+			s.hotKeyState(k.ID, driver.HotKeyTaken)
 			continue
 		}
 		var ref uintptr

@@ -85,27 +85,11 @@ func TestGlobalHotKeysReachTheApp(t *testing.T) {
 		// Registered while the app function runs, the shortcut would belong to the running owner; Run makes temp own it, so disposing temp drops it.
 		temp.Run(func() { temp.RegisterHotKey(dropped, func() { fired <- dropped }) })
 	})
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(app, Options{Title: title, Width: 360, Height: 240, Hidden: true})
-	}()
-	hwnd := waitForWindow(t, title, done)
+	rt := startRunThread(t, app, Options{Title: title, Width: 360, Height: 240, Hidden: true})
+	hwnd := waitForWindow(t, title, rt.done)
+	rt.setHWND(hwnd)
 	// The window has its title as it is created, before Run records it; a sent message returns only once its thread takes messages, by when it has.
 	sendMessage.Call(hwnd, 0, 0, 0)
-	closed := false
-	t.Cleanup(func() {
-		if closed {
-			return
-		}
-		postMessageW.Call(hwnd, wmClose, 0, 0)
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Error("the window did not close")
-		}
-	})
 	waitForRegistered(t, hwnd, 1, 2)
 	waitForHeld(t, kept, true)
 	waitForHeld(t, dropped, true)
@@ -141,8 +125,7 @@ func TestGlobalHotKeysReachTheApp(t *testing.T) {
 
 	postMessageW.Call(hwnd, wmClose, 0, 0)
 	select {
-	case <-done:
-		closed = true
+	case <-rt.done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the window did not close")
 	}
@@ -189,22 +172,10 @@ func TestGlobalHotKeyAnswers(t *testing.T) {
 			again.Run(func() { watch("again", again.RegisterHotKey(held, nil)) })
 		}))
 	})
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(app, Options{Title: title, Width: 360, Height: 240, Hidden: true})
-	}()
-	hwnd := waitForWindow(t, title, done)
+	rt := startRunThread(t, app, Options{Title: title, Width: 360, Height: 240, Hidden: true})
+	hwnd := waitForWindow(t, title, rt.done)
+	rt.setHWND(hwnd)
 	sendMessage.Call(hwnd, 0, 0, 0)
-	t.Cleanup(func() {
-		postMessageW.Call(hwnd, wmClose, 0, 0)
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Error("the window did not close")
-		}
-	})
 	latest := map[string]string{}
 	waitFor := func(want map[string]string) {
 		t.Helper()

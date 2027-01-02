@@ -14,6 +14,20 @@ type MouseScrollMultiplier struct {
 	Precision, Discrete float64
 }
 
+// MouseShiftCapture chooses who takes the mouse while Shift is held and a program captures it: the view, which selects, or the program. MouseShiftCaptureOff is the zero value.
+type MouseShiftCapture uint8
+
+const (
+	// MouseShiftCaptureOff leaves Shift to the view unless the program asks for it with XTSHIFTESCAPE (CSI > 1 s).
+	MouseShiftCaptureOff MouseShiftCapture = iota
+	// MouseShiftCaptureOn sends Shift to the program unless it declines it with XTSHIFTESCAPE (CSI > 0 s).
+	MouseShiftCaptureOn
+	// MouseShiftCaptureNever always leaves Shift to the view.
+	MouseShiftCaptureNever
+	// MouseShiftCaptureAlways always sends Shift to the program.
+	MouseShiftCaptureAlways
+)
+
 func mouseMultiplier(value, fallback float64) float64 {
 	if value <= 0 || math.IsNaN(value) {
 		return fallback
@@ -25,11 +39,36 @@ func (v *view) mouseEnabled() bool {
 	return !v.p.ReadOnly && (v.p.MouseReporting == nil || v.p.MouseReporting())
 }
 
+// mouseBypass reports whether the view or an enclosing menu takes e, which a program capturing the mouse would get otherwise. It is called without the terminal's lock.
 func (v *view) mouseBypass(e core.MouseButtonEvent) bool {
 	if v.p.MouseReportingBypass != nil {
 		return v.p.MouseReportingBypass(e)
 	}
-	return e.Modifiers.Shift
+	// Without a button there is nothing to select, so the program still follows the pointer, as in Ghostty.
+	if !e.Modifiers.Shift || e.Button == core.MouseButtonNone {
+		return false
+	}
+	return !v.capturesShift()
+}
+
+// capturesShift reports whether a program capturing the mouse gets it with Shift held, as Ghostty's mouse-shift-capture decides. It is called without the terminal's lock.
+func (v *view) capturesShift() bool {
+	switch v.p.MouseShiftCapture {
+	case MouseShiftCaptureNever:
+		return false
+	case MouseShiftCaptureAlways:
+		return true
+	}
+	if t := v.t; t != nil {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		if t.term != nil {
+			if capture, set := t.term.MouseShiftCapture(); set {
+				return capture
+			}
+		}
+	}
+	return v.p.MouseShiftCapture == MouseShiftCaptureOn
 }
 
 type wheelTarget uint8
@@ -207,6 +246,7 @@ func (v *view) reportMouse(action vt.MouseAction, button int, mods core.Modifier
 	}
 	cw, ch := max(int(v.cellW*v.ratio), 1), max(int(v.cellH*v.ratio), 1)
 	col, row, px, py := v.cellAt(pos)
+	row = min(row, v.rows-1)
 	x, y := (float32(col)+.5)*float32(cw), (float32(row)+.5)*float32(ch)
 	width, height := v.cols*cw, v.rows*ch
 	if t.term.Mode(vt.Mode(1016)) {
@@ -444,7 +484,7 @@ func (v *view) wheel(e core.WheelEvent) bool {
 	if mode == wheelScrollback {
 		// The view's scroll layer follows the viewport as it redraws.
 		if y != 0 {
-			t.term.ScrollBy(y)
+			v.scrollByLocked(y)
 			t.redraw()
 		}
 		return true
@@ -499,7 +539,8 @@ func (v *view) scrollbackMoves(dy core.Points) bool {
 	case term == nil:
 		return false
 	case dy > 0:
-		return term.Scrollbar().Offset > 0
+		_, past := v.scrollRow()
+		return term.Scrollbar().Offset > 0 || past > 0
 	case dy < 0:
 		return !term.AtBottom()
 	}

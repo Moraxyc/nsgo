@@ -303,8 +303,9 @@ func TestInputMethodCommitAndSinkCandidates(t *testing.T) {
 					rectErr = fmt.Errorf("HideCaret sink unexpectedly enabled continuous spell checking")
 					return
 				}
-				if !objc.Send[bool](e, sel("isAutomaticSpellingCorrectionEnabled")) {
-					rectErr = fmt.Errorf("HideCaret sink with NoAutoCorrect=false disabled automatic spelling correction")
+				correction := sel("isAutomaticSpellingCorrectionEnabled")
+				if got, want := objc.Send[bool](e, correction), objc.Send[bool](objc.ID(apple.Class("NSSpellChecker")), correction); got != want {
+					rectErr = fmt.Errorf("HideCaret sink with NoAutoCorrect=false: automatic spelling correction = %v, want the user's setting %v", got, want)
 					return
 				}
 				e.Send(sel("setMarkedText:selectedRange:replacementRange:"),

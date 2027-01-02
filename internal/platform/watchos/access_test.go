@@ -229,4 +229,7 @@ func TestWatchAccessCurrent(t *testing.T) {
 	if zh.flags&accessElement == 0 || zh.value != "当前步骤" {
 		t.Fatalf("zh-Hans current step = %+v", zh)
 	}
+	if v := watchSpokenValueIn(&driver.ViewProps{Role: driver.RoleButton, Expandable: true, Invalid: true}, "zh-Hans"); v != "已收起，数据无效" {
+		t.Fatalf("zh-Hans collapsed and invalid = %q", v)
+	}
 }

@@ -156,6 +156,7 @@ func (t *Tree) mountGPU(cx *Scope, parent *node, v GPUView) {
 // SetPlatform names the backend surface t mounts on, whose optional features t connects as it needs them, such as its GPU views' frames. Called by internal/engine; never by apps.
 func (t *Tree) SetPlatform(p any) {
 	t.platform = p
+	t.useSurfaceText(p)
 	if t.reconnectGPU != nil {
 		t.reconnectGPU()
 	}

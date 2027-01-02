@@ -71,7 +71,7 @@ nsgo.Run(App, nsgo.WindowTitleBar(core.TitleBarHidden, 40))
 desktop.OpenPanel(cx, desktop.PanelOptions{Width: 600, Height: 400, PointerEvents: desktop.WindowPointerPainted}, Pet)
 ```
 
-`Image.HitTestAlpha` meneruskan penunjuk melalui piksel transparan gambar di macOS dan Windows. Jendela yang tidak menerima penunjuk butuh jalan kembali lain, seperti pintasan atau ikon tray.
+`HitTestAlpha` pada `Image` atau `Video` tanpa kontrol meneruskan penunjuk melalui piksel transparan dan ruang di sekitar gambar yang disesuaikan di macOS, Windows, dan Linux. Jendela yang tidak menerima penunjuk butuh jalan kembali lain, seperti pintasan atau ikon tray.
 
 ## Menjauh dari tangkapan layar
 
@@ -149,7 +149,7 @@ warning := core.Text{ContentFunc: func() string {
 - `desktop.CursorPoint` membaca posisi penunjuk, bahkan di luar aplikasi.
 - `desktop.IdleTime` memberi tahu berapa lama pengguna tidak menyentuh keyboard atau mouse; `desktop.WatchIdle` memberi kabar saat mereka menganggur dan kembali, seperti status "pergi" di aplikasi chat.
 
-Keduanya tidak berfungsi di sebagian besar compositor Wayland, ponsel, atau web.
+Keduanya tidak berfungsi di ponsel atau web. Di sebagian besar compositor Wayland hanya `desktop.WatchIdle` yang berfungsi: periksa `desktop.CanWatchIdle` dan `desktop.CanReadIdleTime`.
 
 ## Layar penuh
 
@@ -158,3 +158,15 @@ Keduanya tidak berfungsi di sebagian besar compositor Wayland, ponsel, atau web.
 ## Layar
 
 `cx.Env().Display()` menjelaskan layar jendela dan `cx.Env().Displays()` mendaftar semuanya, dengan refresh rate dan dukungan HDR.
+
+View GPU dapat meminta permukaan HDR dengan `gpu.ViewProps.ColorSpace`. Dalam `gpu.ColorSpaceExtendedLinearSRGB`, 1.0 adalah putih SDR di platform Apple, tetapi 80 nit di layar Windows dalam mode HDR. Karena itu, kalikan warna linear yang 1.0-nya putih SDR, seperti warna antarmuka, dengan `SurfaceSDRWhiteScale`:
+
+```go
+OnFrame: func(f *gpu.Frame) {
+	// The fragment shader multiplies its linear output by this uniform.
+	uniforms.SDRWhite = f.Device().SurfaceSDRWhiteScale()
+	draw(f, uniforms)
+},
+```
+
+Nilainya mengikuti pengaturan kecerahan SDR, pengaktifan HDR, dan perpindahan jendela antarlayar. View dengan `OnDemand` lalu menggambar satu frame; view yang menggambar tanpa `OnFrame` menggambar ulang di `OnSDRWhiteScaleChange`. Nilainya 1 di semua ruang warna lain, termasuk sRGB yang dipakai saat HDR tidak tersedia (`Device.SurfaceColorSpace`).

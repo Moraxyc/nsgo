@@ -165,8 +165,9 @@ func (v *view) contentNodeInfo() apple.ContentNodeInfo {
 	zooms := v.sc != nil && (v.zooms() || v.sc.zoom != 1)
 	blocksEvict := v.transformBlocksClip() || zooms
 	var at driver.Point
+	var zoom float64
 	if v.sc != nil {
-		at = v.sc.at
+		at, zoom = v.sc.at, v.sc.zoom
 	}
 	return apple.ContentNodeInfo{
 		Alive:       s != nil && int(v.id) < len(s.views) && s.views[v.id] == v,
@@ -177,6 +178,7 @@ func (v *view) contentNodeInfo() apple.ContentNodeInfo {
 		Clip:        vs.Clip,
 		Scroll:      v.sc != nil,
 		ScrollAt:    at,
+		Zoom:        zoom,
 		BlocksClip:  blocksEvict || v.viewProps().BeyondWindow || overlayPanelOf(v) != nil,
 		BlocksEvict: blocksEvict,
 	}

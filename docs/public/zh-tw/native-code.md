@@ -14,7 +14,8 @@ order: 58
 | Linux | purego | 在 `nsgo-natives.yaml` 中宣告的 `.so` | `GtkWidget` |
 | Android | 經由 Java 類 | [`android.classes`](building/configuration.md#android-原生類) 中的 Java | `View` 類 |
 | Web | `syscall/js`；頁面的宿主模組 | 宿主模組匯入的 JavaScript | DOM 元素 |
-| HarmonyOS、watchOS、小程式、終端機 | 只有純 Go | — | — |
+| 終端機 | 純 Go | — | `core.TerminalRenderer` |
+| HarmonyOS、watchOS、小程式 | 只有純 Go | — | — |
 
 這些都做不到的事，比如特殊的清單條目，就把應用程式放進[你自己的原生專案](#應用程式外層的原生專案)。
 
@@ -38,7 +39,7 @@ core.Native{
 }
 ```
 
-自身控制項會取得鍵盤焦點的元件（如文字欄位）實作 `core.NativeFocuser`。設定 `Focusable` 後，Tab 會到達該元素，`Focus` 收到 `core.NativeFocusForward`、`NativeFocusBackward` 或 `NativeFocusProgrammatic`，並回傳是否把焦點交給了自己的控制項。焦點離開元件的視圖前，元素一直保持 `OnFocus`，離開時執行 `Blur`；首尾控制項用 `NativeContext.FocusNext` 和 `FocusPrevious` 把焦點交出去。目前由 macOS、Windows、Linux、iOS 和 Android 路由。
+自身控制項會取得鍵盤焦點的元件（如文字欄位）實作 `core.NativeFocuser`。設定 `Focusable` 後，Tab 會到達該元素，`Focus` 收到 `core.NativeFocusForward`、`NativeFocusBackward` 或 `NativeFocusProgrammatic`，並回傳是否把焦點交給了自己的控制項。焦點離開元件的視圖前，元素一直保持 `OnFocus`，離開時執行 `Blur`；首尾控制項用 `NativeContext.FocusNext` 和 `FocusPrevious` 把焦點交出去。macOS、Windows、Linux、iOS、Android、Web 和終端機支援此路由。tvOS 由 UIKit 的遙控器焦點引擎（`UIFocusSystem`）而非 Tab 順序移動焦點，因此 `NativeFocuser` 和 `FocusNext`/`FocusPrevious` 不會在 tvOS 上執行：設定 `Focusable` 可讓遙控器直接聚焦元素本身，若要讓元件自己的 UIKit 子視圖直接接收遙控器焦點則不要設定 `Focusable`。HarmonyOS、watchOS 和小程式不託管自訂原生元件，也不路由 `NativeFocuser`。
 
 ### 視窗控制代碼
 
@@ -173,9 +174,13 @@ android:
 el := js.Global().Get("document").Call("createElement", "input")
 ```
 
-### 鴻蒙、watchOS、小程式和終端機
+### 終端機
 
-只能用純 Go：這些目標不接受原生元件或程式庫。
+在 `nsgotui` 建置標籤下以 `nsgo.Component` 註冊終端機元件。在元件上實作 `core.TerminalRenderer`（或由 `View` 回傳），以 `Set` 和 `Write` 向 `*core.TerminalGrid` 繪製儲存格；`nsgo/` 下的名稱為保留名稱。實作 `core.NativeFocuser` 並設定 `Focusable` 即可參與 Tab 焦點並透過 `NativeContext.FocusNext` 和 `FocusPrevious` 交出焦點。
+
+### 鴻蒙、watchOS 和小程式
+
+只能用純 Go：這些目標不接受自訂原生元件或程式庫，因此不適用 `core.NativeFocuser` 和 `NativeContext.FocusNext`/`FocusPrevious`（小程式會透過 `Native.OnError` 回報 `errors.ErrUnsupported`，HarmonyOS 的預建 ArkTS 宿主僅繪製內建 `core.TabBar`）。
 
 ## 應用程式外層的原生專案
 

@@ -73,7 +73,7 @@ core.Text{Spans: []core.Span{
 
 Metin, `NoFontScaling` ayarlanmadıkça kullanıcının metin boyutunu izler; `MaxFontSizeMultiplier` onu sınırlar.
 
-`FontSmoothing: core.FontSmoothingAntialiased` ya da `antialiased` sınıfı, CSS'in `-webkit-font-smoothing: antialiased` gibi, macOS'ta ve web'de gri tonlamalı kenar yumuşatmayla daha ince glifler çizer, ancak macOS'taki giriş alanları sistemin çizimini korur; metin bunu miras alır ve `FontSmoothingAuto` (`subpixel-antialiased`) platformun çizimine döner.
+`FontSmoothing: core.FontSmoothingAntialiased` ya da `antialiased` sınıfı, CSS'in `-webkit-font-smoothing: antialiased` gibi, macOS'ta (giriş alanları dahil) ve web'de gri tonlamalı kenar yumuşatmayla daha ince glifler çizer; metin ve giriş alanları bunu miras alır ve `FontSmoothingAuto` (`subpixel-antialiased`) platformun çizimine döner.
 
 ## Seçim
 

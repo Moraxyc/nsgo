@@ -14,7 +14,8 @@ Antes de escrever código de plataforma, confira os [serviços da plataforma](se
 | Linux | purego | Uma `.so` em `nsgo-natives.yaml` | Um `GtkWidget` |
 | Android | Por uma classe Java | Java em [`android.classes`](building/configuration.md#classes-nativas-do-android) | Uma classe `View` |
 | Web | `syscall/js`; o módulo host da página | JavaScript que o módulo host importa | Um elemento DOM |
-| HarmonyOS, watchOS, miniprogramas, terminal | Só Go puro | — | — |
+| Terminal | Go puro | — | Um `core.TerminalRenderer` |
+| HarmonyOS, watchOS, miniprogramas | Só Go puro | — | — |
 
 Para o que nada disso consegue, como uma entrada incomum de manifesto, coloque o app em um [projeto nativo seu](#um-projeto-nativo-em-volta-do-app).
 
@@ -38,7 +39,7 @@ core.Native{
 }
 ```
 
-Um componente cujos próprios controles recebem o foco do teclado, como um campo de texto, implementa `core.NativeFocuser`. Com `Focusable`, o Tab chega ao elemento, e `Focus` recebe `core.NativeFocusForward`, `NativeFocusBackward` ou `NativeFocusProgrammatic` e informa se focou um controle próprio. O elemento mantém `OnFocus` até o foco sair das views do componente, quando `Blur` é executado; o primeiro e o último controles passam o foco com `NativeContext.FocusNext` e `FocusPrevious`. Por enquanto, macOS, Windows, Linux, iOS e Android fazem esse roteamento.
+Um componente cujos próprios controles recebem o foco do teclado, como um campo de texto, implementa `core.NativeFocuser`. Com `Focusable`, o Tab chega ao elemento, e `Focus` recebe `core.NativeFocusForward`, `NativeFocusBackward` ou `NativeFocusProgrammatic` e informa se focou um controle próprio. O elemento mantém `OnFocus` até o foco sair das views do componente, quando `Blur` é executado; o primeiro e o último controles passam o foco com `NativeContext.FocusNext` e `FocusPrevious`. macOS, Windows, Linux, iOS, Android, a web e terminais fazem esse roteamento. O tvOS deixa a movimentação do foco para o motor de foco do controle remoto do UIKit (`UIFocusSystem`) em vez de uma ordem de Tab, portanto `NativeFocuser` e `FocusNext`/`FocusPrevious` não executam lá: defina `Focusable` para que o controle remoto foque o próprio elemento, ou deixe sem definir quando as subviews UIKit do componente precisarem receber o foco remoto diretamente. HarmonyOS, watchOS e miniprogramas não hospedam componentes nativos personalizados e não roteiam `NativeFocuser`.
 
 ### O handle de uma janela
 
@@ -173,9 +174,13 @@ Veja o [exemplo nativo de Android](https://github.com/nsgo-dev/nsgo/tree/main/ex
 el := js.Global().Get("document").Call("createElement", "input")
 ```
 
-### HarmonyOS, watchOS, miniprogramas e terminal
+### Terminal
 
-Só Go puro: esses alvos não aceitam componentes nem bibliotecas nativas.
+Registre um componente de terminal com `nsgo.Component` sob a tag de build `nsgotui`. Implemente `core.TerminalRenderer` no componente (ou retorne um em `View`) para desenhar células em `*core.TerminalGrid` com `Set` e `Write`; nomes sob `nsgo/` são reservados. Implemente `core.NativeFocuser` e defina `Focusable` para participar do foco por Tab e passar o foco com `NativeContext.FocusNext` e `FocusPrevious`.
+
+### HarmonyOS, watchOS e miniprogramas
+
+Só Go puro: esses alvos não aceitam componentes nativos personalizados nem bibliotecas, logo `core.NativeFocuser` e `NativeContext.FocusNext`/`FocusPrevious` não se aplicam (miniprogramas relatam `errors.ErrUnsupported` em `Native.OnError`, e o host ArkTS pré-compilado do HarmonyOS renderiza apenas o `core.TabBar` integrado).
 
 ## Um projeto nativo em volta do app
 

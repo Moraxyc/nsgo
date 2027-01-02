@@ -57,6 +57,7 @@ func TestWebHostChannel(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
+	keyOnNSGo(t, "js/wasm")
 	p, err := load("../../examples/embedded")
 	if err != nil {
 		t.Fatal(err)
@@ -239,6 +240,7 @@ func TestWebDevClientKeepsItsToken(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
+	keyOnNSGo(t, "js/wasm")
 	p, err := load("../../examples/hello")
 	if err != nil {
 		t.Fatal(err)

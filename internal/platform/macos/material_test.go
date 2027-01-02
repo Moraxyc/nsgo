@@ -309,43 +309,55 @@ func backdropColorFiltersChangeWhatIsBehind(t *testing.T) {
 	defer v.setBackdrop(&driver.ViewStyle{})
 	window.Send(sel("orderFrontRegardless"))
 
-	// shown applies filters and returns the colors composited behind the plain left half and the filtered right half, ok false when WindowServer gives no picture of the window.
-	shown := func(m driver.BackdropMaterial, filters ...driver.Filter) (left, right color.RGBA, ok bool) {
+	// shown applies filters and returns the colors composited behind the plain left half and the filtered right half once they are as want has them, or after ten seconds: a loaded machine can take more than one to composite a change. ok is false when WindowServer gives no picture of the window.
+	shown := func(want func(left, right color.RGBA) bool, m driver.BackdropMaterial, filters ...driver.Filter) (left, right color.RGBA, ok bool) {
 		vs := driver.ViewStyle{Opacity: 1, Material: m, Effects: &driver.Effects{BackdropFilters: filters}}
 		v.style = &vs
 		v.setBackdrop(&vs)
 		v.styleLayer(&vs, 0)
-		for range 20 {
-			objc.ID(apple.Class("NSRunLoop")).Send(sel("mainRunLoop")).Send(sel("runUntilDate:"), objc.ID(apple.Class("NSDate")).Send(sel("dateWithTimeIntervalSinceNow:"), 0.05))
+		for deadline := time.Now().Add(10 * time.Second); ; {
+			objc.ID(apple.Class("NSRunLoop")).Send(sel("mainRunLoop")).Send(sel("runUntilDate:"), objc.ID(apple.Class("NSDate")).Send(sel("dateWithTimeIntervalSinceNow:"), 0.25))
+			img := captureView(root)
+			if img == nil {
+				return left, right, false
+			}
+			b := img.Bounds()
+			at := func(fx float64) color.RGBA {
+				return color.RGBAModel.Convert(img.At(b.Min.X+int(fx*float64(b.Dx())), b.Min.Y+b.Dy()/2)).(color.RGBA)
+			}
+			if left, right = at(0.25), at(0.75); want(left, right) || time.Now().After(deadline) {
+				return left, right, true
+			}
 		}
-		img := captureView(root)
-		if img == nil {
-			return left, right, false
-		}
-		b := img.Bounds()
-		at := func(fx float64) color.RGBA {
-			return color.RGBAModel.Convert(img.At(b.Min.X+int(fx*float64(b.Dx())), b.Min.Y+b.Dy()/2)).(color.RGBA)
-		}
-		return at(0.25), at(0.75), true
+	}
+	darker := func(left, right color.RGBA) bool {
+		return int(right.R) <= int(left.R)*3/4 && int(right.R)-int(right.G) >= 30
+	}
+	cyan := func(_, right color.RGBA) bool { return right.R <= 100 && right.G >= 150 && right.B >= 150 }
+	grey := func(_, right color.RGBA) bool {
+		return absDiff(right.R, right.G) <= 30 && absDiff(right.G, right.B) <= 30
+	}
+	same := func(left, right color.RGBA) bool {
+		return absDiff(left.R, right.R) <= 10 && absDiff(left.G, right.G) <= 10
 	}
 
-	left, right, ok := shown(driver.BackdropUltraThin, driver.Filter{Kind: driver.FilterBrightness, Amount: 0.5})
+	left, right, ok := shown(darker, driver.BackdropUltraThin, driver.Filter{Kind: driver.FilterBrightness, Amount: 0.5})
 	if !ok {
 		t.Skip("WindowServer gives no picture of the window here, so the composited pixels are not checked")
 	}
-	if v.backdropLayer == 0 || int(right.R) > int(left.R)*3/4 || right.R < 40 {
+	if v.backdropLayer == 0 || !darker(left, right) {
 		t.Errorf("brightness(0.5) over red shows %v beside the red %v, want a darker red", right, left)
 	}
-	if _, right, _ := shown(driver.BackdropUltraThin, driver.Filter{Kind: driver.FilterInvert, Amount: 1}); right.R > 100 || right.G < 150 || right.B < 150 {
+	if left, right, _ := shown(cyan, driver.BackdropUltraThin, driver.Filter{Kind: driver.FilterInvert, Amount: 1}); !cyan(left, right) {
 		t.Errorf("invert(1) over red shows %v, want cyan", right)
 	}
-	if _, right, _ := shown(driver.BackdropUltraThin, driver.Filter{Kind: driver.FilterBlur, Amount: 8}, driver.Filter{Kind: driver.FilterSaturate, Amount: 0}); absDiff(right.R, right.G) > 30 || absDiff(right.G, right.B) > 30 {
+	if left, right, _ := shown(grey, driver.BackdropUltraThin, driver.Filter{Kind: driver.FilterBlur, Amount: 8}, driver.Filter{Kind: driver.FilterSaturate, Amount: 0}); !grey(left, right) {
 		t.Errorf("blur(8) saturate(0) over red shows %v, want a grey", right)
 	}
-	if _, right, _ := shown(driver.BackdropThin, driver.Filter{Kind: driver.FilterBrightness, Amount: 0.5}); !objc.Send[bool](v.backdrop, sel("isKindOfClass:"), classOverlay) || int(right.R) > int(left.R)*3/4 {
+	if left, right, _ := shown(darker, driver.BackdropThin, driver.Filter{Kind: driver.FilterBrightness, Amount: 0.5}); !objc.Send[bool](v.backdrop, sel("isKindOfClass:"), classOverlay) || !darker(left, right) {
 		t.Errorf("brightness(0.5) with a named material shows %v in %v, want the darker red of a CABackdropLayer", right, v.backdrop)
 	}
-	if left, right, _ := shown(driver.BackdropUltraThin); v.backdrop != 0 || absDiff(left.R, right.R) > 10 || absDiff(left.G, right.G) > 10 {
+	if left, right, _ := shown(same, driver.BackdropUltraThin); v.backdrop != 0 || !same(left, right) {
 		t.Errorf("with no backdrop filters the right half shows %v beside %v, want the same red (backdrop %v)", right, left, v.backdrop)
 	}
 }

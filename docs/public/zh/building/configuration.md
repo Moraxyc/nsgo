@@ -125,6 +125,7 @@ build_number: 1         # CFBundleVersion 和 Android 的 versionCode；省略�
 # copyright: © 2026 Example  # Windows 可执行文件的详细信息和安装程序，以及 macOS 的“关于”面板
 # appearance: dark      # 无论系统设置如何，都使用 light 或 dark
 # single_instance: strict  # 用于两个进程绝不能共用的数据：开发构建也会获取单实例锁，已有副本运行时直接退出；拿不到锁时应用不会启动；nsgo dev 重新加载时先停止旧进程再启动新进程
+# resources: [resources, ../shared/resources]  # 要打包的目录，取代默认的 resources/（files.md#内置资源）
 # i18n: { dir: locales, source: en, coverage: warn }  # coverage: off 关闭依赖文案的翻译覆盖率警告
 icon:
   apple: assets/AppIcon.icon  # macOS、iOS 和 watchOS，或仅用于 macOS 的 .icns
@@ -163,7 +164,8 @@ build:
 # apple: { orientations: [portrait, landscape_left] }  # 全屏 App 在 iPad 上支持的方向
 # apple: { multiple_scenes: true }  # 允许在 iPad 上打开 App 的多个窗口，每个窗口显示主视图并有各自的状态
 # apple: { info: { UIBackgroundModes: [audio] } }  # iOS 画中画的后台播放模式
-# android: { permissions: [REQUEST_INSTALL_PACKAGES] }  # 运行时所需之外的清单权限
+# android: { permissions: [CAMERA] }  # 运行时所需之外的清单权限
+# android: { direct_permissions: [REQUEST_INSTALL_PACKAGES] }  # 商店版（-channel store）以外的构建才申请的权限
 # android: { recording: true }  # microphone.RecordWAV 录音所用的麦克风服务，连同 RECORD_AUDIO、前台服务权限和 POST_NOTIFICATIONS；从 Android 13 起 RecordWAV 会一并申请后者以显示录音通知，用户拒绝时照常录音
 # android: { background_downloads: true }  # cx.Download 使用的 dataSync 前台服务
 # android: { data_sync: true }  # mobile.StartDataSync 使用的通用 dataSync 前台服务
@@ -181,6 +183,7 @@ build:
 # windows: { portable: true }  # 另外单独发布可执行文件，它在用户放置的位置自行更新；包里不能有其他文件
 # linux: { maintainer: "Jane Doe <jane@example.com>" }  # Linux 软件包的维护者，省略时为应用名
 # linux: { categories: [Office, Dictionary] }  # 应用桌面入口的 freedesktop 菜单分类，至少有一个 Office、Utility、Game 这样的主分类，否则菜单把它归到“其他”；自定义分类以 X- 开头
+# linux: { desktop: { DBusActivatable: "true", Implements: org.freedesktop.Terminal1, X-TerminalArgExec: "-e" } }  # 写进各种 Linux 软件包 .desktop 文件的额外 freedesktop 键；NSGo 自己管理的键会被拒绝，没有 D-Bus 服务的包不写 D-Bus 激活：见安装程序
 # linux: { depends: { deb: [gstreamer1.0-plugins-good], arch: [gst-plugins-good] }, recommends: { deb: [gstreamer1.0-libav], arch: ["gst-libav: H.264 and AAC video"] } }  # .deb 和 Arch 软件包在 GTK 4 和 WebKitGTK 6 之外还依赖和推荐的包，按 dpkg 或 pacman 的写法填写
 # release: { github: me/hello }  # 安装脚本和自动更新从其 Releases 安装的 GitHub 仓库，省略时取 Git 远程 origin 的；tag_prefix 默认为 v
 # updates: { key: <公钥> }  # 应用按平台和渠道更新的方式，见“自动更新”

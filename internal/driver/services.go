@@ -61,6 +61,9 @@ var UpdateDownload func(context.Context, Update, string, func(UpdateDownloadProg
 // ErrUpdateGone is what UpdateDownload fails with once every source of the package answered 404 or 410, as when a later release replaced it.
 var ErrUpdateGone = errors.New("updater: the update's package is gone from every source")
 
+// PackagedIcon, which the desktop backends set, reads the icon that the running app was packaged with, as a PNG of at least 128 pixels where the package has one, for the update window. It returns nil for an app without one. It may take a while, and never runs on the main thread.
+var PackagedIcon func() []byte
+
 // UpdateGet is one GET of an update manifest or package through the app's own HTTP client (updater/updatehttp): it sends header, follows no redirect, writes the body of a 200 or 206 answer to body while reporting progress, and returns the status and headers, a redirect's Location among them.
 type UpdateGet func(ctx context.Context, url string, header map[string][]string, body io.Writer, progress func(loaded, total int64)) (status int, respHeader map[string][]string, err error)
 
@@ -108,7 +111,7 @@ type AlertConfig struct {
 	// Cancelable lets Escape, back and a press outside close it without
 	// an action, answered with -1.
 	Cancelable bool
-	// Input is a text field in an alert, never an action sheet, focused as it shows: the system's own on macOS, iOS, tvOS, Android and the web, whose EventAlert carries its text in Text, with Finished; elsewhere the alert shows without it, answered without Finished, and Value stays as it was.
+	// Input is a text field in an alert, never an action sheet, focused as it shows: the platform's own, whose EventAlert carries its text in Text, with Finished. Mini programs omit the field for Secure inputs and action sheets of more than two actions, and HarmonyOS shows the alert without it, answering without Finished so Value stays as it was.
 	Input *AlertInput
 	// ID numbers the alert; the engine sets it.
 	ID uint32
@@ -130,6 +133,11 @@ type AlertInput struct {
 	// Required disables every action but the cancel ones while the field
 	// is empty.
 	Required bool
+	// Secure hides the text, for passwords, as core.Input's Masked does: it
+	// shows bullets, is never copied or cut, and assistive technology and the
+	// keyboard's suggestions leave it alone. A platform that cannot hide it
+	// shows the alert without its field.
+	Secure bool
 }
 
 // AlertAction is one button of an alert.
@@ -148,6 +156,21 @@ const (
 	// AlertDestructive is drawn as dangerous.
 	AlertDestructive
 )
+
+// AlertReturn is the action Return chooses from the field of alert a: the last default one, or -1.
+func AlertReturn(a *AlertConfig) int {
+	for i, act := range slices.Backward(a.Actions) {
+		if act.Role == AlertDefault {
+			return i
+		}
+	}
+	return -1
+}
+
+// AlertDisabled reports whether the action at index of alert a cannot be chosen while its field holds text: any but the cancel ones while a required field is empty.
+func AlertDisabled(a *AlertConfig, index int, text string) bool {
+	return a.Input != nil && a.Input.Required && text == "" && index >= 0 && index < len(a.Actions) && a.Actions[index].Role != AlertCancel
+}
 
 // TitleBarStyle is whether the system draws the window's title bar.
 type TitleBarStyle uint8
@@ -459,8 +482,8 @@ type WindowFrame struct {
 	X, Y          Points
 	Move          bool
 	Width, Height Points
-	// Animated eases frames of visible panels on macOS and Windows, unless
-	// reduced motion is on. Other macOS windows use AppKit's resize animation.
+	// Animated eases frames of visible desktop panels, unless reduced motion is
+	// on; a Wayland toplevel eases its size alone. Other macOS windows use AppKit's resize animation.
 	Animated bool
 }
 
@@ -864,7 +887,7 @@ func (r MenuRole) HoldsMenu() bool {
 	return r == MenuServices || r == MenuWindowMenu || r == MenuHelpMenu
 }
 
-// MenuIcon is an icon shown beside a native menu item on macOS, Windows and Linux. Data holds encoded image bytes (PNG, JPEG, GIF, WebP or SVG), as TrayConfig.Icon takes; Source holds any ImageSource (asset, file or data URI, bytes or Pixels); SVG holds a parsed vector icon such as lucide.Folder(). When more than one is set, SVG takes precedence over Data, and Data over Source. Template draws a monochrome icon in the menu's text color, adapting to light and dark appearance (and selection on macOS); a monochrome SVG icon is treated as a template by default.
+// MenuIcon is an icon shown beside a native menu item on macOS, Windows, Linux, iOS and Android 10 and later. Data holds encoded image bytes (PNG, JPEG, GIF, WebP or SVG), as TrayConfig.Icon takes; Source holds any ImageSource (asset, file or data URI, bytes or Pixels); SVG holds a parsed vector icon such as lucide.Folder(). When more than one is set, SVG takes precedence over Data, and Data over Source. Template draws a monochrome icon in the menu's text color, adapting to light and dark appearance (and selection on macOS); a monochrome SVG icon is treated as a template by default.
 type MenuIcon struct {
 	// Data is encoded image bytes (PNG, JPEG, GIF, WebP or SVG).
 	Data []byte
@@ -947,8 +970,10 @@ type MenuEntry struct {
 	Checkable bool
 	Checked   bool
 	Radio     bool
-	Separator bool
-	Items     []MenuEntry
+	// Destructive marks an item that deletes, on iOS.
+	Destructive bool
+	Separator   bool
+	Items       []MenuEntry
 	// NotInText leaves the shortcut to a text input or a web view with
 	// the keyboard focus: the key goes to it rather than choosing the
 	// item.
@@ -1018,6 +1043,15 @@ type StorageBackend interface {
 	// Write keeps change. It is called in order, on the goroutine of the
 	// graph that made the change; a backend that blocks writes elsewhere.
 	Write(change StorageChange)
+}
+
+// StorageBackendWithChanges reports changes others make to the entries, such
+// as other tabs of a web app. core.StorageBackendWithChanges, which the engine
+// adapts it to, has the contract.
+type StorageBackendWithChanges interface {
+	StorageBackend
+	Watch(changed func(keys ...string))
+	Read(key string) (value string, ok bool, err error)
 }
 
 // StorageBackendWithErrors acknowledges a change only after it is kept.

@@ -66,9 +66,11 @@ Dragging is a shortcut: offer a menu item or button for the same action. Test it
 
 Files dropped from other apps arrive through `OnFileDrop`. `core.FileFromURL` opens the URL of a file as a `core.File`, and on desktops `core.DirectoryFromURL` that of a folder as a `core.Directory`, which reads as a picked one does.
 
+On iOS and Android, where apps share the screen in split view, each file is a copy in the app's cache: it stays readable after the drop, and the app moves what it keeps and deletes the rest. What the other app does not let it read is left out.
+
 ## Files out of the app
 
-On desktops, `Desktop.DragFiles` lets a view drag files to Finder, Explorer, mail or any app that takes files:
+`Desktop.DragFiles` lets a view drag files to Finder, Explorer, Files, mail or any app that takes files:
 
 ```go
 core.View{
@@ -83,7 +85,22 @@ core.View{
 
 - The other app copies the files; `DragFilesMove` lets it move them.
 - `OnDragFilesEnd` reports `core.DragCopied`, `DragMoved`, `DragLinked` or `DragCancelled`.
-- Phones and the web ignore it.
+- On iOS and Android the drag starts once the view is held, and the other app always copies.
+- On Android, folders and files outside the app's own storage are left out.
+- On the web, `DragFiles` returns URLs: absolute, `asset:` or the `blob:` URLs `OnFileDrop` gives. Only Chromium browsers on Windows and macOS save a file dropped outside the page, and only the first.
+
+On macOS, Windows, Linux, iOS and Android the files need not be on the device yet: `Desktop.LoadDragFile` writes one when the other app asks for it.
+
+```go
+core.View{
+	Desktop: core.DesktopViewProps{
+		DragFiles:    func() []string { return []string{filepath.Join(cacheDir, doc.Name)} },
+		LoadDragFile: func(ctx context.Context, path string) error { return download(ctx, doc, path) },
+	},
+}
+```
+
+It runs on its own goroutine, may outlive the view, and an error leaves the file out. On Linux, there is no portable X11/Wayland file-promise protocol (`XdndDirectSave0` is X11-only and single-file, and the file transfer portal takes pre-opened file descriptors), so `LoadDragFile` runs when a destination requests `text/uri-list`; file managers that preload URIs while hovering (such as GNOME Files) may call it before the drop.
 
 Test it with `app.DragFilesOut("id:recording", core.DragCopied)`.
 
@@ -135,7 +152,7 @@ core.View{
 }
 ```
 
-- `desktop.StartDrag` returns a `*desktop.DragSession` with `ID()` and `Cancel()`, and fails with `desktop.ErrDragUnsupported` on unsupported targets (mobile, web, simulated environments, and non-windowed scopes) or `desktop.ErrDragInvalid` when `Type` is empty. Check availability ahead of time with `desktop.CanStartDrag(cx)`.
+- `desktop.StartDrag` returns a `*desktop.DragSession` with `ID()` and `Cancel()`, and fails with `desktop.ErrDragUnsupported` on unsupported targets (mobile, web, simulated environments, and non-windowed scopes) or `desktop.ErrDragInvalid` when `Type` is empty. Phones and browsers let no app start a system drag from its own gesture, and an app has one window there: use `View.DragValue`. Check availability ahead of time with `desktop.CanStartDrag(cx)`.
 - `DragOptions.OnEnd` belongs to the session, not the source view: it runs once even when a drop deletes the source view or closes its window. `DragResult` carries both `Operation` (`DragMoved`, `DragCopied`, `DragLinked`, or `DragCancelled`) and `Reason` (`DragEndCompleted`, `DragEndNoTarget`, `DragEndCancelled`, or `DragEndFailed`), distinguishing Escape/cancel from dropping where no target accepted. On Windows OLE, `DoDragDrop` runs a modal message loop on the UI thread (still dispatching window updates); an external target that rejects inside `Drop` with `DROPEFFECT_NONE` reports `DragEndNoTarget`, while Escape, secondary-button abort, capture loss, and `Cancel()` report `DragEndCancelled`.
 - For in-process drags (both within the same window and across windows), `ValueDropEvent` carries `SessionID`, `Data` and typed `Value` synchronously on enter, move and drop. Cross-process drags deliver `Data` on drop with `SessionID == 0` and `Value == nil`. On Wayland, an initial enter may report `(0, 0)` coordinates before motion resolves the target slot.
 - `Actions` defaults to `DragActionCopy`; pass a single flag such as `DragActionMove` when only one operation applies. `DropValueTypes` filters accepted types (empty accepts any), and `DropValueActions` restricts accepted actions (zero accepts any offered action and selects one).

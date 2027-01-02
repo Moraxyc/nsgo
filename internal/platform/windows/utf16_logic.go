@@ -42,29 +42,3 @@ func copyUTF16Terminated(dst []uint16, s string) {
 	}
 	dst[n] = 0
 }
-
-// openDialogFilter builds a Win32 OPENFILENAMEW double-NUL-terminated filter
-// buffer for label name and extensions exts. Any NUL byte inside name or an
-// extension truncates that component rather than panicking or terminating the
-// filter pair early; if no non-empty extensions remain, the pattern falls back
-// to *.*.
-func openDialogFilter(name string, exts []string) []uint16 {
-	filter := utf16Terminated(name)
-	var pattern []uint16
-	for _, ext := range exts {
-		ext = truncateAtNUL(ext)
-		if ext == "" {
-			continue
-		}
-		if len(pattern) > 0 {
-			pattern = append(pattern, ';')
-		}
-		pattern = append(pattern, '*', '.')
-		pattern = append(pattern, utf16.Encode([]rune(ext))...)
-	}
-	if len(pattern) == 0 {
-		pattern = append(pattern, '*', '.', '*')
-	}
-	filter = append(filter, pattern...)
-	return append(filter, 0, 0)
-}

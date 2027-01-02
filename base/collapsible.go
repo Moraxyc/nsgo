@@ -52,8 +52,9 @@ func (c Collapsible) Render(cx *core.Scope) core.Node {
 	var content core.Node
 	if core.Untracked(cx, func() bool { return is(c.Reveal) }) {
 		held := core.NewHolder(cx, func(*core.Scope) core.Node { return c.Content })
-		shown, mounted, measured := c.reveal(cx, opened.Get)
-		content = core.View{Style: core.Style{Overflow: core.Hidden},
+		region := new(core.Ref)
+		shown, mounted, measured := c.reveal(cx, region, opened.Get)
+		content = core.View{Ref: region, Style: core.Style{Overflow: core.Hidden},
 			StyleFunc: func() core.Style {
 				if shown() {
 					return core.Style{}
@@ -80,12 +81,12 @@ func (c Collapsible) Render(cx *core.Scope) core.Node {
 		Children: append(append([]core.Node(nil), c.Children...), content)}
 }
 
-// reveal follows open for Reveal's region: whether the region shows open,
+// reveal follows open for Reveal's region, at region: whether the region shows open,
 // whether the content is in the tree, and what the content's layout
 // reports to. Opening puts the content in first and opens the region once
 // it is measured, springing for as long as its height takes; closing
 // springs as long and takes the content out after.
-func (c Collapsible) reveal(cx *core.Scope, open func() bool) (shown, mounted func() bool, measured func(core.Bounds)) {
+func (c Collapsible) reveal(cx *core.Scope, region *core.Ref, open func() bool) (shown, mounted func() bool, measured func(core.Bounds)) {
 	now := core.Untracked(cx, open)
 	isShown, isMounted := core.NewSignal(cx, now), core.NewSignal(cx, now)
 	env := cx.Env()
@@ -97,7 +98,7 @@ func (c Collapsible) reveal(cx *core.Scope, open func() bool) (shown, mounted fu
 	show := func(on bool) {
 		if animated() {
 			spring := revealSpringFor(height)
-			cx.AnimateLayout(core.LayoutAnimation{Update: &spring})
+			region.AnimateLayout(core.LayoutAnimation{Update: &spring})
 		}
 		isShown.Set(on)
 	}
@@ -122,7 +123,7 @@ func (c Collapsible) reveal(cx *core.Scope, open func() bool) (shown, mounted fu
 			case animated():
 				show(false)
 				spring := revealSpringFor(height)
-				stop = cx.AfterFunc(spring.End(), func() { isMounted.Set(false) })
+				stop = cx.AfterFunc(spring.EndFor(height), func() { isMounted.Set(false) })
 			default:
 				show(false)
 				isMounted.Set(false)
@@ -139,12 +140,13 @@ func (c Collapsible) reveal(cx *core.Scope, open func() bool) (shown, mounted fu
 	return isShown.Get, isMounted.Get, measured
 }
 
-// followOpen follows open for a region whose content comes and goes,
+// followOpen follows open for the region at region, whose content comes and goes,
 // revealed while reveal holds and motion is not reduced: each change
 // animates the commit that makes it, and what it returns says whether the
 // content is in the tree, turning off with open, or once a closing reveal
-// has had its time, as the platform runs it and reports no end.
-func followOpen(cx *core.Scope, open, reveal func() bool) func() bool {
+// has had its time, as the platform runs it and reports no end. height
+// reports the region's open height for the closing spring's travel.
+func followOpen(cx *core.Scope, region *core.Ref, open, reveal func() bool, height func() core.Points) func() bool {
 	shown := core.Untracked(cx, open)
 	mounted := core.NewSignal(cx, shown)
 	env := cx.Env()
@@ -162,13 +164,13 @@ func followOpen(cx *core.Scope, open, reveal func() bool) func() bool {
 			}
 			animated := is(reveal) && !env.ReduceMotion()
 			if animated {
-				cx.AnimateLayout(core.LayoutAnimation{Update: &revealTransition})
+				region.AnimateLayout(core.LayoutAnimation{Update: &revealTransition})
 			}
 			if now || !animated {
 				mounted.Set(now)
 				return
 			}
-			stop = cx.AfterFunc(revealTransition.End(), func() { mounted.Set(false) })
+			stop = cx.AfterFunc(revealTransition.EndFor(height()), func() { mounted.Set(false) })
 		})
 	})
 	return mounted.Get

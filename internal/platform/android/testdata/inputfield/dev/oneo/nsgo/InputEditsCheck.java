@@ -3,6 +3,8 @@ package dev.oneo.nsgo;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.DrawableWrapper;
 import android.view.KeyEvent;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
@@ -272,20 +274,25 @@ public final class InputEditsCheck {
     private static void reset() throws Exception {
         Props p = new Props();
         Fixture f = new Fixture(p);
-        Object cursor = f.field.getTextCursorDrawable(), handle = f.field.getTextSelectHandle();
+        Object handle = f.field.getTextSelectHandle();
+        // Android's editor keeps the first drawable it drew the caret with, so the field may not give it another.
+        DrawableWrapper cursor = (DrawableWrapper) f.field.getTextCursorDrawable();
+        Object themeCursor = cursor.getDrawable();
         int highlight = f.field.highlightColor;
         p.placeholder = p.caret = p.highlight = 0x112233ff;
         p.autofill = "username";
         p.masked = p.readonly = true;
         f.configure(p);
         check("hint", f.field.hintColor, 0xff112233);
+        check("cursor kept", f.field.getTextCursorDrawable() == cursor, true);
+        check("cursor colored", cursor.getDrawable() instanceof ColorDrawable, true);
         check("hints", String.join(",", f.field.autofillHints), "username");
         p.masked = false;
         f.configure(p);
         check("a read-only field's bullets", f.field.getTransformationMethod() instanceof android.text.method.PasswordTransformationMethod, false);
         f.configure(new Props());
         check("hint reset", f.field.hintColor, f.field.THEME_HINT);
-        check("cursor reset", f.field.getTextCursorDrawable() == cursor, true);
+        check("cursor reset", f.field.getTextCursorDrawable() == cursor && cursor.getDrawable() == themeCursor, true);
         check("highlight reset", f.field.highlightColor, highlight);
         check("handle reset", f.field.getTextSelectHandle() == handle, true);
         check("autofill reset", f.field.autofillHints == null, true);

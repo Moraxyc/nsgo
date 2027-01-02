@@ -84,7 +84,8 @@ func TestAppleScrollClipKeepsOuterDecoration(t *testing.T) {
 						refs[kind].ScrollTo(at, false)
 					})
 					app.Settle()
-					shown := band
+					// The bands at the viewport's center and at its rounded corner, which differ where a native scroll stops between two.
+					shown, cornerShown := band, band
 					if band < 0 {
 						app.Scroll("id:"+kind, center)
 						offset := app.Find("id:" + kind).Offset.Y
@@ -94,7 +95,8 @@ func TestAppleScrollClipKeepsOuterDecoration(t *testing.T) {
 						if offset <= 0 {
 							t.Errorf("native scrolling left the offset at %g", offset)
 						}
-						shown = min(2, max(0, int((offset+center)/(stride*zoom))))
+						bandAt := func(p core.Points) int { return min(2, max(0, int((offset+p)/(stride*zoom)))) }
+						shown, cornerShown = bandAt(center), bandAt(10)
 					}
 					origin := app.Find("id:" + kind).Bounds().Origin
 					img := app.Capture()
@@ -116,7 +118,7 @@ func TestAppleScrollClipKeepsOuterDecoration(t *testing.T) {
 					check("past shadow", 137, 40, 0xffffff)
 					check("visible content", 60, 40, []uint32{0xffff00, 0x00ffff, 0xff00ff}[shown])
 					if strings.HasPrefix(corners, "zoom-") {
-						check("corner content at fixed radius", 10, 10, []uint32{0xffff00, 0x00ffff, 0xff00ff}[shown])
+						check("corner content at fixed radius", 10, 10, []uint32{0xffff00, 0x00ffff, 0xff00ff}[cornerShown])
 					}
 					lastPress = -1
 					app.PressAt("id:"+kind, core.Point{X: 60, Y: 40})

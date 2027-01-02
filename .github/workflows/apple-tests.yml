@@ -1,0 +1,200 @@
+name: Apple tests
+
+# The two jobs of apple.yml, which a pull request that touches Apple's own code runs before it merges and main at most every three hours, and which test.yml runs for everything else.
+on:
+  workflow_call:
+    inputs:
+      run:
+        description: "Whether to run the jobs. They skip otherwise, which counts as passed."
+        type: boolean
+        required: true
+      all-jobs:
+        description: "For a run without check.yml, such as test.yml's all-jobs, so that apple vets iOS, tvOS and watchOS as well."
+        type: boolean
+        default: false
+      free-runner:
+        description: "Run on GitHub's own Macs, for a run nobody waits for. They cost nothing, but have half the processors, and the organization gets five at a time, so one may not start for a while."
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  # Apple's vets and package tests, and the web views' window tests, beside apple-native: a desktop has one focus, so the window tests cannot share one, and two machines take about half as long as one for a minute more of setup.
+  apple:
+    # The tests that need a live window session run in apple-window instead: some of this pool's instances come up in the first-boot Setup Assistant, which holds activation (#2771).
+    if: ${{ inputs.run }}
+    runs-on: ${{ inputs.free-runner && 'macos-26' || 'blacksmith-6vcpu-macos-26' }}
+    timeout-minutes: 45
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: ./.github/actions/setup-go
+        with:
+          downloads: 'true'
+      - name: Mark the job's start for crash reports
+        run: touch "$RUNNER_TEMP/apple-start"
+      - name: Build nsgo CLI
+        # One binary serves every step below without re-running go tool to resolve and hash ./cmd/nsgo dozens of times.
+        run: |
+          go build -o "$RUNNER_TEMP/nsgo" ./cmd/nsgo
+          echo "NSGO=$RUNNER_TEMP/nsgo" >> "$GITHUB_ENV"
+      # check.yml's Build and vet (Apple) vets these for its own events; a pull request that can affect Apple's targets, and all-jobs, which releases and the nightly run use and which run no check.yml, vet them here, on the runner this job already holds.
+      - name: Build and vet iOS, tvOS and watchOS
+        if: github.event_name == 'pull_request' || inputs.all-jobs
+        run: '"$NSGO" check -target ios,ios_simulator,tvos,tvos_simulator,watchos,watchos_simulator'
+      - name: Vet and test Apple packages
+        # Tests that drive a live window run in apple-window, which has a session; here they would only fail on an instance that came up in Setup Assistant (#2771).
+        # nsgotest builds the test-host files and the native tests beside them, such as the overlay panel's, which run nowhere else.
+        run: |
+          "$NSGO" check ./internal/platform/apple
+          GOTRACEBACK=crash "$NSGO" test -ldflags '-s=false -w=false' ./internal/platform/apple -- -count=1
+          "$NSGO" test -run '^(TestWidgetTimelines|TestLiveActivityRecords|TestUnavailableWidgetServices)$' ./nsgotest
+          "$NSGO" test -run '^TestWindowless(Shader|ConcurrentShader)' ./nsgotest -- -count=1
+          "$NSGO" test -run '^TestOnMainExitPropagation$' ./internal/platform/macos -- -race
+          "$NSGO" test -env NSGO_TEST_UNIFIED_LOG=1 ./internal/platform/applelog
+          "$NSGO" test ./internal/platform/macos -- -tags=nsgotest -skip '^(TestAccessoryWindowFullScreenNative|TestChildWindowFollowsParent|TestInputMethodCommitAndSinkCandidates|TestBackdropColorFiltersChangeWhatIsBehind|TestPanelsRemainVisibleWithoutAnOnscreenOwnerNative|TestOverlayShowsPastItsWindow|TestOverlayPanelTopNearMenuBarPress|TestCoveredWindowDoesNotHoverOnBackgroundRepick|TestHoverReturnsAsOverlayPanelCloses)$'
+      - name: Test native macOS web views
+        run: |
+          "$NSGO" test -target macos ./internal/testhost/testdata/websource
+          "$NSGO" test -target macos ./internal/testhost/testdata/webhistory
+      - name: Stress Objective-C blocks under GC and the race detector
+        # A stress loop: the merge queue, a manual run and a release run it, a pull request does not.
+        if: github.event_name != 'pull_request'
+        env:
+          GOGC: "1"
+        run: '"$NSGO" test ./internal/platform/objcblock -- -race'
+      - name: Stress window observers in fresh processes
+        # A stress loop: the merge queue, a manual run and a release run it, a pull request does not.
+        if: github.event_name != 'pull_request'
+        env:
+          GOGC: "1"
+        run: '"$NSGO" test -run ''^TestWindowObserversSurviveGC$'' ./internal/platform/macos -- -race -timeout=180s'
+      - name: Test upgrading from v0.6.0's updater
+        # The merge queue, a manual run and a release run it: it builds v0.6.0's updater from that release's module, which a pull request need not download.
+        if: github.event_name != 'pull_request'
+        env:
+          NSGO_TEST_UPGRADE: '1'
+        run: '"$NSGO" test -run ''^TestUpgradeFromV060$'' ./cmd/nsgo -- -count=1'
+      - name: Test terminal cells and input under a PTY
+        env:
+          TERM: xterm-256color
+        run: script -q /dev/null "$NSGO" test -target tui ./examples/tui
+      - name: Print crash reports
+        if: failure()
+        run: |
+          # ReportCrash writes a report a few seconds after the process dies.
+          sleep 20
+          for reports in "$HOME/Library/Logs/DiagnosticReports" /Library/Logs/DiagnosticReports; do
+            if [[ -d "$reports" ]]; then
+              find "$reports" -type f -newer "$RUNNER_TEMP/apple-start" \( -name '*.ips' -o -name '*.crash' \) -print -exec cat {} \;
+            fi
+          done
+
+  # The window tests of the macOS backend, the terminal and the gallery, one after another on a desktop of their own.
+  apple-native:
+    if: ${{ inputs.run }}
+    runs-on: ${{ inputs.free-runner && 'macos-26' || 'blacksmith-6vcpu-macos-26' }}
+    timeout-minutes: 45
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: ./.github/actions/setup-go
+        with:
+          downloads: 'true'
+      - name: Mark the job's start for crash reports
+        run: touch "$RUNNER_TEMP/apple-start"
+      - name: Build nsgo CLI
+        # One binary serves every step below without re-running go tool to resolve and hash ./cmd/nsgo dozens of times.
+        run: |
+          go build -o "$RUNNER_TEMP/nsgo" ./cmd/nsgo
+          echo "NSGO=$RUNNER_TEMP/nsgo" >> "$GITHUB_ENV"
+      - name: Test native input isolation and terminal mouse routing
+        run: |
+          "$NSGO" test -target macos ./testdata/inputisolation
+          "$NSGO" test -target macos -run '^(TestViewReportsRequestedMouseEvents|TestMouseReportingPreferenceRestoresSelection|TestMousePixelProtocolUsesRenderedCoordinates|TestShiftKeepsSelectionWhileMouseReportsEnabled|TestTerminalNativeMouseAndTouchpad)$' -screenshots terminal-mouse-screenshots ./base/terminal
+      - name: Keep terminal input screenshots
+        if: always()
+        # Diagnostics only: a failed upload (the artifact service timing out) must not fail the job or skip the tests after it; the test steps decide the result.
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: terminal-mouse-macos
+          path: terminal-mouse-screenshots
+          if-no-files-found: warn
+      - name: Test native macOS input, pickers and panels
+        run: |
+          "$NSGO" test -target macos ./internal/testhost/testdata/press
+          "$NSGO" test -target macos ./internal/testhost/testdata/keys
+          "$NSGO" test -target macos ./internal/testhost/testdata/pick
+          "$NSGO" test -target macos ./internal/testhost/testdata/permissions
+          "$NSGO" test -target macos -timeout 1m ./internal/testhost/testdata/popup
+          "$NSGO" test -target macos -run '^(TestRadioGroupIsOneStopItsArrowsMoveThrough|TestTabsTakeHomeEndAndSwapLeftAndRightRightToLeft)$' ./base
+      - name: Test native macOS rendering, timing, DevTools and window state
+        run: |
+          "$NSGO" test -target macos -timeout 1m ./testdata/devtools-geometry
+          "$NSGO" test -target macos -timeout 1m ./internal/testhost/testdata/frameclock
+          "$NSGO" test -target macos -timeout 15s -run '^TestMacOSStartupEnvironmentOptions$' ./internal/testhost/testdata/environment
+          "$NSGO" test -target macos -run '^(TestWindowStateReadsNativeVisibility|TestWindowOpensMaximized|TestWindowOpensWithHiddenTitleBar|TestAppScopeCleanup(MainWindow|PanelOnly))$' ./internal/testhost/testdata/windowstate
+          "$NSGO" test -target macos ./internal/testhost/testdata/capture
+          "$NSGO" test -target macos ./internal/testhost/testdata/audiooutput
+      - name: Test gallery on macOS
+        env:
+          # The gallery packages its icon with Icon Composer, which this Xcode has, as do the steps below it that build an app.
+          DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+        # Pull requests run only the gallery tests examples/gallery/testdata/pr-macos.txt lists, the cases only macOS checks; Gallery (web) runs the shared ones on every pull request, and the merge queue, the daily full test and releases run them all.
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            run="^($(grep -v '^#' examples/gallery/testdata/pr-macos.txt | grep . | paste -sd'|' -))\$"
+            "$NSGO" test -target macos -junit "$RUNNER_TEMP/gallery.xml" -screenshots gallery-screenshots -run "$run" ./examples/gallery
+          else
+            "$NSGO" test -target macos -junit "$RUNNER_TEMP/gallery.xml" -screenshots gallery-screenshots ./examples/gallery
+          fi
+      - name: Test terminal actions and GPU view pixels on macOS
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+        run: |
+          "$NSGO" test -target macos -run '^TestTerminal(KeybindOverridesZoomAndFocus|DefaultContextMenuActionsAndLanguage|SecondaryClickPolicyAndCustomMenu)$' -screenshots terminal-actions-screenshots ./base/terminal -- -count=1
+          "$NSGO" test -target macos -screenshots gpu-screenshots ./internal/testhost/testdata/gpupixels
+      - name: Test terminal close and natural exit on macOS
+        run: |
+          "$NSGO" test -run '^(TestClose.*|TestWaitDoesNotReapStoppedChild|TestSessionGroups)$' ./base/terminal/internal/pty -- -count=1
+          "$NSGO" test -run '^(TestTerminalNaturalExitIsFast|TestTerminalNaturalExitWithBackgroundHoldingTerminal|TestViewCleanupWithInheritedHangupIgnored)$' ./base/terminal -- -count=1
+      - name: Run the many-sprite and mesh canvas scenarios
+        # A performance scenario: the merge queue, a manual run and a release run it, a pull request does not.
+        if: github.event_name != 'pull_request'
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+          NSGO_GALLERY_PERF: '1'
+          NSGO_GALLERY_PERF_SECONDS: '3'
+        run: '"$NSGO" test -target macos -fps -env NSGO_GALLERY_PERF=1 -env NSGO_GALLERY_PERF_SECONDS=3 -run ''^TestPerfCanvas(Sprites|Mesh)'' ./examples/gallery'
+      - name: Keep gallery results and screenshots
+        if: always()
+        # Diagnostics only: a failed upload (the artifact service timing out) must not fail the job or skip the tests after it; the test steps decide the result.
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gallery-macos
+          path: |
+            ${{ runner.temp }}/gallery.xml
+            gallery-screenshots
+            gpu-screenshots
+            terminal-actions-screenshots
+          if-no-files-found: warn
+      - name: Print crash reports
+        if: failure()
+        run: |
+          # ReportCrash writes a report a few seconds after the process dies.
+          sleep 20
+          for reports in "$HOME/Library/Logs/DiagnosticReports" /Library/Logs/DiagnosticReports; do
+            if [[ -d "$reports" ]]; then
+              find "$reports" -type f -newer "$RUNNER_TEMP/apple-start" \( -name '*.ips' -o -name '*.crash' \) -print -exec cat {} \;
+            fi
+          done

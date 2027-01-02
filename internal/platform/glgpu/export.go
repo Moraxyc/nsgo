@@ -1,8 +1,6 @@
 package glgpu
 
 import (
-	"strings"
-
 	"github.com/nsgo-dev/nsgo/internal/driver"
 )
 
@@ -243,13 +241,17 @@ func ProbeCompressionFeatures(exts map[string]bool, major, minor int32, es bool)
 	hasS3TC := exts["GL_EXT_texture_compression_s3tc"]
 	hasS3TCSRGB := exts["GL_EXT_texture_compression_s3tc_srgb"] || exts["GL_EXT_texture_sRGB"]
 	hasBPTC := (!es && (major > 4 || (major == 4 && minor >= 2))) || exts["GL_ARB_texture_compression_bptc"] || exts["GL_EXT_texture_compression_bptc"]
+	hasRGTC := !es || exts["GL_EXT_texture_compression_rgtc"] // Core in OpenGL 3.0.
 	bc = hasS3TC && hasS3TCSRGB && hasBPTC
-	if !bc && (hasS3TC || hasBPTC) {
+	if !(bc && hasRGTC) && (hasS3TC || hasBPTC || hasRGTC) {
 		if hasS3TC {
 			formats = append(formats, driver.GPUFormatBC1RGBAUnorm, driver.GPUFormatBC3RGBAUnorm)
 			if hasS3TCSRGB {
 				formats = append(formats, driver.GPUFormatBC1RGBAUnormSRGB, driver.GPUFormatBC3RGBAUnormSRGB)
 			}
+		}
+		if hasRGTC {
+			formats = append(formats, driver.GPUFormatBC4RUnorm, driver.GPUFormatBC5RGUnorm)
 		}
 		if hasBPTC {
 			formats = append(formats, driver.GPUFormatBC6HRGBUfloat, driver.GPUFormatBC6HRGBFloat, driver.GPUFormatBC7RGBAUnorm, driver.GPUFormatBC7RGBAUnormSRGB)
@@ -258,6 +260,7 @@ func ProbeCompressionFeatures(exts map[string]bool, major, minor int32, es bool)
 			formats = append(formats,
 				driver.GPUFormatETC2RGB8Unorm, driver.GPUFormatETC2RGB8UnormSRGB,
 				driver.GPUFormatETC2RGBA8Unorm, driver.GPUFormatETC2RGBA8UnormSRGB,
+				driver.GPUFormatEACR11Unorm, driver.GPUFormatEACRG11Unorm,
 			)
 		}
 		if astc {
@@ -265,18 +268,4 @@ func ProbeCompressionFeatures(exts map[string]bool, major, minor int32, es bool)
 		}
 	}
 	return bc, etc2, astc, formats
-}
-
-// softwareRenderers names CPU OpenGL rasterizers that are not hardware GPUs.
-var softwareRenderers = []string{"llvmpipe", "softpipe", "swrast", "software rasterizer", "swiftshader", "gdi generic", "microsoft basic render"}
-
-// IsSoftwareRenderer reports whether GL_RENDERER describes a software rasterizer rather than a hardware GPU.
-func IsSoftwareRenderer(renderer string) bool {
-	low := strings.ToLower(renderer)
-	for _, name := range softwareRenderers {
-		if strings.Contains(low, name) {
-			return true
-		}
-	}
-	return false
 }

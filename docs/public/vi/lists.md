@@ -19,8 +19,9 @@ core.Scroll{Style: core.Style{FlexGrow: 1}, Children: []core.Node{
 
 - `Behavior` đặt phân trang, bắt điểm, độ nảy và lúc ẩn bàn phím.
 - `OnRefresh` và `Refreshing` thêm kéo để làm mới.
+- `OnLoadMore` chạy khi gần cuối, để tải trang tiếp, và không chạy trong lúc `LoadingMore` trả về true.
 - `MinZoomScale` và `MaxZoomScale` cho phép phóng to bằng hai ngón.
-- `OnScroll` báo độ dịch; `Ref` cuộn từ mã bằng `ScrollTo`, `ScrollToEnd` và `ScrollBy`.
+- `OnScroll` báo độ dịch; `Ref` cuộn từ mã bằng `ScrollTo`, `ScrollToEnd` và `ScrollBy`, và đến dòng của một `core.Each` bằng `RevealKey`.
 
 ```go
 page := core.Scroll{
@@ -64,6 +65,10 @@ Dòng được tái sử dụng: đọc `r.Index()` bên trong các hàm như `C
 core.List{Ref: list, Count: count, EstimatedSize: 64, Row: row, OnLoadMore: loadMore,
 	StickyHeaderIndices: headers(cx), Footer: core.View{Style: core.Style{Height: core.Pt(24)}}}
 ```
+
+## Danh sách theo nhóm
+
+`ui.FormList` hiển thị các dòng trên thẻ, trong các mục có tiêu đề, như cài đặt hoặc các mục theo ngày, và trên iOS là bảng của chính hệ thống khi bật `ui.Adapt.System`: [trang gồm các dòng](forms.md#trang-gồm-các-dòng).
 
 ## Bảng
 

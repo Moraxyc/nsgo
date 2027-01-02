@@ -136,6 +136,27 @@ func TestWindowPointerEventsFollowTheMode(t *testing.T) {
 					err = errors.New("a painted window let the pointer through an opaque or default image")
 					return
 				}
+				// What the pointer was over leaves as the window lets it go, as AppKit no longer says so.
+				for _, letGo := range []struct {
+					name string
+					do   func()
+				}{
+					{"moving beside it", func() { s.passUnpaintedAt(beside) }},
+					{"taking no pointer", func() { s.setPointerEvents(driver.WindowPointerNone) }},
+				} {
+					s.setPointerEvents(driver.WindowPointerPainted)
+					s.passUnpaintedAt(onPet)
+					s.pickHit(pet.native, s.native.Send(selSuperview), onPet, false, false)
+					if !pet.over {
+						err = errors.New("the pet does not hover")
+						return
+					}
+					letGo.do()
+					if pet.over {
+						err = fmt.Errorf("the pet still hovers after %s", letGo.name)
+						return
+					}
+				}
 				s.setPointerEvents(driver.WindowPointerAuto)
 				if s.hitAt(transparent) != alpha.native {
 					err = errors.New("an ordinary window filtered the image's alpha")
@@ -161,7 +182,7 @@ func TestWindowPointerEventsFollowTheMode(t *testing.T) {
 				alpha := picture
 				alpha.TestID, alpha.HitTestAlpha = "alpha", 0.75
 				return core.View{Style: core.Style{Width: core.Pt(600), Height: core.Pt(400)}, Children: []core.Node{
-					core.View{TestID: "pet", Style: core.Style{Width: core.Pt(200), Height: core.Pt(200), Background: core.RGB(0xcc6600)}},
+					core.View{TestID: "pet", OnMouseEnter: func(core.MouseEvent) {}, Style: core.Style{Width: core.Pt(200), Height: core.Pt(200), Background: core.RGB(0xcc6600)}},
 					alpha, picture,
 				}}
 			})
@@ -189,28 +210,34 @@ func TestWindowPointerUsesVideoAlpha(t *testing.T) {
 	if err := os.WriteFile(clip, alphaclips.HEVCAlpha, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	turnedClip := filepath.Join(t.TempDir(), "turned.mov")
+	if err := os.WriteFile(turnedClip, alphaclips.HEVCAlphaTurned, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	const title = "nsgo-video-pointer-alpha"
 	var loaded atomic.Int32
 	done := make(chan error, 1)
 	go func() {
 		for deadline := time.Now().Add(8 * time.Second); ; time.Sleep(15 * time.Millisecond) {
-			var checked, transparent, letterbox, opaque, unfiltered bool
+			var checked, transparent, letterbox, opaque, unfiltered, turnedTop, turnedBottom, turnedBeside bool
 			barrier := make(chan struct{})
 			apple.OnMain(func() {
 				defer close(barrier)
-				if loaded.Load() < 2 {
+				if loaded.Load() < 3 {
 					return
 				}
-				var alpha, defaultVideo *view
+				var alpha, defaultVideo, turned *view
 				for _, v := range views {
 					switch v.viewProps().TestID {
 					case "alpha-video":
 						alpha = v
 					case "default-video":
 						defaultVideo = v
+					case "turned-video":
+						turned = v
 					}
 				}
-				if alpha == nil || defaultVideo == nil {
+				if alpha == nil || defaultVideo == nil || turned == nil {
 					return
 				}
 				s := alpha.surface
@@ -226,16 +253,20 @@ func TestWindowPointerUsesVideoAlpha(t *testing.T) {
 				// The clip's opaque square is in its middle, not at the top edge.
 				opaque = s.paintedHit(s.hitAt(point(alpha, 72, 48)))
 				unfiltered = s.paintedHit(s.hitAt(point(defaultVideo, 36, 12)))
+				// Turned upright, the clip is 48 by 96 points in the middle, opaque in its top half.
+				turnedTop = s.paintedHit(s.hitAt(point(turned, 72, 24)))
+				turnedBottom = s.paintedHit(s.hitAt(point(turned, 72, 72)))
+				turnedBeside = s.paintedHit(s.hitAt(point(turned, 24, 24)))
 				checked = true
 			})
 			<-barrier
-			if checked && !transparent && !letterbox && opaque && unfiltered {
+			if checked && !transparent && !letterbox && opaque && unfiltered && turnedTop && !turnedBottom && !turnedBeside {
 				done <- nil
 				break
 			}
 			if time.Now().After(deadline) {
-				done <- fmt.Errorf("video hit test after %d loads: checked=%t transparent=%t letterbox=%t opaque=%t opt-out=%t",
-					loaded.Load(), checked, transparent, letterbox, opaque, unfiltered)
+				done <- fmt.Errorf("video hit test after %d loads: checked=%t transparent=%t letterbox=%t opaque=%t opt-out=%t turned top=%t bottom=%t beside=%t",
+					loaded.Load(), checked, transparent, letterbox, opaque, unfiltered, turnedTop, turnedBottom, turnedBeside)
 				break
 			}
 		}
@@ -256,10 +287,12 @@ func TestWindowPointerUsesVideoAlpha(t *testing.T) {
 				}
 				alpha := video
 				alpha.TestID, alpha.HitTestAlpha = "alpha-video", 0.5
-				return core.View{Style: core.Style{Width: core.Pt(360), Height: core.Pt(120), Direction: core.Row},
-					Children: []core.Node{alpha, video}}
+				turned := alpha
+				turned.TestID, turned.Source = "turned-video", turnedClip
+				return core.View{Style: core.Style{Width: core.Pt(480), Height: core.Pt(120), Direction: core.Row},
+					Children: []core.Node{alpha, video, turned}}
 			})
-		}), Options{Title: title, Width: 360, Height: 120, Transparent: true})
+		}), Options{Title: title, Width: 480, Height: 120, Transparent: true})
 	})
 	if err := <-done; err != nil {
 		t.Fatal(err)

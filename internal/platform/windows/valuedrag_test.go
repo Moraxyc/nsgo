@@ -4,8 +4,13 @@ package windows
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/binary"
+	"image"
+	"image/color"
+	"image/png"
 	"os"
+	"runtime"
 	"slices"
 	"sync"
 	"testing"
@@ -523,5 +528,49 @@ func TestWinDragSessionSilentInputClearAndSingleEndOnWindowClose(t *testing.T) {
 	want := []driver.DragSessionEnd{{SessionID: 88, Operation: driver.DragOperationMove, Reason: driver.DragEndCompleted}}
 	if !slices.Equal(ends, want) {
 		t.Fatalf("ends = %+v, want %+v", ends, want)
+	}
+}
+
+// TestDragImageKeepsTranslucentColors reads back the drag image the shell shows for half-transparent red, from pixels and from a PNG, and draws it over white: only red shows through, however far the shell fades the picture, so red stays full while green and blue equal the white left.
+func TestDragImageKeepsTranslucentColors(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	w := &window{}
+	if !w.ensureOLE() {
+		t.Skip("the thread has no single-threaded apartment")
+	}
+	defer w.uninitOLE()
+	format, err := clipboardFormatID("DragImageBits")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const side = 16
+	pixels := image.NewRGBA(image.Rect(0, 0, side, side))
+	for i := range side * side {
+		pixels.Set(i%side, i/side, color.NRGBA{R: 255, A: 128})
+	}
+	var encoded bytes.Buffer
+	if err := png.Encode(&encoded, pixels); err != nil {
+		t.Fatal(err)
+	}
+	for name, src := range map[string]driver.ImageSource{
+		"pixels": {Pixels: pixels},
+		"png":    {URI: "data:image/png;base64," + base64.StdEncoding.EncodeToString(encoded.Bytes())},
+	} {
+		data := newValueDataObject(valueDragFormat(), 0, []byte("x"), nil)
+		attachWinDragImage(data, src, driver.Point{}, 1)
+		raw, ok := readDataObjectHGlobal((*comObject)(unsafe.Pointer(data)), uint16(format), 0)
+		data.release()
+		if !ok || len(raw) < side*side*4 {
+			t.Errorf("%s: the drag carries %d bytes of image", name, len(raw))
+			continue
+		}
+		p := raw[len(raw)-side*side*4:]
+		over := func(c int) int { return int(p[c]) + 255 - int(p[3]) }
+		got, want := [3]int{over(2), over(1), over(0)}, [3]int{255, 255 - int(p[3]), 255 - int(p[3])}
+		t.Logf("%s: BGRA %v, over white RGB %v", name, p[:4], got)
+		if p[3] == 0 || p[3] == 255 || got[0] < 253 || got[1] != want[1] || got[2] != want[2] {
+			t.Errorf("%s: half-transparent red shows over white as %v, want %v", name, got, want)
+		}
 	}
 }

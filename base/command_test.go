@@ -411,6 +411,102 @@ func TestCommandPaletteInPlaceMutationUpdatesMatches(t *testing.T) {
 	}
 }
 
+func TestCommandShownDoubleBufferAndReuseParity(t *testing.T) {
+	items := makeBenchCommandItems(120)
+	x := newCommandIndex(items)
+
+	// 1. Consecutive newCommandShown calls return distinct pointers (for core.Memo
+	//    pointer-equality invalidation) and do not clobber the immediately prior snapshot.
+	all := x.matching("", nil)
+	s1 := newCommandShown(x, all, true)
+	snap1Rows := slices.Clone(s1.rows)
+	snap1Keys := slices.Clone(s1.keys)
+	snap1Items := slices.Clone(s1.items)
+	snap1Enabled := slices.Clone(s1.enabled)
+	lastRowBefore := s1.rowOf(len(items) - 1)
+	if lastRowBefore < 0 {
+		t.Fatalf("expected last item %d to be shown in s1", len(items)-1)
+	}
+
+	narrow := x.matching("open file", all)
+	s2 := newCommandShown(x, narrow, true)
+	if s2 == s1 {
+		t.Fatal("consecutive newCommandShown calls returned identical pointer; would break memo invalidation")
+	}
+	if !slices.Equal(s1.rows, snap1Rows) || !slices.Equal(s1.keys, snap1Keys) ||
+		!slices.Equal(s1.items, snap1Items) || !slices.Equal(s1.enabled, snap1Enabled) ||
+		s1.rowOf(len(items)-1) != lastRowBefore {
+		t.Fatal("second newCommandShown call mutated previous snapshot")
+	}
+
+	// 2. Third call reuses slot 0 and clears stale sparse at[] entries from call 1.
+	onlyFirst := []int{0, 1}
+	s3 := newCommandShown(x, onlyFirst, true)
+	if s3 != s1 {
+		t.Fatal("third newCommandShown call did not reuse slot 0")
+	}
+	if s3.rowOf(0) < 0 || s3.rowOf(1) < 0 {
+		t.Fatalf("expected items 0 and 1 in s3, got %d and %d", s3.rowOf(0), s3.rowOf(1))
+	}
+	if got := s3.rowOf(len(items) - 1); got != -1 {
+		t.Fatalf("stale at[] entry survived slot reuse: rowOf(%d) = %d, want -1", len(items)-1, got)
+	}
+	if s3.isEnabled(x, len(items)-2) {
+		t.Fatalf("stale enabled lookup survived slot reuse for item %d", len(items)-2)
+	}
+
+	// 3. Empty matches alternate slots cleanly and clear previous sparse at[] entries.
+	e1 := newCommandShown(x, nil, true)
+	e2 := newCommandShown(x, nil, false)
+	if e1 == e2 {
+		t.Fatal("consecutive empty newCommandShown calls returned identical pointer")
+	}
+	if len(e1.rows) != 0 || len(e2.rows) != 0 || e1.rowOf(0) != -1 || e2.rowOf(0) != -1 {
+		t.Fatalf("empty shown snapshots not clean: e1=%+v e2=%+v", e1, e2)
+	}
+
+	// 4. picked() reuses buffer accurately across growing, shrinking, unknown IDs, and empty slices.
+	p1 := x.picked([]CommandItem{items[5], {ID: "missing"}, items[0], items[99]})
+	if !slices.Equal(p1, []int{5, 0, 99}) {
+		t.Fatalf("picked 1 = %v, want [5 0 99]", p1)
+	}
+	p2 := x.picked([]CommandItem{items[12]})
+	if !slices.Equal(p2, []int{12}) {
+		t.Fatalf("picked 2 = %v, want [12]", p2)
+	}
+	if p3 := x.picked(nil); len(p3) != 0 {
+		t.Fatalf("picked nil = %v, want empty", p3)
+	}
+
+	// 5. matching() single-word 4-bucket path, narrowing among reuse, and >8-word query parity.
+	for _, q := range []string{"", "open", "file", "open file", "open file 0", "a b c d e f g h i j"} {
+		want := FilterCommands(items, q)
+		gotIdx := x.matching(q, nil)
+		if len(gotIdx) != len(want) {
+			t.Fatalf("matching(%q) len = %d, want %d", q, len(gotIdx), len(want))
+		}
+		for i, idx := range gotIdx {
+			if items[idx].ID != want[i].ID {
+				t.Fatalf("matching(%q)[%d] = %q, want %q", q, i, items[idx].ID, want[i].ID)
+			}
+		}
+	}
+	// Narrowing sequence passing previous output back as among must match full scan.
+	m1 := x.matching("o", nil)
+	m2 := x.matching("op", m1)
+	m3 := x.matching("open", m2)
+	m4 := x.matching("open file", m3)
+	wantFinal := FilterCommands(items, "open file")
+	if len(m4) != len(wantFinal) {
+		t.Fatalf("narrowed matching len = %d, want %d", len(m4), len(wantFinal))
+	}
+	for i, idx := range m4 {
+		if items[idx].ID != wantFinal[i].ID {
+			t.Fatalf("narrowed matching[%d] = %q, want %q", i, items[idx].ID, wantFinal[i].ID)
+		}
+	}
+}
+
 func BenchmarkCommandIndexNoFilter(b *testing.B) {
 	items := make([]CommandItem, 200)
 	for i := range items {
@@ -520,4 +616,97 @@ func BenchmarkCommandAlternatingItems1200(b *testing.B) {
 		query.Set(queries[i%len(queries)])
 		_ = tree.Commit()
 	}
+}
+
+func BenchmarkCommandPaletteKeystrokes1200(b *testing.B) {
+	items := makeBenchCommandItems(1200)
+	queries := []string{"", "o", "op", "ope", "open", "open ", "open f", "open file", ""}
+
+	b.Run("DefaultFilter", func(b *testing.B) {
+		root := core.NewRoot(core.RootOptions{
+			Post:         func(func()) {},
+			Clock:        core.NewManualClock(time.Unix(0, 0)),
+			RequestFrame: func() {},
+		})
+		defer root.Dispose()
+
+		query := core.NewSignal(root, "")
+		tree := core.NewTree(root, core.ApproxTextEngine{})
+		tree.SetViewPacing(false)
+		tree.Resize(core.Size{Width: 640, Height: 440}, core.Geometry{})
+		tree.Mount(func(cx *core.Scope) core.Node {
+			return Command{
+				Items: func() []CommandItem { return items },
+				Query: func() *string {
+					q := query.Get()
+					return &q
+				},
+				Style: core.Style{Height: core.Pt(440)},
+			}
+		})
+		_ = tree.Commit()
+		for _, q := range queries {
+			query.Set(q)
+			_ = tree.Commit()
+		}
+
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := range b.N {
+			query.Set(queries[i%len(queries)])
+			_ = tree.Commit()
+		}
+	})
+
+	b.Run("CustomFilterPicked", func(b *testing.B) {
+		x := newCommandIndex(items)
+		preFiltered := make([][]CommandItem, len(queries))
+		for i, q := range queries {
+			ms := x.matching(q, nil)
+			out := make([]CommandItem, len(ms))
+			for j, m := range ms {
+				out[j] = items[m]
+			}
+			preFiltered[i] = out
+		}
+		var step int
+		root := core.NewRoot(core.RootOptions{
+			Post:         func(func()) {},
+			Clock:        core.NewManualClock(time.Unix(0, 0)),
+			RequestFrame: func() {},
+		})
+		defer root.Dispose()
+
+		query := core.NewSignal(root, "")
+		tree := core.NewTree(root, core.ApproxTextEngine{})
+		tree.SetViewPacing(false)
+		tree.Resize(core.Size{Width: 640, Height: 440}, core.Geometry{})
+		tree.Mount(func(cx *core.Scope) core.Node {
+			return Command{
+				Items: func() []CommandItem { return items },
+				Query: func() *string {
+					q := query.Get()
+					return &q
+				},
+				Filter: func(_ []CommandItem, _ string) []CommandItem {
+					return preFiltered[step%len(preFiltered)]
+				},
+				Style: core.Style{Height: core.Pt(440)},
+			}
+		})
+		_ = tree.Commit()
+		for i, q := range queries {
+			step = i
+			query.Set(q)
+			_ = tree.Commit()
+		}
+
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := range b.N {
+			step = i
+			query.Set(queries[i%len(queries)])
+			_ = tree.Commit()
+		}
+	})
 }

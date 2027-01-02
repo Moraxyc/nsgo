@@ -2,9 +2,11 @@ package core_test
 
 import (
 	"testing"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/internal/driver"
+	"github.com/nsgo-dev/nsgo/mobile"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
@@ -23,6 +25,41 @@ func TestSystemSwitchFollowsTheApp(t *testing.T) {
 			t.Fatalf("%v: checked = %v after the user turned it on", os, got)
 		}
 	}
+}
+
+// The system's controls show the user's choice by themselves, so they have to go back when the app does not take it.
+func TestSystemControlsGoBackToTheApp(t *testing.T) {
+	stay := func() int { return 0 }
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		later := core.NewSignal(cx, false)
+		return core.Group{
+			core.SystemSwitch{Checked: func() bool { return false }, OnChange: func(bool) {}, TestID: "refused"},
+			core.SystemSwitch{Checked: func() bool { return true }, TestID: "unheard"},
+			core.SystemSwitch{Checked: later.Get, OnChange: func(on bool) { cx.AfterFunc(time.Second, func() { later.Set(on) }) }, TestID: "later"},
+			core.SystemSegmented{Segments: func() []core.SystemSegment { return []core.SystemSegment{{Label: "Day"}, {Label: "Week"}} }, Selected: stay, OnChange: func(int) {}, TestID: "segments"},
+			mobile.TabBar{Items: []mobile.TabBarItem{{Title: "Home"}, {Title: "New"}}, Selected: stay, OnChange: func(int) {}, TestID: "tabs"},
+		}
+	}, nsgotest.Environment(driver.Environment{OS: driver.OSIOS}))
+	shows := func(id, prop string, want any) {
+		t.Helper()
+		if got := app.FindMounted("id:" + id).NativeProps[prop]; got != want {
+			t.Errorf("%s shows %v, want %v", id, got, want)
+		}
+	}
+	for range 2 {
+		app.Press("id:refused")
+		shows("refused", "checked", false)
+		app.Press("id:unheard")
+		shows("unheard", "checked", true)
+	}
+	app.Press("id:later")
+	shows("later", "checked", false)
+	app.Advance(time.Second)
+	shows("later", "checked", true)
+	app.SelectTab("id:segments", 1)
+	shows("segments", "selectedIndex", 0)
+	app.SelectTab("id:tabs", 1)
+	shows("tabs", "selectedIndex", float64(0))
 }
 
 func TestSystemSwitchShowsNothingElsewhere(t *testing.T) {

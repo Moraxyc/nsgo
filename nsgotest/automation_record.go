@@ -152,6 +152,28 @@ func pressLine(sel, mode string, at *automation.Point) string {
 	return appCall("Press", sel)
 }
 
+// maskedPlaceholder stands for the text typed into a masked input in a recorded step, as in DevTools' devtools.js: what was typed may be a real password, which must not end in a test's source.
+const maskedPlaceholder = "<masked text>"
+
+// notedMasked is step result r, which says what its line lacks when masked.
+func notedMasked(r any, masked bool) any {
+	if step, ok := r.(automation.StepResult); ok && masked {
+		step.Note = joinNotes(step.Note, "a masked input: write what the test types into it in place of "+maskedPlaceholder)
+		return step
+	}
+	return r
+}
+
+// focusedMasked is the masked input that has the keyboard, or nil.
+func (a *App) focusedMasked() *View {
+	for _, v := range a.views {
+		if v.Focused && v.Kind == KindInput && v.Input.Masked {
+			return v
+		}
+	}
+	return nil
+}
+
 // typeLine is the calls a type takes, in the agent's order.
 func typeLine(sel string, p *automation.TypeParams) string {
 	var lines []string

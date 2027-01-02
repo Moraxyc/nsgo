@@ -21,6 +21,7 @@ import android.util.Log;
 import android.util.SparseArray;
 import android.view.ContextThemeWrapper;
 import android.view.Display;
+import android.view.DisplayCutout;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
@@ -32,6 +33,7 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * The overlays over other apps the app opened (driver.SurfaceOverlay, mobile.OpenOverlay), for the first view, on the UI thread. Each is a TYPE_APPLICATION_OVERLAY window of WindowManager's showing an NsgoView of its own, which the first view hands its surface's batches and images on to and whose events name its surface. The window is added first and OverlayService, the foreground service that keeps the process while an overlay shows, starts only once a window is visible, as Android 15 lets an app holding SYSTEM_ALERT_WINDOW start one from the background only then; it stops with the last overlay. An overlay the system refuses, loses its service or whose grant the user revokes ends with its reason (SURFACE_ENDED), the last heard by watching the app's SYSTEM_ALERT_WINDOW op while an overlay is open, as the system hides the windows of a revoked app without telling them and the app need not come back to the front; one the app closes, or the process ending, ends without one.
@@ -63,6 +65,7 @@ final class Overlays {
 
     private final NsgoView first;
     private final SparseArray<Overlay> open = new SparseArray<>();
+    private final ConcurrentHashMap<Integer, NsgoView> viewsById = new ConcurrentHashMap<>();
     /** The permission requests waiting for the app to come back from the setting: each the view asking and its count. */
     private final ArrayList<Object[]> asks = new ArrayList<>();
     /** Whether this started OverlayService, which it stops with the last overlay. */
@@ -78,10 +81,9 @@ final class Overlays {
         this.first = first;
     }
 
-    /** The view of overlay id, or null once it closed. */
+    /** The view of overlay id, or null once it closed. Safe to read off the UI thread. */
     NsgoView view(int id) {
-        Overlay o = open.get(id);
-        return o == null ? null : o.view;
+        return viewsById.get(id);
     }
 
     /** Updates the overlay window's own preferred display rate. */
@@ -127,8 +129,7 @@ final class Overlays {
     }
 
     /** Whether the app's manifest asks for SYSTEM_ALERT_WINDOW, without which the setting has no switch for it. */
-    private boolean declared() {
-        Context c = first.getContext();
+    private static boolean declared(Context c) {
         try {
             String[] asked = c.getPackageManager().getPackageInfo(c.getPackageName(), PackageManager.GET_PERMISSIONS)
                     .requestedPermissions;
@@ -139,9 +140,13 @@ final class Overlays {
     }
 
     /** The permission, an OVERLAY_* of Protocol's. */
+    static int permission(Context context) {
+        if (!declared(context)) return Protocol.OVERLAY_UNAVAILABLE;
+        return Settings.canDrawOverlays(context) ? Protocol.OVERLAY_GRANTED : Protocol.OVERLAY_DENIED;
+    }
+
     private int permission() {
-        if (!declared()) return Protocol.OVERLAY_UNAVAILABLE;
-        return Settings.canDrawOverlays(first.getContext()) ? Protocol.OVERLAY_GRANTED : Protocol.OVERLAY_DENIED;
+        return permission(first.getContext());
     }
 
     /**
@@ -217,11 +222,13 @@ final class Overlays {
         o.width = w;
         o.height = h;
         open.put(id, o);
+        viewsById.put(id, view);
         try {
             windows.addView(view, params);
         } catch (RuntimeException e) {
             Log.w(TAG, "overlay " + id + " cannot be added", e);
             open.remove(id);
+            viewsById.remove(id, view);
             view.releaseOverlay();
             ended(id, Protocol.OVERLAY_END_FAILED);
             return;
@@ -290,7 +297,7 @@ final class Overlays {
         return new ContextThemeWrapper(base, theme != 0 ? theme : android.R.style.Theme_DeviceDefault_NoActionBar);
     }
 
-    /** The display's usable area in pixels: without the system bars and the cutout from API 30, the whole display before. */
+    /** The display's usable area in pixels: without the system bars and the cutout from API 30, without the cutout on API 29, as the system keeps the window out of it there without telling the app, and the whole display before. */
     private static Rect usable(WindowManager windows) {
         if (Build.VERSION.SDK_INT >= 30) {
             WindowMetrics m = windows.getCurrentWindowMetrics();
@@ -305,7 +312,15 @@ final class Overlays {
         }
         DisplayMetrics metrics = new DisplayMetrics();
         windows.getDefaultDisplay().getRealMetrics(metrics);
-        return new Rect(0, 0, metrics.widthPixels, metrics.heightPixels);
+        Rect r = new Rect(0, 0, metrics.widthPixels, metrics.heightPixels);
+        DisplayCutout cutout = Build.VERSION.SDK_INT >= 29 ? windows.getDefaultDisplay().getCutout() : null;
+        if (cutout != null) {
+            r.left += cutout.getSafeInsetLeft();
+            r.top += cutout.getSafeInsetTop();
+            r.right -= cutout.getSafeInsetRight();
+            r.bottom -= cutout.getSafeInsetBottom();
+        }
+        return r;
     }
 
     /**
@@ -333,7 +348,7 @@ final class Overlays {
      * What an overlay's view reports of its surface (SURFACE_STATE): its size and its window's place in points, then env, its environment as ENVIRONMENT's; null once it closed.
      */
     byte[] state(NsgoView view, byte[] env) {
-        Overlay o = open.get(view.surface());
+        Overlay o = open.get(view.surfaceId());
         if (o == null || o.view != view) return null;
         float density = view.density();
         int width = view.getWidth() > 0 ? view.getWidth() : o.params.width;
@@ -358,7 +373,7 @@ final class Overlays {
      * Applies an overlay's ITEM_WINDOW: a frame in points, moving it when move and resizing it when resize, kept on the usable area; showing, hiding, bringing it up with the focus where it takes it, or closing it for good.
      */
     void command(NsgoView view, int op, float x, float y, float width, float height, boolean move, boolean resize) {
-        Overlay o = open.get(view.surface());
+        Overlay o = open.get(view.surfaceId());
         if (o == null || o.view != view) return;
         switch (op) {
             case Protocol.WINDOW_FRAME: {
@@ -401,7 +416,7 @@ final class Overlays {
      * Keeps overlay view's window wholly on the usable area again as the display rotates or changes, or its system bars or cutout do, at the size the app asked for where it fits, before the view reports its frame: the window would otherwise stay where the old area put it, off screen or moved by the system to a place Go does not know.
      */
     void fit(NsgoView view) {
-        Overlay o = open.get(view.surface());
+        Overlay o = open.get(view.surfaceId());
         if (o == null || o.view != view) return;
         WindowManager.LayoutParams p = o.params;
         int x = p.x, y = p.y, width = p.width, height = p.height;
@@ -418,7 +433,7 @@ final class Overlays {
      * Hears an overlay's window's visibility: showing starts the service once the window's first frame is on screen, as the system counts the overlay visible from then; the system hiding one the app did not hide reads the grant again, where a revoked grant has not ended it yet (watch).
      */
     void visibility(NsgoView view, int visibility) {
-        Overlay o = open.get(view.surface());
+        Overlay o = open.get(view.surfaceId());
         if (o == null || o.view != view) return;
         if (visibility == View.VISIBLE) {
             if (serviceStarted) return;
@@ -435,10 +450,10 @@ final class Overlays {
         if (!o.hidden && !Settings.canDrawOverlays(first.getContext())) close(o, Protocol.OVERLAY_END_REVOKED);
     }
 
-    /** Starts the service for view's overlay, still open, retrying once a moment later where the system refuses it as its window shows, and ends the overlay if it refuses again. */
+    /** Starts the service for view's overlay, still open, retrying once a moment later where the system refuses it as its window shows, and ends the overlay if it refuses again. One hidden meanwhile waits for its window to show again (visibility), as Android 15 would refuse the service and end an overlay the app only hid. */
     private void start(NsgoView view, boolean retry) {
-        Overlay o = open.get(view.surface());
-        if (o == null || o.view != view || serviceStarted || startService()) return;
+        Overlay o = open.get(view.surfaceId());
+        if (o == null || o.view != view || o.hidden || !view.shows() || serviceStarted || startService()) return;
         if (retry) view.postDelayed(() -> start(view, false), 250);
         else close(o, Protocol.OVERLAY_END_FAILED);
     }
@@ -496,6 +511,7 @@ final class Overlays {
     /** Removes o's window and lets go of its view; reason, unless 0, ends its tree. The service stops with the last overlay, and a first view kept only for the overlays ends the app's process unless a background location stream keeps it. */
     private void close(Overlay o, int reason) {
         open.remove(o.id);
+        viewsById.remove(o.id, o.view);
         try {
             o.windows.removeView(o.view);
         } catch (IllegalArgumentException e) {

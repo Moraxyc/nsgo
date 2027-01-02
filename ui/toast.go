@@ -34,7 +34,7 @@ type ToastContent struct {
 	Title       string
 	Description string
 	Leading     core.Node
-	// Trailing is content after Action and before the optional close button.
+	// Trailing is content after Action and before the optional close button. It moves under the title and description when it does not fit beside them.
 	Trailing core.Node
 	Action   string
 	OnAction func()
@@ -63,7 +63,7 @@ type toastEntry = toast.Entry[string, ToastContent]
 const (
 	toastLimit = 3                     // how many show at once by default
 	toastTick  = 50 * time.Millisecond // how often the lifecycle advances while one shows
-	// toastTextShare is the percentage of a toast's row its title and description keep beside the action.
+	// toastTextShare is the percentage of a toast's row its title and description keep beside the action and the trailing content.
 	toastTextShare = 60
 )
 
@@ -439,7 +439,7 @@ func (ts Toasts) item(cx *core.Scope, e func() toastEntry) core.Node {
 			texts = append(texts, core.Text{Content: c.Description, Style: TypeCaption,
 				StyleFunc: func() core.Style { return core.Style{Color: detailColor()} }})
 		}
-		// The text keeps at least toastTextShare of the row: an action that needs more than the rest moves under it (body).
+		// The text keeps at least toastTextShare of the row: an action or trailing content that needs more than the rest moves under it (body).
 		return core.View{Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), FlexBasis: core.Pct(toastTextShare), MinWidth: core.Pt(0), Gap: 2}, Children: texts}
 	})
 	action := core.Dynamic(func(*core.Scope) core.Node {
@@ -454,7 +454,13 @@ func (ts Toasts) item(cx *core.Scope, e func() toastEntry) core.Node {
 			t.pressed(c)
 		}}
 	})
-	// body wraps the action onto a line of its own, at the trailing edge, when it does not fit beside the text's share, so that a long label never squeezes the title to a word per line.
+	trailing := core.Dynamic(func(*core.Scope) core.Node {
+		if node := content.Get().Trailing; node != nil {
+			return core.View{Style: core.Style{MaxWidth: core.Pct(100)}, Children: []core.Node{node}}
+		}
+		return nil
+	})
+	// body wraps the action and the trailing content onto a line of their own, at the trailing edge, when they do not fit beside the text's share, so that a long label or two buttons never squeeze the title to a word per line.
 	body := core.View{Style: core.Style{Direction: core.Row, Wrap: core.Wrap, JustifyContent: core.JustifyEnd,
 		FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), ColumnGap: 12, RowGap: 8},
 		StyleFunc: func() core.Style {
@@ -463,11 +469,8 @@ func (ts Toasts) item(cx *core.Scope, e func() toastEntry) core.Node {
 			}
 			return core.Style{AlignItems: core.AlignCenter}
 		},
-		Children: []core.Node{textBody, action}}
+		Children: []core.Node{textBody, action, trailing}}
 	children := []core.Node{leading, body}
-	if content.Get().Trailing != nil {
-		children = append(children, content.Get().Trailing)
-	}
 	if !content.Get().NoClose && !ts.NoClose {
 		closeLabel, closeLabelFunc := textPair(ts.CloseLabel, ts.CloseLabelFunc)
 		children = append(children, IconButton{Icon: lucide.X, Label: closeLabel, LabelFunc: closeLabelFunc, Size: 24, TestID: id + "-close", OnPress: func() { t.Dismiss(id) }})

@@ -28,7 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.BiConsumer;
 
-/** DNS-SD for the primary view and its overlays. All operation state lives on the UI thread. */
+/** DNS-SD for the engine's surfaces. All operation state lives on the UI thread. */
 final class Discovery {
     private static final String TAG = "nsgo";
     private static final int T_EXTENSION = Build.VERSION.SDK_INT >= 33 ? SdkExtensions.getExtensionVersion(33) : 0;
@@ -94,6 +94,13 @@ final class Discovery {
         for (Key key : new ArrayList<>(operations.keySet())) {
             if (key.surface == surface) stop(key);
         }
+    }
+
+    void close() {
+        for (Key key : new ArrayList<>(operations.keySet())) {
+            stop(key);
+        }
+        releaseMulticastIfIdle();
     }
 
     private void stop(Key key) {

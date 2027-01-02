@@ -3,6 +3,7 @@
 package linux
 
 import (
+	"cmp"
 	"errors"
 	"os"
 	"sync"
@@ -82,11 +83,14 @@ func currentLinuxSandbox(fallbackAppID string) linuxSandbox {
 	return detectLinuxSandbox(data, hasFlatpak, os.Getenv("SNAP"), os.Getenv("SNAP_NAME"), fallbackAppID)
 }
 
+// desktopEntry is Options.DesktopEntry, "" without one. The process has one, as it has one program name; start sets it before any window or worker exists.
+var desktopEntry string
+
 // desktopAppID returns the Flatpak application ID from /.flatpak-info when
 // running in Flatpak, matching its desktop entry, icons, and Wayland app ID.
-// Outside Flatpak it returns fallbackAppID.
+// Outside Flatpak it returns the entry nsgo.DesktopEntry names, else fallbackAppID.
 func desktopAppID(fallbackAppID string) string {
-	return currentLinuxSandbox(fallbackAppID).desktopAppID(fallbackAppID)
+	return currentLinuxSandbox(fallbackAppID).desktopAppID(cmp.Or(desktopEntry, fallbackAppID))
 }
 
 func getLinuxPermissionController(appID string) *linuxPermissionController {

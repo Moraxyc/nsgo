@@ -98,6 +98,9 @@ func (s *surface) pointerLockChanged() {
 	if p.pending != nil && element.Equal(p.pending.element) {
 		p.active, p.pending = p.pending, nil
 	}
+	if follow, ok := webCursorFollows.Get(); ok {
+		follow(s, nil)
+	}
 	s.advancePointerLock()
 }
 

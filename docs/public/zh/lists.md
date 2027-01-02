@@ -19,8 +19,9 @@ core.Scroll{Style: core.Style{FlexGrow: 1}, Children: []core.Node{
 
 - `Behavior` 设置分页、吸附、回弹，以及何时收起键盘。
 - `OnRefresh` 和 `Refreshing` 实现下拉刷新。
+- `OnLoadMore` 在接近末尾时运行，用于加载下一页；`LoadingMore` 返回 true 期间不运行。
 - `MinZoomScale` 和 `MaxZoomScale` 允许双指缩放。
-- `OnScroll` 报告偏移；`Ref` 用 `ScrollTo`、`ScrollToEnd` 和 `ScrollBy` 在代码中滚动。
+- `OnScroll` 报告偏移；`Ref` 用 `ScrollTo`、`ScrollToEnd` 和 `ScrollBy` 在代码中滚动，用 `RevealKey` 滚动到 `core.Each` 的某一行。
 
 ```go
 page := core.Scroll{
@@ -56,6 +57,9 @@ core.List{
 - `Header`、`Footer`、`Empty` 和 `Separator` 填充行的前后和之间。
 - `NumColumns` 排成网格；`Horizontal` 横向滚动。
 - `StickyHeaderIndices` 固定某些行，比如分组标题。
+- `FollowEnd` 返回 false 时暂停跟随末尾，比如列表正显示较早的一段聊天记录。
+- `Ref.ListItemRange` 给出某一行在内容中的起点和尺寸，尚未测量的行用估算值。
+- `StickySpans` 在单列且未反转的列表里，为每段连续的行叠放一个 `StickyAccessory`，比如一组消息旁的发送者头像。其中设了 `Position: core.Sticky` 的内容在整段行内保持固定。
 - `OnLoadMore` 在接近末尾时运行，用于加载下一页。
 - `Alignment: core.ListAlignEnd` 从末尾开始并跟随新行，就像聊天那样。
 - `Ref.ScrollToIndex` 滚动到某一行；`Ref.RevealIndex` 按最小距离滚动以完整显示该行，行高于列表时对齐到行首。
@@ -87,6 +91,10 @@ ui.Masonry{
 - 它只上下滚动，宽度或卡片高度变化时重新排列。
 - `Key` 让卡片在数据变化时保留下来，移到新位置。
 - 它会构建所有卡片：大量同高的行请用列表。
+
+## 分组列表
+
+`ui.FormList` 把行显示在卡片上，分成带标题的分组，例如设置或按天分组的条目；开启 `ui.Adapt.System` 后，在 iOS 上就是系统自己的表格：[整页的行](forms.md#整页的行)。
 
 ## 表格
 

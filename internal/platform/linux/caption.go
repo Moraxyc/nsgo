@@ -108,7 +108,8 @@ func (w *window) captionPlacement() caption.Placement {
 }
 
 // captionPalette resolves the caption buttons' colors from GTK's active theme
-// for w.win, falling back to Adwaita light/dark colors when unavailable.
+// for w.win where they read on the appearance the app shows, else Adwaita's
+// light or dark colors.
 func (w *window) captionPalette() captionPalette {
 	bindCaptionTheme()
 	var lookup func(string) (driver.Color, bool)
@@ -190,15 +191,49 @@ func (w *window) setTitlebar(titlebar uintptr) {
 	bindWindowLimits()
 	mapped := gtkWidgetGetMapped(w.win) != 0
 	if (w.caption.titlebar == 0) != (titlebar == 0) && gtkWidgetGetRealized(w.win) != 0 {
-		w.limits.rewatchState = w.watchedRoot != 0
-		w.limits.native = 0
-		gtkWidgetUnrealize(w.win)
+		w.unrealize()
 	}
 	gtkWindowSetTitlebar(w.win, titlebar)
 	w.caption.titlebar = titlebar
 	if mapped && gtkWidgetGetMapped(w.win) == 0 {
+		w.prepareShow()
 		gtkWidgetMap(w.win)
 		w.updateDecorationLayout()
+	}
+}
+
+// unrealize drops the GtkWindow's GdkSurface, which GTK makes anew as the window next shows; the toplevel's state is watched again as it maps (rewatchToplevel).
+func (w *window) unrealize() {
+	w.limits.rewatchState = w.watchedRoot != 0
+	w.limits.native, w.input.watched = 0, 0
+	gtkWidgetUnrealize(w.win)
+}
+
+// GTK asks a Wayland compositor for its title bar (server-side decorations) once for each wl_surface, as it makes the GdkSurface, and keeps that surface as a window hides and shows again, which only makes its xdg_toplevel anew. A compositor may tie the answer to the first toplevel and leave the next undecorated, as labwc, Budgie's compositor, does: the window comes back from the tray with no title bar to move, minimize or close it by. A server-decorated window hidden on Wayland therefore gives up its GdkSurface, and the one GTK makes as it shows asks again. A window GTK decorates itself draws its own title bar and keeps its surface, as every window does on X11, whose window manager frames each map afresh.
+
+var (
+	gtkWindowGetDecorated func(uintptr) int32
+	gtkWidgetHasCSSClass  func(uintptr, *byte) int32
+	bindDecorationQuery   = sync.OnceFunc(func() {
+		purego.RegisterLibFunc(&gtkWindowGetDecorated, gtkLib, "gtk_window_get_decorated")
+		purego.RegisterLibFunc(&gtkWidgetHasCSSClass, gtkLib, "gtk_widget_has_css_class")
+	})
+)
+
+// serverDecorated reports whether the compositor draws the window's title bar on Wayland: a decorated window of the app's own that GTK does not decorate itself, which it marks with the csd style class.
+func (w *window) serverDecorated() bool {
+	if !w.ownWindow() || w.transparent || displayServer() != "wayland" {
+		return false
+	}
+	bindDecorationQuery()
+	return gtkWindowGetDecorated(w.win) != 0 && gtkWidgetHasCSSClass(w.win, cstr("csd")) == 0 && gtkWidgetHasCSSClass(w.win, cstr("solid-csd")) == 0
+}
+
+// releaseServerDecorations has a hidden server-decorated window on Wayland give up its GdkSurface, so that it asks for its title bar again as it shows.
+func (w *window) releaseServerDecorations() {
+	bindWindowLimits()
+	if gtkWidgetGetVisible(w.win) == 0 && gtkWidgetGetRealized(w.win) != 0 && w.serverDecorated() {
+		w.unrealize()
 	}
 }
 

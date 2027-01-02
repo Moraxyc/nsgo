@@ -62,24 +62,6 @@ type leaving struct {
 	at int
 }
 
-// layoutBatch is what a batch with a LayoutAnimation animates.
-type layoutBatch struct {
-	anim     *driver.LayoutAnimation
-	now      time.Time
-	created  map[*view]bool
-	inserted []*view        // the views created and inserted
-	matched  map[*view]bool // created views that move from a deleted one's frame
-}
-
-// layoutBatch returns what b animates, or nil when it animates nothing:
-// it has no LayoutAnimation, or the user turned animation effects off.
-func (w *window) layoutBatch(b *driver.MountBatch) *layoutBatch {
-	if b.LayoutAnimation == nil || w.motionReduced() {
-		return nil
-	}
-	return &layoutBatch{anim: b.LayoutAnimation, now: time.Now(), created: map[*view]bool{}}
-}
-
 // clockAt returns t relative to w's epoch, initializing epoch if zero (tests).
 func (w *window) clockAt(t time.Time) time.Duration {
 	if w.epoch.IsZero() {
@@ -96,10 +78,8 @@ func frameOf(v *view) driver.Bounds {
 	return v.frame
 }
 
-// setFrame gives v the item's frame, which a batch's Update or the
-// item's own transition animates to from the one v shows when v existed
-// before the batch.
-func (w *window) setFrame(v *view, it *driver.MountItem, lb *layoutBatch) {
+// setFrame gives v the item's frame at now, which the item's transition animates to from the one v shows, and an item that continues a motion turns it toward.
+func (w *window) setFrame(v *view, it *driver.MountItem, now time.Duration) {
 	old := frameOf(v)
 	target := v.frame
 	if v.moving != nil {
@@ -114,13 +94,14 @@ func (w *window) setFrame(v *view, it *driver.MountItem, lb *layoutBatch) {
 		// It comes in on its own: laid out again meanwhile, it goes on from where its slide is.
 		if v.moving != nil {
 			w.slideModal(v)
-			v.moving.motion.Step(w.clockAt(time.Now()))
+			v.moving.motion.Step(now)
 		}
 		return
 	}
-	tr, start := it.Transition(), time.Now()
-	if lb != nil && lb.anim.Update != nil && !lb.created[v] {
-		tr, start = lb.anim.Update, lb.now
+	tr := it.Transition()
+	if tr == nil && it.Continues() && v.moving != nil {
+		v.moving.motion.Redirect(f)
+		return
 	}
 	if tr == nil || old == (driver.Bounds{}) {
 		v.moving = nil
@@ -129,7 +110,6 @@ func (w *window) setFrame(v *view, it *driver.MountItem, lb *layoutBatch) {
 	if v.moving != nil && f == target {
 		return
 	}
-	now := w.clockAt(start)
 	if v.moving != nil {
 		v.moving.motion.Retarget(f, *tr, now)
 		if v.moving.motion.Done() {
@@ -146,18 +126,13 @@ func (w *window) setFrame(v *view, it *driver.MountItem, lb *layoutBatch) {
 	w.animate(v)
 }
 
-// appear fades or scales in the views a batch created and inserted, those
-// whose parent was there before it, as its Create says.
-func (w *window) appear(lb *layoutBatch) {
-	if lb == nil || lb.anim.Create == nil {
+// appear fades or scales in v, the top of a subtree a batch added, on tr.
+func (w *window) appear(v *view, tr *driver.LayoutTransition, now time.Duration) {
+	if tr == nil {
 		return
 	}
-	for _, v := range lb.inserted {
-		if !v.deleted && v.kind != driver.KindModal && v.parent != nil && !lb.created[v.parent] && !lb.matched[v] {
-			v.fading = &fading{phase: driver.StartLayoutPhase(*lb.anim.Create, w.clockAt(lb.now))}
-			w.animate(v)
-		}
-	}
+	v.fading = &fading{phase: driver.StartLayoutPhase(*tr, now)}
+	w.animate(v)
 }
 
 // Modals come in as on the other platforms: sliding up from below the window over 300 ms or fading in over 200 ms, easing out. What slides fades under reduced motion.
@@ -215,38 +190,35 @@ func shownAt(v *view) driver.Bounds {
 }
 
 // match moves v, which the batch created, from where old, which it
-// deletes, shows, on the batch's Update rather than appearing, and hides
-// old at once (driver.ItemMatch).
-func (w *window) match(v, old *view, lb *layoutBatch) {
-	if lb == nil || lb.anim.Update == nil || old == nil || v.parent == nil || !w.shown(old) {
+// deletes, shows, on tr rather than appearing, and hides old at once
+// (driver.ItemMatch).
+func (w *window) match(v, old *view, tr *driver.LayoutTransition, now time.Duration) {
+	if tr == nil || old == nil || v.parent == nil || !w.shown(old) {
 		return
 	}
 	was, in := shownAt(old), shownAt(v.parent)
 	in.Origin.X -= v.parent.offset.X
 	in.Origin.Y -= v.parent.offset.Y
 	from := driver.Bounds{Origin: driver.Point{X: was.Origin.X - in.Origin.X, Y: was.Origin.Y - in.Origin.Y}, Size: was.Size}
-	if lb.matched == nil {
-		lb.matched = map[*view]bool{}
-	}
-	lb.matched[v] = true
+	v.fading = nil
 	w.redrawView(old)
 	old.ownStyle().Hidden = true
-	v.moving = &moving{motion: driver.StartLayoutMotion(from, v.frame, *lb.anim.Update, w.clockAt(lb.now))}
+	v.moving = &moving{motion: driver.StartLayoutMotion(from, v.frame, *tr, now)}
 	w.animate(v)
 }
 
-// leave keeps v, which a batch deletes, drawn as a batch's Delete fades or
-// shrinks it out, and reports whether it does: v is the top of the
-// subtree going, or in one. Its ID is free at once, for the batch to use
+// leave keeps v, which a batch deletes, drawn as tr fades or shrinks it
+// out, and reports whether it does: v is the top of the subtree going, or
+// in one. Its ID is free at once, for the batch to use
 // again.
-func (w *window) leave(v *view, lb *layoutBatch) bool {
+func (w *window) leave(v *view, tr *driver.LayoutTransition, now time.Duration) bool {
 	p := v.parent
 	if p != nil && p.retired {
 		// Goes with the subtree it is in.
 		w.retire(v)
 		return true
 	}
-	if lb == nil || lb.anim.Delete == nil || v.kind == driver.KindModal || p == nil || p.deleted || !w.shown(v) || v.frame.Size == (driver.Size{}) {
+	if tr == nil || p == nil || p.deleted || !w.shown(v) || v.frame.Size == (driver.Size{}) {
 		return false
 	}
 	from := 1.0
@@ -259,7 +231,7 @@ func (w *window) leave(v *view, lb *layoutBatch) bool {
 	slices.SortStableFunc(p.leaving, func(a, b leaving) int { return a.at - b.at })
 	v.leftFrom = p
 	w.retire(v)
-	v.fading = &fading{phase: driver.StartLayoutPhase(*lb.anim.Delete, w.clockAt(lb.now)), out: true, from: from, shown: from}
+	v.fading = &fading{phase: driver.StartLayoutPhase(*tr, now), out: true, from: from, shown: from}
 	w.animate(v)
 	return true
 }
@@ -440,9 +412,7 @@ func (w *window) stepKeyframe(v *view, a driver.KeyframeAnimation, elapsed time.
 // user turned animation effects off.
 func (w *window) scrollAnimated(v *view, offset driver.Point) {
 	if w.motionReduced() {
-		if w.scrollTo(v, offset) {
-			w.restScroll(v)
-		}
+		w.jumpTo(v, offset)
 		return
 	}
 	// Within the content, as an offset past it, such as an end the app does not know, would end the way there in a frame or two.
@@ -492,6 +462,9 @@ func panelFrameBounds(r rect) driver.Bounds {
 func (w *window) setPanelFrame(current, target rect, animated bool) {
 	if animated && w.panelFrameVisible() && !w.motionReduced() {
 		if w.panelMotion.Start(panelFrameBounds(current), panelFrameBounds(target), time.Now()) {
+			monitor, _, _ := monitorFromRect.Call(uintptr(unsafe.Pointer(&target)), monitorDefaultNear)
+			scale := driver.Points(w.monitorScale(monitor))
+			w.panelMotionSize = driver.Size{Width: driver.Points(target.Right-target.Left) / scale, Height: driver.Points(target.Bottom-target.Top) / scale}
 			w.startClock()
 		}
 		return

@@ -3,7 +3,9 @@ package vkgpu
 import (
 	"encoding/binary"
 	"math"
+	"sync"
 	"testing"
+	"time"
 	"unsafe"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
@@ -85,7 +87,7 @@ func TestVulkanHeadlessDynamicUniformIndirectAndManyStorageBuffers(t *testing.T)
 	readbacks := map[uint64]*driver.GPUEvent{}
 	h, err := NewHeadless(driver.GPUViewConfig{
 		ColorFormat: driver.GPUFormatRGBA8Unorm,
-	}, 1, 1, func(ev *driver.GPUEvent) {
+	}, 1, 1, false, func(ev *driver.GPUEvent) {
 		switch ev.Kind {
 		case driver.GPUEventError:
 			errs = append(errs, ev)
@@ -308,4 +310,100 @@ fn sum_many(@builtin(global_invocation_id) gid: vec3<u32>) {
 		}
 	}
 	_ = math.NaN
+}
+
+// slowBlobs is a pipeline cache that answers once it is opened, which holds up the compile that asks it.
+type slowBlobs struct {
+	asked  chan struct{}
+	opened chan struct{}
+}
+
+func (b *slowBlobs) GetBackendBlob(string, string) ([]byte, bool) {
+	close(b.asked)
+	<-b.opened
+	return nil, false
+}
+
+func (b *slowBlobs) PutBackendBlob(string, string, []byte) error { return nil }
+
+// TestVulkanPipelineCompilesBesideFrames checks that a frame does not wait for a compute pipeline that another frame created and is still compiling, that the first pass to use it does, and that pipelines nothing used can be replaced, destroyed and released while they compile.
+func TestVulkanPipelineCompilesBesideFrames(t *testing.T) {
+	var mu sync.Mutex
+	var errs []string
+	readbacks := map[uint64]uint32{}
+	emit := func(ev *driver.GPUEvent) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch ev.Kind {
+		case driver.GPUEventError:
+			errs = append(errs, ev.Message)
+		case driver.GPUEventReadback:
+			if len(ev.Pixels) >= 4 {
+				readbacks[ev.ReadbackID] = binary.LittleEndian.Uint32(ev.Pixels)
+			}
+		}
+	}
+	h, err := NewHeadless(driver.GPUViewConfig{ColorFormat: driver.GPUFormatRGBA8Unorm}, 1, 1, false, emit)
+	if err != nil {
+		if h, err = NewHeadless(driver.GPUViewConfig{ColorFormat: driver.GPUFormatRGBA8Unorm}, 1, 1, true, emit); err != nil {
+			t.Skipf("no Vulkan compute device: %v", err)
+		}
+	}
+	defer h.Release()
+
+	pp, err := wgsl.CompilePipeline(`
+@group(0) @binding(0) var<storage, read_write> out: array<u32>;
+@compute @workgroup_size(1) fn one() { out[0] = 1u; }
+@compute @workgroup_size(1) fn two() { out[0] = 2u; }
+@compute @workgroup_size(1) fn three() { out[0] = 3u; }
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pipeline := func(id driver.GPUID, entry string, cache driver.GPUPipelineBlobCache) driver.GPUResourceOp {
+		t.Helper()
+		ir, err := pp.SelectEntries("", "", entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return driver.GPUResourceOp{Kind: driver.GPUOpCreateComputePipeline, ID: id, ComputePipeline: &driver.GPUComputePipelineDesc{
+			Compute: driver.GPUShaderStage{IR: ir, EntryPoint: entry}, Layouts: []driver.GPUID{2}, BlobCache: cache, CacheKey: entry,
+		}}
+	}
+	run := func(id driver.GPUID, readback uint64) driver.GPUFrame {
+		return driver.GPUFrame{
+			Ops: []driver.GPUResourceOp{{Kind: driver.GPUOpReadBuffer, ID: 1, ReadbackID: readback, ReadbackSize: 4}},
+			Passes: []driver.GPUPass{{IsCompute: true, Commands: []driver.GPUCommand{
+				{Kind: driver.GPUCmdSetComputePipeline, ID: id},
+				{Kind: driver.GPUCmdSetBindGroup, Slot: 0, ID: 3},
+				{Kind: driver.GPUCmdDispatch, U0: 1, U1: 1, U2: 1},
+			}}},
+		}
+	}
+	slow := &slowBlobs{asked: make(chan struct{}), opened: make(chan struct{})}
+	h.Submit(driver.GPUFrame{Ops: []driver.GPUResourceOp{
+		{Kind: driver.GPUOpCreateBuffer, ID: 1, Buffer: &driver.GPUBufferDesc{Size: 4, Usage: driver.GPUBufferStorage | driver.GPUBufferCopySrc}},
+		{Kind: driver.GPUOpCreateBindGroupLayout, ID: 2, BindGroupLayout: &driver.GPUBindGroupLayoutDesc{Entries: []driver.GPUBindGroupLayoutEntry{{Binding: 0, Visibility: driver.GPUStageCompute, Type: driver.GPUBindingStorage}}}},
+		{Kind: driver.GPUOpCreateBindGroup, ID: 3, BindGroup: &driver.GPUBindGroupDesc{Layout: 2, Entries: []driver.GPUBindGroupEntry{{Binding: 0, Buffer: 1}}}},
+		pipeline(10, "one", slow),
+		pipeline(11, "two", nil),
+	}})
+	<-slow.asked
+	h.Submit(run(11, 1))
+	h.Wait()
+	time.AfterFunc(50*time.Millisecond, func() { close(slow.opened) })
+	h.Submit(run(10, 2))
+	h.Submit(driver.GPUFrame{Ops: []driver.GPUResourceOp{pipeline(12, "one", nil), pipeline(12, "three", nil), pipeline(13, "two", nil), {Kind: driver.GPUOpDestroyComputePipeline, ID: 13}, pipeline(14, "two", nil)}})
+	h.Submit(run(12, 3))
+	h.Wait()
+	mu.Lock()
+	defer mu.Unlock()
+	if len(errs) > 0 {
+		t.Fatalf("Vulkan errors: %q", errs)
+	}
+	for id, want := range map[uint64]uint32{1: 2, 2: 1, 3: 3} {
+		if got := readbacks[id]; got != want {
+			t.Errorf("readback %d is %d, want %d", id, got, want)
+		}
+	}
 }

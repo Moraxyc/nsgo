@@ -17,6 +17,11 @@ type Node interface {
 	// calls it only for nodes without children; a node with no content
 	// returns a zero size, or the known dimensions.
 	Measure(known Size[Opt], available Size[AvailableSpace]) Size[float32]
+	// FirstBaseline returns how far the first baseline of a leaf's content is
+	// below the top of its content box, laid out in one of size content, or
+	// none, which has its bottom edge stand in for it. Layout calls it only
+	// where something aligns by it.
+	FirstBaseline(content Size[float32]) Opt
 	// LayoutState returns the storage layout keeps for the node. It must
 	// return the same State every time.
 	LayoutState() *State
@@ -45,13 +50,15 @@ type stateExtra struct {
 	// grid is the detailed grid information of a grid container, which
 	// positions its out-of-flow children against grid areas.
 	grid *gridInfo
-	// asked are a leaf's answers to the inputs layout asked it since its
-	// cache was last cleared, each once: what every layout above it was
-	// computed from (MeasuresAsBefore). Four inline slots cover the common
-	// flex/grid measure passes (min-content, max-content, cross, final)
-	// without spilling to a separate slice allocation.
-	asked    []answer
-	askedBuf [4]answer
+}
+
+// leafAnswers stores a leaf's recorded layout answers for MeasuresAsBefore,
+// kept separate from stateExtra so containers never pay for leaf answer slots
+// and leaves never pay for container-only fields. Four inline slots cover the
+// common flex/grid measure passes without spilling to a separate slice.
+type leafAnswers struct {
+	list []answer
+	buf  [4]answer
 }
 
 // State is what layout keeps for a node: its results, its cache and the
@@ -66,9 +73,10 @@ type State struct {
 
 	// lastIn is what the parent's last full layout gave the node while
 	// hasLast is set; the corresponding output lives in cache.final.
-	lastIn layoutInput
+	lastIn answerIn
 
 	extra *stateExtra
+	asked *leafAnswers
 
 	// performed is the pass (passes) that last laid the node's children
 	// out, writing their Unrounded layouts. Round snaps the children again
@@ -130,15 +138,154 @@ func (s *State) gridInfo() *gridInfo {
 func (s *State) Rounds() uint64 { return s.rounds }
 
 // leafOutput is the subset of layoutOutput that computeLeafLayout produces.
+// computeLeafLayout always leaves scrollableOverflow.Left and .Top at 0.
 type leafOutput struct {
 	size                      Size[float32]
-	scrollableOverflow        Rect[float32]
+	overflowRight             float32
+	overflowBottom            float32
+	baseline                  float32 // where hasBaseline: an Opt would pad the answer
+	hasBaseline               bool
 	marginsCanCollapseThrough bool
+}
+
+// answerIn is a compact, branchless lossless packing of layoutInput for leaf
+// answer caching and State.lastIn (36 bytes vs 72 bytes for layoutInput).
+type answerIn struct {
+	knownW, knownH       float32
+	parentW, parentH     float32
+	availW, availH       float32
+	availMaxW, availMaxH float32
+	flags                uint32
+}
+
+const (
+	ansAvailWKindShift = 0 // 2 bits
+	ansAvailHKindShift = 2 // 2 bits
+	ansRunModeShift    = 4 // 2 bits
+	ansSizingModeShift = 6 // 1 bit
+	ansAxisShift       = 7 // 2 bits
+
+	ansKnownWValid uint32 = 1 << 9
+	ansKnownHValid uint32 = 1 << 10
+	ansParentWVal  uint32 = 1 << 11
+	ansParentHVal  uint32 = 1 << 12
+	ansAvailWFit   uint32 = 1 << 13
+	ansAvailHFit   uint32 = 1 << 14
+	ansAvailWMaxV  uint32 = 1 << 15
+	ansAvailHMaxV  uint32 = 1 << 16
+	ansVMarginS    uint32 = 1 << 17
+	ansVMarginE    uint32 = 1 << 18
+	ansKnownWDef   uint32 = 1 << 19
+	ansKnownHDef   uint32 = 1 << 20
+	ansIgnoreConst uint32 = 1 << 21
+	ansBaseline    uint32 = 1 << 22
+)
+
+func packAnswerIn(in *layoutInput) answerIn {
+	flags := uint32(in.availableSpace.Width.Kind)<<ansAvailWKindShift |
+		uint32(in.availableSpace.Height.Kind)<<ansAvailHKindShift |
+		uint32(in.runMode)<<ansRunModeShift |
+		uint32(in.sizingMode)<<ansSizingModeShift |
+		uint32(in.axis)<<ansAxisShift
+	if in.knownDimensions.Width.Valid {
+		flags |= ansKnownWValid
+	}
+	if in.knownDimensions.Height.Valid {
+		flags |= ansKnownHValid
+	}
+	if in.parentSize.Width.Valid {
+		flags |= ansParentWVal
+	}
+	if in.parentSize.Height.Valid {
+		flags |= ansParentHVal
+	}
+	if in.availableSpace.Width.Fit {
+		flags |= ansAvailWFit
+	}
+	if in.availableSpace.Height.Fit {
+		flags |= ansAvailHFit
+	}
+	if in.availableSpace.Width.Max.Valid {
+		flags |= ansAvailWMaxV
+	}
+	if in.availableSpace.Height.Max.Valid {
+		flags |= ansAvailHMaxV
+	}
+	if in.verticalMarginsAreCollapsible.Start {
+		flags |= ansVMarginS
+	}
+	if in.verticalMarginsAreCollapsible.End {
+		flags |= ansVMarginE
+	}
+	if in.knownDimensionsAreDefinite.Width {
+		flags |= ansKnownWDef
+	}
+	if in.knownDimensionsAreDefinite.Height {
+		flags |= ansKnownHDef
+	}
+	if in.ignoreSizeConstraints {
+		flags |= ansIgnoreConst
+	}
+	if in.baseline {
+		flags |= ansBaseline
+	}
+	return answerIn{
+		knownW:    in.knownDimensions.Width.Value,
+		knownH:    in.knownDimensions.Height.Value,
+		parentW:   in.parentSize.Width.Value,
+		parentH:   in.parentSize.Height.Value,
+		availW:    in.availableSpace.Width.Value,
+		availH:    in.availableSpace.Height.Value,
+		availMaxW: in.availableSpace.Width.Max.Value,
+		availMaxH: in.availableSpace.Height.Max.Value,
+		flags:     flags,
+	}
+}
+
+func (a answerIn) unpack() layoutInput {
+	f := a.flags
+	return layoutInput{
+		knownDimensions: Size[Opt]{
+			Width:  Opt{Value: a.knownW, Valid: f&ansKnownWValid != 0},
+			Height: Opt{Value: a.knownH, Valid: f&ansKnownHValid != 0},
+		},
+		parentSize: Size[Opt]{
+			Width:  Opt{Value: a.parentW, Valid: f&ansParentWVal != 0},
+			Height: Opt{Value: a.parentH, Valid: f&ansParentHVal != 0},
+		},
+		availableSpace: Size[AvailableSpace]{
+			Width: AvailableSpace{
+				Value: a.availW,
+				Kind:  SpaceKind((f >> ansAvailWKindShift) & 3),
+				Fit:   f&ansAvailWFit != 0,
+				Max:   Opt{Value: a.availMaxW, Valid: f&ansAvailWMaxV != 0},
+			},
+			Height: AvailableSpace{
+				Value: a.availH,
+				Kind:  SpaceKind((f >> ansAvailHKindShift) & 3),
+				Fit:   f&ansAvailHFit != 0,
+				Max:   Opt{Value: a.availMaxH, Valid: f&ansAvailHMaxV != 0},
+			},
+		},
+		verticalMarginsAreCollapsible: Line[bool]{
+			Start: f&ansVMarginS != 0,
+			End:   f&ansVMarginE != 0,
+		},
+		knownDimensionsAreDefinite: Size[bool]{
+			Width:  f&ansKnownWDef != 0,
+			Height: f&ansKnownHDef != 0,
+		},
+		runMode:               runMode((f >> ansRunModeShift) & 3),
+		sizingMode:            sizingMode((f >> ansSizingModeShift) & 1),
+		axis:                  requestedAxis((f >> ansAxisShift) & 3),
+		ignoreSizeConstraints: f&ansIgnoreConst != 0,
+		baseline:              f&ansBaseline != 0,
+	}
 }
 
 // answer is what a leaf gave back for an input.
 type answer struct {
-	in  layoutInput
+	in  answerIn
 	out leafOutput
 }
 
@@ -152,8 +299,8 @@ const maxAsked = 8
 // It reports whether there was anything to drop, so that a caller walking up
 // the tree may stop at an ancestor already invalidated.
 func (s *State) Invalidate() bool {
-	if s.extra != nil {
-		s.extra.asked = s.extra.asked[:0]
+	if s.asked != nil {
+		s.asked.list = s.asked.list[:0]
 	}
 	s.askedOver = false
 	return s.cache.clear()
@@ -164,29 +311,36 @@ func (s *State) ask(in *layoutInput, out *layoutOutput) {
 	if s.SkipAnswers || s.askedOver {
 		return
 	}
-	ex := s.ensureExtra()
-	for i := range ex.asked {
-		if ex.asked[i].in == *in {
+	la := s.asked
+	if la == nil {
+		la = &leafAnswers{}
+		la.list = la.buf[:0]
+		s.asked = la
+	}
+	packed := packAnswerIn(in)
+	for i := range la.list {
+		if la.list[i].in == packed {
 			return
 		}
 	}
-	if len(ex.asked) == maxAsked {
-		ex.asked = ex.asked[:0]
+	if len(la.list) == maxAsked {
+		la.list = la.list[:0]
 		s.askedOver = true
 		return
 	}
-	if ex.asked == nil {
-		ex.asked = ex.askedBuf[:0]
-	} else if len(ex.asked) == cap(ex.asked) {
-		grown := make([]answer, len(ex.asked), maxAsked)
-		copy(grown, ex.asked)
-		ex.asked = grown
+	if len(la.list) == cap(la.list) {
+		grown := make([]answer, len(la.list), maxAsked)
+		copy(grown, la.list)
+		la.list = grown
 	}
-	ex.asked = append(ex.asked, answer{
-		in: *in,
+	la.list = append(la.list, answer{
+		in: packed,
 		out: leafOutput{
 			size:                      out.size,
-			scrollableOverflow:        out.scrollableOverflow,
+			overflowRight:             out.scrollableOverflow.Right,
+			overflowBottom:            out.scrollableOverflow.Bottom,
+			baseline:                  out.baselines.first.Value,
+			hasBaseline:               out.baselines.first.Valid,
 			marginsCanCollapseThrough: out.marginsCanCollapseThrough,
 		},
 	})
@@ -303,6 +457,10 @@ type layoutInput struct {
 	// ignoreSizeConstraints measures content ignoring its min and max sizes:
 	// an intrinsic size measurement, or a flex item's flex base size.
 	ignoreSizeConstraints bool
+	// baseline asks a performLayout run for the first baseline of the node's
+	// content too, which costs a text's lines being laid out: without it a
+	// leaf reports none and a container's comes from its leaves' bottom edges.
+	baseline bool
 }
 
 var hiddenInput = layoutInput{

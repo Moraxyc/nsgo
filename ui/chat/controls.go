@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"cmp"
 	"math"
 	"strings"
 	"time"
@@ -30,7 +31,9 @@ var (
 // action, for rows of images alone; Attachment keeps mixed rows at one
 // height. Label names the image for assistive technology and its tooltip,
 // and an empty RemoveLabel makes it read-only. Without Image it shows a
-// placeholder: loading and decoding are the app's.
+// placeholder: loading and decoding are the app's. List removable previews
+// with core.Each, or wrap each in a core.View with a per-item TestID, so
+// removing one with the keyboard does not hand focus on to the next.
 type AttachmentPreview struct {
 	Label, RemoveLabel string
 	Image              core.ImageSource
@@ -61,7 +64,10 @@ func (a AttachmentPreview) Render(_ *core.Scope) core.Node {
 // the composer's Attachments or a prompt. Detail is short trailing text,
 // such as a size. Image is a thumbnail the app prepared; without one, Icon
 // replaces the file icon, such as lucide.Image for an image still on its way.
-// An empty RemoveLabel makes it read-only. It reads no files.
+// An empty RemoveLabel makes it read-only. It reads no files. List removable
+// attachments with core.Each, or wrap each in a core.View with a per-item
+// TestID, so removing one with the keyboard does not hand focus on to the
+// next.
 type Attachment struct {
 	Label, Detail, RemoveLabel string
 	Image                      core.ImageSource
@@ -302,7 +308,7 @@ func (p Picker) Render(cx *core.Scope) core.Node {
 		return core.Scroll{Style: core.Style{MaxHeight: core.Pt(348), FlexShrink: core.Shrink(1)}, Children: []core.Node{core.View{Style: core.Style{Padding: core.All(4), Gap: 1}, Children: rows}}}
 	}))
 	return base.Popover{Open: open.Get, OnOpenChange: func(v bool, _ base.Reason) { open.Set(v); query.Set("") }, Placement: core.PlaceTop, Align: core.AlignStart, Offset: 4, Margin: 8,
-		Style: style, StyleFunc: states, Trigger: core.Group(chip.face(cx)), Label: core.Untracked(cx, p.Label), TestID: p.TestID,
+		Style: style, StyleFunc: states, Trigger: core.Group(chip.face(cx)), Label: core.Untracked(cx, p.Label), PopupLabelFunc: p.Label, TestID: p.TestID,
 		PopupStyle:     core.Style{Width: core.Pt(width), MaxWidth: core.Pct(100)},
 		PopupStyleFunc: chatPopup(cx), Children: body}
 }
@@ -368,7 +374,7 @@ func (m ContextMeter) Render(cx *core.Scope) core.Node {
 	value := core.Text{ContentFunc: m.Value, Style: core.Style{FontSize: 12.5, FlexShrink: core.NoShrink, Color: core.ColorTextMuted}}
 	trigger := base.Popover{Open: open.Get, OnOpenChange: func(v bool, _ base.Reason) { open.Set(v) }, Placement: core.PlaceTop, Align: core.AlignEnd, Offset: 4, Margin: 8,
 		Style:     core.Style{Height: core.Pt(20), Padding: core.Symmetric(0, 5), CornerRadius: 5, FlexShrink: core.NoShrink, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
-		StyleFunc: chatMeterStates(open.Get), Label: m.Label, TestID: m.TestID, PopupStyleFunc: chatPopup(cx),
+		StyleFunc: chatMeterStates(open.Get), Label: m.Label, PopupLabel: cmp.Or(m.Title, m.Label), TestID: m.TestID, PopupStyleFunc: chatPopup(cx),
 		PopupStyle: core.Style{Width: core.Pt(320), MaxWidth: core.Pct(100), Padding: core.All(14), Gap: 7},
 		Trigger:    chatGauge(cx, m.Fraction, fill),
 		Children: []core.Node{
@@ -601,7 +607,7 @@ func (q QuotaSummary) Render(cx *core.Scope) core.Node {
 	}
 	trigger := base.Popover{Open: open.Get, OnOpenChange: func(v bool, _ base.Reason) { open.Set(v) }, Placement: core.PlaceTop, Align: core.AlignEnd, Offset: 4, Margin: 8,
 		Style:     core.Style{Direction: core.Row, Height: core.Pt(20), Padding: core.Symmetric(0, 5), CornerRadius: 5, FlexShrink: core.NoShrink, AlignItems: core.AlignCenter, Gap: 6},
-		StyleFunc: chatMeterStates(open.Get), Label: q.Label, TestID: q.TestID, Trigger: face, PopupStyleFunc: chatPopup(cx),
+		StyleFunc: chatMeterStates(open.Get), Label: q.Label, PopupLabel: q.Label, TestID: q.TestID, Trigger: face, PopupStyleFunc: chatPopup(cx),
 		PopupStyle: core.Style{Width: core.Pt(320), MaxWidth: core.Pct(100), Padding: core.All(14), Gap: 14}, Children: panel}
 	if q.Tooltip != nil {
 		trigger.Tooltip = chatTooltip(cx, q.Tooltip)
@@ -789,6 +795,6 @@ func (p ChipPopover) Render(cx *core.Scope) core.Node {
 	chip.Active = p.Open
 	style, states := chip.shape()
 	return base.Popover{Open: p.Open, OnOpenChange: func(v bool, _ base.Reason) { p.OnOpenChange(v) }, Placement: core.PlaceTop, Align: core.AlignStart, Offset: 4, Margin: 8,
-		Style: style, StyleFunc: states, Trigger: core.Group(chip.face(cx)), Label: p.Label, TestID: p.TestID,
+		Style: style, StyleFunc: states, Trigger: core.Group(chip.face(cx)), Label: p.Label, PopupLabel: p.Label, TestID: p.TestID,
 		PopupStyle: core.Style{Width: core.Pt(width), MaxWidth: core.Pct(100)}, PopupStyleFunc: chatPopup(cx), Children: p.Children}
 }

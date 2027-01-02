@@ -20,6 +20,12 @@ final class WidgetFamilies {
         return families.length == 0 || families[0].isEmpty() ? "small" : families[0];
     }
 
+    /** Picks the image file for the appearance: darkImage in dark mode when set, else image. */
+    static String imageName(String image, String darkImage, boolean dark) {
+        if (dark && darkImage != null && !darkImage.isEmpty()) return darkImage;
+        return image == null ? "" : image;
+    }
+
     private static boolean declares(String[] families, String family) {
         for (String f : families) if (f.equals(family)) return true;
         return false;

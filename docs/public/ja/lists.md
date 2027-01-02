@@ -19,8 +19,9 @@ core.Scroll{Style: core.Style{FlexGrow: 1}, Children: []core.Node{
 
 - `Behavior` はページング、スナップ、バウンス、キーボードを閉じるタイミングを設定します。
 - `OnRefresh` と `Refreshing` で引っ張って更新します。
+- `OnLoadMore` は末尾に近づくと実行され、次のページの読み込みに使います。`LoadingMore` が true を返す間は実行されません。
 - `MinZoomScale` と `MaxZoomScale` でピンチズームを許可します。
-- `OnScroll` はオフセットを報告し、`Ref` の `ScrollTo`、`ScrollToEnd`、`ScrollBy` でコードからスクロールします。
+- `OnScroll` はオフセットを報告し、`Ref` の `ScrollTo`、`ScrollToEnd`、`ScrollBy` でコードからスクロールし、`RevealKey` で `core.Each` の行までスクロールします。
 
 ```go
 page := core.Scroll{
@@ -64,6 +65,10 @@ core.List{
 core.List{Ref: list, Count: count, EstimatedSize: 64, Row: row, OnLoadMore: loadMore,
 	StickyHeaderIndices: headers(cx), Footer: core.View{Style: core.Style{Height: core.Pt(24)}}}
 ```
+
+## グループ化したリスト
+
+`ui.FormList` は設定や日ごとの項目などの行を、タイトル付きのセクションに分けてカードに表示します。`ui.Adapt.System` がオンなら、iOS ではシステム自身のテーブルになります。[行のページ](forms.md#行のページ)を参照してください。
 
 ## テーブル
 

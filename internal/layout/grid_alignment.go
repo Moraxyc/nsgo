@@ -78,7 +78,7 @@ func gridAlignTracks(contentBoxSize float32, padding, border Line[float32], trac
 // position and its height.
 func gridAlignAndPositionItem(node Node, order uint32, gridArea Rect[float32], containingBlockSize Size[float32],
 	containerAlignItems Align, containerJustifyItems Align, baselineShim float32, direction Direction,
-	containerBorderBoxWidth float32, containerBorder Rect[float32], containerIsScrollContainer bool,
+	containerBorderBoxWidth float32, containerBorder Rect[float32], containerIsScrollContainer, baseline bool,
 	bubbled *[]oofCandidate) (Rect[float32], float32, float32) {
 	style := node.Style()
 	overflow := style.Overflow
@@ -95,28 +95,62 @@ func gridAlignAndPositionItem(node Node, order uint32, gridArea Rect[float32], c
 	alignSelf := style.alignSelfOr(containerAlignItems).resolveSelfRelative(itemDirection, direction, false)
 
 	position := style.Position
-	insetH := Line[Opt]{
-		style.Inset.Left.resolveToOption(containingBlockSize.Width),
-		style.Inset.Right.resolveToOption(containingBlockSize.Width),
+	var insetH, insetV Line[Opt]
+	if style.Inset != (Rect[Length]{}) {
+		insetH = Line[Opt]{
+			style.Inset.Left.resolveToOption(containingBlockSize.Width),
+			style.Inset.Right.resolveToOption(containingBlockSize.Width),
+		}
+		insetV = Line[Opt]{
+			style.Inset.Top.resolveToOption(containingBlockSize.Height),
+			style.Inset.Bottom.resolveToOption(containingBlockSize.Height),
+		}
 	}
-	insetV := Line[Opt]{
-		style.Inset.Top.resolveToOption(containingBlockSize.Height),
-		style.Inset.Bottom.resolveToOption(containingBlockSize.Height),
-	}
-	padding := rectResolveOrZero(style.Padding, Some(containingBlockSize.Width))
-	border := rectResolveOrZero(style.Border, Some(containingBlockSize.Width))
-	paddingBorderSize := rectSumAxes(rectAdd(padding, border))
-	var boxSizingAdjustment Size[float32]
-	if style.BoxSizing == ContentBox {
-		boxSizingAdjustment = paddingBorderSize
+	var padding, border Rect[float32]
+	var paddingBorderSize, boxSizingAdjustment Size[float32]
+	hasBoxAdj := false
+	if style.Padding != (Rect[Length]{}) || style.Border != (Rect[Length]{}) {
+		padding = rectResolveOrZero(style.Padding, Some(containingBlockSize.Width))
+		border = rectResolveOrZero(style.Border, Some(containingBlockSize.Width))
+		paddingBorderSize = rectSumAxes(rectAdd(padding, border))
+		if style.BoxSizing == ContentBox && paddingBorderSize != (Size[float32]{}) {
+			boxSizingAdjustment = paddingBorderSize
+			hasBoxAdj = true
+		}
 	}
 
 	cbOpts := sizeSome(containingBlockSize)
 	sizeStyle := style.Size
-	styleSize := optsAddF(resolveSize(sizeStyle, style.MinSize, style.MaxSize, cbOpts, aspectRatio), boxSizingAdjustment)
-	minSize := optsAspectRatio(optsMaxF(optsOr(optsAddF(sizeMaybeResolve(style.MinSize, cbOpts), boxSizingAdjustment),
-		sizeSome(paddingBorderSize)), paddingBorderSize), aspectRatio)
-	maxSize := optsAddF(optsAspectRatio(sizeMaybeResolve(style.MaxSize, cbOpts), aspectRatio), boxSizingAdjustment)
+	var styleSize Size[Opt]
+	if sizeStyle != (Size[Length]{}) || aspectRatio.Valid {
+		styleSize = resolveSize(sizeStyle, style.MinSize, style.MaxSize, cbOpts, aspectRatio)
+		if hasBoxAdj {
+			styleSize = optsAddF(styleSize, boxSizingAdjustment)
+		}
+	}
+	var minSize Size[Opt]
+	if style.MinSize != (Size[Length]{}) {
+		ms := sizeMaybeResolve(style.MinSize, cbOpts)
+		if hasBoxAdj {
+			ms = optsAddF(ms, boxSizingAdjustment)
+		}
+		minSize = optsMaxF(optsOr(ms, sizeSome(paddingBorderSize)), paddingBorderSize)
+	} else {
+		minSize = sizeSome(paddingBorderSize)
+	}
+	if aspectRatio.Valid {
+		minSize = optsAspectRatio(minSize, aspectRatio)
+	}
+	var maxSize Size[Opt]
+	if style.MaxSize != (Size[Length]{}) {
+		maxSize = sizeMaybeResolve(style.MaxSize, cbOpts)
+		if aspectRatio.Valid {
+			maxSize = optsAspectRatio(maxSize, aspectRatio)
+		}
+		if hasBoxAdj {
+			maxSize = optsAddF(maxSize, boxSizingAdjustment)
+		}
+	}
 
 	// Resolve normal alignment (the default when alignment is set on neither
 	// the parent nor the node). With a preferred aspect ratio but no width or
@@ -142,12 +176,17 @@ func gridAlignAndPositionItem(node Node, order uint32, gridArea Rect[float32], c
 
 	// Both horizontal and vertical margins resolve against the width of the
 	// grid area, as CSS specifies.
-	sm := style.margin()
-	margin := Rect[Opt]{
-		Left:   sm.Left.resolveToOption(containingBlockSize.Width),
-		Right:  sm.Right.resolveToOption(containingBlockSize.Width),
-		Top:    sm.Top.resolveToOption(containingBlockSize.Width),
-		Bottom: sm.Bottom.resolveToOption(containingBlockSize.Width),
+	var margin Rect[Opt]
+	if style.Margin == (Rect[Length]{}) {
+		margin = Rect[Opt]{Left: Some(0), Right: Some(0), Top: Some(0), Bottom: Some(0)}
+	} else {
+		sm := style.margin()
+		margin = Rect[Opt]{
+			Left:   sm.Left.resolveToOption(containingBlockSize.Width),
+			Right:  sm.Right.resolveToOption(containingBlockSize.Width),
+			Top:    sm.Top.resolveToOption(containingBlockSize.Width),
+			Bottom: sm.Bottom.resolveToOption(containingBlockSize.Width),
+		}
 	}
 
 	areaMinusMargins := Size[float32]{
@@ -159,10 +198,10 @@ func gridAlignAndPositionItem(node Node, order uint32, gridArea Rect[float32], c
 	// is resolved by measuring the item under the keyword's constraint.
 	var kw, kh sizingKeywordResolution
 	var okW, okH bool
-	if !styleSize.Width.Valid {
+	if !styleSize.Width.Valid && sizeStyle.Width.isSizingKeyword() {
 		kw, okW = resolveSizingKeyword(sizeStyle.Width, Some(areaMinusMargins.Width), Some(containingBlockSize.Width))
 	}
-	if !styleSize.Height.Valid {
+	if !styleSize.Height.Valid && sizeStyle.Height.isSizingKeyword() {
 		kh, okH = resolveSizingKeyword(sizeStyle.Height, Some(areaMinusMargins.Height),
 			Some(containingBlockSize.Height))
 	}
@@ -234,7 +273,7 @@ func gridAlignAndPositionItem(node Node, order uint32, gridArea Rect[float32], c
 		size = sizeSome(measureChildSizeBoth(node, s, cbOpts, spacesDefinite(areaMinusMargins), inherentSize))
 	}
 
-	out := performChildLayout(node, size, cbOpts, spacesDefinite(areaMinusMargins), inherentSize)
+	out := performChildLayout(node, size, cbOpts, spacesDefinite(areaMinusMargins), inherentSize, baseline)
 
 	// The final size.
 	final := sizeClamp(optsUnwrapOr(size, out.size), minSize, maxSize)

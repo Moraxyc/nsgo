@@ -29,7 +29,7 @@ audio.LoadSound(cx, audio.Source{URI: "asset:sounds/click.wav"}, func(click *aud
 
 ### 带鉴权或可寻址的音源
 
-原生平台可用 `github.com/nsgo-dev/nsgo/audio/stream` 的 `stream.Open`，把返回的 `Input.Source` 传给 `audio.NewPlayer`。传入带 `Headers` 的 HTTP `URI`，或提供每次请求都新打开可寻址读取器的 `OpenReader`。使用读取器时，让 `Name` 带上音频扩展名，并让读取操作响应上下文取消。播放器关闭后关闭输入，也可取消其上下文。Android 需启用 `android.loopback_cleartext: true`。Web 和小程序返回 `stream.ErrUnsupported`。
+原生平台可用 `github.com/nsgo-dev/nsgo/audio/stream` 的 `stream.Open`，把返回的 `Input.Source` 传给 `audio.NewPlayer`。传入带 `Headers` 的 HTTP `URI`，或提供每次请求都新打开可寻址读取器的 `OpenReader`，例如用 [`cx.OpenAsset`](files.md) 打开随包资源。使用读取器时，让 `Name` 带上音频扩展名，并让读取操作响应上下文取消。播放器关闭后关闭输入，也可取消其上下文。Android 需启用 `android.loopback_cleartext: true`。Web 和小程序返回 `stream.ErrUnsupported`。
 
 ## 循环播放
 
@@ -43,13 +43,31 @@ audio.LoadSound(cx, audio.Source{URI: "asset:sounds/click.wav"}, func(click *aud
 
 默认每个音效最长 5 秒、8 MiB，最多 64 个音效、32 个同时播放。加载前用 `audio.SetSoundLimits` 调高。
 
+## 替换音效
+
+`Sound.Replace` 给已加载的音效换上别的音频，持有它的代码都不用改，比如游戏在素材文件变化时重新加载：
+
+```go
+click.Replace(audio.Source{URI: "/path/to/click.wav"}, func(err error) {
+	if err != nil {
+		log.Print(err) // the sound keeps the audio it had
+	}
+})
+```
+
+- 即使文件或 URL 与原来相同，也会重新读取。新音频解码完成后，下一次 `Play` 播放它；正在播放的（包括循环的）用旧音频播完，但在 `Play` 不返回可用句柄的平台上会随替换停止。想立即切换，就先 `Stop` 再 `Play`。
+- `Duration` 变为新音频的长度，每次 `Play` 的区间也以它为准：`Offset` 超出结尾时，不循环的播放不出声；`LoopEnd` 超出时在结尾处循环；`LoopStart` 超出时从开头循环。
+- 只有这个 `Sound` 改变，从同一来源加载的其他 `Sound` 不变。
+- 两次替换重叠时，后一次生效，前一次以 `audio.Superseded` 失败；期间关闭音效，则以 `audio.Closed` 失败。
+- 新旧音频同时在内存中时，都计入[音效限制](#音效限制)。
+
 ## 拉取 PCM 音频与语音通话路由
 
 `audio.NewOutput` 播放应用生成的 Float32 采样，比如来自解码器、合成器或 WebRTC 语音轨道。它的 `Render` 函数在音频线程上运行：请尽快填满缓冲区，不要阻塞或分配内存。
 
 - 通过 `OutputConfig.Session` 设置平台音频会话（`core.AudioSessionDefault`、`core.AudioSessionMixWithOthers`、用于 iOS 后台播放的 `core.AudioSessionPlayback`，以及用于双向语音通话与回声消除的 `core.AudioSessionVoiceChat`）。
 - 通过 `OutputConfig.Device` 指定 `audio.OutputDevices(cx)` 列出的输出设备而不修改系统默认设备（支持 macOS、Windows、Linux、Android 和支持 `AudioContext.setSinkId` 的浏览器）。`audio.OnOutputDevicesChange(cx, fn)` 监听热插拔，`audio.SetOutputDevice(cx, id)` 可为音效与播放器（包括正在播放的）指定输出设备；视频和未设 `Device` 的输出仍使用系统默认设备。
-- 在 iOS 和 Android 上，调用 `audio.SetOutputRoute(cx, route)`（`audio.OutputRouteDefault`、`audio.OutputRouteSpeaker`、`audio.OutputRouteEarpiece`、`audio.OutputRouteBluetooth`）切换语音通话输出路由；其他平台返回 `audio.ErrRouteUnsupported`。
+- 在 iOS 和 Android 上，调用 `audio.SetOutputRoute(cx, route)`（`audio.OutputRouteDefault`、`audio.OutputRouteSpeaker`、`audio.OutputRouteEarpiece`、`audio.OutputRouteBluetooth`）切换语音通话输出路由。扬声器只代替听筒：已连接的耳机优先。其他平台返回 `audio.ErrRouteUnsupported`。
 
 `audio/sequence` 为同一个 `audio.Output` 准备当前曲目和下一首的立体声 PCM。将 `OutputConfig.Render` 设为 `Mixer.Render`，通过 `Mixer.Set` 选择无缝接续或指定交叉淡化帧数，最长为任一曲目的一半（交叉淡化需要当前曲目已知 `Source.Frames`；为 0 时会退化为无缝接续）。对照 `Track.EnteredFrame`（交叉淡化时落在淡化结束处）和 `Output.Position()` 更新当前曲目；最后一首播完后请暂停输出，以免后续渲染持续计入 underrun。`sequence.WAV` 可从可寻址的 WAV 读取器创建音源，重采样采用无低通滤波的线性插值。
 

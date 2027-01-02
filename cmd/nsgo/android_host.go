@@ -81,7 +81,7 @@ func (s *androidHostDev) build(ctx context.Context, p *project) error {
 	}
 	var path string
 	if inputs != s.installed || s.packageID != p.ID {
-		files, err := androidRuntimeFiles(p)
+		files, err := androidRuntimeFiles(ctx, p)
 		if err != nil {
 			return err
 		}
@@ -210,16 +210,17 @@ func androidHostInputs(p *project) string {
 	for _, path := range p.Android.Classes {
 		add(p.resolve(path))
 	}
-	root := p.resourceRoot()
-	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() {
-			return err
+	for _, root := range p.resourceRoots() {
+		err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+			if err != nil || entry.IsDir() {
+				return err
+			}
+			add(path)
+			return nil
+		})
+		if err != nil && !os.IsNotExist(err) {
+			fmt.Fprintf(&files, "%v\n", err)
 		}
-		add(path)
-		return nil
-	})
-	if err != nil && !os.IsNotExist(err) {
-		fmt.Fprintf(&files, "%v\n", err)
 	}
 	walkCatalogInputs(&files, p.I18n.Dir)
 	return files.String()

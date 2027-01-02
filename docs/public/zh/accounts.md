@@ -106,6 +106,45 @@ apple:
   sign_in_with_apple: true  # com.apple.developer.applesignin，用于 iOS 和 tvOS 包以及 Mac App Store 构建
 ```
 
+## 通过 Google 登录
+
+`cx.SignInWithGoogle` 在嵌入 NSGo 的 Android Gradle 宿主（`nsgo build -embed`）中通过 Credential Manager（`GetGoogleIdOption`）获取 Google ID 令牌。独立构建的 Android APK 和其他平台不包含 Google Identity / Credential Manager 字节码，`cx.Env().CanSignInWithGoogle()` 返回 `false`，调用会直接返回 `core.GoogleSignInUnavailable`（跨平台 OAuth 2.0 + PKCE 请使用 `cx.AuthSession`）。
+
+```go
+nonce := rand.Text() // 也交给服务器，服务器用它的 SHA-256 核对 ID 令牌的 nonce 声明
+cx.SignInWithGoogle(core.GoogleSignInOptions{
+	ServerClientID:             serverClientID, // 后端 OAuth 2.0 Web 客户端 ID
+	Nonce:                      nonce,
+	FilterByAuthorizedAccounts: true,
+}, func(c core.GoogleCredential, err error) {
+	switch {
+	case errors.Is(err, core.GoogleSignInCancelled):
+	case errors.Is(err, core.GoogleSignInNoCredentials):
+		// 可将 FilterByAuthorizedAccounts 改为 false 重试以展示设备上全部 Google 账号。
+	case err != nil:
+		showError(err)
+	default:
+		verifyGoogleIDTokenOnServer(c.IDToken, nonce)
+	}
+})
+```
+
+### Android（嵌入宿主）
+
+使用 `nsgo build -embed -target android_arm64` 构建 Android 库后，在 Gradle 宿主中添加 Credential Manager 与 Google ID 依赖，并在开启代码混淆时保留 `internal/platform/android/runtime/play-review.pro` 中列出的反射类：
+
+```kotlin
+// app/build.gradle.kts
+dependencies {
+	implementation(files("libs/MyApp.aar"))
+	implementation("androidx.credentials:credentials:1.5.0")
+	implementation("androidx.credentials:credentials-play-services-auth:1.5.0")
+	implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
+}
+```
+
+只要类路径中存在上述依赖，NSGo 会自动通过反射调用 `CredentialManager` 与 `GetGoogleIdOption`，`cx.Env().CanSignInWithGoogle()` 变为 `true`。需要自定义处理或测试注入的宿主也可以实现 `dev.oneo.nsgo.NsgoGoogleSignInBridge` 并通过 `engine.setGoogleSignInBridge(bridge)`（或 `nsgoView.setGoogleSignInBridge(bridge)`）注册。在无头测试中通过 `core.Environment{SignInWithGoogle: true}` 启用，用 `nsgotest.App.GoogleSignIn` 返回结果并用 `nsgotest.App.GoogleSignIns` 检查请求。
+
 ## 应用内购买
 
 在 macOS、iOS 和 tvOS 上通过 App Store 销售。在 `nsgo.yaml` 中启用 StoreKit：

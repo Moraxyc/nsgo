@@ -769,3 +769,266 @@ func TestAccessibilityRequestsFromBackgroundThreadRunOnMain(t *testing.T) {
 		}
 	})
 }
+
+// TestModalSingleStopTrapsTab reproduces #7847: Tab and Shift+Tab must stay
+// inside a modal with one (or zero) Tab stops rather than escaping to a text
+// field behind the modal.
+func TestModalSingleStopTrapsTab(t *testing.T) {
+	onMain(func() {
+		loadAppKit()
+		pool := objc.ID(apple.Class("NSAutoreleasePool")).Send(selNew)
+		defer pool.Send(sel("drain"))
+		window := objc.ID(classWindow).Send(selAlloc).Send(
+			sel("initWithContentRect:styleMask:backing:defer:"),
+			apple.Rect(200, 400, 480, 360), uint(0), uint(2), false,
+		)
+		window.Send(sel("setReleasedWhenClosed:"), false)
+		defer func() {
+			window.Send(sel("close"))
+			window.Send(selRelease)
+		}()
+
+		var (
+			mode *core.Signal[string]
+			post func(func())
+		)
+		ev := NewView(func(cx *core.Scope) core.Node {
+			mode = core.NewSignal(cx, "closed")
+			post = cx.Post
+			btn := func(id string) core.Node {
+				return core.View{TestID: id, Role: core.RoleButton, OnPress: func(core.PressEvent) {},
+					Style: core.Style{Width: core.Pt(120), Height: core.Pt(32)}}
+			}
+			return core.View{Style: core.Style{Width: core.Pt(480), Height: core.Pt(360)}, Children: []core.Node{
+				core.Input{TestID: "behind-field", DefaultValue: "behind", Style: core.Style{Width: core.Pt(200), Height: core.Pt(30)}},
+				core.Input{TestID: "behind-secure", Masked: true, DefaultValue: "secret", Style: core.Style{Width: core.Pt(200), Height: core.Pt(30)}},
+				core.Input{TestID: "behind-multi", Multiline: true, DefaultValue: "multi", Style: core.Style{Width: core.Pt(200), Height: core.Pt(50)}},
+				core.SystemSwitch{TestID: "behind-switch", Checked: func() bool { return false }},
+				btn("behind-btn"),
+				core.Show{When: func() bool { return mode.Get() == "one-button" }, Then: func(*core.Scope) core.Node {
+					return core.Modal{Children: []core.Node{btn("done")}}
+				}},
+				core.Show{When: func() bool { return mode.Get() == "one-field" }, Then: func(*core.Scope) core.Node {
+					return core.Modal{Children: []core.Node{
+						core.Input{TestID: "modal-field", DefaultValue: "inside", Style: core.Style{Width: core.Pt(200), Height: core.Pt(30)}},
+					}}
+				}},
+				core.Show{When: func() bool { return mode.Get() == "one-multi" }, Then: func(*core.Scope) core.Node {
+					return core.Modal{Children: []core.Node{
+						core.Input{TestID: "modal-multi", Multiline: true, DefaultValue: "inside", Style: core.Style{Width: core.Pt(200), Height: core.Pt(50)}},
+					}}
+				}},
+				core.Show{When: func() bool { return mode.Get() == "no-stops" }, Then: func(*core.Scope) core.Node {
+					return core.Modal{Children: []core.Node{
+						core.View{TestID: "modal-plain", Style: core.Style{Width: core.Pt(200), Height: core.Pt(40)}},
+					}}
+				}},
+				core.Show{When: func() bool { return mode.Get() == "no-autofocus" }, Then: func(*core.Scope) core.Node {
+					return core.Modal{NoAutoFocus: true, Children: []core.Node{btn("done-manual")}}
+				}},
+				core.Show{When: func() bool { return mode.Get() == "two-buttons" || mode.Get() == "dropped-second" }, Then: func(*core.Scope) core.Node {
+					return core.Modal{Children: []core.Node{
+						btn("keep"),
+						core.Show{When: func() bool { return mode.Get() == "two-buttons" }, Then: func(*core.Scope) core.Node {
+							return btn("drop")
+						}},
+					}}
+				}},
+			}}
+		}, Options{Width: 480, Height: 360})
+		defer ev.Close()
+		window.Send(sel("setContentView:"), objc.ID(ev.Handle()))
+		window.Send(sel("makeKeyAndOrderFront:"), objc.ID(0))
+
+		find := func(id string) *view {
+			for _, v := range ev.s.views {
+				if v != nil && v.viewProps().TestID == id {
+					return v
+				}
+			}
+			return nil
+		}
+		focusedID := func() string {
+			fr := ev.s.firstResponder()
+			if objc.Send[bool](fr, sel("isKindOfClass:"), apple.Class("NSTextView")) &&
+				objc.Send[bool](fr, sel("isFieldEditor")) {
+				fr = fr.Send(sel("delegate"))
+			}
+			if v := views[fr]; v != nil {
+				return v.viewProps().TestID
+			}
+			return ""
+		}
+		tabKey := func(back bool) objc.ID {
+			flags, chars := uint(0), "\t"
+			if back {
+				flags, chars = flagShift, "\x19"
+			}
+			return apple.KeyEvent(evKeyDown, flags, uptime(), objc.Send[int](window, sel("windowNumber")), chars, chars, false, 48)
+		}
+		setMode := func(m, waitID string) {
+			t.Helper()
+			post(func() { mode.Set(m) })
+			if !pumpAppUntil(func() bool {
+				if waitID == "" {
+					return ev.s.newestModal() == nil
+				}
+				return ev.s.newestModal() != nil && find(waitID) != nil
+			}, 3*time.Second) {
+				t.Fatalf("mode %q did not settle (waitID=%q)", m, waitID)
+			}
+		}
+
+		if !pumpAppUntil(func() bool {
+			return find("behind-field") != nil && find("behind-secure") != nil && find("behind-multi") != nil &&
+				find("behind-switch") != nil && find("behind-switch").componentView != 0 && find("behind-btn") != nil
+		}, 3*time.Second) {
+			t.Fatal("initial views did not mount")
+		}
+
+		// 1. Single-button modal: test opening with nothing, behind field, or behind button focused.
+		for _, prior := range []string{"", "behind-field", "behind-btn"} {
+			if prior == "" {
+				window.Send(selMakeFirstResponer, objc.ID(0))
+			} else {
+				find(prior).focus()
+				if got := focusedID(); got != prior {
+					t.Fatalf("prior focus = %q, want %q", got, prior)
+				}
+			}
+			setMode("one-button", "done")
+			if !pumpAppUntil(func() bool { return focusedID() == "done" }, 2*time.Second) {
+				t.Fatalf("prior=%q: modal did not focus done (got %q)", prior, focusedID())
+			}
+			for _, behindID := range []string{"behind-field", "behind-secure", "behind-multi"} {
+				f := find(behindID).input.field
+				if objc.Send[bool](f, sel("canBecomeKeyView")) {
+					t.Errorf("prior=%q: %s canBecomeKeyView=true while covered by modal", prior, behindID)
+				}
+				if objc.Send[bool](f, sel("acceptsFirstResponder")) {
+					t.Errorf("prior=%q: %s acceptsFirstResponder=true while covered by modal", prior, behindID)
+				}
+			}
+			sw := find("behind-switch").componentView
+			if objc.Send[bool](sw, sel("canBecomeKeyView")) || objc.Send[bool](sw, sel("acceptsFirstResponder")) {
+				t.Errorf("prior=%q: behind-switch remained focusable while covered by modal", prior)
+			}
+			doneView := find("done")
+			for _, back := range []bool{false, true} {
+				doneView.native.Send(sel("keyDown:"), tabKey(back))
+				if got := focusedID(); got != "done" {
+					t.Fatalf("prior=%q back=%v: Tab on single-button modal moved focus to %q, want done", prior, back, got)
+				}
+			}
+			// Direct AppKit key-view selection must also never reach behind inputs.
+			window.Send(sel("selectNextKeyView:"), doneView.native)
+			if got := focusedID(); got != "done" {
+				t.Fatalf("prior=%q: selectNextKeyView moved focus to %q, want done", prior, got)
+			}
+			window.Send(sel("selectPreviousKeyView:"), doneView.native)
+			if got := focusedID(); got != "done" {
+				t.Fatalf("prior=%q: selectPreviousKeyView moved focus to %q, want done", prior, got)
+			}
+			setMode("closed", "")
+			for _, behindID := range []string{"behind-field", "behind-secure", "behind-multi"} {
+				f := find(behindID).input.field
+				if !objc.Send[bool](f, sel("canBecomeKeyView")) {
+					t.Errorf("prior=%q: %s canBecomeKeyView=false after modal closed", prior, behindID)
+				}
+				if !objc.Send[bool](f, sel("acceptsFirstResponder")) {
+					t.Errorf("prior=%q: %s acceptsFirstResponder=false after modal closed", prior, behindID)
+				}
+			}
+			if prior != "" {
+				if !pumpAppUntil(func() bool { return focusedID() == prior }, 2*time.Second) {
+					t.Errorf("closing modal did not restore focus to %q (got %q)", prior, focusedID())
+				}
+			}
+		}
+
+		// 2. Single-input modal (single-line): Tab and Shift+Tab must stay on modal-field.
+		setMode("one-field", "modal-field")
+		if !pumpAppUntil(func() bool { return focusedID() == "modal-field" }, 2*time.Second) {
+			t.Fatalf("single-field modal did not focus modal-field (got %q)", focusedID())
+		}
+		modalField := find("modal-field")
+		for _, back := range []bool{false, true} {
+			editor := modalField.input.editor()
+			if editor == 0 {
+				t.Fatalf("back=%v: modal-field lost its field editor", back)
+			}
+			editor.Send(sel("keyDown:"), tabKey(back))
+			if got := focusedID(); got != "modal-field" {
+				t.Fatalf("back=%v: Tab in single-field modal moved focus to %q, want modal-field", back, got)
+			}
+		}
+		setMode("closed", "")
+
+		// 3. Single-input modal (multiline): Tab and Shift+Tab must stay on modal-multi.
+		setMode("one-multi", "modal-multi")
+		if !pumpAppUntil(func() bool { return focusedID() == "modal-multi" }, 2*time.Second) {
+			t.Fatalf("multiline-field modal did not focus modal-multi (got %q)", focusedID())
+		}
+		modalMulti := find("modal-multi")
+		for _, back := range []bool{false, true} {
+			modalMulti.input.field.Send(sel("keyDown:"), tabKey(back))
+			if got := focusedID(); got != "modal-multi" {
+				t.Fatalf("back=%v: Tab in single-multiline modal moved focus to %q, want modal-multi", back, got)
+			}
+		}
+		setMode("closed", "")
+
+		// 4. Zero-stop modal: Tab from surface must not focus any view behind the modal.
+		setMode("no-stops", "modal-plain")
+		window.Send(selMakeFirstResponer, objc.ID(0))
+		for _, back := range []bool{false, true} {
+			ev.s.tabFromSurface(back)
+			if got := focusedID(); got != "" {
+				t.Fatalf("back=%v: Tab in zero-stop modal focused %q, want none", back, got)
+			}
+		}
+		setMode("closed", "")
+
+		// 5. NoAutoFocus 1-stop modal: Tab from window/surface enters the modal's stop, not behind fields.
+		setMode("no-autofocus", "done-manual")
+		for _, back := range []bool{false, true} {
+			window.Send(selMakeFirstResponer, objc.ID(0))
+			ev.s.tabFromSurface(back)
+			if got := focusedID(); got != "done-manual" {
+				t.Fatalf("back=%v: tabFromSurface on NoAutoFocus modal focused %q, want done-manual", back, got)
+			}
+		}
+		window.Send(selMakeFirstResponer, objc.ID(0))
+		window.Send(sel("recalculateKeyViewLoop"))
+		window.Send(sel("selectKeyViewFollowingView:"), ev.s.rootView().native)
+		if got := focusedID(); got != "done-manual" {
+			t.Fatalf("selectKeyViewFollowingView on NoAutoFocus modal focused %q, want done-manual", got)
+		}
+		setMode("closed", "")
+
+		// 6. Two-stop modal cycles cleanly, and removing the focused second stop leaves
+		// focusStart able to Tab onto the single remaining stop without escaping.
+		setMode("two-buttons", "drop")
+		find("keep").focus()
+		find("keep").native.Send(sel("keyDown:"), tabKey(false))
+		if got := focusedID(); got != "drop" {
+			t.Fatalf("two-button modal Tab = %q, want drop", got)
+		}
+		find("drop").native.Send(sel("keyDown:"), tabKey(false))
+		if got := focusedID(); got != "keep" {
+			t.Fatalf("two-button modal wrap Tab = %q, want keep", got)
+		}
+		find("drop").focus()
+		post(func() { mode.Set("dropped-second") })
+		if !pumpAppUntil(func() bool { return find("drop") == nil && ev.s.focusStart != 0 }, 3*time.Second) {
+			t.Fatal("removing second modal button did not leave focusStart")
+		}
+		if ev.s.filter(tabKey(false)) != 0 {
+			ev.s.tabFromSurface(false)
+		}
+		if got := focusedID(); got != "keep" {
+			t.Fatalf("Tab from focusStart on sole remaining modal stop = %q, want keep", got)
+		}
+		setMode("closed", "")
+	})
+}

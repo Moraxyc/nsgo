@@ -46,6 +46,8 @@ const (
 	displayConfigDeviceInfoGetAdvColor2  = 15
 
 	displayConfigActiveColorModeHDR = 2
+
+	errorInsufficientBuffer = 122 // ERROR_INSUFFICIENT_BUFFER (winerror.h)
 )
 
 type luid struct {
@@ -159,7 +161,7 @@ func queryDisplayHDR() map[string]displayHDRInfo {
 	for name, info := range out {
 		if info.hdr {
 			if info.sdrWhiteLevel <= 0 {
-				info.sdrWhiteLevel = 80
+				info.sdrWhiteLevel = scRGBWhiteNits
 			}
 			if info.maxLuminance > 0 && info.sdrWhiteLevel > 0 {
 				info.headroom = max(info.maxLuminance/info.sdrWhiteLevel, 1.0)
@@ -172,26 +174,47 @@ func queryDisplayHDR() map[string]displayHDRInfo {
 	return out
 }
 
-func queryDisplayConfigHDR(out map[string]displayHDRInfo) {
+// activeDisplayPaths reads the active display paths with sizes and query, GetDisplayConfigBufferSizes and QueryDisplayConfig, asking again when the displays changed between the two and the buffers no longer hold them. It reports false when Windows does not tell the paths, or there are none.
+func activeDisplayPaths(sizes func(paths, modes *uint32) uintptr, query func(numPaths *uint32, paths []displayConfigPathInfo, numModes *uint32, modes []displayConfigModeInfo) uintptr) ([]displayConfigPathInfo, bool) {
+	for range 4 {
+		var numPaths, numModes uint32
+		if sizes(&numPaths, &numModes) != 0 || numPaths == 0 {
+			return nil, false
+		}
+		paths := make([]displayConfigPathInfo, numPaths)
+		modes := make([]displayConfigModeInfo, max(numModes, 1))
+		switch query(&numPaths, paths, &numModes, modes) {
+		case 0:
+			return paths[:min(int(numPaths), len(paths))], numPaths > 0
+		case errorInsufficientBuffer:
+		default:
+			return nil, false
+		}
+	}
+	return nil, false
+}
+
+// queryDisplayConfigHDR adds the HDR state and SDR white level of each active display to out, and reports whether Windows told the displays. It shares nothing, so any goroutine may call it.
+func queryDisplayConfigHDR(out map[string]displayHDRInfo) bool {
 	if getDisplayConfigBufSizes.Find() != nil || queryDisplayConfig.Find() != nil || displayConfigGetDevInfo.Find() != nil {
-		return
+		return false
 	}
-	var numPaths, numModes uint32
-	if r, _, _ := getDisplayConfigBufSizes.Call(qdcOnlyActivePaths, uintptr(unsafe.Pointer(&numPaths)), uintptr(unsafe.Pointer(&numModes))); r != 0 || numPaths == 0 {
-		return
+	paths, ok := activeDisplayPaths(func(paths, modes *uint32) uintptr {
+		r, _, _ := getDisplayConfigBufSizes.Call(qdcOnlyActivePaths, uintptr(unsafe.Pointer(paths)), uintptr(unsafe.Pointer(modes)))
+		return r
+	}, func(numPaths *uint32, paths []displayConfigPathInfo, numModes *uint32, modes []displayConfigModeInfo) uintptr {
+		r, _, _ := queryDisplayConfig.Call(
+			qdcOnlyActivePaths,
+			uintptr(unsafe.Pointer(numPaths)), uintptr(unsafe.Pointer(&paths[0])),
+			uintptr(unsafe.Pointer(numModes)), uintptr(unsafe.Pointer(&modes[0])),
+			0,
+		)
+		return r
+	})
+	if !ok {
+		return false
 	}
-	paths := make([]displayConfigPathInfo, numPaths)
-	modes := make([]displayConfigModeInfo, max(numModes, 1))
-	if r, _, _ := queryDisplayConfig.Call(
-		qdcOnlyActivePaths,
-		uintptr(unsafe.Pointer(&numPaths)), uintptr(unsafe.Pointer(&paths[0])),
-		uintptr(unsafe.Pointer(&numModes)), uintptr(unsafe.Pointer(&modes[0])),
-		0,
-	); r != 0 {
-		return
-	}
-	for i := uint32(0); i < numPaths; i++ {
-		p := paths[i]
+	for _, p := range paths {
 		var srcName displayConfigSourceDeviceName
 		srcName.header = displayConfigDeviceInfoHeader{
 			typ:       displayConfigDeviceInfoGetSourceName,
@@ -258,6 +281,7 @@ func queryDisplayConfigHDR(out map[string]displayHDRInfo) {
 
 		out[name] = info
 	}
+	return true
 }
 
 func queryDXGIOutputHDR(out map[string]displayHDRInfo) {

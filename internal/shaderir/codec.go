@@ -4,8 +4,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"go/constant"
-	"go/token"
 	"math"
 )
 
@@ -229,6 +227,7 @@ const (
 	constBool
 	constInt64
 	constUint64
+	// An integer past both of them. Only a WGSL loop stepping by more than 64 bits made one, which no longer compiles.
 	constBigInt
 	constFloat64
 )
@@ -344,35 +343,29 @@ func (e *irEncoder) bindings(bs []Binding) {
 	}
 }
 
-func (e *irEncoder) constant(v constant.Value) error {
-	if v == nil || v.Kind() == constant.Unknown {
-		e.u8(constNone)
-		return nil
-	}
+func (e *irEncoder) constant(v Const) error {
 	switch v.Kind() {
-	case constant.Bool:
+	case ConstNone:
+		e.u8(constNone)
+	case ConstBool:
 		e.u8(constBool)
-		e.bool(constant.BoolVal(v))
-	case constant.Int:
-		if x, exact := constant.Int64Val(v); exact {
+		e.bool(v.Bool())
+	case ConstInt:
+		if x, exact := v.Int64(); exact {
 			e.u8(constInt64)
 			e.varint(x)
-		} else if u, exact := constant.Uint64Val(v); exact {
+		} else {
+			u, _ := v.Uint64()
 			e.u8(constUint64)
 			e.uvarint(u)
-		} else {
-			e.u8(constBigInt)
-			e.str(v.ExactString())
 		}
-	case constant.Float:
-		f, _ := constant.Float64Val(v)
+	case ConstFloat:
+		f := v.Float64()
 		if math.IsNaN(f) || math.IsInf(f, 0) {
 			return fmt.Errorf("shaderir: non-finite float constant %v", v)
 		}
 		e.u8(constFloat64)
 		e.buf = binary.LittleEndian.AppendUint64(e.buf, math.Float64bits(f))
-	default:
-		return fmt.Errorf("shaderir: unsupported constant kind %v", v.Kind())
 	}
 	return nil
 }
@@ -383,7 +376,7 @@ func (e *irEncoder) expr(x *Expr) error {
 	if len(x.Exprs) > 0 {
 		flags |= exprHasExprs
 	}
-	if x.Const != nil && x.Const.Kind() != constant.Unknown {
+	if x.Const.Kind() != ConstNone {
 		flags |= exprHasConst
 	}
 	if x.BuiltinFunc != "" {
@@ -455,7 +448,7 @@ func (e *irEncoder) stmt(s *Stmt) error {
 	if len(s.Blocks) > 0 {
 		flags |= stmtHasBlocks
 	}
-	if s.Type == For || s.ForVarType.Main != None || s.ForVarIndex != 0 || s.ForInit != nil || s.ForEnd != nil || s.ForOp != 0 || s.ForDelta != nil {
+	if s.Type == For || s.ForVarType.Main != None || s.ForVarIndex != 0 || s.ForInit.Kind() != ConstNone || s.ForEnd.Kind() != ConstNone || s.ForOp != 0 || s.ForDelta.Kind() != ConstNone {
 		flags |= stmtHasFor
 	}
 	if s.InitIndex != 0 {
@@ -565,12 +558,58 @@ func (e *irEncoder) program(p *Program) error {
 }
 
 type irDecoder struct {
-	data     []byte
-	depth    int
-	version  uint8
-	exprSlab []Expr
-	stmtSlab []Stmt
-	typeSlab []Type
+	data         []byte
+	depth        int
+	version      uint8
+	exprSlab     []Expr
+	stmtSlab     []Stmt
+	typeSlab     []Type
+	blockSlab    []Block
+	blockPtrSlab []*Block
+	strSlab      []string
+}
+
+func (d *irDecoder) allocBlock() *Block {
+	if len(d.blockSlab) == 0 {
+		d.blockSlab = make([]Block, 16)
+	}
+	b := &d.blockSlab[0]
+	d.blockSlab = d.blockSlab[1:]
+	return b
+}
+
+func (d *irDecoder) allocBlockPtrs(n int) []*Block {
+	if n > 16 {
+		return make([]*Block, n)
+	}
+	if len(d.blockPtrSlab) < n {
+		d.blockPtrSlab = make([]*Block, 32)
+	}
+	s := d.blockPtrSlab[:n:n]
+	d.blockPtrSlab = d.blockPtrSlab[n:]
+	return s
+}
+
+func (d *irDecoder) allocStrings(n int) []string {
+	if n > 16 {
+		return make([]string, n)
+	}
+	if len(d.strSlab) < n {
+		d.strSlab = make([]string, 32)
+	}
+	s := d.strSlab[:n:n]
+	d.strSlab = d.strSlab[n:]
+	return s
+}
+
+func (d *irDecoder) allocTypePtr(t Type) *Type {
+	if len(d.typeSlab) == 0 {
+		d.typeSlab = make([]Type, 64)
+	}
+	p := &d.typeSlab[0]
+	d.typeSlab = d.typeSlab[1:]
+	*p = t
+	return p
 }
 
 func (d *irDecoder) allocExprs(n int) []Expr {
@@ -716,7 +755,7 @@ func (d *irDecoder) strings() ([]string, error) {
 	if n == 0 {
 		return nil, nil
 	}
-	out := make([]string, n)
+	out := d.allocStrings(n)
 	for i := range n {
 		s, err := d.str()
 		if err != nil {
@@ -895,20 +934,6 @@ func (d *irDecoder) bindings() ([]Binding, error) {
 	return out, nil
 }
 
-var (
-	smallIntConsts = func() [65]constant.Value {
-		var a [65]constant.Value
-		for i := range a {
-			a[i] = constant.MakeInt64(int64(i))
-		}
-		return a
-	}()
-	constFloatZero = constant.MakeFloat64(0)
-	constFloatOne  = constant.MakeFloat64(1)
-	constFloatHalf = constant.MakeFloat64(0.5)
-	constFloatNeg1 = constant.MakeFloat64(-1)
-)
-
 func internSwizzle(b []byte) string {
 	switch string(b) {
 	case "x":
@@ -1017,71 +1042,37 @@ func internBuiltinFunc(b []byte) BuiltinFunc {
 	}
 }
 
-func (d *irDecoder) constant() (constant.Value, error) {
+func (d *irDecoder) constant() (Const, error) {
 	kind, err := d.u8()
 	if err != nil {
-		return nil, err
+		return Const{}, err
 	}
 	switch kind {
 	case constNone:
-		return nil, nil
+		return Const{}, nil
 	case constBool:
 		b, err := d.bool()
-		if err != nil {
-			return nil, err
-		}
-		return constant.MakeBool(b), nil
+		return MakeBool(b), err
 	case constInt64:
 		v, err := d.varint()
-		if err != nil {
-			return nil, err
-		}
-		if v >= 0 && v < int64(len(smallIntConsts)) {
-			return smallIntConsts[v], nil
-		}
-		return constant.MakeInt64(v), nil
+		return MakeInt64(v), err
 	case constUint64:
 		v, err := d.uvarint()
-		if err != nil {
-			return nil, err
-		}
-		if v < uint64(len(smallIntConsts)) {
-			return smallIntConsts[v], nil
-		}
-		return constant.MakeUint64(v), nil
+		return MakeUint64(v), err
 	case constBigInt:
-		s, err := d.str()
-		if err != nil {
-			return nil, err
-		}
-		v := constant.MakeFromLiteral(s, token.INT, 0)
-		if v.Kind() != constant.Int {
-			return nil, fmt.Errorf("shaderir: invalid big int constant %q", s)
-		}
-		return v, nil
+		return Const{}, errors.New("shaderir: integer constant past 64 bits")
 	case constFloat64:
 		if len(d.data) < 8 {
-			return nil, errors.New("shaderir: truncated float constant")
+			return Const{}, errors.New("shaderir: truncated float constant")
 		}
-		bits := binary.LittleEndian.Uint64(d.data[:8])
+		f := math.Float64frombits(binary.LittleEndian.Uint64(d.data))
 		d.data = d.data[8:]
-		switch bits {
-		case 0:
-			return constFloatZero, nil
-		case 0x3ff0000000000000:
-			return constFloatOne, nil
-		case 0x3fe0000000000000:
-			return constFloatHalf, nil
-		case 0xbff0000000000000:
-			return constFloatNeg1, nil
-		}
-		f := math.Float64frombits(bits)
 		if math.IsNaN(f) || math.IsInf(f, 0) {
-			return nil, errors.New("shaderir: non-finite float constant")
+			return Const{}, errors.New("shaderir: non-finite float constant")
 		}
-		return constant.MakeFloat64(f), nil
+		return MakeFloat64(f), nil
 	default:
-		return nil, fmt.Errorf("shaderir: unknown constant tag %d", kind)
+		return Const{}, fmt.Errorf("shaderir: unknown constant tag %d", kind)
 	}
 }
 
@@ -1176,7 +1167,7 @@ func (d *irDecoder) exprInto(out *Expr) error {
 			d.depth--
 			return err
 		}
-		out.StructType = &st
+		out.StructType = d.allocTypePtr(st)
 	}
 	if flags&exprHasCastType != 0 {
 		ct, err := d.typ()
@@ -1184,7 +1175,7 @@ func (d *irDecoder) exprInto(out *Expr) error {
 			d.depth--
 			return err
 		}
-		out.CastType = &ct
+		out.CastType = d.allocTypePtr(ct)
 	}
 	d.depth--
 	return nil
@@ -1225,7 +1216,7 @@ func (d *irDecoder) stmtInto(out *Stmt) error {
 			d.depth--
 			return err
 		}
-		out.Blocks = make([]*Block, n)
+		out.Blocks = d.allocBlockPtrs(n)
 		for i := range n {
 			b, err := d.block()
 			if err != nil {
@@ -1316,11 +1307,13 @@ func (d *irDecoder) block() (*Block, error) {
 		}
 	}
 	d.depth--
-	return &Block{
+	blk := d.allocBlock()
+	*blk = Block{
 		LocalVars:           localVars,
 		LocalVarIndexOffset: offset,
 		Stmts:               stmts,
-	}, nil
+	}
+	return blk, nil
 }
 
 func (d *irDecoder) program() (*Program, error) {

@@ -256,7 +256,7 @@ func TestViewWordBoundariesMixedCJKAndCode(t *testing.T) {
 	doubleClick := func(docPos int, dx float64) string {
 		t.Helper()
 		app.Advance(time.Second)
-		c, ok := s.CoordsAtPos(docPos, 1)
+		c, ok := richeditor.CoordsIn(app, s, docPos, 1)
 		if !ok {
 			t.Fatalf("no coords for pos %d", docPos)
 		}
@@ -528,14 +528,14 @@ func TestViewDragsABlockByAHandle(t *testing.T) {
 	s := session(t, "one\n\ntwo\n\nthree\n")
 	app := nsgotest.Start(t, view(s), desktop())
 	app.Settle()
-	if _, ok := s.PosAtPageCoords(0, 0); !ok {
+	if _, ok := richeditor.PagePosIn(app, s, 0, 0); !ok {
 		t.Fatal("no page geometry")
 	}
-	start, ok := s.PageCoordsAtPos(2, 1)
+	start, ok := richeditor.PageCoordsIn(app, s, 2, 1)
 	if !ok {
 		t.Fatal("no page coordinates")
 	}
-	if pos, _ := s.PosAtPageCoords(start.X, start.Y+start.Height/2); pos != 2 {
+	if pos, _ := richeditor.PagePosIn(app, s, start.X, start.Y+start.Height/2); pos != 2 {
 		t.Fatalf("page point maps to %d", pos)
 	}
 	var drop richeditor.Rect2
@@ -544,7 +544,7 @@ func TestViewDragsABlockByAHandle(t *testing.T) {
 			t.Error("the drag did not start")
 		}
 		end := s.State().Doc.Content.Size - 1
-		last, _ := s.PageCoordsAtPos(end, 1)
+		last, _ := richeditor.PageCoordsIn(app, s, end, 1)
 		drop = last
 		s.DragTo(last.X-20, last.Y+last.Height-1)
 	})

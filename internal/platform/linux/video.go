@@ -35,6 +35,8 @@ type video struct {
 	loadTimerData uintptr
 	controls      bool // the widget is a GtkVideo
 	alpha         bool // source declares an alpha channel
+	// contents counts what the stream showed: it names a frame.
+	contents uint64
 }
 
 // videoPrerollTimeout is how long a Linux video waits without preroll progress
@@ -212,11 +214,15 @@ func (w *window) closeStream(v *view) {
 	}
 	h.signals = kept
 	delete(w.natives, vd.stream)
-	gtkMediaStreamSetPlaying(vd.stream, 0)
 	if vd.player != nil {
+		// Detach and retire GstPlay before clearing GTK's playing flag so
+		// NsgoMediaStream's pause vfunc does not queue a late gst_play_pause
+		// onto the retiring player.
 		vd.player.close()
 		vd.player = nil
+		gtkMediaStreamSetPlaying(vd.stream, 0)
 	} else {
+		gtkMediaStreamSetPlaying(vd.stream, 0)
 		gtkMediaFileClear(vd.stream)
 	}
 	if vd.child != 0 {
@@ -532,6 +538,7 @@ func videoSizeCallback(stream uintptr, data uintptr) {
 
 func videoContentsCallback(stream uintptr, data uintptr) {
 	if w, v := videoOf(data, stream); v != nil {
+		v.video.contents++
 		w.videoFrameReady(v)
 	}
 }

@@ -59,7 +59,7 @@ func popoverPlayground(cx *core.Scope) core.Node {
 	align := core.NewSignal(cx, core.AlignCenter)
 	return Playground{Title: "Popover", Adapt: adaptTouch, Base: basePopoverForm(cx, placement, align), Stage: func() core.Node {
 		return ui.Popover{Trigger: ui.Button{Text: tr.OverlayShowThePopover(), Variant: ui.ButtonSecondary}, Placement: placement.Get(), Align: align.Get(),
-			Label: tr.OverlayPopover(),
+			PopupLabel: tr.OverlayPopover(),
 			Children: []core.Node{
 				core.Text{Content: tr.OverlayAPressOutsideEscapeOr(), Style: core.Style{FontSize: 13, Color: core.ColorTextMuted}},
 			}}
@@ -75,13 +75,13 @@ func tooltipPlayground(cx *core.Scope) core.Node {
 }
 
 // menuItems are the items of the Menu and ContextMenu playgrounds.
-func menuItems(cx *core.Scope, last *core.Signal[string], checked, disabled *core.Signal[bool]) []core.Node {
+func menuItems(cx *core.Scope, last *core.Signal[string], checked, disabled, stays *core.Signal[bool]) []core.Node {
 	tr := locales.For(cx)
 	choose := func(name string) func() { return func() { last.Set("Menu: " + name) } }
 	return []core.Node{
-		ui.MenuItem{Text: tr.TerminalCopy(), Icon: lucide.Copy, Shortcut: "mod+c", OnSelect: choose(tr.TerminalCopy())},
+		ui.MenuItem{Text: tr.TerminalCopy(), Icon: lucide.Copy, Symbol: "doc.on.doc", Shortcut: "mod+c", OnSelect: choose(tr.TerminalCopy())},
 		ui.MenuItem{Text: tr.TerminalPaste(), Disabled: disabled.Get, OnSelect: choose(tr.TerminalPaste())},
-		ui.MenuItem{Text: tr.LibStarred(), Checked: checked.Get, NoCloseOnSelect: true, OnSelect: func() { toggled(checked) }},
+		ui.MenuItem{Text: tr.LibStarred(), Checked: checked.Get, NoCloseOnSelect: stays.Get(), OnSelect: func() { toggled(checked) }},
 		ui.Submenu{Text: tr.KitMore(), Back: tr.LibBack(), Children: []core.Node{
 			ui.MenuItem{Text: tr.LibApple(), OnSelect: choose(tr.LibApple())},
 			ui.MenuItem{Text: tr.LibBanana(), OnSelect: choose(tr.LibBanana())},
@@ -96,20 +96,20 @@ func menuPlayground(cx *core.Scope) core.Node {
 	tr := locales.For(cx)
 	placement := core.NewSignal(cx, core.PlaceBottom)
 	align := core.NewSignal(cx, core.AlignStart)
-	checked, disabled := core.NewSignal(cx, true), core.NewSignal(cx, true)
-	return Playground{Title: "Menu · Submenu", Adapt: adaptTouch | adaptCompact, Event: last.Get, Base: baseMenuForm(cx, last, placement, align), Stage: func() core.Node {
+	checked, disabled, stays := core.NewSignal(cx, true), core.NewSignal(cx, true), core.NewSignal(cx, false)
+	return Playground{Title: "Menu · Submenu", Adapt: adaptTouch | adaptCompact | adaptSystem, Event: last.Get, Base: baseMenuForm(cx, last, placement, align), Stage: func() core.Node {
 		return ui.Menu{Trigger: ui.Button{Text: tr.KitOpen(), Variant: ui.ButtonSecondary}, Placement: placement.Get(), Align: align.Get(), Label: tr.DemoMenu(), TestID: "ui-menu",
-			Children: menuItems(cx, last, checked, disabled)}
+			Children: menuItems(cx, last, checked, disabled, stays)}
 	}, BaseKnobs: []core.Node{choiceKnob("Placement", placement, placements...), choiceKnob("Align", align, aligns...)},
-		Knobs: []core.Node{boolKnob("Checked", checked), boolKnob("Disabled", disabled)}}
+		Knobs: []core.Node{boolKnob("Checked", checked), boolKnob("Disabled", disabled), boolKnob("NoCloseOnSelect", stays)}}
 }
 
 func contextMenuCard(cx *core.Scope) core.Node {
 	last := core.NewSignal(cx, "")
 	tr := locales.For(cx)
-	checked, off, disabled := core.NewSignal(cx, true), core.NewSignal(cx, false), core.NewSignal(cx, true)
-	return Playground{Title: "ContextMenu", Adapt: adaptCompact, Event: last.Get, Fill: true, Base: baseContextMenuForm(cx, last, off), Stage: func() core.Node {
-		return ui.ContextMenu{Disabled: off.Get(), Children: menuItems(cx, last, checked, disabled),
+	checked, off, disabled, stays := core.NewSignal(cx, true), core.NewSignal(cx, false), core.NewSignal(cx, true), core.NewSignal(cx, false)
+	return Playground{Title: "ContextMenu", Adapt: adaptCompact | adaptSystem, Event: last.Get, Fill: true, Base: baseContextMenuForm(cx, last, off), Stage: func() core.Node {
+		return ui.ContextMenu{Disabled: off.Get(), Children: menuItems(cx, last, checked, disabled, stays),
 			Trigger: core.VStack(
 				core.Style{Height: core.Pt(64), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
 				core.Text{Content: Hint(cx, tr.KitLongPressHere(), tr.KitRightClickHere()), Style: core.Style{FontSize: 13, Color: core.ColorTextMuted}},

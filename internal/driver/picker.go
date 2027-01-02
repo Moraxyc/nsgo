@@ -19,7 +19,8 @@ import (
 // prepares each image as the request says (PickRequest.Encoding) and
 // answers with EventPick; a cancelled picker answers with no files.
 
-// MaxPicked is the most files one pick answers with.
+// MaxPicked is the most images a pick answers with unless the app sets a
+// limit of its own, as a pick holds the bytes of every image in memory.
 const MaxPicked = 100
 
 // MaxPickedFileBytes caps the bytes a picker reads for one picked file,
@@ -36,8 +37,7 @@ const NoCamera = "this device has no camera to take a photo with"
 
 // PickRequest is a pick as the platform carries it out.
 type PickRequest struct {
-	// Limit is the most images the user picks: 1 for a single pick, at
-	// most MaxPicked.
+	// Limit is the most images the user picks: 1 for a single pick.
 	Limit int
 	// MaxDimension scales images whose longer side has more pixels down
 	// to it, encoding them again; 0 keeps their size.

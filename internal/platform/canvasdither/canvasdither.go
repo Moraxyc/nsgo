@@ -43,17 +43,27 @@ var pattern = func() (p [Side][Side]float64) {
 	return p
 }()
 
+func runSplit(wg *sync.WaitGroup, fn func(from, to int), from, to int) {
+	defer wg.Done()
+	fn(from, to)
+}
+
 // split runs fn over ranges that make up 0 to n, on more processors the
 // more pixels there are.
 func split(n, pixels int, fn func(from, to int)) {
 	workers := min(runtime.GOMAXPROCS(0), n, max(1, pixels/(64<<10)))
+	if workers <= 1 {
+		if n > 0 {
+			fn(0, n)
+		}
+		return
+	}
 	var wg sync.WaitGroup
+	wg.Add(workers - 1)
 	for i := 1; i < workers; i++ {
-		wg.Go(func() { fn(n*i/workers, n*(i+1)/workers) })
+		go runSplit(&wg, fn, n*i/workers, n*(i+1)/workers)
 	}
-	if n > 0 {
-		fn(0, n/workers)
-	}
+	fn(0, n/workers)
 	wg.Wait()
 }
 

@@ -265,21 +265,41 @@ func (c Curve) At(x float64) float64 {
 		return math.Min(math.Max(x, 0), 1)
 	}
 	x1, y1, x2, y2 := float64(c.X1), float64(c.Y1), float64(c.X2), float64(c.Y2)
-	bez := func(t, p1, p2 float64) float64 {
-		u := 1 - float64(t)
-		return float64(3*u*u*t*p1) + float64(3*u*t*t*p2) + float64(t*t*t)
-	}
-	// Find t with bez(t) == x on the x axis by bisection, then map to y.
+	// Polynomial coefficients of cubic Bézier B(t) = ((a*t + b)*t + c)*t. The conversions round each product, so that no platform fuses it into the addition after it.
+	cx := float64(3 * x1)
+	bx := float64(3*(x2-x1)) - cx
+	ax := 1 - cx - bx
+	cy := float64(3 * y1)
+	by := float64(3*(y2-y1)) - cy
+	ay := 1 - cy - by
+
+	// Find t with B_x(t) == x using bracketed Newton-Raphson with bisection
+	// fallback so convergence is guaranteed even at flat tangents.
 	lo, hi := 0.0, 1.0
+	t := x
 	for range 40 {
-		mid := (lo + hi) / 2
-		if bez(mid, x1, x2) < x {
-			lo = mid
+		err := float64((float64((float64(ax*t)+bx)*t)+cx)*t) - x
+		if math.Abs(err) < 1e-12 {
+			break
+		}
+		if err < 0 {
+			lo = t
 		} else {
-			hi = mid
+			hi = t
+		}
+		d := float64((float64(3*ax*t)+float64(2*bx))*t) + cx
+		if d > 1e-9 {
+			if next := t - err/d; next > lo && next < hi {
+				t = next
+				continue
+			}
+		}
+		t = (lo + hi) * 0.5
+		if hi-lo < 1e-12 {
+			break
 		}
 	}
-	return bez((lo+hi)/2, y1, y2)
+	return (float64((float64(ay*t)+by)*t) + cy) * t
 }
 
 // FrameInterval is a frame at 60 Hz, in whole microseconds as NSH's:

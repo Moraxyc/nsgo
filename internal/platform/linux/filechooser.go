@@ -193,8 +193,10 @@ func portalFileResult(code uint32, uris []string) (paths []string, why string) {
 		return nil, driver.NoFileChooser
 	}
 	for _, uri := range uris {
-		if u, err := url.Parse(uri); err == nil && u.Scheme == "file" && u.Path != "" {
-			paths = append(paths, u.Path)
+		if u, err := url.Parse(uri); err == nil && u.Scheme == "file" {
+			if path, err := driver.FileURLPath(u, false); err == nil {
+				paths = append(paths, path)
+			}
 		}
 	}
 	if len(paths) == 0 {
@@ -351,7 +353,7 @@ func portalVersion(iface string) uint32 {
 // portalPickDirectories asks the FileChooser portal for folders.
 func (w *window) portalPickDirectories(r driver.DirectoriesRequest, id uint32) {
 	extra := []string{"'directory': <true>"}
-	if r.Limit > 1 {
+	if driver.PicksSeveral(r.Limit) {
 		extra = append(extra, "'multiple': <true>")
 	}
 	w.choosePortalFiles("OpenFile", r.Title, func(token string) string {
@@ -398,18 +400,18 @@ func portalSaveOptions(r driver.SaveRequest) []string {
 	return extra
 }
 
-// portalSaveFile asks the FileChooser portal where to save r, then writes
-// it there off the main thread, checking a preflight once as a one-shot
-// chooser does.
-func (w *window) portalSaveFile(r driver.SaveRequest, id uint32) {
+// portalSaveFile asks the FileChooser portal where to save s, then writes
+// it there off the main thread.
+func (w *window) portalSaveFile(s *oneShotSave) {
+	r := s.shown
 	extra := portalSaveOptions(r)
 	w.choosePortalFiles("SaveFile", r.Title, func(token string) string {
 		return portalChooserOptions(token, r.Button, r.Start, extra...)
 	}, func(paths []string, why string) {
 		if len(paths) == 0 {
-			w.engine.Dispatch(driver.Event{Kind: driver.EventFiles, Count: id, Text: why})
+			w.answerSave(s, why)
 			return
 		}
-		go w.saves.Save(r, id, paths[0], w.engine.Dispatch)
+		w.chosenSave(s, paths[0])
 	})
 }

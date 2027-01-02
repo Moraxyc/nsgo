@@ -169,19 +169,40 @@ func (n *node) labelTarget() *node {
 	return nil
 }
 
+// isDisabled reports whether n is disabled without copying driver.ViewProps.
+func (n *node) isDisabled() bool {
+	if n.props.Disabled {
+		return true
+	}
+	if n.nodeExtra != &zeroExtra {
+		if n.input != nil && n.input.config.Disabled {
+			return true
+		}
+		if n.native != nil && n.labelProps().Disabled {
+			return true
+		}
+		if l := n.labels; l != nil && l.disabled {
+			return true
+		}
+	}
+	return false
+}
+
 // labelProps applies state projection without changing the element's props.
 func (n *node) labelProps() driver.ViewProps {
 	p := *n.props
-	if n.input != nil && n.input.config.Disabled {
-		p.Disabled = true
-	}
-	if nn := n.native; nn != nil && nn.component == driver.SwitchComponent {
-		disabled, _ := nn.props["disabled"].(bool)
-		p.Disabled = p.Disabled || disabled
-	}
-	if l := n.labels; l != nil {
-		p.Disabled = p.Disabled || l.disabled
-		p.Invalid = p.Invalid || l.invalid
+	if n.nodeExtra != &zeroExtra {
+		if n.input != nil && n.input.config.Disabled {
+			p.Disabled = true
+		}
+		if nn := n.native; nn != nil && driver.IsSystemControl(nn.component) {
+			disabled, _ := nn.props["disabled"].(bool)
+			p.Disabled = p.Disabled || disabled
+		}
+		if l := n.labels; l != nil {
+			p.Disabled = p.Disabled || l.disabled
+			p.Invalid = p.Invalid || l.invalid
+		}
 	}
 	return p
 }
@@ -668,7 +689,7 @@ func (t *Tree) updateLabels() bool {
 		if target != nil {
 			if s.targets[target] == nil {
 				disabled = target.props.Disabled || target.input != nil && target.input.config.Disabled
-				if nn := target.native; nn != nil && nn.component == driver.SwitchComponent {
+				if nn := target.native; nn != nil && driver.IsSystemControl(nn.component) {
 					off, _ := nn.props["disabled"].(bool)
 					disabled = disabled || off
 				}
@@ -684,7 +705,7 @@ func (t *Tree) updateLabels() bool {
 					}
 					s.seen[cur] = struct{}{}
 					disabled = disabled || cur.props.Disabled || cur.input != nil && cur.input.config.Disabled
-					if nn := cur.native; nn != nil && nn.component == driver.SwitchComponent {
+					if nn := cur.native; nn != nil && driver.IsSystemControl(nn.component) {
 						off, _ := nn.props["disabled"].(bool)
 						disabled = disabled || off
 					}
@@ -792,7 +813,7 @@ func (t *Tree) pressLabel(n *node, ev driver.Event) {
 	}
 	t.focusNoReveal = target
 	t.command(driver.ItemFocus, target)
-	if nn := target.native; nn != nil && nn.component == driver.SwitchComponent {
+	if nn := target.native; nn != nil && driver.IsSystemControl(nn.component) {
 		t.commands = append(t.commands, driver.MountItem{Kind: driver.ItemNativeCommand, ID: target.id, Value: "activate"})
 		return
 	}

@@ -3,6 +3,9 @@
 package linux
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/ebitengine/purego"
@@ -42,9 +45,10 @@ func (w *window) saveFile(r driver.SaveRequest, id uint32) {
 	if t := w.opts.test; t != nil && t.options.AnswerSave(r, id, &w.saves, w.engine.Dispatch) {
 		return
 	}
+	s := &oneShotSave{r: r, shown: r, id: id}
 	// Without GTK's schema, showSaveFile asks the portal, a one-shot chooser.
 	if !r.Preflight || !hasGSettingsSchema(gtkFileChooserSchema) {
-		w.showSaveFile(r, id)
+		w.showSaveFile(s)
 		return
 	}
 	bindSavePreflight()
@@ -53,13 +57,81 @@ func (w *window) saveFile(r driver.SaveRequest, id uint32) {
 		w.post(func() {
 			if !w.closing.Load() {
 				if portal {
-					w.showSaveFile(r, id)
+					w.showSaveFile(s)
 				} else {
 					w.showValidatingSaveFile(r, id)
 				}
 			}
 		})
 	}()
+}
+
+// oneShotSave is a save through a chooser that closes before it answers, as
+// the portal's does: a refused destination opens another chooser.
+type oneShotSave struct {
+	r           driver.SaveRequest
+	shown       driver.SaveRequest // r as the next chooser shows it
+	id, attempt uint32
+	refusal     driver.Event // the last refused destination, which cancelling then answers
+}
+
+// chosenSave writes s to path off the main thread once its preflight, if
+// any, approves path, and asks again after a refusal.
+func (w *window) chosenSave(s *oneShotSave, path string) {
+	if !s.r.Preflight {
+		go func() { w.engine.Dispatch(driver.SaveResult(s.r, s.id, path)) }()
+		return
+	}
+	s.attempt++
+	attempt := s.attempt
+	go func() {
+		approved, reason := w.saves.Check(s.id, attempt, path, w.engine.Dispatch)
+		if approved {
+			w.engine.Dispatch(driver.SaveResult(s.r, s.id, path))
+			return
+		}
+		w.post(func() {
+			if w.closing.Load() {
+				return
+			}
+			s.refuse(path, reason, documentsMount())
+			w.showSaveFile(s)
+		})
+	}()
+}
+
+// answerSave ends s with no destination: why is empty for a cancel. After a
+// refusal it answers with that, as the in-process dialog does.
+func (w *window) answerSave(s *oneShotSave, why string) {
+	ev := s.refusal
+	if ev.Data == nil {
+		ev = driver.Event{Kind: driver.EventFiles, Count: s.id, Text: why}
+	}
+	w.engine.Dispatch(ev)
+}
+
+// refuse has the next chooser suggest the refused path and say reason in its
+// title, the only text of the app's a portal shows. A path under documents,
+// the document portal's mount, names no folder the user knows, so the chooser
+// opens where the last one did.
+func (s *oneShotSave) refuse(path, reason, documents string) {
+	s.refusal = driver.Event{Kind: driver.EventFiles, Count: s.id, Data: path, Text: reason}
+	if reason != "" {
+		s.shown.Title = reason
+	}
+	s.shown.Name = filepath.Base(path)
+	if documents == "" || !strings.HasPrefix(path, documents+"/") {
+		s.shown.Start = filepath.Dir(path)
+	}
+}
+
+// documentsMount is where the document portal shows a sandboxed app the files
+// outside its sandbox, "" without a runtime directory.
+func documentsMount() string {
+	if dir := os.Getenv("XDG_RUNTIME_DIR"); dir != "" {
+		return filepath.Join(dir, "doc")
+	}
+	return ""
 }
 
 type saveDialogPreflight struct {

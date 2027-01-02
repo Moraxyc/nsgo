@@ -56,7 +56,7 @@ view := terminal.View{
 
 ## Mouse e menus
 
-- Programas que pedem o mouse recebem cliques e arrastos; Shift continua selecionando. Um `MouseReporting` que retorna false mantém o mouse para seleção.
+- Programas que pedem o mouse recebem cliques e arrastos; Shift continua selecionando, a menos que o programa o peça; `MouseShiftCapture` muda esse comportamento. Um `MouseReporting` que retorna false mantém o mouse para seleção.
 - `ReadOnly: true` mostra a saída do programa sem enviar a ele teclas, colagens, o mouse ou o foco; selecionar, copiar, buscar e rolar continuam funcionando.
 - O clique direito abre Copiar, Colar, Selecionar tudo e Limpar. `RightClickAction` muda isso.
 - Programas podem mostrar imagens com o protocolo Kitty; `Options.ImageLimit` limita sua memória.

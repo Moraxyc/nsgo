@@ -9,7 +9,11 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/nsgo-dev/nsgo/internal/driver"
 )
+
+func init() { encodeSVG = driver.EncodeWidgetSVG }
 
 // The Java runtime sets these before it starts Go and observes each kind's
 // timeline directory. Publishing therefore also works before nsgo.Run, and the

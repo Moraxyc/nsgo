@@ -84,8 +84,7 @@ func frameStorageApp(t *testing.T) {
 				OnMessage: func(m string) {
 					t.Logf("counts: %s", m)
 					if os.Getenv("NSGO_TEST_FRAMES_PROCESS") == "1" {
-						// No event tells when WebKit has written localStorage.
-						cx.AfterFunc(2*time.Second, cx.Quit)
+						cx.Quit()
 						return
 					}
 					counted.Set(true)

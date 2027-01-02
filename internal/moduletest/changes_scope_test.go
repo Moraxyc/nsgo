@@ -25,40 +25,44 @@ func TestChangeScope(t *testing.T) {
 	}
 	changes := filepath.Join(root, ".github", "scripts", "changes.sh")
 	scoped := filepath.Join(root, ".github", "scripts", "scoped.sh")
-	all := "code=true apple=true windows=true windows_ime=true android=true web=true linux=true"
-	// Every answer but windows_ime, which core/ alone of the shared code below sets.
-	shared := "code=true apple=true windows=true windows_ime=false android=true web=true linux=true"
+	all := "code=true apple=true apple_own=true windows=true windows_ime=true android=true web=true linux=true"
+	// Every answer but apple_own, which shared code does not set, and windows_ime, which core/ alone of the shared code below does.
+	shared := "code=true apple=true apple_own=false windows=true windows_ime=false android=true web=true linux=true"
+	// Shared code that only Apple's targets run, or that runs under their backends.
+	appleOwn := strings.Replace(shared, "apple_own=false", "apple_own=true", 1)
 	const secondary = "macos_x64,windows_arm64,linux_arm64,tui_linux_arm64"
 	for _, tc := range []struct {
 		files                    []string
 		answers, matrix, targets string
 	}{
-		{[]string{"core/view.go"}, all, "1", secondary},
+		{[]string{"core/view.go"}, strings.Replace(all, "apple_own=true", "apple_own=false", 1), "1", secondary},
 		{[]string{"go.mod"}, all, "1", secondary},
 		{[]string{"cmd/nsgo/build.go"}, shared, "1", secondary},
 		// The tool runs on one system to build for all of them, and embeds the Swift it compiles for Apple's.
 		{[]string{"cmd/nsgo/steam_linux_runtime.go"}, shared, "1", secondary},
 		{[]string{"cmd/nsgo/publish_android_stores.go"}, shared, "1", secondary},
-		{[]string{"cmd/nsgo/widgets/Widgets.swift"}, shared, "1", secondary},
+		{[]string{"cmd/nsgo/widgets/Widgets.swift"}, appleOwn, "1", secondary},
 		// Headers several platforms include.
-		{[]string{"internal/purego/abi_arm64.h"}, shared, "1", secondary},
-		{[]string{"internal/purego/internal/fakecgo/abi_arm64.h"}, shared, "1", secondary},
-		{[]string{"internal/purego/internal/fakecgo/abi_ppc64x.h"}, shared, "1", secondary},
+		{[]string{"internal/purego/abi_arm64.h"}, appleOwn, "1", secondary},
+		{[]string{"internal/purego/internal/fakecgo/abi_arm64.h"}, appleOwn, "1", secondary},
+		{[]string{"internal/purego/internal/fakecgo/abi_ppc64x.h"}, appleOwn, "1", secondary},
 		{[]string{"nativeext/include/nsgo_nativeext.h"}, shared, "1", secondary},
 		// A GOOS inside a file name constrains nothing, nor does one that ends another extension's.
 		{[]string{"ble/ble_linux_classic.go"}, shared, "1", secondary},
-		{[]string{"internal/purego/internal/fakecgo/trampolines_arm64_android_arm64.s"}, shared, "1", secondary},
-		{[]string{"internal/platform/android/runtime/runtime.go"}, "code=true apple=false windows=true windows_ime=false android=true web=true linux=true", "windows,android,js,linux,tags,modules", "windows_arm64,linux_arm64,tui_linux_arm64"},
-		{[]string{"docs/public/en/testing.md", "changelog.d/x.md"}, "code=false apple=false windows=false windows_ime=false android=false web=false linux=false", "tags,modules", ""},
+		{[]string{"internal/purego/internal/fakecgo/trampolines_arm64_android_arm64.s"}, appleOwn, "1", secondary},
+		{[]string{"internal/platform/android/runtime/runtime.go"}, "code=true apple=false apple_own=false windows=true windows_ime=false android=true web=true linux=true", "windows,android,js,linux,tags,modules", "windows_arm64,linux_arm64,tui_linux_arm64"},
+		{[]string{"docs/public/en/testing.md", "changelog.d/x.md"}, "code=false apple=false apple_own=false windows=false windows_ime=false android=false web=false linux=false", "tags,modules", ""},
 		// One platform's own directory, a header in it included.
-		{[]string{"internal/platform/macos/window.go", "internal/platform/apple/bridge.h"}, "code=true apple=true windows=false windows_ime=false android=false web=false linux=false", "darwin,ios,tags,modules", "macos_x64"},
-		{[]string{"internal/platform/windows/window.go", "internal/platform/windows/com.h"}, "code=true apple=false windows=true windows_ime=true android=false web=false linux=false", "windows,tags,modules", "windows_arm64"},
-		{[]string{"internal/platform/linux/window.go", "internal/platform/linux/gtk.h"}, "code=true apple=false windows=false windows_ime=false android=true web=false linux=true", "android,linux,tags,modules", "linux_arm64,tui_linux_arm64"},
-		{[]string{"internal/platform/android/view.go", "internal/platform/android/jni.h"}, "code=true apple=false windows=false windows_ime=false android=true web=false linux=false", "android,tags,modules", ""},
-		{[]string{"internal/platform/web/canvas.go", "internal/platform/miniprogram/app.go"}, "code=true apple=false windows=false windows_ime=false android=false web=true linux=false", "js,tags,modules", ""},
+		{[]string{"internal/platform/macos/window.go", "internal/platform/apple/bridge.h"}, "code=true apple=true apple_own=true windows=false windows_ime=false android=false web=false linux=false", "darwin,ios,tags,modules", "macos_x64"},
+		{[]string{"core/view.go", "ble/ble_darwin.go"}, all, "1", secondary},
+		{[]string{"cmd/nsgo/ios.go"}, appleOwn, "1", secondary},
+		{[]string{"internal/platform/windows/window.go", "internal/platform/windows/com.h"}, "code=true apple=false apple_own=false windows=true windows_ime=true android=false web=false linux=false", "windows,tags,modules", "windows_arm64"},
+		{[]string{"internal/platform/linux/window.go", "internal/platform/linux/gtk.h"}, "code=true apple=false apple_own=false windows=false windows_ime=false android=true web=false linux=true", "android,linux,tags,modules", "linux_arm64,tui_linux_arm64"},
+		{[]string{"internal/platform/android/view.go", "internal/platform/android/jni.h"}, "code=true apple=false apple_own=false windows=false windows_ime=false android=true web=false linux=false", "android,tags,modules", ""},
+		{[]string{"internal/platform/web/canvas.go", "internal/platform/miniprogram/app.go"}, "code=true apple=false apple_own=false windows=false windows_ime=false android=false web=true linux=false", "js,tags,modules", ""},
 		// A file name the go command constrains; apple and windows answer true for any code outside a platform's directory.
-		{[]string{"internal/restart/restart_windows.go", "internal/restart/restart_windows_test.go", "ble/ble_windows_arm64.go"}, "code=true apple=true windows=true windows_ime=false android=false web=false linux=false", "darwin,ios,windows,tags,modules", "macos_x64,windows_arm64"},
-		{[]string{"ble/ble_linux.go"}, "code=true apple=true windows=true windows_ime=false android=true web=false linux=true", "darwin,ios,windows,android,linux,tags,modules", secondary},
+		{[]string{"internal/restart/restart_windows.go", "internal/restart/restart_windows_test.go", "ble/ble_windows_arm64.go"}, "code=true apple=true apple_own=false windows=true windows_ime=false android=false web=false linux=false", "darwin,ios,windows,tags,modules", "macos_x64,windows_arm64"},
+		{[]string{"ble/ble_linux.go"}, "code=true apple=true apple_own=false windows=true windows_ime=false android=true web=false linux=true", "darwin,ios,windows,android,linux,tags,modules", secondary},
 	} {
 		repo := t.TempDir()
 		git := func(args ...string) {

@@ -8,12 +8,14 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/internal/driver"
+	"github.com/nsgo-dev/nsgo/internal/exif/exiftest"
 )
 
 func TestResolveLocalFileAndNoLRURetention(t *testing.T) {
@@ -233,5 +235,39 @@ func TestInfoWithFileAndFallback(t *testing.T) {
 	}
 	if CacheSize() != 8 {
 		t.Fatalf("CacheSize after http InfoWithFile = %d, want 8", CacheSize())
+	}
+}
+
+// TestLocalFileMetadataPastTheHeadIsClosed: reading EXIF that lies past the
+// header in memory opens the file, and must not leave it open.
+func TestLocalFileMetadataPastTheHeadIsClosed(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
+		t.Skip("needs /proc/self/fd, or Windows' refusal to remove an open file")
+	}
+	defer debug.SetGCPercent(debug.SetGCPercent(-1)) // the collector would close it too
+	for name, read := range map[string]func(LocalFile, []byte) bool{
+		"orientation": func(lf LocalFile, head []byte) bool { return lf.Orientation(head) == 6 },
+		"prefix":      LocalFile.PrefixedWebP,
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "photo.webp")
+			data := exiftest.Encode(exiftest.PrefixedWebP, 6)
+			if err := os.WriteFile(path, data, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if !read(LocalFile{Path: path}, data[:30]) {
+				t.Fatal("the metadata past the head was not read")
+			}
+			if fds, err := os.ReadDir("/proc/self/fd"); err == nil {
+				for _, fd := range fds {
+					if to, _ := os.Readlink("/proc/self/fd/" + fd.Name()); to == path {
+						t.Fatalf("%s is still open", path)
+					}
+				}
+			}
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

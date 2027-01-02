@@ -1,5 +1,6 @@
 package android.view.inputmethod;
 
+import android.content.Context;
 import android.text.Editable;
 import android.text.Spannable;
 import android.widget.EditText;
@@ -9,6 +10,11 @@ public class BaseInputConnection implements InputConnection {
 
     public BaseInputConnection(EditText target) {
         this.target = target;
+    }
+
+    /** As Android's for a full editor, this edits a text of its own. */
+    public BaseInputConnection(EditText target, boolean fullEditor) {
+        this(new EditText(new Context()));
     }
 
     public static int getComposingSpanStart(Spannable text) {
@@ -85,5 +91,7 @@ public class BaseInputConnection implements InputConnection {
     }
 
     @Override
-    public void closeConnection() {}
+    public void closeConnection() {
+        finishComposingText();
+    }
 }

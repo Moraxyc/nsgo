@@ -239,8 +239,11 @@ type shownScanner struct {
 	pressed       bool
 	// shutterHover and shutterPressed are hover and pressed for TakePhoto's shutter.
 	shutterHover, shutterPressed bool
+	focus                        int // the index of the button that has the keys: scanCancelButton or scanShutterButton
 	restore                      *textInput
 	ownWindow                    bool
+	shown                        bool          // whether a frame has shown
+	uia                          []*uiaElement // the parts' UI Automation providers, made on demand (uiadialog.go)
 }
 
 // scanCode starts a Windows camera scan for r and answers id with EventPick.
@@ -276,7 +279,7 @@ func (w *window) takePhoto(r driver.PickRequest, id uint32) {
 		fail("camera access denied")
 		return
 	}
-	w.openCamera(&shownScanner{w: w, id: id, photo: &r})
+	w.openCamera(&shownScanner{w: w, id: id, photo: &r, focus: scanShutterButton})
 }
 
 // openCamera shows sc's card over the window and starts its capture, ending a camera already showing.
@@ -287,7 +290,11 @@ func (w *window) openCamera(sc *shownScanner) {
 	w.scanner = sc
 	if in := w.focusedField(); in != nil {
 		sc.restore = in
-		w.blurAll()
+		if in == w.alertField() {
+			w.moveFocus(nil, false) // which keeps what gets the focus once the alert closes
+		} else {
+			w.blurAll()
+		}
 	}
 	if w.primary && w.opts.Hidden {
 		const margin = 16
@@ -296,6 +303,7 @@ func (w *window) openCamera(sc *shownScanner) {
 		w.orderFront()
 	}
 	w.redrawAll()
+	w.dialogAccessShown(sc)
 	scanStartCapture(sc)
 }
 
@@ -616,7 +624,7 @@ func (sc *shownScanner) onFrameArrived() {
 	sc.frameMu.Unlock()
 	sc.w.post(func() {
 		if sc.w.scanner == sc && !sc.done.Load() {
-			sc.w.redrawAll()
+			sc.showFrame()
 		}
 	})
 	if sc.photo != nil {
@@ -640,6 +648,15 @@ func (sc *shownScanner) onFrameArrived() {
 			sc.w.finishScanner(sc, code, "")
 		})
 	}()
+}
+
+// showFrame draws the newest frame, the first of which enables the shutter.
+func (sc *shownScanner) showFrame() {
+	if !sc.shown && sc.photo != nil {
+		sc.shutterEnabled()
+	}
+	sc.shown = true
+	sc.w.redrawAll()
 }
 
 // stopCapture releases WinRT reader and capture objects safely.
@@ -721,11 +738,14 @@ func (w *window) endScanner(sc *shownScanner) bool {
 	if w.scanner == sc {
 		w.scanner = nil
 	}
-	if in := sc.restore; in != nil {
-		sc.restore = nil
-		if !in.v.deleted {
-			w.setFocus(in)
-		}
+	w.dialogAccessClosed(sc)
+	in := sc.restore
+	sc.restore = nil
+	if in != nil && !in.v.deleted {
+		w.setFocus(in)
+	}
+	if w.modalAlive() && (in == nil || in.v.deleted || w.alert != nil) {
+		w.dialogFocusReturned()
 	}
 	if sc.ownWindow && w.alert == nil {
 		showWindow.Call(w.hwnd, swHide)
@@ -816,6 +836,11 @@ func (p *painter) drawScanner(size driver.Size) {
 		}
 	}
 	drawButton(sc.cancelBtn, sc.labelLayout, sc.hover, sc.pressed, text)
+	focused := sc.cancelBtn
+	if sc.focus == scanShutterButton {
+		focused = sc.shutterBtn
+	}
+	p.drawDialogFocus(focused)
 	if sc.photo != nil {
 		// The shutter is dimmed until a frame shows.
 		shutterText := text
@@ -913,18 +938,20 @@ func (w *window) scannerMouse(message uint32, at driver.Point) bool {
 	return true
 }
 
-// scannerKey handles keyboard input while a scanner overlay shows.
+// scannerKey handles keyboard input while a scanner overlay shows: the keys that move an alert's focus move it between TakePhoto's buttons, Return and Space press the focused one, and Escape cancels.
 func (w *window) scannerKey(vk uintptr) bool {
 	sc := w.scanner
 	if sc == nil {
 		return false
 	}
-	switch {
-	case sc.photo != nil && (vk == vkReturn || vk == vkSpace):
-		// The shutter is TakePhoto's default button.
-		w.shootPhoto(sc)
-	case vk == vkEscape || vk == vkReturn || vk == vkSpace:
+	switch vk {
+	case vkEscape:
 		w.finishScanner(sc, nil, "")
+	case vkReturn, vkSpace:
+		sc.pressButton(w, sc.focus)
+	default:
+		// The layout keeps Cancel on the left in both directions.
+		sc.focusButton(w, dialogFocusMoved(vk, keyDown(vkShift), sc.focus, len(sc.accessParts().buttons), false))
 	}
 	return true
 }

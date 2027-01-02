@@ -38,11 +38,15 @@ func buildLinuxArchive(ctx context.Context, p *project, dir, arch string) (strin
 			return "", err
 		}
 		if !strings.Contains(string(data), "\nCategories=") {
-			data = append(data, []byte("Categories=Utility;\n")...)
+			// In the entry's own group, which those of its shortcuts follow.
+			data = bytes.Replace(data, []byte("\nTerminal=false\n"), []byte("\nTerminal=false\nCategories=Utility;\n"), 1)
 		}
 		if err := os.WriteFile(entry, data, 0o644); err != nil {
 			return "", err
 		}
+	}
+	if err := p.addFlatpakBusService(ctx, dir); err != nil {
+		return "", err
 	}
 	// AppStream composition requires the desktop entry's icon to exist even when the app has no artwork. Match MSIX's transparent package fallback.
 	icon := filepath.Join(dir, p.ID+".png")
@@ -70,6 +74,33 @@ func buildLinuxArchive(ctx context.Context, p *project, dir, arch string) (strin
 	}
 	path := filepath.Join(dir, p.releaseName("linux_"+goArchName(arch), ".tar.gz"))
 	return path, os.WriteFile(path, data, 0o644)
+}
+
+// addFlatpakBusService puts the D-Bus service of the app beside it in dir,
+// where the archive and the bundle take it from, or, without one, takes the
+// keys that need it out of the desktop entry there.
+func (p *project) addFlatpakBusService(ctx context.Context, dir string) error {
+	service, found, err := p.flatpakBusService()
+	if err != nil {
+		return err
+	}
+	if service != nil {
+		return os.WriteFile(filepath.Join(dir, p.ID+".service"), service, 0o644)
+	}
+	if found {
+		detailIn(ctx, "the Flatpak leaves out linux.share's %s: its Name must be %s and its Exec start /usr/bin/%s", p.busServicePath(), p.ID, p.packageSlug())
+	}
+	keys := p.busActivationKeys()
+	if len(keys) == 0 {
+		return nil
+	}
+	detailIn(ctx, "the Flatpak's desktop entry leaves out linux.desktop's %s: it has no D-Bus service from linux.share's %s, so menus start it with Exec", strings.Join(keys, " and "), p.busServicePath())
+	path := filepath.Join(dir, p.ID+".desktop")
+	entry, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, withoutDesktopKeys(entry, keys), 0o644)
 }
 
 // metainfo is the app's AppStream metadata, which software centers and
@@ -250,6 +281,7 @@ modules:
       - if [ -f {{.ID}}.png ]; then install -Dm644 {{.ID}}.png /app/share/icons/hicolor/512x512/apps/{{.ID}}.png; fi
       - install -Dm644 {{.ID}}.metainfo.xml /app/share/metainfo/{{.ID}}.metainfo.xml
       - if [ -f {{.ID}}.mime.xml ]; then install -Dm644 {{.ID}}.mime.xml /app/share/mime/packages/{{.ID}}.xml; update-mime-database /app/share/mime; fi
+      - if [ -f {{.ID}}.service ]; then install -Dm644 {{.ID}}.service /app/share/dbus-1/services/{{.ID}}.service; fi
     sources:
 {{- range .Sources}}
       - type: archive

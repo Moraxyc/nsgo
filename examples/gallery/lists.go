@@ -280,12 +280,13 @@ func listChat(cx *core.Scope) core.Node {
 	messages := core.NewSignalFunc(cx, initial, func(a, b []chatLine) bool { return false })
 	draft := core.NewSignal(cx, "")
 	older := core.NewSignal(cx, 0)
+	chat := new(core.Ref)
 	send := func() {
 		d := draft.GetUntracked()
 		if strings.TrimSpace(d) == "" {
 			return
 		}
-		cx.AnimateLayout(core.LayoutSpringPreset)
+		chat.AnimateLayout(core.LayoutSpringPreset)
 		messages.Update(func(m []chatLine) []chatLine { return append([]chatLine{message(d, true)}, m...) })
 		draft.Set("")
 	}
@@ -312,7 +313,7 @@ func listChat(cx *core.Scope) core.Node {
 			core.Text{Content: tr.ListsReleaseRoom(), Style: core.Style{FlexGrow: 1, FontSize: 13, Color: core.ColorTextMuted}},
 			core.Text{ContentFunc: func() string { return tr.ListsMessagesPages(len(messages.Get()), older.Get()) }, Style: core.Style{FontSize: 13, Color: ui.ColorFaint}},
 		),
-		core.List{TestID: "chat", Count: func() int { return len(messages.Get()) }, Key: func(i int) any { return messages.GetUntracked()[i].id },
+		core.List{Ref: chat, TestID: "chat", Count: func() int { return len(messages.Get()) }, Key: func(i int) any { return messages.GetUntracked()[i].id },
 			Inverted: true, EstimatedSize: 52, Style: core.Style{FlexGrow: 1, Padding: core.Symmetric(12, 16)}, Gap: 6,
 			Behavior: core.ScrollBehavior{KeyboardDismissMode: core.KeyboardDismissInteractive}, OnLoadMore: loadOlder, LoadMoreThreshold: 0.5,
 			Row: func(cx *core.Scope, r core.ListRow) core.Node {
@@ -400,8 +401,9 @@ func listMore(cx *core.Scope) core.Node {
 		})
 	}
 	refreshKey := BindRefresh(cx, refresh)
+	entries := new(core.Ref)
 	edit := func(change func()) {
-		cx.AnimateLayout(core.LayoutEaseInEaseOutPreset)
+		entries.AnimateLayout(core.LayoutEaseInEaseOutPreset)
 		change()
 	}
 	codeSpan := func(s string) core.Span {
@@ -537,7 +539,7 @@ func listMore(cx *core.Scope) core.Node {
 						}}},
 						ui.Cell{Child: ui.Button{Text: tr.ListsClear(), Variant: ui.ButtonSecondary, Disabled: func() bool { return len(items.Get()) == 0 }, OnPress: func() { edit(func() { items.Set(nil) }) }}},
 					),
-					core.List{Viewport: core.ListViewportParent, TestID: "empty-list", Count: func() int { return len(items.Get()) }, EstimatedSize: 48,
+					core.List{Ref: entries, Viewport: core.ListViewportParent, TestID: "empty-list", Count: func() int { return len(items.Get()) }, EstimatedSize: 48,
 						Style:     core.Style{CornerRadius: ui.RadiusControl, Background: core.ColorSurface, BorderWidth: 1, BorderColor: ui.ColorLine},
 						StyleFunc: func() core.Style { return core.Style{Shadows: fin.Card().Shadows} },
 						Empty: core.VStack(

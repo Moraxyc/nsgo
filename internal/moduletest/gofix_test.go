@@ -55,6 +55,15 @@ func TestGoFixInlineProblems(t *testing.T) {
 		{"receiver as argument", "// Deprecated: Use Use.\n//\n//go:fix inline\nfunc (t *T) Put(b []byte) bool { return Use(t, b) }", 0},
 		{"variadic", "// Deprecated: Use Join.\n//\n//go:fix inline\nfunc Cat(sep string, s ...string) string { return Join(sep, s...) }", 0},
 		{"generic", "// Deprecated: Use Map.\n//\n//go:fix inline\nfunc Apply[T any](v []T, f func(T) T) []T { return Map[T](v, f) }", 0},
+		{"config struct", "// Deprecated: Use New.\n//\n//go:fix inline\nfunc Old(w int, f Format, x Features) int { return New(w, Config{Format: f, Features: new(x)}) }", 0},
+		{"moved config struct", "// Deprecated: Use p.New.\n//\n//go:fix inline\nfunc Old(f Format) int { return p.New(p.Config{Format: f}) }", 0},
+		{"config struct drops a parameter", "// Deprecated: Use New.\n//\n//go:fix inline\nfunc Old(w, h int) int { return New(Config{Width: w}) }", 1},
+		{"config struct reordered", "// Deprecated: Use New.\n//\n//go:fix inline\nfunc Old(w, h int) int { return New(Config{Height: h, Width: w}) }", 1},
+		{"config struct takes an address", "// Deprecated: Use New.\n//\n//go:fix inline\nfunc Old(x Features) int { return New(Config{Features: &x}) }", 1},
+		{"config struct with a constant", "// Deprecated: Use New.\n//\n//go:fix inline\nfunc Old(w int) int { return New(Config{Width: w, Height: height}) }", 1},
+		{"unkeyed config struct", "// Deprecated: Use New.\n//\n//go:fix inline\nfunc Old(w int) int { return New(Config{w}) }", 1},
+		{"unexported config struct", "// Deprecated: Use New.\n//\n//go:fix inline\nfunc Old(w int) int { return New(config{Width: w}) }", 1},
+		{"unexported config field", "// Deprecated: Use New.\n//\n//go:fix inline\nfunc Old(w int) int { return New(Config{width: w}) }", 1},
 		{"parameter twice", "// Deprecated: Use New.\n//\n//go:fix inline\nfunc Old(x int) int { return New(x, x) }", 1},
 		{"parameter dropped", "// Deprecated: Use New.\n//\n//go:fix inline\nfunc Old(x, y int) int { return New(x) }", 1},
 		{"parameters reordered", "// Deprecated: Use New.\n//\n//go:fix inline\nfunc Old(x, y int) int { return New(y, x) }", 1},
@@ -98,7 +107,7 @@ func TestGoFixInlineProblems(t *testing.T) {
 	}
 }
 
-// goFixInlineProblems lists the exported //go:fix inline declarations in f that lack a Deprecated: paragraph or that go fix would not inline: it inlines a function at every call only when the call reduces to its body without a binding or a function literal, which a body of one call that passes its receiver and parameters on once each, in order, as bare names guarantees (go fix leaves Old(f()) alone when Old's body is New(x, x)), a constant only when it names another, and a type only when it is an alias.
+// goFixInlineProblems lists the exported //go:fix inline declarations in f that lack a Deprecated: paragraph or that go fix would not inline: it inlines a function at every call only when the call reduces to its body without a binding or a function literal, which a body of one call that passes its receiver and parameters on once each, in order, as bare names or as fields of a config struct guarantees (go fix leaves Old(f()) alone when Old's body is New(x, x)), a constant only when it names another, and a type only when it is an alias.
 func goFixInlineProblems(fset *token.FileSet, f *ast.File) []string {
 	var problems []string
 	report := func(pos token.Pos, format string, args ...any) {
@@ -114,7 +123,7 @@ func goFixInlineProblems(fset *token.FileSet, f *ast.File) []string {
 				report(decl.Pos(), "//go:fix inline func %s has no Deprecated: paragraph naming its replacement", decl.Name.Name)
 			}
 			if !forwardsOneCall(decl) {
-				report(decl.Pos(), "//go:fix inline func %s must be one call of its replacement passing its receiver and parameters once each, in order, which go fix inlines at every call; any other body leaves some callers to break", decl.Name.Name)
+				report(decl.Pos(), "//go:fix inline func %s must be one call of its replacement passing its receiver and parameters once each, in order, as they are or as fields of an exported config struct, which go fix inlines at every call; any other body leaves some callers to break", decl.Name.Name)
 			} else if !namesExported(callee(decl)) {
 				report(decl.Pos(), "//go:fix inline func %s must call an exported replacement, as go fix does not inline a body naming an unexported identifier into another package", decl.Name.Name)
 			}
@@ -172,7 +181,7 @@ func hasDeprecated(doc *ast.CommentGroup) bool {
 	return false
 }
 
-// forwardsOneCall reports whether decl's body is one call whose operands are exactly its receiver and parameters, each a bare name used once and in order, with a variadic parameter passed on as x...: go fix leaves a call whose arguments would need a binding, such as Old(f()) when Old uses x twice, drops it or reorders it.
+// forwardsOneCall reports whether decl's body is one call whose operands are exactly its receiver and parameters, each a bare name used once and in order, or a field of an exported struct literal that sets nothing else (configFields), with a variadic parameter passed on as x...: go fix leaves a call whose arguments would need a binding, such as Old(f()) when Old uses x twice, drops it or reorders it.
 func forwardsOneCall(decl *ast.FuncDecl) bool {
 	body := decl.Body
 	if body == nil || len(body.List) != 1 {
@@ -202,10 +211,13 @@ func forwardsOneCall(decl *ast.FuncDecl) bool {
 		return false
 	}
 	names = append(names, params...)
-	operands := call.Args
+	var operands []ast.Expr
+	for _, arg := range call.Args {
+		operands = append(operands, configFields(arg)...)
+	}
 	if sel, ok := call.Fun.(*ast.SelectorExpr); ok && decl.Recv != nil {
 		if id, ok := sel.X.(*ast.Ident); ok && id.Name == names[0] {
-			operands = append([]ast.Expr{sel.X}, call.Args...)
+			operands = append([]ast.Expr{sel.X}, operands...)
 		}
 	}
 	if len(operands) != len(names) {
@@ -240,6 +252,29 @@ func forwardsOneCall(decl *ast.FuncDecl) bool {
 		return true
 	})
 	return !slices.ContainsFunc(names, func(name string) bool { return uses[name] != 1 })
+}
+
+// configFields returns what arg, a literal of an exported struct with every field keyed and exported, sets its fields to, or arg itself when it is anything else. A field that points takes new(x), whose operand counts as x: go fix inlines it, where &x would need x bound to a variable.
+func configFields(arg ast.Expr) []ast.Expr {
+	lit, ok := arg.(*ast.CompositeLit)
+	if !ok || !isName(lit.Type) || !namesExported(lit.Type) {
+		return []ast.Expr{arg}
+	}
+	var values []ast.Expr
+	for _, el := range lit.Elts {
+		kv, ok := el.(*ast.KeyValueExpr)
+		if !ok || !isName(kv.Key) || !namesExported(kv.Key) {
+			return []ast.Expr{arg}
+		}
+		value := kv.Value
+		if call, ok := value.(*ast.CallExpr); ok && len(call.Args) == 1 {
+			if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "new" {
+				value = call.Args[0]
+			}
+		}
+		values = append(values, value)
+	}
+	return values
 }
 
 // fieldNames lists fields' names in order, or nil when one is unnamed or blank, as a forwarder would then drop an argument; an empty list gives an empty, non-nil slice.

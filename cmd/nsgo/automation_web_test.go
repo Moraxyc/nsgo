@@ -445,6 +445,7 @@ func TestWebAutomationEndToEnd(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 
+	keyOnNSGo(t, "js/wasm", "testdata/automation")
 	p, err := load(filepath.Join("..", "..", "testdata", "automation"))
 	if err != nil {
 		t.Fatal(err)
@@ -658,6 +659,7 @@ func TestWebMCPEndToEnd(t *testing.T) {
 		t.Skip(err)
 	}
 	t.Parallel()
+	keyOnNSGo(t, "js/wasm")
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatal(err)

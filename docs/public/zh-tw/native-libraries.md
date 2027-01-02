@@ -7,7 +7,7 @@ order: 59
 
 透過 purego 載入原生函式庫的 Go 套件，在自己的目錄裡放一個 `nsgo-natives.yaml` 來附帶它。應用程式匯入這個套件時，NSGo 會校驗、簽署並打包這些檔案，應用程式作者無需任何額外步驟。
 
-macOS、Windows、Linux 和 Android arm64 的建置預設停用 cgo。對停用 cgo 的目標，`nsgo build` 和 `nsgo check` 不允許應用程式套件使用 cgo，包括從應用程式模組匯入的套件；如果相依套件在不使用其 cgo 檔案的情況下建置，工具會發出警告；對於已知無法運作的樁程式則會拒絕。`nsgo add` 也會對預計加入的套件及其相依套件執行同樣檢查。不使用 cgo 時，SQLite 請用 `github.com/ncruces/go-sqlite3`，GORM 則用它的 `gormlite` 方言，取代 `github.com/mattn/go-sqlite3`。若應用程式確實需要 cgo（例如 SQLCipher 或 C/Objective-C 繫結），可在 `nsgo.yaml` 中透過 [`build.cgo`](building/configuration.md#參數標籤與連結器參數) 按目標啟用。NSGo 不會自動打包 cgo 建置所連結的 C 共享函式庫：請靜態連結，或在 `nsgo-natives.yaml` 中宣告，Linux 套件寫在 `linux` 下。
+macOS、Windows、Linux 和 Android arm64 的建置預設停用 cgo。對停用 cgo 的目標，`nsgo build` 和 `nsgo check` 不允許應用程式套件使用 cgo，包括從應用程式模組匯入的套件；如果相依套件在不使用其 cgo 檔案的情況下建置，工具會發出警告；對於已知無法運作的樁程式則會拒絕。`nsgo add` 也會對預計加入的套件及其相依套件執行同樣檢查。不使用 cgo 時，SQLite 請用 `github.com/ncruces/go-sqlite3`，GORM 則用它的 `gormlite` 方言，取代 `github.com/mattn/go-sqlite3`。若應用程式確實需要 cgo（例如 SQLCipher 或 C/Objective-C 繫結），可在 `nsgo.yaml` 中透過 [`build.cgo`](building/configuration.md#參數標籤與連結器參數) 按目標啟用。NSGo 不會自動打包 cgo 建置所連結的 C 共享函式庫，且當二進位檔動態連結了未宣告的非系統共享函式庫時，`nsgo build` 與 `nsgo package` 會報錯中止：請靜態連結，或在 `nsgo-natives.yaml` 中宣告，Linux 套件寫在 `linux` 下。
 
 ## 宣告程式庫
 

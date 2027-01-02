@@ -111,4 +111,4 @@ core.HStack(row,
 
 ## Kursor
 
-Biarkan penunjuk apa adanya pada elemen yang bisa ditekan: mereka tetap memakai panah platform. `Style.Cursor` untuk hal yang tidak bisa diungkapkan panah, seperti `core.CursorText` atau `core.CursorColResize`. `Style.CursorImage` menerima gambar khusus di desktop dan web.
+Biarkan penunjuk apa adanya pada elemen yang bisa ditekan: mereka tetap memakai panah platform. `Style.Cursor` untuk hal yang tidak bisa diungkapkan panah, seperti `core.CursorText` atau `core.CursorColResize`. `Style.CursorImage` menerima gambar khusus di desktop dan web, dengan `Image2x` dan `Image3x` untuk layar padat. PNG, GIF, atau WebP beranimasi diputar selama penunjuk berada di atas view pada aplikasi yang aktif.

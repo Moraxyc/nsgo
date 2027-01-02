@@ -711,3 +711,71 @@ func TestTabStopsStayFocusableWithoutInitialMapFocus(t *testing.T) {
 		checkFocusable("modal closed", "explicit", true)
 	})
 }
+
+// TestPopoverTabOrderFollowsTrigger verifies Tab and Shift+Tab splice a shown
+// dialog overlay with ViewProps.TabAfter immediately after its trigger.
+func TestPopoverTabOrderFollowsTrigger(t *testing.T) {
+	if testing.Short() {
+		t.Skip("opens a window")
+	}
+	const title = "nsgo-popover-tab-order"
+	var (
+		root *core.Scope
+		open *core.Signal[bool]
+	)
+	w := startTestWindow(t, func(cx *core.Scope) core.Node {
+		root = cx
+		open = core.NewSignal(cx, true)
+		var trigger core.Ref
+		cx.Effect(func() { cx.SetTitle(fmt.Sprintf("%s|%v", title, open.Get())) })
+		btn := core.Style{Width: core.Pt(80), Height: core.Pt(24)}
+		return core.View{Style: core.Style{Width: core.Pt(320), Height: core.Pt(200)}, Children: []core.Node{
+			core.View{TestID: "before", Role: core.RoleButton, OnPress: func(core.PressEvent) {}, Style: btn},
+			core.View{Ref: &trigger, TestID: "trigger", Role: core.RoleButton, OnPress: func(core.PressEvent) {}, Style: btn,
+				Children: []core.Node{core.Text{Content: "Open"}}},
+			core.Show{When: open.Get, Then: func(*core.Scope) core.Node {
+				return core.Overlay{
+					Anchor: &trigger, Placement: core.PlaceBottom, Align: core.AlignStart,
+					Role: core.RoleDialog, TestID: "popover",
+					Style: core.Style{Width: core.Pt(180), Height: core.Pt(100), Background: core.RGB(0xffffff)},
+					Children: []core.Node{
+						core.View{TestID: "pop-one", Role: core.RoleButton, OnPress: func(core.PressEvent) {}, Style: btn},
+						core.Input{TestID: "pop-two", DefaultValue: "hi", Style: btn},
+					},
+				}
+			}},
+			core.View{TestID: "after", Role: core.RoleButton, OnPress: func(core.PressEvent) {}, Style: btn},
+		}}
+	}, Options{Title: title, Width: 320, Height: 200})
+	waitForTitle(t, w, title+"|true")
+
+	step := func(back bool, want string) {
+		t.Helper()
+		w.onLoop(t, func() {
+			if !w.tab(back) {
+				t.Fatalf("tab(back=%v) returned false, want %s", back, want)
+			}
+			v := w.focusedView()
+			if v == nil || v.viewProps().TestID != want {
+				got := "<nil>"
+				if v != nil {
+					got = v.viewProps().TestID
+				}
+				t.Fatalf("tab(back=%v) focused %s, want %s", back, got, want)
+			}
+		})
+	}
+
+	for _, want := range []string{"before", "trigger", "pop-one", "pop-two", "after", "before"} {
+		step(false, want)
+	}
+	for _, want := range []string{"after", "pop-two", "pop-one", "trigger", "before"} {
+		step(true, want)
+	}
+
+	root.Post(func() { open.Set(false) })
+	waitForTitle(t, w, title+"|false")
+	for _, want := range []string{"trigger", "after", "before"} {
+		step(false, want)
+	}
+}

@@ -318,6 +318,9 @@ func runTests(ctx context.Context, p *project, opts testOptions) error {
 	if opts.target != "" {
 		return runTargetTests(ctx, p, opts)
 	}
+	if err := p.checkResources(); err != nil {
+		return err
+	}
 	// The parent owns go test's work directory, which stays the same from run to run so the test cache holds (testWorkDir).
 	var goEnv map[string]string
 	if !hasCustomRunner(ctx) {
@@ -385,16 +388,21 @@ func runTests(ctx context.Context, p *project, opts testOptions) error {
 		// Traces print as the tests run; -v keeps go test from hiding them.
 		args = append(args, "-v", "-count=1")
 	}
-	// The plugins' tests, such as a TSX app's *.test.tsx, are files they add.
-	overlayFlags, err := p.testOverlay(ctx)
-	if err != nil {
-		return err
-	}
-	args = append(args, overlayFlags...)
 	// Keep core's graph ownership checks even when the command line replaces the app's tags.
 	runTags, flags, profile := testTagArgs(p.Dir, tags, opts.args)
 	// Tags after the directory replace the earlier ones, as go test's do, but not those of the command's own -tags.
 	runTags = uniqueTags(append(runTags, opts.tags...))
+	// The plugins' tests, such as a TSX app's *.test.tsx, are files they add, and the terminal's library may be one the tool downloads.
+	library, err := testedGhosttyOverlay(ctx, p, opts.env, runTags, patterns)
+	if err != nil {
+		// Only tests that start a terminal need it, and fail saying so.
+		warn("%v", err)
+	}
+	overlayFlags, err := p.testOverlay(ctx, library)
+	if err != nil {
+		return err
+	}
+	args = append(args, overlayFlags...)
 	command := func(patterns []string, tags, testFlags []string) (*exec.Cmd, error) {
 		tagFlags := tagsArgs(tags)
 		a := append(slices.Clone(args), tagFlags...)
@@ -403,7 +411,7 @@ func runTests(ctx context.Context, p *project, opts testOptions) error {
 		cmd := exec.Command("go", a...)
 		cmd.Dir = p.Dir
 		cmd.Env = append(append(os.Environ(), opts.env...), execEnv...)
-		cmd.Env = append(cmd.Env, "NSGO_TEST_RESOURCES="+filepath.Join(p.Dir, resourcesDir))
+		cmd.Env = append(cmd.Env, "NSGO_TEST_RESOURCES="+strings.Join(p.resourceRoots(), "\n"))
 		if opts.trace {
 			cmd.Env = append(cmd.Env, "NSGO_TEST_TRACE=1")
 		}

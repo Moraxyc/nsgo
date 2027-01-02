@@ -16,9 +16,18 @@ apps:
     autostart: app.desktop
 ```
 
+Bir Flatpak varsayılan olarak ayarı okuyamaz: `desktop.LaunchAtLogin` portalın bu çalıştırmadaki son yanıtını, yeniden başlatmadan sonra ise uygulama ayarı yeniden yapana kadar false döndürür. Uygulama dışındaki değişiklikler dahil sistemdeki durumu okumak için otomatik başlatma klasörünü kendi `flatpak/<id>.yml` kopyanızdaki `finish-args` listesine ekleyin; her derleme bu dosyayı yeniden yazar:
+
+```yaml
+finish-args:
+  - --filesystem=xdg-config/autostart:ro
+```
+
+`nsgo build` komutunun yazdığı `.flatpak` bu izne sahip değildir. Kullanıcısı izni `flatpak override --user --filesystem=xdg-config/autostart:ro <id>` ile verebilir.
+
 ## Dosya türleri
 
-`file_types`, uygulamanın açtığı belgeleri macOS, Windows, Linux ve iOS'ta kaydeder:
+`file_types`, uygulamanın açtığı belgeleri macOS, Windows, Linux, iOS, Android ve HarmonyOS'ta kaydeder:
 
 ```yaml
 file_types:
@@ -38,7 +47,8 @@ desktop.OnOpenFiles(cx, func(paths []string) { open(paths[0]) })
 ```
 
 - Windows ve Linux'ta açılış argümanları arasındaki dosya yolları açılır; `nsgo.LaunchFiles(parse)` bir komut satırı uygulamasının hangi argümanların dosya olduğuna karar vermesini sağlar.
-- iOS belgeleri geçici dosyalara kopyalar; saklamak için onları `cx.DataDir()`'a taşıyın.
+- iOS, Android ve HarmonyOS belgeleri geçici dosyalara kopyalar; saklamak için onları `cx.DataDir()`'a taşıyın.
+- Android uygulamaları uzantıya göre değil medya türüne göre seçer: kendi uzantısını kaydeden uygulama, türü bilinmeyen her dosya için önerilir. Bunu önlemek için `platforms` listesini `android` olmadan yazın.
 - `desktop.AddRecentFile`, Son Kullanılanlar'a ve Jump List'e ekler.
 - `desktop.SetDockMenu`, uygulamanın Dock veya görev çubuğu simgesinde eylemler ayarlar.
 - `desktop.SetAppIcon`, çalışan uygulamanın Dock'taki veya pencerelerinin görev çubuğu düğmelerindeki simgesini değiştirir, `nil` paketteki simgeyi geri getirir; değişiklik uygulama kapanana kadar sürer, bu yüzden açılışta yeniden ayarlayın; Linux'ta `desktop.CanSetAppIcon` false'tur.
@@ -69,6 +79,8 @@ Aynı `app_links`, HTTPS bağlantılarını Android uygulamasında açar:
 ```yaml
 app_links: [example.com, shop.example.com]
 ```
+
+Yolu olan bir girdi yalnızca o yolu, sonunda `*` varsa öyle başlayan her yolu alır: `example.com/invite`, `example.com/orders/*`. iOS'ta yolları ana makinenin `apple-app-site-association` dosyası belirler.
 
 Her ana makine, uygulamanın kimliği ve sertifika parmak iziyle `/.well-known/assetlinks.json` sunar ([Android'in kılavuzu](https://developer.android.com/training/app-links/verify-applinks)).
 

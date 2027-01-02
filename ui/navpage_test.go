@@ -210,6 +210,24 @@ func TestNavPageScrollUnderTransparentHeader(t *testing.T) {
 	}
 }
 
+// TestNavPageBlursUnderTheSearchField checks that the content under a header with a search field is blurred as far as the field reaches: the blur's tail starts below the header instead of inside it.
+func TestNavPageBlursUnderTheSearchField(t *testing.T) {
+	e := phoneEnv
+	e.OS, e.HeaderHeight, e.SafeArea = core.OSIOS, 44, core.Edges{Top: 47, Bottom: 34}
+	app, _ := start(t, e, func(cx *core.Scope) core.Node {
+		return base.NewNav(cx, "log").Stack(core.Style{FlexGrow: 1}, func(cx *core.Scope, _ string, _ func() int) base.NavPage {
+			scroll := &core.Ref{}
+			return NavPage(cx, base.NavPage{Title: "Log", TestID: "page", Children: []core.Node{
+				core.Scroll{Ref: scroll, TestID: "lines", Style: core.Style{FlexGrow: 1}, Children: []core.Node{core.View{Style: core.Style{Height: core.Pt(1200)}}}},
+			}}, NavHeader{Scroll: scroll, Search: &core.HeaderSearch{Placeholder: "Find"}})
+		})
+	})
+	header := app.Find("id:page").Screen.HeaderHeight
+	if edge := app.Find("id:lines").Scroll.Edges[0]; header == 0 || edge.Extent != header {
+		t.Errorf("the blur reaches %v below a header of %v", edge.Extent, header)
+	}
+}
+
 // TestNavPagePreservesCustomHeaderBackground verifies that explicit custom
 // HeaderStyle / HeaderStyleFunc backgrounds survive ui.NavPage on Android and iOS.
 func TestNavPagePreservesCustomHeaderBackground(t *testing.T) {

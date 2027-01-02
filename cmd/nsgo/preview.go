@@ -100,7 +100,7 @@ func (ps *previewSession) project() (*project, error) {
 	p := &project{
 		Dir: ps.host, Name: "Component Previews", ID: fmt.Sprintf("dev.nsgo.preview.p%x", sum[:8]),
 		Version: "0.0.0", Appearance: config.Appearance, I18n: config.I18n,
-		resourceDir: filepath.Join(config.Dir, resourcesDir),
+		resourceDir: filepath.Join(config.Dir, resourcesDir), Resources: config.Resources,
 	}
 	p.Dev.Target, p.Dev.HotReload = config.Dev.Target, config.Dev.HotReload
 	if p.Dev.Target == "" {

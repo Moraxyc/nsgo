@@ -64,6 +64,9 @@ type search struct {
 	// starts.
 	pick   bool
 	status SearchStatus
+	// align asks the view to show the viewport's first row whole, for the
+	// selected match in it.
+	align bool
 }
 
 // searchBudget bounds what a frame spends going through the scrollback; a
@@ -264,6 +267,7 @@ func (f *search) show(term *vt.Terminal) {
 	_, y0, ok0 := term.ViewportPoint(a)
 	_, y1, ok1 := term.ViewportPoint(b)
 	if ok0 && ok1 && y0 < rows && y1 < rows {
+		f.align = y0 == 0 // the first row may show in part
 		return
 	}
 	if y, ok := term.ScreenRow(a); ok {
@@ -415,6 +419,7 @@ func (f *search) showCustom(term *vt.Terminal) {
 	top := int(term.Scrollbar().Offset)
 	y0, y1 := m.start.y-top, m.end.y-top
 	if y0 >= 0 && y0 < rows && y1 >= 0 && y1 < rows {
+		f.align = y0 == 0
 		return
 	}
 	term.ScrollToRow(m.start.y - rows/2)

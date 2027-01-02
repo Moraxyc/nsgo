@@ -19,6 +19,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/internal/driver"
+	"github.com/nsgo-dev/nsgo/internal/exif/exiftest"
 )
 
 func TestSettingsToWatchIncludesColorScheme(t *testing.T) {
@@ -91,6 +92,7 @@ var (
 	gtkWidgetGetCSSName            func(widget uintptr) uintptr
 	gtkToggleButtonGetActive       func(button uintptr) int32
 	gtkLabelGetText                func(label uintptr) uintptr
+	gtkFileChooserGetFiles         func(chooser uintptr) uintptr
 )
 
 func init() {
@@ -103,6 +105,7 @@ func init() {
 		purego.RegisterLibFunc(&gtkWidgetGetCSSName, gtkLib, "gtk_widget_get_css_name")
 		purego.RegisterLibFunc(&gtkToggleButtonGetActive, gtkLib, "gtk_toggle_button_get_active")
 		purego.RegisterLibFunc(&gtkLabelGetText, gtkLib, "gtk_label_get_text")
+		purego.RegisterLibFunc(&gtkFileChooserGetFiles, gtkLib, "gtk_file_chooser_get_files")
 	}
 }
 
@@ -142,6 +145,14 @@ func chooserSettled(dialog uintptr) bool {
 		return false
 	}
 	return settled(dialog, false)
+}
+
+// selectListed selects every row of the lists inside widget, as Ctrl+A does.
+func selectListed(widget uintptr) {
+	gtkWidgetActivateAction(widget, cstr("list.select-all"), 0)
+	for child := gtkWidgetGetFirstChild(widget); child != 0; child = gtkWidgetGetNextSibling(child) {
+		selectListed(child)
+	}
 }
 
 // buttonLabel returns the text of the first label inside widget.
@@ -212,6 +223,19 @@ func TestServicesReachGTK(t *testing.T) {
 		})
 	}); got != "true true {3 2} false" {
 		t.Errorf("image = %s", got)
+	}
+	cx.Post(func() { cx.SetClipboardImage(exiftest.Encode("jpeg", 6)) })
+	if got := ask(func(say func(string)) {
+		cx.ReadClipboardImage(func(img core.ClipboardImage, _ bool, _ error) {
+			m, err := png.Decode(bytes.NewReader(img.PNG))
+			if err != nil {
+				say(err.Error())
+				return
+			}
+			say(exiftest.Check(m))
+		})
+	}); got != "" {
+		t.Errorf("an image with an EXIF orientation: %s", got)
 	}
 	cx.Post(func() { cx.SetClipboard("linux text") })
 	if got := ask(func(say func(string)) {
@@ -496,6 +520,38 @@ func TestFileDialogsReachGTK(t *testing.T) {
 	answer(folder)
 	if s := next("the folder pick"); s != "photos true <nil>" {
 		t.Errorf("picked %q", s)
+	}
+	// The app gets everything the user selects, past the 100 images a pick holds in memory by default (#7686).
+	const chosen = 150
+	many := t.TempDir()
+	for i := range chosen {
+		os.WriteFile(filepath.Join(many, fmt.Sprintf("%03d.txt", i)), []byte("x"), 0o644)
+	}
+	pickAll := func(limit int) string {
+		t.Helper()
+		cx.Post(func() {
+			told := 0
+			cx.PickFiles(core.PickFilesOptions{Multiple: true, Limit: limit, Start: many, OnOverLimit: func(n int) { told = n }}, func(files []core.File, err error) {
+				status <- fmt.Sprint(len(files), told, err)
+			})
+		})
+		var dlg uintptr
+		wait("a file dialog", func() bool { dlg = chooserDialog(); return dlg != 0 })
+		wait("the file dialog selecting every file", func() bool {
+			selectListed(dlg)
+			files := gtkFileChooserGetFiles(dlg)
+			defer gObjectUnref(files)
+			return gListModelGetNItems(files) == chosen && chooserSettled(dlg)
+		})
+		w.onLoop(t, func() { gtkDialogResponse(dlg, dialogAccept) })
+		wait("the file dialog closing", func() bool { return chooserDialog() == 0 })
+		return next("the pick of every file")
+	}
+	if s := pickAll(0); s != "150 0 <nil>" {
+		t.Errorf("a pick of 150 files answered %q", s)
+	}
+	if s := pickAll(120); s != "120 150 <nil>" {
+		t.Errorf("a pick of 150 files with a limit of 120 answered %q", s)
 	}
 	copied := filepath.Join(exportDir, "copy.txt")
 	refused := filepath.Join(exportDir, "reserved.txt")

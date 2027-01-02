@@ -10,6 +10,9 @@ import (
 // unwrapped), matching the HarmonyOS host's MeasureText bridge.
 type rawMeasurer func(text string, style driver.TextStyle, maxWidth driver.Points) driver.Size
 
+// drawnText is a text as ArkUI draws and measures it: without the attachment runes, which ArkUI would draw as boxes. The attachments' views are not drawn yet (#811).
+func drawnText(s string) string { return strings.ReplaceAll(s, string(driver.AttachmentRune), "") }
+
 // splitParagraphs splits text at explicit line breaks (\r\n, \n, \r).
 func splitParagraphs(text string) []string {
 	var out []string

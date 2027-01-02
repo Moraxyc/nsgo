@@ -151,4 +151,8 @@ func activitiesEnabled() bool {
 	return live.enabled
 }
 
-func listen() { hear() }
+// listen also takes the presses of widgets' buttons, which BackgroundRefreshService runs apart from activities' actions, as it starts the app for them.
+func listen() {
+	hear()
+	driver.SetWidgetAction(func(action string) { pressed(ActivityPress{Action: action}) })
+}

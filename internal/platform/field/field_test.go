@@ -376,3 +376,153 @@ func TestCompositionsEndOverAHeldValue(t *testing.T) {
 		}
 	}
 }
+
+func TestEventsSayWhatTheFieldShowed(t *testing.T) {
+	s, got := newState(driver.EventSelectionChange)
+	s.Edited("a")
+	s.Edited("ab")
+	s.Value("", 1) // too late
+	at := driver.TextRange{}
+	if s.Select(at, 2) || !s.Select(at, 3) || !s.Select(at, 0) {
+		t.Fatal("a selection does not go with its value")
+	}
+	s.Selected(driver.TextRange{Start: 2, End: 2})
+	s.Value("AB", 2)
+	s.Edited("ABc")
+	// A value held for the composition's end is not shown before.
+	s.Compose(true, "n", nil, nil, "")
+	s.Value("x", 3)
+	if s.Select(at, 4) {
+		t.Fatal("a selection moves the caret of a composition its value waits for")
+	}
+	s.Selected(driver.TextRange{Start: 1, End: 1})
+	s.Compose(false, "", nil, nil, "ABc")
+	s.Edited("xy")
+	var shown []string
+	for _, ev := range *got {
+		shown = append(shown, *ev.Shown)
+	}
+	if want := []string{"", "a", "ab", "AB", "ABc", "x"}; !slices.Equal(shown, want) {
+		t.Fatalf("shown %q, want %q", shown, want)
+	}
+}
+
+// TestSelectionHeldDuringComposition sets a selection, and one after a value, while an input method composes, and ends the composition in each way.
+func TestSelectionHeldDuringComposition(t *testing.T) {
+	caret := func(at int) driver.TextRange { return driver.TextRange{Start: at, End: at} }
+	for _, test := range []struct {
+		name   string
+		inline bool
+		value  string // the app's, "" for none
+		// end is what the control does as the composition ends, leaving text.
+		end  func(s *State)
+		text string
+		want bool // the selection stands
+	}{
+		{"cancelled", false, "", nil, "ab", true},
+		{"cancelled, with a value", false, "xy", nil, "ab", true},
+		{"cancelled in the text", true, "", func(s *State) { s.Edited("ab") }, "ab", false},
+		{"cancelled in the text, unreported yet", true, "", nil, "ab", false},
+		{"cancelled in the text, with a value", true, "xy", func(s *State) { s.Edited("ab") }, "ab", true},
+		{"committed", false, "", func(s *State) { s.Edited("abn") }, "abn", false},
+		{"committed, with a value", false, "xy", func(s *State) { s.Edited("abn") }, "abn", false},
+		{"committed as composed", true, "", nil, "abn", true},
+		{"committed as composed, with a value", true, "xy", nil, "abn", true},
+		{"committed other text", true, "xy", func(s *State) { s.Edited("ab你") }, "ab你", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var got []driver.Event
+			s := &State{Inline: test.inline, Events: ^driver.EventMask(0), Dispatch: func(ev driver.Event) { got = append(got, ev) }}
+			s.Value("ab", 0)
+			s.Compose(true, "n", nil, nil, "ab")
+			if test.inline {
+				s.Edited("abn")
+			}
+			if s.Select(caret(2), s.Count) && s.Count > 0 {
+				t.Error("a selection from before the last edit is selected")
+			}
+			if test.value != "" {
+				s.Value(test.value, s.Count)
+			}
+			if s.Select(caret(0), s.Count+1) || s.Select(caret(1), s.Count+1) {
+				t.Fatal("selected during the composition, which ends it")
+			}
+			if _, ok := s.TakeSelection(); ok {
+				t.Fatal("given back during the composition")
+			}
+			if test.end != nil {
+				test.end(s)
+			}
+			value, _ := s.Compose(false, "", nil, nil, test.text)
+			if wantValue := test.want && test.value != ""; (value != "") != wantValue {
+				t.Errorf("applies the value %q, want one: %v", value, wantValue)
+			}
+			got = nil
+			s.Selected(caret(3))
+			if reported := len(got) > 0; reported == test.want {
+				t.Errorf("reports the caret the selection replaces: %v", reported)
+			}
+			if r, ok := s.TakeSelection(); ok != test.want || ok && r != caret(1) {
+				t.Errorf("gives back %v, %v; want the last, %v", r, ok, test.want)
+			}
+			if _, ok := s.TakeSelection(); ok || !s.Select(caret(0), s.Count+1) {
+				t.Error("the selection still waits")
+			}
+		})
+	}
+}
+
+// TestReplaceKeepsTheSelection ends a composition with the value the app set, and the selection after it.
+func TestReplaceKeepsTheSelection(t *testing.T) {
+	s := &State{}
+	s.Compose(true, "n", nil, nil, "")
+	s.Value("xy", 0)
+	s.Select(driver.TextRange{Start: 1, End: 2}, 1)
+	if _, ok := s.Replace(func() {
+		s.Edited("n")
+		s.Compose(false, "", nil, nil, "n")
+		if _, ok := s.TakeSelection(); ok {
+			t.Error("selected in the text the value replaces")
+		}
+	}); !ok {
+		t.Fatal("no value waits")
+	}
+	if r, ok := s.TakeSelection(); !ok || r != (driver.TextRange{Start: 1, End: 2}) {
+		t.Errorf("gives back %v, %v", r, ok)
+	}
+}
+
+// TestValueReplacesAHeldSelection sets a value after a selection, which was one in the text the value replaces.
+func TestValueReplacesAHeldSelection(t *testing.T) {
+	s := &State{}
+	s.Compose(true, "n", nil, nil, "")
+	s.Select(driver.TextRange{Start: 1, End: 1}, 1)
+	s.Value("xy", 0)
+	if value, ok := s.Compose(false, "", nil, nil, ""); !ok || value != "xy" {
+		t.Fatalf("applies %q, %v", value, ok)
+	}
+	if r, ok := s.TakeSelection(); ok {
+		t.Errorf("selects %v in the value set after it", r)
+	}
+
+	// The same once the composition has ended and the backend has yet to select.
+	s.Compose(true, "n", nil, nil, "xy")
+	s.Select(driver.TextRange{Start: 1, End: 1}, 1)
+	s.Compose(false, "", nil, nil, "xy")
+	if !s.Value("z", 0) {
+		t.Fatal("the value waits")
+	}
+	if r, ok := s.TakeSelection(); ok {
+		t.Errorf("selects %v in the value set as the composition ended", r)
+	}
+
+	// A value the user has typed since is dropped, and leaves the selection.
+	s.Edited("za")
+	s.Compose(true, "n", nil, nil, "za")
+	s.Select(driver.TextRange{Start: 1, End: 1}, 2)
+	s.Value("late", 0)
+	s.Compose(false, "", nil, nil, "za")
+	if _, ok := s.TakeSelection(); !ok {
+		t.Error("a value that came too late drops the selection")
+	}
+}

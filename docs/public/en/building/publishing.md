@@ -23,7 +23,7 @@ curl -fsSL https://github.com/me/hello/releases/latest/download/install.sh | sh 
 irm https://github.com/me/hello/releases/latest/download/install.ps1 | iex         # Windows
 ```
 
-The scripts check checksums, then use the disk image, the Linux package manager or the silent Windows installer. `HELLO_VERSION=1.1.0` (your app's name in capitals) picks a release.
+The scripts check checksums, then use the disk image, the Linux package manager or the silent Windows installer. `HELLO_VERSION=1.1.0` (your app's name in capitals) picks a release. The scripts cover every desktop system in `build.targets`, so when several machines each build some of them with `-target`, upload the scripts from any one.
 
 ## Publish on itch.io
 
@@ -55,7 +55,7 @@ updates:
   # mirrors: [https://mirror.example/]  # tried before the feed on Linux, Windows, macOS and Android
   # automatic: false                  # check only when asked; true by default
   # automatic_downloads: true          # download updates on their own; false by default
-  # interval: 6h                      # how long automatic checks leave between them, an hour at least; a day by default
+  # interval: 6h                      # how long automatic checks leave between them, 5m at least; a day by default
   # legacy_appcasts: false            # stop writing the appcasts apps built with NSGo 0.6 update through; true by default
 ```
 
@@ -153,7 +153,7 @@ nsgo build -release-notes notes.md -release-notes zh-Hans=notes.zh-Hans.md -rele
 - Notes up to 4 KB stay in `nsgo-update.yaml`. Longer ones go into `nsgo-update-notes-<version>.<language>.md` beside it, which the signed manifest pins: upload them with it. Each language's notes may be up to 64 KB.
 - `nsgo sign updates` takes the same `-release-notes`.
 - A feed that keeps earlier releases (`nsgo sign feed -keep N`) keeps their notes, so a user several releases behind sees what changed in each.
-- The update prompt shows each release's notes since the user's version, as plain text, in the language the app shows (falling back one subtag at a time, such as `zh-Hant-TW` → `zh-Hant` → `zh`, before using the default notes).
+- The update window shows each release's notes since the user's version, as scrollable Markdown in the language the app shows (falling back one subtag at a time, such as `zh-Hant-TW` → `zh-Hant` → `zh`, before using the default notes); where no window can open, the alert shows them as plain text.
 
 ### Release channels and phased rollouts
 
@@ -180,7 +180,7 @@ The channel decides who updates the app. `-channel` overrides `updates.channel`:
 | `steam` | Steam | Steam does ([depots](stores.md#steam-depots)) |
 | `none` | Linux distributions and repackagers | Nothing |
 
-Never upload a direct build to a store. Direct releases also write a Homebrew cask and a winget manifest into `dist/releases`. An app installed by a store, Flatpak, Nix or TestFlight leaves updates to it.
+Never upload a direct build to a store. Direct releases also write a Homebrew cask and a winget manifest into `dist/releases`. An app installed by a store, Flatpak, Nix, Scoop or TestFlight leaves updates to it.
 
 ### Linux copies
 
@@ -212,25 +212,26 @@ On Windows, a copy in the folder the setup installed it in runs the next release
 
 | Copy | By default |
 | --- | --- |
-| Installed by the setup | Runs the next setup |
+| Installed by the setup, run by the user or by winget | Runs the next setup |
 | The portable executable, in a folder the user can write | Replaces itself, keeping the old one as `<name>.exe.old` until the next launch |
 | Either, in a folder the user cannot write | Offers the release's page |
+| Installed by Scoop or an MSIX package, or by winget as a portable package | Leaves it to them |
 
-The portable executable carries its license notices inside, so its package must hold nothing else: no resources, libraries, commands or `windows.command_line`. `updater.Origin` reports the setup as `Manager: "setup"` and a portable copy as `OriginPortable`, and the same `Policy` decides.
+The portable executable carries its license notices inside, so its package must hold nothing else: no resources, libraries, commands or `windows.command_line`. `updater.Origin` reports the setup as `Manager: "setup"` and a portable copy as `OriginPortable`, and the same `Policy` decides. `Manager` is `"winget"` where the manifest NSGo writes ran the setup, or winget installed a portable package, and `"Scoop"` or `"MSIX"` for theirs. On macOS, the app a Homebrew cask installed is an `OriginBundle` with `Manager: "Homebrew"`, which replaces itself as any other does, since the cask says `auto_updates true`.
 
 ### Checking from the app
 
 - `updater.Check(cx)` checks now, as the menu item does; `updater.CheckInBackground(cx)` speaks only when there is something new; `updater.CheckDaily(cx)` at most once a day.
-- `updater.Status(cx)` follows the state, including download progress on Linux, Windows, macOS and Android.
+- `updater.Status(cx)` follows the state, including download progress on Linux, Windows, macOS and Android. `Checking` is true while a check runs, so a button can show it: `ui.Button{Busy: func() bool { return updater.Status(cx).Checking }}`.
 - `updater.SetAutomaticChecks`, `updater.SetAutomaticDownloads` and `updater.SetChannel` keep the user's choices.
-- With automatic downloads, `updates.automatic_downloads`, a check in the background downloads a new version without asking: Linux, Windows and macOS install it when the app quits, and Android offers it once it is downloaded.
+- With automatic downloads, `updates.automatic_downloads`, a check in the background downloads a new version without asking: Linux, Windows and macOS install it when the app quits, and Android offers it once it is downloaded. Turning automatic downloads off before quitting leaves the downloaded update staged instead of installing it on quit.
 - `updater.CapabilityOf(cx)` says how this copy updates, and on Linux, Windows and macOS where it came from (`Origin`), without a network request.
 
 Development builds never update.
 
 ### Your own update UI
 
-`updater.Check` shows NSGo's alerts. To show your own, use the same steps it does:
+`updater.Check` shows NSGo's update window (an alert where no window can open). To show your own, use the same steps it does:
 
 ```go
 updater.Find(cx, false, func(u updater.Update) {
@@ -250,7 +251,7 @@ updater.Find(cx, false, func(u updater.Update) {
 })
 ```
 
-- `Find`'s `true` checks as automatic checks do, phased rollouts included.
+- `Find`'s `true` checks as automatic checks do, phased rollouts included. It also finds a version the user skipped in NSGo's window: say nothing about `updater.Status(cx).Skipped`.
 - Each release's `Notes` are Markdown in the language the app shows, else the default ones. Notes kept in a file beside the manifest have an empty `Markdown` until `updater.LoadNotes(cx, r.Notes, func(markdown string, err error) {…})` reads them. Show them with `ui.TextView{Markdown: markdown}`.
 - `updater.Status(cx)` follows the download (`Phase`, `Loaded`, `Total`) until the update is ready (`PhaseReady`). `Download` fails with `updater.ErrGone` when every source answers 404 or 410, as when a newer release replaced the package: call `Find` again.
 - `Install` installs now and restarts. `InstallOnQuit` installs once the app quits, on Linux, Windows and macOS; Android's installer asks the user, so use `Install` there.

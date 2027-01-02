@@ -130,12 +130,12 @@ func (t *canvasTarget) setSource(cr, surf uintptr, at image.Point) {
 // reports false when that is too much, and under the copy operator, which
 // takes the shadow's place around the shape too.
 func (p *canvasPlayer) ditheredShadow(sh *driver.DrawOp, draw func(cr uintptr)) bool {
-	const operatorSource, operatorOver, formatARGB32, formatA8 = 1, 2, 0, 2
+	const operatorOver, formatARGB32, formatA8 = 2, 0, 2
 	t := targetOf(p.cr)
-	operator := cairoGetOperator(p.cr)
-	if operator == operatorSource {
+	if p.st.composite == driver.CompositeCopy {
 		return false
 	}
+	operator := cairoGetOperator(p.cr)
 	if t.clip.Empty() {
 		return true
 	}

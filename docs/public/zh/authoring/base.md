@@ -157,7 +157,7 @@ base.ShowAlertDialog(cx, base.AlertDialog{
 
 ## Menu
 
-`base.Menu` 从你的触发器打开菜单项，`base.ContextMenu` 在指针处（或通过 `Open` 打开时在 `AnchorAt` 处）打开（每个环境只保持一个绘制的右键菜单打开；`NoLongPress` 关闭 `ContextMenu` 内置的触屏长按触发）。在 `Menu`、`ContextMenu` 或 `Popover` 上设置 `NoCloseOnPressOutside` 可在点击外部时保持弹层打开（桌面端仍报告 `OnCancel`），或在 `Menu`、`ContextMenu` 上设置 `ConsumeOutsidePress` 让点击外部仅关闭弹层而不穿透到底下内容。`Checked` 让菜单项可勾选，`Indicator` 绘制它的标记：
+`base.Menu` 从你的触发器打开菜单项，`base.ContextMenu` 在指针处打开，[由按键打开](../ui/menu.md#右键菜单)时在有焦点的视图旁，通过 `Open` 打开时在 `AnchorAt` 处（每个环境只保持一个绘制的右键菜单打开；`NoLongPress` 关闭 `ContextMenu` 内置的触屏长按触发）。在 `Menu`、`ContextMenu` 或 `Popover` 上设置 `NoCloseOnPressOutside` 可在点击外部时保持弹层打开（桌面端仍报告 `OnCancel`），或在 `Menu`、`ContextMenu` 上设置 `ConsumeOutsidePress` 让点击外部仅关闭弹层而不穿透到底下内容。`Checked` 让菜单项可勾选，`Indicator` 绘制它的标记：
 
 ```go
 base.Menu{Trigger: core.Text{Content: "操作"}, Children: []core.Node{

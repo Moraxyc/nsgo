@@ -3,7 +3,9 @@ package android
 import (
 	"bytes"
 	"encoding/binary"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -34,6 +36,8 @@ func TestCanvasTextEmojiRunsOnJVM(t *testing.T) {
 		{"text selector", "Go ❤\ufe0e!", []string{"outline", "❤\ufe0e"}},
 		{"right to left", "אב " + grin + " גד " + thumb, []string{"outline", "rtl " + thumb, "rtl " + grin}},
 		{"both directions", "Go " + grin + " אב " + thumb + " גד", []string{"outline", grin, "rtl " + thumb}},
+		{"English in right to left", "אב " + grin + " cd " + thumb + " 12 גד", []string{"outline", thumb, "rtl " + grin}},
+		{"numbers in right to left", "Go אב 12" + grin + "34 גד " + thumb, []string{"outline", "rtl " + grin, thumb}},
 		// Joiners and selectors shape letters here (#6691).
 		{"Persian joiner", "می\u200d", []string{"outline"}},
 		{"Persian non-joiner", "می\u200cخواهم", []string{"outline"}},
@@ -75,6 +79,24 @@ func TestCanvasTextEmojiRunsOnJVM(t *testing.T) {
 	for i, tc := range cases {
 		if got := strings.Split(lines[i], "|"); !slices.Equal(got, tc.want) {
 			t.Errorf("%s: %q drew %q, want %q", tc.name, tc.text, got, tc.want)
+		}
+	}
+}
+
+// TestJavaUsesNoBidiOfAndroid10 keeps the runtime off android.icu's Bidi, public only from API 29: javac takes it, and an app on Android 9 crashes with a NoSuchMethodError (#7018), which no emulator in CI is old enough to show. java.text's has always been there.
+func TestJavaUsesNoBidiOfAndroid10(t *testing.T) {
+	testhost.RequireSource(t)
+	files, err := filepath.Glob(filepath.Join("java", "dev", "oneo", "nsgo", "*.java"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no Java sources: %v", err)
+	}
+	for _, file := range files {
+		src, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(src, []byte("android.icu.text.Bidi")) || bytes.Contains(src, []byte("android.icu.text.*")) {
+			t.Errorf("%s uses android.icu.text.Bidi, which Android 9 does not give apps: use java.text.Bidi", filepath.Base(file))
 		}
 	}
 }

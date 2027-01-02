@@ -458,7 +458,7 @@ func TestInstallScripts(t *testing.T) {
 			}
 		}
 	}
-	if err := p.writeInstallScripts(t.Context(), []string{"web", "linux_x64"}); err != nil {
+	if err := p.writeInstallScripts(t.Context(), []string{"web", "linux_x64", "windows_x64"}); err != nil {
 		t.Fatal(err)
 	}
 	sh, _ := os.ReadFile(filepath.Join(p.releaseDir(), "install.sh"))
@@ -519,7 +519,7 @@ func TestNotarization(t *testing.T) {
 		t.Fatal("notarizing without credentials")
 	}
 	p.Sign.Notarize = "nsgo"
-	if err := p.checkNotarizing(); err == nil {
+	if err := p.checkNotarizing([]string{"macos_arm64"}); err == nil {
 		t.Error("notarizing without a Developer ID identity")
 	}
 	p.Sign.Identity = "Developer ID Application: Jane (ABCDE12345)"

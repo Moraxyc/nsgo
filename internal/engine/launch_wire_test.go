@@ -54,3 +54,26 @@ func TestLaunchJSONRoundTrip(t *testing.T) {
 		t.Fatal("invalid base64 decoded without error")
 	}
 }
+
+func TestLaunchAtLoginKeepsExplicitActions(t *testing.T) {
+	for _, l := range []Launch{
+		{Files: []string{"note.txt"}}, {Links: []string{"app://open"}}, {Data: []byte("open")},
+	} {
+		l.AtLogin = true
+		data := MarshalLaunchJSON(l, "task")
+		var std Launch
+		if err := json.Unmarshal(data, &std); err != nil || !std.AtLogin || std.LoginOnly() {
+			t.Fatalf("encoding/json: %s decoded as %+v, %v", data, std, err)
+		}
+		got, task, err := UnmarshalLaunchJSON(data)
+		if err != nil || !got.AtLogin || got.LoginOnly() || task != "task" {
+			t.Fatalf("handoff %s decoded as %+v, %q, %v", data, got, task, err)
+		}
+	}
+	if l, _, err := UnmarshalLaunchJSON([]byte(`{"atLogin":false}`)); err != nil || l.AtLogin {
+		t.Errorf("explicit false: %+v, %v", l, err)
+	}
+	if _, _, err := UnmarshalLaunchJSON([]byte(`{"atLogin":"true"}`)); err == nil {
+		t.Error("accepted a string as a login flag")
+	}
+}

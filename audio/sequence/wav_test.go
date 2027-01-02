@@ -169,3 +169,66 @@ func openWAVFixture(file []byte) func(context.Context) (io.ReadSeekCloser, error
 		return waveFixtureReader{bytes.NewReader(file)}, nil
 	}
 }
+
+func BenchmarkMixerRender(b *testing.B) {
+	const frames = 1024
+	samples := make([]float32, frames*2)
+	for i := range samples {
+		samples[i] = 0.25
+	}
+	b.Run("single", func(b *testing.B) {
+		t := &Track{
+			queue:  make(chan []float32, 1),
+			length: 1 << 50,
+			gain:   0.8,
+			data:   samples,
+		}
+		var m Mixer
+		m.Set(t, nil, 0)
+		out := make([]float32, frames*2)
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			t.data = samples
+			t.consumed = 0
+			_ = m.Render(out)
+		}
+	})
+}
+
+func BenchmarkWAVReadFrames(b *testing.B) {
+	const frames = 4096
+	pcm := make([]int16, frames)
+	for i := range pcm {
+		pcm[i] = int16(i * 7)
+	}
+	file := wavFixture(pcm)
+	for _, outRate := range []int{8000, 48000} {
+		name := "same_rate"
+		if outRate != 8000 {
+			name = "resampled"
+		}
+		b.Run(name, func(b *testing.B) {
+			src, err := WAV(b.Context(), openWAVFixture(file), outRate)
+			if err != nil {
+				b.Fatal(err)
+			}
+			out := make([]float32, 2048)
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				r, err := src.Open(b.Context(), 0)
+				if err != nil {
+					b.Fatal(err)
+				}
+				for {
+					_, rerr := r.ReadFrames(out)
+					if rerr != nil {
+						break
+					}
+				}
+				_ = r.Close()
+			}
+		})
+	}
+}

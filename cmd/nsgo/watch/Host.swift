@@ -35,8 +35,9 @@ struct Bridge {
 	/// A field's text changed (0), was submitted (1), took the focus (2)
 	/// or lost it (3).
 	var text: @convention(c) (UInt32, UInt8, UnsafePointer<UInt8>?, Int) -> Void
-	/// Alert id was answered with the action at index.
-	var alert: @convention(c) (UInt32, Int32) -> Void
+	/// Alert id was answered with the action at index, whether it showed a
+	/// text field (finished != 0), and the field's UTF-8 text.
+	var alert: @convention(c) (UInt32, Int32, UInt8, UnsafePointer<UInt8>?, Int) -> Void
 	/// The app became active (0), inactive (1) or went to the background (2).
 	var lifecycle: @convention(c) (UInt8) -> Void
 	/// The PNG nsgo_watch_snapshot rendered.
@@ -68,7 +69,7 @@ public func nsgoWatchConnect(_ fns: UnsafePointer<UnsafeRawPointer>, _ n: Int) {
 		scroll: unsafeBitCast(fns[3], to: (@convention(c) (UInt32, Double, Double, UInt8) -> Void).self),
 		frame: unsafeBitCast(fns[4], to: (@convention(c) (Double) -> Void).self),
 		text: unsafeBitCast(fns[5], to: (@convention(c) (UInt32, UInt8, UnsafePointer<UInt8>?, Int) -> Void).self),
-		alert: unsafeBitCast(fns[6], to: (@convention(c) (UInt32, Int32) -> Void).self),
+		alert: unsafeBitCast(fns[6], to: (@convention(c) (UInt32, Int32, UInt8, UnsafePointer<UInt8>?, Int) -> Void).self),
 		lifecycle: unsafeBitCast(fns[7], to: (@convention(c) (UInt8) -> Void).self),
 		snapshot: unsafeBitCast(fns[8], to: (@convention(c) (UnsafePointer<UInt8>?, Int) -> Void).self),
 		auth: unsafeBitCast(fns[9], to: (@convention(c) (UInt32, UInt8, UnsafePointer<UInt8>?, Int) -> Void).self),
@@ -76,7 +77,10 @@ public func nsgoWatchConnect(_ fns: UnsafePointer<UnsafeRawPointer>, _ n: Int) {
 		crown: unsafeBitCast(fns[11], to: (@convention(c) (UInt8, Double, Double) -> Void).self),
 		bgRefresh: unsafeBitCast(fns[12], to: (@convention(c) (UInt64) -> Void).self),
 		bgRefreshStop: unsafeBitCast(fns[13], to: (@convention(c) (UInt64) -> Void).self))
-	Store.shared.onAlertAnswer = { id, index in bridge?.alert(id, index) }
+	Store.shared.onAlertAnswer = { id, index, finished, text in
+		var text = text
+		text.withUTF8 { b in bridge?.alert(id, index, finished ? 1 : 0, b.baseAddress, b.count) }
+	}
 }
 
 /// nsgo_watch_main runs the app on the calling thread, the main thread,
@@ -634,12 +638,21 @@ struct PathClip: Shape, Equatable {
 	}
 }
 
+/// The text field an alert carries.
+struct AlertInput {
+	let value: String
+	let placeholder: String
+	let required: Bool
+	let secure: Bool
+}
+
 /// An alert the app shows.
 struct Alert: Identifiable {
 	let id: UInt32
 	let title: String
 	let message: String
 	let actions: [(String, UInt8)]
+	let input: AlertInput?
 }
 
 @Observable final class Store {
@@ -651,13 +664,15 @@ struct Alert: Identifiable {
 	var root: Node?
 	var ticking = false
 	var alert: Alert?
+	var alertText = ""
+	@ObservationIgnored var alertHasInput = false
 	@ObservationIgnored var alertQueue: [Alert] = []
 	@ObservationIgnored var alertAnsweredID: UInt32?
 	@ObservationIgnored var alertPendingDismissID: UInt32?
 	@ObservationIgnored var alertDismissing = false
 	@ObservationIgnored var alertPresentDelay: TimeInterval = 0.35
 	@ObservationIgnored private var alertDismissGen: UInt64 = 0
-	@ObservationIgnored var onAlertAnswer: (UInt32, Int32) -> Void = { _, _ in }
+	@ObservationIgnored var onAlertAnswer: (UInt32, Int32, Bool, String) -> Void = { _, _, _, _ in }
 	/// crownMode is 0 when SwiftUI's ScrollViews own the Digital Crown, 1 for
 	/// continuous wheel/pan views, and 2 for detent value-turning views.
 	var crownMode: UInt8 = 0
@@ -781,11 +796,15 @@ struct Alert: Identifiable {
 					if focusedField == id { focusedField = 0 }
 				case .alert:
 					let id = try r.u32(), title = try r.string(), message = try r.string()
-					guard let count = Int(exactly: try r.u32()), count <= r.remaining / 5 else { return }
+					guard let count = Int(exactly: try r.u32()), r.remaining >= 1, count <= (r.remaining - 1) / 5 else { return }
 					var actions: [(String, UInt8)] = []
 					actions.reserveCapacity(count)
 					for _ in 0..<count { actions.append((try r.string(), try r.u8())) }
-					enqueueAlert(Alert(id: id, title: title, message: message, actions: actions))
+					var input: AlertInput?
+					if try r.u8() != 0 {
+						input = try AlertInput(value: r.string(), placeholder: r.string(), required: r.u8() != 0, secure: r.u8() != 0)
+					}
+					enqueueAlert(Alert(id: id, title: title, message: message, actions: actions, input: input))
 				case .root:
 					let n = nodes[try r.u32()]
 					if root !== n { root = n }
@@ -925,6 +944,8 @@ struct Alert: Identifiable {
 		if alert == nil && !alertDismissing {
 			alertAnsweredID = nil
 			alertPendingDismissID = nil
+			alertText = next.input?.value ?? ""
+			alertHasInput = next.input != nil
 			alert = next
 		} else {
 			alertQueue.append(next)
@@ -935,11 +956,15 @@ struct Alert: Identifiable {
 	/// once and schedules the next queued alert after dismissal settles.
 	func answerAlert(_ id: UInt32, index: Int32) {
 		guard alert?.id == id || alertPendingDismissID == id, alertAnsweredID != id else { return }
+		let hasInput = alertHasInput
+		let text = hasInput ? alertText : ""
 		alertAnsweredID = id
 		alertPendingDismissID = nil
 		alertDismissing = true
+		alertText = ""
+		alertHasInput = false
 		if alert?.id == id { alert = nil }
-		onAlertAnswer(id, index)
+		onAlertAnswer(id, index, hasInput, text)
 		scheduleNextAlert()
 	}
 
@@ -962,8 +987,12 @@ struct Alert: Identifiable {
 		guard alertPendingDismissID == id else { return }
 		alertPendingDismissID = nil
 		guard alertAnsweredID != id else { return }
+		let hasInput = alertHasInput
+		let text = hasInput ? alertText : ""
 		alertAnsweredID = id
-		onAlertAnswer(id, -1)
+		alertText = ""
+		alertHasInput = false
+		onAlertAnswer(id, -1, hasInput, text)
 		scheduleNextAlert()
 	}
 
@@ -974,6 +1003,8 @@ struct Alert: Identifiable {
 			alertAnsweredID = id
 			alertPendingDismissID = nil
 			alertDismissing = true
+			alertText = ""
+			alertHasInput = false
 			if alert?.id == id { alert = nil }
 			scheduleNextAlert()
 		} else {
@@ -987,7 +1018,10 @@ struct Alert: Identifiable {
 		if alert == nil, !alertQueue.isEmpty {
 			alertAnsweredID = nil
 			alertPendingDismissID = nil
-			alert = alertQueue.removeFirst()
+			let next = alertQueue.removeFirst()
+			alertText = next.input?.value ?? ""
+			alertHasInput = next.input != nil
+			alert = next
 		}
 	}
 
@@ -1446,6 +1480,13 @@ struct Root: View {
 		.ignoresSafeArea()
 		.alert(store.alert?.title ?? "", isPresented: Binding(get: { store.alert != nil }, set: { if !$0 { store.dismissedAlert() } }),
 			presenting: store.alert) { a in
+			if let input = a.input {
+				if input.secure {
+					SecureField(input.placeholder, text: $store.alertText)
+				} else {
+					TextField(input.placeholder, text: $store.alertText)
+				}
+			}
 			if a.actions.isEmpty {
 				Button("OK", role: .cancel) {
 					store.answerAlert(a.id, index: -1)
@@ -1455,6 +1496,7 @@ struct Root: View {
 					Button(action.0, role: action.1 == 2 ? .destructive : action.1 == 1 ? .cancel : nil) {
 						store.answerAlert(a.id, index: Int32(i))
 					}
+					.disabled(a.input?.required == true && store.alertText.isEmpty && action.1 != 1)
 				}
 			}
 		} message: { a in

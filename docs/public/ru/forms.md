@@ -91,7 +91,43 @@ ui.NumberInput{Value: gravity.Get, OnChange: gravity.Set, Min: 0, Max: 100, Step
 
 - `CardStyle` меняет карточку; `DividerInset` настраивает разделители.
 - `LeadingWidth`, `TileSize` и `MinHeight` задают размеры строки.
-- Для единственного выбора оберните раздел в `base.RadioGroup` и дайте строкам `Role: core.RoleRadio`.
+- `TileColor` и `IconColor` задают цвета значка и его плитки, `SymbolFunc` и `IconColorFunc` заставляют значок следовать за состоянием, `TitleMaxLines` и `DetailMaxLines` ограничивают число строк текста, `ValueStyle` задаёт стиль значения, а `Accessory: ui.FormRowAccessoryExternal` завершает стрелкой строку, которая ведёт из приложения.
+- `IconVariant: ui.FormRowIconPlain` показывает значок в его цвете без плитки, например для состояния.
+- `Menu` — контекстное меню строки; `SwipeLeading` и `SwipeTrailing` — действия, которые открывает свайп; их предлагают и экранные дикторы. Полный свайп выполняет первое действие, если это `ui.SwipeActionDanger`.
+- Для единственного выбора оберните раздел в `base.RadioGroup` и дайте строкам `Role: core.RoleRadio` и `Accessory: ui.FormRowAccessoryCheck` — галочку у строки, которая `Checked`. В `ui.FormList` группа не нужна.
+
+## Страница строк
+
+`ui.FormList` — прокручиваемая страница из разделов: настройки, форма или тысячи строк, сгруппированных по дням. С `ui.Adapt{System: ui.SystemAuto}` на iOS это собственная таблица системы, `UITableView`, с её ячейками, свайпами, меню и крупным текстом. В других местах она выглядит как `ui` и строит строки длинного `core.Each` по мере того, как они появляются при прокрутке.
+
+```go
+ui.FormList{
+	OnRefresh: reload, Refreshing: refreshing.Get,
+	OnLoadMore: nextPage, LoadingMore: loading.Get,
+	Children: []core.Node{
+		core.Each(days.Get, func(d Day) string { return d.Name }, func(cx *core.Scope, day func() Day, _ func() int) core.Node {
+			return ui.FormSection{TitleFunc: func() string { return day().Name }, Children: []core.Node{
+				core.Each(func() []Build { return day().Builds }, func(b Build) int { return b.ID }, func(cx *core.Scope, build func() Build, _ func() int) core.Node {
+					return ui.FormRow{
+						Icon: lucide.CircleCheck, Symbol: "checkmark.circle.fill", IconVariant: ui.FormRowIconPlain, IconColor: core.ColorSuccess,
+						TitleFunc: func() string { return build().Title }, DetailFunc: func() string { return build().Branch },
+						Value:         func() string { return build().Took },
+						OnPress:       func() { open(build().ID) },
+						Menu:          []core.Node{ui.MenuItem{Text: "Copy link", Symbol: "link", OnSelect: func() { copyLink(build()) }}},
+						SwipeTrailing: []ui.SwipeAction{{Label: "Delete", Symbol: "trash", Variant: ui.SwipeActionDanger, OnPress: func() { remove(build().ID) }}},
+					}
+				}),
+			}}
+		}),
+	},
+}
+```
+
+- Её дети — `ui.FormSection`, `ui.FormRow`, любые другие представления и области, которые их добавляют и убирают, например `core.Each` и `core.Show`. Представление, которое не является `ui.FormRow`, например `ui.FormField` или фрагмент журнала, на iOS показывается внутри ячейки: шириной с карточку и своей собственной высоты. Задайте своей строке боковые отступы `ui.FormRowMargin(cx)`, чтобы её тексты начинались и заканчивались там же, где у остальных строк.
+- Передайте `Ref` в `Scroll` у `ui.NavHeader`, чтобы получить большой заголовок. `Ref.RevealKey(id, core.RevealOptions{})` прокручивает к строке `core.Each` по её ключу.
+- `OnLoadMore` срабатывает у конца, но не пока `LoadingMore` возвращает true: тогда там виден индикатор.
+- Её конец не перекрывают безопасная зона, плавающая панель `ui.TabShell` и клавиатура: не добавляйте для них отступы.
+- Строка, которой нужно то, чего нет в системной ячейке, например `Leading`, `Below` или `Style`, сохраняет вид `ui` внутри своей ячейки.
 
 ## Проверка
 
@@ -120,4 +156,4 @@ core.VStack(core.Style{Gap: 4},
 )
 ```
 
-`cx.AnimateLayout` анимирует появление сообщения.
+`AnimateLayout` на `Ref` окружающего представления анимирует появление сообщения.

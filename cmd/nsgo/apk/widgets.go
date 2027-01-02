@@ -111,7 +111,33 @@ func (m Manifest) layoutResources() []xmlResource {
 	if len(m.Widgets) == 0 {
 		return nil
 	}
-	return []xmlResource{{"nsgo_widget", "res/layout/nsgo_widget.xml", widgetLayout}, {"nsgo_widget_timer", "res/layout/nsgo_widget_timer.xml", widgetTimerLayout}}
+	out := []xmlResource{{"nsgo_widget", "res/layout/nsgo_widget.xml", widgetLayout}}
+	for _, t := range widgetTimers() {
+		out = append(out, xmlResource{t.name, "res/layout/" + t.name + ".xml", t.layout})
+	}
+	return out
+}
+
+// widgetTimer is the font of a native timer. RemoteViews can set a Chronometer's size and color but not its typeface, so each font is a layout of its own.
+type widgetTimer struct {
+	name, family string
+	weight       int
+	italic       bool
+}
+
+// widgetTimers are the timers of every design, weight and italics a widget's style has, by the names the runtime finds them by (WidgetFont.java).
+func widgetTimers() []widgetTimer {
+	var out []widgetTimer
+	for _, design := range [][2]string{{"", "sans-serif"}, {"_rounded", "sans-serif-rounded"}, {"_serif", "serif"}, {"_monospaced", "monospace"}} {
+		for weight := 100; weight <= 900; weight += 100 {
+			name := "nsgo_widget_timer" + design[0]
+			if weight != 400 {
+				name += "_" + strconv.Itoa(weight)
+			}
+			out = append(out, widgetTimer{name, design[1], weight, false}, widgetTimer{name + "_italic", design[1], weight, true})
+		}
+	}
+	return out
 }
 
 // The same layout draws the complete bitmap and transparent link overlays.
@@ -134,14 +160,24 @@ func widgetLayout() *node {
 	return root
 }
 
-func widgetTimerLayout() *node {
-	n := widgetLayout()
-	n.kids[0].name.Local = "Chronometer"
-	setAttr(n.kids[0], androidNS, "layout_height", "-2")
-	setAttr(n.kids[0], androidNS, "includeFontPadding", "false")
-	setAttr(n.kids[0], androidNS, "id", "@0x01020014") // android.R.id.text1
-	n.kids[0].attrs = slices.DeleteFunc(n.kids[0].attrs, func(a xml.Attr) bool { return a.Name.Local == "scaleType" })
-	return n
+// layout holds the timer in a container whose gravity aligns it, as a launcher before Android 12 cannot set a TextView's.
+func (t widgetTimer) layout() *node {
+	root := &node{name: xml.Name{Local: "LinearLayout"}}
+	setAttr(root, androidNS, "id", "@0x01020002") // android.R.id.content
+	setAttr(root, androidNS, "layout_width", "-1")
+	setAttr(root, androidNS, "layout_height", "-1")
+	timer := &node{name: xml.Name{Local: "Chronometer"}}
+	setAttr(timer, androidNS, "id", "@0x01020014") // android.R.id.text1
+	setAttr(timer, androidNS, "layout_width", "-2")
+	setAttr(timer, androidNS, "layout_height", "-2")
+	setAttr(timer, androidNS, "includeFontPadding", "false")
+	setAttr(timer, androidNS, "fontFamily", t.family)
+	setAttr(timer, androidNS, "textFontWeight", strconv.Itoa(t.weight))
+	if t.italic {
+		setAttr(timer, androidNS, "textStyle", "2")
+	}
+	root.kids = []*node{timer}
+	return root
 }
 
 func addWidgets(app *node, m Manifest) error {

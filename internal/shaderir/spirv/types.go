@@ -2,7 +2,6 @@ package spirv
 
 import (
 	"fmt"
-	"go/constant"
 	"math"
 	"strconv"
 	"strings"
@@ -116,6 +115,9 @@ func (b *builder) matType(cols, rows uint32) uint32 {
 	if id, ok := b.matTypes[k]; ok {
 		return id
 	}
+	if b.matTypes == nil {
+		b.matTypes = make(map[matTypeKey]uint32, 4)
+	}
 	id := b.allocID()
 	emitOp(&b.typesGlobals, opTypeMatrix, id, colID, cols)
 	b.matTypes[k] = id
@@ -144,6 +146,9 @@ func (b *builder) funcType(retID uint32, paramIDs ...uint32) uint32 {
 	if id, ok := b.funcTypes[string(kb)]; ok {
 		return id
 	}
+	if b.funcTypes == nil {
+		b.funcTypes = make(map[string]uint32, 4)
+	}
 	key := string(kb)
 	id := b.allocID()
 	b.typesGlobals = append(b.typesGlobals, encodeWord(opTypeFunction, 3+len(paramIDs)), id, retID)
@@ -156,6 +161,9 @@ func (b *builder) imageType(k imageTypeKey) uint32 {
 	if id, ok := b.imageTypes[k]; ok {
 		return id
 	}
+	if b.imageTypes == nil {
+		b.imageTypes = make(map[imageTypeKey]uint32, 4)
+	}
 	id := b.allocID()
 	emitOp(&b.typesGlobals, opTypeImage, id, k.sampledType, k.dim, k.depth, k.arrayed, k.ms, k.sampled, k.format)
 	b.imageTypes[k] = id
@@ -165,6 +173,9 @@ func (b *builder) imageType(k imageTypeKey) uint32 {
 func (b *builder) sampledImageType(imgTypeID uint32) uint32 {
 	if id, ok := b.sampledImgs[imgTypeID]; ok {
 		return id
+	}
+	if b.sampledImgs == nil {
+		b.sampledImgs = make(map[uint32]uint32, 4)
 	}
 	id := b.allocID()
 	emitOp(&b.typesGlobals, opTypeSampledImage, id, imgTypeID)
@@ -365,6 +376,9 @@ func (b *builder) logicalType(t shaderir.Type) (uint32, error) {
 		lenID := b.constU32(uint32(t.Length))
 		id := b.allocID()
 		emitOp(&b.typesGlobals, opTypeArray, id, elemID, lenID)
+		if b.logicalTypes == nil {
+			b.logicalTypes = make(map[string]uint32, 4)
+		}
 		b.logicalTypes[key] = id
 		return id, nil
 
@@ -373,19 +387,24 @@ func (b *builder) logicalType(t shaderir.Type) (uint32, error) {
 		if id, ok := b.logicalTypes[key]; ok {
 			return id, nil
 		}
-		memberIDs := make([]uint32, len(t.Sub))
-		for i, f := range t.Sub {
+		var memberBuf [16]uint32
+		memberIDs := memberBuf[:0]
+		if len(t.Sub) > len(memberBuf) {
+			memberIDs = make([]uint32, 0, len(t.Sub))
+		}
+		for _, f := range t.Sub {
 			mid, err := b.logicalType(f)
 			if err != nil {
 				return 0, err
 			}
-			memberIDs[i] = mid
+			memberIDs = append(memberIDs, mid)
 		}
 		id := b.allocID()
-		args := make([]uint32, 0, 1+len(memberIDs))
-		args = append(args, id)
-		args = append(args, memberIDs...)
-		emitOp(&b.typesGlobals, opTypeStruct, args...)
+		b.typesGlobals = append(b.typesGlobals, encodeWord(opTypeStruct, 2+len(memberIDs)), id)
+		b.typesGlobals = append(b.typesGlobals, memberIDs...)
+		if b.logicalTypes == nil {
+			b.logicalTypes = make(map[string]uint32, 4)
+		}
 		b.logicalTypes[key] = id
 		return id, nil
 	}
@@ -443,6 +462,9 @@ func (b *builder) layoutType(t shaderir.Type, isUniform bool) (uint32, error) {
 			emitOp(&b.typesGlobals, opTypeArray, id, elemID, lenID)
 		}
 		b.addDecorate(id, decorArrayStride, stride)
+		if b.layoutTypes == nil {
+			b.layoutTypes = make(map[string]uint32, 4)
+		}
 		b.layoutTypes[key] = id
 		return id, nil
 
@@ -451,19 +473,21 @@ func (b *builder) layoutType(t shaderir.Type, isUniform bool) (uint32, error) {
 		if id, ok := b.layoutTypes[key]; ok {
 			return id, nil
 		}
-		memberIDs := make([]uint32, len(t.Sub))
-		for i, f := range t.Sub {
+		var memberBuf [16]uint32
+		memberIDs := memberBuf[:0]
+		if len(t.Sub) > len(memberBuf) {
+			memberIDs = make([]uint32, 0, len(t.Sub))
+		}
+		for _, f := range t.Sub {
 			mid, err := b.layoutType(f, isUniform)
 			if err != nil {
 				return 0, err
 			}
-			memberIDs[i] = mid
+			memberIDs = append(memberIDs, mid)
 		}
 		id := b.allocID()
-		args := make([]uint32, 0, 1+len(memberIDs))
-		args = append(args, id)
-		args = append(args, memberIDs...)
-		emitOp(&b.typesGlobals, opTypeStruct, args...)
+		b.typesGlobals = append(b.typesGlobals, encodeWord(opTypeStruct, 2+len(memberIDs)), id)
+		b.typesGlobals = append(b.typesGlobals, memberIDs...)
 		for i, f := range t.Sub {
 			off := uint32(t.StorageStructFieldOffset(i))
 			b.addMemberDecorate(id, uint32(i), decorOffset, off)
@@ -471,6 +495,9 @@ func (b *builder) layoutType(t shaderir.Type, isUniform bool) (uint32, error) {
 				b.addMemberDecorate(id, uint32(i), decorColMajor)
 				b.addMemberDecorate(id, uint32(i), decorMatrixStride, stride)
 			}
+		}
+		if b.layoutTypes == nil {
+			b.layoutTypes = make(map[string]uint32, 4)
 		}
 		b.layoutTypes[key] = id
 		return id, nil
@@ -484,19 +511,21 @@ func (b *builder) layoutType(t shaderir.Type, isUniform bool) (uint32, error) {
 // SPIR-V requires); non-struct bindings are wrapped as member 0 at Offset 0.
 func (b *builder) blockType(t shaderir.Type, isUniform bool) (blockID, innerID uint32, directStruct bool, err error) {
 	if t.Main == shaderir.Struct {
-		memberIDs := make([]uint32, len(t.Sub))
-		for i, f := range t.Sub {
+		var memberBuf [16]uint32
+		memberIDs := memberBuf[:0]
+		if len(t.Sub) > len(memberBuf) {
+			memberIDs = make([]uint32, 0, len(t.Sub))
+		}
+		for _, f := range t.Sub {
 			mid, ferr := b.layoutType(f, isUniform)
 			if ferr != nil {
 				return 0, 0, false, ferr
 			}
-			memberIDs[i] = mid
+			memberIDs = append(memberIDs, mid)
 		}
 		blockID = b.allocID()
-		args := make([]uint32, 0, 1+len(memberIDs))
-		args = append(args, blockID)
-		args = append(args, memberIDs...)
-		emitOp(&b.typesGlobals, opTypeStruct, args...)
+		b.typesGlobals = append(b.typesGlobals, encodeWord(opTypeStruct, 2+len(memberIDs)), blockID)
+		b.typesGlobals = append(b.typesGlobals, memberIDs...)
 		b.addDecorate(blockID, decorBlock)
 		for i, f := range t.Sub {
 			off := uint32(t.StorageStructFieldOffset(i))
@@ -528,6 +557,9 @@ func (b *builder) constBool(v bool) uint32 {
 	if id, ok := b.boolConsts[v]; ok {
 		return id
 	}
+	if b.boolConsts == nil {
+		b.boolConsts = make(map[bool]uint32, 2)
+	}
 	tID := b.boolType()
 	id := b.allocID()
 	if v {
@@ -542,6 +574,9 @@ func (b *builder) constBool(v bool) uint32 {
 func (b *builder) constI32(v int32) uint32 {
 	if id, ok := b.intConsts[v]; ok {
 		return id
+	}
+	if b.intConsts == nil {
+		b.intConsts = make(map[int32]uint32, 4)
 	}
 	tID := b.intType()
 	id := b.allocID()
@@ -577,36 +612,38 @@ func (b *builder) constNull(typeID uint32) uint32 {
 	if id, ok := b.nullConsts[typeID]; ok {
 		return id
 	}
+	if b.nullConsts == nil {
+		b.nullConsts = make(map[uint32]uint32, 4)
+	}
 	id := b.allocID()
 	emitOp(&b.typesGlobals, opConstantNull, typeID, id)
 	b.nullConsts[typeID] = id
 	return id
 }
 
-func (b *builder) constFromValue(c constant.Value, unsigned bool) (uint32, shaderir.Type, error) {
-	if c == nil {
-		return b.constI32(0), shaderir.Type{Main: shaderir.Int}, nil
-	}
+func (b *builder) constFromValue(c shaderir.Const, unsigned bool) (uint32, shaderir.Type, error) {
 	switch c.Kind() {
-	case constant.Bool:
-		return b.constBool(constant.BoolVal(c)), shaderir.Type{Main: shaderir.Bool}, nil
-	case constant.Int:
+	case shaderir.ConstNone:
+		return b.constI32(0), shaderir.Type{Main: shaderir.Int}, nil
+	case shaderir.ConstBool:
+		return b.constBool(c.Bool()), shaderir.Type{Main: shaderir.Bool}, nil
+	case shaderir.ConstInt:
 		if unsigned {
-			v, ok := constant.Uint64Val(c)
+			v, ok := c.Uint64()
 			if !ok {
-				iv, _ := constant.Int64Val(c)
+				iv, _ := c.Int64()
 				v = uint64(uint32(iv))
 			}
 			return b.constU32(uint32(v)), shaderir.Type{Main: shaderir.Uint}, nil
 		}
-		v, ok := constant.Int64Val(c)
+		v, ok := c.Int64()
 		if !ok {
-			uv, _ := constant.Uint64Val(c)
+			uv, _ := c.Uint64()
 			v = int64(int32(uv))
 		}
 		return b.constI32(int32(v)), shaderir.Type{Main: shaderir.Int}, nil
-	case constant.Float:
-		f, _ := constant.Float64Val(c)
+	case shaderir.ConstFloat:
+		f := c.Float64()
 		return b.constF32(float32(f)), shaderir.Type{Main: shaderir.Float}, nil
 	default:
 		return 0, shaderir.Type{}, fmt.Errorf("spirv: unsupported constant kind %v", c.Kind())

@@ -112,9 +112,14 @@ func TestHTMLKeepsMentions(t *testing.T) {
 	}
 }
 
-// TestEveryCopyWritesHTMLBesideText copies and cuts by the keys, the edit
-// menu and the right-click menu, and pastes back.
-func TestEveryCopyWritesHTMLBesideText(t *testing.T) {
+// TestEveryCopyWritesHTMLBesideText copies by the keys, the edit menu and
+// the right-click menu.
+func TestEveryCopyWritesHTMLBesideText(t *testing.T) { writesHTMLBesideText(t, false) }
+
+// TestEveryCutWritesHTMLBesideText cuts by them. A phone target shows one app a test, so it is one of its own.
+func TestEveryCutWritesHTMLBesideText(t *testing.T) { writesHTMLBesideText(t, true) }
+
+func writesHTMLBesideText(t *testing.T, cut bool) {
 	mac := core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}
 	phone := core.Environment{OS: core.OSIOS, Idiom: core.IdiomPhone}
 	for name, tc := range map[string]struct {
@@ -125,12 +130,12 @@ func TestEveryCopyWritesHTMLBesideText(t *testing.T) {
 		"copy key": {mac, false, func(app *nsgotest.App, _ *Session) { app.Key("mod+c") }},
 		"cut key":  {mac, true, func(app *nsgotest.App, _ *Session) { app.Key("mod+x") }},
 		"right-click menu's copy": {mac, false, func(app *nsgotest.App, s *Session) {
-			r, _ := s.CoordsAtPos(4, 1)
+			r, _ := CoordsIn(app, s, 4, 1)
 			app.RightClickAt("id:rich-editor-content", core.Point{X: core.Points(r.X), Y: core.Points(r.Y + r.Height/2)})
 			app.ChoosePopup("Copy")
 		}},
 		"right-click menu's cut": {mac, true, func(app *nsgotest.App, s *Session) {
-			r, _ := s.CoordsAtPos(4, 1)
+			r, _ := CoordsIn(app, s, 4, 1)
 			app.RightClickAt("id:rich-editor-content", core.Point{X: core.Points(r.X), Y: core.Points(r.Y + r.Height/2)})
 			app.ChoosePopup("Cut")
 		}},
@@ -145,7 +150,15 @@ func TestEveryCopyWritesHTMLBesideText(t *testing.T) {
 			app.ChooseEditAction(core.EditCut)
 		}},
 	} {
+		if tc.cut != cut {
+			continue
+		}
 		t.Run(name, func(t *testing.T) {
+			if tc.env.Idiom == core.IdiomPhone {
+				NeedsPhone(t)
+			} else {
+				NeedsDesktop(t)
+			}
 			s := testFullSession(t, "one **two**\n")
 			app := nsgotest.Start(t, func(*core.Scope) core.Node {
 				return View{Editor: s, AutoFocus: true, Style: core.Style{Width: core.Pt(400), Height: core.Pt(300)}}

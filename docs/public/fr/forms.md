@@ -91,7 +91,43 @@ ui.NumberInput{Value: gravity.Get, OnChange: gravity.Set, Min: 0, Max: 100, Step
 
 - `CardStyle` modifie la carte ; `DividerInset` ajuste les séparateurs.
 - `LeadingWidth`, `TileSize` et `MinHeight` dimensionnent une ligne.
-- Pour un choix unique, enveloppez la section dans `base.RadioGroup` et donnez aux lignes `Role: core.RoleRadio`.
+- `TileColor` et `IconColor` colorent une icône et sa tuile, `SymbolFunc` et `IconColorFunc` lui font suivre un état, `TitleMaxLines` et `DetailMaxLines` limitent le nombre de lignes de texte, `ValueStyle` met en forme la valeur, et `Accessory: ui.FormRowAccessoryExternal` termine par une flèche une ligne qui quitte l'app.
+- `IconVariant: ui.FormRowIconPlain` affiche l'icône dans sa couleur, sans tuile, comme celle d'un état.
+- `Menu` est le menu contextuel de la ligne ; `SwipeLeading` et `SwipeTrailing` sont les actions que révèle un balayage, que les lecteurs d'écran proposent aussi. Un balayage complet exécute la première quand c'est un `ui.SwipeActionDanger`.
+- Pour un choix unique, enveloppez la section dans `base.RadioGroup` et donnez aux lignes `Role: core.RoleRadio` et `Accessory: ui.FormRowAccessoryCheck`, une coche sur la ligne qui est `Checked`. Dans une `ui.FormList`, omettez le groupe.
+
+## Une page de lignes
+
+`ui.FormList` est une page de sections qui défile : des réglages, un formulaire ou des milliers de lignes groupées par jour. Avec `ui.Adapt{System: ui.SystemAuto}`, c'est sur iOS le tableau du système lui-même, une `UITableView`, avec ses cellules, ses balayages, ses menus et son texte agrandi. Ailleurs, elle a l'apparence d'`ui` et construit les lignes d'un long `core.Each` à mesure qu'elles arrivent à l'écran.
+
+```go
+ui.FormList{
+	OnRefresh: reload, Refreshing: refreshing.Get,
+	OnLoadMore: nextPage, LoadingMore: loading.Get,
+	Children: []core.Node{
+		core.Each(days.Get, func(d Day) string { return d.Name }, func(cx *core.Scope, day func() Day, _ func() int) core.Node {
+			return ui.FormSection{TitleFunc: func() string { return day().Name }, Children: []core.Node{
+				core.Each(func() []Build { return day().Builds }, func(b Build) int { return b.ID }, func(cx *core.Scope, build func() Build, _ func() int) core.Node {
+					return ui.FormRow{
+						Icon: lucide.CircleCheck, Symbol: "checkmark.circle.fill", IconVariant: ui.FormRowIconPlain, IconColor: core.ColorSuccess,
+						TitleFunc: func() string { return build().Title }, DetailFunc: func() string { return build().Branch },
+						Value:         func() string { return build().Took },
+						OnPress:       func() { open(build().ID) },
+						Menu:          []core.Node{ui.MenuItem{Text: "Copy link", Symbol: "link", OnSelect: func() { copyLink(build()) }}},
+						SwipeTrailing: []ui.SwipeAction{{Label: "Delete", Symbol: "trash", Variant: ui.SwipeActionDanger, OnPress: func() { remove(build().ID) }}},
+					}
+				}),
+			}}
+		}),
+	},
+}
+```
+
+- Ses enfants sont des `ui.FormSection`, des `ui.FormRow`, toute autre vue et les régions qui les ajoutent et les retirent, comme `core.Each` et `core.Show`. Une vue qui n'est pas une `ui.FormRow`, comme un `ui.FormField` ou un extrait de journal, s'affiche sur iOS dans une cellule, aussi large que la carte et avec sa propre hauteur. Donnez à une ligne à vous `ui.FormRowMargin(cx)` comme marge intérieure sur les côtés pour que ses textes commencent et finissent là où le font ceux des autres lignes.
+- Donnez `Ref` au `Scroll` d'un `ui.NavHeader` pour un grand titre. `Ref.RevealKey(id, core.RevealOptions{})` fait défiler jusqu'à la ligne d'un `core.Each` d'après sa clé.
+- `OnLoadMore` s'exécute près de la fin, mais pas tant que `LoadingMore` renvoie true ; un indicateur s'y affiche alors.
+- Elle garde sa fin dégagée de la zone sûre, de la barre flottante d'un `ui.TabShell` et du clavier : n'ajoutez pas de marge intérieure pour eux.
+- Une ligne qui demande ce que la cellule du système n'a pas, comme `Leading`, `Below` ou un `Style`, garde l'apparence d'`ui` dans sa cellule.
 
 ## Validation
 
@@ -120,4 +156,4 @@ core.VStack(core.Style{Gap: 4},
 )
 ```
 
-`cx.AnimateLayout` anime l'apparition du message.
+`AnimateLayout` sur le `Ref` de la vue englobante anime l'apparition du message.

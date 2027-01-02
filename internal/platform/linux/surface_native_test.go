@@ -103,3 +103,35 @@ func TestOpenedWindowCloseIsTheApps(t *testing.T) {
 		t.Errorf("OnClosing ran %d times", asked.Load())
 	}
 }
+
+// TestRefusedCloseBeforeFirstShow asks to close an opened window as its content mounts: the window its OnClosing keeps still shows.
+func TestRefusedCloseBeforeFirstShow(t *testing.T) {
+	if testing.Short() {
+		t.Skip("opens a window")
+	}
+	var asked atomic.Int32
+	app := core.AppRoot(func(cx *core.Scope) {
+		cx.SetShutdownMode(core.ShutdownOnExplicit)
+		cx.OpenWindow(core.WindowOptions{Title: "nsgo-early-close", Width: 160, Height: 120}, func(cx *core.Scope) core.Node {
+			cx.CurrentWindow().OnClosing(cx, func(c *core.WindowClosing) { asked.Add(1); c.Cancel() })
+			cx.CloseWindow()
+			return core.View{}
+		})
+	})
+	w := startTestWindow(t, app, Options{Title: "nsgo-early-close-app", Width: 120, Height: 80, Hidden: true})
+	defer w.onLoop(t, w.close)
+	shown := false
+	for deadline := time.Now().Add(5 * time.Second); !shown && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		w.onLoop(t, func() {
+			windowHandles.Range(func(_, v any) bool {
+				if o := v.(*window); !o.primary && !o.embedded && o.win != 0 && o.kind == driver.SurfaceWindow {
+					shown = gtkWidgetGetVisible(o.win) != 0
+				}
+				return !shown
+			})
+		})
+	}
+	if !shown || asked.Load() != 1 {
+		t.Errorf("the window shows %v after OnClosing ran %d times, want it shown after one", shown, asked.Load())
+	}
+}

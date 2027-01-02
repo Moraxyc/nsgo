@@ -7,15 +7,15 @@
 //	nsgo mcp   [dev flags] [dir]                         serve MCP on standard input and output to drive the
 //	                                                      app nsgo dev -automation runs, started if none does
 //	nsgo build [-target all|T,...] [flags] [dir]         build packages for nsgo.yaml's targets or all platforms
-//	nsgo fetch -target T,...                            list pinned packaging downloads for the targets
+//	nsgo fetch -target T,... [-embed] [-download]       list, or download, the pinned files builds for the targets need
 //	nsgo serve [-addr host:port] [-header 'Name: value'] [-open] dir
 //	                                                      serve a web build on -addr alone, with these headers
 //	nsgo test  [-v] [-run R] [-bench R] [-failfast] [-race] [-count N] [-cover] [-junit F] [-trace] [-target T [-fps]] [packages... | dir | entry] [-- go test flags]
 //	                                                      run the packages' or app's tests or benchmarks, or a
 //	                                                      plugin's entry with the steps of standard input,
 //	                                                      headless or on a platform
-//	nsgo check [-target T] [-jobs N] [-format human|json] [dir]
-//	                                                      vet the app, warn on unknown classes and run its plugins' checks
+//	nsgo check [-target T] [-jobs N] [-format human|json] [dir | dir/... ...]
+//	                                                      vet the app or package trees, warn on unknown classes and platform capability gaps, and run their plugins' checks
 //	nsgo i18n  [-source L] [dir]                         check catalogs and write their Go code
 //	nsgo licenses [-target T] [-o FILE] [-overlay DIR] [dir]
 //	                                                     write the app's third-party license notices, with -o FILE (or standard output)
@@ -47,12 +47,14 @@
 //	                                                      upload built packages to itch.io
 //	nsgo publish miniprogram -target minigame_wechat|minigame_douyin|miniprogram_wechat|miniprogram_douyin [-version V] [-desc D] [-preview qr.png | -check] [dir | built project]
 //	                                                      preview or upload a built mini game or mini program with WeChat's or Douyin's tool
-//	nsgo publish release [-store appstore|play|all] [-plan] [-json] [-submit] [-track TRACK] [-rollout FRACTION] [dir]
+//	nsgo publish release [-store appstore|play|all] [-plan] [-json] [-submit | -prepare-review] [-track TRACK] [-rollout FRACTION] [dir]
 //	                                                      plan, diff and run a resumable multi-store release across App Store Connect and Google Play
 //	nsgo publish ios|macos [-group G,...] [-tester E,...] [-testflight FILE] [-listings DIR] [-uses-non-exempt-encryption=B] [-submit=B] [-notify=B] [-dry-run] [-paid] [-session FILE] [-check-role] [-json] <file>
 //	                                                      upload a signed IPA or PKG to App Store Connect
-//	nsgo publish review [-listings DIR] [-platform P] [-version V] [-build B] [-dry-run] [-cancel] [dir]
+//	nsgo publish review [-whats-new locale=file] [-listings DIR] [-platform P] [-version V] [-build B] [-dry-run] [-cancel] [dir]
 //	                                                      attach a build, write App Review details and submit (or cancel) an App Store version for review
+//	nsgo publish review -resubmit -build B [-listings DIR] [-platform P] [-version V] [-dry-run] [dir]
+//	                                                      retry the corrected review item with its original build
 //	nsgo publish status [-store appstore|play|all] [-platform P] [-track T] [-watch] [-until C] [-interval D] [-timeout D] [-json] [dir]
 //	                                                      show read-only App Store Connect and Google Play release status
 //	nsgo publish agreements [status|download|accept] [flags]
@@ -111,7 +113,9 @@
 // dir is the app's directory, holding nsgo.yaml and its main package; it
 // defaults to the current directory, and may end in /..., as go's
 // patterns do. check also takes a directory without nsgo.yaml, such as a
-// library or a module's root, and vets every package under it. Headless,
+// library or a module's root, and vets every package under it; several
+// paths before its flags are checked together when they share a module,
+// and in turn otherwise. Headless,
 // test takes Go package patterns relative to the working directory (a
 // directory names its own package, /... its tree, none tests ./...); a
 // single app directory (with nsgo.yaml), a directory in another Go
@@ -317,11 +321,13 @@ func runBuildCommand(ctx context.Context, args []string) error {
 
 func runFetchCommand(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("fetch", flag.ExitOnError)
-	target := fs.String("target", "", "list pinned packaging downloads for these comma-separated `targets`")
+	target := fs.String("target", "", "list the pinned files builds for these comma-separated `targets` download")
+	embed := fs.Bool("embed", false, "list those of build -embed's frameworks and libraries")
+	download := fs.Bool("download", false, "download them too, into $NSGO_DOWNLOADS_DIR or the user's cache")
 	if err := parseCommand(fs, args, 0); err != nil {
 		return err
 	}
-	return listPackagingPins(os.Stdout, *target)
+	return fetchPins(ctx, os.Stdout, *target, *embed, *download)
 }
 
 func runTestCommand(ctx context.Context, args []string) error {
@@ -358,7 +364,12 @@ func runCheckCommand(ctx context.Context, args []string) error {
 	target := fs.String("target", "", "vet for these comma-separated `targets` instead of the host (all for available Go/Xcode targets; a bare OS such as windows vets both its architectures)")
 	jobs := fs.Int("jobs", 0, "vet up to `n` targets at once, splitting the CPUs' compile workers among them (default: half the CPUs)")
 	format := fs.String("format", "human", "output format: `human` (default) or `json` (one JSON document on stdout)")
-	if err := parseCommand(fs, args, 1); err != nil {
+	fs.Usage = func() {
+		fmt.Fprintf(fs.Output(), "usage: %s check [flags] [dir | dir/... ...]\n\nChecks each path's directory tree, or dir/... tree, vetting all its packages (default the current directory). Several paths in one module are checked together; paths in different modules in turn.\n\n", nsgoCommand())
+		fs.PrintDefaults()
+	}
+	paths, err := parseCheckPaths(fs, args)
+	if err != nil {
 		return err
 	}
 	fmtMode, err := parseCheckFormat(*format)
@@ -369,20 +380,14 @@ func runCheckCommand(ctx context.Context, args []string) error {
 		col := newCheckCollector()
 		stopCapture := beginWarningCapture()
 		ctx = withCheckCollector(ctx, col)
-		dir := treeOf(fs.Arg(0))
-		if dir != "" {
-			col.setRoot(dir)
+		if len(paths) == 1 {
+			if dir := treeOf(paths[0]); dir != "" {
+				col.setRoot(dir)
+			}
 		} else if wd, wdErr := os.Getwd(); wdErr == nil {
 			col.setRoot(wd)
 		}
-		p, loadErr := loadOrDir(dir)
-		var checkErr error
-		if loadErr != nil {
-			checkErr = loadErr
-		} else {
-			col.setRoot(p.Dir)
-			checkErr = check(ctx, p, *target, *jobs)
-		}
+		checkErr := checkPaths(ctx, paths, *target, *jobs)
 		warnings := stopCapture()
 		rep, writeErr := col.writeJSON(os.Stdout, warnings, checkErr)
 		if writeErr != nil {
@@ -393,11 +398,7 @@ func runCheckCommand(ctx context.Context, args []string) error {
 		}
 		return nil
 	}
-	p, err := loadOrDir(treeOf(fs.Arg(0)))
-	if err != nil {
-		return err
-	}
-	return check(ctx, p, *target, *jobs)
+	return checkPaths(ctx, paths, *target, *jobs)
 }
 
 func runI18nCommand(ctx context.Context, args []string) error {
@@ -610,10 +611,10 @@ func usage() {
   nsgo dev   [-target native|web|ios|ios_simulator|tvos|tvos_simulator|android] [-android-host] [-hot-reload=false] [-release] [-trace] [-profile cpu|heap|trace] [-automation] [-fps] [-lang L] [-device D] [-port N] [-open=false] [dir]
   nsgo mcp   [dev flags] [dir]
   nsgo build [-target all|macos_arm64,windows_x64,linux_x64,ios,web,...] [-output DIR] [-open] [-fps] [-run [-device D]] [dir]
-  nsgo fetch -target all|T,...
+  nsgo fetch -target all|T,... [-embed] [-download]
   nsgo serve [-addr host:port] [-header 'Name: value' ...] [-open] dir
   nsgo test  [-v] [-run REGEXP] [-bench REGEXP] [-failfast] [-race] [-count N] [-cover] [-junit FILE] [-trace] [-target macos|windows|linux|web|ios_simulator|tvos_simulator|android [-fps]] [packages... | dir | entry < steps] [-- go test flags]
-  nsgo check [-target all|macos_arm64,windows_x64,linux_x64,ios,web,...] [dir]
+  nsgo check [-target all|macos_arm64,windows_x64,linux_x64,ios,web,...] [dir | dir/... ...]
   nsgo i18n  [-source L] [dir]
   nsgo licenses [-target T] [-o FILE] [-overlay DIR] [dir]
   nsgo package [-target T] -from DIR [-o FILE] [-exe NAME] [dir]
@@ -630,7 +631,7 @@ func usage() {
   nsgo sign feed [-o FILE] [-keep N] MANIFEST[=URL] ...
   nsgo publish itch -target web,macos_arm64 [dir]
   nsgo publish miniprogram -target minigame_wechat|minigame_douyin|miniprogram_wechat|miniprogram_douyin [-version V] [-desc D] [-preview qr.png | -check] [dir | built project]
-  nsgo publish release [-store appstore|play|all] [-plan] [-json] [-submit] [-track TRACK] [-rollout FRACTION] [dir]
+  nsgo publish release [-store appstore|play|all] [-plan] [-json] [-submit | -prepare-review] [-track TRACK] [-rollout FRACTION] [dir]
   nsgo publish -store appstore|play|microsoft|all [-listings DIR] [-products FILE] [-storekit FILE] [-data-safety FILE] [-app-privacy] [-check-role] [-dry-run] [-platform P] [-version V] [-phased-release] [-track T] [-version-code N] [-flight NAME] [-rollout FRACTION] [-json] [dir | package.msix]
   nsgo publish -data-safety FILE [-dry-run] [dir]
   nsgo publish -store appgallery|xiaomi|oppo|vivo|taptap [-android-channel NAME] [-release-notes FILE] [-listings DIR] [-dry-run] [dir | app.apk]
@@ -642,8 +643,9 @@ func usage() {
   nsgo publish sandbox list|update|clear-history|create|delete [flags]
   nsgo publish -store steam [-target T,...] [-branch B] [-live] [-preview] [-dry-run] [-version V] [-output DIR] [-desc D] [dir]
   nsgo publish ios|macos [-group G,...] [-tester E,...] [-testflight FILE] [-listings DIR] [-uses-non-exempt-encryption=B] [-submit=B] [-notify=B] [-dry-run] [-paid] [-session FILE] [-check-role] [-json] <file>
+  nsgo publish review -resubmit -build B [-listings DIR] [-platform P] [-version V] [-dry-run] [dir]
   nsgo publish status [-store appstore|play|all] [-platform P] [-track T] [-watch] [-until C] [-interval D] [-timeout D] [-json] [dir]
-  nsgo publish review [-listings DIR] [-platform P] [-version V] [-build B] [-dry-run] [-cancel] [dir]
+  nsgo publish review [-whats-new locale=file] [-listings DIR] [-platform P] [-version V] [-build B] [-dry-run] [-cancel] [dir]
   nsgo publish agreements [status] [-team ID] [-session FILE] [-paid] [dir]
   nsgo publish agreements download -id ID -out FILE [-overwrite] [-team ID] [-session FILE]
   nsgo publish agreements accept -id ID [-id ID ...] -confirm [-team ID] [-session FILE]

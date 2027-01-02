@@ -71,7 +71,7 @@ nsgo.Run(App, nsgo.WindowTitleBar(core.TitleBarHidden, 40))
 desktop.OpenPanel(cx, desktop.PanelOptions{Width: 600, Height: 400, PointerEvents: desktop.WindowPointerPainted}, Pet)
 ```
 
-`Image.HitTestAlpha` пропускает указатель сквозь прозрачные пиксели изображения на macOS и Windows. Окну, не принимающему указатель, нужен другой путь назад, например сочетание клавиш или значок в трее.
+`HitTestAlpha` у `Image` или `Video` без элементов управления пропускает указатель сквозь прозрачные пиксели и пустое место вокруг вписанного изображения на macOS, Windows и Linux. Окну, не принимающему указатель, нужен другой путь назад, например сочетание клавиш или значок в трее.
 
 ## Скрытие от снимков экрана
 
@@ -149,7 +149,7 @@ warning := core.Text{ContentFunc: func() string {
 - `desktop.CursorPoint` читает положение указателя, даже вне приложения.
 - `desktop.IdleTime` сообщает, сколько времени пользователь не трогал клавиатуру и мышь; `desktop.WatchIdle` сообщает, когда он стал неактивен и вернулся, как статус «отошёл» в чате.
 
-Ни то ни другое не работает в большинстве композиторов Wayland, на телефонах и в вебе.
+Ни то ни другое не работает на телефонах и в вебе. В большинстве композиторов Wayland работает только `desktop.WatchIdle`: проверяйте `desktop.CanWatchIdle` и `desktop.CanReadIdleTime`.
 
 ## Полноэкранный режим
 
@@ -158,3 +158,15 @@ warning := core.Text{ContentFunc: func() string {
 ## Дисплеи
 
 `cx.Env().Display()` описывает дисплей окна, а `cx.Env().Displays()` перечисляет все, с частотой обновления и поддержкой HDR.
+
+GPU-представление может запросить поверхность HDR через `gpu.ViewProps.ColorSpace`. В `gpu.ColorSpaceExtendedLinearSRGB` значение 1.0 на платформах Apple — это белый SDR, а на дисплее Windows в режиме HDR — 80 нит. Поэтому линейные цвета, у которых 1.0 — белый SDR, например цвета интерфейса, умножайте на `SurfaceSDRWhiteScale`:
+
+```go
+OnFrame: func(f *gpu.Frame) {
+	// The fragment shader multiplies its linear output by this uniform.
+	uniforms.SDRWhite = f.Device().SurfaceSDRWhiteScale()
+	draw(f, uniforms)
+},
+```
+
+Значение следует за настройкой яркости SDR, переключением HDR и переносом окна на другой дисплей. Представление с `OnDemand` тогда рисует кадр, а рисующее без `OnFrame` перерисовывается в `OnSDRWhiteScaleChange`. В любом другом цветовом пространстве оно равно 1, в том числе в sRGB, который используется, когда HDR недоступен (`Device.SurfaceColorSpace`).

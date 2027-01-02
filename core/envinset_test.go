@@ -258,6 +258,53 @@ func TestEnvInsetsFollowTheirEdge(t *testing.T) {
 	}
 }
 
+// TestHiddenEnvKeyboardLeavesNoAnimation raises the keyboard over a view that follows it out of sight, which moves nothing: a change that comes later lands at once.
+func TestHiddenEnvKeyboardLeavesNoAnimation(t *testing.T) {
+	var height *core.Signal[core.Points]
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		height = core.NewSignal(cx, core.Points(100))
+		return core.View{Children: []core.Node{
+			core.View{Style: core.Style{Display: core.DisplayNone}, Children: []core.Node{
+				core.View{Style: core.Style{PaddingEnv: core.EnvEdges{Bottom: core.EnvKeyboard}}},
+			}},
+			core.View{TestID: "box", StyleFunc: func() core.Style { return core.Style{Height: core.Pt(height.Get())} }},
+		}}
+	}, nsgotest.ManualFrames())
+	app.SetEnvironment(core.Environment{KeyboardHeight: 300, KeyboardDuration: 250 * time.Millisecond})
+	app.Advance(5 * time.Second)
+	app.Post(func() { height.Set(200) })
+	app.Advance(100 * time.Millisecond)
+	if h := app.Find("id:box").ShownFrame.Size.Height; h != 200 {
+		t.Errorf("the box shows %v high, want 200 at once", h)
+	}
+}
+
+// TestEnvKeyboardMovesOnlyWhatItPushes raises the keyboard under a bar that stays above it: the bar and the content it takes room from move with the keyboard, while a view elsewhere that changes in the same commit lands at once.
+func TestEnvKeyboardMovesOnlyWhatItPushes(t *testing.T) {
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		env := cx.Env()
+		return core.View{Style: core.Style{FlexGrow: 1}, Children: []core.Node{
+			core.View{TestID: "content", Style: core.Style{FlexGrow: 1}},
+			core.View{TestID: "bar", Style: core.Style{Height: core.Pt(44), MarginEnv: core.EnvEdges{Bottom: core.EnvKeyboard}}},
+			core.View{TestID: "loose", StyleFunc: func() core.Style {
+				return core.Style{Position: core.Absolute, Width: core.Pt(10), Height: core.Pt(10 + env.KeyboardHeight()/10)}
+			}},
+		}}
+	}, nsgotest.Size(400, 800), nsgotest.ManualFrames())
+	app.SetEnvironment(core.Environment{KeyboardHeight: 300, KeyboardDuration: 250 * time.Millisecond})
+	app.Advance(0)
+	if v := app.Find("id:loose"); v.Frame.Size.Height != 40 || v.ShownFrame != v.Frame {
+		t.Errorf("the view elsewhere shows at %v, laid out at %v", v.ShownFrame, v.Frame)
+	}
+	app.Advance(80 * time.Millisecond)
+	bar, content := app.Find("id:bar"), app.Find("id:content")
+	if y := bar.ShownFrame.Origin.Y; bar.Frame.Origin.Y != 456 || y <= 456 || y >= 756 {
+		t.Errorf("on its way the bar shows at %v of %v", y, bar.Frame.Origin.Y)
+	}
+	if d := content.ShownFrame.Size.Height - bar.ShownFrame.Origin.Y; d < -.1 || d > .1 {
+		t.Errorf("the content is %v high while the bar starts at %v", content.ShownFrame.Size.Height, bar.ShownFrame.Origin.Y)
+	}
+}
 func TestKeyboardFloorSuppressesLayoutAnimationDuringSwap(t *testing.T) {
 	var rootCx *core.Scope
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {

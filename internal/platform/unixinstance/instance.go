@@ -331,6 +331,9 @@ func (i *Instance) serve() {
 }
 
 func (i *Instance) enqueue(args engine.Launch) {
+	if args.LoginOnly() {
+		return
+	}
 	i.mu.Lock()
 	if i.deliver == nil {
 		i.pending = append(i.pending, args)

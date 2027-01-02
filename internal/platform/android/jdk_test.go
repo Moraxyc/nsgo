@@ -55,3 +55,31 @@ func runJava(t *testing.T, main, harness string, sources ...string) {
 		t.Fatalf("java: %v\n%s", err, out)
 	}
 }
+
+// TestRuntimeCompiles compiles all of the runtime's Java, as runtime/build.sh
+// does for a release: the other JVM tests compile only the classes they name,
+// so a file that no longer compiles passes them. It needs the Android SDK
+// build.sh needs, and is skipped without one.
+func TestRuntimeCompiles(t *testing.T) {
+	javac, _ := androidJDK(t)
+	sdk := os.Getenv("ANDROID_HOME")
+	if sdk == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			t.Skip(err)
+		}
+		sdk = filepath.Join(home, "Android")
+	}
+	jar := filepath.Join(sdk, "platforms", "android-36", "android.jar")
+	if _, err := os.Stat(jar); err != nil {
+		t.Skipf("no Android SDK platform: %v", err)
+	}
+	sources, err := filepath.Glob(filepath.Join("java", "dev", "oneo", "nsgo", "*.java"))
+	if err != nil || len(sources) == 0 {
+		t.Fatalf("no runtime sources: %v", err)
+	}
+	args := append([]string{"-encoding", "UTF-8", "-nowarn", "-Xlint:-options", "--release", "17", "-classpath", jar, "-d", t.TempDir()}, sources...)
+	if out, err := exec.CommandContext(t.Context(), javac, args...).CombinedOutput(); err != nil {
+		t.Fatalf("javac: %v\n%s", err, out)
+	}
+}

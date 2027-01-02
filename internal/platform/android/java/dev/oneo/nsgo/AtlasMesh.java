@@ -23,7 +23,7 @@ final class AtlasMesh {
     // The matrix is used only to decide whether the recorded quads line
     // up with device pixels. Drawing still uses the canvas transform.
     @SuppressWarnings("deprecation")
-    static boolean draw(Canvas canvas, CanvasNode.Picture picture, ByteBuffer source, int count, float alpha, boolean nearest) {
+    static boolean draw(Canvas canvas, CanvasNode.Picture picture, float kx, float ky, ByteBuffer source, int count, float alpha, boolean nearest) {
         if (Build.VERSION.SDK_INT < 29 || !canvas.isHardwareAccelerated()) return false;
         Matrix device = canvas.getMatrix();
         float[] m = new float[9];
@@ -33,15 +33,14 @@ final class AtlasMesh {
         float scaleX = m[Matrix.MSCALE_X], scaleY = m[Matrix.MSCALE_Y];
         float offsetX = m[Matrix.MTRANS_X], offsetY = m[Matrix.MTRANS_Y];
         ByteBuffer sprites = source.duplicate();
-        final float density = picture.scale;
         int bitmapWidth = picture.bitmap.getWidth(), bitmapHeight = picture.bitmap.getHeight();
         // Mesh edges are aliased. Keep drawBitmap for fractional or
         // rotated edges and for crops outside the bitmap.
         for (int i = 0; i < count; i++) {
             float x = sprites.getFloat(), y = sprites.getFloat(), w = sprites.getFloat(), h = sprites.getFloat();
             float a = sprites.getFloat(), b = sprites.getFloat(), c = sprites.getFloat(), d = sprites.getFloat();
-            int left = Math.round(x * density), top = Math.round(y * density);
-            int right = Math.round((x + w) * density), bottom = Math.round((y + h) * density);
+            int left = Math.round(x * kx), top = Math.round(y * ky);
+            int right = Math.round((x + w) * kx), bottom = Math.round((y + h) * ky);
             if (b != 0 || c != 0 || a == 0 || d == 0 || left < 0 || top < 0 || right > bitmapWidth || bottom > bitmapHeight
                     || left >= right || top >= bottom) return false;
             float tx = sprites.getFloat(), ty = sprites.getFloat();
@@ -76,8 +75,8 @@ final class AtlasMesh {
                 int outAlpha = Math.round(Color.alpha(argb) * alpha);
                 if (outAlpha == 0) continue;
                 int color = (outAlpha << 24) | (argb & 0x00ffffff);
-                int l = Math.round(sx * density), t = Math.round(sy * density);
-                int r = Math.round((sx + w) * density), b = Math.round((sy + h) * density);
+                int l = Math.round(sx * kx), t = Math.round(sy * ky);
+                int r = Math.round((sx + w) * kx), b = Math.round((sy + h) * ky);
                 int start = VERTICES * emitted;
                 putQuad(positions, 2 * start, x, y, x + w * a, y + h * d);
                 putQuad(texels, 2 * start, l, t, r, b);

@@ -48,11 +48,20 @@ type portalSecretStore struct {
 // writes the secret into, and a{sv} holds the handle_token. It answers the
 // Request object path; Request::Response reports how the request ended. The
 // secret is read from the pipe after a successful response.
-func portalSecretKey(bus uintptr, appID string) ([]byte, error) {
+//
+// It waits on the calling goroutine, which is not the GTK thread, for
+// portalSecretTimeout at most.
+func portalSecretKey(bus uintptr, appID string) (key []byte, err error) {
 	if bus == 0 {
 		return nil, fmt.Errorf("secret portal: no session bus: %w", driver.ErrNoSecretStore)
 	}
 	bindPortalSecret()
+	withOwnMainContext(func(context uintptr) { key, err = portalSecretKeyOn(context, bus, appID) })
+	return key, err
+}
+
+// portalSecretKeyOn is portalSecretKey with context as the thread's default main context, which the response arrives on.
+func portalSecretKeyOn(context, bus uintptr, appID string) ([]byte, error) {
 	token := portalToken("nsgo_secret")
 	options := portalVariant("a{sv}", "{'handle_token': <"+portalQuote(token)+">}")
 	if options == 0 {
@@ -112,10 +121,15 @@ func portalSecretKey(bus uintptr, appID string) ([]byte, error) {
 	}
 	params := gVariantNewTuple(&args[0], uintptr(len(args)))
 
+	response := &portalSecretAnswer{}
+	id := portalSecretID.Add(1)
+	portalSecretAnswers.Store(id, response)
+	defer portalSecretAnswers.Delete(id)
+
 	// Subscribe before calling so a fast portal answer cannot be missed.
 	awaited := portalRequestPathForSender(goString(gDBusConnectionGetUniqueName(bus)), token)
 	sub := gDBusConnectionSignalSubscribe(bus, cstr(globalShortcutName), cstr(portalRequestIface), cstr("Response"),
-		cstr(awaited), nil, 0, portalSecretResponseCB(), 0, 0)
+		cstr(awaited), nil, 0, portalSecretResponseCB(), id, 0)
 	if sub == 0 {
 		gVariantUnref(gVariantTakeRef(params))
 		return nil, errors.New("secret portal: could not subscribe to the response")
@@ -141,26 +155,32 @@ func portalSecretKey(bus uintptr, appID string) ([]byte, error) {
 	if request != "" && request != awaited {
 		gDBusConnectionSignalUnsubscribe(bus, sub)
 		sub = gDBusConnectionSignalSubscribe(bus, cstr(globalShortcutName), cstr(portalRequestIface), cstr("Response"),
-			cstr(request), nil, 0, portalSecretResponseCB(), 0, 0)
+			cstr(request), nil, 0, portalSecretResponseCB(), id, 0)
 		if sub == 0 {
 			return nil, errors.New("secret portal: could not subscribe to the response")
 		}
 	}
 
-	// Wait for the response, pumping the default context so the signal
-	// callback runs.
-	deadline := time.Now().Add(portalSecretTimeout)
-	for portalSecretResult.Load() == 0 {
-		if time.Now().After(deadline) {
-			gDBusConnectionSignalUnsubscribe(bus, sub)
-			return nil, errors.New("secret portal: timed out waiting for the secret")
-		}
-		gMainContextIteration(0, 1)
+	// Iterating context runs the signal callback; the timer ends an iteration no signal does.
+	var expired atomic.Bool
+	woken := make(chan struct{})
+	timer := time.AfterFunc(portalSecretTimeout, func() {
+		defer close(woken)
+		expired.Store(true)
+		gMainContextWakeup(context)
+	})
+	for !response.done && !expired.Load() {
+		gMainContextIteration(context, 1)
 	}
-	code := portalSecretTake()
+	if !timer.Stop() {
+		<-woken // context must outlive the timer's call
+	}
 	gDBusConnectionSignalUnsubscribe(bus, sub)
-	if code != portalResponseSuccess {
-		return nil, fmt.Errorf("secret portal: RetrieveSecret response code %d", code)
+	if !response.done {
+		return nil, errors.New("secret portal: timed out waiting for the secret")
+	}
+	if response.code != portalResponseSuccess {
+		return nil, fmt.Errorf("secret portal: RetrieveSecret response code %d", response.code)
 	}
 
 	secret, err := io.ReadAll(readFile)
@@ -175,7 +195,7 @@ func portalSecretKey(bus uintptr, appID string) ([]byte, error) {
 }
 
 // portalSecretResponseCB listens for the Request::Response of a RetrieveSecret
-// call and records its response code for portalSecretTake.
+// call and records its response code in the portalSecretAnswer data names.
 var portalSecretResponseCB = sync.OnceValue(func() uintptr {
 	return purego.NewCallback(portalSecretResponse)
 })
@@ -185,19 +205,20 @@ func portalSecretResponse(conn, sender, path, iface, signal, params, data uintpt
 	if params != 0 && gVariantNChildren(params) >= 1 {
 		code = portalTupleUint32(params, 0)
 	}
-	portalSecretResult.Store(int64(code) + 1)
+	if answer, ok := portalSecretAnswers.Load(data); ok {
+		*answer.(*portalSecretAnswer) = portalSecretAnswer{done: true, code: code}
+	}
 }
 
-func portalSecretTake() uint32 {
-	v := portalSecretResult.Swap(0)
-	if v <= 0 {
-		return portalResponseOther
-	}
-	return uint32(v - 1)
+// portalSecretAnswer is how a RetrieveSecret request ended. Only the thread that waits for it uses it, as that runs the callback too.
+type portalSecretAnswer struct {
+	done bool
+	code uint32
 }
 
 var (
-	portalSecretResult   atomic.Int64
+	portalSecretAnswers  sync.Map // of *portalSecretAnswer by the uintptr their subscription carries
+	portalSecretID       atomic.Uintptr
 	portalSecretTimeout  = 2 * time.Minute
 	bindPortalSecretOnce sync.Once
 )

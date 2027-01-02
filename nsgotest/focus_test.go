@@ -370,3 +370,25 @@ func TestShortcutKeepsTheInputModality(t *testing.T) {
 		})
 	}
 }
+
+// A press after MoveFocus, as for a gamepad's D-pad, is the pointer's again, also when the input before the move was a press.
+func TestPressAfterMoveFocusIsThePointers(t *testing.T) {
+	var scope *core.Scope
+	var byKey []bool
+	a := Start(t, func(cx *core.Scope) core.Node {
+		scope = cx
+		return core.View{TestID: "button", Style: core.Style{Width: core.Pt(120), Height: core.Pt(30)},
+			OnPress: func(e core.PressEvent) { byKey = append(byKey, e.Keyboard) }}
+	}, Environment(driver.Environment{OS: driver.OSLinux, Idiom: driver.IdiomDesktop}))
+	a.Press("id:button")
+	a.Post(func() {
+		if !core.MoveFocus(scope, core.FocusDirNext, true) {
+			t.Error("MoveFocus moved nothing")
+		}
+	})
+	a.Settle()
+	a.Press("id:button")
+	if len(byKey) != 2 || byKey[0] || byKey[1] {
+		t.Fatalf("the presses were the keyboard's: %v, want two false", byKey)
+	}
+}

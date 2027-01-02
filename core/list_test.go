@@ -788,6 +788,32 @@ func TestListFitCross(t *testing.T) {
 	}
 }
 
+// Lists one below the other in a page's viewport bind only the rows near it, also as they open.
+func TestListsInOnePageBindRowsNearItsViewport(t *testing.T) {
+	built := map[string]int{}
+	a := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		page := core.Scroll{TestID: "page", Style: core.Style{FlexGrow: 1}}
+		for l := range 20 {
+			page.Children = append(page.Children, core.View{Style: core.Style{Height: core.Pt(30)}}, core.List{
+				Viewport: core.ListViewportParent, EstimatedSize: 40, Count: func() int { return 50 },
+				Row: func(cx *core.Scope, r core.ListRow) core.Node {
+					built[fmt.Sprint("list", l)]++
+					return core.View{TestID: fmt.Sprintf("row-%d-%d", l, core.Untracked(cx, r.Index)), Style: core.Style{Height: core.Pt(40)}}
+				},
+			})
+		}
+		return page
+	}, nsgotest.Size(300, 400))
+	if len(built) != 1 || built["list0"] > 40 {
+		t.Fatalf("rows built as the page opens: %v", built)
+	}
+	a.ScrollTo("id:page", core.Point{Y: 2030})
+	a.Settle()
+	if !a.Exists("id:row-1-0") || len(built) != 2 {
+		t.Fatalf("rows built at the second list: %v", built)
+	}
+}
+
 // Reordering rows while a non-inverted keyed list rests at the top keeps offset
 // at 0 instead of drifting downward, and promoting the first visible row while
 // scrolled down anchors on a visible neighbor that stayed in place (#5468).
@@ -854,4 +880,252 @@ func TestKeyedListReorderDoesNotDriftOrChasePromotedAnchor(t *testing.T) {
 			t.Fatalf("after promoting F to 0: offset.Y = %v, want 300", list.Offset.Y)
 		}
 	})
+}
+
+func TestListAlignEndPrependsAtTopWithoutJumpingIntoOlderRows(t *testing.T) {
+	var items *core.Signal[[]int]
+	var ref core.Ref
+	a := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		initial := make([]int, 30)
+		for i := range initial {
+			initial[i] = 100 + i
+		}
+		items = core.NewSignalFunc(cx, initial, nil)
+		return core.List{
+			TestID:        "list",
+			Ref:           &ref,
+			Alignment:     core.ListAlignEnd,
+			Style:         core.Style{Height: core.Pt(400)},
+			EstimatedSize: 50,
+			Count:         func() int { return len(items.Get()) },
+			Key:           func(i int) any { return items.Get()[i] },
+			Row: func(cx *core.Scope, r core.ListRow) core.Node {
+				return core.View{
+					Style:    core.Style{Height: core.Pt(50)},
+					Children: []core.Node{core.Text{ContentFunc: func() string { return fmt.Sprintf("msg-%d", items.Get()[r.Index()]) }}},
+				}
+			},
+		}
+	}, nsgotest.Size(300, 400))
+	a.Settle()
+
+	// Scroll all the way to the top (offset 0, showing msg-100).
+	a.ScrollTo("id:list", core.Point{Y: 0})
+	a.Settle()
+	if pos, ok := ref.ListPosition(); !ok || pos.Index != 0 {
+		t.Fatalf("at top before prepend: pos=(%+v, %v), want index 0", pos, ok)
+	}
+
+	// Prepend 20 older messages (80..99). Viewport must stay anchored on msg-100 (now index 20).
+	next := make([]int, 50)
+	for i := range 20 {
+		next[i] = 80 + i
+	}
+	for i := range 30 {
+		next[20+i] = 100 + i
+	}
+	items.Set(next)
+	a.Settle()
+
+	if pos, ok := ref.ListPosition(); !ok || pos.Index != 20 {
+		t.Fatalf("after prepend at top: pos=(%+v, %v), want index 20 (msg-100 anchored)", pos, ok)
+	}
+}
+
+func TestListFollowEndPausedDoesNotAutoScrollOnAppend(t *testing.T) {
+	var items *core.Signal[[]int]
+	var follow *core.Signal[bool]
+	a := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		initial := make([]int, 20)
+		for i := range initial {
+			initial[i] = i
+		}
+		items = core.NewSignalFunc(cx, initial, nil)
+		follow = core.NewSignal(cx, false)
+		return core.List{
+			TestID:        "list",
+			Alignment:     core.ListAlignEnd,
+			FollowEnd:     follow.Get,
+			Style:         core.Style{Height: core.Pt(400)},
+			EstimatedSize: 50,
+			Count:         func() int { return len(items.Get()) },
+			Key:           func(i int) any { return items.Get()[i] },
+			Row:           rows(fixed(50)),
+		}
+	}, nsgotest.Size(300, 400))
+	a.Settle()
+
+	before := a.Find("id:list").Offset.Y
+	// Append 10 newer items while FollowEnd is false: must stay at before, not jump to bottom.
+	next := make([]int, 30)
+	for i := range next {
+		next[i] = i
+	}
+	items.Set(next)
+	a.Settle()
+	if got := a.Find("id:list").Offset.Y; got != before {
+		t.Fatalf("with FollowEnd=false, offset moved %v -> %v on append, want stayed at %v", before, got, before)
+	}
+}
+
+// A page of earlier rows that arrives once the list is at its start, as from a network, keeps the rows in view in place, as NSH's splice does: shown at the top instead, it would leave the list there to ask for the next, and the next. A window that drops as many rows at the end goes another way past 4,096 rows.
+func TestListLoadingAtItsStartKeepsTheVisibleRowsAtIt(t *testing.T) {
+	for _, c := range []struct{ count, dropped int }{{100, 0}, {100, 20}, {5000, 20}} {
+		count := c.count
+		var ids *core.Signal[[]int]
+		ref, loads := new(core.Ref), 0
+		a := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			ids = core.NewSignalFunc(cx, makeIDs(count, 1000), nil)
+			return core.List{TestID: "list", Ref: ref, Style: core.Style{Height: core.Pt(200)},
+				Count: func() int { return len(ids.Get()) }, Key: func(i int) any { return ids.Get()[i] },
+				EstimatedSize: 50, OnLoadMoreAtStart: func() { loads++ },
+				Row: func(_ *core.Scope, r core.ListRow) core.Node {
+					return core.Text{ContentFunc: func() string { return rowText(ids.Get()[r.Index()]) }, Style: core.Style{Height: core.Pt(50)}}
+				}}
+		})
+		ref.ScrollToIndex(50, false)
+		a.Settle()
+		ref.ScrollToIndex(0, false)
+		a.Settle()
+		list := a.Find("id:list")
+		ids.Set(append(makeIDs(20, 0), ids.Get()[:count-c.dropped]...))
+		a.Settle()
+		a.Settle()
+		if got := onScreen(t, a, list, 1000); got != 0 {
+			t.Errorf("%+v: the first row in view moved to %v on screen as earlier ones arrived", c, got)
+		}
+		if loads != 1 {
+			t.Errorf("%+v: one approach asked %d times", c, loads)
+		}
+	}
+}
+
+func TestStickySpansPinAcrossRowsAndRecycle(t *testing.T) {
+	var created int
+	var spans *core.Signal[[]core.ListSpan]
+	var count *core.Signal[int]
+	a := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		count = core.NewSignal(cx, 60)
+		spans = core.NewSignalFunc(cx, []core.ListSpan{
+			{Start: 0, End: 19},
+			{Start: 20, End: 39},
+			{Start: 40, End: 59},
+		}, nil)
+		return core.List{
+			TestID:        "list",
+			Style:         core.Style{Height: core.Pt(400)},
+			EstimatedSize: 50,
+			Count:         func() int { return count.Get() },
+			Key:           func(i int) any { return i },
+			Row:           rows(fixed(50)),
+			StickySpans:   func() []core.ListSpan { return spans.Get() },
+			StickyAccessory: func(cx *core.Scope, r core.ListRow) core.Node {
+				created++
+				return core.View{
+					TestID: "avatar",
+					Style: core.Style{
+						Position: core.Sticky,
+						Top:      core.Pt(8),
+						Width:    core.Pt(36),
+						Height:   core.Pt(36),
+					},
+					Children: []core.Node{
+						core.Text{TestID: "avatar-label", ContentFunc: func() string { return fmt.Sprintf("span:%d", r.Index()) }},
+					},
+				}
+			},
+		}
+	}, nsgotest.Size(300, 400))
+
+	list := a.Find("id:list")
+	av := a.Find("id:avatar")
+	if i := slices.IndexFunc(list.Sticky, func(c nsgotest.StickyCell) bool { return c.Cell == av.ID }); i < 0 {
+		t.Fatalf("avatar %d not in sticky cells: %+v", av.ID, list.Sticky)
+	} else if got := list.Sticky[i]; got.Start != -8 || got.End != 956 {
+		t.Fatalf("sticky range = %+v, want Start=-8 End=956 (20*50 - 36 - 8)", got)
+	}
+	// Scroll to row 15 (y=750): row 0 is scrolled out of the viewport, yet
+	// span 0..19's accessory stays mounted and pinned across the full span.
+	a.ScrollTo("id:list", core.Point{Y: 750})
+	a.Settle()
+	labels := a.Query("id:avatar-label")
+	foundZero := false
+	for _, n := range labels {
+		if n.Text == "span:0" {
+			foundZero = true
+		}
+	}
+	if !foundZero {
+		t.Fatalf("span 0 accessory missing at y=750; mounted labels=%d", len(labels))
+	}
+	// Scroll far into span 40..59 (y=2400): span 0..19 recycles cleanly.
+	a.ScrollTo("id:list", core.Point{Y: 2400})
+	a.Settle()
+	labels = a.Query("id:avatar-label")
+	foundForty := false
+	for _, n := range labels {
+		if n.Text == "span:40" {
+			foundForty = true
+		}
+	}
+	if !foundForty {
+		t.Fatalf("span 40 accessory missing at y=2400")
+	}
+	if created > 3 {
+		t.Fatalf("created %d accessory cells across 3 spans, want <= 3 (recycled)", created)
+	}
+}
+
+func TestStickySpansAlignWithListAlignEndShortContent(t *testing.T) {
+	a := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return core.List{
+			TestID:        "list",
+			Alignment:     core.ListAlignEnd,
+			Style:         core.Style{Height: core.Pt(400)},
+			EstimatedSize: 50,
+			Count:         func() int { return 2 },
+			Row:           rows(fixed(50)),
+			StickySpans:   func() []core.ListSpan { return []core.ListSpan{{Start: 0, End: 1}} },
+			StickyAccessory: func(cx *core.Scope, r core.ListRow) core.Node {
+				return core.View{
+					TestID: "avatar",
+					Style:  core.Style{Width: core.Pt(36), Height: core.Pt(36)},
+				}
+			},
+		}
+	}, nsgotest.Size(300, 400))
+
+	r0, _ := cell(a, 0)
+	av := a.Find("id:avatar")
+	if av.WindowFrame().Origin.Y != r0.WindowFrame().Origin.Y {
+		t.Fatalf("avatar y=%v, want row 0 y=%v (bottom-aligned)", av.WindowFrame().Origin.Y, r0.WindowFrame().Origin.Y)
+	}
+}
+
+func TestStickySpansLetGoBlurTheirFocus(t *testing.T) {
+	a := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return core.List{
+			TestID:        "list",
+			Style:         core.Style{Height: core.Pt(400)},
+			EstimatedSize: 50,
+			Count:         func() int { return 200 },
+			Key:           func(i int) any { return i },
+			Row:           rows(fixed(50)),
+			StickySpans:   func() []core.ListSpan { return []core.ListSpan{{Start: 0, End: 1}, {Start: 150, End: 151}} },
+			StickyAccessory: func(_ *core.Scope, r core.ListRow) core.Node {
+				return core.Input{TestID: "field", Style: core.Style{Width: core.Pt(36), Height: core.Pt(36)}}
+			},
+		}
+	}, nsgotest.Size(300, 400))
+	a.Focus("id:field")
+	if !a.Find("id:field").Focused {
+		t.Fatal("the accessory's field took no focus")
+	}
+	a.ScrollTo("id:list", core.Point{Y: 7400})
+	a.Settle()
+	for _, f := range a.Query("id:field") {
+		if f.Focused {
+			t.Fatal("the field of a span out of view kept the focus")
+		}
+	}
 }

@@ -194,5 +194,8 @@ func clipboardItemsError(err error) error {
 	if errors.Is(err, driver.ErrClipboardQuota) {
 		return &Error{Code: CodeQuotaExceeded, Message: err.Error(), Err: err}
 	}
+	if errors.Is(err, errors.ErrUnsupported) {
+		return Unavailable(err.Error())
+	}
 	return err
 }

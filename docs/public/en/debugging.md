@@ -11,7 +11,7 @@ order: 55
 nsgo dev
 ```
 
-`dev` builds and opens the app, and rebuilds and restarts it each time you save. Within a session, the window keeps its place and navigation stacks keep their pages; `core.DevKeep` keeps other state across restarts.
+`dev` builds and opens the app, and rebuilds and restarts it each time you save. Within a session, the window keeps its size, full screen and, except on Wayland, its place, and navigation stacks keep their pages; `core.DevKeep` keeps other state across restarts.
 
 Run it elsewhere with `-target`, and pick a device with `-device`:
 
@@ -105,7 +105,7 @@ Pick fixtures, a language, light or dark, a size and a direction. Saving keeps y
 
 A failed build or a panic while rendering shows over the app, with buttons to copy it and build again. Command+R (Control+R elsewhere) rebuilds at any time.
 
-`nsgo check` vets the app, checks catalogs and warns on unknown static Tailwind classes; `-target all` vets every platform from a Mac, and `-format json` prints every error and warning as one JSON document on stdout (`version`, `ok`, `root`, `errors`, `warnings`, `diagnostics`) while keeping progress lines on stderr.
+`nsgo check` vets the app, checks catalogs, warns on unknown static Tailwind classes, and warns when code uses an unguarded NSGo API marked unsupported or partial on a target declared in `nsgo.yaml` (or passed to `-target`); guard intentional usages with Go build tags, runtime checks (such as `cx.Env().HasWebView()`, `desktop.IsAvailable(cx)`, `cx.Env().OS()`, `runtime.GOOS`, or `core.Show`), or a `// nsgo:allow-capability` comment. Several paths before its flags (each a directory or a `dir/...` tree) are checked together when they share a module, and in turn otherwise. `-target all` vets every platform from a Mac, and `-format json` prints every error and warning as one JSON document on stdout (`version`, `ok`, `root`, `errors`, `warnings`, `diagnostics`) while keeping progress lines on stderr.
 
 ### Logs
 
@@ -127,7 +127,20 @@ Keep secrets out of logs: they are public.
 
 ### Linux web views
 
-On Ubuntu 24.04 and later, AppArmor can stop WebKitGTK's sandbox, and web views show a placeholder. Use your distribution's bubblewrap profile, such as `bwrap-userns-restrict`, or have an administrator load one ([an example](https://github.com/nsgo-dev/nsgo/blob/main/.github/workflows/test.yml)). For local development with trusted pages only, `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1` turns the sandbox off.
+On Ubuntu 24.04 and later, AppArmor refuses WebKitGTK's sandbox the user namespaces it needs. The `.deb` that `nsgo build` writes for an app with web views installs an AppArmor profile that allows them to the app and to the programs it starts. AppImages and development builds show a placeholder until an administrator allows them for the program, in `/etc/apparmor.d/hello`, loaded with `sudo apparmor_parser -r /etc/apparmor.d/hello`:
+
+```
+abi <abi/4.0>,
+include <tunables/global>
+
+profile hello "/home/me/hello/build/**" flags=(unconfined) {
+  userns,
+}
+```
+
+For local development with trusted pages only, `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1` turns the sandbox off.
+
+A container under Docker's default seccomp profile, or a system with user namespaces turned off, stops the sandbox the same way.
 
 ## DevTools
 
@@ -141,8 +154,10 @@ DevTools open in the browser, for any target, phones included:
 - **State**: your signals and their values, editable.
 - **Profiler**: each update's time, and the lines that caused it.
 - **Causal**: which writes ran which computations.
-- **Recorder**: turns what you do into an `nsgotest` test.
+- **Recorder**: turns what you do into an `nsgotest` test. What you type into a `Masked` input is left as a placeholder to fill in.
 - **Highlight updates** and **Layout**: as `-highlight` and `-layout` below.
+
+DevTools' elements, `-trace` and automation show a `Masked` input's text as eight bullets, whatever its length. **State** shows your signals as they are, a password's too.
 
 DevTools need the token in the address `nsgo dev` prints, so others on your network cannot reach them.
 
@@ -251,6 +266,8 @@ claude mcp add nsgo -- nsgo mcp
 
 Views are named with [test selectors](testing.md#a-test). Only tools on this machine with the token in `.nsgo/automation.yaml` can connect.
 
+On iOS and Android the tabs of `mobile.TabBar` are the system's own, which `press` does not reach: `snapshot` lists them with their index, and `select_tab` chooses one.
+
 While `-automation` runs, the app makes every view, so a `find` reaches any row of a long list, below a scroll view's fold too. A plain `nsgo dev` run makes only the views near the fold.
 
 On the web, the browser `-automation` starts has fake microphones and cameras and allows them without asking, as the test browser does.
@@ -268,7 +285,7 @@ func TestRecorded(t *testing.T) {
 }
 ```
 
-When recording, choose a selector that checks the result. A `find` for `id:name` returns the field's text live, but the exported lookup checks only that the field exists. Here `wait` for `text:"Hello, Ada"` checks the whole greeting. To check that a dialog closed, use `wait` for its selector with `gone: true`. For results outside the view tree, add a Go assertion to the exported test.
+When recording, choose a selector that checks the result. A `find` for `id:name` returns the field's text live, but the exported lookup checks only that the field exists. Here `wait` for `text:"Hello, Ada"` checks the whole greeting. To check that a dialog closed, use `wait` for its selector with `gone: true`. For results outside the view tree, add a Go assertion to the exported test. Text typed into a `Masked` input is exported as `<masked text>`, for you to replace.
 
 ### App-defined MCP tools
 

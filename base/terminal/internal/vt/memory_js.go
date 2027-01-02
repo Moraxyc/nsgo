@@ -145,6 +145,8 @@ func foreignType[T any]() string {
 		return "GhosttyTerminalDesktopNotification"
 	case progressReport:
 		return "GhosttyTerminalProgressReport"
+	case programStatus:
+		return "GhosttyTerminalProgramStatus"
 	case semanticPrompt:
 		return "GhosttyTerminalSemanticPrompt"
 	case sysImage:

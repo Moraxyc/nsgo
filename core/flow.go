@@ -41,6 +41,13 @@ type Catch struct {
 // Render implements Node.
 func (c Catch) Render(*Scope) Node { return c }
 
+var eagerRowsKey = NewKey[func() bool]("eager rows", nil)
+
+// ProvideEagerRows makes Each under cx build every row while enabled is true, for operations such as searching text that a row supplies. Native views are still culled. Rows already built keep their state when enabled becomes false.
+func ProvideEagerRows(cx *Scope, enabled func() bool) {
+	eagerRowsKey.Provide(cx, enabled)
+}
+
 // EachFunc builds a row per item like Each, using equal to decide whether
 // an existing key's item changed and should notify its row's item getter.
 // When equal is nil, EachFunc behaves identically to Each.
@@ -213,9 +220,8 @@ type eachState[T any, K comparable] struct {
 	disabled bool
 }
 
-// disablePlaceholders stops creating lazy placeholders for this Each and materializes any placeholders already mounted.
-func (st *eachState[T, K]) disablePlaceholders(t *Tree) {
-	st.disabled = true
+// buildPending replaces the placeholders of rows that are still waiting, preserving rows already built.
+func (st *eachState[T, K]) buildPending(t *Tree) {
 	if st.pending == 0 || st.region.deleted {
 		return
 	}
@@ -288,7 +294,8 @@ func (st *eachState[T, K]) settlePlaceholders(t *Tree) bool {
 		return true
 	}
 	if !st.region.verticalFlowParent() || st.region.hasOutOfFlowRow() {
-		st.disablePlaceholders(t)
+		st.disabled = true
+		st.buildPending(t)
 		return false
 	}
 	t.settleParentPlaceholders(st.region, &st.est)
@@ -302,8 +309,28 @@ type placeholderParent struct {
 	est    Points
 }
 
+// disablePlaceholders materializes all Element placeholders currently under
+// g.parent when its layout cannot use vertical height-estimated placeholders.
+func (g *placeholderParent) disablePlaceholders(t *Tree) {
+	if g.parent.deleted {
+		return
+	}
+	for _, c := range slices.Clone(g.parent.children) {
+		if c.deleted {
+			continue
+		}
+		if ph := c.placeholderRow(); ph != nil {
+			ph.materializeRow(t)
+		}
+	}
+}
+
 func (g *placeholderParent) settlePlaceholders(t *Tree) bool {
 	if g.parent.deleted {
+		return false
+	}
+	if !g.parent.verticalFlowChildren() || g.parent.hasOutOfFlowRow() {
+		g.disablePlaceholders(t)
 		return false
 	}
 	return t.settleParentPlaceholders(g.parent, &g.est)
@@ -408,6 +435,7 @@ func (p *elementPlaceholder) materializeRow(t *Tree) {
 	}
 	p.asked = true
 	t.placeholderAsks = append(t.placeholderAsks, p)
+	t.cull.reflow = true
 	t.changed = true
 }
 
@@ -508,18 +536,30 @@ func (e *each[T, K]) mount(t *Tree, region *node, owner *Scope) {
 	}
 	// In a culling scroll view, rows not yet built wait as placeholders until the cull brings them near the viewport, when the parent lays flow children out in a single vertical column.
 	var st *eachState[T, K]
+	var eager func() bool
 	if t.cullScope(region) != nil && !t.views.off && region.verticalFlowParent() {
+		eager = eagerRowsKey.Use(owner)
 		st = &eachState[T, K]{e: e, owner: owner, region: region, same: same, est: eachPlaceholderHeight}
 		t.placeholderSizers = append(t.placeholderSizers, st)
 	}
 	rows := map[K]*eachRow[T, K]{}
 	var extra []*eachRow[T, K] // rows of duplicate keys, built again each run
+	if t.eachRows == nil {
+		t.eachRows = map[*node]func(any) *node{}
+	}
+	t.eachRows[region] = func(key any) *node {
+		if k, ok := key.(K); ok && rows[k] != nil {
+			return rows[k].node
+		}
+		return nil
+	}
 	var order []*node
-	var prevKeys []K
-	var prevRows []*eachRow[T, K]
+	var prevKeys, nextKeys []K
+	var prevRows, nextRows []*eachRow[T, K]
 	var gen uint64
 	owner.renderEffect(func() {
 		items := e.items()
+		all := eager != nil && eager()
 		rt := owner.rt
 		prevObs := rt.observer
 		rt.observer = nil
@@ -540,12 +580,21 @@ func (e *each[T, K]) mount(t *Tree, region *node, owner *Scope) {
 			extra = nil
 			clear(prevKeys)
 			clear(prevRows)
+			clear(nextKeys)
+			clear(nextRows)
 			if cap(prevKeys) > 64 {
 				prevKeys = nil
 				prevRows = nil
 			} else {
 				prevKeys = prevKeys[:0]
 				prevRows = prevRows[:0]
+			}
+			if cap(nextKeys) > 64 {
+				nextKeys = nil
+				nextRows = nil
+			} else {
+				nextKeys = nextKeys[:0]
+				nextRows = nextRows[:0]
 			}
 			if st != nil {
 				st.pending = 0
@@ -557,12 +606,7 @@ func (e *each[T, K]) mount(t *Tree, region *node, owner *Scope) {
 			rt.observer = prevObs
 			return
 		}
-		if cap(order) < len(items) {
-			order = make([]*node, 0, len(items))
-		} else {
-			order = order[:0]
-		}
-		lazy := st != nil && !st.disabled && !t.views.off
+		lazy := st != nil && !st.disabled && !t.views.off && !all
 		if lazy && !region.verticalFlowParent() {
 			st.disabled = true
 			lazy = false
@@ -570,6 +614,32 @@ func (e *each[T, K]) mount(t *Tree, region *node, owner *Scope) {
 		unique, pending := 0, 0
 		prevLen := len(prevKeys)
 		sameKeys := prevLen > 0 && prevLen == len(items)
+		buildingNext := false
+		ensureOrder := func(prefixLen int) {
+			if cap(order) < len(items) {
+				order = make([]*node, prefixLen, len(items))
+			} else {
+				order = order[:prefixLen]
+			}
+			for j := range prefixLen {
+				order[j] = prevRows[j].node
+			}
+		}
+		if !sameKeys {
+			if cap(order) < len(items) {
+				order = make([]*node, 0, len(items))
+			} else {
+				order = order[:0]
+			}
+			if cap(nextKeys) < len(items) {
+				nextKeys = make([]K, 0, len(items))
+				nextRows = make([]*eachRow[T, K], 0, len(items))
+			} else {
+				nextKeys = nextKeys[:0]
+				nextRows = nextRows[:0]
+			}
+			buildingNext = true
+		}
 		for i, it := range items {
 			k := e.key(it)
 			var r *eachRow[T, K]
@@ -577,7 +647,20 @@ func (e *each[T, K]) mount(t *Tree, region *node, owner *Scope) {
 			if i < prevLen && prevKeys[i] == k {
 				r, exists = prevRows[i], true
 			} else {
-				sameKeys = false
+				if sameKeys {
+					sameKeys = false
+					ensureOrder(i)
+					if cap(nextKeys) < len(items) {
+						nextKeys = make([]K, i, len(items))
+						nextRows = make([]*eachRow[T, K], i, len(items))
+					} else {
+						nextKeys = nextKeys[:i]
+						nextRows = nextRows[:i]
+					}
+					copy(nextKeys, prevKeys[:i])
+					copy(nextRows, prevRows[:i])
+					buildingNext = true
+				}
 				r, exists = rows[k]
 			}
 			if exists && r.gen != gen {
@@ -587,10 +670,10 @@ func (e *each[T, K]) mount(t *Tree, region *node, owner *Scope) {
 					if len(r.item.subs.list) == 0 && !driver.TraceCauses {
 						r.item.value = it
 					} else {
-						r.item.Set(it)
+						r.item.set(it)
 					}
 					if r.index.value != i {
-						r.index.Set(i)
+						r.index.set(i)
 					}
 					if lazy && r.node.rowOutOfFlow() {
 						st.disabled = true
@@ -600,7 +683,20 @@ func (e *each[T, K]) mount(t *Tree, region *node, owner *Scope) {
 					r.pending, r.at = it, i
 				}
 			} else {
-				sameKeys = false
+				if sameKeys {
+					sameKeys = false
+					ensureOrder(i)
+					if cap(nextKeys) < len(items) {
+						nextKeys = make([]K, i, len(items))
+						nextRows = make([]*eachRow[T, K], i, len(items))
+					} else {
+						nextKeys = nextKeys[:i]
+						nextRows = nextRows[:i]
+					}
+					copy(nextKeys, prevKeys[:i])
+					copy(nextRows, prevRows[:i])
+					buildingNext = true
+				}
 				dup := exists // already claimed in this generation
 				r = &eachRow[T, K]{gen: gen}
 				if lazy && i >= eachEagerRows {
@@ -625,10 +721,14 @@ func (e *each[T, K]) mount(t *Tree, region *node, owner *Scope) {
 					unique++
 				}
 			}
+			if buildingNext {
+				nextKeys = append(nextKeys, k)
+				nextRows = append(nextRows, r)
+				order = append(order, r.node)
+			}
 			if r.scope == nil {
 				pending++
 			}
-			order = append(order, r.node)
 		}
 		removedAny := false
 		if len(rows) > unique {
@@ -650,34 +750,29 @@ func (e *each[T, K]) mount(t *Tree, region *node, owner *Scope) {
 			clear(prevRows)
 			prevKeys = prevKeys[:0]
 			prevRows = prevRows[:0]
-		} else if !sameKeys {
-			if cap(prevKeys) < len(items) {
-				prevKeys = make([]K, len(items))
-				prevRows = make([]*eachRow[T, K], len(items))
-			} else {
-				if len(items) < len(prevKeys) {
-					clear(prevKeys[len(items):])
-					clear(prevRows[len(items):])
-				}
-				prevKeys = prevKeys[:len(items)]
-				prevRows = prevRows[:len(items)]
-			}
-			for i, it := range items {
-				k := e.key(it)
-				prevKeys[i] = k
-				prevRows[i] = rows[k]
-			}
+			clear(nextKeys)
+			clear(nextRows)
+			nextKeys = nextKeys[:0]
+			nextRows = nextRows[:0]
+		} else if buildingNext {
+			clear(prevKeys)
+			clear(prevRows)
+			prevKeys, nextKeys = nextKeys, prevKeys[:0]
+			prevRows, nextRows = nextRows, prevRows[:0]
 		}
 		if st != nil {
 			st.pending = pending
 		}
 		if !sameKeys || removedAny || hadExtra || len(nextExtra) > 0 {
+			if !buildingNext {
+				ensureOrder(len(items))
+			}
 			t.setChildren(region, order)
+			clear(order)
+			order = order[:0]
 		}
-		clear(order)
-		order = order[:0]
-		if st != nil && st.disabled && st.pending > 0 {
-			st.disablePlaceholders(t)
+		if st != nil && (st.disabled || all) && st.pending > 0 {
+			st.buildPending(t)
 		}
 		rt.observer = prevObs
 	})

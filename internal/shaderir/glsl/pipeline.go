@@ -2,7 +2,6 @@ package glsl
 
 import (
 	"fmt"
-	"go/constant"
 	"maps"
 	"slices"
 	"strconv"
@@ -99,19 +98,19 @@ func CompilePipelineWithOptions(p *shaderir.Program, version GLSLVersion, opts P
 	if (p.ComputeFunc.Block != nil || len(p.Workgroups) > 0) && !supportsCompute {
 		return PipelineSource{}, fmt.Errorf("glsl: compute shaders require GLSL 4.30 or GLSL ES 3.10 (unsupported on GLSL 3.30 / ES 3.00 / WebGL 2)")
 	}
+	p = p.WithoutDeadCode()
 	w := &pipeWriter{
 		p:                 p,
 		version:           version,
 		precise:           opts.PreciseMath && version == GLSLVersion430,
 		computeIntImmZero: version == GLSLVersion430 && p.ComputeFunc.Block != nil && len(p.Funcs) > 0,
-		structNames:       map[string]string{},
-		pairByKey:         map[[2]int]string{},
 		bindingSlot:       make([]uint32, len(p.Bindings)),
-		specNames:         map[string]bool{},
-		funcsByIndex:      make(map[int]*shaderir.Func, len(p.Funcs)),
 	}
-	for i := range p.Funcs {
-		w.funcsByIndex[p.Funcs[i].Index] = &p.Funcs[i]
+	if len(p.Funcs) > 0 {
+		w.funcsByIndex = make(map[int]*shaderir.Func, len(p.Funcs))
+		for i := range p.Funcs {
+			w.funcsByIndex[p.Funcs[i].Index] = &p.Funcs[i]
+		}
 	}
 	var uboSlot, ssboSlot, imgSlot uint32
 	for i, b := range p.Bindings {
@@ -164,31 +163,39 @@ func CompilePipelineWithOptions(p *shaderir.Program, version GLSLVersion, opts P
 	if err := w.prepareDefs(); err != nil {
 		return PipelineSource{}, err
 	}
-	wgHelpers := p.ComputeOnlyHelpers()
-	fragHelpers := p.FragmentOnlyHelpers()
-	var vsHelpers, fsHelpers, csHelpers []string
-	for _, spec := range w.defs {
-		fl := w.emitFuncSpec(spec)
-		if !wgHelpers[spec.fn.Index] && !fragHelpers[spec.fn.Index] {
-			vsHelpers = append(vsHelpers, fl...)
-		}
-		if !wgHelpers[spec.fn.Index] {
-			fsHelpers = append(fsHelpers, fl...)
-		}
-		if !fragHelpers[spec.fn.Index] {
-			csHelpers = append(csHelpers, fl...)
+	var vsHelpers, fsHelpers, csHelpers strings.Builder
+	if len(w.defs) > 0 {
+		wgHelpers := p.ComputeOnlyHelpers()
+		fragHelpers := p.FragmentOnlyHelpers()
+		var fBuf strings.Builder
+		for _, spec := range w.defs {
+			fBuf.Reset()
+			w.writeFuncSpec(&fBuf, spec)
+			fs := fBuf.String()
+			if !wgHelpers[spec.fn.Index] && !fragHelpers[spec.fn.Index] {
+				vsHelpers.WriteString(fs)
+			}
+			if !wgHelpers[spec.fn.Index] {
+				fsHelpers.WriteString(fs)
+			}
+			if !fragHelpers[spec.fn.Index] {
+				csHelpers.WriteString(fs)
+			}
 		}
 	}
 
-	var vsBody, fsBody, csBody []string
+	var vsBody, fsBody, csBody strings.Builder
 	if p.VertexFunc.Block != nil {
-		vsBody = w.emitVertex()
+		vsBody.Grow(1024)
+		w.writeVertex(&vsBody)
 	}
 	if p.FragmentFunc.Block != nil {
-		fsBody = w.emitFragment()
+		fsBody.Grow(1024)
+		w.writeFragment(&fsBody)
 	}
 	if p.ComputeFunc.Block != nil {
-		csBody = w.emitCompute()
+		csBody.Grow(1024)
+		w.writeCompute(&csBody)
 	}
 
 	drawBaseSlot := uboSlot
@@ -196,11 +203,12 @@ func CompilePipelineWithOptions(p *shaderir.Program, version GLSLVersion, opts P
 		w.uniformBlocks = append(w.uniformBlocks, UniformBlockSlot{Group: shaderir.DrawBaseGroup, BlockName: drawBaseBlock, Slot: drawBaseSlot})
 	}
 
-	buildStage := func(stage string, helpers, body []string) string {
-		if len(body) == 0 {
+	buildStage := func(stage string, helpers, body *strings.Builder) string {
+		if body.Len() == 0 {
 			return ""
 		}
-		var lines []string
+		var out strings.Builder
+		out.Grow(helpers.Len() + body.Len() + 512)
 		has2D := false
 		hasCube := false
 		hasShadow := false
@@ -226,80 +234,110 @@ func CompilePipelineWithOptions(p *shaderir.Program, version GLSLVersion, opts P
 				hasMS = true
 			}
 		}
-		images := map[string]bool{}
-		for _, b := range p.Bindings {
-			if b.Kind == shaderir.BindingStorageTexture {
-				images[glslImageType(b)] = true
-			}
-		}
 		switch version {
 		case GLSLVersionES300, GLSLVersionES310:
 			if version == GLSLVersionES310 {
-				lines = append(lines, "#version 310 es")
+				out.WriteString("#version 310 es\n")
 			} else {
-				lines = append(lines, "#version 300 es")
+				out.WriteString("#version 300 es\n")
 			}
-			lines = append(lines, "precision highp float;", "precision highp int;")
-			// These two default to lowp, which cuts a 32-bit float texel down to 16 bits.
+			out.WriteString("precision highp float;\nprecision highp int;\n")
 			if has2D {
-				lines = append(lines, "precision highp sampler2D;")
+				out.WriteString("precision highp sampler2D;\n")
 			}
 			if hasCube {
-				lines = append(lines, "precision highp samplerCube;")
+				out.WriteString("precision highp samplerCube;\n")
 			}
 			if hasShadow {
-				lines = append(lines, "precision highp sampler2DShadow;")
+				out.WriteString("precision highp sampler2DShadow;\n")
 			}
 			if hasArray {
-				lines = append(lines, "precision highp sampler2DArray;")
+				out.WriteString("precision highp sampler2DArray;\n")
 			}
 			if has3D {
-				lines = append(lines, "precision highp sampler3D;")
+				out.WriteString("precision highp sampler3D;\n")
 			}
 			if hasMS {
-				lines = append(lines, "precision highp sampler2DMS;")
+				out.WriteString("precision highp sampler2DMS;\n")
 			}
-			for _, img := range []string{"image2D", "uimage2D", "iimage2D", "image3D", "uimage3D", "iimage3D"} {
-				if images[img] {
-					lines = append(lines, fmt.Sprintf("precision highp %s;", img))
+			var images map[string]bool
+			for _, b := range p.Bindings {
+				if b.Kind == shaderir.BindingStorageTexture {
+					if images == nil {
+						images = map[string]bool{}
+					}
+					images[glslImageType(b)] = true
 				}
 			}
-			lines = append(lines, "")
+			if len(images) > 0 {
+				for _, img := range []string{"image2D", "uimage2D", "iimage2D", "image3D", "uimage3D", "iimage3D"} {
+					if images[img] {
+						out.WriteString("precision highp ")
+						out.WriteString(img)
+						out.WriteString(";\n")
+					}
+				}
+			}
+			out.WriteByte('\n')
 		case GLSLVersion430:
-			lines = append(lines, "#version 430 core", "")
+			out.WriteString("#version 430 core\n\n")
 		default:
-			lines = append(lines, "#version 330 core", "")
+			out.WriteString("#version 330 core\n\n")
 		}
 		for i, st := range w.structTypes {
-			lines = append(lines, fmt.Sprintf("struct S%d {", i))
+			out.WriteString("struct S")
+			writeInt(&out, i)
+			out.WriteString(" {\n")
 			for j, m := range st.Sub {
-				lines = append(lines, fmt.Sprintf("\t%s;", w.declVar(m, fmt.Sprintf("M%d", j))))
+				out.WriteByte('\t')
+				w.writeDeclVarPrefix(&out, m, "M", j)
+				out.WriteString(";\n")
 			}
-			lines = append(lines, "};", "")
+			out.WriteString("};\n\n")
 		}
 		for i, b := range p.Bindings {
 			slot := w.bindingSlot[i]
 			switch b.Kind {
 			case shaderir.BindingUniformBuffer:
 				if supportsCompute {
-					lines = append(lines, fmt.Sprintf("layout(std140, binding = %d) uniform UB%d {", slot, i))
+					out.WriteString("layout(std140, binding = ")
+					writeInt(&out, int(slot))
+					out.WriteString(") uniform UB")
 				} else {
-					lines = append(lines, fmt.Sprintf("layout(std140) uniform UB%d {", i))
+					out.WriteString("layout(std140) uniform UB")
 				}
-				lines = append(lines, fmt.Sprintf("\t%s;", w.declVar(b.Type, fmt.Sprintf("B%d", i))))
-				lines = append(lines, "};")
+				writeInt(&out, i)
+				out.WriteString(" {\n\t")
+				w.writeDeclVarPrefix(&out, b.Type, "B", i)
+				out.WriteString(";\n};\n")
 			case shaderir.BindingStorageBufferRead:
-				lines = append(lines, fmt.Sprintf("layout(std430, binding = %d) readonly buffer SB%d {", slot, i))
-				lines = append(lines, fmt.Sprintf("\t%s;", w.declVar(b.Type, fmt.Sprintf("B%d", i))))
-				lines = append(lines, "};")
+				out.WriteString("layout(std430, binding = ")
+				writeInt(&out, int(slot))
+				out.WriteString(") readonly buffer SB")
+				writeInt(&out, i)
+				out.WriteString(" {\n\t")
+				w.writeDeclVarPrefix(&out, b.Type, "B", i)
+				out.WriteString(";\n};\n")
 			case shaderir.BindingStorageBufferReadWrite:
-				lines = append(lines, fmt.Sprintf("layout(std430, binding = %d) buffer SB%d {", slot, i))
-				lines = append(lines, fmt.Sprintf("\t%s;", w.declVar(b.Type, fmt.Sprintf("B%d", i))))
-				lines = append(lines, "};")
+				out.WriteString("layout(std430, binding = ")
+				writeInt(&out, int(slot))
+				out.WriteString(") buffer SB")
+				writeInt(&out, i)
+				out.WriteString(" {\n\t")
+				w.writeDeclVarPrefix(&out, b.Type, "B", i)
+				out.WriteString(";\n};\n")
 			case shaderir.BindingStorageTexture:
-				qual := glslImageAccess(b.StorageAccess)
-				imgTyp := glslImageType(b)
-				lines = append(lines, fmt.Sprintf("layout(%s, binding = %d) %suniform %s B%d;", b.StorageFormat.GLSLName(), slot, qual, imgTyp, i))
+				out.WriteString("layout(")
+				out.WriteString(b.StorageFormat.GLSLName())
+				out.WriteString(", binding = ")
+				writeInt(&out, int(slot))
+				out.WriteString(") ")
+				out.WriteString(glslImageAccess(b.StorageAccess))
+				out.WriteString("uniform ")
+				out.WriteString(glslImageType(b))
+				out.WriteString(" B")
+				writeInt(&out, i)
+				out.WriteString(";\n")
 			}
 		}
 		for _, sp := range w.samplerPairs {
@@ -316,25 +354,33 @@ func CompilePipelineWithOptions(p *shaderir.Program, version GLSLVersion, opts P
 			case sp.TextureType == shaderir.TextureMultisampled2D:
 				glslType = "sampler2DMS"
 			}
-			lines = append(lines, fmt.Sprintf("uniform %s %s;", glslType, sp.Name))
+			out.WriteString("uniform ")
+			out.WriteString(glslType)
+			out.WriteByte(' ')
+			out.WriteString(sp.Name)
+			out.WriteString(";\n")
 		}
 		for i, pv := range p.Privates {
-			lines = append(lines, fmt.Sprintf("%s%s;", w.precisePrefix(pv), w.declVar(pv, fmt.Sprintf("P%d", i))))
+			out.WriteString(w.precisePrefix(pv))
+			w.writeDeclVarPrefix(&out, pv, "P", i)
+			out.WriteString(";\n")
 		}
 		if w.computeIntImmZero {
-			lines = append(lines, "uint nsgo_zu = 0u;")
+			out.WriteString("uint nsgo_zu = 0u;\n")
 		}
 		if stage != "compute" {
-			lines = append(lines, "uniform int "+RowsUniform+";")
+			out.WriteString("uniform int " + RowsUniform + ";\n")
 		}
 		if stage == "vertex" && w.usesDrawBase {
-			layout := "layout(std140)"
 			if supportsCompute {
-				layout = fmt.Sprintf("layout(std140, binding = %d)", drawBaseSlot)
+				out.WriteString("layout(std140, binding = ")
+				writeInt(&out, int(drawBaseSlot))
+				out.WriteString(") uniform " + drawBaseBlock + " {\n\tuvec2 nsgo_base;\n};\n")
+			} else {
+				out.WriteString("layout(std140) uniform " + drawBaseBlock + " {\n\tuvec2 nsgo_base;\n};\n")
 			}
-			lines = append(lines, layout+" uniform "+drawBaseBlock+" {", "\tuvec2 nsgo_base;", "};")
 		}
-		lines = append(lines, "")
+		out.WriteByte('\n')
 		switch stage {
 		case "vertex":
 			for i, a := range p.Attributes {
@@ -342,38 +388,51 @@ func CompilePipelineWithOptions(p *shaderir.Program, version GLSLVersion, opts P
 				if i < len(p.AttributeMeta) {
 					loc = p.AttributeMeta[i].Location
 				}
-				lines = append(lines, fmt.Sprintf("layout(location = %d) in %s;", loc, w.declVar(a, fmt.Sprintf("a%d", i))))
+				out.WriteString("layout(location = ")
+				writeInt(&out, int(loc))
+				out.WriteString(") in ")
+				w.writeDeclVarPrefix(&out, a, "a", i)
+				out.WriteString(";\n")
 			}
 			for i, v := range p.Varyings {
-				qual := ""
 				if i < len(p.VaryingMeta) && p.VaryingMeta[i].Interpolation == shaderir.InterpFlat {
-					qual = "flat "
+					out.WriteString("flat ")
 				}
-				lines = append(lines, fmt.Sprintf("%sout %s;", qual, w.declVar(v, fmt.Sprintf("v%d", i))))
+				out.WriteString("out ")
+				w.writeDeclVarPrefix(&out, v, "v", i)
+				out.WriteString(";\n")
 			}
 		case "fragment":
 			for i, v := range p.Varyings {
-				qual := ""
 				if i < len(p.VaryingMeta) && p.VaryingMeta[i].Interpolation == shaderir.InterpFlat {
-					qual = "flat "
+					out.WriteString("flat ")
 				}
-				lines = append(lines, fmt.Sprintf("%sin %s;", qual, w.declVar(v, fmt.Sprintf("v%d", i))))
+				out.WriteString("in ")
+				w.writeDeclVarPrefix(&out, v, "v", i)
+				out.WriteString(";\n")
 			}
 			if !p.FragmentVoid {
 				if len(p.FragmentOutputs) > 0 {
 					for i, ot := range p.FragmentOutputs {
 						if i == p.FragDepthOutput() {
-							// The depth is GLSL's own gl_FragDepth, declared by the language.
 							continue
 						}
 						loc := uint32(i)
 						if i < len(p.FragmentOutputMeta) {
 							loc = p.FragmentOutputMeta[i].Location
 						}
-						lines = append(lines, fmt.Sprintf("layout(location = %d) %sout %s;", loc, w.precisePrefix(ot), w.declVar(ot, fmt.Sprintf("fragColor%d", i))))
+						out.WriteString("layout(location = ")
+						writeInt(&out, int(loc))
+						out.WriteString(") ")
+						out.WriteString(w.precisePrefix(ot))
+						out.WriteString("out ")
+						w.writeDeclVarPrefix(&out, ot, "fragColor", i)
+						out.WriteString(";\n")
 					}
 				} else {
-					lines = append(lines, fmt.Sprintf("layout(location = 0) %sout vec4 fragColor;", w.precisePrefix(shaderir.Type{Main: shaderir.Vec4})))
+					out.WriteString("layout(location = 0) ")
+					out.WriteString(w.precisePrefix(shaderir.Type{Main: shaderir.Vec4}))
+					out.WriteString("out vec4 fragColor;\n")
 				}
 			}
 		case "compute":
@@ -387,21 +446,29 @@ func CompilePipelineWithOptions(p *shaderir.Program, version GLSLVersion, opts P
 			if ws[2] == 0 {
 				ws[2] = 1
 			}
-			lines = append(lines, fmt.Sprintf("layout(local_size_x = %d, local_size_y = %d, local_size_z = %d) in;", ws[0], ws[1], ws[2]))
+			out.WriteString("layout(local_size_x = ")
+			writeInt(&out, int(ws[0]))
+			out.WriteString(", local_size_y = ")
+			writeInt(&out, int(ws[1]))
+			out.WriteString(", local_size_z = ")
+			writeInt(&out, int(ws[2]))
+			out.WriteString(") in;\n")
 			for i, wt := range p.Workgroups {
-				lines = append(lines, fmt.Sprintf("shared %s;", w.declVar(wt, fmt.Sprintf("W%d", i))))
+				out.WriteString("shared ")
+				w.writeDeclVarPrefix(&out, wt, "W", i)
+				out.WriteString(";\n")
 			}
 		}
-		lines = append(lines, "")
-		lines = append(lines, helpers...)
-		lines = append(lines, body...)
-		return strings.TrimSpace(strings.Join(lines, "\n")) + "\n"
+		out.WriteByte('\n')
+		out.WriteString(helpers.String())
+		out.WriteString(body.String())
+		return strings.TrimSpace(out.String()) + "\n"
 	}
 
 	return PipelineSource{
-		VertexSource:   buildStage("vertex", vsHelpers, vsBody),
-		FragmentSource: buildStage("fragment", fsHelpers, fsBody),
-		ComputeSource:  buildStage("compute", csHelpers, csBody),
+		VertexSource:   buildStage("vertex", &vsHelpers, &vsBody),
+		FragmentSource: buildStage("fragment", &fsHelpers, &fsBody),
+		ComputeSource:  buildStage("compute", &csHelpers, &csBody),
 		WorkgroupSize:  p.ComputeFunc.WorkgroupSize,
 		UniformBlocks:  w.uniformBlocks,
 		StorageBuffers: w.storageBuffers,
@@ -572,8 +639,11 @@ func (w *pipeWriter) prepareDefs() error {
 // buildOpaqueLocals maps the opaque parameters in seed, and any local
 // aliases assigned from them or from bindings, to their binding indices.
 func (w *pipeWriter) buildOpaqueLocals(top, b *shaderir.Block, stage string, fn *shaderir.Func, seed map[int]int) map[int]int {
-	opaque := make(map[int]int, len(seed))
-	maps.Copy(opaque, seed)
+	var opaque map[int]int
+	if len(seed) > 0 {
+		opaque = make(map[int]int, len(seed))
+		maps.Copy(opaque, seed)
+	}
 	for changed := true; changed; {
 		changed = false
 		var walk func(*shaderir.Block)
@@ -587,6 +657,9 @@ func (w *pipeWriter) buildOpaqueLocals(top, b *shaderir.Block, stage string, fn 
 					idx := s.Exprs[0].Index
 					if _, ok := opaque[idx]; !ok && isHandleType(w.localType(top, blk, idx, stage, fn)) {
 						if bound, ok := resolveHandleBinding(&s.Exprs[1], opaque); ok {
+							if opaque == nil {
+								opaque = map[int]int{}
+							}
 							opaque[idx] = bound
 							changed = true
 						}
@@ -658,6 +731,9 @@ func (w *pipeWriter) ensureSpec(f *shaderir.Func, bindings []int) error {
 	if w.specNames[name] {
 		return nil
 	}
+	if w.specNames == nil {
+		w.specNames = map[string]bool{}
+	}
 	w.specNames[name] = true
 
 	paramBindings := map[int]int{}
@@ -722,7 +798,38 @@ func (w *pipeWriter) registerStructs(t shaderir.Type) {
 	}
 }
 
+var glslStructNames = [16]string{
+	"S0", "S1", "S2", "S3", "S4", "S5", "S6", "S7",
+	"S8", "S9", "S10", "S11", "S12", "S13", "S14", "S15",
+}
+
+func glslStructNameByIdx(i int) string {
+	if i >= 0 && i < len(glslStructNames) {
+		return glslStructNames[i]
+	}
+	return "S" + strconv.Itoa(i)
+}
+
 func (w *pipeWriter) structName(t shaderir.Type) string {
+	if len(w.structTypes) <= 16 && w.structNames == nil {
+		for i := range w.structTypes {
+			if t.Equal(&w.structTypes[i]) {
+				return glslStructNameByIdx(i)
+			}
+		}
+		for _, f := range t.Sub {
+			w.registerStructs(f)
+		}
+		idx := len(w.structTypes)
+		w.structTypes = append(w.structTypes, t)
+		if len(w.structTypes) > 16 {
+			w.structNames = make(map[string]string, len(w.structTypes)*2)
+			for i := range w.structTypes {
+				w.structNames[w.structTypes[i].String()] = glslStructNameByIdx(i)
+			}
+		}
+		return glslStructNameByIdx(idx)
+	}
 	key := t.String()
 	if n, ok := w.structNames[key]; ok {
 		return n
@@ -730,7 +837,10 @@ func (w *pipeWriter) structName(t shaderir.Type) string {
 	for _, f := range t.Sub {
 		w.registerStructs(f)
 	}
-	n := fmt.Sprintf("S%d", len(w.structTypes))
+	n := glslStructNameByIdx(len(w.structTypes))
+	if w.structNames == nil {
+		w.structNames = map[string]string{}
+	}
 	w.structNames[key] = n
 	w.structTypes = append(w.structTypes, t)
 	return n
@@ -760,9 +870,67 @@ func (w *pipeWriter) arrayBaseAndDims(t shaderir.Type) (string, string) {
 func (w *pipeWriter) declVar(t shaderir.Type, name string) string {
 	if t.Main == shaderir.Array {
 		base, dims := w.arrayBaseAndDims(t)
-		return fmt.Sprintf("%s %s%s", base, name, dims)
+		return base + " " + name + dims
 	}
-	return fmt.Sprintf("%s %s", w.typeStr(t), name)
+	return w.typeStr(t) + " " + name
+}
+
+func (w *pipeWriter) writeDeclVarPrefix(out *strings.Builder, t shaderir.Type, prefix string, idx int) {
+	if t.Main == shaderir.Array {
+		base, dims := w.arrayBaseAndDims(t)
+		out.WriteString(base)
+		out.WriteByte(' ')
+		out.WriteString(prefix)
+		writeInt(out, idx)
+		out.WriteString(dims)
+		return
+	}
+	out.WriteString(w.typeStr(t))
+	out.WriteByte(' ')
+	out.WriteString(prefix)
+	writeInt(out, idx)
+}
+
+func (w *pipeWriter) writeLocalName(out *strings.Builder, stage string, idx int) {
+	switch stage {
+	case "vertex":
+		na := len(w.p.Attributes)
+		nv := len(w.p.Varyings)
+		switch {
+		case idx < na:
+			out.WriteByte('a')
+			writeInt(out, idx)
+			return
+		case idx == na:
+			out.WriteString("gl_Position")
+			return
+		case idx < na+nv+1:
+			out.WriteByte('v')
+			writeInt(out, idx-na-1)
+			return
+		}
+	case "fragment":
+		nv := len(w.p.Varyings)
+		no := len(w.p.FragmentOutputs)
+		switch {
+		case idx == 0:
+			out.WriteString(fragmentPosition)
+			return
+		case idx < nv+1:
+			out.WriteByte('v')
+			writeInt(out, idx-1)
+			return
+		case idx-nv-1 == w.p.FragDepthOutput():
+			out.WriteString("gl_FragDepth")
+			return
+		case idx < nv+1+no:
+			out.WriteString("fragColor")
+			writeInt(out, idx-nv-1)
+			return
+		}
+	}
+	out.WriteByte('l')
+	writeInt(out, idx)
 }
 
 func (w *pipeWriter) zeroExpr(t shaderir.Type) string {
@@ -900,6 +1068,9 @@ func (w *pipeWriter) registerSamplerPair(texIdx, sampIdx int, comparison bool) s
 	if sampIdx < 0 {
 		name = fmt.Sprintf("S_t%d_raw", texIdx)
 	}
+	if w.pairByKey == nil {
+		w.pairByKey = map[[2]int]string{}
+	}
 	w.pairByKey[key] = name
 	var tg, tb, sg, sb uint32
 	var texType shaderir.BasicType
@@ -927,36 +1098,42 @@ func (w *pipeWriter) registerSamplerPair(texIdx, sampIdx int, comparison bool) s
 	return name
 }
 
-func (w *pipeWriter) emitFuncSpec(spec fnSpec) []string {
+func (w *pipeWriter) writeFuncSpec(out *strings.Builder, spec fnSpec) {
 	f := spec.fn
-	var params []string
+	if f.Return.Main == shaderir.None {
+		out.WriteString("void")
+	} else if f.Return.Main == shaderir.Array {
+		base, dims := w.arrayBaseAndDims(f.Return)
+		out.WriteString(base)
+		out.WriteString(dims)
+	} else {
+		out.WriteString(w.typeStr(f.Return))
+	}
+	out.WriteByte(' ')
+	out.WriteString(spec.name)
+	out.WriteByte('(')
+	first := true
 	for i, pt := range f.InParams {
 		if isHandleType(pt) {
-			// The specialized function refers to this binding directly.
 			continue
 		}
+		if !first {
+			out.WriteString(", ")
+		}
+		first = false
 		if pt.IsPtr() {
-			params = append(params, "inout "+w.declVar(pt.Deref(), fmt.Sprintf("l%d", i)))
+			out.WriteString("inout ")
+			w.writeDeclVarPrefix(out, pt.Deref(), "l", i)
 		} else {
-			params = append(params, w.declVar(pt, fmt.Sprintf("l%d", i)))
+			w.writeDeclVarPrefix(out, pt, "l", i)
 		}
 	}
-	ret := "void"
-	if f.Return.Main != shaderir.None {
-		if f.Return.Main == shaderir.Array {
-			base, dims := w.arrayBaseAndDims(f.Return)
-			ret = base + dims
-		} else {
-			ret = w.typeStr(f.Return)
-		}
-	}
-	lines := []string{fmt.Sprintf("%s %s(%s) {", ret, spec.name, strings.Join(params, ", "))}
+	out.WriteString(") {\n")
 	prev := w.opaqueLocals
 	w.opaqueLocals = spec.opaqueLocals
-	lines = append(lines, w.emitBlock(f.Block, f.Block, 1, "helper", &f)...)
+	w.writeBlock(out, f.Block, f.Block, 1, "helper", &f)
 	w.opaqueLocals = prev
-	lines = append(lines, "}", "")
-	return lines
+	out.WriteString("}\n\n")
 }
 
 const (
@@ -966,43 +1143,38 @@ const (
 	fragmentPosition = "vec4(gl_FragCoord.x, " + RowsUniform + " > 0 ? float(" + RowsUniform + ") - gl_FragCoord.y : gl_FragCoord.y, gl_FragCoord.zw)"
 )
 
-func (w *pipeWriter) emitVertex() []string {
+func (w *pipeWriter) writeVertex(out *strings.Builder) {
 	prev := w.opaqueLocals
 	w.opaqueLocals = w.vertexOpaque
-	lines := []string{"void main() {"}
-	lines = append(lines, w.emitBlock(w.p.VertexFunc.Block, w.p.VertexFunc.Block, 1, "vertex", nil)...)
-	lines = append(lines, "\t"+vertexExit)
-	lines = append(lines, "}", "")
+	out.WriteString("void main() {\n")
+	w.writeBlock(out, w.p.VertexFunc.Block, w.p.VertexFunc.Block, 1, "vertex", nil)
+	out.WriteString("\t" + vertexExit + "\n}\n\n")
 	w.opaqueLocals = prev
-	return lines
 }
 
-func (w *pipeWriter) emitFragment() []string {
+func (w *pipeWriter) writeFragment(out *strings.Builder) {
 	prev := w.opaqueLocals
 	w.opaqueLocals = w.fragmentOpaque
-	lines := []string{"void main() {"}
-	lines = append(lines, w.emitBlock(w.p.FragmentFunc.Block, w.p.FragmentFunc.Block, 1, "fragment", nil)...)
-	lines = append(lines, "}", "")
+	out.WriteString("void main() {\n")
+	w.writeBlock(out, w.p.FragmentFunc.Block, w.p.FragmentFunc.Block, 1, "fragment", nil)
+	out.WriteString("}\n\n")
 	w.opaqueLocals = prev
-	return lines
 }
 
-func (w *pipeWriter) emitCompute() []string {
+func (w *pipeWriter) writeCompute(out *strings.Builder) {
 	prev := w.opaqueLocals
 	w.opaqueLocals = w.computeOpaque
-	lines := []string{"void main() {"}
+	out.WriteString("void main() {\n")
 	if w.computeIntImmZero {
-		// Always 0u for any dispatched thread (gl_NumWorkGroups.x >= 1u),
-		// but opaque to GLSL compilers; avoids an NVIDIA Blackwell OpenGL
-		// compiler bug where integer reg+imm copy-propagation reads a
-		// clobbered subroutine return register across CAL boundaries.
-		lines = append(lines, "\tnsgo_zu = uint(gl_NumWorkGroups.x == 0u);")
+		out.WriteString("\tnsgo_zu = uint(gl_NumWorkGroups.x == 0u);\n")
 	}
-	lines = append(lines, w.zeroWorkgroups()...)
-	lines = append(lines, w.emitBlock(w.p.ComputeFunc.Block, w.p.ComputeFunc.Block, 1, "compute", nil)...)
-	lines = append(lines, "}", "")
+	for _, l := range w.zeroWorkgroups() {
+		out.WriteString(l)
+		out.WriteByte('\n')
+	}
+	w.writeBlock(out, w.p.ComputeFunc.Block, w.p.ComputeFunc.Block, 1, "compute", nil)
+	out.WriteString("}\n\n")
 	w.opaqueLocals = prev
-	return lines
 }
 
 // zeroWorkgroups zeroes the workgroup variables before the kernel body runs, as WGSL requires and OpenGL/GLES shared memory does not guarantee: top-level fixed arrays are distributed across the workgroup's invocations, scalar/struct variables are zeroed by invocation 0, and memoryBarrierShared() + barrier() make the zeros visible to every invocation.
@@ -1075,6 +1247,18 @@ func (w *pipeWriter) localType(top, b *shaderir.Block, idx int, stage string, fn
 }
 
 func findBlockLocalType(cur, target *shaderir.Block, idx int) (shaderir.Type, bool) {
+	if target != nil {
+		if rel := idx - target.LocalVarIndexOffset; rel >= 0 && rel < len(target.LocalVars) {
+			return target.LocalVars[rel], true
+		}
+		if cur == target {
+			return shaderir.Type{}, false
+		}
+	}
+	return findBlockLocalTypeSlow(cur, target, idx)
+}
+
+func findBlockLocalTypeSlow(cur, target *shaderir.Block, idx int) (shaderir.Type, bool) {
 	if cur == nil || !blockContains(cur, target) {
 		return shaderir.Type{}, false
 	}
@@ -1086,7 +1270,7 @@ func findBlockLocalType(cur, target *shaderir.Block, idx int) (shaderir.Type, bo
 	}
 	for _, s := range cur.Stmts {
 		for _, child := range s.Blocks {
-			if t, ok := findBlockLocalType(child, target, idx); ok {
+			if t, ok := findBlockLocalTypeSlow(child, target, idx); ok {
 				return t, true
 			}
 		}
@@ -1218,245 +1402,507 @@ func (w *pipeWriter) emitCopyTarget(indent, dst, src string, t shaderir.Type, de
 	}
 }
 
-func (w *pipeWriter) emitBlock(top, b *shaderir.Block, level int, stage string, fn *shaderir.Func) []string {
+func writeGLSLConstLit(out *strings.Builder, c shaderir.Const, unsigned bool) {
+	switch c.Kind() {
+	case shaderir.ConstBool:
+		if c.Bool() {
+			out.WriteString("true")
+		} else {
+			out.WriteString("false")
+		}
+	case shaderir.ConstInt:
+		var buf [24]byte
+		if unsigned {
+			// A loop steps a uint down by a negative constant, which wraps.
+			v, _ := c.Uint64()
+			out.Write(strconv.AppendUint(buf[:0], uint64(uint32(v)), 10))
+			out.WriteByte('u')
+		} else {
+			v, _ := c.Int64()
+			out.Write(strconv.AppendInt(buf[:0], v, 10))
+		}
+	case shaderir.ConstFloat:
+		f := c.Float64()
+		var buf [48]byte
+		b := strconv.AppendFloat(buf[:0], f, 'g', -1, 64)
+		out.Write(b)
+		hasDotOrExp := false
+		for _, ch := range b {
+			if ch == '.' || ch == 'e' || ch == 'E' {
+				hasDotOrExp = true
+				break
+			}
+		}
+		if !hasDotOrExp {
+			out.WriteString(".0")
+		}
+	default:
+		out.WriteByte('0')
+	}
+}
+
+func writeLines(out *strings.Builder, lines []string) {
+	for _, l := range lines {
+		out.WriteString(l)
+		out.WriteByte('\n')
+	}
+}
+
+func (w *pipeWriter) writeZeroExpr(out *strings.Builder, t shaderir.Type) {
+	switch t.Main {
+	case shaderir.Bool:
+		out.WriteString("false")
+	case shaderir.Int, shaderir.AtomicInt:
+		out.WriteByte('0')
+	case shaderir.Uint, shaderir.AtomicUint:
+		out.WriteString("0u")
+	case shaderir.Float:
+		out.WriteString("0.0")
+	case shaderir.Vec2:
+		out.WriteString("vec2(0.0)")
+	case shaderir.Vec3:
+		out.WriteString("vec3(0.0)")
+	case shaderir.Vec4:
+		out.WriteString("vec4(0.0)")
+	case shaderir.IVec2:
+		out.WriteString("ivec2(0)")
+	case shaderir.IVec3:
+		out.WriteString("ivec3(0)")
+	case shaderir.IVec4:
+		out.WriteString("ivec4(0)")
+	case shaderir.UVec2:
+		out.WriteString("uvec2(0u)")
+	case shaderir.UVec3:
+		out.WriteString("uvec3(0u)")
+	case shaderir.UVec4:
+		out.WriteString("uvec4(0u)")
+	case shaderir.Mat2, shaderir.Mat3, shaderir.Mat4,
+		shaderir.Mat2x3, shaderir.Mat2x4, shaderir.Mat3x2,
+		shaderir.Mat3x4, shaderir.Mat4x2, shaderir.Mat4x3:
+		out.WriteString(basicTypeString(t.Main))
+		out.WriteString("(0.0)")
+	case shaderir.Struct:
+		out.WriteString(w.structName(t))
+		out.WriteByte('(')
+		for i, f := range t.Sub {
+			if i > 0 {
+				out.WriteString(", ")
+			}
+			w.writeZeroExpr(out, f)
+		}
+		out.WriteByte(')')
+	case shaderir.Array:
+		out.WriteString(w.zeroExpr(t))
+	default:
+		out.WriteByte('0')
+	}
+}
+
+func (w *pipeWriter) writeBlock(out *strings.Builder, top, b *shaderir.Block, level int, stage string, fn *shaderir.Func) {
 	if b == nil {
-		return nil
+		return
 	}
 	indent := indentTabs(level)
-	lines := make([]string, 0, len(b.LocalVars)+len(b.Stmts))
 	for i, lt := range b.LocalVars {
 		if lt.Main != shaderir.None && !isHandleType(lt) {
-			lines = append(lines, w.emitInitLocal(indent, "l"+strconv.Itoa(b.LocalVarIndexOffset+i), lt, true)...)
+			if lt.Main == shaderir.Array || (lt.Main == shaderir.Struct && hasLargeArray(lt)) {
+				writeLines(out, w.emitInitLocal(indent, "l"+strconv.Itoa(b.LocalVarIndexOffset+i), lt, true))
+			} else {
+				out.WriteString(indent)
+				out.WriteString(w.precisePrefix(lt))
+				w.writeDeclVarPrefix(out, lt, "l", b.LocalVarIndexOffset+i)
+				out.WriteString(" = ")
+				w.writeZeroExpr(out, lt)
+				out.WriteString(";\n")
+			}
 		}
 	}
-	for _, s := range b.Stmts {
+	for si := range b.Stmts {
+		s := &b.Stmts[si]
 		switch s.Type {
 		case shaderir.ExprStmt:
 			if s.Exprs[0].Type == shaderir.Call && len(s.Exprs[0].Exprs) >= 4 && s.Exprs[0].Exprs[0].BuiltinFunc == shaderir.AtomicCompareExchangeWeak {
-				call := s.Exprs[0]
-				lines = append(lines, indent+"atomicCompSwap("+w.emitExpr(call.Exprs[1], stage)+", "+w.emitExpr(call.Exprs[2], stage)+", "+w.emitExpr(call.Exprs[3], stage)+");")
+				call := &s.Exprs[0]
+				out.WriteString(indent)
+				out.WriteString("atomicCompSwap(")
+				w.writeExpr(out, &call.Exprs[1], stage)
+				out.WriteString(", ")
+				w.writeExpr(out, &call.Exprs[2], stage)
+				out.WriteString(", ")
+				w.writeExpr(out, &call.Exprs[3], stage)
+				out.WriteString(");\n")
 				break
 			}
-			lines = append(lines, indent+w.emitExpr(s.Exprs[0], stage)+";")
+			out.WriteString(indent)
+			w.writeExpr(out, &s.Exprs[0], stage)
+			out.WriteString(";\n")
 		case shaderir.BlockStmt:
-			lines = append(lines, indent+"{")
-			lines = append(lines, w.emitBlock(top, s.Blocks[0], level+1, stage, fn)...)
-			lines = append(lines, indent+"}")
+			out.WriteString(indent)
+			out.WriteString("{\n")
+			w.writeBlock(out, top, s.Blocks[0], level+1, stage, fn)
+			out.WriteString(indent)
+			out.WriteString("}\n")
 		case shaderir.Assign:
-			if lhs := s.Exprs[0]; lhs.Type == shaderir.LocalVariable {
+			if lhs := &s.Exprs[0]; lhs.Type == shaderir.LocalVariable {
 				if lt := w.localType(top, b, lhs.Index, stage, fn); isHandleType(lt) {
-					// An opaque local alias is resolved where it is used.
 					break
 				}
 			}
 			if s.Exprs[1].Type == shaderir.Call && len(s.Exprs[1].Exprs) >= 4 && s.Exprs[1].Exprs[0].BuiltinFunc == shaderir.AtomicCompareExchangeWeak {
-				call := s.Exprs[1]
+				call := &s.Exprs[1]
 				scalar := shaderir.Int
 				scalarStr := "int"
-				if w.isAtomicUint(call) {
+				if w.isAtomicUint(*call) {
 					scalar = shaderir.Uint
 					scalarStr = "uint"
 				}
 				resName := w.typeStr(shaderir.AtomicCompareExchangeResultType(scalar))
-				lines = append(lines,
-					indent+"{",
-					indent+"\t"+scalarStr+" nsgo_cmp = "+w.emitExpr(call.Exprs[2], stage)+";",
-					indent+"\t"+scalarStr+" nsgo_orig = atomicCompSwap("+w.emitExpr(call.Exprs[1], stage)+", nsgo_cmp, "+w.emitExpr(call.Exprs[3], stage)+");",
-					indent+"\t"+w.emitExpr(s.Exprs[0], stage)+" = "+resName+"(nsgo_orig, nsgo_orig == nsgo_cmp);",
-					indent+"}",
-				)
+				out.WriteString(indent)
+				out.WriteString("{\n")
+				out.WriteString(indent)
+				out.WriteByte('\t')
+				out.WriteString(scalarStr)
+				out.WriteString(" nsgo_cmp = ")
+				w.writeExpr(out, &call.Exprs[2], stage)
+				out.WriteString(";\n")
+				out.WriteString(indent)
+				out.WriteByte('\t')
+				out.WriteString(scalarStr)
+				out.WriteString(" nsgo_orig = atomicCompSwap(")
+				w.writeExpr(out, &call.Exprs[1], stage)
+				out.WriteString(", nsgo_cmp, ")
+				w.writeExpr(out, &call.Exprs[3], stage)
+				out.WriteString(");\n")
+				out.WriteString(indent)
+				out.WriteByte('\t')
+				w.writeExpr(out, &s.Exprs[0], stage)
+				out.WriteString(" = ")
+				out.WriteString(resName)
+				out.WriteString("(nsgo_orig, nsgo_orig == nsgo_cmp);\n")
+				out.WriteString(indent)
+				out.WriteString("}\n")
 				break
 			}
-			// NVIDIA's GLSL compiler rejects assigning a whole struct or array directly to a
-			// dynamically indexed array element ("error C5025: lvalue in assignment too complex").
-			// Evaluate the index and RHS once, then copy leaf fields individually.
 			if lhs := s.Exprs[0]; lvalueHasIndex(lhs) {
 				if lt, ok := w.lvalueType(top, b, lhs, stage, fn); ok && (lt.Main == shaderir.Struct || lt.Main == shaderir.Array) {
 					rhs := w.emitExpr(s.Exprs[1], stage)
-					lines = append(lines, indent+"{")
+					out.WriteString(indent)
+					out.WriteString("{\n")
 					if lhs.Type == shaderir.Index {
-						lines = append(lines,
-							indent+"\tuint nsgo_idx = uint("+w.emitExpr(lhs.Exprs[1], stage)+");",
-							indent+"\t"+w.precisePrefix(lt)+w.declVar(lt, "nsgo_val")+" = "+rhs+";",
-						)
+						out.WriteString(indent)
+						out.WriteString("\tuint nsgo_idx = uint(")
+						w.writeExpr(out, &lhs.Exprs[1], stage)
+						out.WriteString(");\n")
+						out.WriteString(indent)
+						out.WriteByte('\t')
+						out.WriteString(w.precisePrefix(lt))
+						out.WriteString(w.declVar(lt, "nsgo_val"))
+						out.WriteString(" = ")
+						out.WriteString(rhs)
+						out.WriteString(";\n")
 						dst := "(" + w.emitExpr(lhs.Exprs[0], stage) + ")[nsgo_idx]"
-						lines = append(lines, w.emitCopyTarget(indent+"\t", dst, "nsgo_val", lt, 0)...)
+						writeLines(out, w.emitCopyTarget(indent+"\t", dst, "nsgo_val", lt, 0))
 					} else {
-						lines = append(lines, indent+"\t"+w.precisePrefix(lt)+w.declVar(lt, "nsgo_val")+" = "+rhs+";")
+						out.WriteString(indent)
+						out.WriteByte('\t')
+						out.WriteString(w.precisePrefix(lt))
+						out.WriteString(w.declVar(lt, "nsgo_val"))
+						out.WriteString(" = ")
+						out.WriteString(rhs)
+						out.WriteString(";\n")
 						dst := w.emitExpr(lhs, stage)
-						lines = append(lines, w.emitCopyTarget(indent+"\t", dst, "nsgo_val", lt, 0)...)
+						writeLines(out, w.emitCopyTarget(indent+"\t", dst, "nsgo_val", lt, 0))
 					}
-					lines = append(lines, indent+"}")
+					out.WriteString(indent)
+					out.WriteString("}\n")
 					break
 				}
 			}
-			lines = append(lines, indent+w.emitExpr(s.Exprs[0], stage)+" = "+w.emitExpr(s.Exprs[1], stage)+";")
+			out.WriteString(indent)
+			w.writeExpr(out, &s.Exprs[0], stage)
+			out.WriteString(" = ")
+			w.writeExpr(out, &s.Exprs[1], stage)
+			out.WriteString(";\n")
 		case shaderir.Init:
 			if t := w.localType(top, b, s.InitIndex, stage, fn); t.Main != shaderir.None && !isHandleType(t) {
-				lines = append(lines, w.emitInitLocal(indent, w.localName(stage, s.InitIndex), t, false)...)
+				if t.Main == shaderir.Array || (t.Main == shaderir.Struct && hasLargeArray(t)) {
+					writeLines(out, w.emitInitLocal(indent, w.localName(stage, s.InitIndex), t, false))
+				} else {
+					out.WriteString(indent)
+					w.writeLocalName(out, stage, s.InitIndex)
+					out.WriteString(" = ")
+					w.writeZeroExpr(out, t)
+					out.WriteString(";\n")
+				}
 			}
 		case shaderir.If:
-			lines = append(lines, indent+"if ("+w.emitExpr(s.Exprs[0], stage)+") {")
-			lines = append(lines, w.emitBlock(top, s.Blocks[0], level+1, stage, fn)...)
+			out.WriteString(indent)
+			out.WriteString("if (")
+			w.writeExpr(out, &s.Exprs[0], stage)
+			out.WriteString(") {\n")
+			w.writeBlock(out, top, s.Blocks[0], level+1, stage, fn)
 			if len(s.Blocks) > 1 {
-				lines = append(lines, indent+"} else {")
-				lines = append(lines, w.emitBlock(top, s.Blocks[1], level+1, stage, fn)...)
+				out.WriteString(indent)
+				out.WriteString("} else {\n")
+				w.writeBlock(out, top, s.Blocks[1], level+1, stage, fn)
 			}
-			lines = append(lines, indent+"}")
+			out.WriteString(indent)
+			out.WriteString("}\n")
 		case shaderir.For:
 			if s.IsForeverLoop() {
-				lines = append(lines, indent+"for (;;) {")
-				lines = append(lines, w.emitBlock(top, s.Blocks[0], level+1, stage, fn)...)
-				lines = append(lines, indent+"}")
+				out.WriteString(indent)
+				out.WriteString("for (;;) {\n")
+				w.writeBlock(out, top, s.Blocks[0], level+1, stage, fn)
+				out.WriteString(indent)
+				out.WriteString("}\n")
 				break
 			}
-			v := w.localName(stage, s.ForVarIndex)
-			var initStr, endStr string
+			out.WriteString(indent)
+			out.WriteString("for (")
+			out.WriteString(w.typeStr(s.ForVarType))
+			out.WriteByte(' ')
+			w.writeLocalName(out, stage, s.ForVarIndex)
+			out.WriteString(" = ")
 			if len(s.Exprs) >= 2 {
-				initStr = w.emitExpr(s.Exprs[0], stage)
-				endStr = w.emitExpr(s.Exprs[1], stage)
+				w.writeExpr(out, &s.Exprs[0], stage)
 			} else {
-				initStr = glslConstLit(s.ForInit, s.ForVarType.Main == shaderir.Uint)
-				endStr = glslConstLit(s.ForEnd, s.ForVarType.Main == shaderir.Uint)
+				writeGLSLConstLit(out, s.ForInit, s.ForVarType.Main == shaderir.Uint)
 			}
-			deltaStr := glslConstLit(s.ForDelta, s.ForVarType.Main == shaderir.Uint)
-			lines = append(lines, indent+"for ("+w.declVar(s.ForVarType, v)+" = "+initStr+"; "+v+" "+opString(s.ForOp)+" "+endStr+"; "+v+" += "+deltaStr+") {")
-			lines = append(lines, w.emitBlock(top, s.Blocks[0], level+1, stage, fn)...)
-			lines = append(lines, indent+"}")
+			out.WriteString("; ")
+			w.writeLocalName(out, stage, s.ForVarIndex)
+			out.WriteByte(' ')
+			out.WriteString(opString(s.ForOp))
+			out.WriteByte(' ')
+			if len(s.Exprs) >= 2 {
+				w.writeExpr(out, &s.Exprs[1], stage)
+			} else {
+				writeGLSLConstLit(out, s.ForEnd, s.ForVarType.Main == shaderir.Uint)
+			}
+			out.WriteString("; ")
+			w.writeLocalName(out, stage, s.ForVarIndex)
+			out.WriteString(" += ")
+			writeGLSLConstLit(out, s.ForDelta, s.ForVarType.Main == shaderir.Uint)
+			out.WriteString(") {\n")
+			w.writeBlock(out, top, s.Blocks[0], level+1, stage, fn)
+			out.WriteString(indent)
+			out.WriteString("}\n")
 		case shaderir.Continue:
-			lines = append(lines, indent+"continue;")
+			out.WriteString(indent)
+			out.WriteString("continue;\n")
 		case shaderir.Break:
-			lines = append(lines, indent+"break;")
+			out.WriteString(indent)
+			out.WriteString("break;\n")
 		case shaderir.Return:
 			switch stage {
 			case "vertex":
-				lines = append(lines, indent+vertexExit)
-				lines = append(lines, indent+"return;")
+				out.WriteString(indent)
+				out.WriteString(vertexExit + "\n")
+				out.WriteString(indent)
+				out.WriteString("return;\n")
 			case "fragment":
 				if len(s.Exprs) > 0 {
-					lines = append(lines, indent+"fragColor = "+w.emitExpr(s.Exprs[0], stage)+";")
+					out.WriteString(indent)
+					out.WriteString("fragColor = ")
+					w.writeExpr(out, &s.Exprs[0], stage)
+					out.WriteString(";\n")
 				}
-				lines = append(lines, indent+"return;")
+				out.WriteString(indent)
+				out.WriteString("return;\n")
 			default:
 				if len(s.Exprs) == 0 {
-					lines = append(lines, indent+"return;")
+					out.WriteString(indent)
+					out.WriteString("return;\n")
 				} else {
-					lines = append(lines, indent+"return "+w.emitExpr(s.Exprs[0], stage)+";")
+					out.WriteString(indent)
+					out.WriteString("return ")
+					w.writeExpr(out, &s.Exprs[0], stage)
+					out.WriteString(";\n")
 				}
 			}
 		case shaderir.Discard:
-			lines = append(lines, indent+"discard;")
+			out.WriteString(indent)
+			out.WriteString("discard;\n")
 		}
 	}
-	return lines
 }
 
 func (w *pipeWriter) emitExpr(e shaderir.Expr, stage string) string {
+	var sb strings.Builder
+	w.writeExpr(&sb, &e, stage)
+	return sb.String()
+}
+
+func (w *pipeWriter) writeExpr(out *strings.Builder, e *shaderir.Expr, stage string) {
 	switch e.Type {
 	case shaderir.NumberExpr:
-		return glslConstLit(e.Const, e.Unsigned)
+		writeGLSLConstLit(out, e.Const, e.Unsigned)
 	case shaderir.LocalVariable:
-		return w.localName(stage, e.Index)
+		w.writeLocalName(out, stage, e.Index)
 	case shaderir.BindingVariable:
-		return "B" + strconv.Itoa(e.Index)
+		out.WriteByte('B')
+		writeInt(out, e.Index)
 	case shaderir.PrivateVariable:
-		return "P" + strconv.Itoa(e.Index)
+		out.WriteByte('P')
+		writeInt(out, e.Index)
 	case shaderir.WorkgroupVariable:
-		return "W" + strconv.Itoa(e.Index)
+		out.WriteByte('W')
+		writeInt(out, e.Index)
 	case shaderir.BuiltinInput:
 		switch shaderir.StageBuiltin(e.Index) {
 		case shaderir.BuiltinVertexIndex:
 			if w.version == GLSLVersionES300 || w.version == GLSLVersionES310 {
-				// OpenGL ES 3.0 and WebGL 2 have no draw with a base vertex, so their backends add it to the vertex buffers' offsets, where gl_VertexID misses it.
 				w.usesDrawBase = true
-				return "(uint(gl_VertexID) + nsgo_base.x)"
+				out.WriteString("(uint(gl_VertexID) + nsgo_base.x)")
+				return
 			}
-			return "uint(gl_VertexID)"
+			out.WriteString("uint(gl_VertexID)")
 		case shaderir.BuiltinInstanceIndex:
 			w.usesDrawBase = true
-			return "(uint(gl_InstanceID) + nsgo_base.y)"
+			out.WriteString("(uint(gl_InstanceID) + nsgo_base.y)")
 		case shaderir.BuiltinFrontFacing:
-			return "gl_FrontFacing"
+			out.WriteString("gl_FrontFacing")
 		case shaderir.BuiltinPosition:
-			return fragmentPosition
+			out.WriteString(fragmentPosition)
 		case shaderir.BuiltinGlobalInvocationID:
-			return "gl_GlobalInvocationID"
+			out.WriteString("gl_GlobalInvocationID")
 		case shaderir.BuiltinLocalInvocationID:
-			return "gl_LocalInvocationID"
+			out.WriteString("gl_LocalInvocationID")
 		case shaderir.BuiltinWorkgroupID:
-			return "gl_WorkGroupID"
+			out.WriteString("gl_WorkGroupID")
 		case shaderir.BuiltinNumWorkgroups:
-			return "gl_NumWorkGroups"
+			out.WriteString("gl_NumWorkGroups")
 		case shaderir.BuiltinLocalInvocationIndex:
-			return "gl_LocalInvocationIndex"
+			out.WriteString("gl_LocalInvocationIndex")
 		}
 	case shaderir.StructConstruct:
 		if len(e.Exprs) == 0 {
-			// WGSL's T() is T's zero value; a GLSL constructor takes every member.
-			return w.zeroExpr(*e.StructType)
+			w.writeZeroExpr(out, *e.StructType)
+			return
 		}
-		name := w.typeStr(*e.StructType)
-		args := make([]string, len(e.Exprs))
-		for i, a := range e.Exprs {
-			args[i] = w.emitExpr(a, stage)
+		out.WriteString(w.typeStr(*e.StructType))
+		out.WriteByte('(')
+		for i := range e.Exprs {
+			if i > 0 {
+				out.WriteString(", ")
+			}
+			w.writeExpr(out, &e.Exprs[i], stage)
 		}
-		return name + "(" + strings.Join(args, ", ") + ")"
+		out.WriteByte(')')
 	case shaderir.Unary:
-		return "(" + opString(e.Op) + w.emitExpr(e.Exprs[0], stage) + ")"
+		out.WriteByte('(')
+		out.WriteString(opString(e.Op))
+		w.writeExpr(out, &e.Exprs[0], stage)
+		out.WriteByte(')')
 	case shaderir.Binary:
 		if w.computeIntImmZero && (e.Op == shaderir.Add || e.Op == shaderir.Sub) {
-			lhs, rhs := e.Exprs[0], e.Exprs[1]
-			lhsInt := lhs.Type == shaderir.NumberExpr && lhs.Const.Kind() == constant.Int
-			rhsInt := rhs.Type == shaderir.NumberExpr && rhs.Const.Kind() == constant.Int
+			lhs, rhs := &e.Exprs[0], &e.Exprs[1]
+			lhsInt := lhs.Type == shaderir.NumberExpr && lhs.Const.Kind() == shaderir.ConstInt
+			rhsInt := rhs.Type == shaderir.NumberExpr && rhs.Const.Kind() == shaderir.ConstInt
 			if lhsInt != rhsInt {
 				if rhsInt {
 					z := "int(nsgo_zu)"
 					if rhs.Unsigned {
 						z = "nsgo_zu"
 					}
-					return "(" + w.emitExpr(lhs, stage) + " " + opString(e.Op) + " (" + w.emitExpr(rhs, stage) + " + " + z + "))"
+					out.WriteByte('(')
+					w.writeExpr(out, lhs, stage)
+					out.WriteByte(' ')
+					out.WriteString(opString(e.Op))
+					out.WriteString(" (")
+					w.writeExpr(out, rhs, stage)
+					out.WriteString(" + ")
+					out.WriteString(z)
+					out.WriteString("))")
+					return
 				}
 				z := "int(nsgo_zu)"
 				if lhs.Unsigned {
 					z = "nsgo_zu"
 				}
-				return "((" + w.emitExpr(lhs, stage) + " + " + z + ") " + opString(e.Op) + " " + w.emitExpr(rhs, stage) + ")"
+				out.WriteString("((")
+				w.writeExpr(out, lhs, stage)
+				out.WriteString(" + ")
+				out.WriteString(z)
+				out.WriteString(") ")
+				out.WriteString(opString(e.Op))
+				out.WriteByte(' ')
+				w.writeExpr(out, rhs, stage)
+				out.WriteByte(')')
+				return
 			}
 		}
-		return "(" + w.emitExpr(e.Exprs[0], stage) + " " + opString(e.Op) + " " + w.emitExpr(e.Exprs[1], stage) + ")"
+		out.WriteByte('(')
+		w.writeExpr(out, &e.Exprs[0], stage)
+		out.WriteByte(' ')
+		out.WriteString(opString(e.Op))
+		out.WriteByte(' ')
+		w.writeExpr(out, &e.Exprs[1], stage)
+		out.WriteByte(')')
 	case shaderir.Selection:
-		return "((" + w.emitExpr(e.Exprs[0], stage) + ") ? (" + w.emitExpr(e.Exprs[1], stage) + ") : (" + w.emitExpr(e.Exprs[2], stage) + "))"
+		out.WriteString("((")
+		w.writeExpr(out, &e.Exprs[0], stage)
+		out.WriteString(") ? (")
+		w.writeExpr(out, &e.Exprs[1], stage)
+		out.WriteString(") : (")
+		w.writeExpr(out, &e.Exprs[2], stage)
+		out.WriteString("))")
 	case shaderir.FieldSelector:
-		base := w.emitExpr(e.Exprs[0], stage)
-		switch m := e.Exprs[1]; m.Type {
+		out.WriteByte('(')
+		w.writeExpr(out, &e.Exprs[0], stage)
+		switch m := &e.Exprs[1]; m.Type {
 		case shaderir.SwizzlingExpr:
-			return "(" + base + ")." + m.Swizzling
+			out.WriteString(").")
+			out.WriteString(m.Swizzling)
 		case shaderir.StructMember:
-			return "(" + base + ").M" + strconv.Itoa(m.Index)
+			out.WriteString(").M")
+			writeInt(out, m.Index)
+		default:
+			out.WriteByte(')')
 		}
 	case shaderir.Index:
-		return "(" + w.emitExpr(e.Exprs[0], stage) + ")[" + w.emitExpr(e.Exprs[1], stage) + "]"
+		out.WriteByte('(')
+		w.writeExpr(out, &e.Exprs[0], stage)
+		out.WriteString(")[")
+		w.writeExpr(out, &e.Exprs[1], stage)
+		out.WriteByte(']')
 	case shaderir.Call:
-		callee := e.Exprs[0]
+		callee := &e.Exprs[0]
 		if callee.Type == shaderir.FunctionExpr {
 			fn := w.funcByIndex(callee.Index)
 			if fn != nil && w.funcHasHandleParams(fn) {
 				var bindings []int
-				var args []string
 				for i, pt := range fn.InParams {
 					if isHandleType(pt) {
 						bindings = append(bindings, w.handleIndex(e.Exprs[i+1]))
+					}
+				}
+				out.WriteString(specializedFuncName(callee.Index, bindings))
+				out.WriteByte('(')
+				first := true
+				for i, pt := range fn.InParams {
+					if isHandleType(pt) {
 						continue
 					}
-					args = append(args, w.emitExpr(e.Exprs[i+1], stage))
+					if !first {
+						out.WriteString(", ")
+					}
+					first = false
+					w.writeExpr(out, &e.Exprs[i+1], stage)
 				}
-				return specializedFuncName(callee.Index, bindings) + "(" + strings.Join(args, ", ") + ")"
+				out.WriteByte(')')
+				return
 			}
-			args := make([]string, len(e.Exprs)-1)
-			for i, a := range e.Exprs[1:] {
-				args[i] = w.emitExpr(a, stage)
+			out.WriteByte('F')
+			writeInt(out, callee.Index)
+			out.WriteByte('(')
+			for i := 1; i < len(e.Exprs); i++ {
+				if i > 1 {
+					out.WriteString(", ")
+				}
+				w.writeExpr(out, &e.Exprs[i], stage)
 			}
-			return "F" + strconv.Itoa(callee.Index) + "(" + strings.Join(args, ", ") + ")"
+			out.WriteByte(')')
+			return
 		}
 		switch callee.BuiltinFunc {
 		case shaderir.TextureSample:
@@ -1464,154 +1910,372 @@ func (w *pipeWriter) emitExpr(e shaderir.Expr, stage string) string {
 			sampIdx := w.handleIndex(e.Exprs[2])
 			comb := w.registerSamplerPair(texIdx, sampIdx, false)
 			if w.texType(texIdx) == shaderir.Texture2DArray && len(e.Exprs) >= 5 {
-				return fmt.Sprintf("texture(%s, vec3(%s, float(%s)))", comb, w.emitExpr(e.Exprs[3], stage), w.emitExpr(e.Exprs[4], stage))
+				out.WriteString("texture(")
+				out.WriteString(comb)
+				out.WriteString(", vec3(")
+				w.writeExpr(out, &e.Exprs[3], stage)
+				out.WriteString(", float(")
+				w.writeExpr(out, &e.Exprs[4], stage)
+				out.WriteString(")))")
+				return
 			}
 			suffix := ""
 			if texIdx >= 0 && texIdx < len(w.p.Bindings) && w.p.Bindings[texIdx].Type.Main == shaderir.TextureDepth2D {
 				suffix = ".r"
 			}
 			if len(e.Exprs) >= 5 {
-				return fmt.Sprintf("textureOffset(%s, %s, %s)%s", comb, w.emitExpr(e.Exprs[3], stage), w.emitExpr(e.Exprs[4], stage), suffix)
+				out.WriteString("textureOffset(")
+				out.WriteString(comb)
+				out.WriteString(", ")
+				w.writeExpr(out, &e.Exprs[3], stage)
+				out.WriteString(", ")
+				w.writeExpr(out, &e.Exprs[4], stage)
+				out.WriteByte(')')
+				out.WriteString(suffix)
+				return
 			}
-			return fmt.Sprintf("texture(%s, %s)%s", comb, w.emitExpr(e.Exprs[3], stage), suffix)
+			out.WriteString("texture(")
+			out.WriteString(comb)
+			out.WriteString(", ")
+			w.writeExpr(out, &e.Exprs[3], stage)
+			out.WriteByte(')')
+			out.WriteString(suffix)
 		case shaderir.TextureSampleLevel:
 			texIdx := w.handleIndex(e.Exprs[1])
 			comb := w.registerSamplerPair(texIdx, w.handleIndex(e.Exprs[2]), false)
 			if w.texType(texIdx) == shaderir.Texture2DArray && len(e.Exprs) >= 6 {
-				return fmt.Sprintf("textureLod(%s, vec3(%s, float(%s)), %s)", comb, w.emitExpr(e.Exprs[3], stage), w.emitExpr(e.Exprs[4], stage), w.emitExpr(e.Exprs[5], stage))
+				out.WriteString("textureLod(")
+				out.WriteString(comb)
+				out.WriteString(", vec3(")
+				w.writeExpr(out, &e.Exprs[3], stage)
+				out.WriteString(", float(")
+				w.writeExpr(out, &e.Exprs[4], stage)
+				out.WriteString(")), ")
+				w.writeExpr(out, &e.Exprs[5], stage)
+				out.WriteByte(')')
+				return
 			}
-			lod := w.emitExpr(e.Exprs[4], stage)
-			suffix := ""
-			if texIdx >= 0 && texIdx < len(w.p.Bindings) && w.p.Bindings[texIdx].Type.Main == shaderir.TextureDepth2D {
-				lod = fmt.Sprintf("float(%s)", lod)
-				suffix = ".r"
+			isDepth := texIdx >= 0 && texIdx < len(w.p.Bindings) && w.p.Bindings[texIdx].Type.Main == shaderir.TextureDepth2D
+			if len(e.Exprs) >= 6 {
+				out.WriteString("textureLodOffset(")
+			} else {
+				out.WriteString("textureLod(")
+			}
+			out.WriteString(comb)
+			out.WriteString(", ")
+			w.writeExpr(out, &e.Exprs[3], stage)
+			out.WriteString(", ")
+			if isDepth {
+				out.WriteString("float(")
+				w.writeExpr(out, &e.Exprs[4], stage)
+				out.WriteByte(')')
+			} else {
+				w.writeExpr(out, &e.Exprs[4], stage)
 			}
 			if len(e.Exprs) >= 6 {
-				return fmt.Sprintf("textureLodOffset(%s, %s, %s, %s)%s", comb, w.emitExpr(e.Exprs[3], stage), lod, w.emitExpr(e.Exprs[5], stage), suffix)
+				out.WriteString(", ")
+				w.writeExpr(out, &e.Exprs[5], stage)
 			}
-			return fmt.Sprintf("textureLod(%s, %s, %s)%s", comb, w.emitExpr(e.Exprs[3], stage), lod, suffix)
+			out.WriteByte(')')
+			if isDepth {
+				out.WriteString(".r")
+			}
 		case shaderir.TextureSampleBias:
 			texIdx := w.handleIndex(e.Exprs[1])
 			comb := w.registerSamplerPair(texIdx, w.handleIndex(e.Exprs[2]), false)
 			if w.texType(texIdx) == shaderir.Texture2DArray && len(e.Exprs) >= 6 {
-				return fmt.Sprintf("texture(%s, vec3(%s, float(%s)), %s)", comb, w.emitExpr(e.Exprs[3], stage), w.emitExpr(e.Exprs[4], stage), w.emitExpr(e.Exprs[5], stage))
+				out.WriteString("texture(")
+				out.WriteString(comb)
+				out.WriteString(", vec3(")
+				w.writeExpr(out, &e.Exprs[3], stage)
+				out.WriteString(", float(")
+				w.writeExpr(out, &e.Exprs[4], stage)
+				out.WriteString(")), ")
+				w.writeExpr(out, &e.Exprs[5], stage)
+				out.WriteByte(')')
+				return
 			}
 			if len(e.Exprs) >= 6 {
-				return fmt.Sprintf("textureOffset(%s, %s, %s, %s)", comb, w.emitExpr(e.Exprs[3], stage), w.emitExpr(e.Exprs[5], stage), w.emitExpr(e.Exprs[4], stage))
+				out.WriteString("textureOffset(")
+				out.WriteString(comb)
+				out.WriteString(", ")
+				w.writeExpr(out, &e.Exprs[3], stage)
+				out.WriteString(", ")
+				w.writeExpr(out, &e.Exprs[5], stage)
+				out.WriteString(", ")
+				w.writeExpr(out, &e.Exprs[4], stage)
+				out.WriteByte(')')
+				return
 			}
-			return fmt.Sprintf("texture(%s, %s, %s)", comb, w.emitExpr(e.Exprs[3], stage), w.emitExpr(e.Exprs[4], stage))
+			out.WriteString("texture(")
+			out.WriteString(comb)
+			out.WriteString(", ")
+			w.writeExpr(out, &e.Exprs[3], stage)
+			out.WriteString(", ")
+			w.writeExpr(out, &e.Exprs[4], stage)
+			out.WriteByte(')')
 		case shaderir.TextureSampleGrad:
 			texIdx := w.handleIndex(e.Exprs[1])
 			comb := w.registerSamplerPair(texIdx, w.handleIndex(e.Exprs[2]), false)
 			if w.texType(texIdx) == shaderir.Texture2DArray && len(e.Exprs) >= 7 {
-				return fmt.Sprintf("textureGrad(%s, vec3(%s, float(%s)), %s, %s)", comb, w.emitExpr(e.Exprs[3], stage), w.emitExpr(e.Exprs[4], stage), w.emitExpr(e.Exprs[5], stage), w.emitExpr(e.Exprs[6], stage))
+				out.WriteString("textureGrad(")
+				out.WriteString(comb)
+				out.WriteString(", vec3(")
+				w.writeExpr(out, &e.Exprs[3], stage)
+				out.WriteString(", float(")
+				w.writeExpr(out, &e.Exprs[4], stage)
+				out.WriteString(")), ")
+				w.writeExpr(out, &e.Exprs[5], stage)
+				out.WriteString(", ")
+				w.writeExpr(out, &e.Exprs[6], stage)
+				out.WriteByte(')')
+				return
 			}
 			if len(e.Exprs) >= 7 {
-				return fmt.Sprintf("textureGradOffset(%s, %s, %s, %s, %s)", comb, w.emitExpr(e.Exprs[3], stage), w.emitExpr(e.Exprs[4], stage), w.emitExpr(e.Exprs[5], stage), w.emitExpr(e.Exprs[6], stage))
+				out.WriteString("textureGradOffset(")
+			} else {
+				out.WriteString("textureGrad(")
 			}
-			return fmt.Sprintf("textureGrad(%s, %s, %s, %s)", comb, w.emitExpr(e.Exprs[3], stage), w.emitExpr(e.Exprs[4], stage), w.emitExpr(e.Exprs[5], stage))
+			out.WriteString(comb)
+			out.WriteString(", ")
+			w.writeExpr(out, &e.Exprs[3], stage)
+			out.WriteString(", ")
+			w.writeExpr(out, &e.Exprs[4], stage)
+			out.WriteString(", ")
+			w.writeExpr(out, &e.Exprs[5], stage)
+			if len(e.Exprs) >= 7 {
+				out.WriteString(", ")
+				w.writeExpr(out, &e.Exprs[6], stage)
+			}
+			out.WriteByte(')')
 		case shaderir.TextureSampleCompare:
 			comb := w.registerSamplerPair(w.handleIndex(e.Exprs[1]), w.handleIndex(e.Exprs[2]), true)
 			if len(e.Exprs) >= 6 {
-				return fmt.Sprintf("textureOffset(%s, vec3(%s, %s), %s)", comb, w.emitExpr(e.Exprs[3], stage), w.emitExpr(e.Exprs[4], stage), w.emitExpr(e.Exprs[5], stage))
+				out.WriteString("textureOffset(")
+			} else {
+				out.WriteString("texture(")
 			}
-			return fmt.Sprintf("texture(%s, vec3(%s, %s))", comb, w.emitExpr(e.Exprs[3], stage), w.emitExpr(e.Exprs[4], stage))
+			out.WriteString(comb)
+			out.WriteString(", vec3(")
+			w.writeExpr(out, &e.Exprs[3], stage)
+			out.WriteString(", ")
+			w.writeExpr(out, &e.Exprs[4], stage)
+			out.WriteByte(')')
+			if len(e.Exprs) >= 6 {
+				out.WriteString(", ")
+				w.writeExpr(out, &e.Exprs[5], stage)
+			}
+			out.WriteByte(')')
 		case shaderir.TextureSampleCompareLevel:
 			comb := w.registerSamplerPair(w.handleIndex(e.Exprs[1]), w.handleIndex(e.Exprs[2]), true)
 			if len(e.Exprs) >= 6 {
-				return fmt.Sprintf("textureGradOffset(%s, vec3(%s, %s), vec2(0.0), vec2(0.0), %s)", comb, w.emitExpr(e.Exprs[3], stage), w.emitExpr(e.Exprs[4], stage), w.emitExpr(e.Exprs[5], stage))
+				out.WriteString("textureGradOffset(")
+			} else {
+				out.WriteString("textureGrad(")
 			}
-			return fmt.Sprintf("textureGrad(%s, vec3(%s, %s), vec2(0.0), vec2(0.0))", comb, w.emitExpr(e.Exprs[3], stage), w.emitExpr(e.Exprs[4], stage))
+			out.WriteString(comb)
+			out.WriteString(", vec3(")
+			w.writeExpr(out, &e.Exprs[3], stage)
+			out.WriteString(", ")
+			w.writeExpr(out, &e.Exprs[4], stage)
+			out.WriteString("), vec2(0.0), vec2(0.0)")
+			if len(e.Exprs) >= 6 {
+				out.WriteString(", ")
+				w.writeExpr(out, &e.Exprs[5], stage)
+			}
+			out.WriteByte(')')
 		case shaderir.TextureLoad:
 			texIdx := w.handleIndex(e.Exprs[1])
 			if texIdx >= 0 && texIdx < len(w.p.Bindings) && w.p.Bindings[texIdx].Kind == shaderir.BindingStorageTexture {
-				return fmt.Sprintf("imageLoad(B%d, %s(%s))", texIdx, w.storageCoordType(texIdx), w.emitExpr(e.Exprs[2], stage))
+				out.WriteString("imageLoad(B")
+				writeInt(out, texIdx)
+				out.WriteString(", ")
+				out.WriteString(w.storageCoordType(texIdx))
+				out.WriteByte('(')
+				w.writeExpr(out, &e.Exprs[2], stage)
+				out.WriteString("))")
+				return
 			}
 			comb := w.registerSamplerPair(texIdx, -1, false)
+			out.WriteString("texelFetch(")
+			out.WriteString(comb)
 			if w.texType(texIdx) == shaderir.Texture2DArray && len(e.Exprs) >= 5 {
-				return fmt.Sprintf("texelFetch(%s, ivec3(%s, int(%s)), int(%s))", comb, w.emitExpr(e.Exprs[2], stage), w.emitExpr(e.Exprs[3], stage), w.emitExpr(e.Exprs[4], stage))
+				out.WriteString(", ivec3(")
+				w.writeExpr(out, &e.Exprs[2], stage)
+				out.WriteString(", int(")
+				w.writeExpr(out, &e.Exprs[3], stage)
+				out.WriteString(")), int(")
+				w.writeExpr(out, &e.Exprs[4], stage)
+				out.WriteString("))")
+				return
 			}
 			if w.texType(texIdx) == shaderir.Texture3D {
-				return fmt.Sprintf("texelFetch(%s, ivec3(%s), int(%s))", comb, w.emitExpr(e.Exprs[2], stage), w.emitExpr(e.Exprs[3], stage))
+				out.WriteString(", ivec3(")
+			} else {
+				out.WriteString(", ivec2(")
 			}
+			w.writeExpr(out, &e.Exprs[2], stage)
+			out.WriteString("), int(")
+			w.writeExpr(out, &e.Exprs[3], stage)
+			out.WriteString("))")
 			if texIdx >= 0 && texIdx < len(w.p.Bindings) && w.p.Bindings[texIdx].Type.Main == shaderir.TextureDepth2D {
-				return fmt.Sprintf("texelFetch(%s, ivec2(%s), int(%s)).r", comb, w.emitExpr(e.Exprs[2], stage), w.emitExpr(e.Exprs[3], stage))
+				out.WriteString(".r")
 			}
-			return fmt.Sprintf("texelFetch(%s, ivec2(%s), int(%s))", comb, w.emitExpr(e.Exprs[2], stage), w.emitExpr(e.Exprs[3], stage))
 		case shaderir.TextureDimensions:
 			texIdx := w.handleIndex(e.Exprs[1])
 			if texIdx >= 0 && texIdx < len(w.p.Bindings) && w.p.Bindings[texIdx].Kind == shaderir.BindingStorageTexture {
 				if w.p.Bindings[texIdx].Type.Main == shaderir.TextureStorage3D {
-					return fmt.Sprintf("uvec3(imageSize(B%d))", texIdx)
+					out.WriteString("uvec3(imageSize(B")
+				} else {
+					out.WriteString("uvec2(imageSize(B")
 				}
-				return fmt.Sprintf("uvec2(imageSize(B%d))", texIdx)
+				writeInt(out, texIdx)
+				out.WriteString("))")
+				return
 			}
 			comb := w.registerSamplerPair(texIdx, -1, false)
-			lod := "0"
-			if len(e.Exprs) >= 3 {
-				lod = fmt.Sprintf("int(%s)", w.emitExpr(e.Exprs[2], stage))
+			writeLod := func() {
+				if len(e.Exprs) >= 3 {
+					out.WriteString("int(")
+					w.writeExpr(out, &e.Exprs[2], stage)
+					out.WriteByte(')')
+				} else {
+					out.WriteByte('0')
+				}
 			}
 			switch w.texType(texIdx) {
 			case shaderir.Texture3D:
-				return fmt.Sprintf("uvec3(textureSize(%s, %s))", comb, lod)
+				out.WriteString("uvec3(textureSize(")
+				out.WriteString(comb)
+				out.WriteString(", ")
+				writeLod()
+				out.WriteString("))")
 			case shaderir.Texture2DArray:
-				return fmt.Sprintf("uvec2(textureSize(%s, %s).xy)", comb, lod)
+				out.WriteString("uvec2(textureSize(")
+				out.WriteString(comb)
+				out.WriteString(", ")
+				writeLod()
+				out.WriteString(").xy)")
 			case shaderir.TextureMultisampled2D:
-				return fmt.Sprintf("uvec2(textureSize(%s))", comb)
+				out.WriteString("uvec2(textureSize(")
+				out.WriteString(comb)
+				out.WriteString("))")
 			default:
-				return fmt.Sprintf("uvec2(textureSize(%s, %s))", comb, lod)
+				out.WriteString("uvec2(textureSize(")
+				out.WriteString(comb)
+				out.WriteString(", ")
+				writeLod()
+				out.WriteString("))")
 			}
 		case shaderir.TextureStore:
 			texIdx := w.handleIndex(e.Exprs[1])
-			return fmt.Sprintf("imageStore(B%d, %s(%s), %s)", texIdx, w.storageCoordType(texIdx), w.emitExpr(e.Exprs[2], stage), w.emitExpr(e.Exprs[3], stage))
+			out.WriteString("imageStore(B")
+			writeInt(out, texIdx)
+			out.WriteString(", ")
+			out.WriteString(w.storageCoordType(texIdx))
+			out.WriteByte('(')
+			w.writeExpr(out, &e.Exprs[2], stage)
+			out.WriteString("), ")
+			w.writeExpr(out, &e.Exprs[3], stage)
+			out.WriteByte(')')
 		case shaderir.ArrayLength:
-			return fmt.Sprintf("uint((%s).length())", w.emitExpr(e.Exprs[1], stage))
+			out.WriteString("uint((")
+			w.writeExpr(out, &e.Exprs[1], stage)
+			out.WriteString(").length())")
 		case shaderir.WorkgroupBarrier:
-			return "memoryBarrierShared(); barrier()"
+			out.WriteString("memoryBarrierShared(); barrier()")
 		case shaderir.StorageBarrier:
-			return "memoryBarrierBuffer(); barrier()"
+			out.WriteString("memoryBarrierBuffer(); barrier()")
 		case shaderir.AtomicLoad:
-			zero := "0"
-			if w.isAtomicUint(e) {
-				zero = "0u"
+			out.WriteString("atomicOr(")
+			w.writeExpr(out, &e.Exprs[1], stage)
+			if w.isAtomicUint(*e) {
+				out.WriteString(", 0u)")
+			} else {
+				out.WriteString(", 0)")
 			}
-			return fmt.Sprintf("atomicOr(%s, %s)", w.emitExpr(e.Exprs[1], stage), zero)
 		case shaderir.AtomicStore:
-			return fmt.Sprintf("atomicExchange(%s, %s)", w.emitExpr(e.Exprs[1], stage), w.emitExpr(e.Exprs[2], stage))
+			out.WriteString("atomicExchange(")
+			w.writeExpr(out, &e.Exprs[1], stage)
+			out.WriteString(", ")
+			w.writeExpr(out, &e.Exprs[2], stage)
+			out.WriteByte(')')
 		case shaderir.AtomicAdd:
-			return fmt.Sprintf("atomicAdd(%s, %s)", w.emitExpr(e.Exprs[1], stage), w.emitExpr(e.Exprs[2], stage))
+			out.WriteString("atomicAdd(")
+			w.writeExpr(out, &e.Exprs[1], stage)
+			out.WriteString(", ")
+			w.writeExpr(out, &e.Exprs[2], stage)
+			out.WriteByte(')')
 		case shaderir.AtomicSub:
-			val := w.emitExpr(e.Exprs[2], stage)
-			if w.isAtomicUint(e) {
-				return fmt.Sprintf("atomicAdd(%s, (0u - (%s)))", w.emitExpr(e.Exprs[1], stage), val)
+			out.WriteString("atomicAdd(")
+			w.writeExpr(out, &e.Exprs[1], stage)
+			if w.isAtomicUint(*e) {
+				out.WriteString(", (0u - (")
+				w.writeExpr(out, &e.Exprs[2], stage)
+				out.WriteString(")))")
+			} else {
+				out.WriteString(", -(")
+				w.writeExpr(out, &e.Exprs[2], stage)
+				out.WriteString("))")
 			}
-			return fmt.Sprintf("atomicAdd(%s, -(%s))", w.emitExpr(e.Exprs[1], stage), val)
 		case shaderir.AtomicMax:
-			return fmt.Sprintf("atomicMax(%s, %s)", w.emitExpr(e.Exprs[1], stage), w.emitExpr(e.Exprs[2], stage))
+			out.WriteString("atomicMax(")
+			w.writeExpr(out, &e.Exprs[1], stage)
+			out.WriteString(", ")
+			w.writeExpr(out, &e.Exprs[2], stage)
+			out.WriteByte(')')
 		case shaderir.AtomicMin:
-			return fmt.Sprintf("atomicMin(%s, %s)", w.emitExpr(e.Exprs[1], stage), w.emitExpr(e.Exprs[2], stage))
+			out.WriteString("atomicMin(")
+			w.writeExpr(out, &e.Exprs[1], stage)
+			out.WriteString(", ")
+			w.writeExpr(out, &e.Exprs[2], stage)
+			out.WriteByte(')')
 		case shaderir.AtomicAnd:
-			return fmt.Sprintf("atomicAnd(%s, %s)", w.emitExpr(e.Exprs[1], stage), w.emitExpr(e.Exprs[2], stage))
+			out.WriteString("atomicAnd(")
+			w.writeExpr(out, &e.Exprs[1], stage)
+			out.WriteString(", ")
+			w.writeExpr(out, &e.Exprs[2], stage)
+			out.WriteByte(')')
 		case shaderir.AtomicOr:
-			return fmt.Sprintf("atomicOr(%s, %s)", w.emitExpr(e.Exprs[1], stage), w.emitExpr(e.Exprs[2], stage))
+			out.WriteString("atomicOr(")
+			w.writeExpr(out, &e.Exprs[1], stage)
+			out.WriteString(", ")
+			w.writeExpr(out, &e.Exprs[2], stage)
+			out.WriteByte(')')
 		case shaderir.AtomicXor:
-			return fmt.Sprintf("atomicXor(%s, %s)", w.emitExpr(e.Exprs[1], stage), w.emitExpr(e.Exprs[2], stage))
+			out.WriteString("atomicXor(")
+			w.writeExpr(out, &e.Exprs[1], stage)
+			out.WriteString(", ")
+			w.writeExpr(out, &e.Exprs[2], stage)
+			out.WriteByte(')')
 		case shaderir.AtomicExchange:
-			return fmt.Sprintf("atomicExchange(%s, %s)", w.emitExpr(e.Exprs[1], stage), w.emitExpr(e.Exprs[2], stage))
+			out.WriteString("atomicExchange(")
+			w.writeExpr(out, &e.Exprs[1], stage)
+			out.WriteString(", ")
+			w.writeExpr(out, &e.Exprs[2], stage)
+			out.WriteByte(')')
 		default:
-			args := make([]string, len(e.Exprs)-1)
-			for i, a := range e.Exprs[1:] {
-				args[i] = w.emitExpr(a, stage)
-			}
 			var cc compileContext
-			if callee.BuiltinFunc == shaderir.Dfdy || callee.BuiltinFunc == shaderir.DfdyCoarse || callee.BuiltinFunc == shaderir.DfdyFine {
-				// The window's y counts up, whereas WGSL's counts down, unless the vertex stage mirrored it.
-				return "(" + cc.builtinFuncString(callee.BuiltinFunc) + "(" + strings.Join(args, ", ") + ") * (" + RowsUniform + " < 0 ? 1.0 : -1.0))"
+			isDfdy := callee.BuiltinFunc == shaderir.Dfdy || callee.BuiltinFunc == shaderir.DfdyCoarse || callee.BuiltinFunc == shaderir.DfdyFine
+			if isDfdy {
+				out.WriteByte('(')
 			}
-			return cc.builtinFuncString(callee.BuiltinFunc) + "(" + strings.Join(args, ", ") + ")"
+			out.WriteString(cc.builtinFuncString(callee.BuiltinFunc))
+			out.WriteByte('(')
+			for i := 1; i < len(e.Exprs); i++ {
+				if i > 1 {
+					out.WriteString(", ")
+				}
+				w.writeExpr(out, &e.Exprs[i], stage)
+			}
+			out.WriteByte(')')
+			if isDfdy {
+				out.WriteString(" * (" + RowsUniform + " < 0 ? 1.0 : -1.0))")
+			}
 		}
+	default:
+		out.WriteByte('0')
 	}
-	return "0"
 }
 
 func (w *pipeWriter) isAtomicUint(call shaderir.Expr) bool {
@@ -1650,22 +2314,22 @@ func (w *pipeWriter) storageExprType(e shaderir.Expr) shaderir.Type {
 	return shaderir.Type{}
 }
 
-func glslConstLit(c constant.Value, unsigned bool) string {
+func glslConstLit(c shaderir.Const, unsigned bool) string {
 	switch c.Kind() {
-	case constant.Bool:
-		if constant.BoolVal(c) {
+	case shaderir.ConstBool:
+		if c.Bool() {
 			return "true"
 		}
 		return "false"
-	case constant.Int:
+	case shaderir.ConstInt:
 		if unsigned {
-			v, _ := constant.Uint64Val(c)
+			v, _ := c.Uint64()
 			return strconv.FormatUint(v, 10) + "u"
 		}
-		v, _ := constant.Int64Val(c)
+		v, _ := c.Int64()
 		return strconv.FormatInt(v, 10)
-	case constant.Float:
-		f, _ := constant.Float64Val(c)
+	case shaderir.ConstFloat:
+		f := c.Float64()
 		s := strconv.FormatFloat(f, 'g', -1, 64)
 		if !strings.ContainsAny(s, ".eE") {
 			s += ".0"

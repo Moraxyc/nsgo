@@ -178,3 +178,171 @@ func TestDialogFromAMenuAboveAModalGivesTheFocusBack(t *testing.T) {
 	app.WaitForGone("id:dialog", 5*time.Second)
 	expectFocused(t, app, "the dialog closed", "more")
 }
+
+// TestMenuKeyboardFocusMarksCurrentItem verifies that keyboard navigation in
+// ui.Menu, ui.Submenu and ui.ContextMenu marks the focused item with the same
+// highlight fill as pointer hover, in both popup and sheet presentations (#7848).
+func TestMenuKeyboardFocusMarksCurrentItem(t *testing.T) {
+	darkDesktop := desktopEnv
+	darkDesktop.Dark = true
+	cases := []struct {
+		name string
+		env  core.Environment
+	}{
+		{"light", desktopEnv},
+		{"dark", darkDesktop},
+	}
+	if nsgotest.Target() != "" {
+		cases = cases[:1]
+	}
+	for _, tc := range cases {
+		t.Run("popup/"+tc.name, func(t *testing.T) {
+			app, palette := start(t, tc.env, func(*core.Scope) core.Node {
+				return core.VStack(core.Style{Gap: 12, AlignItems: core.AlignStart},
+					Menu{TestID: "menu", Trigger: Button{Text: "Open"}, Children: []core.Node{
+						MenuItem{TestID: "one", Text: "One"},
+						MenuItem{TestID: "two", Text: "Two"},
+						MenuItem{TestID: "three", Text: "Three"},
+						Submenu{TestID: "sub", Text: "More", Back: "Back", Children: []core.Node{
+							MenuItem{TestID: "sub-a", Text: "Sub A"},
+							MenuItem{TestID: "sub-b", Text: "Sub B"},
+						}},
+					}},
+					ContextMenu{TestID: "ctx", Trigger: core.Text{Content: "File"}, Children: []core.Node{
+						MenuItem{TestID: "ctx-one", Text: "Rename"},
+						MenuItem{TestID: "ctx-two", Text: "Delete"},
+					}},
+				)
+			})
+			assertMarked := func(when, marked string, ids ...string) {
+				t.Helper()
+				check := func() (string, core.Color, core.Color, bool, bool) {
+					for _, id := range ids {
+						v := app.Find("id:" + id)
+						want := core.Color(0)
+						wantFocus := false
+						if id == marked {
+							want = palette.Hover
+							wantFocus = true
+						}
+						if v.Style.Background != want || (marked != "" && v.Focused != wantFocus) {
+							return id, v.Style.Background, want, v.Focused, false
+						}
+					}
+					return "", 0, 0, false, true
+				}
+				if nsgotest.Target() != "" {
+					for end := time.Now().Add(5 * time.Second); time.Now().Before(end); {
+						if _, _, _, _, ok := check(); ok {
+							return
+						}
+						time.Sleep(20 * time.Millisecond)
+						app.Settle()
+					}
+				}
+				if id, got, want, focused, ok := check(); !ok {
+					t.Fatalf("%s: item %q background = %#x, want %#x (focused=%v)", when, id, got, want, focused)
+				}
+			}
+
+			// Open via keyboard and move through items and into/out of a submenu.
+			app.Focus("id:menu")
+			app.Key("enter")
+			app.WaitFor("id:one", 5*time.Second)
+			assertMarked("opened with keyboard", "one", "one", "two", "three", "sub")
+
+			app.Key("down")
+			app.Key("down")
+			assertMarked("after two Downs", "three", "one", "two", "three", "sub")
+
+			app.Key("down")
+			assertMarked("on submenu trigger", "sub", "one", "two", "three", "sub")
+
+			app.Key("right")
+			app.WaitFor("id:sub-a", 5*time.Second)
+			assertMarked("in submenu", "sub-a", "sub-a", "sub-b")
+
+			app.Key("left")
+			app.WaitForGone("id:sub-a", 5*time.Second)
+			assertMarked("after Left from submenu", "sub", "one", "two", "three", "sub")
+
+			app.Key("escape")
+			app.WaitForGone("id:one", 5*time.Second)
+
+			// Open via pointer: no item is marked until hovered or reached by keyboard.
+			app.Press("id:menu")
+			app.WaitFor("id:one", 5*time.Second)
+			assertMarked("opened with pointer", "", "one", "two", "three", "sub")
+
+			app.Hover("id:two")
+			hoverBg := app.Find("id:two").Style.Background
+			if hoverBg != palette.Hover {
+				t.Fatalf("hovered item background = %#x, want %#x", hoverBg, palette.Hover)
+			}
+
+			app.Key("down")
+			assertMarked("Down after hovering Two", "three", "one", "three", "sub")
+			if got := app.Find("id:three").Style.Background; got != hoverBg {
+				t.Fatalf("keyboard-focused item background = %#x, want hover background %#x", got, hoverBg)
+			}
+
+			app.Key("escape")
+			app.WaitForGone("id:one", 5*time.Second)
+
+			// ContextMenu opened by secondary click marks items reached by arrow keys.
+			app.RightClick("id:ctx")
+			app.WaitFor("id:ctx-one", 5*time.Second)
+			assertMarked("context menu opened by pointer", "", "ctx-one", "ctx-two")
+
+			app.Key("down")
+			assertMarked("context menu first Down", "ctx-one", "ctx-one", "ctx-two")
+
+			app.Key("down")
+			assertMarked("context menu second Down", "ctx-two", "ctx-one", "ctx-two")
+		})
+	}
+
+	t.Run("sheet", func(t *testing.T) {
+		app, palette := start(t, desktopEnv, func(cx *core.Scope) core.Node {
+			SetAdapt(cx, Adapt{Compact: CompactOn})
+			return core.VStack(core.Style{AlignItems: core.AlignStart},
+				Menu{TestID: "sheet-menu", Trigger: Button{Text: "Open"}, Children: []core.Node{
+					MenuItem{TestID: "s-one", Text: "One"},
+					Submenu{TestID: "s-sub", Text: "More", Back: "Back", Children: []core.Node{
+						MenuItem{TestID: "s-sub-a", Text: "Sub A"},
+					}},
+				}},
+			)
+		})
+		waitBg := func(when, selector string, want core.Color) {
+			t.Helper()
+			if nsgotest.Target() != "" {
+				for end := time.Now().Add(5 * time.Second); time.Now().Before(end); {
+					if app.Find(selector).Style.Background == want {
+						return
+					}
+					time.Sleep(20 * time.Millisecond)
+					app.Settle()
+				}
+			}
+			if got := app.Find(selector).Style.Background; got != want {
+				t.Fatalf("%s: %q background = %#x, want %#x", when, selector, got, want)
+			}
+		}
+		// Opening a sheet by pointer does not show a keyboard focus mark.
+		app.Press("id:sheet-menu")
+		app.WaitFor("id:s-one", 5*time.Second)
+		waitBg("sheet item after pointer open", "id:s-one", 0)
+		// Moving with Tab into the sheet marks the focused sheet items.
+		app.Focus("id:s-one")
+		waitBg("focused sheet item", "id:s-one", palette.Hover)
+		app.Key("tab")
+		waitBg("focused sheet submenu row", "id:s-sub", palette.Hover)
+		waitBg("previous sheet item", "id:s-one", 0)
+		// Entering the submenu and focusing Back marks the Back row as well.
+		app.Key("enter")
+		app.WaitFor("id:s-sub-a", 5*time.Second)
+		app.Focus("role:button Back")
+		waitBg("focused sheet Back row", "role:button Back", palette.Hover)
+	})
+}

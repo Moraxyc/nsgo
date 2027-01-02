@@ -21,6 +21,11 @@ var (
 	HEVC []byte
 )
 
+// HEVCAlphaTurned is 64 by 32 pixels of HEVC with alpha (AVAssetWriter's hevcWithAlpha), the left half opaque blue and the right half clear, with a track transform that turns it a quarter clockwise: it shows 32 by 64, opaque in its top half.
+//
+//go:embed hevca-turned.mov
+var HEVCAlphaTurned []byte
+
 // PiP changes from blue to green at one second, using H.264 Baseline.
 //
 //go:embed pip.mov

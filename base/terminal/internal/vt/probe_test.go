@@ -248,6 +248,7 @@ func TestKittyFeatureQuerySupportedAndUnsupported(t *testing.T) {
 		{"a=q,i=31,e=T,f=100,o=z,S=10,O=2", ",e=T,f=100,o=z,O=2,S=10"},
 		{"a=q,i=31,e=T,p=4,x=1,y=2,w=3,h=5,X=6,Y=7,c=8,r=9", ",e=T,c=8,h=5,p=4,r=9,w=3,x=1,y=2,X=6,Y=7"},
 		{"a=q,i=31,e=T,P=1,Q=2,H=-1,V=4,z=-2147483648", ",e=T,z=-2147483648,H=-1,P=1,Q=2,V=4"},
+		{"a=q,i=31,e=T,p=4294967295,x=2147483648,P=4294967295,X=2147483648", ",e=T,p=4294967295,x=2147483648,P=4294967295,X=2147483648"},
 
 		// Keys are interpreted according to the queried action.
 		{"a=q,i=31,e=t,o=z,S=10,O=2,s=10000,v=10000", ",e=t,o=z,s=10000,v=10000,O=2,S=10"},

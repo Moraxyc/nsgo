@@ -11,7 +11,15 @@ type options struct {
 	silent, relaunch         bool
 	directory, uninstallFrom string
 	language                 uint16
+	winget                   string // the identifier of the winget package whose manifest ran the setup
+	grantFolder, grantUser   string // what the elevated setup gives to whom (elevateGrant)
 }
+
+// The arguments the setup starts itself with as administrator.
+const (
+	grantFolderFlag = "--nsgo-grant-folder="
+	grantUserFlag   = "--nsgo-grant-user="
+)
 
 func arguments(args []string, raw string) (options, error) {
 	var o options
@@ -21,6 +29,10 @@ func arguments(args []string, raw string) (options, error) {
 			o.silent = true
 		case strings.EqualFold(arg, "/RELAUNCH"):
 			o.relaunch = true
+		case strings.HasPrefix(strings.ToUpper(arg), "/WINGET="):
+			if o.winget = arg[len("/WINGET="):]; o.winget == "" {
+				return o, errors.New("/WINGET needs the winget package's identifier")
+			}
 		case strings.HasPrefix(strings.ToUpper(arg), "/LANG="):
 			value := arg[len("/LANG="):]
 			base := 10
@@ -43,6 +55,10 @@ func arguments(args []string, raw string) (options, error) {
 			return o, nil // NSIS-compatible final, unquoted /D
 		case strings.HasPrefix(arg, "--nsgo-uninstall-from="):
 			o.uninstallFrom = strings.TrimPrefix(arg, "--nsgo-uninstall-from=")
+		case strings.HasPrefix(arg, grantFolderFlag):
+			o.grantFolder = strings.TrimPrefix(arg, grantFolderFlag)
+		case strings.HasPrefix(arg, grantUserFlag):
+			o.grantUser = strings.TrimPrefix(arg, grantUserFlag)
 		default:
 			return o, fmt.Errorf("unknown installer argument %q", arg)
 		}

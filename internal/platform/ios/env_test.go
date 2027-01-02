@@ -85,7 +85,7 @@ func TestApplyCapabilitiesTVOSAndIOS(t *testing.T) {
 
 	if !phone.TreeOrder || !phone.Speech || !phone.Speak || !phone.Audio || !phone.Camera || !phone.ScanCode ||
 		!phone.HasWebView || !phone.HasIsolatedWebDataStore || !phone.SignInWithApple || !phone.Purchases || !phone.AgeRange || !phone.ScheduledNotifications || !phone.NotificationIcon || !phone.NotificationImage ||
-		!phone.GPU || !phone.AudioPlaybackControls || !phone.NowPlaying || !phone.CanSendInput {
+		!phone.GPU || !phone.AudioPlaybackControls || !phone.NowPlaying || phone.CanSendInput {
 		t.Errorf("iOS phone capabilities = %+v, want all probed iOS capabilities true", phone)
 	}
 	if phone.ClipboardWriteResult {

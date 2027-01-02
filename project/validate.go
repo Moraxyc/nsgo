@@ -1,6 +1,8 @@
 package project
 
 import (
+	"crypto/ecdh"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -411,6 +413,37 @@ func validateAllowResources(paths []string) error {
 		if name == "." || !fs.ValidPath(name) || strings.ContainsAny(name, "\\:*?[]{}\x00\r\n") {
 			return fmt.Errorf("nsgo.yaml: build.allow_resources entry %q must be an exact project-relative path with forward slashes and no globs", entry)
 		}
+	}
+	return nil
+}
+
+// validateResources resolves the listed resources directories and refuses those packaging could not read or that would ship the project itself.
+func (c *Config) validateResources() error {
+	if c.Resources != nil && len(c.Resources) == 0 {
+		return fmt.Errorf("resources is empty; list the directories whose files ship, or leave it out for resources/")
+	}
+	for i, entry := range c.Resources {
+		if strings.TrimSpace(entry) == "" {
+			return fmt.Errorf("resources has a blank entry; list the directories whose files ship")
+		}
+		dir := filepath.Clean(c.Resolve(entry))
+		if inside, err := filepath.Rel(dir, c.Dir); err == nil && filepath.IsLocal(inside) {
+			return fmt.Errorf("resources entry %q holds the project itself; list a directory of only files to ship", entry)
+		}
+		if slices.Contains(c.Resources[:i], dir) {
+			return fmt.Errorf("resources lists %q twice", entry)
+		}
+		info, err := os.Lstat(dir)
+		if err != nil {
+			return fmt.Errorf("resources entry %q: %w", entry, err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("resources entry %q is a symbolic link; list the directory it leads to", entry)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("resources entry %q must be a directory", entry)
+		}
+		c.Resources[i] = dir
 	}
 	return nil
 }
@@ -871,13 +904,21 @@ func (c *Config) validateWindowsUninstall() error {
 			return fmt.Errorf("windows.before_uninstall entry %d is blank; list the arguments the uninstaller runs the app with, such as [--restore]", i+1)
 		}
 	}
-	for i, name := range c.Windows.RemoveOnUninstall {
-		if !fs.ValidPath(name) || strings.ContainsAny(name, "\\:*?\"<>|\x00\r\n") {
-			return fmt.Errorf("windows.remove_on_uninstall entry %d must be a relative path under the app's data directory, such as cache/pages", i+1)
-		}
-		for part := range strings.SplitSeq(name, "/") {
-			if strings.HasSuffix(part, ".") || strings.HasSuffix(part, " ") || isWindowsReservedDeviceName(part) {
-				return fmt.Errorf("windows.remove_on_uninstall entry %d contains an invalid Windows name %q", i+1, part)
+	for _, list := range []struct {
+		key, requirement string
+		paths            []string
+	}{
+		{"windows.remove_on_uninstall", "data directory, such as cache/pages", c.Windows.RemoveOnUninstall},
+		{"windows.remove_cache_on_uninstall", "cache directory, such as WebView2", c.Windows.RemoveCacheOnUninstall},
+	} {
+		for i, name := range list.paths {
+			if !fs.ValidPath(name) || strings.ContainsAny(name, "\\:*?\"<>|\x00\r\n") {
+				return fmt.Errorf("%s entry %d must be a relative path under the app's %s", list.key, i+1, list.requirement)
+			}
+			for part := range strings.SplitSeq(name, "/") {
+				if strings.HasSuffix(part, ".") || strings.HasSuffix(part, " ") || isWindowsReservedDeviceName(part) {
+					return fmt.Errorf("%s entry %d contains an invalid Windows name %q", list.key, i+1, part)
+				}
 			}
 		}
 	}
@@ -885,22 +926,39 @@ func (c *Config) validateWindowsUninstall() error {
 }
 
 func (c *Config) validateAppLinks() error {
-	seen := map[string]bool{}
+	seen, whole, parts := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for i, raw := range c.AppLinks {
-		domain := strings.ToLower(raw)
+		host, path, hasPath := strings.Cut(raw, "/")
+		domain := strings.ToLower(host)
 		if strings.HasPrefix(domain, "*.") || !domainPattern.MatchString(domain) || len(domain) > 253 || net.ParseIP(domain) != nil {
-			return fmt.Errorf("app_links[%d] %q is not an explicit DNS host; write example.com without a scheme, path, port or wildcard", i, raw)
+			return fmt.Errorf("app_links[%d] %q is not an explicit DNS host; write example.com or example.com/orders/* without a scheme, port or wildcard host", i, raw)
 		}
 		for label := range strings.SplitSeq(domain, ".") {
 			if len(label) > 63 {
 				return fmt.Errorf("app_links[%d] %q has a DNS label longer than 63 bytes", i, raw)
 			}
 		}
-		if seen[domain] {
-			return fmt.Errorf("app_links[%d]: the host %q is listed twice", i, domain)
+		link := domain
+		if hasPath {
+			if strings.ContainsAny(path, "?#%\\") || strings.ContainsFunc(path, unicode.IsSpace) {
+				return fmt.Errorf("app_links[%d] %q: write the path alone, such as example.com/orders/*, without a query, a fragment, spaces or percent escapes", i, raw)
+			}
+			if strings.Contains(strings.TrimSuffix(path, "*"), "*") {
+				return fmt.Errorf("app_links[%d] %q: a path may have * only at its end, such as example.com/orders/*", i, raw)
+			}
+			link += "/" + path
+			parts[domain] = true
+		} else {
+			whole[domain] = true
 		}
-		seen[domain] = true
-		c.AppLinks[i] = domain
+		if seen[link] {
+			return fmt.Errorf("app_links[%d]: %q is listed twice", i, link)
+		}
+		if whole[domain] && parts[domain] {
+			return fmt.Errorf("app_links[%d]: %q is listed both with and without a path; alone it takes every path, so leave out one of them", i, domain)
+		}
+		seen[link] = true
+		c.AppLinks[i] = link
 	}
 	return nil
 }
@@ -962,6 +1020,90 @@ func (c *Config) validateShortcuts() error {
 		if err := validateShortcutLink(s.Link); err != nil {
 			return fmt.Errorf("%s.link: %w", key, err)
 		}
+	}
+	return nil
+}
+
+const (
+	// maxAppShortcuts is how many App Shortcuts the system takes of an app.
+	maxAppShortcuts = 10
+	// intentAppName is the app's name in an intent's phrase.
+	intentAppName = "{app}"
+)
+
+func (c *Config) validateIntents() error {
+	seen, shortcuts := map[string]bool{}, 0
+	oneLine := func(key, s string) error {
+		if strings.TrimSpace(s) == "" || strings.ContainsAny(s, "\x00\r\n") {
+			return fmt.Errorf("%s is required and must be a single line", key)
+		}
+		return nil
+	}
+	for i, in := range c.Intents {
+		key := fmt.Sprintf("intents[%d]", i)
+		if !widgetKindPattern.MatchString(in.ID) {
+			return fmt.Errorf("%s.id %q must use letters, digits, '.', '_' and '-', up to 64 characters", key, in.ID)
+		}
+		if seen[in.ID] {
+			return fmt.Errorf("%s: the id %q is listed twice", key, in.ID)
+		}
+		seen[in.ID] = true
+		if err := oneLine(key+".title", in.Title); err != nil {
+			return err
+		}
+		if strings.ContainsAny(in.Description, "\x00\r\n") {
+			return fmt.Errorf("%s.description must be a single line", key)
+		}
+		if strings.IndexFunc(in.Icon, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
+			return fmt.Errorf("%s.icon %q must not contain spaces or control characters", key, in.Icon)
+		}
+		if len(in.Phrases) > 0 {
+			shortcuts++
+		}
+		for j, phrase := range in.Phrases {
+			at := fmt.Sprintf("%s.phrases[%d]", key, j)
+			if err := oneLine(at, phrase); err != nil {
+				return err
+			}
+			// Without a space it may be a catalog key, which the build looks up.
+			if n := strings.Count(phrase, intentAppName); n > 1 || n == 0 && (c.I18n.Dir == "" || strings.Contains(phrase, " ")) {
+				return fmt.Errorf("%s %q must name the app once, as {app}", at, phrase)
+			}
+		}
+		link, params := in.Link, map[string]bool{}
+		for j, param := range in.Parameters {
+			at := fmt.Sprintf("%s.parameters[%d]", key, j)
+			if !widgetParameterPattern.MatchString(param.Name) {
+				return fmt.Errorf("%s.name %q is not a parameter name: a letter, then letters, digits and '_', up to 32", at, param.Name)
+			}
+			if params[param.Name] {
+				return fmt.Errorf("%s: %q is listed twice", at, param.Name)
+			}
+			params[param.Name] = true
+			if err := oneLine(at+".title", param.Title); err != nil {
+				return err
+			}
+			if in.Link != "" && !strings.Contains(in.Link, "{"+param.Name+"}") {
+				return fmt.Errorf("%s.link does not name {%s}", key, param.Name)
+			}
+			link = strings.ReplaceAll(link, "{"+param.Name+"}", "x")
+		}
+		if in.Link == "" {
+			continue
+		}
+		if strings.ContainsAny(link, "{}") {
+			return fmt.Errorf("%s.link %q names what is no parameter", key, in.Link)
+		}
+		if err := validateShortcutLink(link); err != nil {
+			return fmt.Errorf("%s.link: %w", key, err)
+		}
+		// The app opens the link itself, which reaches it by a scheme of its own alone.
+		if scheme, _, _ := strings.Cut(link, ":"); !slices.ContainsFunc(c.URLSchemes, func(s string) bool { return strings.EqualFold(s, scheme) }) {
+			return fmt.Errorf("%s.link: %s is not one of url_schemes", key, scheme)
+		}
+	}
+	if shortcuts > maxAppShortcuts {
+		return fmt.Errorf("intents lists %d intents with phrases, more than the %d the system takes", shortcuts, maxAppShortcuts)
 	}
 	return nil
 }
@@ -1556,7 +1698,7 @@ func (c *Config) validateUpdates() error {
 	if u.Interval != "" {
 		d, err := time.ParseDuration(u.Interval)
 		if err != nil || d < MinUpdatesInterval {
-			return fmt.Errorf("updates: interval %q is not a duration of at least an hour, such as 6h", u.Interval)
+			return fmt.Errorf("updates: interval %q is not a duration of at least 5m, such as 6h", u.Interval)
 		}
 	}
 	for _, m := range u.Mirrors {
@@ -2161,6 +2303,9 @@ var HarmonyOrientations = []string{
 // androidChannelName is a valid channel key in nsgo.yaml's android.channels.
 var androidChannelName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
+// AndroidPushUnifiedPush is the value android.push takes.
+const AndroidPushUnifiedPush = "unifiedpush"
+
 // AndroidScreenOrientations are the values android.screen_orientation takes: Android's own for <activity android:screenOrientation>.
 var AndroidScreenOrientations = []string{
 	"unspecified", "behind", "landscape", "portrait", "reverseLandscape", "reversePortrait",
@@ -2190,6 +2335,21 @@ func (c *Config) validateAndroid() error {
 	}
 	if a.ScreenOrientation != "" && !slices.Contains(AndroidScreenOrientations, a.ScreenOrientation) {
 		return fmt.Errorf("android.screen_orientation: %q is not one of %s", a.ScreenOrientation, strings.Join(AndroidScreenOrientations, ", "))
+	}
+	if a.Push != "" && a.Push != AndroidPushUnifiedPush {
+		return fmt.Errorf("android.push: %q is not %s", a.Push, AndroidPushUnifiedPush)
+	}
+	if f := a.FCM; f.Enabled() {
+		if a.Push != AndroidPushUnifiedPush {
+			return fmt.Errorf("android.fcm: needs android.push: %s", AndroidPushUnifiedPush)
+		}
+		key, err := base64.RawURLEncoding.Strict().DecodeString(f.VAPID)
+		if _, keyErr := ecdh.P256().NewPublicKey(key); err != nil || keyErr != nil || strings.ContainsAny(f.VAPID, "\r\n") {
+			return errors.New("android.fcm.vapid: expected an uncompressed P-256 public key in unpadded base64url")
+		}
+		if u, err := url.Parse(f.Endpoint); err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || !strings.HasSuffix(f.Endpoint, "/") || strings.ContainsAny(f.Endpoint, "?#") {
+			return fmt.Errorf("android.fcm.endpoint: %q is not an https URL ending in /", f.Endpoint)
+		}
 	}
 	return nil
 }

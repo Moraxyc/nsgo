@@ -403,8 +403,14 @@ func (sc *codeScanner) startPipelineAndDialog(fd int32) {
 		return
 	}
 	bus := gstElementGetBus(pipeline)
+	sc.showDialog()
 
-	// Build modal GTK 4 preview dialog.
+	gstElementSetState(pipeline, gstStatePlaying)
+	go sc.pullFrames(pipeline, sink, bus, fd)
+}
+
+// showDialog shows the modal GTK 4 window the camera's preview is in.
+func (sc *codeScanner) showDialog() {
 	win := gtkWindowNew()
 	if top := sc.w.toplevel(); top != 0 {
 		scanAPI.windowSetTransient(win, top)
@@ -428,11 +434,15 @@ func (sc *codeScanner) startPipelineAndDialog(fd int32) {
 	scanAPI.widgetSetMarginInit(bar, 16)
 	scanAPI.widgetSetMarginEnd(bar, 16)
 	msgs := locales.In(sc.w.language)
+	title := msgs.ScanCode()
+	if sc.photo != nil {
+		title = msgs.TakePhoto()
+	}
+	gtkWindowSetTitle(win, cstr(title))
 	cancelBtn := scanAPI.buttonNewWithLabel(cstr(msgs.Cancel()))
 	gSignalConnect(cancelBtn, "clicked", scanAPI.cbCancelClicked, sc.w.handle)
 	gtkBoxAppend(bar, cancelBtn)
 	if sc.photo != nil {
-		gtkWindowSetTitle(win, cstr(msgs.TakePhoto()))
 		// The shutter waits for the first frame.
 		sc.shutter = scanAPI.buttonNewWithLabel(cstr(msgs.TakePhoto()))
 		gtkWidgetSetSensitive(sc.shutter, 0)
@@ -450,9 +460,6 @@ func (sc *codeScanner) startPipelineAndDialog(fd int32) {
 	sc.dialog = win
 	sc.picture = pic
 	gtkWindowPresent(win)
-
-	gstElementSetState(pipeline, gstStatePlaying)
-	go sc.pullFrames(pipeline, sink, bus, fd)
 }
 
 // pullFrames pulls BGRA camera frames from GStreamer appsink, updates the preview, and decodes codes.

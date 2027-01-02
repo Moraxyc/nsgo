@@ -12,7 +12,7 @@ import (
 )
 
 // motionProbe opens a surface in a page and returns a way to mount items in it.
-func motionProbe(t *testing.T) (*surface, func(la *driver.LayoutAnimation, items ...driver.MountItem)) {
+func motionProbe(t *testing.T) (*surface, func(items ...driver.MountItem)) {
 	t.Helper()
 	doc := js.Global().Get("document")
 	if !doc.Truthy() {
@@ -29,14 +29,14 @@ func motionProbe(t *testing.T) (*surface, func(la *driver.LayoutAnimation, items
 			t.Fatal("no root")
 		}
 	}
-	return s, func(la *driver.LayoutAnimation, items ...driver.MountItem) {
-		s.mount(&driver.MountBatch{LayoutAnimation: la, Items: items})
+	return s, func(items ...driver.MountItem) {
+		s.mount(&driver.MountBatch{Items: items})
 	}
 }
 
 // motionView mounts a 50 by 50 view with style vs.
-func motionView(s *surface, mount func(*driver.LayoutAnimation, ...driver.MountItem), id driver.NodeID, vs driver.ViewStyle) *view {
-	mount(nil, driver.MountItem{Kind: driver.ItemCreate, ID: id, View: driver.KindView}, driver.MountItem{Kind: driver.ItemViewStyle, ID: id, ViewStyle: &vs},
+func motionView(s *surface, mount func(...driver.MountItem), id driver.NodeID, vs driver.ViewStyle) *view {
+	mount(driver.MountItem{Kind: driver.ItemCreate, ID: id, View: driver.KindView}, driver.MountItem{Kind: driver.ItemViewStyle, ID: id, ViewStyle: &vs},
 		driver.MountItem{Kind: driver.ItemInsert, ID: id, Parent: s.root.id},
 		driver.MountItem{Kind: driver.ItemFrame, ID: id, Frame: driver.Bounds{Size: driver.Size{Width: 50, Height: 50}}})
 	return s.view(id)
@@ -52,21 +52,43 @@ func setReducedMotion(s *surface, on bool) {
 // TestKeyframesSurviveOpacityChanges checks that a new opacity leaves an endless animation where it is and does not play a finished one again.
 func TestKeyframesSurviveOpacityChanges(t *testing.T) {
 	s, mount := motionProbe(t)
+	const duration = 200 * time.Millisecond
+	// waitEnd waits for the browser's animation clock to reach the end, which can lag wall time on a busy machine.
+	waitEnd := func(t *testing.T, v *view) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			done := len(v.running) > 0
+			for _, a := range v.running {
+				if a.Get("playState").String() != "finished" && a.Get("currentTime").Float() < float64(duration/time.Millisecond) {
+					done = false
+				}
+			}
+			if done {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("the animation did not reach its end")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
 	for i, iterations := range []int{1, 0} {
 		vs := driver.DefaultViewStyle
 		vs.Animation = driver.KeyframeAnimation{Keyframes: driver.CustomKeyframes(driver.KeyframeStep{Offset: 0, Opacity: driver.Alpha(0)}, driver.KeyframeStep{Offset: 1, TranslateX: 1}),
-			Duration: 200 * time.Millisecond, Iterations: iterations}
+			Duration: duration, Iterations: iterations}
 		v := motionView(s, mount, driver.NodeID(1000+i), vs)
-		time.Sleep(300 * time.Millisecond)
+		waitEnd(t, v)
 		next := vs
 		next.Opacity = 0.5
-		mount(nil, driver.MountItem{Kind: driver.ItemViewStyle, ID: v.id, ViewStyle: &next})
+		mount(driver.MountItem{Kind: driver.ItemViewStyle, ID: v.id, ViewStyle: &next})
 		for _, a := range v.running {
 			if state := a.Get("playState").String(); iterations == 1 && state != "finished" {
 				t.Errorf("the finished animation is %s after an opacity change", state)
 			}
-			if at := a.Get("currentTime").Float(); at < 200 {
-				t.Errorf("iterations %d: the animation is at %v ms after an opacity change 300 ms in", iterations, at)
+			// The clock is a sum of floats, so an animation at its end can read 199.99999999999196 ms.
+			if at := a.Get("currentTime").Float(); at < float64(duration/time.Millisecond)-0.001 {
+				t.Errorf("iterations %d: the animation is at %v ms after an opacity change at its end", iterations, at)
 			}
 		}
 		first := v.running[1].Get("effect").Call("getKeyframes").Index(0).Get("opacity").String()
@@ -90,7 +112,7 @@ func TestReducedMotionStyles(t *testing.T) {
 	set := func(to float32) {
 		next := vs
 		next.Opacity = to
-		mount(nil, driver.MountItem{Kind: driver.ItemViewStyle, ID: v.id, ViewStyle: &next})
+		mount(driver.MountItem{Kind: driver.ItemViewStyle, ID: v.id, ViewStyle: &next})
 	}
 	set(0)
 	if o := opacity(); o != 0 {

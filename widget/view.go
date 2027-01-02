@@ -36,11 +36,25 @@ const (
 	Interpolate
 )
 
-// Symbol shows one of Apple's SF Symbols by name, as "drop.fill", sized
-// by the font and colored by Style.Color. Android draws common portable
-// glyphs; use Image for other artwork that must show there.
+// Symbol shows one of Apple's SF Symbols by name on Apple platforms, and
+// SVG on Android, sized by the font and colored by Style.Color:
+//
+//	widget.Symbol{Name: "drop.fill", SVG: lucide.Droplet()}
 type Symbol struct {
-	Name   string
+	// Name is the symbol's, as the SF Symbols app shows it.
+	Name string
+	// SVG is what Android draws, other artwork such as Lucide's, as SF
+	// Symbols may appear only in apps for Apple platforms. As in
+	// core.Icon, it is as high as the font, its currentColor is
+	// Style.Color and its own colors stay; its text is not drawn.
+	//
+	// Without it, Android shows a character for a few simple names, such
+	// as "plus", "checkmark" and "star.fill"; of any other it keeps the
+	// space, draws nothing and logs a warning.
+	//
+	// Unlike core.Icon, Apple's widgets never fall back to it: a name the
+	// system lacks shows nothing there.
+	SVG    *core.SVG
 	Effect SymbolEffect
 	Style  Style
 }
@@ -61,16 +75,40 @@ const (
 )
 
 // Image shows an image of PNG, JPEG, HEIF or any format Apple's systems
-// read: Data, or the file at File, which Update reads. It fits its space
+// read: Data, or the file at File, which Update reads, and optionally
+// DarkData or DarkFile for the dark appearance. It fits its space
 // keeping its aspect ratio, or covers it when Cover is set, cropped. The
 // extension reads it at no more than 1024 pixels across, as the system
 // bounds the memory of widgets.
 type Image struct {
-	Data  []byte
-	File  string
-	Cover bool
-	Style Style
+	Data              []byte
+	File              string
+	DarkData          []byte
+	DarkFile          string
+	Cover             bool
+	AccentedRendering AccentedRenderingMode
+	Style             Style
 }
+
+// AccentedRenderingMode is how an Image renders when the system draws a
+// widget in accented mode, such as on a tinted or clear Home Screen on
+// iOS 18 and macOS 15 and later. Elsewhere it has no effect.
+type AccentedRenderingMode uint8
+
+const (
+	// DefaultAccentedRendering leaves the image's accented rendering to
+	// the system.
+	DefaultAccentedRendering AccentedRenderingMode = iota
+	// Accented tints the image with the widget's accent color.
+	Accented
+	// Desaturated desaturates the image to grayscale.
+	Desaturated
+	// AccentedDesaturated desaturates the image and tints it with the
+	// widget's accent color.
+	AccentedDesaturated
+	// FullColor keeps the image's original colors.
+	FullColor
+)
 
 // Date shows a time in the language and formats of the system.
 type Date struct {
@@ -151,7 +189,7 @@ type Gauge struct {
 	Style      Style
 }
 
-// Button stacks its children as a Column does. In widgets from iOS 17 and macOS 14, and in Live Activities from iOS 17, a press runs OnAction with Action without opening the app. On older systems and Android it shows its children alone.
+// Button stacks its children as a Column does. In widgets from iOS 17 and macOS 14, in Live Activities from iOS 17, and in Android's widgets, a press runs OnAction with Action without opening the app, which the system starts in the background when it does not run. On older systems it shows its children alone.
 type Button struct {
 	Action   string
 	Style    Style

@@ -25,8 +25,16 @@ func (t *Tree) anchorScrolls() {
 		if n.hidden || t.detached(n) || n.scroll.config.Zooms() {
 			continue
 		}
+		off := t.visibleScrollOffset(n)
+		if n.scroll.anchorPastStart {
+			in := t.scrollInsets(n)
+			start := -n.scroll.main(Point{X: in.Left, Y: in.Top})
+			if n.scroll.main(off) == start {
+				continue
+			}
+		}
 		// Where the anchor starts is summed as keepAnchors sums it, from the anchor up: float32 sums in another order can differ in their last bit at a fractional pixel ratio, which would scroll the view by that difference every round.
-		if v := n.firstShowing(n.scroll.main(t.visibleScrollOffset(n))); v != nil {
+		if v := n.firstShowing(n.scroll.main(off)); v != nil {
 			if at, ok := n.contentAt(v); ok {
 				t.scrollAnchors = append(t.scrollAnchors, scrollAnchor{scroll: n, view: v, at: at})
 			}

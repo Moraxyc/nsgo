@@ -268,3 +268,50 @@ func TestSheetDetentsKeepWithinTheRoom(t *testing.T) {
 		t.Errorf("at half the room the panel stands %v below its top, want 400", got)
 	}
 }
+
+func TestSheetFinishesClosingAndReopeningWhenOpenSignalReRuns(t *testing.T) {
+	var open *core.Signal[bool]
+	var other *core.Signal[int]
+	var events []string
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		open, other = core.NewSignal(cx, true), core.NewSignal(cx, 0)
+		return base.Sheet{
+			Open:       func() bool { other.Get(); return open.Get() },
+			TestID:     "sheet",
+			PopupStyle: core.Style{Height: core.Pt(200)},
+			OnOpen:     func() { events = append(events, "open") },
+			OnClose:    func() { events = append(events, "close") },
+			Children:   []core.Node{core.Text{Content: "inside"}},
+		}
+	}, nsgotest.Size(390, 844))
+	app.Advance(time.Second)
+	if !slices.Equal(events, []string{"open"}) {
+		t.Fatalf("after initial open: events = %v, want [open]", events)
+	}
+
+	// Reopen mid-close, then mutate an unrelated signal read by Open.
+	app.Post(func() { open.Set(false) })
+	app.Advance(150 * time.Millisecond)
+	app.Post(func() { open.Set(true) })
+	app.Advance(50 * time.Millisecond)
+	app.Post(func() { other.Set(1) })
+	app.Advance(time.Second)
+	if !app.Exists("id:sheet") {
+		t.Fatal("reopened sheet unmounted")
+	}
+	if got := app.Find("id:sheet").Animated.TranslateY; !near(got, 0) {
+		t.Fatalf("reopened sheet stands %v below its place, want 0", got)
+	}
+
+	// Close, then mutate an unrelated signal read by Open mid-close.
+	app.Post(func() { open.Set(false) })
+	app.Advance(100 * time.Millisecond)
+	app.Post(func() { other.Set(2) })
+	app.Advance(time.Second)
+	if app.Exists("id:sheet") {
+		t.Fatalf("sheet stayed mounted %v below its place", app.Find("id:sheet").Animated.TranslateY)
+	}
+	if len(events) == 0 || events[len(events)-1] != "close" {
+		t.Fatalf("OnClose did not fire after closing motion: events = %v", events)
+	}
+}

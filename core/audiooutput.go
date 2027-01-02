@@ -148,6 +148,9 @@ func (cx *Scope) NewAudioOutput(conf AudioOutputConfig) (*AudioOutput, error) {
 	}
 	factory, ok := t.text.(driver.AudioOutputFactory)
 	if !ok {
+		factory, ok = unwrapPlatform(t.text).(driver.AudioOutputFactory)
+	}
+	if !ok {
 		return nil, ErrAudioOutputUnsupported
 	}
 	if conf.SampleRate <= 0 || conf.Channels < 1 || conf.Channels > 2 || conf.Render == nil || conf.Latency < 0 {

@@ -58,6 +58,10 @@ func TestMetalCompressedPixelFormats(t *testing.T) {
 		driver.GPUFormatBC7RGBAUnormSRGB:   mtlPixelFormatBC7RGBAUnormSRGB,
 		driver.GPUFormatBC6HRGBUfloat:      mtlPixelFormatBC6HRGBUfloat,
 		driver.GPUFormatBC6HRGBFloat:       mtlPixelFormatBC6HRGBFloat,
+		driver.GPUFormatBC4RUnorm:          mtlPixelFormatBC4RUnorm,
+		driver.GPUFormatBC5RGUnorm:         mtlPixelFormatBC5RGUnorm,
+		driver.GPUFormatEACR11Unorm:        mtlPixelFormatEACR11Unorm,
+		driver.GPUFormatEACRG11Unorm:       mtlPixelFormatEACRG11Unorm,
 		driver.GPUFormatETC2RGB8Unorm:      mtlPixelFormatETC2RGB8,
 		driver.GPUFormatETC2RGB8UnormSRGB:  mtlPixelFormatETC2RGB8SRGB,
 		driver.GPUFormatETC2RGBA8Unorm:     mtlPixelFormatEACRGBA8,
@@ -85,7 +89,7 @@ func TestCompressedAtlasAndCanvasOpsParity(t *testing.T) {
 	// Verify Metal uploads natively with zero RGBA backing allocation when supported.
 	if appleSupportsCompressedFormat(driver.GPUFormatASTC4x4UnormSRGB) {
 		im := &loadedImage{}
-		if err := loadCompressedCanvas(im, comp, 1, driver.Size{}); err != nil {
+		if err := loadCompressedCanvas(im, comp, 1); err != nil {
 			t.Fatalf("loadCompressedCanvas(ASTC): %v", err)
 		}
 		defer im.release()

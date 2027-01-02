@@ -11,7 +11,7 @@ order: 55
 nsgo dev
 ```
 
-`dev` はアプリをビルドして開き、保存のたびに再ビルドして再起動します。同じセッションのあいだ、ウィンドウは位置を保ち、ナビゲーションスタックはページを保ちます。`core.DevKeep` で再起動をまたいでほかの状態も保てます。
+`dev` はアプリをビルドして開き、保存のたびに再ビルドして再起動します。同じセッションのあいだ、ウィンドウはサイズとフルスクリーン、そして Wayland 以外では位置を保ち、ナビゲーションスタックはページを保ちます。`core.DevKeep` で再起動をまたいでほかの状態も保てます。
 
 `-target` で別の場所で動かし、`-device` でデバイスを選びます。
 
@@ -103,7 +103,7 @@ nsgo dev -target web -preview ./components
 
 ビルドの失敗やレンダリング中のパニックはアプリの上に表示され、コピーと再ビルドのボタンが出ます。Command+R（ほかでは Control+R）でいつでも再ビルドします。`log.Print` の出力はターミナルに出ます。
 
-`nsgo check` はアプリを検査し、`-target all` で Mac からすべてのプラットフォームを検査します。
+`nsgo check` はアプリを検査し、カタログを確認し、不明な静的 Tailwind クラスを警告し、`nsgo.yaml` で宣言された（または `-target` で指定された）ターゲットで未対応または一部対応とされている NSGo API をガードなしで使用している場合にも警告します。意図的な使用には Go のビルドタグ、実行時チェック（`cx.Env().HasWebView()`、`desktop.IsAvailable(cx)`、`cx.Env().OS()`、`runtime.GOOS`、`core.Show` など）、または `// nsgo:allow-capability` コメントでガードしてください。フラグの前に複数のパス（ディレクトリまたは `dir/...` ツリー）を指定すると、同じモジュールに属するものはまとめて、それ以外は順番に検査されます。`-target all` は Mac からすべてのプラットフォームを検査し、`-format json` は進捗行を stderr に残したまま、すべてのエラーと警告を 1 つの JSON ドキュメント（`version`、`ok`、`root`、`errors`、`warnings`、`diagnostics`）として stdout に出力します。
 
 ### Apple のパッケージのログ
 

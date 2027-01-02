@@ -20,7 +20,9 @@ const (
 
 // Spinner is work of unknown length. Label names it for assistive
 // technology; Size is its diameter, 32 pt when 0. Under reduced motion
-// it stands still.
+// it stands still. As Adapt.System says, on iOS it is the system's activity
+// indicator (core.SystemSpinner), the large one from a Size of 28 points, in
+// the system's gray unless it has a Tint.
 type Spinner struct {
 	Variant SpinnerVariant
 	Size    core.Points
@@ -37,6 +39,12 @@ type Spinner struct {
 
 // Render implements core.Node.
 func (s Spinner) Render(cx *core.Scope) core.Node {
+	return systemForm(cx, core.SystemSpinnerAvailable, s.own, func(*core.Scope) core.Node {
+		return core.SystemSpinner{Large: s.Size <= 0 || s.Size >= 28, Tint: s.Tint, Label: s.Label, LabelFunc: s.LabelFunc, TestID: s.TestID, Style: s.Style}
+	})
+}
+
+func (s Spinner) own(cx *core.Scope) core.Node {
 	if s.Variant != SpinnerSpokes {
 		return ProgressRing{Indeterminate: func() bool { return true }, Size: s.Size, LineWidth: s.LineWidth, Tint: s.Tint, Label: s.Label, LabelFunc: s.LabelFunc, TestID: s.TestID, Style: s.Style}
 	}

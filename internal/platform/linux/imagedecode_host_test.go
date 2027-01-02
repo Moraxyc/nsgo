@@ -9,6 +9,8 @@ import (
 	"errors"
 	"image"
 	"image/color"
+	"image/gif"
+	"image/jpeg"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -110,5 +112,72 @@ func TestLinuxImageDecodeHostEndToEnd(t *testing.T) {
 	// Corrupt input returns an error cleanly.
 	if _, err := core.DecodeImage(ctx, []byte("not an image"), core.DecodeImageOptions{}); err == nil {
 		t.Fatal("DecodeImage(corrupt) succeeded, want error")
+	}
+}
+
+// A still image's one frame is DecodeImage's, turned by its EXIF orientation too, whichever decoder reads it; an animation's first frame is what DecodeImage gives of it.
+func TestLinuxImageFramesMatchDecodeImage(t *testing.T) {
+	pal := color.Palette{color.RGBA{}, color.RGBA{200, 10, 10, 255}, color.RGBA{10, 200, 10, 255}}
+	frame := func(at int) *image.Paletted {
+		m := image.NewPaletted(image.Rect(0, 0, 32, 16), pal)
+		for i := range m.Pix {
+			m.Pix[i] = uint8((i/32/4 + i%32/8 + at) % 3)
+		}
+		return m
+	}
+	encode := func(write func(*bytes.Buffer) error) []byte {
+		var b bytes.Buffer
+		if err := write(&b); err != nil {
+			t.Fatal(err)
+		}
+		return b.Bytes()
+	}
+	jpg := encode(func(b *bytes.Buffer) error { return jpeg.Encode(b, frame(0), nil) })
+	// Orientation 6 in an APP1 segment after the start marker.
+	exif := "\xff\xe1\x00\x22Exif\x00\x00MM\x00\x2a\x00\x00\x00\x08\x00\x01\x01\x12\x00\x03\x00\x00\x00\x01\x00\x06\x00\x00\x00\x00\x00\x00"
+	webp, err := os.ReadFile("../imagedecode/testdata/green-half-lossy-16x16.webp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		data         []byte
+		w, h, frames int
+	}{
+		"png":         {encode(func(b *bytes.Buffer) error { return png.Encode(b, frame(0)) }), 32, 16, 1},
+		"jpeg":        {jpg, 32, 16, 1},
+		"turned jpeg": {append([]byte(string(jpg[:2])+exif), jpg[2:]...), 16, 32, 1},
+		"still gif":   {encode(func(b *bytes.Buffer) error { return gif.Encode(b, frame(0), nil) }), 32, 16, 1},
+		"still webp":  {webp, 16, 16, 1},
+		"animated gif": {encode(func(b *bytes.Buffer) error {
+			return gif.EncodeAll(b, &gif.GIF{Image: []*image.Paletted{frame(0), frame(1)}, Delay: []int{5, 5}})
+		}), 32, 16, 2},
+	} {
+		for _, opts := range []core.DecodeImageOptions{{}, {MaxEdge: 8}} {
+			want, err := core.DecodeImage(t.Context(), c.data, opts)
+			if err != nil {
+				t.Fatalf("%s: DecodeImage: %v", name, err)
+			}
+			d, err := core.DecodeImageFrames(t.Context(), c.data, opts)
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			if d.Width != c.w || d.Height != c.h || d.Width != want.Width || d.Height != want.Height || len(d.Delays) != c.frames {
+				t.Errorf("%s: %dx%d with delays %v, DecodeImage gives %dx%d", name, d.Width, d.Height, d.Delays, want.Width, want.Height)
+			}
+			n := 0
+			for m, err := range d.Frames {
+				if err != nil {
+					t.Fatalf("%s: frame %d: %v", name, n, err)
+				}
+				// The backend scales an animation's first frame with a filter of its own.
+				if n == 0 && (opts.MaxEdge == 0 || c.frames == 1) && (m.Rect != want.Image.Rect || !bytes.Equal(m.Pix, want.Image.Pix)) {
+					t.Errorf("%s with %+v: the first frame is not DecodeImage's image", name, opts)
+				}
+				n++
+			}
+			if n != c.frames {
+				t.Errorf("%s: %d frames, want %d", name, n, c.frames)
+			}
+		}
 	}
 }

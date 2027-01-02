@@ -21,8 +21,9 @@ func findBar(s *ConversationState, inset core.Points, bottom func() core.Points)
 			}
 			search.SetRevealMargin(margin)
 		})
-		// Always, or the field, which has the focus, would keep Escape.
+		// Always, or the field, which has the focus, would keep Escape. Of the bars of several conversations, the one with the focus closes.
 		cx.OnKeyWith("escape", core.KeyOptions{When: core.KeyAlways}, s.CloseSearch)
+		cx.OnKeyWith("escape", core.KeyOptions{When: core.KeyAlways, FocusWithin: s.bar}, s.CloseSearch)
 		count := func() string {
 			n := search.Count()
 			if n == 0 {

@@ -21,7 +21,7 @@ widgets:
 # apple: { app_group: group.dev.example.hello }  # 共有 App Group（デフォルトは group.<id>）
 ```
 
-`build` は Apple のウィジェット拡張を Xcode の Swift コンパイラでコンパイルし、Android は同じ内容をアプリウィジェットとして表示します。`name` と `description` は翻訳のためにカタログのキーにできます。
+`build` は Apple のウィジェット拡張を Xcode の Swift コンパイラでコンパイルし、Android は同じ内容をアプリウィジェットとして表示します。`name` と `description` は翻訳のためにカタログのキーにできます。iOS の `-embed` ビルドでは、拡張の署名はホストの Xcode プロジェクトが行います（[埋め込み](embedding.md#ios-と-tvos)）。
 
 Mac App Store のビルドには `apple.app_group` と、`sign.macos_profile` と `sign.widgets_profile` のプロファイルが必要です（[ストア](building/stores.md)）。
 
@@ -61,7 +61,7 @@ widget.Entry{
 
 ## ボタン
 
-`widget.Button` は iOS 17 と macOS 14 以降で、アプリを開かずに `widget.OnAction` を実行します。`main` の中、`nsgo.Run` の前にハンドラを登録し、戻る前に `widget.Update` を呼んでください。
+`widget.Button` は Android と、iOS 17、macOS 14 以降で、アプリを開かずに `widget.OnAction` を実行します。`main` の中、`nsgo.Run` の前にハンドラを登録し、戻る前に `widget.Update` を呼んでください。
 
 ```go
 widget.Button{Action: "refresh", Children: []widget.View{
@@ -71,4 +71,4 @@ widget.Button{Action: "refresh", Children: []widget.View{
 
 ## Android
 
-ランチャーはウィジェットの大きさからサイズを選びます。リンクは `url_schemes` のスキームでアプリを開きます。未来のエントリーはバックグラウンドでは遅れることがあります。描かれるのは一般的な記号だけなので、画像には `Image` を使ってください。`-embed` の AAR にもウィジェットが入るので、Gradle のホストは Play Billing と一緒に使えます（[埋め込み](embedding.md#android)）。
+ランチャーはウィジェットの大きさからサイズを選びます。リンクは `url_schemes` のスキームでアプリを開きます。未来のエントリーはバックグラウンドでは遅れることがあります。`Timer` はフォントの太さ、デザイン、斜体を保ちます。ただし Android に丸ゴシックのデザインはなく、Android 12 より前では太さ 200、600、800 はシステムフォントにある最も近い太さで表示されます。Apple のシンボルは Apple のプラットフォームでしか使えないので、ここで描く `SVG` を `lucide.Droplet()` のように各 `Symbol` に指定してください。`currentColor` はスタイルの色になり、固有の色はそのままです。`SVG` がないと、`plus` などいくつかの単純な名前は文字で表示され、それ以外は何も描かれず警告が記録されます。`-embed` の AAR にもウィジェットが入るので、Gradle のホストは Play Billing と一緒に使えます（[埋め込み](embedding.md#android)）。アプリが動いていないときにボタンを押すと、ビューを表示せずにバックグラウンドで起動します。ハンドラが戻るとすぐに Android がアプリを終了することがあるので、ハンドラが変えた内容は `core.AppDirs(id).Data` の下などのファイルに保存してください。ユーザーがアプリのバッテリー使用を制限していると押下が遅れて届くことがあり、強制停止の後はアプリを開くまでボタンは何もしません。

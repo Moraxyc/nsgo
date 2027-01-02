@@ -65,22 +65,32 @@ func (t *Terminal) SetImageMediums(tempDir string) {
 	if runtime.GOOS == "js" {
 		return
 	}
+	t.tempDir = tempDir
+	t.mediumFile, t.mediumTemp = t.setFileMediums(true)
+	if t.effects.AllowFile != nil {
+		t.setFileMediums(false)
+	}
 	yes := true
-	t.mediumFile = t.set(optKittyImageMediumFile, unsafe.Pointer(&yes)) == nil
 	t.mediumShared = (runtime.GOOS == "linux" || runtime.GOOS == "darwin") &&
 		t.set(optKittyImageMediumSharedMem, unsafe.Pointer(&yes)) == nil
-	if tempDir == "" {
+}
+
+// setFileMediums enables or disables the transmissions by path in the library,
+// and reports which it took. With Effects.AllowFile they are enabled only as a
+// command ends whose path it allowed, and any other reads no file.
+func (t *Terminal) setFileMediums(on bool) (file, temp bool) {
+	file = t.set(optKittyImageMediumFile, unsafe.Pointer(&on)) == nil
+	if !on || t.tempDir == "" {
 		t.set(optKittyImageMediumTempFile, nil)
-		t.mediumTemp = false
-		return
+		return file, false
 	}
-	b := []byte(tempDir)
+	b := []byte(t.tempDir)
 	s := cString{len: uintptr(len(b))}
 	var pin runtime.Pinner
 	defer pin.Unpin()
 	pin.Pin(&b[0])
 	s.ptr = uintptr(unsafe.Pointer(&b[0]))
-	t.mediumTemp = t.set(optKittyImageMediumTempFile, unsafe.Pointer(&s)) == nil
+	return file, t.set(optKittyImageMediumTempFile, unsafe.Pointer(&s)) == nil
 }
 
 // Image is an image of the Kitty graphics protocol.

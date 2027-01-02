@@ -23,6 +23,12 @@ const (
 	backdropMenuGlass
 )
 
+// hiddenAlpha is the alpha below which UIKit treats a view as hidden: hit tests pass it, and Liquid Glass made in or below it is not drawn.
+const hiddenAlpha = 0.01
+
+// comesIntoSight reports whether a view whose layer's opacity goes from was to now stops being hidden, which UIKit has to be told (tellAlpha).
+func comesIntoSight(was, now float32) bool { return was < hiddenAlpha && now >= hiddenAlpha }
+
 // usesTint reports whether mode draws and animates the view's background color on a tint layer above its backdrop (UIVisualEffectView's contentView for backdropMaterial, or the tint view above CABackdropLayer for backdropFiltered).
 func (m backdropMode) usesTint() bool {
 	return m == backdropMaterial || m == backdropFiltered

@@ -78,7 +78,8 @@ func Storage(entries map[string]string) Option {
 // function receives the validated slash-separated resource path and a progress
 // callback (nil when the caller did not pass OnProgress), and may call progress
 // incrementally before returning the asset's bytes or an error (fs.ErrNotExist
-// becomes core.ErrAssetNotFound).
+// becomes core.ErrAssetNotFound). core.Scope.OpenAsset serves its bytes from
+// memory.
 func AssetReader(read func(ctx context.Context, path string, progress func(loaded, total int64)) ([]byte, error)) Option {
 	return func(a *App) { a.readAsset = read }
 }
@@ -112,7 +113,7 @@ func UserDirs(dirs map[core.StandardDir]string) Option {
 	return func(a *App) { a.userDirs = maps.Clone(dirs); a.userDirsPinned = true }
 }
 
-// UpdaterState supplies the updater snapshot before the first render, in place of the default: a build that updates itself and checks on its own, with the schedule the app's runtime configuration sets (updater.Configure).
+// UpdaterState supplies the updater snapshot before the first render, Checking for a check that never ends included, in place of the default: a build that updates itself and checks on its own, with the schedule the app's runtime configuration sets (updater.Configure).
 func UpdaterState(state core.UpdaterState) Option { return func(a *App) { a.updater = state } }
 
 // UpdaterMirrors starts the app as a build whose nsgo.yaml lists mirrors under updates.mirrors, which updater.Mirrors reports until the app replaces them, in place of those the app's runtime configuration lists (updater.Configure).
@@ -213,6 +214,11 @@ func PendingAlerts() Option {
 // NSH's headless model types: a test reports caret moves itself.
 func NoCaretMoves() Option {
 	return func(a *App) { a.noCaretMoves = true }
+}
+
+// InlineComposition has Compose put what an input method composes into the field's text as it is composed, as macOS, iOS, Android and the web do: OnCompositionChange hears it first, then OnChange hears the text holding it. By default OnChange hears only what is committed, as on Windows and Linux. Under nsgo test -target it does nothing, as the platform decides.
+func InlineComposition() Option {
+	return func(a *App) { a.inlineComposition = true }
 }
 
 // Trace writes each batch the app commits to w under the step that made it, as nsgo test -trace prints them: its items, the commit's time and what it followed from, the lines that wrote signals and the computations that ran, which the process records, as DevTools do, until the test ends.
@@ -392,6 +398,8 @@ type App struct {
 	background *backgroundRefresh
 	// backgroundProcessing is the BackgroundProcessing option's model of BGProcessingTask / constrained JobScheduler runs.
 	backgroundProcessing *backgroundProcessing
+	// push is the Push option's model of the device's distributors.
+	push *pushModel
 	// searchIndex is the SearchIndex option's model of Spotlight search indexing.
 	searchIndex *searchIndexModel
 	// appShortcuts is the AppShortcuts option's model of static and dynamic app shortcuts.
@@ -417,12 +425,16 @@ type App struct {
 	// in the background. Update answers each with what the updater found;
 	// with none the app is the newest. UpdateRequests are the same checks'
 	// release channel, rollout ID, mirrors, remembered source and accepted
-	// manifests, which Background repeats.
+	// manifests, which Background repeats. HoldUpdates, headless, leaves
+	// each check waiting, as one on a slow network does, with
+	// updater.State's Checking true, until AnswerUpdate answers it.
 	updater        core.UpdaterState
 	updaterMirrors []string
 	UpdateChecks   []bool
 	UpdateRequests []core.UpdateRequest
 	Update         func(background bool) core.UpdateCheck
+	HoldUpdates    bool
+	heldUpdates    []func(core.UpdateCheck)
 	// DownloadUpdate answers each update download the app starts headless (updater.Download, or an update the user or automatic downloads approved): progress reports the bytes read so far, and it returns nil once the package is there, or why the download failed, such as updater.ErrGone or context.Canceled. It runs on a goroutine of its own, as the platform's downloader does, so it may block on a channel while the test looks at a download under way, and WaitUntil waits for what the app hears; ctx ends once the download is given up, as when the test ends. With none each download succeeds at once. The package staged is an empty file named as UpdateCheck.Download, which Installs then lists, and InstallPackage answers its install.
 	DownloadUpdate func(ctx context.Context, update core.UpdateCheck, progress func(loaded, total int64)) error
 	// Picks are the photo picks the app asked for, oldest first. PickImages answers each with the files the user picks; with none the user cancels. It answers headless and under `nsgo test -target` macos, windows and linux, in place of the system's picker; on the other targets the system's picker shows and PickImages is not asked.
@@ -502,8 +514,10 @@ type App struct {
 	// or an error. target is the captured *View, or nil for the whole surface.
 	// When nil, headless capture answers core.CodeUnavailable.
 	CaptureSurface func(target *View) ([]byte, error)
-	// SnapshotWeb answers headless core.Ref.Snapshot requests of the web view target with PNG bytes or an error. When nil, headless snapshots answer core.CodeUnavailable.
-	SnapshotWeb    func(target *View, opts core.WebSnapshot) ([]byte, error)
+	// SnapshotWeb answers headless core.Ref.Snapshot requests of the web view target with PNG or PDF bytes, as opts asks, or an error. When nil, headless snapshots answer core.CodeUnavailable.
+	SnapshotWeb func(target *View, opts core.WebSnapshot) ([]byte, error)
+	// FindWeb answers headless core.Ref.Find requests of the web view target, a find with no Text, which ends the search, included. When nil, headless finds answer core.CodeUnavailable.
+	FindWeb        func(target *View, find core.WebFind) (core.WebFindResult, error)
 	webDownloadSeq int
 	webDownloads   map[string]*simWebDownload
 	// LookUps are the dictionary panels the app showed (desktop.LookUp), oldest first, where the environment sets CanLookUp.
@@ -552,6 +566,9 @@ type App struct {
 	AppleSignIns          []AppleSignInRequest
 	AppleSignIn           func(r AppleSignInRequest) (core.AppleCredential, error)
 	AppleCredentialStates map[string]core.AppleCredentialState
+	// GoogleSignIns are the Sign in with Google requests the app made where the environment says SignInWithGoogle, oldest first, their nonces hashed as the system receives them. GoogleSignIn answers each with the credential the user signs in with, or an error (such as core.GoogleSignInCancelled, core.GoogleSignInNoCredentials, core.GoogleSignInUnavailable, or core.GoogleSignInFailed); without it the user cancels.
+	GoogleSignIns []GoogleSignInRequest
+	GoogleSignIn  func(r GoogleSignInRequest) (core.GoogleCredential, error)
 	// Products are what the store sells where the environment says Purchases. PurchaseRequests are the in-app purchase requests the app made, oldest first. PurchaseAnswer answers each purchase with the transaction the user buys, or an error, core.PurchaseCancelled for a user who closes the sheet and core.PurchasePending for one waiting for approval; without it a product among Products is bought and any other fails. A transaction bought joins Unfinished, and Entitlements unless consumable; FinishTransaction takes it out of Unfinished into Finished, by ID, and CurrentEntitlements answers Entitlements. When a synthesized transaction has an empty Signed string, a placeholder signature is filled in and Verified is set to true; set Signed explicitly with Verified false (or use the Entitlements / UnfinishedTransactions options) to test unverified transactions. SubscriptionStatuses answers SubscriptionStatus by group ID unless SubscriptionStatusError is set. SyncAnswer is what SyncPurchases answers, nil by default; ManageSubscriptionsError answers ManageSubscriptions, nil by default; RefundError fails RequestRefund and otherwise RefundStatus answers it, core.RefundSuccess by default. UpdatePurchase delivers a transaction as the store does one made outside the app, and UnfinishedTransactions those the store hands the app as it starts.
 	Products                 []core.Product
 	PurchaseRequests         []PurchaseRequest
@@ -633,6 +650,7 @@ type App struct {
 	PopupMenu []MenuItem
 	PopupAt   core.Point
 	popupID   uint32
+	popupView driver.NodeID
 	// EditMenu is the touch edit menu an input opened with Ref.OpenEditMenu; nil when none shows.
 	EditMenu *EditMenu
 	// TextLoupe is the text selection magnifier a view opened with Ref.ShowTextLoupe; nil when none shows.
@@ -711,13 +729,13 @@ type App struct {
 	// granted are the permissions GrantPermission turned on, which on a target the test answers from then on (target.syncAnswers); notificationPress is how PressNotification and ChooseNotificationAction reach the app there, set once the test showed a notification in the platform's place.
 	granted           map[core.Permission]bool
 	notificationPress func(driver.Event)
-	// menus are the application menus the surfaces set, by tree, nil under a target; menuBar is the surface that sent one last, menuTree the one Menu came from (shownMenu), dockTree the one that set DockMenu and popupTree the one that shows PopupMenu, where choosing their items goes.
+	// menus are the application menus the surfaces set, by tree, nil under a target; menuOrder the surfaces that sent one, the last sent last, menuTree the one Menu came from (shownMenu), dockTree the one that set DockMenu and popupTree the one that shows PopupMenu, where choosing their items goes.
 	menus map[*core.Tree][]driver.MenuEntry
 	// Menu entries keep the handler IDs used by steps and automation.
 	menu      []driver.MenuEntry
 	dockMenu  []driver.MenuEntry
 	popupMenu []driver.MenuEntry
-	menuBar   *core.Tree
+	menuOrder []*core.Tree
 	menuTree  *core.Tree
 	dockTree  *core.Tree
 	popupTree *core.Tree
@@ -728,8 +746,7 @@ type App struct {
 
 	// StatusBar is the status bar the app last set.
 	StatusBar StatusBarConfig
-	// LayoutAnimation is the layout animation the last batch to carry
-	// one asked the platform for.
+	// LayoutAnimation is how the last batch to animate its layout did: the transitions its first moving frame, appearing view and leaving view got.
 	LayoutAnimation *driver.LayoutAnimation
 
 	mu    sync.Mutex
@@ -763,6 +780,8 @@ type App struct {
 	interfaceOrientation *driver.Orientation
 	// locale is the Locale option's, applied over env.
 	locale *string
+	// removableStorage is the RemovableStorage option's, applied over env.
+	removableStorage *driver.RemovableStorage
 	// envGiven is set by the Environment option: env is then the test's whole, and a headless start keeps the defaults only of an env the other options made.
 	envGiven bool
 	// keyBindings is the keymap as the platform matches it, which Key reads.
@@ -835,6 +854,8 @@ type App struct {
 	pendingAlerts bool
 	// noCaretMoves keeps typing from reporting caret moves.
 	noCaretMoves bool
+	// inlineComposition keeps what an input method composes in the field's text (InlineComposition).
+	inlineComposition bool
 	// hotKeyStates are the headless platform's configured registration answers.
 	hotKeyStates map[string]core.HotKeyState
 	// hotKeys are the live global shortcuts from the latest ItemHotKeys, keyed by normalized key.
@@ -842,6 +863,8 @@ type App struct {
 	// lastInput is when the user last made an input, which SetIdleTime sets; idleTimeSet says it did.
 	lastInput   time.Time
 	idleTimeSet bool
+	// idleWatches are the idle watches the app keeps under an environment whose CanWatchIdle a test set.
+	idleWatches map[uint32]*idleWatch
 	// watchingPointer is whether the app currently has ItemWatchPointer active.
 	watchingPointer bool
 	// textEngine measures text; core.ApproxTextEngine when nil.
@@ -857,10 +880,16 @@ type App struct {
 	noGPU bool
 	// noCanvasShaders disables Env.SupportsCanvasShaders() in headless mode (NoCanvasShaders).
 	noCanvasShaders bool
-	// noGPUCompute disables compute shaders and storage buffers (NoGPUCompute).
+	// noGPUCompute has GPU views start from what WebGL 2 and OpenGL ES 3.0 have (NoGPUCompute), and gpuEdits change it (EditGPUFeatures).
 	noGPUCompute bool
-	gpuViews     map[driver.NodeID]*gpuViewState
-	gpuFrames    []GPUFrameRecord
+	gpuEdits     []func(*GPUFeatures)
+	// gpuFeatures and gpuLimits are the GPU views' (resolveGPU).
+	gpuFeatures driver.GPUFeatures
+	gpuLimits   driver.GPULimits
+	// gpuSDRWhite is the SDR white scale of the GPU views' display (GPUSDRWhiteScale).
+	gpuSDRWhite float32
+	gpuViews    map[driver.NodeID]*gpuViewState
+	gpuFrames   []GPUFrameRecord
 	// presenting holds modals currently playing their entrance animation before EventModalShown is dispatched.
 	presenting map[driver.NodeID]*modalWait
 	// modalSeq counts the modals presented, ordering them for giveFocusBack.
@@ -939,6 +968,7 @@ func start(t testing.TB, view func(cx *core.Scope) core.Node, fn func(app *core.
 	for _, o := range opts {
 		o(a)
 	}
+	a.resolveGPU()
 	if a.Clock == nil {
 		t.Fatalf("nsgotest: the Clock option needs a clock, not nil")
 	}
@@ -969,6 +999,9 @@ func start(t testing.TB, view func(cx *core.Scope) core.Node, fn func(app *core.
 	}
 	if a.backgroundProcessing != nil {
 		a.backgroundProcessing.connect(a)
+	}
+	if a.push != nil {
+		a.push.connect(a)
 	}
 	if a.searchIndex != nil {
 		a.searchIndex.connect(a)
@@ -1036,6 +1069,15 @@ func start(t testing.TB, view func(cx *core.Scope) core.Node, fn func(app *core.
 		env.Locale = *a.locale
 		a.env = &env
 	}
+	if a.removableStorage != nil {
+		env := driver.Environment{}
+		if a.env != nil {
+			env = *a.env
+		}
+		v := a.removableStorage.Normalize()
+		env.RemovableStorage = &v
+		a.env = &env
+	}
 	if a.idiom != nil {
 		// On a copy, as one Environment option may start other apps too.
 		env := driver.Environment{}
@@ -1099,12 +1141,14 @@ func start(t testing.TB, view func(cx *core.Scope) core.Node, fn func(app *core.
 	}
 	readAsset := assetReader()
 	readAssetProgress := assetReaderProgress()
+	openAsset := assetOpener()
 	if a.readAsset != nil {
 		custom := a.readAsset
 		readAsset = func(ctx context.Context, path string) ([]byte, error) {
 			return custom(ctx, path, nil)
 		}
 		readAssetProgress = custom
+		openAsset = nil // core opens what custom reads
 	}
 	a.dataDir = data
 	a.root = core.NewRoot(core.RootOptions{
@@ -1128,6 +1172,7 @@ func start(t testing.TB, view func(cx *core.Scope) core.Node, fn func(app *core.
 		Storage:           a.store,
 		ReadAsset:         readAsset,
 		ReadAssetProgress: readAssetProgress,
+		OpenAsset:         openAsset,
 		DataDir:           data, CacheDir: cache, LogsDir: logs, ConfigDir: config,
 		UserDir:        userDirFn,
 		Secrets:        a.Secrets,
@@ -1933,7 +1978,7 @@ func (a *App) WaitForGone(selector string, timeout time.Duration) {
 	a.WaitUntil(timeout, func() bool { return len(a.Query(selector)) == 0 })
 }
 
-// WaitUntil settles until cond holds, failing the test after timeout. Headless it budgets up to timeout of virtual time independently of CPU speed (unless ManualFrames was set) and waits up to timeout of real time for work on other goroutines. Frames, posts, finite animations, audio, notifications and surface work advance immediately. When only future timers or endless animations remain, the clock follows real time so a background result can still start a timer or transition, as it does once a result was posted and the budget is used up.
+// WaitUntil settles until cond holds, failing the test after timeout. Headless it budgets up to timeout of virtual time independently of CPU speed (unless ManualFrames was set) and waits up to timeout of real time for work on other goroutines. Posts, finite animations, audio, notifications and surface work advance immediately. When only display frames the app asked for, future timers or endless animations remain, the clock follows real time, so a frame loop such as a video's leaves time for the goroutines it waits for and a background result can still start a timer or transition, as it does once a result was posted and the budget is used up.
 // On a target it waits up to timeout of real time and takes a step's frames between checks, moving the clock only while a style transition waits for its OnTransitionEnd.
 // NSGO_TEST_TIMEOUT_SCALE multiplies the real time of every wait, not the virtual time.
 func (a *App) WaitUntil(timeout time.Duration, cond func() bool) {
@@ -2021,7 +2066,7 @@ func (a *App) waitUntil(timeout time.Duration, cond func() bool) bool {
 }
 
 func (a *App) hasImmediateVirtualWork() bool {
-	return a.wantsFrame() || a.hasPendingPosts() || a.hasPlayingAudio() || len(a.PendingNotifications) > 0 || a.surfaceWork()
+	return a.hasPendingPosts() || a.hasPlayingAudio() || len(a.PendingNotifications) > 0 || a.surfaceWork()
 }
 
 // surfaceEnv is the app's environment env as the platform reports it to surface: a window or a panel that is transparent reports it, as on a compositing desktop, and a window SetWindowEnvironment changed reports its own state. A native window handle and portal parent are each window's own, so the app's is not every window's: one only SetWindowEnvironment gives.
@@ -2177,6 +2222,7 @@ func (a *App) setTransparent(t *core.Tree, b *driver.MountBatch) {
 func (a *App) SetEnvironment(env driver.Environment) {
 	a.t.Helper()
 	a.env = &env
+	a.removableStorage = nil
 	if a.target != nil {
 		a.verticalBarEdge, a.locale = nil, nil
 		a.target.setEnvironment()
@@ -2569,11 +2615,36 @@ func (a *App) checkForUpdates(it *driver.MountItem) {
 		r.Channel, r.RolloutID, r.Mirrors, r.Source, r.Accepted = u.Channel, u.RolloutID, u.Mirrors, u.Source, u.Accepted
 	}
 	a.UpdateRequests = append(a.UpdateRequests, r)
+	send, _ := a.answerer(it.Count)
+	count := it.Count
+	answer := func(c core.UpdateCheck) { send(updateEvent(count, c)) }
+	if a.HoldUpdates && a.target == nil {
+		a.heldUpdates = append(a.heldUpdates, answer)
+		return
+	}
 	var c core.UpdateCheck
 	if a.Update != nil {
 		c = a.Update(it.On)
 	}
-	ev := driver.Event{Kind: driver.EventUpdate, Count: it.Count, Finished: c.Shown}
+	answer(c)
+}
+
+// AnswerUpdate answers the oldest check HoldUpdates left waiting with what the updater found, the zero UpdateCheck saying the app is the newest. It is a step as Press is.
+func (a *App) AnswerUpdate(found core.UpdateCheck) {
+	a.t.Helper()
+	a.step("answerUpdate(%s)", found.Version)
+	if len(a.heldUpdates) == 0 {
+		a.t.Fatalf("nsgotest: no check for updates waits for an answer")
+	}
+	answer := a.heldUpdates[0]
+	a.heldUpdates = a.heldUpdates[1:]
+	answer(found)
+	a.done()
+}
+
+// updateEvent is the platform's answer c to check count.
+func updateEvent(count uint32, c core.UpdateCheck) driver.Event {
+	ev := driver.Event{Kind: driver.EventUpdate, Count: count, Finished: c.Shown}
 	if !c.Shown {
 		u := &driver.Update{Restart: c.Restart, App: c.App, Current: c.Current, Version: c.Version, URL: c.URL,
 			Download: c.Download, Sources: c.Sources, SHA256: c.SHA256, Size: c.Size, Managed: driver.UpdateManaged(c.Managed), Store: c.Store,
@@ -2584,7 +2655,7 @@ func (a *App) checkForUpdates(it *driver.MountItem) {
 		}
 		ev.Data = u
 	}
-	a.post(ev)
+	return ev
 }
 
 // driverReleases are releases the core keeps, as a platform reports them.
@@ -2623,10 +2694,7 @@ func (a *App) AnswerInput(text string, index int) {
 	if a.alerts[0].Input == nil {
 		a.t.Fatalf("nsgotest: the alert %q has no text field", a.alerts[0].Title)
 	}
-	if a.target == nil && !a.showsAlertFields() {
-		a.t.Fatalf("nsgotest: the alert %q shows no text field in this environment", a.alerts[0].Title)
-	}
-	a.stepName = fmt.Sprintf("answerInput(%q, %d)", text, index)
+	a.stepName = fmt.Sprintf("answerInput(%d)", index) // without the text, which may be a secret, as Type's
 	a.answerTextAt(0, index, &text)
 	a.done()
 }
@@ -2690,16 +2758,8 @@ func (a *App) answerTextAt(i, index int, text *string) {
 	case alert.Input != nil:
 		left = alert.Input.Value
 	}
-	shown := alert.Input != nil && a.showsAlertFields()
+	shown := alert.Input != nil
 	a.dispatchOn(tree, driver.Event{Kind: driver.EventAlert, Count: alert.ID, Index: index, Text: left, Finished: shown})
-}
-
-// showsAlertFields reports whether the headless environment's platform shows an alert's text field, as every one but Windows, Linux and watchOS does.
-func (a *App) showsAlertFields() bool {
-	if a.env == nil {
-		return true
-	}
-	return a.env.OS != driver.OSWindows && a.env.OS != driver.OSLinux && a.env.Idiom != driver.IdiomWatch
 }
 
 // PictureInPictureSupport configures the headless system's PiP support

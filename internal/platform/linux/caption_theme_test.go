@@ -58,6 +58,36 @@ func TestResolveCaptionPalettePriorityAndFallback(t *testing.T) {
 	}
 }
 
+// TestResolveCaptionPaletteReadsOnTheAppearance covers GTK themes that do not follow the appearance the app shows (#7743).
+func TestResolveCaptionPaletteReadsOnTheAppearance(t *testing.T) {
+	yaru := map[string]driver.Color{"theme_fg_color": 0x3d3d3dff, "theme_unfocused_fg_color": 0x636363ff, "insensitive_fg_color": 0x9c9c9cff}
+	yaruDark := map[string]driver.Color{"theme_fg_color": 0xf7f7f7ff, "theme_unfocused_fg_color": 0xffffffa6, "insensitive_fg_color": 0x929292ff}
+	darkHeader := map[string]driver.Color{"headerbar_fg_color": 0xffffffff, "theme_fg_color": 0x3c3c3cff, "theme_unfocused_fg_color": 0x666666ff}
+	for _, tt := range []struct {
+		name             string
+		dark             bool
+		theme            map[string]driver.Color
+		fg, inactive, no driver.Color
+	}{
+		{"light theme, light app", false, yaru, 0x3d3d3dff, 0x636363ff, 0x9c9c9cff},
+		{"light theme, dark app", true, yaru, adwaitaDarkFg, colorWithAlpha(adwaitaDarkFg, 0.55), colorWithAlpha(adwaitaDarkFg, 0.35)},
+		{"dark theme, dark app", true, yaruDark, 0xf7f7f7ff, 0xffffffa6, 0x929292ff},
+		{"dark theme, light app", false, yaruDark, adwaitaLightFg, colorWithAlpha(adwaitaLightFg, 0.55), colorWithAlpha(adwaitaLightFg, 0.35)},
+		{"dark header bar, light app", false, darkHeader, 0x3c3c3cff, 0x666666ff, colorWithAlpha(0x3c3c3cff, 0.35)},
+		{"dark header bar, dark app", true, darkHeader, 0xffffffff, colorWithAlpha(0xffffffff, 0.55), colorWithAlpha(0xffffffff, 0.35)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			p := resolveCaptionPalette(tt.dark, func(name string) (driver.Color, bool) {
+				c, ok := tt.theme[name]
+				return c, ok
+			}, func() (driver.Color, bool) { return tt.theme["theme_fg_color"], true })
+			if want := (captionPalette{fg: tt.fg, inactiveFg: tt.inactive, disabledFg: tt.no}); p != want {
+				t.Errorf("palette = %#08x, want %#08x", p, want)
+			}
+		})
+	}
+}
+
 func TestLinuxCaptionBackgroundNeverUsesWindowsRed(t *testing.T) {
 	const (
 		windowsCloseHover   driver.Color = 0xe81123ff

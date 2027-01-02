@@ -160,7 +160,7 @@ func (v *view) syncSelectionLocked() (needMain, needOverlay, selChanged, anySel 
 		return true, false, false, false
 	}
 	sel, hasSel := v.t.term.Selection()
-	spans, ok := viewportSelectionSpans(v.t.term, sel, hasSel, v.cols, v.rows, v.selSpanScratch)
+	spans, ok := viewportSelectionSpans(v.t.term, sel, hasSel, v.cols, v.viewRows(), v.selSpanScratch)
 	if !ok {
 		return true, false, false, false
 	}
@@ -211,6 +211,7 @@ func (v *view) bumpSelectionOverlay() {
 	if useCanvas || v.canvasSelActive {
 		v.canvasSelActive = useCanvas
 		v.selCanvasRev.Set(v.selCanvasRev.GetUntracked() + 1)
+		v.redrawNext()
 	}
 }
 
@@ -240,6 +241,20 @@ func (v *view) selectionRectView(idx int) core.Node {
 	}}
 }
 
+// viewportSelRects returns the selection's rectangles without the row past the
+// viewport, which draws its own (drawNext).
+func (v *view) viewportSelRects() []selRect {
+	n, rows := len(v.selRects)-1, len(v.rowCache)
+	if n < 0 || v.selRects[n].y1 < rows {
+		return v.selRects
+	}
+	rects := slices.Clone(v.selRects)
+	if rects[n].y1 = rows - 1; rects[n].y1 < rects[n].y0 {
+		return rects[:n]
+	}
+	return rects
+}
+
 func (v *view) addSelectionRectsPath(d *core.Drawing, rects []selRect) {
 	cw, ch := v.cellW, v.cellH
 	ox, oy := v.padX, v.padY
@@ -264,13 +279,18 @@ func (v *view) drawSelection(d *core.Drawing, size core.Size) {
 	th := v.lastTheme
 	selection := v.selectionColor(th, v.lastColors)
 
+	rects := v.viewportSelRects()
+	if len(rects) == 0 {
+		return
+	}
+
 	switch v.selMode {
 	case selOverlayRect:
-		v.addSelectionRectsPath(d, v.selRects)
+		v.addSelectionRectsPath(d, rects)
 		d.SetFillColor(selection).Fill()
 	case selOverlayOffscreen:
 		d.Save()
-		v.addSelectionRectsPath(d, v.selRects)
+		v.addSelectionRectsPath(d, rects)
 		d.Clip()
 		if v.cx.Env().CanRenderDrawings() && v.selOffscreen != nil {
 			if v.selOffscreenDirty {
@@ -284,10 +304,10 @@ func (v *view) drawSelection(d *core.Drawing, size core.Size) {
 			if src.Offscreen != nil {
 				d.DrawImageIn(src, 0, 0, float32(size.Width), float32(size.Height))
 			} else {
-				v.paintSelectedScreen(d, size, v.selRects[0].y0, v.selRects[len(v.selRects)-1].y1)
+				v.paintSelectedScreen(d, size, rects[0].y0, rects[len(rects)-1].y1)
 			}
 		} else {
-			v.paintSelectedScreen(d, size, v.selRects[0].y0, v.selRects[len(v.selRects)-1].y1)
+			v.paintSelectedScreen(d, size, rects[0].y0, rects[len(rects)-1].y1)
 		}
 		d.Restore()
 	}
@@ -295,7 +315,7 @@ func (v *view) drawSelection(d *core.Drawing, size core.Size) {
 	// Keep the cursor and IME composition crisp above the selection overlay
 	// whenever they intersect a selected cell.
 	cur := v.lastCursor
-	if cur.Visible && cur.InView {
+	if cur.Visible && cur.InView && cur.Y < len(v.rowCache) {
 		cursorCol := cur.X
 		cursorCols := 1
 		if v.lastCursorRun.width > 0 {
@@ -305,7 +325,7 @@ func (v *view) drawSelection(d *core.Drawing, size core.Size) {
 		cursorOverlaps, imeOverlaps := v.selectionOverlapsCursor(cur.Y, cursorCol, cursorCols, v.lastComposing != "")
 		if cursorOverlaps || imeOverlaps {
 			v.paintCursorAndComposition(d, cur, &v.lastCursorRun, v.lastColors, th, v.lastMetrics, v.lastFonts,
-				v.lastFocused, v.lastComposing, v.lastClauses, cursorOverlaps, imeOverlaps)
+				v.lastFocused, v.lastComposing, v.lastClauses, v.lastComposeAt, cursorOverlaps, imeOverlaps)
 		}
 	}
 }
@@ -332,7 +352,8 @@ func (v *view) selectionOverlapsCursor(row, col, width int, composing bool) (cur
 
 // paintSelectedScreen renders rows [rowStart, rowEnd] in their selected
 // appearance (selection background, search matches, selected text foreground,
-// selected decorations, and foreground Kitty graphics) using v.rowCache alone.
+// selected decorations, and foreground Kitty graphics) using the cached rows
+// alone.
 func (v *view) paintSelectedScreen(d *core.Drawing, size core.Size, rowStart, rowEnd int) {
 	if !v.hasLastFrame || len(v.rowCache) == 0 {
 		return
@@ -340,14 +361,11 @@ func (v *view) paintSelectedScreen(d *core.Drawing, size core.Size, rowStart, ro
 	th := v.lastTheme
 	selection := v.selectionColor(th, v.lastColors)
 	opaque := uint8(selection) == 0xff
-	cw, ch := v.cellW, v.cellH
-	ox, oy := v.padX, v.padY
-	m := v.lastMetrics
-	base := (ch-(m.Ascent+m.Descent))/2 + m.Ascent
+	ch, oy := v.cellH, v.padY
 	bg := color(v.lastColors.Background)
 
 	rowStart = max(0, rowStart)
-	rowEnd = min(len(v.rowCache)-1, rowEnd)
+	rowEnd = min(len(v.rowCache), rowEnd)
 	if rowStart > rowEnd {
 		return
 	}
@@ -358,38 +376,54 @@ func (v *view) paintSelectedScreen(d *core.Drawing, size core.Size, rowStart, ro
 		d.SetFillColor(selection).FillRect(0, y0, float32(size.Width), y1-y0)
 	} else {
 		d.SetFillColor(bg).FillRect(0, y0, float32(size.Width), y1-y0)
-		v.paintGraphicsTo(d, 0, 0)
+		v.paintGraphicsTo(d, 0, rowStart, rowEnd+1)
 		for y := rowStart; y <= rowEnd; y++ {
-			cr := &v.rowCache[y]
-			if !cr.valid {
-				continue
+			if cr := v.cachedRow(y); cr.valid {
+				v.paintRowBack(d, cr, y)
 			}
-			ry := oy + float32(y)*ch
-			for _, sp := range cr.bgSpans {
-				pixelRect(d, sp.c, ox+float32(sp.x0)*cw, ry, float32(sp.x1-sp.x0)*cw, ch, v.ratio)
-			}
-			v.paintGraphicsTo(d, 1, y)
 		}
 		d.SetFillColor(selection).FillRect(0, y0, float32(size.Width), y1-y0)
 	}
 	for y := rowStart; y <= rowEnd; y++ {
-		cr := &v.rowCache[y]
-		if !cr.valid {
+		if cr := v.cachedRow(y); cr.valid {
+			v.paintRowText(d, th, cr, y, v.lastMetrics, v.lastFonts, true)
+		}
+	}
+	v.paintGraphicsTo(d, 2, rowStart, rowEnd+1)
+}
+
+// paintRowBack draws what is behind row y's text: the room beside it, its
+// cells' backgrounds and the images under the text.
+func (v *view) paintRowBack(d *core.Drawing, cr *cachedRow, y int) {
+	for _, pr := range cr.padRects {
+		pixelRect(d, pr.c, pr.x, pr.y, pr.w, pr.h, v.ratio)
+	}
+	ry := v.padY + float32(y)*v.cellH
+	for _, sp := range cr.bgSpans {
+		pixelRect(d, sp.c, v.padX+float32(sp.x0)*v.cellW, ry, float32(sp.x1-sp.x0)*v.cellW, v.cellH, v.ratio)
+	}
+	v.paintGraphicsTo(d, 1, y, y+1)
+}
+
+// paintRowText draws row y's search matches, text and decorations, in the
+// colors they have under a selection when selected.
+func (v *view) paintRowText(d *core.Drawing, th *Theme, cr *cachedRow, y int, m core.TextMetrics, fonts [2][2]core.Font, selected bool) {
+	cw, ch := v.cellW, v.cellH
+	base := (ch-(m.Ascent+m.Descent))/2 + m.Ascent
+	ry := v.padY + float32(y)*ch
+	v.paintRowMatches(d, th, cr.matches, y)
+	for _, r := range cr.runs {
+		x, fg := v.padX+float32(r.x)*cw, r.fg
+		if selected {
+			fg = r.selFg
+		}
+		if r.graphic != 0 {
+			drawGraphics(d, r.graphic, x, ry, cw, ch, v.ratio, fg)
 			continue
 		}
-		ry := oy + float32(y)*ch
-		v.paintRowMatches(d, th, cr.matches, y)
-		for _, r := range cr.runs {
-			x := ox + float32(r.x)*cw
-			if r.graphic != 0 {
-				drawGraphics(d, r.graphic, x, ry, cw, ch, v.ratio, r.selFg)
-				continue
-			}
-			d.SetFillColor(r.selFg).FillText(r.str, x, ry+base, fontFrom(v.lastFonts, r.bold, r.italic))
-		}
-		v.paintRowDecos(d, cr.decos, ry, cw, base, m.Ascent, true)
+		d.SetFillColor(fg).FillText(r.str, x, ry+base, fontFrom(fonts, r.bold, r.italic))
 	}
-	v.paintGraphicsTo(d, 2, 0)
+	v.paintRowDecos(d, cr.decos, ry, cw, base, m.Ascent, selected)
 }
 
 func fontFrom(fonts [2][2]core.Font, bold, italic bool) core.Font {
@@ -441,12 +475,11 @@ func (v *view) paintRowDecos(d *core.Drawing, decos []deco, ry, cw, base, ascent
 	}
 }
 
-func (v *view) paintGraphicsTo(d *core.Drawing, layer, row int) {
-	x, y, w, h := v.padX, v.padY, float32(v.cols)*v.cellW, float32(v.rows)*v.cellH
-	if layer == 1 {
-		y += float32(row) * v.cellH
-		h = v.cellH
-	}
+// paintGraphicsTo draws what rows from to to of the viewport show of one of the
+// protocol's three stacking layers. Negative images above backgrounds are drawn
+// row by row so later row backgrounds cannot cover a preceding row's image.
+func (v *view) paintGraphicsTo(d *core.Drawing, layer, from, to int) {
+	x, y, w, h := v.padX, v.padY+float32(from)*v.cellH, float32(v.cols)*v.cellW, float32(to-from)*v.cellH
 	for _, g := range v.graphics {
 		l := 2
 		if g.z < -1<<30 {

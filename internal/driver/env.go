@@ -1,9 +1,11 @@
 package driver
 
 import (
+	"cmp"
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -14,6 +16,8 @@ type Environment struct {
 	CanSetPageHead bool
 	// Network is connectivity when a platform or test supplies it with its environment.
 	Network *Network
+	// RemovableStorage is the attached removable storage / USB mass-storage snapshot when a platform or test supplies it with its environment.
+	RemovableStorage *RemovableStorage
 	// DeviceName is the name the user gave the device, empty where the platform keeps it private (core.Env.DeviceName).
 	DeviceName string
 	// DeviceModel is the device's hardware model, empty where it names none (core.Env.DeviceModel).
@@ -29,8 +33,7 @@ type Environment struct {
 	// SafeArea is the part of each edge that system bars, notches and
 	// rounded corners cover.
 	SafeArea Edges
-	// TitleBar is what a hidden desktop title bar still covers: its
-	// height on top, its buttons on the left or right.
+	// TitleBar is what a hidden desktop title bar still covers: its height on top, its buttons on the left or right. In a window on an iPad it is only the width of the window's controls.
 	TitleBar Edges
 	// MenuButton is the frame of the menu and close buttons a mini game's host keeps over the screen (WeChat's and Douyin's capsule), in the surface's points; the zero Bounds where the host draws none, as on every other target. SafeArea leaves it out.
 	MenuButton Bounds
@@ -59,7 +62,9 @@ type Environment struct {
 	// covers; KeyboardDuration is how long it takes to move.
 	KeyboardHeight   Points
 	KeyboardDuration time.Duration
-	Dark             bool
+	// KeyboardScrollRoom says the platform adds what the keyboard covers to the end of the innermost vertical scroll view around the focused input, so the content behind the keyboard can be scrolled above it.
+	KeyboardScrollRoom bool
+	Dark               bool
 	// AccentColor is the system's accent color, or 0 where the platform reports none (core.Env.AccentColor).
 	AccentColor Color
 	// DynamicColors is the system's color scheme taken from the wallpaper, nil where the device has none (core.Env.DynamicColors).
@@ -140,7 +145,7 @@ type Environment struct {
 	CanQuickLook bool
 	// CanDockPanels says the backend can attach panels to a display's usable edge.
 	CanDockPanels bool
-	// PopupMaterials says a view with a backdrop blur and a BackdropMaterial in a popup shown past its window draws the system's material of what is behind the popup: macOS, Windows 11 or later, and Linux compositors that blur behind popups.
+	// PopupMaterials says a view with a backdrop blur and a BackdropMaterial in a popup shown past its window draws the system's material of what is behind the popup: macOS, Windows 11 or later while it draws transparency effects, and Linux compositors that blur behind popups.
 	PopupMaterials bool
 	// WindowCapabilities describes what desktop windows and panels the app opens can do on this platform and session, known from startup even in the app's own hidden surface or a tray icon's.
 	WindowCapabilities WindowCapabilities
@@ -162,6 +167,8 @@ type Environment struct {
 	WebViewCapabilities WebViewCapabilities
 	// SignInWithApple says ItemSignInWithApple and ItemAppleCredentialState reach Sign in with Apple here.
 	SignInWithApple bool
+	// SignInWithGoogle says ItemSignInWithGoogle reaches Google ID sign-in here (Android embedded hosts supplying Credential Manager + googleid or an NsgoGoogleSignInBridge).
+	SignInWithGoogle bool
 	// MiniProgramSignIn says ItemMiniProgramSignIn reaches the host login API.
 	MiniProgramSignIn bool
 	// MiniProgramAPIs are the host APIs package miniprogram reaches here, none outside mini programs and mini games.
@@ -257,6 +264,8 @@ type Environment struct {
 	CanReadFrontmostApp bool
 	// CanReadIdleTime says ItemIdleTime can answer the time since the user's last input in any app: on macOS, Windows, and Linux sessions under GNOME, under X11 with the XScreenSaver extension, or serving org.freedesktop.ScreenSaver's GetSessionIdleTime, as KDE Plasma does.
 	CanReadIdleTime bool
+	// CanWatchIdle says ItemWatchIdle hears the user go idle and return from the platform itself, where CanReadIdleTime is false: on Wayland compositors that offer ext-idle-notify-v1 and no idle time, such as sway and Hyprland.
+	CanWatchIdle bool
 	// CanWatchPointer says ItemWatchPointer can observe pointer events outside the app's windows: on macOS, Windows, and Linux under X11 (false on Wayland and Xwayland, where the protocol does not allow it).
 	CanWatchPointer bool
 	// CanStartDrag says ItemStartDrag can start an explicit desktop value drag session on this surface: on macOS and Linux (Windows pending OLE implementation; false off desktops, in simulated environments, and on non-windowed surfaces).
@@ -464,6 +473,164 @@ type NetworkWatcher interface {
 	WatchNetwork(changed func(Network)) (initial Network, stop func())
 }
 
+// RemovableStorageVolume describes one attached removable storage volume or
+// USB mass-storage device reported by the platform.
+type RemovableStorageVolume struct {
+	// ID identifies this volume or device for the session (such as a volume UUID,
+	// mount path, drive letter root, or Android volume/USB key).
+	ID string
+	// Name is the user-facing display label when the platform reports one
+	// (such as a volume name or USB product name).
+	Name string
+	// Path is the mounted filesystem path or drive root when the platform
+	// exposes one (for example "/Volumes/USB", "/media/user/USB", or "E:\\");
+	// empty when the platform exposes presence without a direct mount path.
+	Path string
+	// ReadOnly reports whether the mounted volume is read-only.
+	ReadOnly bool
+}
+
+// Key returns the volume's stable identity key used for deduplication and diffing.
+func (v RemovableStorageVolume) Key() string {
+	if id := strings.TrimSpace(v.ID); id != "" {
+		return id
+	}
+	if p := strings.TrimSpace(v.Path); p != "" {
+		return p
+	}
+	return strings.TrimSpace(v.Name)
+}
+
+// RemovableStorage describes the system's currently attached removable storage
+// volumes and USB mass-storage devices.
+type RemovableStorage struct {
+	// Supported reports whether this platform monitors removable storage
+	// attachment and detachment. When false, Volumes is empty and no attach
+	// or detach updates arrive.
+	Supported bool
+	// Volumes lists the currently attached removable storage volumes or
+	// USB mass-storage devices in deterministic sorted order.
+	Volumes []RemovableStorageVolume
+}
+
+// Present reports whether at least one removable storage volume or USB
+// mass-storage device is currently attached.
+func (r RemovableStorage) Present() bool { return len(r.Volumes) > 0 }
+
+// Equal reports whether r and other represent the same removable storage state.
+func (r RemovableStorage) Equal(other RemovableStorage) bool {
+	return r.Supported == other.Supported && slices.Equal(r.Volumes, other.Volumes)
+}
+
+// Clone returns a deep copy of r whose Volumes slice callers may mutate safely.
+func (r RemovableStorage) Clone() RemovableStorage {
+	return RemovableStorage{
+		Supported: r.Supported,
+		Volumes:   slices.Clone(r.Volumes),
+	}
+}
+
+// Normalize returns a cloned, deduplicated, deterministically sorted snapshot.
+func (r RemovableStorage) Normalize() RemovableStorage {
+	if !r.Supported || len(r.Volumes) == 0 {
+		return RemovableStorage{Supported: r.Supported}
+	}
+	out := make([]RemovableStorageVolume, 0, len(r.Volumes))
+	index := make(map[string]int, len(r.Volumes))
+	for _, v := range r.Volumes {
+		v.ID = strings.TrimSpace(v.ID)
+		v.Name = strings.TrimSpace(v.Name)
+		v.Path = strings.TrimSpace(v.Path)
+		if v.ID == "" {
+			v.ID = v.Key()
+		}
+		if v.ID == "" {
+			continue
+		}
+		if pos, exists := index[v.ID]; exists {
+			// Prefer the entry that carries a mount path or display name.
+			prev := out[pos]
+			if (prev.Path == "" && v.Path != "") || (prev.Name == "" && v.Name != "") {
+				out[pos] = v
+			}
+			continue
+		}
+		index[v.ID] = len(out)
+		out = append(out, v)
+	}
+	slices.SortFunc(out, func(a, b RemovableStorageVolume) int {
+		if c := cmp.Compare(a.ID, b.ID); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.Path, b.Path); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Name, b.Name)
+	})
+	if len(out) == 0 {
+		out = nil
+	}
+	return RemovableStorage{Supported: true, Volumes: out}
+}
+
+// RemovableStorageChange describes an attach, detach, or volume-metadata update
+// delivered to core.Scope.OnRemovableStorageChange.
+type RemovableStorageChange struct {
+	// Storage is the full current removable storage snapshot after the change.
+	Storage RemovableStorage
+	// Attached lists volumes newly present compared to the previous snapshot.
+	Attached []RemovableStorageVolume
+	// Detached lists volumes no longer present compared to the previous snapshot.
+	Detached []RemovableStorageVolume
+}
+
+// DiffRemovableStorage computes the attached and detached volumes between prev and next.
+func DiffRemovableStorage(prev, next RemovableStorage) RemovableStorageChange {
+	prevByKey := make(map[string]RemovableStorageVolume, len(prev.Volumes))
+	for _, v := range prev.Volumes {
+		if k := v.Key(); k != "" {
+			prevByKey[k] = v
+		}
+	}
+	nextByKey := make(map[string]RemovableStorageVolume, len(next.Volumes))
+	var attached []RemovableStorageVolume
+	for _, v := range next.Volumes {
+		k := v.Key()
+		if k == "" {
+			continue
+		}
+		nextByKey[k] = v
+		if _, existed := prevByKey[k]; !existed {
+			attached = append(attached, v)
+		}
+	}
+	var detached []RemovableStorageVolume
+	for _, v := range prev.Volumes {
+		k := v.Key()
+		if k == "" {
+			continue
+		}
+		if _, stillPresent := nextByKey[k]; !stillPresent {
+			detached = append(detached, v)
+		}
+	}
+	return RemovableStorageChange{
+		Storage:  next.Clone(),
+		Attached: attached,
+		Detached: detached,
+	}
+}
+
+// RemovableStorageWatcher supplies removable storage presence and attach/detach
+// updates when an app reads or observes removable storage. Keeping its method
+// behind an interface lets apps that never read removable storage leave the
+// native watcher out of their binary.
+type RemovableStorageWatcher interface {
+	// WatchRemovableStorage returns the initial state and a stop function, or
+	// nil when unsupported. Changes can arrive on any goroutine.
+	WatchRemovableStorage(changed func(RemovableStorage)) (initial RemovableStorage, stop func())
+}
+
 // WebViewCapabilities describes what WebView storage, navigation, subresource,
 // custom-scheme and proxy boundaries the active platform host can enforce.
 // Zero where Environment.HasWebView is false.
@@ -540,6 +707,7 @@ type FrontmostAppInfo struct {
 func (e Environment) Equal(other Environment) bool {
 	return e.CanSetPageHead == other.CanSetPageHead &&
 		sameNetwork(e.Network, other.Network) &&
+		sameRemovableStorage(e.RemovableStorage, other.RemovableStorage) &&
 		e.DeviceName == other.DeviceName &&
 		e.DeviceModel == other.DeviceModel &&
 		e.HardwareConcurrency == other.HardwareConcurrency &&
@@ -560,6 +728,7 @@ func (e Environment) Equal(other Environment) bool {
 		e.PortalParent == other.PortalParent &&
 		e.KeyboardHeight == other.KeyboardHeight &&
 		e.KeyboardDuration == other.KeyboardDuration &&
+		e.KeyboardScrollRoom == other.KeyboardScrollRoom &&
 		e.Dark == other.Dark &&
 		e.AccentColor == other.AccentColor &&
 		sameDynamicColors(e.DynamicColors, other.DynamicColors) &&
@@ -610,6 +779,7 @@ func (e Environment) Equal(other Environment) bool {
 		e.HasIsolatedWebDataStore == other.HasIsolatedWebDataStore &&
 		e.WebViewCapabilities == other.WebViewCapabilities &&
 		e.SignInWithApple == other.SignInWithApple &&
+		e.SignInWithGoogle == other.SignInWithGoogle &&
 		e.MiniProgramSignIn == other.MiniProgramSignIn &&
 		e.MiniProgramAPIs == other.MiniProgramAPIs &&
 		e.Purchases == other.Purchases &&
@@ -659,6 +829,7 @@ func (e Environment) Equal(other Environment) bool {
 		e.FrontmostApp == other.FrontmostApp &&
 		e.CanReadFrontmostApp == other.CanReadFrontmostApp &&
 		e.CanReadIdleTime == other.CanReadIdleTime &&
+		e.CanWatchIdle == other.CanWatchIdle &&
 		e.CanWatchPointer == other.CanWatchPointer &&
 		e.CanStartDrag == other.CanStartDrag &&
 		e.CustomCursor == other.CustomCursor &&
@@ -689,6 +860,16 @@ func sameNetwork(a, b *Network) bool {
 		return false
 	}
 	return *a == *b
+}
+
+func sameRemovableStorage(a, b *RemovableStorage) bool {
+	if a == b {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return a.Equal(*b)
 }
 
 // KeyboardCues values for Environment.KeyboardCues.

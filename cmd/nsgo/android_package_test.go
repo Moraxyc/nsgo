@@ -54,10 +54,7 @@ func TestPackageCommandAndroid(t *testing.T) {
 	fullmatrix.Needs(t, "android/arm64")
 	executable := goExecutable(t, "android")
 	appDir, fromDir := androidPackageFixture(t, executable)
-	library, err := os.ReadFile(filepath.Join("..", "..", "base", "terminal", "internal", "library", "lib", "android-arm64", "libghostty-vt.so"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	library := repoGhostty(t, "android-arm64")
 	writeFiles(t, fromDir, map[string]string{"libghostty-vt.so": string(library), noticesName: "notices"})
 
 	// The package written into -from stays out of the next one.

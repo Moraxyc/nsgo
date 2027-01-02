@@ -16,9 +16,18 @@ apps:
     autostart: app.desktop
 ```
 
+A Flatpak cannot read the setting by default: `desktop.LaunchAtLogin` answers the portal's last reply in this run, and false after a restart until the app sets it again. To read what the system has, also after a change outside the app, add the autostart folder to `finish-args` in your copy of `flatpak/<id>.yml`, as each build writes that file anew:
+
+```yaml
+finish-args:
+  - --filesystem=xdg-config/autostart:ro
+```
+
+The `.flatpak` that `nsgo build` writes has no such permission. Its user can grant it with `flatpak override --user --filesystem=xdg-config/autostart:ro <id>`.
+
 ## File types
 
-`file_types` registers the documents the app opens, on macOS, Windows, Linux and iOS:
+`file_types` registers the documents the app opens, on macOS, Windows, Linux, iOS, Android and HarmonyOS:
 
 ```yaml
 file_types:
@@ -29,7 +38,7 @@ file_types:
     # role: viewer                 # editor by default
     # conforms: [public.json]      # public.data by default
     # mime: [application/json]     # existing MIME types; otherwise inferred on Linux
-    # platforms: [macos]           # the platforms that register it, of macos, ios, windows and linux; all by default
+    # platforms: [macos]           # the platforms that register it, of macos, ios, windows, linux, android and harmonyos; all by default
   # - name: Project Folder
   #   folders: true                # opens folders (macOS public.folder with Alternate rank; Linux inode/directory; a Windows installer's "Open with" on folders)
 ```
@@ -41,8 +50,10 @@ desktop.OnOpenFiles(cx, func(paths []string) { open(paths[0]) })
 ```
 
 - On macOS, Windows and Linux, existing file and folder paths (and local `file://` URLs) among the launch arguments open (including direct executable starts on macOS, which hand off to an already-running instance); `nsgo.LaunchFiles(parse)` lets a command-line app decide which arguments are files.
+- If the app is already running, a login item with nothing to open leaves its windows as they are. A normal second launch still triggers `desktop.OnReopen`.
 - To forward custom CLI flags or actions (such as `--new-tab --working-directory=/path`) to the running desktop instance as well as on first launch, pass `nsgo.LaunchData(parse)` to `nsgo.Run` and receive the bytes with `desktop.OnLaunchData(cx, fn)`. Returning an error from `parse` prints it to stderr and exits non-zero without handing off; returning non-empty bytes delivers them before `desktop.OnOpenFiles` and `desktop.OnOpenLinks` and suppresses the default `desktop.OnReopen`. In headless tests, `app.Launch` simulates a desktop handoff.
-- iOS copies documents into temporary files; move them to `cx.DataDir()` to keep them.
+- iOS, Android and HarmonyOS copy documents into temporary files; move them to `cx.DataDir()` to keep them.
+- Android picks apps by media type, not extension: with an extension of its own, the app is offered for every file of an unknown type. List `platforms` without `android` to avoid that.
 - `desktop.AddRecentFile` adds to Open Recent and the Jump List. For project folders, declare an entry with `folders: true` so macOS records them in File › Open Recent and the Dock menu (`LSHandlerRank: Alternate` keeps Finder from claiming folders) Linux adds `inode/directory` to the desktop entry, and the Windows installer adds "Open with" the app to Explorer's menu of every folder, which upgrades and the uninstaller remove, so folders opened from the file manager or passed as launch arguments reach `desktop.OnOpenFiles`; Linux `GtkRecentManager` already records folders, while Windows Jump Lists show folders only for apps registered as folder handlers.
 - `desktop.SetDockMenu` sets actions on the app's Dock or taskbar icon.
 - `desktop.SetAppIcon` changes the running app's icon in the Dock or on its windows' taskbar buttons, and `nil` restores the packaged one; it lasts until the app quits, so set it again at launch, and `desktop.CanSetAppIcon` is false on Linux.
@@ -73,6 +84,8 @@ The same `app_links` opens HTTPS links in the Android app:
 ```yaml
 app_links: [example.com, shop.example.com]
 ```
+
+An entry with a path takes only that path, or with `*` at its end every path starting so: `example.com/invite`, `example.com/orders/*`. On iOS the host's `apple-app-site-association` file chooses the paths.
 
 Each host serves `/.well-known/assetlinks.json` with the app's ID and certificate fingerprint ([Android's guide](https://developer.android.com/training/app-links/verify-applinks)).
 

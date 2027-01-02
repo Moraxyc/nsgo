@@ -658,4 +658,15 @@ func TestKeyframePacerCadenceAndFiniteSettle(t *testing.T) {
 			t.Fatalf("fill %d settled keyframe = %+v, want TranslateX=%v Opacity=%v", fill, k, wantX, wantOp)
 		}
 	}
+
+	// AtElapsed uses the caller's elapsed duration for uncapped or extreme rates instead of wall time.
+	var high KeyframePacer
+	high.Reset()
+	fast := KeyframeAnimation{Keyframes: steps, Duration: 100 * time.Millisecond, Iterations: 1, FrameRate: 1e7}
+	if due, running := high.Step(fast, 50*time.Millisecond); !due || !running {
+		t.Fatalf("high-rate step = (%v, %v), want (true, true)", due, running)
+	}
+	if k, running := high.AtElapsed(fast, 50*time.Millisecond); !running || math.Abs(float64(k.TranslateX-0.5)) > 1e-5 {
+		t.Fatalf("AtElapsed(50ms) = (%+v, %v), want TranslateX=0.5 running=true", k, running)
+	}
 }

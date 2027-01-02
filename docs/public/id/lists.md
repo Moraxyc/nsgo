@@ -19,8 +19,9 @@ Taruh padding di konten, bukan di sekitar scroll view, agar bilah gulir tetap di
 
 - `Behavior` mengatur paging, snapping, pantulan, dan kapan keyboard disembunyikan.
 - `OnRefresh` dan `Refreshing` menambahkan tarik untuk menyegarkan.
+- `OnLoadMore` berjalan di dekat akhir, untuk memuat halaman berikutnya, dan tidak selama `LoadingMore` mengembalikan true.
 - `MinZoomScale` dan `MaxZoomScale` memungkinkan zoom cubit.
-- `OnScroll` melaporkan offset; `Ref` menggulir dari kode dengan `ScrollTo`, `ScrollToEnd`, dan `ScrollBy`.
+- `OnScroll` melaporkan offset; `Ref` menggulir dari kode dengan `ScrollTo`, `ScrollToEnd`, dan `ScrollBy`, serta ke baris dari `core.Each` dengan `RevealKey`.
 
 ```go
 page := core.Scroll{
@@ -64,6 +65,10 @@ Baris didaur ulang: baca `r.Index()` di dalam fungsi seperti `ContentFunc`, buka
 core.List{Ref: list, Count: count, EstimatedSize: 64, Row: row, OnLoadMore: loadMore,
 	StickyHeaderIndices: headers(cx), Footer: core.View{Style: core.Style{Height: core.Pt(24)}}}
 ```
+
+## Daftar berkelompok
+
+`ui.FormList` menampilkan baris di atas kartu, dalam bagian berjudul, seperti pengaturan atau item per hari, dan di iOS sebagai tabel milik sistem saat `ui.Adapt.System` aktif: [halaman berisi baris](forms.md#halaman-berisi-baris).
 
 ## Tabel
 

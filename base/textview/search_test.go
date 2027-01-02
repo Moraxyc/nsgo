@@ -234,6 +234,41 @@ func allMatches(s *textview.Search) []any {
 	return out
 }
 
+func TestSearchPacedDocument(t *testing.T) {
+	var s *textview.Search
+	var doc *core.Signal[string]
+	const gap = "Read on.\n\n"
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		s = textview.NewSearch(cx)
+		doc = core.NewSignal(cx, "First hit\n\n"+strings.Repeat(gap, 90)+"Last hit")
+		return core.Scroll{TestID: "doc", Style: core.Style{Height: core.Pt(240)}, Children: []core.Node{
+			textview.TextView{Search: s, Selectable: true, MarkdownFunc: doc.Get},
+		}}
+	}, nsgotest.Size(450, 240), nsgotest.ViewPacing())
+	s.Open()
+	app.Settle()
+	s.SetQuery("hit")
+	app.Settle()
+	if s.Count() != 2 || s.Selected() != 1 {
+		t.Fatalf("first match: %d of %d", s.Selected(), s.Count())
+	}
+	s.Next()
+	app.Settle()
+	if b, ok := s.SelectedBounds(); !ok || b.Origin.Y < 0 || b.Origin.Y >= 240 || app.Find("id:doc").Offset.Y == 0 {
+		t.Fatalf("last match is outside the viewport: %v, %v", b, ok)
+	}
+	s.Previous()
+	app.Settle()
+	if s.Selected() != 1 || app.Find("id:doc").Offset.Y != 0 {
+		t.Fatal("did not return to the first match")
+	}
+	doc.Set(strings.Repeat("- item\n", 75) + "- hit\n\n| Column |\n| --- |\n" + strings.Repeat("| row |\n", 70) + "| hit |\n\nLast hit")
+	app.Settle()
+	if s.Count() != 3 {
+		t.Errorf("after replacing the document with a list and a table: %d matches", s.Count())
+	}
+}
+
 // One search orders its views by the tree, wherever they register, and forgets those that go.
 func TestSearchAcrossViews(t *testing.T) {
 	var s *textview.Search

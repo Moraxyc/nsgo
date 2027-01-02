@@ -12,6 +12,9 @@ const WindowsTaskID = "NSGoStartup"
 // Widget-only apps keep their existing sandbox storage.
 const StorageAppGroupKey = "NSGoStorageAppGroup"
 
+// PushKey is the Info.plist entry of an iOS app that receives push messages (apple.push), as only one signed with the aps-environment entitlement gets a token.
+const PushKey = "NSGoPush"
+
 // LocalNetworkProbeType is the Bonjour service type the Apple backends advertise and browse to ask for Local Network access, which nsgo build adds to NSBonjourServices whenever apple.info has NSLocalNetworkUsageDescription, as iOS refuses to browse a type the Info.plist does not list.
 const LocalNetworkProbeType = "_nsgo-lnp._tcp"
 

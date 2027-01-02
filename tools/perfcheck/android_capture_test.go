@@ -72,7 +72,7 @@ func syntheticGfxInfoText(count int, refreshHz float64) []byte {
 	periodNs := int64(1e9 / refreshHz)
 	var b strings.Builder
 	b.WriteString("Applications Graphics Acceleration Info:\n")
-	b.WriteString("dev.oneo.nsgo.gallery.nsgotest/dev.oneo.nsgo.NsgoActivity/android.view.ViewRootImpl@1 (visibility=0)\n")
+	b.WriteString("dev.nsgo.gallery.nsgotest/dev.oneo.nsgo.NsgoActivity/android.view.ViewRootImpl@1 (visibility=0)\n")
 	b.WriteString("---PROFILEDATA---\n")
 	b.WriteString("Flags,IntendedVsync,Vsync,OldestInputEvent,NewestInputEvent,HandleInputStart,AnimationStart,PerformTraversalsStart,DrawStart,SyncQueued,SyncStart,IssueDrawCommandsStart,SwapBuffers,FrameCompleted,DequeueBufferDuration,QueueBufferDuration,GpuCompleted,DisplayPresentTime\n")
 	base := int64(5_000_000_000)
@@ -150,7 +150,7 @@ ZYX7654321	device
 }
 
 func TestRenderFrameTimelineSQLAndPerfettoConfig(t *testing.T) {
-	sql := renderFrameTimelineSQL("dev.oneo.nsgo.gallery.nsgotest")
+	sql := renderFrameTimelineSQL("dev.nsgo.gallery.nsgotest")
 	if strings.Contains(sql, "{{PACKAGE}}") {
 		t.Fatal("rendered SQL still contains {{PACKAGE}} placeholder")
 	}
@@ -300,7 +300,7 @@ func TestCaptureAndroidDryRun(t *testing.T) {
 			got := out.String()
 			for _, want := range []string{
 				"TestPerfVariableHeightListFling",
-				"dumpsys gfxinfo dev.oneo.nsgo.gallery.nsgotest framestats",
+				"dumpsys gfxinfo dev.nsgo.gallery.nsgotest framestats",
 				"android.surfaceflinger.frametimeline",
 				"trace_processor_shell",
 			} {

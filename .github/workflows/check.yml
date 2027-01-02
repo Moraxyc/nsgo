@@ -1,7 +1,8 @@
 name: Check
 
 # Checks Go formatting and builds and vets every target, runs the link tests for them and builds a release, which alone links encoding/json without JSON v2; test.yml runs the other tests. Three jobs do it in parallel, each building every target and tag set of its own once: primary vets each non-Apple platform's primary architecture, runs the link tests and builds an app on the Go minor below the floor; secondary vets the other architectures; and tagsets vets Android host development and the none channel's nsgo_noupdates build and builds the release. The required check Build and vet waits for the three and fails unless each passed or had nothing to build.
-# A pull request builds what it can affect (.github/scripts/changes.sh and scoped.sh): a docs-only one nothing, one platform's own code that platform's, and code that every platform shares, such as core, base, ui, cmd/nsgo or go.mod, everything, as every other event does. secondary and tagsets take no runner for a change that cannot affect their platforms. Apple's targets are vetted on macOS by test.yml's apple job for a pull request and by the apple job below otherwise.
+# A pull request builds what it can affect (.github/scripts/changes.sh and scoped.sh): a docs-only one nothing, one platform's own code that platform's, and code that every platform shares, such as core, base, ui, cmd/nsgo or go.mod, everything, as every other event does. secondary and tagsets take no runner for a change that cannot affect their platforms. Apple's targets are vetted on macOS by apple-tests.yml's apple job for a pull request and by the apple job below otherwise.
+# Compiling is nearly all a vet does, so what it takes follows from the Go cache it restores: a minute when main saved one since the last change to core, and over eight when it did not. primary restores the cache the other Linux container jobs share, which cache.yml fills with the same targets; secondary and tagsets each have one of their own (setup-go's cache-name), as one that held what the three compile would take each as long to restore as the three together.
 on:
   pull_request:
     # A draft starts no job: its skipped checks count as passed, and marking it ready for review starts them. Converting it back to a draft cancels a run in progress.
@@ -9,10 +10,16 @@ on:
   # The merge queue tests each pull request on top of the ones ahead of it before it lands on main.
   merge_group:
     types: [checks_requested]
+  # secondary and tagsets each save on main the Go cache they restore on a pull request, which then compiles only what changed since. renew-caches.yml starts them for that as often as cache.yml, at most every three hours, never on each push: Blacksmith keeps 25 GB for the repository and drops the oldest caches beyond it, and these two hold 8 GB of it, so one saved at each merge pushed out those of every other job.
   workflow_dispatch:
+    inputs:
+      caches:
+        description: Run only secondary and tagsets, to save their Go caches on main.
+        type: boolean
+        default: false
 
 concurrency:
-  group: check-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref_name }}
+  group: check-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref_name }}${{ github.event.pull_request.draft && github.event.action != 'converted_to_draft' && '-draft' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -24,15 +31,12 @@ jobs:
     # secondary and tagsets wait for it, to take no runner when the change cannot affect them. primary, the longest, does not: it starts at once and decides in a step of its own.
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     uses: ./.github/workflows/changes.yml
-    # Detect shares the vets' Cirun project.
-    with:
-      runner: ${{ vars.NSGO_CHECK_RUNNER || vars.NSGO_TEST_RUNNER }}
 
   # The required check Go formatting. A pull request skips it, which counts as passed, as primary checks the formatting first; the merge queue runs it.
   format:
     name: Go formatting
-    if: ${{ github.event_name != 'pull_request' }}
-    runs-on: ubuntu-24.04
+    if: ${{ github.event_name != 'pull_request' && !inputs.caches }}
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     container:
       image: ghcr.io/nsgo-dev/ci-base@sha256:e1fec1ebc1cb88ed6551407d7a8e959e55580de95eaa074f97b70166109b5814
     defaults:
@@ -41,7 +45,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Check out
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1
         with:
           persist-credentials: false
       - name: Set up Go
@@ -60,9 +64,10 @@ jobs:
   # go tool nsgo check -target all names the targets a Mac with Go and Xcode builds (cmd/nsgo/build.go, goAndXcodeTargets), and Apple's need cgo against Xcode's SDKs, which Linux has none of. So primary and secondary vet the rest and the apple job below only Apple's; a target added to cmd/nsgo/build.go's targets joins one of the three lists.
   primary:
     name: Build and vet (primary)
-    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
-    # NSGO_CHECK_RUNNER, or else NSGO_TEST_RUNNER, moves the vets to a GCP Spot VM defined in nsgo-dev/.cirun (cirun-linux-qq bills a second account's credit); fork pull requests get no repository variables and keep the hosted runner.
-    runs-on: ${{ (vars.NSGO_CHECK_RUNNER || vars.NSGO_TEST_RUNNER) && format('{0}--{1}', vars.NSGO_CHECK_RUNNER || vars.NSGO_TEST_RUNNER, github.run_id) || 'ubuntu-24.04' }}
+    # A run for the caches only saves the other two's.
+    if: ${{ !inputs.caches && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    # The vets run on Blacksmith's 8 vCPU machines, outside the organization's 20 shared runners; fork pull requests' too.
+    runs-on: blacksmith-8vcpu-ubuntu-2404
     container:
       image: ghcr.io/nsgo-dev/ci-base@sha256:e1fec1ebc1cb88ed6551407d7a8e959e55580de95eaa074f97b70166109b5814
     defaults:
@@ -176,7 +181,7 @@ jobs:
     name: Build and vet (secondary architectures)
     needs: changes
     if: ${{ needs.changes.outputs.apple != 'false' || needs.changes.outputs.windows != 'false' || needs.changes.outputs.linux != 'false' }}
-    runs-on: ${{ (vars.NSGO_CHECK_RUNNER || vars.NSGO_TEST_RUNNER) && format('{0}--{1}', vars.NSGO_CHECK_RUNNER || vars.NSGO_TEST_RUNNER, github.run_id) || 'ubuntu-24.04' }}
+    runs-on: blacksmith-8vcpu-ubuntu-2404
     container:
       image: ghcr.io/nsgo-dev/ci-base@sha256:e1fec1ebc1cb88ed6551407d7a8e959e55580de95eaa074f97b70166109b5814
     defaults:
@@ -195,20 +200,29 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up Go
+        id: go
         uses: ./.github/actions/setup-go
+        with:
+          cache-name: vet-secondary
+          renew: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' && github.ref == 'refs/heads/main' }}
       - name: Build and vet secondary non-Apple architectures
         run: |
           set -euo pipefail
           targets=$(.github/scripts/scoped.sh targets macos_x64,windows_arm64,linux_arm64,tui_macos_arm64,tui_macos_x64,tui_windows_x64,tui_windows_arm64,tui_linux_arm64)
           if [ -z "$targets" ]; then echo "::notice::The change cannot affect a secondary architecture's platform."; exit 0; fi
           go tool nsgo check -target "$targets"
+      - name: Save the Go cache
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group' && github.ref == 'refs/heads/main'
+        uses: ./.github/actions/save-go-cache
+        with:
+          key: ${{ steps.go.outputs.go-cache-key }}
 
   # The tag sets that change which packages and files build. The two vets share a job because they compile the same targets and so share the packages neither tag changes.
   tagsets:
     name: Build and vet (tag sets)
     needs: changes
     if: ${{ needs.changes.outputs.apple != 'false' || needs.changes.outputs.windows != 'false' || needs.changes.outputs.android != 'false' || needs.changes.outputs.linux != 'false' }}
-    runs-on: ${{ (vars.NSGO_CHECK_RUNNER || vars.NSGO_TEST_RUNNER) && format('{0}--{1}', vars.NSGO_CHECK_RUNNER || vars.NSGO_TEST_RUNNER, github.run_id) || 'ubuntu-24.04' }}
+    runs-on: blacksmith-8vcpu-ubuntu-2404
     container:
       image: ghcr.io/nsgo-dev/ci-base@sha256:e1fec1ebc1cb88ed6551407d7a8e959e55580de95eaa074f97b70166109b5814
     defaults:
@@ -228,7 +242,11 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up Go
+        id: go
         uses: ./.github/actions/setup-go
+        with:
+          cache-name: vet-tagsets
+          renew: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' && github.ref == 'refs/heads/main' }}
       # The Android host tags build a different set of packages, for Android development on each desktop, so a change to Android or to that desktop runs it.
       - name: Build and vet Android host development
         env:
@@ -254,14 +272,19 @@ jobs:
           targets=$(.github/scripts/scoped.sh targets linux_x64,windows_x64,android_arm64)
           if [ -z "$targets" ]; then echo "::notice::The change cannot affect a release's targets here."; exit 0; fi
           .github/scripts/build-release-without-jsonv2.sh "$targets"
+      - name: Save the Go cache
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group' && github.ref == 'refs/heads/main'
+        uses: ./.github/actions/save-go-cache
+        with:
+          key: ${{ steps.go.outputs.go-cache-key }}
 
   # The required check Build and vet: the three jobs above as one. always() makes it run when one of them fails, as a job skipped for that would count as passed; it passes only when primary passed and each other job passed or was skipped for a change that changes answered cannot affect it, by the condition of that job's own if:.
   # A draft's skipped check must take another name: this job's check appears only once the jobs it needs end, so until then a skipped Build and vet from when the pull request was a draft would let it merge. GitHub shows a skipped job's name unevaluated, as this expression.
   check:
     name: ${{ github.event.pull_request.draft && 'Build and vet (draft)' || 'Build and vet' }}
     needs: [changes, primary, secondary, tagsets]
-    if: ${{ always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
-    runs-on: ubuntu-24.04
+    if: ${{ always() && !inputs.caches && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 5
     steps:
       - name: Check that every vet passed
@@ -291,9 +314,9 @@ jobs:
   apple:
     name: Build and vet (Apple)
     needs: changes
-    # A pull request skips it, which counts as passed: a public repository gets few macOS runners, so test.yml's apple job, which runs for a pull request that can affect Apple's targets, vets the same targets on the runner it already holds. A merge group and a manual run run it, skipping a change that cannot affect Apple's targets (changes.yml); a failed changes job runs it.
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.changes.outputs.apple != 'false' }}
-    runs-on: macos-15
+    # A pull request skips it, which counts as passed: a public repository gets few macOS runners, so apple-tests.yml's apple job, which runs for a pull request that can affect Apple's targets, vets the same targets on the runner it already holds. A merge group and a manual run run it, skipping a change that cannot affect Apple's targets (changes.yml); a failed changes job runs it.
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && !inputs.caches && needs.changes.outputs.apple != 'false' }}
+    runs-on: blacksmith-6vcpu-macos-15
     timeout-minutes: 30
     steps:
       - name: Check out

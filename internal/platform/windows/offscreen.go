@@ -92,6 +92,13 @@ func (w *window) closeOffscreen() {
 	clear(w.offscreenRendering)
 }
 
+// offscreen returns off's bitmap for c to draw, and has c wait along with a drawing that still waits for an image.
+func (c *canvasPlayer) offscreen(off *driver.OffscreenCanvas) *offscreenEntry {
+	e := c.p.offscreenBitmap(c.v, off)
+	c.waited = c.waited || (c.p.resolveOffscreen == nil && e != nil && e.version != off.Version)
+	return e
+}
+
 // offscreenBitmap returns the cached GPU Direct2D bitmap for off, rendering
 // off.Drawing into a bitmap render target only on first use, after a version
 // change, or after a graphics device reset.

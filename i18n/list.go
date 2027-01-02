@@ -116,12 +116,24 @@ func joint(lang string, t ListType, pattern, next string) string {
 		case Conjunction, UnitList:
 			if c0 == 'i' || (c0 == 'h' && len(next) >= 2 && asciiLowerByte(next[1]) == 'i' &&
 				(len(next) == 2 || (asciiLowerByte(next[2]) != 'a' && asciiLowerByte(next[2]) != 'e'))) {
+				switch pattern {
+				case "{0} y {1}":
+					return "{0} e {1}"
+				case "{0}, y {1}":
+					return "{0}, e {1}"
+				}
 				return strings.Replace(pattern, " y ", " e ", 1)
 			}
 		case Disjunction:
 			if c0 == 'o' || c0 == '8' ||
 				(c0 == 'h' && len(next) >= 2 && asciiLowerByte(next[1]) == 'o') ||
 				(c0 == '1' && len(next) >= 2 && next[1] == '1' && (len(next) == 2 || next[2] < '0' || next[2] > '9')) {
+				switch pattern {
+				case "{0} o {1}":
+					return "{0} u {1}"
+				case "{0}, o {1}":
+					return "{0}, u {1}"
+				}
 				return strings.Replace(pattern, " o ", " u ", 1)
 			}
 		}
@@ -129,6 +141,12 @@ func joint(lang string, t ListType, pattern, next string) string {
 		if len(next) > 0 {
 			r0, _ := utf8.DecodeRuneInString(next)
 			if r0 < 0x05D0 || r0 > 0x05EA {
+				switch pattern {
+				case "{0} ו{1}":
+					return "{0} ו-{1}"
+				case "{0}, ו{1}":
+					return "{0}, ו-{1}"
+				}
 				return strings.Replace(pattern, "ו{1}", "ו-{1}", 1)
 			}
 		}

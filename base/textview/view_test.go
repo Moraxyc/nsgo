@@ -108,6 +108,34 @@ func TestRenderedInlineImageKeepsItsNaturalSize(t *testing.T) {
 	}
 }
 
+// An image in a line of text is at most as wide as the text, as an image on its own is: the default rendering, one in a link, whose menu is a view around it, and a custom one that caps its width.
+func TestInlineImageFitsTheText(t *testing.T) {
+	wide := textview.Image{Src: "https://x/y.png", Alt: "x", Width: core.Pt(960), Height: core.Pt(240)}
+	custom := func(*core.Scope, textview.Image) core.Node {
+		return core.Image{Style: core.Style{Width: core.Pt(960), MaxWidth: core.Pct(100), AspectRatio: 4}}
+	}
+	for name, view := range map[string]textview.TextView{
+		"default": {Document: textview.Document{Blocks: []textview.Block{textview.Paragraph{Content: []textview.Inline{textview.Text{Text: "before "}, wide}}}}},
+		"linked":  {Document: textview.Document{Blocks: []textview.Block{textview.Paragraph{Content: []textview.Inline{textview.Text{Text: "before "}, textview.Link{URL: "https://x", Content: []textview.Inline{wide}}}}}}},
+		"custom":  {Markdown: "before ![x](https://x/y.png)", RenderImage: custom},
+	} {
+		t.Run(name, func(t *testing.T) {
+			app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+				return core.View{Style: core.Style{Width: core.Pt(320)}, Children: []core.Node{view}}
+			})
+			app.Settle()
+			images := app.Query("role:image")
+			got := images[len(images)-1].Frame.Size
+			if got.Width != 320 {
+				t.Errorf("the image is %v points wide, want the text's 320\n%s", got.Width, app.Dump())
+			}
+			if name == "custom" && got.Height != 80 {
+				t.Errorf("the image is %v points tall, want 80", got.Height)
+			}
+		})
+	}
+}
+
 // A custom block image still stretches across the text, so a rendering with no width of its own fills it.
 func TestRenderedBlockImageStretchesAcrossTheText(t *testing.T) {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
@@ -1015,4 +1043,51 @@ func TestRenderedImageExposesItsControls(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTextViewMaxLines(t *testing.T) {
+	longText := strings.TrimSpace(strings.Repeat("word ", 60))
+	measure := func(t *testing.T, md string, maxLines int) core.Points {
+		t.Helper()
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			return core.View{
+				Style: core.Style{Width: core.Pt(120)},
+				Children: []core.Node{
+					textview.TextView{
+						TestID:   "doc",
+						Markdown: md,
+						MaxLines: maxLines,
+						Styles: textview.Styles{
+							textview.PartParagraph: {FontSize: 10, LineHeight: 12},
+							textview.PartHeading1:  {FontSize: 12, LineHeight: 16},
+						},
+					},
+				},
+			}
+		})
+		return app.Find("id:doc").Frame.Size.Height
+	}
+
+	t.Run("paragraph", func(t *testing.T) {
+		uncapped := measure(t, longText, 0)
+		capped := measure(t, longText, 2)
+		if capped <= 0 || capped >= uncapped {
+			t.Fatalf("capped paragraph height = %v, uncapped = %v; want 0 < capped < uncapped", capped, uncapped)
+		}
+		if want := core.Points(24); capped != want {
+			t.Errorf("capped paragraph height = %v, want %v", capped, want)
+		}
+	})
+
+	t.Run("heading", func(t *testing.T) {
+		md := "# " + longText
+		uncapped := measure(t, md, 0)
+		capped := measure(t, md, 1)
+		if capped <= 0 || capped >= uncapped {
+			t.Fatalf("capped heading height = %v, uncapped = %v; want 0 < capped < uncapped", capped, uncapped)
+		}
+		if want := core.Points(16); capped != want {
+			t.Errorf("capped heading height = %v, want %v", capped, want)
+		}
+	})
 }

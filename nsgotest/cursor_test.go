@@ -25,6 +25,7 @@ func cursorPNG(t *testing.T, w, h int, c color.RGBA) []byte {
 func TestActiveCustomCursorAndHiDPISelection(t *testing.T) {
 	png1x := cursorPNG(t, 24, 24, color.RGBA{R: 255, A: 255})
 	png2x := cursorPNG(t, 48, 48, color.RGBA{G: 255, A: 255})
+	png3x := cursorPNG(t, 72, 72, color.RGBA{B: 255, A: 255})
 
 	brush := &core.CustomCursor{
 		Image:    core.ImageSource{Data: png1x},
@@ -70,7 +71,7 @@ func TestActiveCustomCursorAndHiDPISelection(t *testing.T) {
 
 	app1x.Hover("id:inherited")
 	ac := app1x.ActiveCursor()
-	if ac.Custom == nil || ac.Is2x || !bytes.Equal(ac.Source.Data, png1x) {
+	if ac.Custom == nil || ac.Density != 1 || !bytes.Equal(ac.Source.Data, png1x) {
 		t.Fatalf("1x hover inherited: got %+v, want 1x brush", ac)
 	}
 	if ac.Hotspot != (driver.Point{X: 23, Y: 0}) {
@@ -98,11 +99,26 @@ func TestActiveCustomCursorAndHiDPISelection(t *testing.T) {
 	app2x := Start(t, root, Environment(driver.Environment{OS: driver.OSMacOS, Idiom: driver.IdiomDesktop, PixelRatio: 2}))
 	app2x.Hover("id:canvas")
 	ac2 := app2x.ActiveCursor()
-	if ac2.Custom == nil || !ac2.Is2x || !bytes.Equal(ac2.Source.Data, png2x) {
-		t.Fatalf("2x hover canvas: got Is2x=%v len=%d, want 2x", ac2.Is2x, len(ac2.Source.Data))
+	if ac2.Custom == nil || ac2.Density != 2 || !bytes.Equal(ac2.Source.Data, png2x) {
+		t.Fatalf("2x hover canvas: got density %d len=%d, want 2x", ac2.Density, len(ac2.Source.Data))
 	}
 	if ac2.Hotspot != (driver.Point{X: 23, Y: 0}) {
 		t.Fatalf("2x clamped hotspot = %v, want (23, 0)", ac2.Hotspot)
+	}
+
+	// A 3x display selects Image3x, and Image2x without one.
+	env3x := Environment(driver.Environment{OS: driver.OSWindows, Idiom: driver.IdiomDesktop, PixelRatio: 3})
+	app3x := Start(t, root, env3x)
+	if ac := app3x.CursorAt("id:canvas"); ac.Density != 2 || !bytes.Equal(ac.Source.Data, png2x) {
+		t.Fatalf("3x display without Image3x: got density %d len=%d, want 2x", ac.Density, len(ac.Source.Data))
+	}
+	brush.Image3x = core.ImageSource{Data: png3x}
+	app3x = Start(t, root, env3x)
+	if ac := app3x.CursorAt("id:canvas"); ac.Density != 3 || !bytes.Equal(ac.Source.Data, png3x) || ac.Hotspot != (driver.Point{X: 23}) {
+		t.Fatalf("3x display: got density %d len=%d hotspot %v, want 3x at (23, 0)", ac.Density, len(ac.Source.Data), ac.Hotspot)
+	}
+	if ac := app3x.CursorAt("id:empty-custom"); ac.Density != 0 {
+		t.Fatalf("empty custom cursor: density %d, want 0", ac.Density)
 	}
 }
 

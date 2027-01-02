@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unsafe"
 
@@ -56,6 +57,7 @@ type Web struct {
 	htmlAnchor    objc.ID           // retained first native entry after that HTML
 	htmlShown     bool              // initial HTML is shown in place of its anchor
 	made          bool
+	trusted       driver.WebTrusted // the certificates the app accepted
 	// ruling is set while WebKit compiles the content rules of WebConfig.Subresources, and deferred the source a load asked for meanwhile, which waits for them.
 	ruling   bool
 	deferred *driver.WebSource
@@ -79,6 +81,8 @@ type Web struct {
 	staleNav objc.ID
 	// fullScreen is whether an element of the page covers the screen, as last reported.
 	fullScreen bool
+	// finds are the searches findMarked asked that WebKit has not answered yet, oldest first.
+	finds []func(driver.WebFindResult, error)
 }
 
 var (
@@ -134,7 +138,7 @@ func loadWebKit() {
 				url = GoString(info.Send(sel("objectForKey:"), NSString("NSErrorFailingURLKey")).Send(sel("absoluteString")))
 			}
 			w.Dispatch(driver.Event{Kind: driver.EventError, Text: GoString(err.Send(sel("localizedDescription"))),
-				Data: &driver.WebFailure{Domain: domain, Code: code}, Navigation: &driver.WebNavigation{URL: url}})
+				Data: &driver.WebFailure{Domain: domain, Code: code, Certificate: refusedCertificate(domain, code, info)}, Navigation: &driver.WebNavigation{URL: url}})
 		}
 	}
 	var protocols []*objc.Protocol
@@ -144,7 +148,7 @@ func loadWebKit() {
 		}
 	}
 	classWebHandler = RegisterClass("NsgoWebHandler", Class("NSObject"), protocols,
-		append(append(webPointerLock(), webDialogMethods(runtime.GOOS == "ios")...), []objc.MethodDef{
+		append(append(append(webPointerLock(), webFindMarks()...), webDialogMethods(runtime.GOOS == "ios")...), []objc.MethodDef{
 			{Cmd: sel("webView:didStartProvisionalNavigation:"), Fn: func(self objc.ID, _ objc.SEL, _, navigation objc.ID) {
 				if w := webHandlers[self]; w != nil {
 					w.terminated = false
@@ -181,6 +185,7 @@ func loadWebKit() {
 			}},
 			{Cmd: sel("webView:didFailNavigation:withError:"), Fn: failed},
 			{Cmd: sel("webView:didFailProvisionalNavigation:withError:"), Fn: failed},
+			{Cmd: sel("webView:didReceiveAuthenticationChallenge:completionHandler:"), Fn: webChallenge},
 			{Cmd: sel("observeValueForKeyPath:ofObject:change:context:"), Fn: func(self objc.ID, _ objc.SEL, key objc.ID, web objc.ID, _ objc.ID, _ uintptr) {
 				if w := webHandlers[self]; w != nil && w.web == web {
 					if GoString(key) == webFullScreenState {
@@ -667,6 +672,25 @@ func (w *Web) Configure(c *driver.WebConfig) {
 	}
 }
 
+// ephemeral reports whether the view keeps its website data in memory: an incognito one, and one of the default store with a proxy, which a store shares among its views.
+func (w *Web) ephemeral() bool {
+	return w.config.Incognito || (w.config.DataStore == "" && w.config.Proxy.URL != "")
+}
+
+// bareKeyboardWeb is a WKWebView without the bar over the keyboard, which WebKit asks the web view itself for.
+var bareKeyboardWeb = sync.OnceValue(func() objc.Class {
+	return RegisterClass("NsgoBareKeyboardWebView", Class("WKWebView"), nil, []objc.MethodDef{
+		{Cmd: sel("inputAccessoryView"), Fn: func(objc.ID, objc.SEL) objc.ID { return 0 }},
+	})
+})
+
+func webViewClass(bareKeyboard bool) objc.Class {
+	if bareKeyboard && runtime.GOOS == "ios" {
+		return bareKeyboardWeb()
+	}
+	return Class("WKWebView")
+}
+
 func (w *Web) make() {
 	loadWebKit()
 	config := objc.ID(Class("WKWebViewConfiguration")).Send(sel("new"))
@@ -682,7 +706,7 @@ func (w *Web) make() {
 		name := GoString(config.Send(sel("applicationNameForUserAgent")))
 		config.Send(sel("setApplicationNameForUserAgent:"), NSString(driver.WebUserAgent(name, suffix)))
 	}
-	ephemeral := w.config.Incognito || (w.config.DataStore == "" && w.config.Proxy.URL != "")
+	ephemeral := w.ephemeral()
 	var store objc.ID
 	if ephemeral {
 		store = objc.ID(Class("WKWebsiteDataStore")).Send(sel("nonPersistentDataStore"))
@@ -714,7 +738,7 @@ func (w *Web) make() {
 		config.Send(sel("setURLSchemeHandler:forURLScheme:"), w.handler, NSString(name))
 	}
 	bounds := objc.Send[CGRect](w.holder, sel("bounds"))
-	w.web = objc.ID(Class("WKWebView")).Send(sel("alloc")).Send(sel("initWithFrame:configuration:"), bounds, config)
+	w.web = objc.ID(webViewClass(w.config.NoKeyboardToolbar)).Send(sel("alloc")).Send(sel("initWithFrame:configuration:"), bounds, config)
 	config.Send(sel("release"))
 	w.web.Send(sel("setNavigationDelegate:"), w.handler)
 	w.web.Send(sel("setUIDelegate:"), w.handler)
@@ -1046,7 +1070,38 @@ func (w *Web) Command(c driver.WebCommand, value string, data any) {
 		if dec, ok := data.(*driver.WebDownloadDecision); ok && dec != nil {
 			w.decideDownload(*dec)
 		}
+	case driver.WebTrustCertificate:
+		if trust, ok := data.(*driver.WebTrust); ok && trust != nil {
+			w.trusted.Add(*trust)
+		}
 	}
+}
+
+// webChallenge answers a page's request for credentials. A server certificate the app accepted is taken as it is, any other is the system's to judge, and every other request is refused, as WebKit does for a delegate without this method.
+func webChallenge(self objc.ID, _ objc.SEL, _, challenge, completion objc.ID) {
+	const useCredential, defaultHandling, rejectProtectionSpace = 0, 1, 3
+	space := challenge.Send(sel("protectionSpace"))
+	if GoString(space.Send(sel("authenticationMethod"))) != "NSURLAuthenticationMethodServerTrust" {
+		CallBlock(completion, rejectProtectionSpace, 0)
+		return
+	}
+	if w := webHandlers[self]; w != nil && len(w.trusted) > 0 {
+		trust := space.Send(sel("serverTrust"))
+		if w.trusted.Accepts(GoString(space.Send(sel("host"))), trustCertificate(trust)) {
+			CallBlock(completion, useCredential, uintptr(objc.ID(Class("NSURLCredential")).Send(sel("credentialForTrust:"), trust)))
+			return
+		}
+	}
+	CallBlock(completion, defaultHandling, 0)
+}
+
+// refusedCertificate returns the certificate behind a failure to trust the server, from the SecTrust in the NSError's info.
+func refusedCertificate(domain string, code int, info objc.ID) []byte {
+	// NSURLErrorSecureConnectionFailed, then ServerCertificateHasBadDate, Untrusted, HasUnknownRoot and NotYetValid.
+	if domain != "NSURLErrorDomain" || code > -1200 || code < -1204 {
+		return nil
+	}
+	return trustCertificate(info.Send(sel("objectForKey:"), NSString("NSURLErrorFailingURLPeerTrustErrorKey")))
 }
 
 // reload loads the current page again, replaying HTML bytes or falling back to
@@ -1076,6 +1131,7 @@ func (w *Web) processGone() {
 	w.loading = 0
 	w.ownNavigation, w.ownStep, w.ownHTMLNav, w.committingOwn = false, "", 0, false
 	w.terminated = true
+	w.finds = nil // core answers them with the event below
 	w.endAsks()
 	w.processGen++
 	w.stateQueued = false
@@ -1104,6 +1160,28 @@ func (w *Web) evaluate(script string) {
 	w.web.Send(sel("evaluateJavaScript:completionHandler:"), NSString(script), objc.ID(0))
 }
 
+// webClosed is when the last web view that keeps its website data closed.
+var webClosed time.Time
+
+// webStorageDelay is how long WebKit may take to write what a page put in localStorage: its network process commits half a second after the first change, and nothing public tells or asks it to sooner.
+const webStorageDelay = 600 * time.Millisecond
+
+// AwaitWebStorage keeps an app that ends, its web views closed, until WebKit has written what their pages last stored: launchd kills the app's network process as the app exits, and what it had not written is lost. Call it on the main thread.
+func AwaitWebStorage() {
+	if webClosed.IsZero() {
+		return
+	}
+	left := webStorageDelay - time.Since(webClosed)
+	if left <= 0 {
+		return
+	}
+	// The run loop lets go of the views, which WebKit does over several turns.
+	pool := objc.ID(Class("NSAutoreleasePool")).Send(sel("new"))
+	defer pool.Send(sel("drain"))
+	until := objc.ID(Class("NSDate")).Send(sel("dateWithTimeIntervalSinceNow:"), left.Seconds())
+	objc.ID(Class("NSRunLoop")).Send(sel("currentRunLoop")).Send(sel("runUntilDate:"), until)
+}
+
 // Close stops the page and lets the WKWebView go.
 func (w *Web) Close() {
 	if w.web != 0 {
@@ -1119,6 +1197,7 @@ func (w *Web) close() {
 	w.ownHTMLNav = 0
 	w.loading = 0
 	w.endAsks()
+	w.finds = nil // core has answered them
 	// Detach delegate and handler registry before stopLoading so teardown
 	// never dispatches late cancellation, failure, or process-termination events.
 	// make observes the view's state with its handler; a view made elsewhere, as a test's, has neither, and removing an observer never added raises.
@@ -1129,6 +1208,9 @@ func (w *Web) close() {
 		w.unobserveFullScreen()
 		delete(webHandlers, w.handler)
 		delete(schemeHandlers, w.handler)
+		if responds(w.web, "_setFindDelegate:") {
+			w.web.Send(sel("_setFindDelegate:"), objc.ID(0))
+		}
 	}
 	w.web.Send(sel("setNavigationDelegate:"), objc.ID(0))
 	w.web.Send(sel("setUIDelegate:"), objc.ID(0))
@@ -1147,6 +1229,9 @@ func (w *Web) close() {
 	w.web.Send(sel("removeFromSuperview"))
 	w.web.Send(sel("release"))
 	w.cancelDownloads()
+	if !w.ephemeral() {
+		webClosed = time.Now()
+	}
 	if w.handler != 0 {
 		w.handler.Send(sel("release"))
 	}

@@ -202,6 +202,7 @@ func TestMacTestHostLaunchServicesIsolation(t *testing.T) {
 	ext := "nsgo4691" + token
 	scheme := "nsgo4691" + token
 
+	keyOnNSGo(t, "")
 	root, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)

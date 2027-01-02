@@ -49,6 +49,9 @@ var phone = core.Environment{OS: core.OSIOS, Idiom: core.IdiomPhone, Locale: "en
 // latched Control, a long press selecting a word, and the grid keeping
 // above the keyboard.
 func TestTouch(t *testing.T) {
+	if target := nsgotest.Target(); target != "" && target != "android" && !strings.HasPrefix(target, "ios") {
+		t.Skipf("the key bar and a long press's word are a phone's: %s has none", target)
+	}
 	conn := newRecordingConn()
 	term := newTerminal(t, Options{Conn: conn})
 	ref := &Ref{}

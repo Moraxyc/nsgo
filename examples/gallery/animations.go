@@ -658,13 +658,15 @@ func layoutAnimation(cx *core.Scope) core.Node {
 	next := 6
 	items := core.NewSignalFunc(cx, []int{1, 2, 3, 4, 5}, slices.Equal)
 	presets := map[string]core.LayoutAnimation{"spring": core.LayoutSpringPreset, "ease": core.LayoutEaseInEaseOutPreset, "linear": core.LayoutLinearPreset}
+	tiles := new(core.Ref)
 	change := func(fn func()) {
-		cx.AnimateLayout(presets[preset.GetUntracked()])
+		tiles.AnimateLayout(presets[preset.GetUntracked()])
 		fn()
 	}
 	return Card{Title: tr.AnimLayoutAnimation(), Description: tr.AnimFramesInsertsAndRemovalsOf(), Actions: []core.Node{ui.Badge{TextFunc: func() string { return tr.AnimViews(len(items.Get())) }}}, Children: []core.Node{
 		ui.Tabs[string]{Equal: true, Options: []ui.Option[string]{{Value: "spring", Label: tr.AnimSpring()}, {Value: "ease", Label: tr.AnimEaseInOut()}, {Value: "linear", Label: tr.AnimLinear()}}, Value: preset.Get, OnChange: preset.Set},
 		core.View{
+			Ref:   tiles,
 			Style: core.Style{MinHeight: core.Pt(64), Wrap: core.Wrap, Gap: 8},
 			StyleFunc: func() core.Style {
 				d := core.Row

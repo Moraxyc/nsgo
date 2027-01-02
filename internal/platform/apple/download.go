@@ -695,6 +695,24 @@ func downloadSecurity() downloadSecurityAPI {
 	return downloadSecurityVal
 }
 
+// trustCertificate returns the server's own certificate of trust, a SecTrust, in DER form.
+func trustCertificate(trust objc.ID) []byte {
+	if trust == 0 {
+		return nil
+	}
+	api := downloadSecurity()
+	certificate, _, _ := purego.SyscallN(api.certificate, uintptr(trust), 0)
+	if certificate == 0 {
+		return nil
+	}
+	data, _, _ := purego.SyscallN(api.data, certificate)
+	if data == 0 {
+		return nil
+	}
+	defer Release(data)
+	return Bytes(objc.ID(data))
+}
+
 func downloadChallenge(self objc.ID, _ objc.SEL, _, native, challenge, completion objc.ID) {
 	h := downloadDelegates[self]
 	var task *downloadTask
@@ -712,19 +730,12 @@ func downloadChallenge(self objc.ID, _ objc.SEL, _, native, challenge, completio
 		return
 	}
 	trust := protection.Send(sel("serverTrust"))
-	api := downloadSecurity()
-	certificate, _, _ := purego.SyscallN(api.certificate, uintptr(trust), 0)
-	if certificate == 0 {
+	certificate := trustCertificate(trust)
+	if certificate == nil {
 		CallBlock(completion, cancel, 0)
 		return
 	}
-	data, _, _ := purego.SyscallN(api.data, certificate)
-	if data == 0 {
-		CallBlock(completion, cancel, 0)
-		return
-	}
-	defer Release(data)
-	if !downloadCertificateMatches(task.Request.CertificatePEM, Bytes(objc.ID(data)), GoString(protection.Send(sel("host"))), time.Now()) {
+	if !downloadCertificateMatches(task.Request.CertificatePEM, certificate, GoString(protection.Send(sel("host"))), time.Now()) {
 		CallBlock(completion, cancel, 0)
 		return
 	}

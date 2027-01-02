@@ -20,6 +20,7 @@ import (
 	"github.com/nsgo-dev/nsgo/internal/engine"
 	"github.com/nsgo-dev/nsgo/internal/platform/knownfolder"
 	"github.com/nsgo-dev/nsgo/internal/platform/queue"
+	"github.com/nsgo-dev/nsgo/internal/syslocale"
 )
 
 // Options configure a terminal application. The terminal determines its
@@ -68,19 +69,7 @@ func terminalEnvironment() driver.Environment {
 	if runtime.GOOS == "darwin" {
 		osname = driver.OSMacOS
 	}
-	locale := os.Getenv("LC_ALL")
-	if locale == "" {
-		locale = os.Getenv("LC_MESSAGES")
-	}
-	if locale == "" {
-		locale = os.Getenv("LANG")
-	}
-	locale, _, _ = strings.Cut(locale, ".")
-	locale = strings.ReplaceAll(locale, "_", "-")
-	if locale == "" || locale == "C" || locale == "POSIX" {
-		locale = "en"
-	}
-	return driver.Environment{OS: osname, Idiom: driver.IdiomDesktop, Pointer: driver.PointerFine, HardwareKeyboard: true, TreeOrder: true, FocusStart: true, Simulated: true, Dark: true, FontScale: 1, PixelRatio: 1, Locale: locale, Lifecycle: driver.LifecycleActive, HardwareConcurrency: runtime.NumCPU(), CanvasBackend: driver.CanvasBackendTerminal}
+	return driver.Environment{OS: osname, Idiom: driver.IdiomDesktop, Pointer: driver.PointerFine, HardwareKeyboard: true, TreeOrder: true, FocusStart: true, Simulated: true, Dark: true, FontScale: 1, PixelRatio: 1, Locale: syslocale.Terminal(), Lifecycle: driver.LifecycleActive, HardwareConcurrency: runtime.NumCPU(), CanvasBackend: driver.CanvasBackendTerminal}
 }
 
 func openScreen() (tcell.Screen, error) {
@@ -526,7 +515,7 @@ func (w *surface) event(ev tcell.Event) error {
 	case *tcell.EventPaste:
 		w.pasting = ev.Start()
 		if ev.End() {
-			if v := w.tree.focus; v != nil && v.kind == driver.KindInput {
+			if v := w.tree.typingIn(); v != nil {
 				w.tree.pasteText(v, w.paste.String())
 			}
 			w.paste.Reset()

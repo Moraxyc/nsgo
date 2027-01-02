@@ -3,6 +3,7 @@ package driver
 import (
 	"hash/maphash"
 	"math"
+	"sync/atomic"
 
 	"github.com/nsgo-dev/nsgo/internal/geometry"
 )
@@ -148,6 +149,32 @@ func (g *Gradient) Paint(size Size) (GradientPaint, bool) {
 		p.CX, p.CY = fraction(float64(at.X), w), fraction(float64(at.Y), h)
 		p.Angle = g.Angle
 	}
+	if len(g.Stops) == 2 && !g.Repeating {
+		s0, s1 := g.Stops[0], g.Stops[1]
+		if autoOrEndpoint(s0.At, 0) && autoOrEndpoint(s1.At, 100) {
+			p.Stops = cachedMixPair(s0.Color, s1.Color, g.Space)
+			return p, true
+		}
+	}
+	if !g.Repeating && len(g.Stops) <= 8 {
+		var resolveBuf [8]GradientStop
+		stops := resolveStopsInto(resolveBuf[:0], g.Stops, line)
+		if g.Kind == GradientRadial {
+			end := min(max(stops[len(stops)-1].Offset, 1), float32(reach))
+			p.RX, p.RY = p.RX*end, p.RY*end
+			for i := range stops {
+				stops[i].Offset /= end
+			}
+		}
+		var clipBuf [10]GradientStop
+		clipped := clipStopsInto(clipBuf[:0], stops)
+		if len(clipped) == 2 && clipped[0].Offset == 0 && clipped[1].Offset == 1 {
+			p.Stops = cachedMixPair(clipped[0].Color, clipped[1].Color, g.Space)
+			return p, true
+		}
+		p.Stops = mixStopsDetached(clipped, g.Space)
+		return p, true
+	}
 	stops := resolveStops(g.Stops, line)
 	first, last := stops[0].Offset, stops[len(stops)-1].Offset
 	if period := last - first; g.Repeating && period > 0 {
@@ -164,6 +191,16 @@ func (g *Gradient) Paint(size Size) (GradientPaint, bool) {
 	}
 	p.Stops = mixStops(clipStops(stops), g.Space)
 	return p, true
+}
+
+func autoOrEndpoint(at Length, wantPct float32) bool {
+	if at == (Length{}) {
+		return true
+	}
+	if pct, ok := at.Percent(); ok {
+		return pct == wantPct
+	}
+	return false
 }
 
 // fraction is v as a fraction of side, 0 for an empty side.
@@ -225,27 +262,32 @@ func radialRadii(circle bool, extent GradientExtent, cx, cy, w, h float64) (floa
 // and last at the ends when auto, each at least the one before it, the
 // rest spread evenly between their neighbors.
 func resolveStops(in []ColorStop, line float64) []GradientStop {
-	n := len(in)
-	capN := n
+	capN := len(in)
 	if capN == 1 {
 		capN = 2
 	}
-	out := make([]GradientStop, n, capN)
+	return resolveStopsInto(make([]GradientStop, 0, capN), in, line)
+}
+
+func resolveStopsInto(dst []GradientStop, in []ColorStop, line float64) []GradientStop {
+	n := len(in)
 	nan := float32(math.NaN())
-	for i, s := range in {
-		out[i] = GradientStop{Color: s.Color, Offset: nan}
+	out := dst[:0]
+	for _, s := range in {
+		off := nan
 		if pct, ok := s.At.Percent(); ok {
-			out[i].Offset = pct / 100
+			off = pct / 100
 		} else if pt, ok := s.At.Points(); ok {
 			switch {
 			case line > 0:
-				out[i].Offset = float32(float64(pt) / line)
+				off = float32(float64(pt) / line)
 			case pt > 0:
-				out[i].Offset = 1
+				off = 1
 			default:
-				out[i].Offset = 0
+				off = 0
 			}
 		}
+		out = append(out, GradientStop{Color: s.Color, Offset: off})
 	}
 	if out[0].Offset != out[0].Offset {
 		out[0].Offset = 0
@@ -310,19 +352,29 @@ func repeatStops(stops []GradientStop, period, reach float32) []GradientStop {
 // clipStops cuts stops to the gradient from 0 to 1, with the colors
 // there in place of what lies outside.
 func clipStops(stops []GradientStop) []GradientStop {
-	if len(stops) >= 2 && stops[0].Offset == 0 && stops[len(stops)-1].Offset == 1 {
-		inRange := true
-		for _, s := range stops[1 : len(stops)-1] {
-			if !(s.Offset >= 0 && s.Offset <= 1) {
-				inRange = false
-				break
-			}
-		}
-		if inRange {
-			return stops
+	if stopsInRange(stops) {
+		return stops
+	}
+	return clipStopsInto(make([]GradientStop, 0, len(stops)+2), stops)
+}
+
+func stopsInRange(stops []GradientStop) bool {
+	if len(stops) < 2 || stops[0].Offset != 0 || stops[len(stops)-1].Offset != 1 {
+		return false
+	}
+	for _, s := range stops[1 : len(stops)-1] {
+		if !(s.Offset >= 0 && s.Offset <= 1) {
+			return false
 		}
 	}
-	out := make([]GradientStop, 0, len(stops)+2)
+	return true
+}
+
+func clipStopsInto(dst, stops []GradientStop) []GradientStop {
+	if stopsInRange(stops) {
+		return stops
+	}
+	out := dst[:0]
 	for i, s := range stops {
 		if i > 0 {
 			prev := stops[i-1]
@@ -343,10 +395,13 @@ func clipStops(stops []GradientStop) []GradientStop {
 		if stops[0].Offset > 1 {
 			c = stops[0].Color
 		}
-		return []GradientStop{{0, c}, {1, c}}
+		out = append(out, GradientStop{0, c}, GradientStop{1, c})
+		return out
 	}
 	if out[0].Offset > 0 {
-		out = append([]GradientStop{{0, out[0].Color}}, out...)
+		out = append(out, GradientStop{})
+		copy(out[1:], out[:len(out)-1])
+		out[0] = GradientStop{0, out[1].Color}
 	}
 	if out[len(out)-1].Offset < 1 {
 		out = append(out, GradientStop{1, out[len(out)-1].Color})
@@ -392,31 +447,136 @@ func blendMid(a, b Color) Color {
 	})
 }
 
+type mixPairKey struct {
+	a, b  Color
+	space ColorSpace
+}
+
+type mixPairEntry struct {
+	key  mixPairKey
+	full []GradientStop // [0]=a@0, [1..n-2]=bisected midpoints, [n-1]=b@1; immutable
+}
+
+const mixCacheSize = 256
+
+var (
+	mixPairSeed  = maphash.MakeSeed()
+	mixPairCache [mixCacheSize]atomic.Pointer[mixPairEntry]
+)
+
+func mixPairHash(k mixPairKey) uint32 {
+	return uint32(maphash.Comparable(mixPairSeed, k)) & (mixCacheSize - 1)
+}
+
+// cachedMixPair returns the immutable resolved stop slice for a [0, 1] pair
+// from a to b in space, memoized in a lock-free direct-mapped table.
+func cachedMixPair(a, b Color, space ColorSpace) []GradientStop {
+	if a.IsDeferred() || b.IsDeferred() {
+		return mixPairUncached(a, b, space)
+	}
+	k := mixPairKey{a: a, b: b, space: space}
+	idx := mixPairHash(k)
+	if e := mixPairCache[idx].Load(); e != nil && e.key == k {
+		return e.full
+	}
+	full := mixPairUncached(a, b, space)
+	mixPairCache[idx].Store(&mixPairEntry{key: k, full: full})
+	return full
+}
+
+func mixPairUncached(a, b Color, space ColorSpace) []GradientStop {
+	if a == b || isChannelLinear(a, b, space) {
+		return []GradientStop{{Offset: 0, Color: a}, {Offset: 1, Color: b}}
+	}
+	mixer := geometry.NewColorMixer(a, b, space)
+	c0, c1 := mixer.Mix(0), mixer.Mix(1)
+	const mid = float32(0.5)
+	want := mixer.Mix(mid)
+	if colorDistance(want, blendMid(c0, c1)) <= 1 {
+		return []GradientStop{{Offset: 0, Color: a}, {Offset: 1, Color: b}}
+	}
+	extra := 14
+	if a&0xff == 0 || b&0xff == 0 {
+		extra = 32
+	}
+	full := make([]GradientStop, 0, 2+extra)
+	startStop := GradientStop{Offset: 0, Color: a}
+	endStop := GradientStop{Offset: 1, Color: b}
+	full = append(full, startStop)
+	budget := 31
+	full = bisect(full, startStop, endStop, 0, mid, c0, want, &mixer, &budget)
+	full = append(full, GradientStop{Color: want, Offset: mid})
+	full = bisect(full, startStop, endStop, mid, 1, want, c1, &mixer, &budget)
+	full = append(full, endStop)
+	return full
+}
+
+// mixStopsDetached returns a freshly allocated mixed stop slice so callers
+// passing stack-backed scratch slices never let those buffers escape.
+func mixStopsDetached(stops []GradientStop, space ColorSpace) []GradientStop {
+	var pairMids [9][]GradientStop
+	total := len(stops)
+	for i := 1; i < len(stops); i++ {
+		prev, s := stops[i-1], stops[i]
+		if prev.Color != s.Color && s.Offset > prev.Offset && !isChannelLinear(prev.Color, s.Color, space) {
+			full := cachedMixPair(prev.Color, s.Color, space)
+			if len(full) > 2 {
+				mids := full[1 : len(full)-1]
+				total += len(mids)
+				if i-1 < len(pairMids) {
+					pairMids[i-1] = mids
+				}
+			}
+		}
+	}
+	out := make([]GradientStop, 0, total)
+	if len(stops) == 0 {
+		return out
+	}
+	out = append(out, stops[0])
+	for i := 1; i < len(stops); i++ {
+		prev, s := stops[i-1], stops[i]
+		var mids []GradientStop
+		if i-1 < len(pairMids) {
+			mids = pairMids[i-1]
+		} else if prev.Color != s.Color && s.Offset > prev.Offset && !isChannelLinear(prev.Color, s.Color, space) {
+			if full := cachedMixPair(prev.Color, s.Color, space); len(full) > 2 {
+				mids = full[1 : len(full)-1]
+			}
+		}
+		if len(mids) > 0 {
+			delta := s.Offset - prev.Offset
+			for _, ms := range mids {
+				out = append(out, GradientStop{Color: ms.Color, Offset: prev.Offset + float32(delta*ms.Offset)})
+			}
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
 // mixStops adds stops between each pair, so that blending them channel
 // by channel follows space within about one 8-bit step: bisected where
 // the curve strays, at most 32 per pair.
 func mixStops(stops []GradientStop, space ColorSpace) []GradientStop {
+	if len(stops) == 2 && stops[0].Offset == 0 && stops[1].Offset == 1 {
+		return cachedMixPair(stops[0].Color, stops[1].Color, space)
+	}
 	var out []GradientStop
 	for i := 1; i < len(stops); i++ {
 		prev, s := stops[i-1], stops[i]
 		if prev.Color != s.Color && s.Offset > prev.Offset && !isChannelLinear(prev.Color, s.Color, space) {
-			mixer := geometry.NewColorMixer(prev.Color, s.Color, space)
-			c0, c1 := mixer.Mix(0), mixer.Mix(1)
-			const mid = float32(0.5)
-			want := mixer.Mix(mid)
-			if colorDistance(want, blendMid(c0, c1)) > 1 {
+			full := cachedMixPair(prev.Color, s.Color, space)
+			if len(full) > 2 {
+				mids := full[1 : len(full)-1]
 				if out == nil {
-					extra := 14
-					if prev.Color&0xff == 0 || s.Color&0xff == 0 {
-						extra = 32
-					}
-					out = make([]GradientStop, 0, len(stops)+extra)
+					out = make([]GradientStop, 0, len(stops)+len(mids))
 					out = append(out, stops[:i]...)
 				}
-				budget := 31
-				out = bisect(out, prev, s, 0, mid, c0, want, &mixer, &budget)
-				out = append(out, GradientStop{Color: want, Offset: prev.Offset + float32((s.Offset-prev.Offset)*mid)})
-				out = bisect(out, prev, s, mid, 1, want, c1, &mixer, &budget)
+				delta := s.Offset - prev.Offset
+				for _, ms := range mids {
+					out = append(out, GradientStop{Color: ms.Color, Offset: prev.Offset + float32(delta*ms.Offset)})
+				}
 			}
 		}
 		if out != nil {

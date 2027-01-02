@@ -60,6 +60,7 @@ const (
 	winHTTPRedirectPolicyNever = 0          // WINHTTP_OPTION_REDIRECT_POLICY_NEVER
 	winHTTPOptDecompression    = 118        // WINHTTP_OPTION_DECOMPRESSION
 	winHTTPOptProtocols        = 133        // WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL
+	winHTTPProtocolHTTP2       = 1          // WINHTTP_PROTOCOL_FLAG_HTTP2
 	winHTTPFlagSecure          = 0x00800000 // WINHTTP_FLAG_SECURE
 	winHTTPStatusCode          = 19         // WINHTTP_QUERY_STATUS_CODE
 	winHTTPRawHeaders          = 22         // WINHTTP_QUERY_RAW_HEADERS_CRLF
@@ -68,32 +69,26 @@ const (
 	errInsufficientBuffer      = syscall.Errno(122)
 )
 
-var winHTTPSession struct {
-	sync.Once
-	h   uintptr
-	err error
-}
+// session is the WinHTTP session of fetches into memory, with HTTP/2 where Windows has it.
+var session = sync.OnceValues(func() (uintptr, error) { return openSession(winHTTPProtocolHTTP2) })
 
-// session opens the downloads' WinHTTP session once: synchronous, with
-// the system's proxies, timeouts, gzip and HTTP/2 where Windows has them.
-func session() (uintptr, error) {
-	winHTTPSession.Do(func() {
-		h, _, err := winHTTPOpen.Call(uintptr(unsafe.Pointer(wide("NSGo"))), winHTTPAutomaticProxy, 0, 0, 0)
-		if h == 0 {
-			winHTTPSession.err = fmt.Errorf("windows: WinHttpOpen: %w", err)
-			return
-		}
-		const resolveTimeoutMS = 15_000
-		connectMS := uintptr(imageload.HTTPConnectTimeout.Milliseconds())
-		readMS := uintptr(imageload.HTTPReadTimeout.Milliseconds())
-		winHTTPSetTimeouts.Call(h, resolveTimeoutMS, connectMS, readMS, readMS)
-		all := uint32(3) // WINHTTP_DECOMPRESSION_FLAG_ALL
-		winHTTPSetOption.Call(h, winHTTPOptDecompression, uintptr(unsafe.Pointer(&all)), 4)
-		http2 := uint32(1) // WINHTTP_PROTOCOL_FLAG_HTTP2
-		winHTTPSetOption.Call(h, winHTTPOptProtocols, uintptr(unsafe.Pointer(&http2)), 4)
-		winHTTPSession.h = h
-	})
-	return winHTTPSession.h, winHTTPSession.err
+// fileSession is the session of downloads to a file. It has no HTTP/2, whose requests would share a connection: updatedownload reads a file over several where a host limits the speed of each.
+var fileSession = sync.OnceValues(func() (uintptr, error) { return openSession(0) })
+
+// openSession opens a WinHTTP session: synchronous, with the system's proxies, timeouts, gzip and protocols, the versions of HTTP it may use beside 1.1.
+func openSession(protocols uint32) (uintptr, error) {
+	h, _, err := winHTTPOpen.Call(uintptr(unsafe.Pointer(wide("NSGo"))), winHTTPAutomaticProxy, 0, 0, 0)
+	if h == 0 {
+		return 0, fmt.Errorf("windows: WinHttpOpen: %w", err)
+	}
+	const resolveTimeoutMS = 15_000
+	connectMS := uintptr(imageload.HTTPConnectTimeout.Milliseconds())
+	readMS := uintptr(imageload.HTTPReadTimeout.Milliseconds())
+	winHTTPSetTimeouts.Call(h, resolveTimeoutMS, connectMS, readMS, readMS)
+	all := uint32(3) // WINHTTP_DECOMPRESSION_FLAG_ALL
+	winHTTPSetOption.Call(h, winHTTPOptDecompression, uintptr(unsafe.Pointer(&all)), 4)
+	winHTTPSetOption.Call(h, winHTTPOptProtocols, uintptr(unsafe.Pointer(&protocols)), 4)
+	return h, nil
 }
 
 // httpGet is imageload.HTTP: a synchronous request, which closing its
@@ -111,7 +106,7 @@ func httpGetNoRedirect(ctx context.Context, rawURL string, header imageload.Head
 func httpGetWith(ctx context.Context, rawURL string, header imageload.Header, progress imageload.Progress, noRedirect bool) (*imageload.Response, error) {
 	ctx, cancel := context.WithTimeout(ctx, imageload.HTTPResourceTimeout)
 	defer cancel()
-	return httpRequest(ctx, rawURL, header, noRedirect, func(resp *imageload.Response, body io.Reader, length int64) (err error) {
+	return httpRequest(ctx, session, rawURL, header, noRedirect, func(resp *imageload.Response, body io.Reader, length int64) (err error) {
 		resp.Body, err = imageload.ReadAll(body, length, progress)
 		return err
 	})
@@ -143,7 +138,7 @@ func httpGetToFileNoRedirect(ctx context.Context, rawURL string, header imageloa
 
 func httpGetToFileWith(ctx context.Context, rawURL string, header imageload.Header, dst string, progress imageload.Progress, noRedirect bool) (*imageload.Response, error) {
 	var partial *imageload.Response
-	resp, err := httpRequest(ctx, rawURL, header, noRedirect, func(resp *imageload.Response, body io.Reader, length int64) error {
+	resp, err := httpRequest(ctx, fileSession, rawURL, header, noRedirect, func(resp *imageload.Response, body io.Reader, length int64) error {
 		if resp.Status != 200 && resp.Status != 206 {
 			return nil
 		}
@@ -164,14 +159,14 @@ func httpGetToFileWith(ctx context.Context, rawURL string, header imageload.Head
 	return resp, err
 }
 
-// httpRequest sends a GET for rawURL and hands the answer's body to read, unless noRedirect leaves a 3xx answer unread. Closing the request's handle cancels it when ctx ends.
-func httpRequest(ctx context.Context, rawURL string, header imageload.Header, noRedirect bool, read func(resp *imageload.Response, body io.Reader, length int64) error) (*imageload.Response, error) {
+// httpRequest sends a GET for rawURL in the session open returns and hands the answer's body to read, unless noRedirect leaves a 3xx answer unread. Closing the request's handle cancels it when ctx ends.
+func httpRequest(ctx context.Context, open func() (uintptr, error), rawURL string, header imageload.Header, noRedirect bool, read func(resp *imageload.Response, body io.Reader, length int64) error) (*imageload.Response, error) {
 	reqCtx := ctx
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return nil, err
 	}
-	s, err := session()
+	s, err := open()
 	if err != nil {
 		return nil, err
 	}

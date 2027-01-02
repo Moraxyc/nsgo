@@ -3,7 +3,7 @@
 // Package picked prepares the images a user picked as a PickRequest
 // asks, in pure Go, for the backends whose pickers hand over files as
 // they are: Windows and Linux. It reads each file's type and size,
-// applies a JPEG's EXIF orientation, scales what is larger than the
+// applies its EXIF orientation, scales what is larger than the
 // request's MaxDimension and encodes again what needs it, as NSH's
 // pickers do; Apple platforms, Android and the web do the same with their
 // own codecs. It also encodes the photos Windows and Linux take from their cameras' frames (Photo).
@@ -22,6 +22,7 @@ import (
 	"golang.org/x/image/webp"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
+	"github.com/nsgo-dev/nsgo/internal/exif"
 	"github.com/nsgo-dev/nsgo/internal/platform/imagedecode"
 )
 
@@ -107,16 +108,11 @@ func prepare(r driver.PickRequest, f *driver.PickedFile) {
 	if m := driver.SniffImage(f.Data); m != "" {
 		f.MIME = m
 	}
-	turn := 1
-	if f.MIME == "image/jpeg" {
-		turn = orientation(f.Data)
-	}
+	turn := exif.Orientation(bytes.NewReader(f.Data))
 	cfg, _, cfgErr := decodeConfig(f.Data, f.MIME)
 	if cfgErr == nil {
-		f.Size = driver.Size{Width: driver.Points(cfg.Width), Height: driver.Points(cfg.Height)}
-		if turn >= 5 {
-			f.Size.Width, f.Size.Height = f.Size.Height, f.Size.Width
-		}
+		w, h := exif.UprightSize(cfg.Width, cfg.Height, turn)
+		f.Size = driver.Size{Width: driver.Points(w), Height: driver.Points(h)}
 	}
 	enc := r.Encoding(f.MIME, f.Size)
 	if enc == driver.PickKeep {
@@ -130,7 +126,7 @@ func prepare(r driver.PickRequest, f *driver.PickedFile) {
 		return
 	}
 	if turn > 1 {
-		m = Orient(m, turn)
+		m = exif.Orient(m, turn)
 	}
 	size := r.ScaledSize(driver.Size{Width: driver.Points(m.Bounds().Dx()), Height: driver.Points(m.Bounds().Dy())})
 	if w, h := int(size.Width), int(size.Height); w != m.Bounds().Dx() || h != m.Bounds().Dy() {
@@ -183,5 +179,3 @@ func opaque(m image.Image) image.Image {
 	draw.Draw(dst, dst.Bounds(), m, m.Bounds().Min, draw.Over)
 	return dst
 }
-
-func orientation(data []byte) int { return JPEGOrientation(bytes.NewReader(data)) }

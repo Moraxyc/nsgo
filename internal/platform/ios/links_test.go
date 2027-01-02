@@ -104,13 +104,29 @@ func TestFullAppInvocationURLContexts(t *testing.T) {
 		app.WaitUntil(5*time.Second, func() bool { return app.Find("id:invocation").Text == link })
 	}
 	const universal = "https://example.test/order?table=31"
-	onMainSync(func() {
-		activity := objc.ID(apple.Class("NSUserActivity")).Send(selAlloc).Send(sel("initWithActivityType:"), apple.NSString("NSUserActivityTypeBrowsingWeb"))
-		defer activity.Send(selRelease)
-		url := objc.ID(apple.Class("NSURL")).Send(sel("URLWithString:"), apple.NSString(universal))
-		activity.Send(sel("setWebpageURL:"), url)
-		scene := runner.activeWindowScene()
-		scene.Send(sel("delegate")).Send(sel("scene:continueUserActivity:"), scene, activity)
-	})
-	app.WaitUntil(5*time.Second, func() bool { return app.Find("id:invocation").Text == universal })
+	// The same link again leaves OpenedURL as it was, so only OnOpenLinks tells the app of the second press.
+	for press := 1; press <= 2; press++ {
+		onMainSync(func() {
+			activity := objc.ID(apple.Class("NSUserActivity")).Send(selAlloc).Send(sel("initWithActivityType:"), apple.NSString("NSUserActivityTypeBrowsingWeb"))
+			defer activity.Send(selRelease)
+			url := objc.ID(apple.Class("NSURL")).Send(sel("URLWithString:"), apple.NSString(universal))
+			activity.Send(sel("setWebpageURL:"), url)
+			scene := runner.activeWindowScene()
+			scene.Send(sel("delegate")).Send(sel("scene:continueUserActivity:"), scene, activity)
+		})
+		app.WaitUntil(5*time.Second, func() bool { return app.Find("id:invocation").Text == universal })
+		select {
+		case got := <-delivered:
+			if got.url != universal || got.current != universal {
+				t.Fatalf("universal link delivery %d=%+v, want %s", press, got, universal)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("OnOpenLinks did not hear press %d of a universal link", press)
+		}
+	}
+	select {
+	case got := <-delivered:
+		t.Fatalf("a universal link was delivered twice: %+v", got)
+	case <-time.After(200 * time.Millisecond):
+	}
 }

@@ -11,7 +11,7 @@ order: 55
 nsgo dev
 ```
 
-`dev` mem-build dan membuka aplikasi, lalu mem-build ulang dan memulai ulang setiap kali Anda menyimpan. Dalam satu sesi, jendela tetap di tempatnya dan tumpukan navigasi mempertahankan halamannya; `core.DevKeep` mempertahankan state lain di antara restart.
+`dev` mem-build dan membuka aplikasi, lalu mem-build ulang dan memulai ulang setiap kali Anda menyimpan. Dalam satu sesi, jendela mempertahankan ukuran, layar penuh, dan, kecuali di Wayland, tempatnya, dan tumpukan navigasi mempertahankan halamannya; `core.DevKeep` mempertahankan state lain di antara restart.
 
 Jalankan di tempat lain dengan `-target`, dan pilih perangkat dengan `-device`:
 
@@ -103,7 +103,7 @@ Pilih data contoh, bahasa, terang atau gelap, ukuran, dan arah. Menyimpan memper
 
 Build yang gagal atau panic saat render tampil di atas aplikasi, dengan tombol untuk menyalinnya dan build lagi. Command+R (Control+R di tempat lain) mem-build ulang kapan saja. Keluaran `log.Print` tampil di terminal.
 
-`nsgo check` memeriksa aplikasi; `-target all` memeriksa setiap platform dari Mac.
+`nsgo check` memeriksa aplikasi, memeriksa katalog, memperingatkan kelas Tailwind statis yang tidak dikenal, dan memperingatkan ketika kode menggunakan API NSGo tanpa pelindung yang ditandai tidak didukung atau didukung sebagian pada target yang dideklarasikan di `nsgo.yaml` (atau diteruskan ke `-target`); lindungi penggunaan yang disengaja dengan build tag Go, pemeriksaan runtime (seperti `cx.Env().HasWebView()`, `desktop.IsAvailable(cx)`, `cx.Env().OS()`, `runtime.GOOS`, atau `core.Show`), atau komentar `// nsgo:allow-capability`. Beberapa jalur sebelum flag-nya (masing-masing berupa direktori atau pohon `dir/...`) diperiksa bersama jika berbagi modul yang sama, dan secara bergiliran jika tidak. `-target all` memeriksa setiap platform dari Mac, dan `-format json` mencetak setiap galat dan peringatan sebagai satu dokumen JSON di stdout (`version`, `ok`, `root`, `errors`, `warnings`, `diagnostics`) sambil tetap menampilkan baris progres di stderr.
 
 ### Log aplikasi Apple yang dikemas
 

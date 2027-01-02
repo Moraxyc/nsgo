@@ -79,6 +79,9 @@ listNothingFound:
 listSearch:
   message: "Search"
   description: What a styled picker says for this part.
+listLoading:
+  message: "Loading"
+  description: What screen readers say of the spinner after a list's rows while more of them load.
 commandSearch:
   message: "Search commands"
   description: What screen readers say of a command palette's search field.

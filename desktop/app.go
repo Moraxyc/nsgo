@@ -24,7 +24,7 @@ type (
 	WindowClosing = core.WindowClosing
 	// ShutdownMode says when the app ends by itself.
 	ShutdownMode = core.ShutdownMode
-	// QuitRequest is a user or system request to quit. Forced reports a system session ending.
+	// QuitRequest is a user or system request to quit, or a request to restart. Forced reports a system session ending; Restart reports a restart after it quits.
 	QuitRequest = core.QuitRequest
 	// Tray is a tray icon: in the macOS menu bar, or a Linux StatusNotifierItem.
 	Tray = core.Tray
@@ -144,10 +144,11 @@ func MainWindow(cx *core.Scope) *Window { return cx.MainWindow() }
 
 // OnReopen runs fn when the user opens the app again while it runs: by
 // clicking it in the Dock or launching it a second time. Without a
-// handler the main window shows and takes the focus.
+// handler the main window shows and takes the focus. A login item with
+// nothing to open leaves the running app alone.
 func OnReopen(cx *core.Scope, fn func()) { cx.OnReopen(fn) }
 
-// OnQuitRequest runs fn when the user chooses Quit, when closing a window would end the desktop app (after OnClosing), when the system ends the session, or when NSGo's Windows setup or uninstaller closes the app. Handlers run newest first and may cancel or defer a user quit. Check QuitRequest.Forced before asking the user for a decision. core.Scope.Quit and Restart quit without asking.
+// OnQuitRequest runs fn when the user chooses Quit, when closing a window would end the desktop app (after OnClosing), when the system ends the session, when NSGo's Windows setup or uninstaller closes the app, or when desktop.RequestRestart or an update asks to restart. Handlers run newest first and may cancel or defer a user quit or restart. Check QuitRequest.Forced and QuitRequest.Restart before asking the user for a decision. core.Scope.Quit and Restart quit without asking.
 //
 //	desktop.OnQuitRequest(cx, func(q *desktop.QuitRequest) {
 //		if q.Forced() || !dirty.Get() {
@@ -168,9 +169,9 @@ func RequestQuit(cx *core.Scope) {
 // OnOpenFiles runs fn with the paths of files the system asks the app to
 // open: the file types nsgo.yaml's file_types declares, opened from the
 // Finder, the Dock or Open With, on Windows and Linux the files named
-// on the command line, and on iOS temporary copies imported through the
-// scene delegate. Move iOS imports into cx.DataDir() to preserve them. Files the
-// app launched to open wait for the first handler.
+// on the command line, and on iOS, Android and HarmonyOS temporary copies.
+// Move those into cx.DataDir() to preserve them. Files the app launched to
+// open wait for the first handler.
 func OnOpenFiles(cx *core.Scope, fn func(paths []string)) { cx.OnOpenFiles(fn) }
 
 // OnOpenLinks runs fn with links of the app's own URL schemes, which nsgo.yaml's url_schemes declares and the macOS, Windows and Linux packages register, that the system asks the app to open: clicked in a browser or another app, or opened with open, start or xdg-open. They reach the running app, on Windows and Linux through its one-instance claim, which brings its window to the front if it shows and does not run OnReopen; the link the app launched to open waits for the first handler. On Windows and Linux any link the app is started with arrives, as a development build registers no scheme, so check the scheme; on Windows a launch that names a link opens no files with it, as the shell does not escape a link's quotes. A link carries whatever the page that made it chose, so treat its contents as untrusted input and confirm with the user before acting on it.
@@ -187,13 +188,13 @@ const (
 	HotKeyPending = core.HotKeyPending
 	// HotKeyRegistered is a shortcut the platform fires.
 	HotKeyRegistered = core.HotKeyRegistered
-	// HotKeyTaken is a combination another registration holds: the app's own, or another app's on Windows and X11; on macOS another app's only when it registered exclusively; on Wayland one the compositor or the user did not bind.
+	// HotKeyTaken is a combination another registration or an enabled system shortcut holds: the app's own, or another app's on Windows and X11; on macOS another app's only when it registered exclusively, or an enabled system shortcut such as Spotlight's; on Wayland one the compositor or the user did not bind.
 	HotKeyTaken = core.HotKeyTaken
 	// HotKeyUnsupported is a key the platform cannot make a global shortcut, or a platform or session with none.
 	HotKeyUnsupported = core.HotKeyUnsupported
 )
 
-// RegisterHotKey runs fn when key, in core.Scope.OnKey's form such as "alt+space", is pressed whichever app has the focus, while the current owner lives. The handle's State is Pending until the platform answers, then Registered, Taken or Unsupported, and Pending again while a change to the app's shortcuts registers them anew. Global shortcuts work on macOS, on Linux and, for an app run with nsgo.Run(App), on Windows; elsewhere, nsgo.NewView's hosts included, the handle is Unsupported. Linux uses X11 passive grabs, and its compositor's global-shortcut portal on Wayland, where the shortcut is Registered once the user accepts the binding, and Taken when the binding leaves it out.
+// RegisterHotKey runs fn when key, a single stroke in core.Scope.OnKey's form such as "alt+space", is pressed whichever app has the focus, while the current owner lives. The handle's State is Pending until the platform answers, then Registered, Taken or Unsupported, and Pending again while a change to the app's shortcuts registers them anew. A malformed stroke or a sequence is Unsupported immediately. Global shortcuts work on macOS, on Linux and, for an app run with nsgo.Run(App), on Windows; elsewhere, nsgo.NewView's hosts included, the handle is Unsupported. Linux uses X11 passive grabs, and its compositor's global-shortcut portal on Wayland, where the shortcut is Registered once the user accepts the binding, and Taken when the binding leaves it out.
 func RegisterHotKey(cx *core.Scope, key string, fn func()) *HotKey { return cx.RegisterHotKey(key, fn) }
 
 // SetDockVisible shows the app in the Dock and the app switcher, or
@@ -232,8 +233,9 @@ func ClearRecentFiles(cx *core.Scope) { cx.ClearRecentFiles() }
 // dev, and in a view a host embeds, it only quits.
 func Restart(cx *core.Scope) { cx.Restart() }
 
-// RequestRestart asks the OnQuitRequest handlers before restarting. A
-// canceled request leaves the app running; a deferred one waits for its answer.
+// RequestRestart asks the OnQuitRequest handlers before restarting, with
+// QuitRequest.Restart true. A canceled request leaves the app running; a
+// deferred one waits for its answer.
 func RequestRestart(cx *core.Scope) {
 	if IsAvailable(cx) {
 		cx.RequestRestart()
@@ -280,7 +282,7 @@ func TrashFile(cx *core.Scope, path string, done func(trashedAt string, err erro
 // SetLaunchAtLogin has the system start the app as the user logs in, or no more. macOS takes only an app in a bundle, as nsgo build makes it: SMAppService registers it on macOS 13 and later, and a per-user LaunchAgent, which takes effect at the next login, on macOS 11 and 12. Windows uses the user's Run key, or StartupTask in an MSIX; Linux writes an XDG entry, uses Snap's declared autostart file, or requests Flatpak's Background portal. A portal may ask for consent, and Windows does not override a startup task disabled by the user or policy. A failure is logged.
 func SetLaunchAtLogin(cx *core.Scope, on bool) { cx.SetLaunchAtLogin(on) }
 
-// LaunchAtLogin calls done with whether the system starts the app at login: false where registration is unavailable, and on Windows while Startup apps or policy disables it. On Flatpak it reports only the last Background portal reply in this run, false before any reply: that portal has no read-only autostart query.
+// LaunchAtLogin calls done with whether the system starts the app at login: false where registration is unavailable, and on Windows while Startup apps or policy disables it. On Flatpak it reads the host's autostart entry where the app's permissions show it, such as --filesystem=xdg-config/autostart:ro; otherwise it reports only the last Background portal reply in this run, false before any reply, as that portal has no read-only autostart query.
 func LaunchAtLogin(cx *core.Scope, done func(on bool)) { cx.LaunchAtLogin(done) }
 
 // LaunchedAtLogin reports whether the system started this run as a login item, as a tray app reads it to open no window then. It is known when the app's function first runs and stays the same for the run, reopens included; a restart (Restart) reports false. macOS reads the launch Apple event, or the LaunchAgent's marker on macOS 11 and 12, and Windows and Linux the marker their login entries start the app with, or the StartupTask activation kind in an MSIX; phones and the web report false. Tests set it with nsgotest.Environment(core.Environment{LaunchedAtLogin: true}).

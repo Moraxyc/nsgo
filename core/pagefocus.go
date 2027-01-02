@@ -65,11 +65,7 @@ func (t *Tree) focusPage(page, back *node) {
 		return
 	}
 	if back == nil {
-		if stops := t.focusStopsFrom(page); len(stops) > 0 {
-			t.focusNoReveal = stops[0].n
-			t.command(driver.ItemFocus, stops[0].n)
-			t.modalFocus = stops[0].n
-		}
+		t.focusFirst(page)
 		return
 	}
 	// A field would raise a touch screen's keyboard.

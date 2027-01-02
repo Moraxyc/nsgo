@@ -706,7 +706,7 @@ func TestRayQueryUnsupportedDevice(t *testing.T) {
 }
 
 func TestRayQueryRenderStageUnsupportedDevice(t *testing.T) {
-	noRT := gpu.NewSoftwareRendererWithFeatures(8, 8, gpu.FormatUndefined, gpu.Features{Compute: true, StorageBuffers: true})
+	noRT := gpu.NewSoftwareRendererFromConfig(8, 8, gpu.SoftwareRendererConfig{Features: &gpu.Features{Compute: true, StorageBuffers: true}})
 	t.Cleanup(noRT.Close)
 	dev := noRT.Device()
 

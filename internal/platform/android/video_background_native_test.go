@@ -126,18 +126,31 @@ func TestEmbeddedVideoBackgroundSurface(t *testing.T) {
 		t.Fatal(err)
 	}
 	var scope *core.Scope
+	var ref core.Ref
+	var source *core.Signal[string]
 	var paused *core.Signal[bool]
-	var progress, loads, interruptions atomic.Int32
+	var rate *core.Signal[float32]
+	var height *core.Signal[core.Points]
+	var progress, loads, firstFrames, interruptions atomic.Int32
+	var seekOnLoad atomic.Int64
 	var mediaError atomic.Pointer[string]
 	window, err := testhost.Current().Open(func(cx *core.Scope) core.Node {
 		scope = cx
-		paused = core.NewSignal(cx, false)
+		source, paused, rate = core.NewSignal(cx, path), core.NewSignal(cx, false), core.NewSignal(cx, float32(1))
+		height = core.NewSignal(cx, core.Points(120))
 		return core.Video{
-			Source: path, Muted: true, Repeat: true, PausedFunc: paused.Get,
+			SourceFunc: source.Get, Muted: true, Repeat: true, PausedFunc: paused.Get, RateFunc: rate.Get, Ref: &ref,
 			Style:            core.Style{Width: core.Pt(160), Height: core.Pt(120)},
+			StyleFunc:        func() core.Style { return core.Style{Height: core.Pt(height.Get())} },
 			ProgressInterval: 50 * time.Millisecond,
-			OnLoad:           func(core.VideoInfo) { loads.Add(1) },
-			OnProgress:       func(time.Duration, time.Duration) { progress.Add(1) },
+			OnLoad: func(core.VideoInfo) {
+				if to := seekOnLoad.Load(); to > 0 {
+					ref.Seek(time.Duration(to))
+				}
+				loads.Add(1)
+			},
+			OnFirstFrame: func() { firstFrames.Add(1) },
+			OnProgress:   func(time.Duration, time.Duration) { progress.Add(1) },
 			OnPause: func(reason core.VideoPauseReason) {
 				if reason == core.VideoPauseInterruption {
 					interruptions.Add(1)
@@ -244,4 +257,8 @@ func TestEmbeddedVideoBackgroundSurface(t *testing.T) {
 	if got := state(); !got.Alive || got.Nodes == 0 {
 		t.Fatalf("reattached native tree = %+v", got)
 	}
+
+	stalled := stalledVideo{s, scope.Post, &ref, source, paused, rate, height, &loads, &progress, &firstFrames, &seekOnLoad}
+	stalled.check(t, wait)
+	stalled.checkFirstFrame(t, wait)
 }

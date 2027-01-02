@@ -3,6 +3,7 @@
 package updater_test
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -160,6 +161,22 @@ func TestDailyChecksFollowTheConfiguredInterval(t *testing.T) {
 	app.Press("text:daily")
 	if len(app.UpdateChecks) != 2 {
 		t.Fatalf("checks %v after six hours, want two", app.UpdateChecks)
+	}
+}
+
+func TestAFailedCheckWaitsForAnIntervalBelowAnHour(t *testing.T) {
+	app, _, _ := channelApp(t, core.UpdaterState{Managed: core.UpdaterSelf, AutomaticChecks: true, CheckInterval: 10 * time.Minute})
+	app.Update = func(bool) core.UpdateCheck { return core.UpdateCheck{Err: errors.New("offline")} }
+	app.Press("text:daily")
+	later(app, 9*time.Minute)
+	app.Press("text:daily")
+	if len(app.UpdateChecks) != 1 {
+		t.Fatalf("checks %v within the interval after a failed one, want one", app.UpdateChecks)
+	}
+	later(app, time.Minute)
+	app.Press("text:daily")
+	if len(app.UpdateChecks) != 2 {
+		t.Fatalf("checks %v ten minutes after a failed one, want two", app.UpdateChecks)
 	}
 }
 

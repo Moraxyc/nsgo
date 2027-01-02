@@ -265,10 +265,8 @@ func TestEmbeddedViewCloseReleasesLeavingViews(t *testing.T) {
 			}
 			views, widgets = append(views, v), append(widgets, v.widget)
 		}
-		w.apply(&driver.MountBatch{Root: w.root, LayoutAnimation: &driver.LayoutAnimation{
-			Delete: &driver.LayoutTransition{Duration: time.Hour},
-		}, Items: []driver.MountItem{
-			{Kind: driver.ItemDelete, ID: leaving},
+		w.apply(&driver.MountBatch{Root: w.root, Items: []driver.MountItem{
+			{Kind: driver.ItemDelete, ID: leaving, Payload: &driver.LayoutTransition{Duration: time.Hour}},
 			{Kind: driver.ItemDelete, ID: inner},
 		}})
 		if !slices.Contains(w.layouts, views[0]) || !views[0].dying || !views[1].dying {

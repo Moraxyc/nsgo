@@ -39,7 +39,7 @@ core.Native{
 }
 ```
 
-A component whose own controls take the keyboard focus, such as a text field, implements `core.NativeFocuser`. With `Focusable` set, Tab reaches the element, and `Focus` hears `core.NativeFocusForward`, `NativeFocusBackward` or `NativeFocusProgrammatic` and reports whether it focused a control of its own. The element keeps `OnFocus` until the focus leaves the component's views, when `Blur` runs; its first and last controls hand the focus on with `NativeContext.FocusNext` and `FocusPrevious`. macOS, Windows, Linux, iOS and Android route it so far.
+A component whose own controls take the keyboard focus, such as a text field, implements `core.NativeFocuser`. With `Focusable` set, Tab reaches the element, and `Focus` hears `core.NativeFocusForward`, `NativeFocusBackward` or `NativeFocusProgrammatic` and reports whether it focused a control of its own. The element keeps `OnFocus` until the focus leaves the component's views, when `Blur` runs; its first and last controls hand the focus on with `NativeContext.FocusNext` and `FocusPrevious`. macOS, Windows, Linux, iOS, Android, the web and terminals route it. tvOS leaves focus movement to UIKit's remote focus engine (`UIFocusSystem`) instead of a Tab order, so `NativeFocuser` and `FocusNext`/`FocusPrevious` do not run there: set `Focusable` to let the remote focus the element itself, or leave it unset when the component's own UIKit subviews should take remote focus directly. HarmonyOS, watchOS and mini programs do not host custom native components and do not route `NativeFocuser`.
 
 ### A window's handle
 
@@ -177,7 +177,7 @@ el := js.Global().Get("document").Call("createElement", "input")
 
 ### Terminal
 
-Register a terminal component with `nsgo.Component` under the `nsgotui` build tag. Implement `core.TerminalRenderer` on the component (or return one from `View`) to draw cells into `*core.TerminalGrid` with `Set` and `Write`; names under `nsgo/` are reserved.
+Register a terminal component with `nsgo.Component` under the `nsgotui` build tag. Implement `core.TerminalRenderer` on the component (or return one from `View`) to draw cells into `*core.TerminalGrid` with `Set` and `Write`; names under `nsgo/` are reserved. Implement `core.NativeFocuser` and set `Focusable` to take part in Tab focus and hand focus on with `NativeContext.FocusNext` and `FocusPrevious`.
 
 ```go
 //go:build nsgotui
@@ -193,7 +193,7 @@ func (b *badge) Render(g *core.TerminalGrid)     { g.Write(0, 0, b.label, core.T
 
 ### HarmonyOS, watchOS and mini programs
 
-Only pure Go: these targets take no native components or libraries.
+Only pure Go: these targets take no custom native components or libraries, so `core.NativeFocuser` and `NativeContext.FocusNext`/`FocusPrevious` do not apply (mini programs report `errors.ErrUnsupported` through `Native.OnError`, and HarmonyOS's prebuilt ArkTS host renders only built-in `core.TabBar`).
 
 ## A native project around the app
 

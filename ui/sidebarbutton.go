@@ -25,7 +25,8 @@ type SidebarButton struct {
 	TextFunc func() string
 	Icon     func() *core.SVG
 	// Shortcut is the keys that press it, such as "mod+k", shown at its
-	// end when a hardware keyboard is connected. The app binds them.
+	// end when a hardware keyboard is connected, and told to assistive
+	// technology (base.Button.KeyShortcuts). The app binds them.
 	Shortcut string
 	Variant  SidebarButtonVariant
 	// Selected fills it as a Sidebar's selected item while it returns
@@ -92,7 +93,7 @@ func (b SidebarButton) Render(cx *core.Scope) core.Node {
 			},
 		})
 	}
-	return base.Button{OnFocusIn: b.OnFocusIn, OnFocusOut: b.OnFocusOut, Label: txt, LabelFunc: txtFunc, Selected: b.Selected, TestID: b.TestID,
+	return base.Button{OnFocusIn: b.OnFocusIn, OnFocusOut: b.OnFocusOut, Label: txt, LabelFunc: txtFunc, KeyShortcuts: keyShortcuts(b.Shortcut), Selected: b.Selected, TestID: b.TestID,
 		OnPress: func(core.PressEvent) {
 			if b.OnPress != nil {
 				b.OnPress()

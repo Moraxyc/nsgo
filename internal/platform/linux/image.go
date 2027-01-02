@@ -3,6 +3,7 @@
 package linux
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"math"
@@ -11,6 +12,7 @@ import (
 	"unsafe"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
+	"github.com/nsgo-dev/nsgo/internal/exif"
 	"github.com/nsgo-dev/nsgo/internal/platform/imagedecode"
 	"github.com/nsgo-dev/nsgo/internal/platform/imageload"
 )
@@ -533,7 +535,7 @@ func decodeImage(ctx context.Context, data []byte, r decodeRequest) (*picture, e
 
 func decodeImageData(data []byte, r decodeRequest) (*picture, error) {
 	format := imagedecode.Sniff(data)
-	if glycinReads(format) {
+	if glycinReads(format) && !exif.PrefixedWebP(bytes.NewReader(data)) {
 		pic, err := glycinDecode(data, r)
 		if err == nil {
 			if pic.frames != nil {
@@ -587,7 +589,7 @@ func decodeImageFile(ctx context.Context, lf imageload.LocalFile, r decodeReques
 		return nil, imagedecode.ErrFormat
 	}
 	format := imagedecode.Sniff(head)
-	if glycinReads(format) {
+	if glycinReads(format) && !lf.PrefixedWebP(head) {
 		var pic *picture
 		var err error
 		if imageload.OnNetworkVolume(lf.Path) {
@@ -1053,7 +1055,12 @@ func paintPicture(cr uintptr, s *imageSlot, surf uintptr, dst rect, sampling dri
 
 // setPictureSource makes surf the source with its sampling filter.
 func setPictureSource(cr, surf uintptr, sampling driver.ImageSampling) {
-	cairoSetSourceSurface(cr, surf, 0, 0)
+	setPictureSourceAt(cr, surf, sampling, 0, 0)
+}
+
+// setPictureSourceAt is setPictureSource with surf's corner at x, y.
+func setPictureSourceAt(cr, surf uintptr, sampling driver.ImageSampling, x, y float64) {
+	cairoSetSourceSurface(cr, surf, x, y)
 	if sampling == driver.ImageSamplingNearest {
 		const cairoFilterNearest = 3
 		cairoPatternSetFilter(cairoGetSource(cr), cairoFilterNearest)
@@ -1068,12 +1075,15 @@ func (w *window) fit(v *view, s *imageSlot, r rect) rect {
 		w: float64(b.Size.Width), h: float64(b.Size.Height)}
 }
 
-// natural returns the size in points s's picture shows at: the size its
-// source declares, an SVG's intrinsic size, or its pixels over the
-// density its URI's "@2x" declares.
+// natural returns the size in points s's picture shows at.
 func natural(s *imageSlot) driver.Size {
-	if driver.ValidImageSize(s.src.Size) {
-		return s.src.Size
+	return s.naturalAt(s.src.Size)
+}
+
+// naturalAt returns the size in points s's picture shows at for a source that declares size: that size, an SVG's intrinsic size, or its pixels over the density its URI's "@2x" declares. A canvas draws one slot for every size its picture is declared at.
+func (s *imageSlot) naturalAt(size driver.Size) driver.Size {
+	if driver.ValidImageSize(size) {
+		return size
 	}
 	if s.pic.vector {
 		return s.pic.size

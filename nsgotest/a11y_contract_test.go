@@ -177,18 +177,19 @@ func TestCanvasNodeContractFocusTraversalAndConfinement(t *testing.T) {
 // expandable/expanded, selected, disabled, busy, and live-region properties.
 func TestCanvasNodeContractNameValueRoleStateUpdates(t *testing.T) {
 	var (
-		label     *core.Signal[string]
-		hint      *core.Signal[string]
-		role      *core.Signal[core.Role]
-		val       *core.Signal[float32]
-		valText   *core.Signal[string]
-		selected  *core.Signal[bool]
-		disabled  *core.Signal[bool]
-		expanded  *core.Signal[core.ExpandedState]
-		checked   *core.Signal[core.CheckedState]
-		busy      *core.Signal[bool]
-		live      *core.Signal[core.LiveRegion]
-		stepValue *core.Signal[float32]
+		label       *core.Signal[string]
+		hint        *core.Signal[string]
+		role        *core.Signal[core.Role]
+		val         *core.Signal[float32]
+		valText     *core.Signal[string]
+		selected    *core.Signal[bool]
+		disabled    *core.Signal[bool]
+		expanded    *core.Signal[core.ExpandedState]
+		checked     *core.Signal[core.CheckedState]
+		busy        *core.Signal[bool]
+		live        *core.Signal[core.LiveRegion]
+		orientation *core.Signal[core.AccessibilityOrientation]
+		stepValue   *core.Signal[float32]
 	)
 
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
@@ -203,6 +204,7 @@ func TestCanvasNodeContractNameValueRoleStateUpdates(t *testing.T) {
 		checked = core.NewSignal(cx, core.CheckedFalse)
 		busy = core.NewSignal(cx, false)
 		live = core.NewSignal(cx, core.LiveRegionPolite)
+		orientation = core.NewSignal(cx, core.AccessibilityVertical)
 		stepValue = core.NewSignal(cx, float32(0)) // 0 exercises default RangeStep (10% of range)
 
 		return core.Canvas{
@@ -210,22 +212,23 @@ func TestCanvasNodeContractNameValueRoleStateUpdates(t *testing.T) {
 			Style:  core.Style{Width: core.Pt(300), Height: core.Pt(180)},
 			Draw: func(d *core.Drawing, _ core.Size) {
 				d.Node(core.CanvasNode{
-					ID:        "control",
-					Bounds:    core.Bounds{Origin: core.Point{X: 10, Y: 10}, Size: core.Size{Width: 200, Height: 30}},
-					Role:      role.Get(),
-					Label:     label.Get(),
-					Hint:      hint.Get(),
-					Value:     val.Get(),
-					Min:       0,
-					Max:       100,
-					Step:      stepValue.Get(),
-					ValueText: valText.Get(),
-					Selected:  selected.Get(),
-					Disabled:  disabled.Get(),
-					Expanded:  expanded.Get(),
-					Checked:   checked.Get(),
-					Busy:      busy.Get(),
-					Live:      live.Get(),
+					ID:          "control",
+					Bounds:      core.Bounds{Origin: core.Point{X: 10, Y: 10}, Size: core.Size{Width: 200, Height: 30}},
+					Role:        role.Get(),
+					Label:       label.Get(),
+					Hint:        hint.Get(),
+					Value:       val.Get(),
+					Min:         0,
+					Max:         100,
+					Step:        stepValue.Get(),
+					ValueText:   valText.Get(),
+					Selected:    selected.Get(),
+					Disabled:    disabled.Get(),
+					Expanded:    expanded.Get(),
+					Checked:     checked.Get(),
+					Busy:        busy.Get(),
+					Orientation: orientation.Get(),
+					Live:        live.Get(),
 				})
 			},
 		}
@@ -238,6 +241,9 @@ func TestCanvasNodeContractNameValueRoleStateUpdates(t *testing.T) {
 	}
 	if n.Props.Hint != "Adjust channel gain" || n.Props.Value.Now != 25 || n.Props.Value.Text != "25 dB" {
 		t.Fatalf("initial props = %+v", n.Props)
+	}
+	if n.Props.Orientation != core.AccessibilityVertical {
+		t.Fatalf("initial orientation = %d, want vertical", n.Props.Orientation)
 	}
 	if !app.Exists("hint:Adjust channel gain") || !app.Exists("value:25 dB") || !app.Exists("live:polite") {
 		t.Fatal("initial semantic selectors did not match")
@@ -258,6 +264,7 @@ func TestCanvasNodeContractNameValueRoleStateUpdates(t *testing.T) {
 		expanded.Set(core.ExpandedTrue)
 		checked.Set(core.CheckedMixed)
 		busy.Set(true)
+		orientation.Set(core.AccessibilityHorizontal)
 		live.Set(core.LiveRegionAssertive)
 	})
 	app.Settle()
@@ -265,6 +272,9 @@ func TestCanvasNodeContractNameValueRoleStateUpdates(t *testing.T) {
 	updated := app.Find("role:switch Master Bus")
 	if updated.Node.RangeStep() != 5 {
 		t.Fatalf("explicit RangeStep() = %v, want 5", updated.Node.RangeStep())
+	}
+	if updated.Props.Orientation != core.AccessibilityHorizontal {
+		t.Fatalf("updated orientation = %d, want horizontal", updated.Props.Orientation)
 	}
 	if !app.Exists("hint:Double-tap to toggle bus") || !app.Exists("value:80 dB") || !app.Exists("live:assertive") {
 		t.Fatal("updated hint/value/live selectors did not match")

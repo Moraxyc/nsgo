@@ -7,7 +7,7 @@ order: 59
 
 purego로 네이티브 라이브러리를 불러오는 Go 패키지는 디렉터리에 `nsgo-natives.yaml`을 두어 그것을 함께 배포합니다. 앱이 패키지를 임포트하면 NSGo가 파일을 검증, 서명, 패키징합니다. 앱 작성자는 따로 할 일이 없습니다.
 
-macOS, Windows, Linux, Android arm64 빌드는 기본적으로 cgo를 비활성화합니다. cgo가 꺼진 타깃에서 `nsgo build`와 `nsgo check`는 앱 모듈에서 임포트하는 패키지를 포함해 앱 패키지의 cgo 사용을 거부하고, 의존성이 cgo 파일 없이 빌드되면 경고하며, 동작하지 않는 것으로 알려진 스텁은 거부합니다. `nsgo add`도 추가할 패키지와 그 의존성에 같은 검사를 적용합니다. cgo 없이 SQLite를 쓰려면 `github.com/mattn/go-sqlite3` 대신 `github.com/ncruces/go-sqlite3`을, GORM에는 그 라이브러리의 `gormlite` 방언을 사용합니다. 앱에 cgo가 꼭 필요하면(SQLCipher나 C/Objective-C 바인딩 등) `nsgo.yaml`의 [`build.cgo`](building/configuration.md#플래그-태그-링커-플래그)로 타깃별로 켭니다. cgo 빌드가 링크하는 C 공유 라이브러리는 NSGo가 알아서 패키징하지 않습니다. 정적으로 링크하거나 `nsgo-natives.yaml`에 선언하고, Linux 패키지는 `linux` 아래에 적습니다.
+macOS, Windows, Linux, Android arm64 빌드는 기본적으로 cgo를 비활성화합니다. cgo가 꺼진 타깃에서 `nsgo build`와 `nsgo check`는 앱 모듈에서 임포트하는 패키지를 포함해 앱 패키지의 cgo 사용을 거부하고, 의존성이 cgo 파일 없이 빌드되면 경고하며, 동작하지 않는 것으로 알려진 스텁은 거부합니다. `nsgo add`도 추가할 패키지와 그 의존성에 같은 검사를 적용합니다. cgo 없이 SQLite를 쓰려면 `github.com/mattn/go-sqlite3` 대신 `github.com/ncruces/go-sqlite3`을, GORM에는 그 라이브러리의 `gormlite` 방언을 사용합니다. 앱에 cgo가 꼭 필요하면(SQLCipher나 C/Objective-C 바인딩 등) `nsgo.yaml`의 [`build.cgo`](building/configuration.md#플래그-태그-링커-플래그)로 타깃별로 켭니다. cgo 빌드가 링크하는 C 공유 라이브러리는 NSGo가 알아서 패키징하지 않으며, 바이너리가 선언되지 않은 비시스템 공유 라이브러리를 링크하면 `nsgo build`와 `nsgo package`가 오류로 중단됩니다. 정적으로 링크하거나 `nsgo-natives.yaml`에 선언하고, Linux 패키지는 `linux` 아래에 적습니다.
 
 ## 라이브러리 선언
 

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -72,11 +71,7 @@ var (
 	glyGObjectUnref    func(object uintptr)
 	glyGFileNewForPath func(path *byte) uintptr
 
-	glyGMainContextNew               func() uintptr
-	glyGMainContextUnref             func(ctx uintptr)
-	glyGMainContextPushThreadDefault func(ctx uintptr)
-	glyGMainContextPopThreadDefault  func(ctx uintptr)
-	glyGMainContextIteration         func(ctx uintptr, mayBlock bool) bool
+	glyGMainContextIteration func(ctx uintptr, mayBlock bool) bool
 
 	nativeBytesOnce   sync.Once
 	glycinOnce        sync.Once
@@ -165,10 +160,6 @@ func bindGlycin(lib, gio uintptr) (ok bool) {
 	reg(&glyLoaderErrorQuark, lib, "gly_loader_error_quark")
 	reg(&glyGStrfreev, glibLib, "g_strfreev")
 	reg(&glyGErrorFree, glibLib, "g_error_free")
-	reg(&glyGMainContextNew, glibLib, "g_main_context_new")
-	reg(&glyGMainContextUnref, glibLib, "g_main_context_unref")
-	reg(&glyGMainContextPushThreadDefault, glibLib, "g_main_context_push_thread_default")
-	reg(&glyGMainContextPopThreadDefault, glibLib, "g_main_context_pop_thread_default")
 	reg(&glyGMainContextIteration, glibLib, "g_main_context_iteration")
 	reg(&glyGObjectUnref, gobjectLib, "g_object_unref")
 	reg(&glyGFileNewForPath, gio, "g_file_new_for_path")
@@ -184,18 +175,14 @@ func bindGlycin(lib, gio uintptr) (ok bool) {
 // ("Value accessed from different thread"), and this thread could
 // dispatch GTK's sources.
 func listGlycinMimes() map[string]bool {
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	ctx := glyGMainContextNew()
-	defer glyGMainContextUnref(ctx)
-	glyGMainContextPushThreadDefault(ctx)
-	defer glyGMainContextPopThreadDefault(ctx)
-	glycinMimesCB.once.Do(func() { glycinMimesCB.fn = purego.NewCallback(glycinMimesReady) })
-	glycinMimesCB.done, glycinMimesCB.strv = false, 0
-	glyLoaderGetMimeTypesAsync(0, glycinMimesCB.fn, 0)
-	for !glycinMimesCB.done {
-		glyGMainContextIteration(ctx, true)
-	}
+	withOwnMainContext(func(context uintptr) {
+		glycinMimesCB.once.Do(func() { glycinMimesCB.fn = purego.NewCallback(glycinMimesReady) })
+		glycinMimesCB.done, glycinMimesCB.strv = false, 0
+		glyLoaderGetMimeTypesAsync(0, glycinMimesCB.fn, 0)
+		for !glycinMimesCB.done {
+			glyGMainContextIteration(context, true)
+		}
+	})
 	mimes := map[string]bool{}
 	if strv := glycinMimesCB.strv; strv != 0 {
 		for p := strv; ; p += unsafe.Sizeof(uintptr(0)) {

@@ -4,7 +4,6 @@ package windows
 
 import (
 	"context"
-	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -99,23 +98,16 @@ func TestWindowsSessionEndForcesQuit(t *testing.T) {
 
 func runQuitTestApp(t *testing.T, title string, app func(*core.Scope) core.Node) (uintptr, <-chan struct{}) {
 	t.Helper()
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(app, Options{Title: title, Width: 200, Height: 100, Hidden: true})
-	}()
-	root := waitForWindow(t, title, done)
-	t.Cleanup(func() {
-		select {
-		case <-done:
-			return
-		default:
+	rt := startRunThread(t, app, Options{Title: title, Width: 200, Height: 100, Hidden: true})
+	root := waitForWindow(t, title, rt.done)
+	// Quit tests install OnQuitRequest handlers that cancel or defer WM_CLOSE,
+	// so cleanup asks the thread's loop to exit directly with WM_QUIT.
+	rt.setCloser(func() {
+		if tid := rt.tid.Load(); tid != 0 {
+			postThreadMessageW.Call(tid, wmQuit, 0, 0)
 		}
-		onMain(t, root, func(w *window) { w.finishQuit() })
-		waitQuitTestApp(t, done)
 	})
-	return root, done
+	return root, rt.done
 }
 
 func waitQuitTestApp(t *testing.T, done <-chan struct{}) {

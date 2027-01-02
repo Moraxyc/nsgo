@@ -53,7 +53,11 @@ type Popover struct {
 	Children      []core.Node
 	Label         string
 	LabelFunc     func() string
-	TestID        string
+	// PopupLabel names the popup for assistive technology; PopupLabelFunc
+	// replaces PopupLabel and follows the signals it reads.
+	PopupLabel     string
+	PopupLabelFunc func() string
+	TestID         string
 	// OnLayout, OnFocusIn, OnFocusOut and Tooltip are its view's, as a core.View's.
 	OnLayout              func(core.Bounds)
 	OnFocusIn, OnFocusOut func()
@@ -84,7 +88,7 @@ func (p Popover) Render(cx *core.Scope) core.Node {
 		core.Show{When: m.shown.Get, Then: func(cx *core.Scope) core.Node {
 			popup := m.overlay(core.Overlay{
 				Anchor: anchor, AnchorContent: true, Placement: p.Placement, Align: p.Align, Offset: p.Offset, Margin: p.Margin,
-				Children: p.Children, Role: core.RoleDialog, OnPosition: p.OnPosition, Ref: panel,
+				Children: p.Children, Role: core.RoleDialog, Label: p.PopupLabel, LabelFunc: p.PopupLabelFunc, OnPosition: p.OnPosition, Ref: panel,
 				OnCancel: func() { st.cancel(ReasonCancel, p.NoCloseOnEscape) },
 			}, parts.Of(p.PopupClass, p.PopupStyle, p.PopupStyleFunc))
 			if core.Untracked(cx, cx.Env().Desktop) {

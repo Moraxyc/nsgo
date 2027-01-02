@@ -65,10 +65,10 @@ func (s *surface) pickFiles(r driver.FilesRequest, id uint32) {
 		if len(r.Types) > 0 {
 			input.Set("accept", strings.Join(r.Types, ","))
 		}
-		input.Set("multiple", r.Limit > 1)
+		input.Set("multiple", driver.PicksSeveral(r.Limit))
 	}, func(list js.Value) {
 		var files []driver.File
-		for i := range min(list.Length(), max(r.Limit, 1)) {
+		for i := range list.Length() {
 			blob := list.Index(i)
 			size := int64(blob.Get("size").Float())
 			files = append(files, driver.File{Name: blob.Get("name").String(), MIME: blob.Get("type").String(), Size: size,
@@ -312,6 +312,10 @@ func (s *surface) saveFile(r driver.SaveRequest, id uint32) {
 		}
 		s.engine.Dispatch(ev)
 	}
+	if r.Opener != nil {
+		s.saveStream(r, answer)
+		return
+	}
 	src, err := r.Open()
 	var data []byte
 	if err == nil {
@@ -357,6 +361,105 @@ func (s *surface) saveFile(r driver.SaveRequest, id uint32) {
 			download()
 		default:
 			fail(e)
+		}
+	})
+}
+
+// saveStream saves a streaming SaveRequest on the web, invoking showSaveFilePicker
+// while user activation is active and only opening r after the user picks a
+// destination so cancelling leaves the source unopened and chunks stream without
+// buffering the whole file in Wasm memory.
+func (s *surface) saveStream(r driver.SaveRequest, answer func(bool, error)) {
+	const chunkSize = 256 << 10
+	download := func() {
+		go func() {
+			src, err := r.Open()
+			if err != nil {
+				answer(false, err)
+				return
+			}
+			defer src.Close()
+			parts := js.Global().Get("Array").New()
+			buf := make([]byte, chunkSize)
+			for {
+				n, rerr := src.Read(buf)
+				if n > 0 {
+					chunk := js.Global().Get("Uint8Array").New(n)
+					js.CopyBytesToJS(chunk, buf[:n])
+					parts.Call("push", chunk)
+				}
+				if rerr == io.EOF {
+					break
+				}
+				if rerr != nil {
+					answer(false, rerr)
+					return
+				}
+			}
+			blob := js.Global().Get("Blob").New(parts, map[string]any{"type": r.MIME})
+			u := js.Global().Get("URL").Call("createObjectURL", blob)
+			a := s.doc.Call("createElement", "a")
+			a.Set("href", u)
+			a.Set("download", r.Name)
+			a.Call("click")
+			time.AfterFunc(time.Minute, func() { js.Global().Get("URL").Call("revokeObjectURL", u) })
+			answer(true, nil)
+		}()
+	}
+	picker := js.Global().Get("showSaveFilePicker")
+	if picker.Type() != js.TypeFunction {
+		download()
+		return
+	}
+	then(picker.Invoke(map[string]any{"suggestedName": r.Name}), func(handle js.Value) {
+		go func() {
+			w, err := await(handle.Call("createWritable"))
+			if err != nil {
+				answer(false, err)
+				return
+			}
+			src, err := r.Open()
+			if err != nil {
+				w.Call("abort")
+				answer(false, err)
+				return
+			}
+			defer src.Close()
+			buf := make([]byte, chunkSize)
+			for {
+				n, rerr := src.Read(buf)
+				if n > 0 {
+					chunk := js.Global().Get("Uint8Array").New(n)
+					js.CopyBytesToJS(chunk, buf[:n])
+					if _, werr := await(w.Call("write", chunk)); werr != nil {
+						w.Call("abort")
+						answer(false, werr)
+						return
+					}
+				}
+				if rerr == io.EOF {
+					break
+				}
+				if rerr != nil {
+					w.Call("abort")
+					answer(false, rerr)
+					return
+				}
+			}
+			if _, err := await(w.Call("close")); err != nil {
+				answer(false, err)
+				return
+			}
+			answer(true, nil)
+		}()
+	}, func(e js.Value) {
+		switch errorName(e) {
+		case "AbortError":
+			answer(false, nil)
+		case "SecurityError", "NotAllowedError":
+			download()
+		default:
+			answer(false, jsError(e))
 		}
 	})
 }

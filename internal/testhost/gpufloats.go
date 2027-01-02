@@ -2,7 +2,9 @@ package testhost
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
+	"slices"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
 )
@@ -30,10 +32,23 @@ fn fs_main(in: Vary) -> @location(0) vec4<f32> {
 `
 
 // floatCopyFormats are the formats FloatCopyFrame copies. Format i is readback i+1.
-var floatCopyFormats = []driver.GPUTextureFormat{driver.GPUFormatRGBA16Float, driver.GPUFormatRG11B10Float, driver.GPUFormatR32Float, driver.GPUFormatRGBA32Float}
+var floatCopyFormats = []driver.GPUTextureFormat{driver.GPUFormatRGBA16Float, driver.GPUFormatRG11B10Float, driver.GPUFormatR32Float, driver.GPUFormatRGBA32Float,
+	driver.GPUFormatR16Unorm, driver.GPUFormatRG16Unorm, driver.GPUFormatRGBA16Unorm, driver.GPUFormatR16Float, driver.GPUFormatRG16Float}
 
 // floatCopyData is a 2x2 texture of format, whose rows and channels all differ and which 8-bit pixels cannot hold.
 func floatCopyData(format driver.GPUTextureFormat) []byte {
+	if slices.Contains(driver.GPU16BitFormats(), format) {
+		// Neighboring values that neither 8 bits nor, for the normalized formats, a half float tells apart, and no NaN.
+		var data []byte
+		for i := range 2 * format.BytesPerPixel() {
+			bits := [8]uint16{0x0401, 0xfffe, 0x8001, 0x7ffe, 0x8002, 0xffff, 0x1235, 0xabcd}[i%8] ^ uint16(i/8)<<4
+			if format.IsFloat() {
+				bits = [8]uint16{0x0401, 0x7bfe, 0xbc01, 0x3bff, 0xbc02, 0x7bff, 0x1235, 0xabcd}[i%8]
+			}
+			data = binary.LittleEndian.AppendUint16(data, bits)
+		}
+		return data
+	}
 	colors := [4][4]float32{{1.5, 2.25, 0.5, 1}, {1000, 0.125, 3, 1}, {0.0625, 40, 7, 1}, {5, 6, 0.75, 1}}
 	if format == driver.GPUFormatR32Float || format == driver.GPUFormatRGBA32Float {
 		colors[0][0], colors[3][0] = 1.0000001, -70000.25
@@ -51,7 +66,7 @@ func floatCopyRenderable(f driver.GPUFeatures, format driver.GPUTextureFormat) b
 	return !format.IsExtended() || f.ExtendedFormatUsage(format)&driver.GPUFormatRenderable != 0
 }
 
-// FloatCopyFrame is a frame for a backend's own tests that uploads a texture of each float format the device draws to, copies it to a target of the same format, and reads that back. shader is GPUFloatCopyWGSL compiled.
+// FloatCopyFrame is a frame for a backend's own tests that uploads a texture of each float and 16-bit format the device draws to, copies it to a target of the same format, and reads that back. shader is GPUFloatCopyWGSL compiled.
 func FloatCopyFrame(generation uint32, features driver.GPUFeatures, shader driver.GPUShaderStage) driver.GPUFrame {
 	vertex, fragment := shader, shader
 	vertex.EntryPoint, fragment.EntryPoint = "vs_main", "fs_main"

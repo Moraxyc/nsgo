@@ -53,6 +53,8 @@ type Options struct {
 	Simulate core.OS
 	// InstanceKey scopes the desktop single-instance lock; empty keeps one per app ID.
 	InstanceKey string
+	// DesktopEntry names the Linux desktop entry the process belongs to; empty takes the app ID.
+	DesktopEntry string
 	// LaunchFiles replaces the desktop command-line file scan; nil keeps the default.
 	LaunchFiles func(args []string) []string
 	// LaunchData parses app-defined launch payload bytes on desktops (nsgo.LaunchData).
@@ -72,6 +74,8 @@ type Options struct {
 	TitleBarHeight core.Points
 	// NativeInactiveAppearance is the main window's (nsgo.WindowNativeInactiveAppearance).
 	NativeInactiveAppearance bool
+	// MinimalControls has iPadOS put a window's controls above the app (nsgo.WindowMinimalControls).
+	MinimalControls bool
 	// Parent is the window NewView's view is made in (Windows).
 	Parent uintptr
 }

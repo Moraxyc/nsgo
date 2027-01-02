@@ -138,3 +138,57 @@ func TestUTF16LenParity(t *testing.T) {
 		}
 	}
 }
+
+func TestCountInlineSpansAndInlineStylesParity(t *testing.T) {
+	doc := Parse("Hello **bold *nested* text**, `code()`, [link **inside**](https://example.com), ~~strike~~, and plain tail.")
+	if len(doc.Blocks) != 1 {
+		t.Fatalf("expected 1 block, got %d", len(doc.Blocks))
+	}
+	p, ok := doc.Blocks[0].(Paragraph)
+	if !ok {
+		t.Fatalf("expected Paragraph, got %T", doc.Blocks[0])
+	}
+	root := core.NewRoot(core.RootOptions{})
+	defer root.Dispose()
+	r := &renderer{
+		cx: root,
+		tv: TextView{
+			StyleOf: func(part Part) core.Style {
+				switch part {
+				case PartStrong:
+					return core.Style{FontWeight: core.FontWeightBold}
+				case PartEmphasis:
+					return core.Style{FontStyle: core.FontStyleItalic}
+				case PartCode:
+					return core.Style{FontFamily: core.FontMonospace}
+				case PartLink:
+					return core.Style{Color: core.ColorAccent}
+				case PartStrikethrough:
+					return core.Style{TextDecoration: core.TextDecorationLineThrough}
+				}
+				return core.Style{}
+			},
+		},
+	}
+	counted := countInlineSpans(p.Content)
+	spans := r.spans(make([]core.Span, 0, counted), p.Content, inlineContext{}, nil)
+	if len(spans) != counted {
+		t.Fatalf("countInlineSpans=%d, actual spans=%d", counted, len(spans))
+	}
+	// Plain top-level span should have nil StyleFunc; nested bold+italic should merge both.
+	if spans[0].StyleFunc != nil {
+		t.Fatal("expected nil StyleFunc for plain top-level Text span")
+	}
+	foundNested := false
+	for _, sp := range spans {
+		if sp.Content == "nested" && sp.StyleFunc != nil {
+			st := sp.StyleFunc()
+			if st.FontWeight == core.FontWeightBold && st.FontStyle == core.FontStyleItalic {
+				foundNested = true
+			}
+		}
+	}
+	if !foundNested {
+		t.Fatal("expected nested bold+italic span to merge both part styles")
+	}
+}

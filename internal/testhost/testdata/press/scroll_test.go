@@ -267,6 +267,22 @@ func scrollIntoNestedView(t *testing.T, onPress func(core.PressEvent)) {
 	}
 }
 
+// A far scroll reaches the end of the scroll view on macOS, where a gesture's whole-point wheel deltas must add up to the rounded total.
+func TestLargeScrollReachesEnd(t *testing.T) {
+	if nsgotest.Target() != "macos" {
+		t.Skip("checks the macOS test surface's wheel delta rounding")
+	}
+	app := nsgotest.Start(t, func(*core.Scope) core.Node {
+		return core.Scroll{TestID: "scroll", Style: core.Style{Width: core.Pt(200), Height: core.Pt(200)},
+			Children: []core.Node{core.View{Style: core.Style{Height: core.Pt(500)}}}}
+	}, nsgotest.Size(300, 300))
+	app.Scroll("id:scroll", 100000)
+	const want core.Points = 300
+	if got := app.Find("id:scroll").Offset.Y; got != want {
+		t.Fatalf("after scrolling 100000 points the view is at %v, want %v", got, want)
+	}
+}
+
 // A wheel's notch an OnWheel declines must scroll the view around it, as though the view had no OnWheel.
 func TestMouseWheelDeclinedByOnWheelScrollsThePage(t *testing.T) {
 	heard := 0

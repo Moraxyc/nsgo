@@ -60,6 +60,40 @@ type Notification struct {
 	Repeat NotificationRepeat
 	// Actions are the buttons it shows, in order, where Env.CanNotificationActions says the platform does; elsewhere it shows without them. Choosing one calls OnNotificationAction's handlers and closes the notification, without bringing the app to the front.
 	Actions []NotificationAction
+	// Conversation adds Android messaging and grouping to immediate notifications.
+	// Other platforms use Title and Body. Icon represents the conversation.
+	Conversation *NotificationConversation
+	// Channel selects an Android notification channel for non-silent notifications
+	// without a custom Sound.File. Other platforms ignore it.
+	Channel NotificationChannel
+}
+
+// NotificationConversation gives an immediate notification Android's messaging style.
+type NotificationConversation struct {
+	// User is the local user's display name. Title names a group chat; leave it empty for a direct message.
+	User, Title string
+	// GroupID groups separate notifications and identifies their summary on press. GroupTitle labels it.
+	GroupID, GroupTitle string
+	// Messages are new messages in timeline order. An empty slice replaces history with the plain notification.
+	Messages []NotificationMessage
+}
+
+// NotificationMessage is one message from Sender, identified by SenderID. ID identifies the message across updates.
+type NotificationMessage struct {
+	ID, SenderID, Sender, Text string
+	// UnixMilli is when it was sent, or 0 for now.
+	UnixMilli int64
+}
+
+// NotificationChannel selects an Android notification channel (Notification.Channel).
+type NotificationChannel struct {
+	// ID names the channel under nsgo's namespace ("nsgo.ch.<ID>").
+	// Empty uses the default notification channel.
+	ID string
+	// Name is the user-visible channel label in Android settings.
+	Name string
+	// High requests IMPORTANCE_HIGH with vibration when creating the channel.
+	High bool
 }
 
 // NotificationAction is a button of a notification (Notification.Actions).
@@ -213,9 +247,20 @@ func (n Notification) driverNotification(now time.Time) (driver.Notification, er
 			return driver.Notification{}, ErrNotification
 		}
 	}
+	if n.Channel.ID != "" && (!validNotificationChannelID(n.Channel.ID) || n.Channel.Name == "") {
+		return driver.Notification{}, ErrNotification
+	}
 	dn := driver.Notification{ID: n.ID, Title: n.Title, Body: n.Body, Icon: notificationImage(n.Icon), Image: notificationImage(n.Image), Silent: n.Silent, Repeat: driver.NotificationRepeat(n.Repeat)}
+	if n.Conversation != nil && n.Repeat == NotificationOnce && !n.At.After(now) {
+		c := n.Conversation
+		dn.Conversation = &driver.NotificationConversation{User: c.User, Title: c.Title, GroupID: c.GroupID, GroupTitle: c.GroupTitle}
+		for _, m := range c.Messages {
+			dn.Conversation.Messages = append(dn.Conversation.Messages, driver.NotificationMessage(m))
+		}
+	}
 	if !n.Silent {
 		dn.Sound = driver.NotificationSound(n.Sound)
+		dn.Channel = driver.NotificationChannel(n.Channel)
 	}
 	if len(actions) > 0 {
 		dn.Actions = actions
@@ -226,6 +271,16 @@ func (n Notification) driverNotification(now time.Time) (driver.Notification, er
 		dn.At = n.At
 	}
 	return dn, nil
+}
+
+func validNotificationChannelID(id string) bool {
+	for i := range len(id) {
+		c := id[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
 }
 
 // nextRepeat is the first time after now that a notification repeated as r shows: at's clock reading in its location, on at's weekday for a weekly one.

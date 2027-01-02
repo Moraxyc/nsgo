@@ -28,11 +28,19 @@ type vkBindGroup struct {
 }
 
 type vkComputePipeline struct {
-	layout    uint64
+	layout uint64
+	// pipeline is the driver's, 0 when its compile failed. Only handle may read it, which waits for the compile.
 	pipeline  uint64
+	compiled  chan struct{}
 	ownedDSLs []uint64 // synthesized descriptor set layouts if pipeline had empty Layouts
 	setCount  uint32
 	workgroup [3]uint32
+}
+
+// handle waits until the driver has compiled p and returns its pipeline, or 0 when it could not.
+func (p *vkComputePipeline) handle() uint64 {
+	<-p.compiled
+	return p.pipeline
 }
 
 func vkDescriptorTypeForEntry(e driver.GPUBindGroupLayoutEntry) (uint32, bool) {
@@ -466,8 +474,8 @@ func (h *Headless) destroyComputePipelineImmediate(p *vkComputePipeline) {
 	if p == nil {
 		return
 	}
-	if p.pipeline != 0 && h.fn.destroyPipeline != 0 {
-		vkCall(h.fn.destroyPipeline, h.device, uintptr(p.pipeline), 0)
+	if pipeline := p.handle(); pipeline != 0 && h.fn.destroyPipeline != 0 {
+		vkCall(h.fn.destroyPipeline, h.device, uintptr(pipeline), 0)
 		p.pipeline = 0
 	}
 	if p.layout != 0 && h.fn.destroyPipeLayout != 0 {
@@ -482,6 +490,7 @@ func (h *Headless) destroyComputePipelineImmediate(p *vkComputePipeline) {
 	p.ownedDSLs = nil
 }
 
+// createComputePipeline makes compute pipeline id, which the driver compiles on a goroutine of its own: that may take seconds, in which it can compile others and run passes that do not use this one. The first pass that does waits for it.
 func (h *Headless) createComputePipeline(id driver.GPUID, desc *driver.GPUComputePipelineDesc) {
 	if desc == nil || desc.Compute.IR == nil {
 		h.fail(driver.GPUErrorInvalidDescriptor, "CreateComputePipeline %d: missing compute shader IR", id)
@@ -533,7 +542,12 @@ func (h *Headless) createComputePipeline(id driver.GPUID, desc *driver.GPUComput
 		h.fail(driver.GPUErrorShaderCompile, "CreateComputePipeline %d: vkCreateShaderModule failed (VkResult %d)", id, r)
 		return
 	}
-	defer vkCall(h.fn.destroyShaderMod, h.device, uintptr(shaderMod), 0)
+	compiling := false
+	defer func() {
+		if !compiling {
+			vkCall(h.fn.destroyShaderMod, h.device, uintptr(shaderMod), 0)
+		}
+	}()
 
 	var setLayouts []uint64
 	var ownedDSLs []uint64
@@ -607,14 +621,31 @@ func (h *Headless) createComputePipeline(id driver.GPUID, desc *driver.GPUComput
 		return
 	}
 
-	// Load VkPipelineCache from explicit BlobCache or default disk cache.
-	blobCache := desc.BlobCache
-	cacheKey := desc.CacheKey
-	if blobCache == nil {
-		blobCache = h.diskCache
-		cacheKey = spirvCacheKey(mod.Words, mod.EntryPoint, desc.PreciseMath)
+	p := &vkComputePipeline{
+		layout:    pipeLayout,
+		compiled:  make(chan struct{}),
+		ownedDSLs: ownedDSLs,
+		setCount:  uint32(len(setLayouts)),
+		workgroup: mod.WorkgroupSize,
 	}
-	blobKind := pipelineBlobKind(preserveNaNInf)
+	h.pipelines[id] = p
+	compiling = true
+	blobCache, cacheKey := desc.BlobCache, desc.CacheKey
+	if blobCache == nil && h.diskCache != nil {
+		blobCache, cacheKey = h.diskCache, spirvCacheKey(mod.Words, mod.EntryPoint, desc.PreciseMath)
+	}
+	go func() {
+		defer close(p.compiled)
+		defer vkCall(h.fn.destroyShaderMod, h.device, uintptr(shaderMod), 0)
+		var r int32
+		if p.pipeline, r = h.compileComputePipeline(shaderMod, pipeLayout, mod.EntryPoint, blobCache, cacheKey, pipelineBlobKind(preserveNaNInf)); p.pipeline == 0 {
+			h.fail(driver.GPUErrorShaderCompile, "CreateComputePipeline %d (%q): vkCreateComputePipelines failed (VkResult %d)", id, mod.EntryPoint, r)
+		}
+	}()
+}
+
+// compileComputePipeline has the driver compile entryPoint of shaderMod, with what blobCache, which may be nil, holds of an earlier compile, and leaves the result there. It returns 0 and the VkResult when the driver cannot. It only reads what never changes in h, so it needs no lock.
+func (h *Headless) compileComputePipeline(shaderMod, pipeLayout uint64, entryPoint string, blobCache driver.GPUPipelineBlobCache, cacheKey, blobKind string) (uint64, int32) {
 	var cachedBytes []byte
 	cacheHit := false
 	if blobCache != nil && cacheKey != "" {
@@ -641,7 +672,7 @@ func (h *Headless) createComputePipeline(id driver.GPUID, desc *driver.GPUComput
 		defer vkCall(h.fn.destroyPipeCache, h.device, uintptr(pipeCache), 0)
 	}
 
-	entryCStr := cstr(mod.EntryPoint)
+	entryCStr := cstr(entryPoint)
 	cpInfo := vkComputePipelineCreateInfo{
 		sType: vkStructComputePipelineCreateInfo,
 		stage: vkPipelineShaderStageCreateInfo{
@@ -654,16 +685,11 @@ func (h *Headless) createComputePipeline(id driver.GPUID, desc *driver.GPUComput
 		basePipelineIndex: -1,
 	}
 	var pipeline uint64
-	r = int32(vkCall(h.fn.createComputePipe, h.device, uintptr(pipeCache), 1, uintptr(unsafe.Pointer(&cpInfo)), 0, uintptr(unsafe.Pointer(&pipeline))))
+	r := int32(vkCall(h.fn.createComputePipe, h.device, uintptr(pipeCache), 1, uintptr(unsafe.Pointer(&cpInfo)), 0, uintptr(unsafe.Pointer(&pipeline))))
 	runtime.KeepAlive(entryCStr)
 	runtime.KeepAlive(&cpInfo)
 	if r != vkSuccess || pipeline == 0 {
-		vkCall(h.fn.destroyPipeLayout, h.device, uintptr(pipeLayout), 0)
-		for _, d := range ownedDSLs {
-			vkCall(h.fn.destroyDescSetLay, h.device, uintptr(d), 0)
-		}
-		h.fail(driver.GPUErrorShaderCompile, "CreateComputePipeline %d (%q): vkCreateComputePipelines failed (VkResult %d)", id, mod.EntryPoint, r)
-		return
+		return 0, r
 	}
 
 	// Persist pipeline cache blob on miss.
@@ -677,11 +703,5 @@ func (h *Headless) createComputePipeline(id driver.GPUID, desc *driver.GPUComput
 		}
 	}
 
-	h.pipelines[id] = &vkComputePipeline{
-		layout:    pipeLayout,
-		pipeline:  pipeline,
-		ownedDSLs: ownedDSLs,
-		setCount:  uint32(len(setLayouts)),
-		workgroup: mod.WorkgroupSize,
-	}
+	return pipeline, r
 }

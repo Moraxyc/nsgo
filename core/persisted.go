@@ -93,7 +93,7 @@ func (p *Persisted[T]) Set(v T) error {
 	return p.st.SetItem(p.key, string(raw))
 }
 
-// Update stores what fn returns for the current value.
+// Update stores what fn returns for the current value. On the web it is not atomic between tabs, as Storage describes.
 func (p *Persisted[T]) Update(fn func(T) T) error { return p.Set(fn(p.GetUntracked())) }
 
 // Reset removes the entry, so the value reads as the default.

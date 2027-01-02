@@ -95,7 +95,7 @@ func listenServe(addr string) (*net.TCPListener, error) {
 	if err != nil {
 		return nil, fmt.Errorf("serve: -addr %s: %w", addr, err)
 	}
-	ln, err := listenFixed(tcp)
+	ln, err := listenPort(tcp)
 	if err != nil {
 		return nil, fmt.Errorf("serve: cannot listen on %s%s and does not move to another port: %w", addr, heldBy(tcp.Port), err)
 	}

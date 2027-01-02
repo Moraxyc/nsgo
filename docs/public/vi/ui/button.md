@@ -14,7 +14,7 @@ ui.Button{Text: "Cancel", Variant: ui.ButtonSecondary, OnPress: cancel}
 
 ## Biến thể và kích thước
 
-- `Variant`: `ButtonPrimary` (mặc định), `ButtonSecondary`, `ButtonOutline`, `ButtonGhost`, `ButtonTinted` hoặc `ButtonDanger`.
+- `Variant`: `ButtonPrimary` (mặc định), `ButtonSecondary`, `ButtonOutline`, `ButtonGhost`, `ButtonTinted`, `ButtonDanger`, `ButtonGhostTinted` hoặc `ButtonGhostDanger`.
 - `Size`: `SizeDefault`, `SizeSmall` hoặc `SizeLarge`. Kích thước cảm ứng của [`ui.SetAdapt`](../ui.md) làm nút cao hơn.
 - `Icon` thêm icon phía trước; `Flex` chia chiều rộng của một hàng.
 

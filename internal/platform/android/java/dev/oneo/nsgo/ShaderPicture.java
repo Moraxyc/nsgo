@@ -64,6 +64,7 @@ final class ShaderPicture {
     private boolean attached;
     private final float[] transform = new float[16];
     int texture;
+    volatile boolean outOfMemory;
 
     final int width, height;
     private final RenderNode node;
@@ -257,39 +258,61 @@ final class ShaderPicture {
             texture = 0;
             framebuffer = 0;
         }
-        if (texture != 0) return true;
+        if (texture != 0) {
+            outOfMemory = false;
+            return true;
+        }
         int[] names = new int[2];
         GLES30.glGenTextures(1, names, 0);
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, names[0]);
         GLES30.glTexStorage2D(GLES30.GL_TEXTURE_2D, 1, GLES30.GL_RGBA8, width, height);
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_NEAREST);
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_NEAREST);
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0);
+        if (ShaderNode.glRanOutOfMemory()) {
+            GLES30.glDeleteTextures(1, names, 0);
+            outOfMemory = true;
+            return false;
+        }
         GLES30.glGenFramebuffers(1, names, 1);
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, names[1]);
         GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_TEXTURE_2D, names[0], 0);
         boolean ready = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER) == GLES30.GL_FRAMEBUFFER_COMPLETE;
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
-        if (ready) {
+        boolean oom = ShaderNode.glRanOutOfMemory();
+        if (ready && !oom) {
             texture = names[0];
             framebuffer = names[1];
             textureGeneration = gen;
-        } else {
-            GLES30.glDeleteTextures(1, names, 0);
-            GLES30.glDeleteFramebuffers(1, names, 1);
+            outOfMemory = false;
+            return true;
         }
-        return ready;
+        GLES30.glDeleteTextures(1, names, 0);
+        GLES30.glDeleteFramebuffers(1, names, 1);
+        outOfMemory = oom;
+        return false;
     }
 
     private static void linkCopy() {
-        copyProgram = ShaderNode.linkProgram(COPY);
-        if (copyProgram == 0) return;
-        GLES30.glUseProgram(copyProgram);
-        GLES30.glUniform1i(GLES30.glGetUniformLocation(copyProgram, "picture"), 0);
-        transformUniform = GLES30.glGetUniformLocation(copyProgram, "transform");
-        offsetUniform = GLES30.glGetUniformLocation(copyProgram, "offset");
-        sizeUniform = GLES30.glGetUniformLocation(copyProgram, "size");
+        int prog = ShaderNode.linkProgram(COPY);
+        if (prog == 0) {
+            if (!ShaderNode.glRanOutOfMemory()) copyProgram = 0;
+            return;
+        }
+        GLES30.glUseProgram(prog);
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(prog, "picture"), 0);
+        transformUniform = GLES30.glGetUniformLocation(prog, "transform");
+        offsetUniform = GLES30.glGetUniformLocation(prog, "offset");
+        sizeUniform = GLES30.glGetUniformLocation(prog, "size");
         int[] names = new int[1];
         GLES30.glGenVertexArrays(1, names, 0);
+        if (ShaderNode.glRanOutOfMemory()) {
+            GLES30.glUseProgram(0);
+            GLES30.glDeleteProgram(prog);
+            if (names[0] != 0) GLES30.glDeleteVertexArrays(1, names, 0);
+            return;
+        }
+        copyProgram = prog;
         vao = names[0];
     }
 

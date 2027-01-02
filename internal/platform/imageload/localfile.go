@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
+	"github.com/nsgo-dev/nsgo/internal/exif"
 )
 
 // LocalFile describes a verified regular image file on local disk that a
@@ -159,24 +160,68 @@ func ResolveLocalFile(ctx context.Context, src driver.ImageSource) (LocalFile, b
 	}, true, nil
 }
 
+func (lf LocalFile) open() (*os.File, error) {
+	if lf.assetRel == "" {
+		return os.Open(lf.Path)
+	}
+	dir, err := os.OpenRoot(ResourceRoot)
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	return dir.Open(lf.assetRel)
+}
+
+// Orientation reads lf's EXIF orientation (exif.Orientation), opening the file
+// only when it lies past head, the leading bytes PeekHeader read.
+func (lf LocalFile) Orientation(head []byte) int {
+	r := &pastHead{lf: lf, head: head}
+	defer r.Close()
+	return exif.Orientation(r)
+}
+
+// PrefixedWebP reports exif.PrefixedWebP of lf, reading as Orientation does.
+func (lf LocalFile) PrefixedWebP(head []byte) bool {
+	r := &pastHead{lf: lf, head: head}
+	defer r.Close()
+	return exif.PrefixedWebP(r)
+}
+
+// pastHead reads head from memory and only what follows it from the file.
+type pastHead struct {
+	lf   LocalFile
+	head []byte
+	f    *os.File
+	err  error
+}
+
+func (r *pastHead) ReadAt(p []byte, off int64) (int, error) {
+	if off >= 0 && off+int64(len(p)) <= int64(len(r.head)) {
+		return copy(p, r.head[off:]), nil
+	}
+	if r.f == nil && r.err == nil {
+		r.f, r.err = r.lf.open()
+	}
+	if r.err != nil {
+		return 0, r.err
+	}
+	return r.f.ReadAt(p, off)
+}
+
+// Close closes the file, if ReadAt had to open it.
+func (r *pastHead) Close() {
+	if r.f != nil {
+		r.f.Close()
+	}
+}
+
 // PeekHeader reads up to len(buf) leading bytes from lf into buf without
 // loading the whole file onto Go's heap, for format sniffing.
 func (lf LocalFile) PeekHeader(buf []byte) ([]byte, error) {
 	if len(buf) == 0 {
 		return buf[:0], nil
 	}
-	var f *os.File
-	var err error
-	if lf.assetRel != "" {
-		dir, derr := os.OpenRoot(ResourceRoot)
-		if derr != nil {
-			return nil, derr
-		}
-		defer dir.Close()
-		f, err = dir.Open(lf.assetRel)
-	} else {
-		f, err = os.Open(lf.Path)
-	}
+	f, err := lf.open()
 	if err != nil {
 		return nil, err
 	}

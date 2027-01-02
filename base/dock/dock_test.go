@@ -1522,3 +1522,41 @@ func TestDockAreaHandleStateFeedbackAcrossSplitAndDockDividers(t *testing.T) {
 		t.Fatalf("bottom dock-edge layouts=%+v drags=%+v, want size 190 and began/ended", layouts, drags)
 	}
 }
+
+// TestDockIndicatorEasesWithoutThePreview drags a tab over a group and on to its edge: the drop indicator eases to its new place, and the drag preview stays at the pointer.
+func TestDockIndicatorEasesWithoutThePreview(t *testing.T) {
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		box := func(id string) core.Node {
+			return core.View{TestID: id, Style: core.Style{Width: core.Pt(80), Height: core.Pt(24), FlexGrow: 1}}
+		}
+		return dock.Area{
+			TestID:              "dock",
+			Style:               core.Style{Width: core.Pt(1000), Height: core.Pt(600)},
+			DefaultLayout:       dock.Layout{Center: dock.Split(base.Horizontal, dock.Tabs("a", "b"), dock.Tabs("c"))},
+			RenderTab:           func(_ *core.Scope, tab dock.Tab) core.Node { return box("tab-" + tab.Key) },
+			RenderPanel:         func(_ *core.Scope, key string) core.Node { return box("panel-" + key) },
+			RenderDropIndicator: func(*core.Scope, dock.DropIndicator) core.Node { return box("mark") },
+			RenderDragPreview:   func(*core.Scope, dock.Tab) core.Node { return box("preview") },
+		}
+	}, nsgotest.Size(1000, 600), nsgotest.ManualFrames(), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	app.Settle()
+	tab, c := center(surface(app.Find("id:tab-a"))), center(surface(app.Find("id:panel-c")))
+	edge := core.Point{X: c.X + 240, Y: c.Y}
+	f := app.Touch("id:dock", tab)
+	f.Move(core.Point{X: tab.X + 10, Y: tab.Y})
+	f.Move(c)
+	app.Advance(time.Second)
+	f.Move(edge)
+	app.Advance(60 * time.Millisecond)
+	if v := app.Find("id:mark").Parent; v.ShownFrame == v.Frame {
+		t.Errorf("the indicator is at %v at once", v.Frame)
+	}
+	if v := app.Find("id:preview").Parent; v.ShownFrame != v.Frame || v.Frame.Origin != (core.Point{X: edge.X + 8, Y: edge.Y + 8}) {
+		t.Errorf("the preview shows at %v, laid out at %v, with the pointer at %v", v.ShownFrame, v.Frame, edge)
+	}
+	app.Advance(time.Second)
+	if v := app.Find("id:mark").Parent; v.ShownFrame != v.Frame {
+		t.Errorf("the indicator rests at %v, not at %v", v.ShownFrame, v.Frame)
+	}
+	f.Lift()
+}

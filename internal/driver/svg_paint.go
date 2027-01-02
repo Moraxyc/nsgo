@@ -58,8 +58,8 @@ func svgURL(v string) (string, bool) {
 
 // svgHref reads the id an element's href or xlink:href names in the
 // document; references to other documents name nothing.
-func svgHref(a map[string]string) string {
-	v := strings.TrimSpace(a["href"])
+func svgHref(a svgAttrList) string {
+	v := strings.TrimSpace(a.get("href"))
 	if !strings.HasPrefix(v, "#") {
 		return ""
 	}
@@ -107,11 +107,21 @@ func parseSVGTransform(v string) (svgMatrix, bool) {
 		if open < 0 || end < open {
 			return svgIdentity, false
 		}
-		args, err := svgNumbers(s[open+1:end], -1)
-		if err != nil {
-			return svgIdentity, false
+		var args [6]float32
+		n := 0
+		sc := svgScanner{s: s[open+1 : end]}
+		for {
+			sc.skip()
+			if sc.eof() {
+				break
+			}
+			f, ok := sc.number()
+			if !ok || n >= len(args) {
+				return svgIdentity, false
+			}
+			args[n] = f
+			n++
 		}
-		n := len(args)
 		var t svgMatrix
 		switch strings.TrimSpace(s[:open]) {
 		case "matrix":
@@ -177,7 +187,9 @@ func (p *svgParser) gradient(el *svgNode, ctm svgMatrix) (g *CanvasGradient, sol
 // coordinates with isBBox true so text runs can map it onto their measured
 // bounding box when drawn.
 func (p *svgParser) gradientWith(el *svgNode, ctm svgMatrix, deferredBBox bool) (g *CanvasGradient, solid Color, isBBox, ok bool) {
-	chain := []*svgNode{el}
+	var chainBuf [maxSVGUses]*svgNode
+	chainBuf[0] = el
+	chain := chainBuf[:1]
 	for cur := el; len(chain) < maxSVGUses; {
 		next := p.ids[svgHref(cur.attrs)]
 		if next == nil || next.name != "linearGradient" && next.name != "radialGradient" ||
@@ -189,7 +201,7 @@ func (p *svgParser) gradientWith(el *svgNode, ctm svgMatrix, deferredBBox bool) 
 	}
 	attr := func(name string) (string, bool) {
 		for _, n := range chain {
-			if v, ok := n.attrs[name]; ok {
+			if v, ok := n.attrs.lookup(name); ok {
 				return strings.TrimSpace(v), true
 			}
 		}
@@ -203,19 +215,19 @@ func (p *svgParser) gradientWith(el *svgNode, ctm svgMatrix, deferredBBox bool) 
 				if c.name != "stop" {
 					continue
 				}
-				off := svgOpacity(c.attrs["offset"])
-				if _, ok := c.attrs["offset"]; !ok {
-					off = 0
+				off := float32(0)
+				if v, ok := c.attrs.lookup("offset"); ok {
+					off = svgOpacity(v)
 				}
 				off = max(off, last)
 				last = off
 				color := RGB(0x000000)
-				if v, ok := c.attrs["stop-color"]; ok {
+				if v, ok := c.attrs.lookup("stop-color"); ok {
 					if c, ok, _ := parseSVGColor(v); ok {
 						color = c
 					}
 				}
-				if v, ok := c.attrs["stop-opacity"]; ok {
+				if v, ok := c.attrs.lookup("stop-opacity"); ok {
 					color = svgAlpha(color, svgOpacity(v))
 				}
 				stops = append(stops, GradientStop{Offset: off, Color: color})
@@ -353,17 +365,24 @@ func svgBounds(ops []DrawOp) (svgBox, bool) {
 			cx, cy = x, y
 		case DrawQuadTo:
 			add(x, y)
-			for _, t := range quadExtrema(cx, float64(op.X1), x) {
+			if t, ok := quadExtrema(cx, float64(op.X1), x); ok {
 				add(quadAt(cx, float64(op.X1), x, t), quadAt(cy, float64(op.Y1), y, t))
 			}
-			for _, t := range quadExtrema(cy, float64(op.Y1), y) {
+			if t, ok := quadExtrema(cy, float64(op.Y1), y); ok {
 				add(quadAt(cx, float64(op.X1), x, t), quadAt(cy, float64(op.Y1), y, t))
 			}
 			cx, cy = x, y
 		case DrawCubicTo:
 			add(x, y)
-			for _, t := range append(cubicExtrema(cx, float64(op.X1), float64(op.X2), x),
-				cubicExtrema(cy, float64(op.Y1), float64(op.Y2), y)...) {
+			tx, nx := cubicExtrema(cx, float64(op.X1), float64(op.X2), x)
+			for i := range nx {
+				t := tx[i]
+				add(cubicAt(cx, float64(op.X1), float64(op.X2), x, t),
+					cubicAt(cy, float64(op.Y1), float64(op.Y2), y, t))
+			}
+			ty, ny := cubicExtrema(cy, float64(op.Y1), float64(op.Y2), y)
+			for i := range ny {
+				t := ty[i]
 				add(cubicAt(cx, float64(op.X1), float64(op.X2), x, t),
 					cubicAt(cy, float64(op.Y1), float64(op.Y2), y, t))
 			}
@@ -395,41 +414,44 @@ func cubicAt(p0, p1, p2, p3, t float64) float64 {
 
 // quadExtrema returns where in (0, 1) a quadratic curve's coordinate
 // turns.
-func quadExtrema(p0, p1, p2 float64) []float64 {
+func quadExtrema(p0, p1, p2 float64) (float64, bool) {
 	d := p0 - float64(2*p1) + p2
 	if d == 0 {
-		return nil
+		return 0, false
 	}
 	if t := (p0 - p1) / d; t > 0 && t < 1 {
-		return []float64{t}
+		return t, true
 	}
-	return nil
+	return 0, false
 }
 
 // cubicExtrema returns where in (0, 1) a cubic curve's coordinate turns.
-func cubicExtrema(p0, p1, p2, p3 float64) []float64 {
+func cubicExtrema(p0, p1, p2, p3 float64) (ts [2]float64, n int) {
 	d0, d1, d2 := p1-p0, p2-p1, p3-p2
 	a, b, c := d0-float64(2*d1)+d2, float64(2*(d1-d0)), d0
-	var ts []float64
-	keep := func(t float64) {
-		if t > 0 && t < 1 {
-			ts = append(ts, t)
-		}
-	}
 	if math.Abs(a) < 1e-12 {
 		if b != 0 {
-			keep(-c / b)
+			if t := -c / b; t > 0 && t < 1 {
+				ts[0] = t
+				return ts, 1
+			}
 		}
-		return ts
+		return ts, 0
 	}
 	disc := float64(b*b) - float64(4*a*c)
 	if disc < 0 {
-		return nil
+		return ts, 0
 	}
 	sq := math.Sqrt(disc)
-	keep((-b + sq) / (2 * a))
-	keep((-b - sq) / (2 * a))
-	return ts
+	if t := (-b + sq) / (2 * a); t > 0 && t < 1 {
+		ts[n] = t
+		n++
+	}
+	if t := (-b - sq) / (2 * a); t > 0 && t < 1 {
+		ts[n] = t
+		n++
+	}
+	return ts, n
 }
 
 // cssRule is a rule of a style sheet with one simple selector: a type, a
@@ -579,13 +601,16 @@ func (r *cssRule) matches(n *svgNode) bool {
 	if r.tag != "" && r.tag != n.name {
 		return false
 	}
-	if r.id != "" && strings.TrimSpace(n.attrs["id"]) != r.id {
+	if r.id != "" && strings.TrimSpace(n.attrs.get("id")) != r.id {
 		return false
 	}
 	if len(r.classes) > 0 {
-		classes := strings.Fields(n.attrs["class"])
+		classAttr := n.attrs.get("class")
+		if classAttr == "" {
+			return false
+		}
 		for _, c := range r.classes {
-			if !slices.Contains(classes, c) {
+			if !hasCSSClass(classAttr, c) {
 				return false
 			}
 		}
@@ -593,27 +618,58 @@ func (r *cssRule) matches(n *svgNode) bool {
 	return true
 }
 
+func hasCSSClass(classAttr, target string) bool {
+	s := classAttr
+	for len(s) > 0 {
+		i := 0
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r' || s[i] == '\f') {
+			i++
+		}
+		s = s[i:]
+		if len(s) == 0 {
+			return false
+		}
+		j := 0
+		for j < len(s) && s[j] != ' ' && s[j] != '\t' && s[j] != '\n' && s[j] != '\r' && s[j] != '\f' {
+			j++
+		}
+		if s[:j] == target {
+			return true
+		}
+		s = s[j:]
+	}
+	return false
+}
+
 // applyCSSRules sets the declarations of the rules that match n on its attributes, the more specific ones last.
 func applyCSSRules(n *svgNode, rules []cssRule) {
-	var matched []*cssRule
+	var matchedBuf [8]*cssRule
+	matched := matchedBuf[:0]
 	for i := range rules {
 		if rules[i].matches(n) {
 			matched = append(matched, &rules[i])
 		}
 	}
-	slices.SortStableFunc(matched, func(a, b *cssRule) int { return a.specificity - b.specificity })
+	if len(matched) == 0 {
+		return
+	}
+	if len(matched) > 1 {
+		slices.SortStableFunc(matched, func(a, b *cssRule) int { return a.specificity - b.specificity })
+	}
 	for _, r := range matched {
 		for _, d := range r.decls {
-			setCSSDeclaration(n.attrs, d[0], d[1])
+			setCSSDeclaration(&n.attrs, d[0], d[1])
 		}
 	}
 }
 
 // setCSSDeclaration sets a style declaration on an element's attributes, over the presentation attribute of its name. The marker shorthand, which only CSS reads, sets marker-start, marker-mid and marker-end, so it and the longhands override each other in the order they are declared.
-func setCSSDeclaration(attrs map[string]string, name, value string) {
+func setCSSDeclaration(attrs *svgAttrList, name, value string) {
 	if name == "marker" {
-		attrs["marker-start"], attrs["marker-mid"], attrs["marker-end"] = value, value, value
+		attrs.set("marker-start", value)
+		attrs.set("marker-mid", value)
+		attrs.set("marker-end", value)
 		return
 	}
-	attrs[name] = value
+	attrs.set(name, value)
 }

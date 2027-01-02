@@ -21,7 +21,7 @@ widgets:
 # apple: { app_group: group.dev.example.hello }  # 共享 App Group，預設為 group.<id>
 ```
 
-`build` 用 Xcode 的 Swift 編譯器編譯 Apple 小工具擴充；Android 以應用程式小部分顯示同樣的內容。`name` 和 `description` 可以是文字鍵，用於翻譯。
+`build` 用 Xcode 的 Swift 編譯器編譯 Apple 小工具擴充；Android 以應用程式小部分顯示同樣的內容。`name` 和 `description` 可以是文字鍵，用於翻譯。iOS 的 `-embed` 建置把擴充功能交給宿主的 Xcode 專案簽署（[嵌入](embedding.md#ios-與-tvos)）。
 
 Mac App Store 建置需要 `apple.app_group`，以及 `sign.macos_profile` 和 `sign.widgets_profile` 描述檔案（[應用程式商店](building/stores.md)）。
 
@@ -61,7 +61,7 @@ widget.Entry{
 
 ## 按鈕
 
-`widget.Button` 在 iOS 17、macOS 14 及以上執行 `widget.OnAction`，不開啟應用程式。請在 `main` 中、`nsgo.Run` 之前註冊處理函式，並在返回前呼叫 `widget.Update`：
+`widget.Button` 在 Android 以及 iOS 17、macOS 14 及以上執行 `widget.OnAction`，不開啟應用程式。請在 `main` 中、`nsgo.Run` 之前註冊處理函式，並在返回前呼叫 `widget.Update`：
 
 ```go
 widget.Button{Action: "refresh", Children: []widget.View{
@@ -71,4 +71,4 @@ widget.Button{Action: "refresh", Children: []widget.View{
 
 ## Android
 
-啟動器根據小工具的大小選擇尺寸。連結透過 `url_schemes` 中的 scheme 開啟應用程式。未來的條目在後臺可能延遲。圖片請用 `Image`，因為只繪製常見符號。`-embed` 的 AAR 也帶上小工具，Gradle 宿主因此能和 Play Billing 一起使用（[嵌入](embedding.md#android)）。
+啟動器根據小工具的大小選擇尺寸。連結透過 `url_schemes` 中的 scheme 開啟應用程式。未來的條目在後臺可能延遲。`Timer` 保留字型的字重、設計和斜體；但 Android 沒有圓體設計，Android 12 之前字重 200、600 和 800 顯示為系統字型中最接近的一種。Apple 只許可在自家平台上使用它的符號，因此請給每個 `Symbol` 設定在這裡繪製的 `SVG`，例如 `lucide.Droplet()`：其中的 `currentColor` 取樣式的顏色，自帶的顏色保持不變。沒有 `SVG` 時，`plus` 等少數簡單名稱顯示為字元，其他名稱不繪製任何內容，並記錄一條警告。`-embed` 的 AAR 也帶上小工具，Gradle 宿主因此能和 Play Billing 一起使用（[嵌入](embedding.md#android)）。應用程式沒有執行時，點按按鈕會在背景啟動它，不顯示檢視。處理函式返回後 Android 可能很快結束應用程式，因此請把它改動的內容存到檔案裡，例如 `core.AppDirs(id).Data` 下。使用者限制應用程式的電池用量時，點按可能延遲送達；強制停止後，開啟應用程式之前按鈕不起作用。

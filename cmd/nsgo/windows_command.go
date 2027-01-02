@@ -24,6 +24,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"unsafe"
 )
@@ -76,6 +77,16 @@ func ownConsole() bool {
 	}
 	var mode uint32
 	return syscall.GetConsoleMode(syscall.Stdout, &mode) == nil
+}
+
+// onConsole reports whether the process is attached to the companion's console, as an app that calls AttachConsole is. Windows then sends the console's events to it as well.
+func onConsole(pid int) bool {
+	for processes := make([]uint32, 64); ; processes = make([]uint32, 2*len(processes)) {
+		n, _, _ := getConsoleProcessList.Call(uintptr(unsafe.Pointer(&processes[0])), uintptr(len(processes)))
+		if int(n) <= len(processes) {
+			return slices.Contains(processes[:n], uint32(pid))
+		}
+	}
 }
 
 // killWithCompanion puts the process in a job that Windows ends as the companion's handle to it closes, when the companion exits or is killed. Without one, which an old system's job may refuse, the companion still ends the app on the console's events.
@@ -132,8 +143,12 @@ func main() {
 	select {
 	case err = <-done:
 	case <-signals:
-		command.Process.Kill()
-		os.Exit(statusControlCExit)
+		// An app on the console heard the event itself and may have work to finish, as a command the shell ran would: its exit is the companion's.
+		if !onConsole(command.Process.Pid) {
+			command.Process.Kill()
+			os.Exit(statusControlCExit)
+		}
+		err = <-done
 	}
 	if err != nil {
 		if exit, ok := errors.AsType[*exec.ExitError](err); ok {

@@ -689,6 +689,7 @@ apple:
 - Put per-locale TestFlight notes in `store/<locale>/what_to_test.md` (or `what_to_test` in `<locale>/listing.yaml`) and beta app descriptions in `store/<locale>/beta_description.md`. `app_store.feedback_email` and `app_store.beta_review` can also live in `store/listing.yaml`.
 - Keep groups and testers in a versioned YAML file (`apple.testflight.file` or `-testflight FILE`): missing groups and testers are created idempotently and existing memberships are left untouched. Any requested group or tester missing from both App Store Connect and the file fails before upload.
 - Distributing to an external group submits the build for Beta App Review unless `-submit=false` (or `submit_for_review: false`) is set. Never store the demo account password in YAML; pass it in `NSGO_BETA_DEMO_PASSWORD`.
+- `-uploaded` applies these settings to the package's build that App Store Connect already has, without uploading it again: `nsgo publish ios -group "Internal QA" Hello.ipa` first, then `nsgo publish ios -uploaded -group "External Beta" Hello.ipa` once it was tried, so Apple reviews the build you tested.
 - `-dry-run` validates the package, listings, TestFlight file and App Store Connect preflight state without uploading or modifying App Store Connect.
 
 Once App Store Connect finishes processing the build and `nsgo publish -store appstore` has updated the version's metadata, submit the version for App Review:
@@ -697,8 +698,12 @@ Once App Store Connect finishes processing the build and `nsgo publish -store ap
 nsgo publish review -dry-run          # check readiness and show what would be attached, set and submitted
 nsgo publish review                   # attach the processed build, write review details and release type, and submit
 nsgo publish review -build 42         # pick a specific build number
+nsgo publish release -store appstore -apple-file app.ipa -prepare-review -plan # preview the version and build attachment without syncing a listing
+nsgo publish review -whats-new en-US=notes.txt -dry-run # preview only the update notes and submission, preserving other listing fields
 nsgo publish review -cancel           # withdraw a submission that is still waiting for review
 ```
+
+Use `nsgo publish review -build 42 -resubmit` only after addressing the review feedback on the existing submission. It requires an explicit `-build`, refuses multiple items or a different attached binary and preserves existing attachments. Once the item is ready, a retry submits it without rewriting the review details. Use `-dry-run` to check the correction first. This does not send a message to App Review.
 
 Keep App Review details in `store/review.yaml` and set `app_store.release_type` (`manual`, `after_approval`, or `scheduled` with an RFC 3339 `earliest_release_date`) in `store/listing.yaml`:
 
@@ -792,7 +797,7 @@ nsgo publish status -store play -track production -json
 - App Store Connect reports the latest builds and their processing state, TestFlight distribution and beta review state, the latest App Store version, its review submission state, and phased release progress. `-platform` filters by `ios`, `macos`, `tvos` or `visionos`.
 - Google Play lists every track's releases with version codes, status, staged rollout fraction and release notes locales, discarding its read-only edit without committing. `-track` limits the query to one track.
 - `-watch` polls on `-interval` (default `30s`) with an optional `-timeout`. `-until` implies `-watch` and waits for `processed`, `testflight-ready`, `approved`, `ready-for-sale`, `completed` (Play), or `change`, exiting 0 when reached and non-zero on timeout or a terminal failure (`REJECTED`, `METADATA_REJECTED`, `INVALID_BINARY`, `DEVELOPER_REJECTED`, `UNRESOLVED_ISSUES`, `FAILED`, `INVALID`, `halted`).
-- `-json` writes a versioned (`version: 1`) JSON object to standard output while keeping watch progress on standard error.
+- `-json` writes a versioned (`version: 1`) JSON object to standard output while keeping watch progress on standard error. Each entry of `appStore.builds` has its own `internalBuildState` and `externalBuildState`, so a script can wait for one build while a newer one is processed.
 ## Store reports
 
 Download sales, financial, statistics and analytics reports from either store as decompressed TSV or CSV files:

@@ -1,11 +1,12 @@
 package backend
 
 import (
-	"encoding/json"
 	"os"
 	"os/exec"
 	"slices"
 	"testing"
+
+	"github.com/nsgo-dev/nsgo/internal/fullmatrix"
 )
 
 // TestMiniProgramBackendBuildGating verifies that mini-program builds select run_miniprogram.go and link the automation agent and live surface only with nsgodev and nsgoautomation, never in release builds.
@@ -13,26 +14,23 @@ func TestMiniProgramBackendBuildGating(t *testing.T) {
 	if _, err := exec.LookPath("go"); err != nil {
 		t.Skip("needs the go command")
 	}
-	list := func(pkg, tags string) (files, deps []string) {
+	list := func(tags string) (files, deps []string) {
 		t.Helper()
-		cmd := exec.Command("go", "list", "-tags="+tags, "-json=GoFiles,Deps", pkg)
-		cmd.Env = append(os.Environ(), "GOOS=js", "GOARCH=wasm", "CGO_ENABLED=0")
-		out, err := cmd.CombinedOutput()
+		packages, err := fullmatrix.Inputs("", append(os.Environ(), "GOOS=js", "GOARCH=wasm", "CGO_ENABLED=0"), "-tags="+tags, ".")
 		if err != nil {
-			t.Fatalf("go list -tags=%s %s: %v\n%s", tags, pkg, err, out)
-		}
-		var info struct {
-			GoFiles []string
-			Deps    []string
-		}
-		if err := json.Unmarshal(out, &info); err != nil {
 			t.Fatal(err)
 		}
-		return info.GoFiles, info.Deps
+		for _, p := range packages {
+			if p.ImportPath == "github.com/nsgo-dev/nsgo/internal/backend" {
+				files = p.GoFiles
+			}
+			deps = append(deps, p.ImportPath)
+		}
+		return files, deps
 	}
 
 	// Release mini-program build: run_miniprogram.go selected, without the automation agent, net/http or nsgotest.
-	files, deps := list(".", "nsgominiprogram,nsgo_noshader")
+	files, deps := list("nsgominiprogram,nsgo_noshader")
 	if !slices.Contains(files, "run_miniprogram.go") {
 		t.Fatalf("release miniprogram backend files = %v, missing run_miniprogram.go", files)
 	}
@@ -47,7 +45,7 @@ func TestMiniProgramBackendBuildGating(t *testing.T) {
 	}
 
 	// Automation mini-program build: run_miniprogram.go selected, links the dev client and the automation agent.
-	files, deps = list(".", "nsgominiprogram,nsgo_noshader,nsgodev,nsgoautomation")
+	files, deps = list("nsgominiprogram,nsgo_noshader,nsgodev,nsgoautomation")
 	if !slices.Contains(files, "run_miniprogram.go") {
 		t.Fatalf("automation miniprogram backend files = %v, missing run_miniprogram.go", files)
 	}

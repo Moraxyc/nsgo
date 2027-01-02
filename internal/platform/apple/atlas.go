@@ -20,9 +20,9 @@ var cropPixels atomic.Int64
 // untinted is the tint that leaves an image as it is.
 const untinted = driver.Color(0xffffffff)
 
-// cropKey names a cached crop: a part of the image, in its points, cut from the image itself or from its copy in a tint.
+// cropKey names a cached crop: a part of the image, in its pixels, cut from the image itself or from its copy in a tint.
 type cropKey struct {
-	rect driver.Bounds
+	rect CGRect
 	tint driver.Color
 }
 
@@ -45,16 +45,31 @@ func (im *loadedImage) release() {
 	}
 }
 
-// cropRect is b, in the image's points, in its pixels, with the pixels a crop of it holds.
-func (im *loadedImage) cropRect(b driver.Bounds) (r CGRect, area int) {
-	k := im.width / max(float64(im.points.Width), 1e-9)
-	x, y := float64(b.Origin.X)*k, float64(b.Origin.Y)*k
-	w, h := float64(b.Size.Width)*k, float64(b.Size.Height)*k
-	return Rect(x, y, w, h), int((math.Ceil(x+w) - math.Floor(x)) * (math.Ceil(y+h) - math.Floor(y)))
+// pointsAs is the size in points of src, an image of im's pixels. Sources of other Sizes share a canvas's image.
+func (im *loadedImage) pointsAs(src driver.ImageSource) driver.Size {
+	if driver.ValidImageSize(src.Size) {
+		return src.Size
+	}
+	return im.points
 }
 
-// crop returns a retained tile of the part b of the image in tint, untinted for the image itself, or 0, with temporary true when the caller owns it. The cache shares the lifetime of its decoded source image, and a tint's crops that of the tint (#2814).
-func (im *loadedImage) crop(b driver.Bounds, tint driver.Color) (tile uintptr, temporary bool) {
+// pixelScales returns the pixels a point of src, an image of im's pixels, has across and down.
+func (im *loadedImage) pixelScales(src driver.ImageSource) (kx, ky float64) {
+	return src.PixelScales(im.width, im.height, im.width/max(float64(im.points.Width), 1e-9))
+}
+
+// pixelRect is b, in an image's points, in its pixels, kx and ky of them a point.
+func pixelRect(b driver.Bounds, kx, ky float64) CGRect {
+	return Rect(float64(b.Origin.X)*kx, float64(b.Origin.Y)*ky, float64(b.Size.Width)*kx, float64(b.Size.Height)*ky)
+}
+
+// cropArea counts the pixels a crop of r holds.
+func cropArea(r CGRect) int {
+	return int((math.Ceil(r.Origin.X+r.Size.Width) - math.Floor(r.Origin.X)) * (math.Ceil(r.Origin.Y+r.Size.Height) - math.Floor(r.Origin.Y)))
+}
+
+// crop returns a retained tile of the part r of the image, in its pixels, in tint, untinted for the image itself, or 0, with temporary true when the caller owns it. The cache shares the lifetime of its decoded source image, and a tint's crops that of the tint (#2814).
+func (im *loadedImage) crop(r CGRect, tint driver.Color) (tile uintptr, temporary bool) {
 	src := im.image
 	if tint != untinted {
 		// Looked up at every draw, so the tints of cached crops stay the most recently drawn.
@@ -62,11 +77,11 @@ func (im *loadedImage) crop(b driver.Bounds, tint driver.Color) (tile uintptr, t
 			return 0, false
 		}
 	}
-	key := cropKey{b, tint}
+	key := cropKey{r, tint}
 	if tile = im.crops[key]; tile != 0 {
 		return tile, false
 	}
-	r, area := im.cropRect(b)
+	area := cropArea(r)
 	tile = cgImageCreateWithImageInRect(src, r)
 	if tile == 0 || len(im.crops) >= maxCropsPerImage || int64(area) > maxCropPixels-cropPixels.Load() {
 		return tile, true
@@ -86,7 +101,7 @@ func (im *loadedImage) dropCrops(tint driver.Color) {
 		if key.tint != tint {
 			continue
 		}
-		_, area := im.cropRect(key.rect)
+		area := cropArea(key.rect)
 		Release(crop)
 		delete(im.crops, key)
 		im.cropPixels -= area
@@ -103,7 +118,7 @@ func (p *player) atlas(op *driver.DrawOp) {
 	effSrc := *imgSrc
 	effSrc.ColorSpace = p.drawing.ImageColorSpace(op)
 	if effSrc.Offscreen != nil {
-		p.atlasImages(op, sprites)
+		p.composed(func() { p.atlasImages(op, sprites) })
 		return
 	}
 	var im *loadedImage
@@ -120,13 +135,35 @@ func (p *player) atlas(op *driver.DrawOp) {
 		}
 	}
 	if im.image == 0 && im.metal != 0 {
-		p.drawCompressedMetal(op, im)
+		p.drawCompressedMetal(op, effSrc, im)
 		return
 	}
 	if p.atlasFast(op, &effSrc, sprites, im) {
 		return
 	}
-	p.atlasCG(op, sprites, im)
+	p.composed(func() { p.atlasCG(op, effSrc, sprites, im) })
+}
+
+// composed runs draw, which draws an atlas sprite by sprite. Under an operator that clears around what is drawn, the sprites draw over each other in a transparency layer, which meets the canvas once. Under a shadow each sprite meets the canvas by itself.
+func (p *player) composed(draw func()) {
+	st := p.st()
+	composite := st.composite
+	if !composite.Unbounded() || st.shadow {
+		draw()
+		return
+	}
+	cgContextSaveGState(p.ctx)
+	cgContextSetAlpha(p.ctx, 1)
+	p.beginUnbounded()
+	cgContextSaveGState(p.ctx)
+	cgContextSetBlendMode(p.ctx, 0)
+	cgContextSetAlpha(p.ctx, st.alpha)
+	st.composite = driver.CompositeSourceOver
+	draw()
+	st.composite = composite
+	cgContextRestoreGState(p.ctx)
+	p.draw(true, func() { cgContextEndTransparency(p.ctx) })
+	cgContextRestoreGState(p.ctx)
 }
 
 // atlasColorParts splits a sprite's Color into an opaque RGB tint (untinted
@@ -142,8 +179,9 @@ func atlasColorParts(c driver.Color) (rgbTint driver.Color, alpha float64) {
 	return c | 0xff, float64(a) / 255
 }
 
-func (p *player) atlasCG(op *driver.DrawOp, sprites driver.AtlasSprites, im *loadedImage) {
+func (p *player) atlasCG(op *driver.DrawOp, src driver.ImageSource, sprites driver.AtlasSprites, im *loadedImage) {
 	st := p.st()
+	kx, ky := im.pixelScales(src)
 	flat := !st.shadow && !st.composite.Unbounded()
 	for _, sprite := range sprites {
 		t := sprite.Transform
@@ -163,7 +201,7 @@ func (p *player) atlasCG(op *driver.DrawOp, sprites driver.AtlasSprites, im *loa
 				if spriteAlpha == 0 {
 					continue
 				}
-				tile, temporary := im.crop(sprite.Rect, rgbTint)
+				tile, temporary := im.crop(pixelRect(sprite.Rect, kx, ky), rgbTint)
 				if tile == 0 {
 					continue
 				}
@@ -187,7 +225,7 @@ func (p *player) atlasCG(op *driver.DrawOp, sprites driver.AtlasSprites, im *loa
 		if spriteAlpha == 0 {
 			continue
 		}
-		tile, temporary := im.crop(sprite.Rect, rgbTint)
+		tile, temporary := im.crop(pixelRect(sprite.Rect, kx, ky), rgbTint)
 		if tile == 0 {
 			continue
 		}

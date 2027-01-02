@@ -91,7 +91,43 @@ ui.NumberInput{Value: gravity.Get, OnChange: gravity.Set, Min: 0, Max: 100, Step
 
 - `CardStyle` kartı değiştirir; `DividerInset` ayırıcıları ayarlar.
 - `LeadingWidth`, `TileSize` ve `MinHeight` bir satırı boyutlandırır.
-- Tek seçim için bölümü `base.RadioGroup` ile sarın ve satırlara `Role: core.RoleRadio` verin.
+- `TileColor` ve `IconColor` bir simgeyi ve karosunu renklendirir, `SymbolFunc` ve `IconColorFunc` simgenin bir durumu izlemesini sağlar, `TitleMaxLines` ve `DetailMaxLines` metin satırlarını sınırlar, `ValueStyle` değeri biçimlendirir, `Accessory: ui.FormRowAccessoryExternal` ise uygulamadan çıkan bir satırı okla bitirir.
+- `IconVariant: ui.FormRowIconPlain`, bir durumun simgesi gibi, simgeyi karosuz ve kendi renginde gösterir.
+- `Menu` satırın bağlam menüsüdür; `SwipeLeading` ve `SwipeTrailing` ise yana kaydırınca ortaya çıkan eylemlerdir ve ekran okuyucular da bunları sunar. Sonuna kadar kaydırmak, ilk eylem `ui.SwipeActionDanger` ise onu çalıştırır.
+- Tek seçim için bölümü `base.RadioGroup` ile sarın ve satırlara `Role: core.RoleRadio` ile `Checked` olan satırda onay işareti gösteren `Accessory: ui.FormRowAccessoryCheck` verin. `ui.FormList` içinde grubu kullanmayın.
+
+## Satırlardan oluşan bir sayfa
+
+`ui.FormList` kayan bir bölümler sayfasıdır: ayarlar, bir form veya güne göre gruplanmış binlerce satır. `ui.Adapt{System: ui.SystemAuto}` ile iOS'ta sistemin kendi tablosudur; hücreleri, kaydırma eylemleri, menüleri ve büyük metniyle bir `UITableView`. Başka yerlerde `ui` görünümündedir ve uzun bir `core.Each`'in satırlarını ekrana girdikçe oluşturur.
+
+```go
+ui.FormList{
+	OnRefresh: reload, Refreshing: refreshing.Get,
+	OnLoadMore: nextPage, LoadingMore: loading.Get,
+	Children: []core.Node{
+		core.Each(days.Get, func(d Day) string { return d.Name }, func(cx *core.Scope, day func() Day, _ func() int) core.Node {
+			return ui.FormSection{TitleFunc: func() string { return day().Name }, Children: []core.Node{
+				core.Each(func() []Build { return day().Builds }, func(b Build) int { return b.ID }, func(cx *core.Scope, build func() Build, _ func() int) core.Node {
+					return ui.FormRow{
+						Icon: lucide.CircleCheck, Symbol: "checkmark.circle.fill", IconVariant: ui.FormRowIconPlain, IconColor: core.ColorSuccess,
+						TitleFunc: func() string { return build().Title }, DetailFunc: func() string { return build().Branch },
+						Value:         func() string { return build().Took },
+						OnPress:       func() { open(build().ID) },
+						Menu:          []core.Node{ui.MenuItem{Text: "Copy link", Symbol: "link", OnSelect: func() { copyLink(build()) }}},
+						SwipeTrailing: []ui.SwipeAction{{Label: "Delete", Symbol: "trash", Variant: ui.SwipeActionDanger, OnPress: func() { remove(build().ID) }}},
+					}
+				}),
+			}}
+		}),
+	},
+}
+```
+
+- Çocukları `ui.FormSection`'lar, `ui.FormRow`'lar, diğer tüm görünümler ve bunları ekleyip kaldıran `core.Each` ve `core.Show` gibi bölgelerdir. `ui.FormField` veya bir günlük alıntısı gibi `ui.FormRow` olmayan bir görünüm, iOS'ta bir hücrenin içinde, kart genişliğinde ve kendi yüksekliğinde gösterilir. Kendi satırınızın yan iç boşluğu olarak `ui.FormRowMargin(cx)` kullanın; böylece metinleri diğer satırlarınkiyle aynı yerde başlar ve biter.
+- Büyük başlık için `Ref`'i bir `ui.NavHeader`'ın `Scroll` alanına verin. `Ref.RevealKey(id, core.RevealOptions{})`, bir `core.Each`'in satırına anahtarıyla kaydırır.
+- `OnLoadMore` sona yakın çalışır; `LoadingMore` true döndürürken çalışmaz ve orada dönen bir gösterge görünür.
+- Sonunu güvenli alandan, `ui.TabShell`'in yüzen çubuğundan ve klavyeden uzak tutar: bunlar için iç boşluk eklemeyin.
+- `Leading`, `Below` veya `Style` gibi sistem hücresinde olmayanı isteyen bir satır, hücresinin içinde `ui` görünümünü korur.
 
 ## Doğrulama
 
@@ -120,4 +156,4 @@ core.VStack(core.Style{Gap: 4},
 )
 ```
 
-`cx.AnimateLayout` mesajın girişini canlandırır.
+Çevreleyen görünümün `Ref`'inde `AnimateLayout` çağırmak mesajın girişini canlandırır.

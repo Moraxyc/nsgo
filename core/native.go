@@ -52,6 +52,14 @@ type Native struct {
 	LabelledBy      []*Ref
 	Invalid         func() bool
 	TestID          string
+
+	// What core's system controls (SystemButton) add: their role and changing test ID, the menu a press opens, and that a stretched side leaves the other as the component asked, where a picture's keeps the ratio.
+	role       Role
+	control    bool
+	testIDFunc func() string
+	menu       func() []MenuItem
+	// chosen is the prop that the user changes in the component itself, which then reports "change". The component gets the app's value again after each, so it goes back when the app did not take the choice.
+	chosen string
 }
 
 // Render implements Node.
@@ -66,6 +74,8 @@ type nativeNode struct {
 	bound     []driver.NativeBinding // the bindings sent
 	named     bool                   // the component's name was sent
 	size      Size                   // what the component asked for
+	control   bool                   // stretching a side leaves the other as asked
+	chosen    string                 // the prop the component changes itself
 	event     func(name string, data any)
 	onError   func(error)
 	symbol    *symbolNode // an Icon's SF Symbol
@@ -78,15 +88,21 @@ func (t *Tree) mountNative(cx *Scope, parent *node, v Native) {
 	t.bindStyle(cx, n, v.Style, v.StyleFunc)
 	t.setRef(n, v.Ref)
 	n.setHandlers(handlers{press: v.OnPress, layout: v.OnLayout, focus: v.OnFocus, blur: v.OnBlur})
-	n.setProps(driver.ViewProps{Label: v.Label, TestID: v.TestID})
+	n.setProps(driver.ViewProps{Role: v.role, Label: v.Label, TestID: v.TestID})
 	if v.LabelFunc != nil {
 		t.bindAccessibilityText(cx, n, &n.ownProps().Label, v.LabelFunc)
 	}
 	if v.Invalid != nil {
 		t.bindBool(cx, n, v.Invalid, &n.ownProps().Invalid)
 	}
+	if v.testIDFunc != nil {
+		t.bindAccessibilityText(cx, n, &n.ownProps().TestID, v.testIDFunc)
+	}
+	if v.menu != nil {
+		t.bindViewMenu(cx, n, v.menu, nil)
+	}
 	t.bindFocusable(cx, n, v.Focusable)
-	nn := &nativeNode{component: v.Component, props: v.Props, event: v.OnEvent, onError: v.OnError}
+	nn := &nativeNode{component: v.Component, control: v.control, chosen: v.chosen, props: v.Props, event: v.OnEvent, onError: v.OnError}
 	n.ownExtra().native = nn
 	if v.PropsFunc != nil {
 		cx.renderEffect(func() {
@@ -194,6 +210,10 @@ func (t *Tree) dispatchNative(n *node, ev driver.Event) bool {
 	case driver.EventNative:
 		if nn.event != nil {
 			t.within(n.owner, func() { nn.event(ev.Text, ev.Data) })
+		}
+		if nn.chosen != "" && ev.Text == "change" && !n.deleted {
+			delete(nn.sent, nn.chosen)
+			t.touch(n)
 		}
 	case driver.EventNativeSize:
 		if ev.Size != nn.size {

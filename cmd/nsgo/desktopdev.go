@@ -17,20 +17,21 @@ import (
 	"time"
 )
 
-// desktopResourcesInputs fingerprints files under the project's resources/
-// directory so asset-only changes can be distinguished from Go or config edits.
+// desktopResourcesInputs fingerprints files under the project's resources
+// directories so asset-only changes can be distinguished from Go or config edits.
 func desktopResourcesInputs(p *project) string {
 	var b strings.Builder
-	root := filepath.Join(p.Dir, resourcesDir)
-	filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+	for _, root := range p.resourceRoots() {
+		filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return nil
+			}
+			if fi, err := os.Stat(p); err == nil {
+				fmt.Fprintf(&b, "%q %o %d %d\n", p, fi.Mode(), fi.Size(), fi.ModTime().UnixNano())
+			}
 			return nil
-		}
-		if fi, err := os.Stat(p); err == nil {
-			fmt.Fprintf(&b, "%q %o %d %d\n", p, fi.Mode(), fi.Size(), fi.ModTime().UnixNano())
-		}
-		return nil
-	})
+		})
+	}
 	return b.String()
 }
 
@@ -161,21 +162,12 @@ func desktopNativeInputs(ctx context.Context, p *project, system, arch string) (
 			}
 		}
 	}
-	ghosttyName := "libghostty-vt.so"
-	if system == "windows" {
-		ghosttyName = "ghostty-vt.dll"
-	}
 	target := system + "_" + goArchName(arch)
 	var b strings.Builder
 	for _, entry := range list {
 		imp, dir := entry.imp, entry.dir
 		if imp == ghosttyPackage {
-			lib := filepath.Join(dir, "lib", system+"-"+arch, ghosttyName)
-			if fi, err := os.Stat(lib); err == nil {
-				fmt.Fprintf(&b, "ghostty %q %d %d\n", lib, fi.Size(), fi.ModTime().UnixNano())
-			} else {
-				fmt.Fprintf(&b, "ghostty %q missing\n", lib)
-			}
+			b.WriteString(ghosttyInput(dir, system+"-"+arch))
 		}
 		manifest := filepath.Join(dir, nativeManifestName)
 		if data, err := os.ReadFile(manifest); err == nil {

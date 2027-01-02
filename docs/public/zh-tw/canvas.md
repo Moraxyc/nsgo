@@ -48,8 +48,8 @@ d.Save().SetDither(true).SetShadow(core.RGBA(0x1e1b4b, 0.1), 0, 20, 60).
 | --- | --- | --- | --- |
 | Linux | 是 | 是 | 是 |
 | Apple 平台 | 是 | 系統已自行抖動 | 是 |
-| Windows | 否 | 否 | 是 |
-| Web | 否 | 由瀏覽器決定 | 是 |
+| Windows | 是 | 是 | 是 |
+| Web | 是 | 半透明漸層（不透明由瀏覽器決定） | 是 |
 | Android、鴻蒙、小程式 | 否 | 否 | 否 |
 
 - 純色保持精確。漸層或著色器中保持不變的半透明顏色，可能在最接近的兩級之間交替。
@@ -79,16 +79,17 @@ d.DrawSVGIn(badge, 12, 12, 180, 60)
 
 ```go
 d.Node(core.CanvasNode{
-	ID:        "volume",
-	Bounds:    core.Bounds{Origin: core.Point{X: x, Y: y}, Size: core.Size{Width: w, Height: h}},
-	Role:      core.RoleAdjustable,
-	Label:     "音量",
-	Hint:      "上下滑動調整音量",
-	Value:     level,
-	Min:       0,
-	Max:       100,
-	Step:      10,
-	ValueText: fmt.Sprintf("%.0f%%", level),
+	ID:          "volume",
+	Bounds:      core.Bounds{Origin: core.Point{X: x, Y: y}, Size: core.Size{Width: w, Height: h}},
+	Role:        core.RoleAdjustable,
+	Label:       "音量",
+	Hint:        "上下滑動調整音量",
+	Value:       level,
+	Min:         0,
+	Max:         100,
+	Step:        10,
+	ValueText:   fmt.Sprintf("%.0f%%", level),
+	Orientation: core.AccessibilityVertical,
 })
 ```
 
@@ -162,6 +163,7 @@ core.Shader{
 ```
 
 - `RenderScale` 以視圖每邊像素的一定比例（大於 0、至多 1）繪製影格，再拉伸鋪滿盒子：漸層、雲這類柔和的背景，用一半的像素看起來一樣，GPU 的工作只有四分之一。
+- `FrameRate` 限制 WGSL 程式的 `nsh.time` 每秒前進的次數，讓緩慢變化的背景少重繪幾次：動畫速度不變，尺寸、uniform 或圖片的變化仍會立即繪製。時間按螢幕影格前進，因此在 60 Hz 螢幕上設為 24 時每秒繪製 20 次。
 - 畫布也能使用著色器：`d.DrawShader` 給矩形著色，`d.SetShader` 給之後繪製的圖片著色，比如來自距離場圖集的字形：
 
 ```go

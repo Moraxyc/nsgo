@@ -29,3 +29,35 @@ func TestWaitForWorkBesideEndlessFrames(t *testing.T) {
 	close(work)
 	app.WaitForGone("id:dialog", 2*time.Second)
 }
+
+// TestWaitUntilPacesAppFrameLoop checks that an endless RequestAnimationFrame
+// loop does not exhaust the virtual time budget immediately while waiting for
+// work on another goroutine.
+func TestWaitUntilPacesAppFrameLoop(t *testing.T) {
+	var frames int
+	var done *core.Signal[bool]
+	ready := make(chan struct{})
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		done = core.NewSignal(cx, false)
+		var draw func(time.Time)
+		draw = func(time.Time) {
+			frames++
+			cx.RequestAnimationFrame(draw)
+		}
+		cx.RequestAnimationFrame(draw)
+		go func() {
+			<-ready
+			time.Sleep(60 * time.Millisecond)
+			cx.Post(func() { done.Set(true) })
+		}()
+		return core.View{Style: core.Style{Width: core.Pt(40), Height: core.Pt(40)}}
+	})
+	frames = 0
+	close(ready)
+	app.WaitUntil(5*time.Second, done.Get)
+	// At ~60fps, 60ms of real time runs only a handful of frames, whereas an
+	// unpaced virtual loop exhausts the entire 5s (~300 frame) budget at once.
+	if frames >= 100 {
+		t.Fatalf("app frame loop ran %d frames during a 60ms wait; expected real-time pacing", frames)
+	}
+}

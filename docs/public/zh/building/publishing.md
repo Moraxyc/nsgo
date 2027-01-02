@@ -23,7 +23,7 @@ curl -fsSL https://github.com/me/hello/releases/latest/download/install.sh | sh 
 irm https://github.com/me/hello/releases/latest/download/install.ps1 | iex         # Windows
 ```
 
-脚本先校验校验和，再使用磁盘映像、Linux 包管理器或静默的 Windows 安装程序。`HELLO_VERSION=1.1.0`（你的应用名大写）指定版本。
+脚本先校验校验和，再使用磁盘映像、Linux 包管理器或静默的 Windows 安装程序。`HELLO_VERSION=1.1.0`（你的应用名大写）指定版本。脚本覆盖 `build.targets` 中的所有桌面系统，所以多台机器用 `-target` 各构建一部分时，上传其中任意一台的脚本即可。
 
 ## 发布到 itch.io
 
@@ -55,7 +55,7 @@ updates:
   # mirrors: [https://mirror.example/]  # 在 Linux、Windows、macOS 和 Android 上先于更新源尝试
   # automatic: false                  # 只在要求时检查；默认为 true
   # automatic_downloads: true          # 自动下载更新；默认为 false
-  # interval: 6h                      # 自动检查的间隔，至少一小时；默认为一天
+  # interval: 6h                      # 自动检查的间隔，至少 5 分钟；默认为一天
   # legacy_appcasts: false            # 不再写出 NSGo 0.6 构建的应用更新所用的 appcast；默认为 true
 ```
 
@@ -142,7 +142,7 @@ nsgo build -release-notes notes.md -release-notes zh-Hans=notes.zh-Hans.md -rele
 - 不超过 4 KB 的说明留在 `nsgo-update.yaml` 里；更长的写到它旁边的 `nsgo-update-notes-<版本>.<语言>.md`，由签名的清单固定，和清单一起上传。每种语言的说明最多 64 KB。
 - `nsgo sign updates` 接受同样的 `-release-notes`。
 - 保留早先版本的源（`nsgo sign feed -keep N`）也保留它们的说明，落后几个版本的用户能看到每个版本改了什么。
-- 更新提示以纯文本、用 App 显示的语言列出用户所用版本之后每个版本的说明。
+- 更新窗口以可滚动的 Markdown、用 App 显示的语言列出用户所用版本之后每个版本的说明（无法打开窗口时回退为纯文本提示框）。
 
 ### 发布渠道与分阶段推送
 
@@ -169,7 +169,7 @@ Linux、Windows、macOS 和 Android 先通过 `updates.mirrors` 读取 `nsgo-upd
 | `steam` | Steam | 由 Steam 更新（[depot](stores.md#steam-depot)） |
 | `none` | Linux 发行版和重新打包者 | 不检查更新 |
 
-不要把直接分发的构建上传到商店。直接发布还会在 `dist/releases` 中写出 Homebrew cask 和 winget 清单。由商店、Flatpak、Nix 或 TestFlight 安装的应用会把更新交给它们。
+不要把直接分发的构建上传到商店。直接发布还会在 `dist/releases` 中写出 Homebrew cask 和 winget 清单。由商店、Flatpak、Nix、Scoop 或 TestFlight 安装的应用会把更新交给它们。
 
 ### Linux 上的副本
 
@@ -201,25 +201,26 @@ updater.Configure(updater.Config{Policy: func(o updater.Origin) updater.Action {
 
 | 副本 | 默认 |
 | --- | --- |
-| 由安装程序安装 | 运行下一版本的安装程序 |
+| 由安装程序安装，不论是用户还是 winget 运行它 | 运行下一版本的安装程序 |
 | 位于用户可写目录中的便携可执行文件 | 替换自身，旧文件保留为 `<name>.exe.old`，下次启动时删除 |
 | 二者位于用户不可写的目录中 | 提供版本页面 |
+| 由 Scoop 或 MSIX 包安装，或由 winget 作为便携包安装 | 交给它们更新 |
 
-便携可执行文件把许可声明放在自身内部，因此它的包里不能有其他文件：不能有资源、库、命令，也不能设置 `windows.command_line`。`updater.Origin` 把安装程序报告为 `Manager: "setup"`，把便携副本报告为 `OriginPortable`，由同一个 `Policy` 决定。
+便携可执行文件把许可声明放在自身内部，因此它的包里不能有其他文件：不能有资源、库、命令，也不能设置 `windows.command_line`。`updater.Origin` 把安装程序报告为 `Manager: "setup"`，把便携副本报告为 `OriginPortable`，由同一个 `Policy` 决定。由 NSGo 写出的清单运行安装程序，或由 winget 安装便携包时，`Manager` 为 `"winget"`；Scoop 和 MSIX 的副本则为 `"Scoop"` 和 `"MSIX"`。在 macOS 上，Homebrew cask 安装的应用是 `OriginBundle`，`Manager` 为 `"Homebrew"`，并像其他应用包一样替换自身，因为 cask 声明了 `auto_updates true`。
 
 ### 在应用中检查
 
 - `updater.Check(cx)` 立即检查，与菜单项相同；`updater.CheckInBackground(cx)` 只在有新版本时提示；`updater.CheckDaily(cx)` 每天最多一次。
-- `updater.Status(cx)` 跟踪状态，包括 Linux、Windows、macOS 和 Android 上的下载进度。
+- `updater.Status(cx)` 跟踪状态，包括 Linux、Windows、macOS 和 Android 上的下载进度。检查进行时 `Checking` 为 true，按钮可以据此显示：`ui.Button{Busy: func() bool { return updater.Status(cx).Checking }}`。
 - `updater.SetAutomaticChecks`、`updater.SetAutomaticDownloads` 和 `updater.SetChannel` 保存用户的选择。
-- 开启自动下载（`updates.automatic_downloads`）后，后台检查会不经询问下载新版本：Linux、Windows 和 macOS 在应用退出时安装，Android 在下载完成后提示安装。
+- 开启自动下载（`updates.automatic_downloads`）后，后台检查会不经询问下载新版本：Linux、Windows 和 macOS 在应用退出时安装，Android 在下载完成后提示安装。退出前关闭自动下载会保留已下载的更新但不自动安装。
 - `updater.CapabilityOf(cx)` 说明这份副本如何更新，在 Linux、Windows 和 macOS 上还说明它从何而来（`Origin`），不需要网络请求。
 
 开发构建永远不会更新。
 
 ### 自己的更新界面
 
-`updater.Check` 显示 NSGo 的提示。要显示自己的界面，用它所用的同样步骤：
+`updater.Check` 显示 NSGo 的更新窗口（无法打开窗口时回退为提示框）。要显示自己的界面，用它所用的同样步骤：
 
 ```go
 updater.Find(cx, false, func(u updater.Update) {
@@ -239,7 +240,7 @@ updater.Find(cx, false, func(u updater.Update) {
 })
 ```
 
-- `Find` 传 `true` 时像自动检查一样检查，包括分阶段推送。
+- `Find` 传 `true` 时像自动检查一样检查，包括分阶段推送。它也会找到用户在 NSGo 窗口里跳过的版本：不要再提示 `updater.Status(cx).Skipped`。
 - 每个版本的 `Notes` 是 App 显示的语言的 Markdown，没有则是默认说明。放在清单旁文件里的说明，在 `updater.LoadNotes(cx, r.Notes, func(markdown string, err error) {…})` 读取前 `Markdown` 为空。可以用 `ui.TextView{Markdown: markdown}` 显示。
 - `updater.Status(cx)` 跟踪下载（`Phase`、`Loaded`、`Total`），直到更新就绪（`PhaseReady`）。所有源都返回 404 或 410 时（如新版本已替换该安装包），`Download` 以 `updater.ErrGone` 失败，此时重新调用 `Find`。
 - `Install` 立即安装并重启。`InstallOnQuit` 在 Linux、Windows 和 macOS 上于应用退出时安装；Android 的安装器会询问用户，所以在 Android 上用 `Install`。

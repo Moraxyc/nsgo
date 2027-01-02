@@ -13,8 +13,8 @@ import (
 
 // An input that asks for its context menus (EventContextMenu) has them in
 // place of AppKit's: its field, the field editor editing it, or its text
-// view reports the secondary click and Control-click it hears and offers
-// no menu.
+// view reports the secondary click, Control-click and Control+Return it hears
+// and offers no menu.
 
 // contextMenuMethods are the methods of a class whose instances find
 // their input with find.
@@ -31,18 +31,54 @@ func contextMenuMethods(find func(objc.ID) *input) []objc.MethodDef {
 			}
 			return apple.SendSuper[objc.ID](self, cmd, event)
 		}},
+		{Cmd: selShowContextMenu, Fn: func(self objc.ID, cmd objc.SEL, sender objc.ID) {
+			if !contextMenuKey(self, currentKeyDown()) {
+				apple.Super(self, cmd, sender)
+			}
+		}},
 	}
+}
+
+// menuView is the view of the input when it asks for its menus.
+func (in *input) menuView() *view {
+	if in == nil {
+		return nil
+	}
+	if v := views[in.field]; v != nil && v.input == in && v.events.Has(driver.EventContextMenu) {
+		return v
+	}
+	return nil
+}
+
+// reportMenuKey reports event, Control+Return (selShowContextMenu), at the caret or the selection's start to the input when it asks for its menus, once per press, and whether it does.
+func (in *input) reportMenuKey(event objc.ID) bool {
+	v := in.menuView()
+	if v == nil {
+		return false
+	}
+	if event != 0 && objc.Send[bool](event, sel("isARepeat")) {
+		return true
+	}
+	ev := driver.Event{Kind: driver.EventContextMenu, ID: v.id, Bounds: in.selectionBounds(v), Count: uint32(in.edits()),
+		Modifiers: keyModifiers(event), Keyboard: true}
+	from, at := v.native, objc.Send[apple.CGRect](v.native, selBounds)
+	if b := ev.Bounds; b.Size.Height > 0 {
+		from, at = v.pageRoot(), apple.Rect(float64(b.Origin.X), float64(b.Origin.Y), float64(b.Size.Width), float64(b.Size.Height))
+	}
+	loc := objc.Send[apple.CGPoint](from, sel("convertPoint:toView:"), apple.CGPoint{X: at.Origin.X, Y: at.Origin.Y + at.Size.Height}, objc.ID(0))
+	p := v.windowPoint(loc)
+	ev.Point, ev.Page = driver.Point{X: driver.Points(p.X), Y: driver.Points(p.Y)}, v.page(loc)
+	v.surface.pressOutsideAt(loc)
+	v.report(ev)
+	return true
 }
 
 // reportMenu reports event, a secondary click, to the input when it asks
 // for its menus, and whether it did. The input takes the focus first, as
 // it does for AppKit's menu.
 func (in *input) reportMenu(event objc.ID) bool {
-	if in == nil {
-		return false
-	}
-	v := views[in.field]
-	if v == nil || v.input != in || !v.events.Has(driver.EventContextMenu) {
+	v := in.menuView()
+	if v == nil {
 		return false
 	}
 	if !in.focused || in.editor() == 0 {
@@ -51,6 +87,7 @@ func (in *input) reportMenu(event objc.ID) bool {
 	ev := v.pointer(driver.EventContextMenu, event)
 	ev.Bounds = in.selectionBounds(v)
 	ev.Count = uint32(in.edits())
+	v.surface.askedForMenu()
 	v.report(ev)
 	return true
 }
@@ -71,13 +108,7 @@ func (in *input) selectionBounds(v *view) driver.Bounds {
 	if r.Location == nsNotFound {
 		return driver.Bounds{}
 	}
-	root := v.surface.native
-	for n := v.native; n != 0 && n != root; n = n.Send(selSuperview) {
-		if m := views[n]; m != nil && m.native == n && m.kind == driver.KindModal {
-			root = n
-			break
-		}
-	}
+	root := v.pageRoot()
 	rectAt := func(loc uint) (apple.CGRect, bool) {
 		screen := objc.Send[apple.CGRect](e, selFirstRectForRange, apple.NSRange{Location: loc}, unsafe.Pointer(nil))
 		if screen.Size.Height <= 0 {

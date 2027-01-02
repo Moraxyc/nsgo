@@ -52,6 +52,7 @@ func (rt *runtime) trimMemory(level MemoryPressure) {
 	rt.styles.clear()
 	rt.layoutStyles.clear()
 	rt.viewStyles.Clear()
+	rt.viewProps.Clear()
 	rt.textFieldCache.Clear()
 	rt.iconDrawings.Clear()
 	rt.textIconDrawings.Clear()

@@ -168,7 +168,7 @@ func Windows(c updates.Config) Match {
 		}
 		switch kind {
 		case updatemanifest.Setup:
-			return c.Action == driver.UpdateActionPackage && c.Origin.Manager == driver.SetupManager
+			return c.Action == driver.UpdateActionPackage && driver.SetupInstalled(c.Origin)
 		case updatemanifest.Exe:
 			return c.Action == driver.UpdateActionReplace && c.Origin.Kind == driver.UpdateOriginPortable
 		}

@@ -89,6 +89,9 @@ func TestAppleGPUHDRLayerConfig(t *testing.T) {
 			if ready.SurfaceFormat != tc.wantFormat {
 				t.Fatalf("SurfaceFormat = %v, want %v", ready.SurfaceFormat, tc.wantFormat)
 			}
+			if ready.SDRWhiteScale != 1 {
+				t.Fatalf("SDRWhiteScale = %v, want 1: EDR values are relative to SDR white", ready.SDRWhiteScale)
+			}
 			if ready.SurfaceColorSpace != tc.wantCS {
 				t.Fatalf("SurfaceColorSpace = %v, want %v", ready.SurfaceColorSpace, tc.wantCS)
 			}

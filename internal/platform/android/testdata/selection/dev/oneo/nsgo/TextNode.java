@@ -20,6 +20,11 @@ final class TextNode extends View {
 
     Layout layout() { return text; }
 
+    static int breakStart(Layout l, int line) {
+        int end = l.getLineEnd(line);
+        return end > 0 && l.getText().charAt(end - 1) == '\n' ? end - 1 : end;
+    }
+
     int selectionColor() { return selectionColor; }
 
     int textX() { return 0; }

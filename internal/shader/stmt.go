@@ -21,12 +21,13 @@ import (
 	"go/ast"
 	gconstant "go/constant"
 	"go/token"
+	"math"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/internal/shaderir"
 )
 
-func (cs *compileState) forceToInt(node ast.Node, expr *shaderir.Expr) bool {
+func (cs *compileState) forceToInt(node ast.Node, expr *draftExpr) bool {
 	if !canTruncateToInteger(expr.Const) {
 		cs.addError(node.Pos(), fmt.Sprintf("constant %s truncated to integer", expr.Const.String()))
 		return false
@@ -35,8 +36,8 @@ func (cs *compileState) forceToInt(node ast.Node, expr *shaderir.Expr) bool {
 	return true
 }
 
-func (cs *compileState) parseStmt(block *block, fname string, stmt ast.Stmt, inParams, outParams []variable, returnType shaderir.Type) ([]shaderir.Stmt, bool) {
-	var stmts []shaderir.Stmt
+func (cs *compileState) parseStmt(block *block, fname string, stmt ast.Stmt, inParams, outParams []variable, returnType shaderir.Type) ([]draftStmt, bool) {
+	var stmts []draftStmt
 
 	switch stmt := stmt.(type) {
 	case *ast.AssignStmt:
@@ -238,14 +239,14 @@ func (cs *compileState) parseStmt(block *block, fname string, stmt ast.Stmt, inP
 				}
 			}
 
-			stmts = append(stmts, shaderir.Stmt{
+			stmts = append(stmts, draftStmt{
 				Type: shaderir.Assign,
-				Exprs: []shaderir.Expr{
+				Exprs: []draftExpr{
 					lhs[0],
 					{
 						Type: shaderir.Binary,
 						Op:   op,
-						Exprs: []shaderir.Expr{
+						Exprs: []draftExpr{
 							lhs[0],
 							rhs[0],
 						},
@@ -260,7 +261,7 @@ func (cs *compileState) parseStmt(block *block, fname string, stmt ast.Stmt, inP
 		if !ok {
 			return nil, false
 		}
-		stmts = append(stmts, shaderir.Stmt{
+		stmts = append(stmts, draftStmt{
 			Type: shaderir.BlockStmt,
 			Blocks: []*shaderir.Block{
 				b.ir,
@@ -296,7 +297,7 @@ func (cs *compileState) parseStmt(block *block, fname string, stmt ast.Stmt, inP
 				return nil, false
 			}
 
-			stmts = append(stmts, shaderir.Stmt{
+			stmts = append(stmts, draftStmt{
 				Type:   shaderir.BlockStmt,
 				Blocks: []*shaderir.Block{b.ir},
 			})
@@ -345,7 +346,7 @@ func (cs *compileState) parseStmt(block *block, fname string, stmt ast.Stmt, inP
 			}
 		}
 
-		stmts = append(stmts, shaderir.Stmt{
+		stmts = append(stmts, draftStmt{
 			Type:   shaderir.If,
 			Exprs:  exprs,
 			Blocks: bs,
@@ -381,14 +382,14 @@ func (cs *compileState) parseStmt(block *block, fname string, stmt ast.Stmt, inP
 			cs.addError(stmt.Pos(), fmt.Sprintf("invalid operation %s (non-numeric type %s)", stmt.Tok.String(), ts[0].String()))
 			return nil, false
 		}
-		stmts = append(stmts, shaderir.Stmt{
+		stmts = append(stmts, draftStmt{
 			Type: shaderir.Assign,
-			Exprs: []shaderir.Expr{
+			Exprs: []draftExpr{
 				exprs[0],
 				{
 					Type: shaderir.Binary,
 					Op:   op,
-					Exprs: []shaderir.Expr{
+					Exprs: []draftExpr{
 						exprs[0],
 						{
 							Type:  shaderir.NumberExpr,
@@ -413,7 +414,7 @@ func (cs *compileState) parseStmt(block *block, fname string, stmt ast.Stmt, inP
 			}
 		}
 
-		var exprs []shaderir.Expr
+		var exprs []draftExpr
 		var types []shaderir.Type
 		var positions []token.Pos
 		for _, r := range stmt.Results {
@@ -501,9 +502,9 @@ func (cs *compileState) parseStmt(block *block, fname string, stmt ast.Stmt, inP
 			}
 
 			if len(outParams) > 0 {
-				stmts = append(stmts, shaderir.Stmt{
+				stmts = append(stmts, draftStmt{
 					Type: shaderir.Assign,
-					Exprs: []shaderir.Expr{
+					Exprs: []draftExpr{
 						{
 							Type:  shaderir.LocalVariable,
 							Index: len(inParams) + i,
@@ -512,9 +513,9 @@ func (cs *compileState) parseStmt(block *block, fname string, stmt ast.Stmt, inP
 					},
 				})
 			} else {
-				stmts = append(stmts, shaderir.Stmt{
+				stmts = append(stmts, draftStmt{
 					Type:  shaderir.Return,
-					Exprs: []shaderir.Expr{expr},
+					Exprs: []draftExpr{expr},
 				})
 				// When a return type is specified, there should be only one expr here.
 				break
@@ -522,7 +523,7 @@ func (cs *compileState) parseStmt(block *block, fname string, stmt ast.Stmt, inP
 		}
 
 		if len(outParams) > 0 {
-			stmts = append(stmts, shaderir.Stmt{
+			stmts = append(stmts, draftStmt{
 				Type: shaderir.Return,
 			})
 		} else if len(stmt.Results) == 0 {
@@ -530,7 +531,7 @@ func (cs *compileState) parseStmt(block *block, fname string, stmt ast.Stmt, inP
 				cs.addError(stmt.Pos(), "cannot use a bare return in a function that returns a value")
 				return nil, false
 			}
-			stmts = append(stmts, shaderir.Stmt{
+			stmts = append(stmts, draftStmt{
 				Type: shaderir.Return,
 			})
 		}
@@ -546,7 +547,7 @@ func (cs *compileState) parseStmt(block *block, fname string, stmt ast.Stmt, inP
 				cs.addError(stmt.Pos(), "break is not in a loop")
 				return nil, false
 			}
-			stmts = append(stmts, shaderir.Stmt{
+			stmts = append(stmts, draftStmt{
 				Type: shaderir.Break,
 			})
 		case token.CONTINUE:
@@ -558,7 +559,7 @@ func (cs *compileState) parseStmt(block *block, fname string, stmt ast.Stmt, inP
 				cs.addError(stmt.Pos(), "continue is not in a loop")
 				return nil, false
 			}
-			stmts = append(stmts, shaderir.Stmt{
+			stmts = append(stmts, draftStmt{
 				Type: shaderir.Continue,
 			})
 		default:
@@ -598,9 +599,9 @@ func (cs *compileState) parseStmt(block *block, fname string, stmt ast.Stmt, inP
 			if expr.Type != shaderir.Call {
 				continue
 			}
-			stmts = append(stmts, shaderir.Stmt{
+			stmts = append(stmts, draftStmt{
 				Type:  shaderir.ExprStmt,
-				Exprs: []shaderir.Expr{expr},
+				Exprs: []draftExpr{expr},
 			})
 		}
 
@@ -626,23 +627,23 @@ func returnCountErrorPos(stmt *ast.ReturnStmt, got, want int) token.Pos {
 	}
 }
 
-func (cs *compileState) assign(block *block, fname string, pos token.Pos, lhs, rhs []ast.Expr, define bool) ([]shaderir.Stmt, bool) {
-	var stmts []shaderir.Stmt
-	var rhsExprs []shaderir.Expr
+func (cs *compileState) assign(block *block, fname string, pos token.Pos, lhs, rhs []ast.Expr, define bool) ([]draftStmt, bool) {
+	var stmts []draftStmt
+	var rhsExprs []draftExpr
 	var rhsTypes []shaderir.Type
 	var newVariable bool
 	lhsNames := map[string]struct{}{}
 
 	if len(lhs) == len(rhs) {
 		var localVariablIndicesToAssignLater []int
-		var leftExprsToAssignLater []shaderir.Expr
+		var leftExprsToAssignLater []draftExpr
 
 		// Parse all the right-hand sides before any new variable on the left-hand side is declared, as the new variables
 		// are not in scope on the right-hand side.
 		type rhsValue struct {
-			exprs []shaderir.Expr
+			exprs []draftExpr
 			types []shaderir.Type
-			stmts []shaderir.Stmt
+			stmts []draftStmt
 		}
 		rhsValues := make([]rhsValue, len(rhs))
 		for i := range rhs {
@@ -746,9 +747,9 @@ func (cs *compileState) assign(block *block, fname string, pos token.Pos, lhs, r
 			}
 
 			if len(lhs) == 1 {
-				stmts = append(stmts, shaderir.Stmt{
+				stmts = append(stmts, draftStmt{
 					Type:  shaderir.Assign,
-					Exprs: []shaderir.Expr{l[0], r[0]},
+					Exprs: []draftExpr{l[0], r[0]},
 				})
 			} else {
 				// For variable swapping, use temporary variables.
@@ -761,9 +762,9 @@ func (cs *compileState) assign(block *block, fname string, pos token.Pos, lhs, r
 				})
 				idx := block.totalLocalVariableCount() - 1
 				stmts = append(stmts,
-					shaderir.Stmt{
+					draftStmt{
 						Type: shaderir.Assign,
-						Exprs: []shaderir.Expr{
+						Exprs: []draftExpr{
 							{
 								Type:  shaderir.LocalVariable,
 								Index: idx,
@@ -776,9 +777,9 @@ func (cs *compileState) assign(block *block, fname string, pos token.Pos, lhs, r
 			}
 		}
 		for i, idx := range localVariablIndicesToAssignLater {
-			stmts = append(stmts, shaderir.Stmt{
+			stmts = append(stmts, draftStmt{
 				Type: shaderir.Assign,
-				Exprs: []shaderir.Expr{
+				Exprs: []draftExpr{
 					leftExprsToAssignLater[i],
 					{
 						Type:  shaderir.LocalVariable,
@@ -788,7 +789,7 @@ func (cs *compileState) assign(block *block, fname string, pos token.Pos, lhs, r
 			})
 		}
 	} else {
-		var ss []shaderir.Stmt
+		var ss []draftStmt
 		var ok bool
 		rhsExprs, rhsTypes, ss, ok = cs.parseExpr(block, fname, rhs[0], true)
 		if !ok {
@@ -860,9 +861,9 @@ func (cs *compileState) assign(block *block, fname string, pos token.Pos, lhs, r
 				return nil, false
 			}
 
-			stmts = append(stmts, shaderir.Stmt{
+			stmts = append(stmts, draftStmt{
 				Type:  shaderir.Assign,
-				Exprs: []shaderir.Expr{l[0], rhsExprs[i]},
+				Exprs: []draftExpr{l[0], rhsExprs[i]},
 			})
 		}
 	}
@@ -885,7 +886,7 @@ func (cs *compileState) checkLocalVariableType(pos token.Pos, t shaderir.Type) b
 }
 
 // checkAssignmentTarget reports whether e can be assigned, and adds an error if not.
-func (cs *compileState) checkAssignmentTarget(pos token.Pos, e *shaderir.Expr) bool {
+func (cs *compileState) checkAssignmentTarget(pos token.Pos, e *draftExpr) bool {
 	switch e.Type {
 	case shaderir.LocalVariable:
 		return true
@@ -897,7 +898,7 @@ func (cs *compileState) checkAssignmentTarget(pos token.Pos, e *shaderir.Expr) b
 		return false
 	case shaderir.FieldSelector:
 		if s := e.Exprs[1]; s.Type == shaderir.SwizzlingExpr && hasDuplicatedSwizzlingComponent(s.Swizzling) {
-			cs.addError(pos, fmt.Sprintf("cannot assign to a swizzling with a duplicated component: %s", s.SourceSwizzling()))
+			cs.addError(pos, fmt.Sprintf("cannot assign to a swizzling with a duplicated component: %s", s.ir().SourceSwizzling()))
 			return false
 		}
 		return cs.checkAssignmentTarget(pos, &e.Exprs[0])
@@ -962,7 +963,7 @@ func typeString(t shaderir.Type, c gconstant.Value) string {
 
 // canAssign reports whether r, an expression of type rt, can be assigned to
 // a variable of type lt.
-func canAssign(lt *shaderir.Type, rt *shaderir.Type, r *shaderir.Expr) bool {
+func canAssign(lt *shaderir.Type, rt *shaderir.Type, r *draftExpr) bool {
 	if lt.Equal(rt) {
 		return true
 	}
@@ -993,7 +994,7 @@ func canAssign(lt *shaderir.Type, rt *shaderir.Type, r *shaderir.Expr) bool {
 	return false
 }
 
-func (cs *compileState) parseFor(block *block, fname string, stmt *ast.ForStmt, inParams, outParams []variable, returnType shaderir.Type, checkLocalVariableUsage bool) ([]shaderir.Stmt, bool) {
+func (cs *compileState) parseFor(block *block, fname string, stmt *ast.ForStmt, inParams, outParams []variable, returnType shaderir.Type, checkLocalVariableUsage bool) ([]draftStmt, bool) {
 	msg := "for-statement must follow this format: for (varname) := (expression); (varname) (op) (expression); (varname) (op) (constant) { ..."
 	if stmt.Init == nil {
 		cs.addError(stmt.Pos(), msg)
@@ -1016,7 +1017,7 @@ func (cs *compileState) parseFor(block *block, fname string, stmt *ast.ForStmt, 
 		return nil, false
 	}
 	pseudoBlock.loop = true
-	ss := pseudoBlock.ir.Stmts
+	ss := pseudoBlock.drafts
 
 	if len(ss) != 1 {
 		cs.addError(stmt.Init.Pos(), msg)
@@ -1116,10 +1117,22 @@ func (cs *compileState) parseFor(block *block, fname string, stmt *ast.ForStmt, 
 		return nil, false
 	}
 	delta := postSs[0].Exprs[1].Exprs[1].Const
+	// The step is checked as written, as its sign is the operator's from here on.
+	checkRange := cs.checkIntConstRange
+	if vartype.Main == shaderir.Uint {
+		checkRange = cs.checkUintConstRange
+	}
+	if !checkRange(stmt.Post.Pos(), delta) {
+		return nil, false
+	}
 	switch postSs[0].Exprs[1].Op {
 	case shaderir.Add:
 	case shaderir.Sub:
 		delta = gconstant.UnaryOp(token.SUB, delta, 0)
+		if vartype.Main == shaderir.Int && gconstant.Compare(delta, token.GTR, gconstant.MakeInt64(math.MaxInt32)) {
+			// The least int's negative wraps to itself.
+			delta = gconstant.MakeInt64(math.MinInt32)
+		}
 	default:
 		cs.addError(stmt.Post.Pos(), "for-statement's post statement must have one of these operators: +=, -=, ++, --")
 		return nil, false
@@ -1145,10 +1158,10 @@ func (cs *compileState) parseFor(block *block, fname string, stmt *ast.ForStmt, 
 	v.name = ""
 	block.vars = append(block.vars, v)
 
-	return []shaderir.Stmt{
+	return []draftStmt{
 		{
 			Type:        shaderir.For,
-			Exprs:       []shaderir.Expr{initExpr, endExpr},
+			Exprs:       []draftExpr{initExpr, endExpr},
 			Blocks:      []*shaderir.Block{bodyir},
 			ForVarType:  vartype,
 			ForVarIndex: varidx,
@@ -1174,7 +1187,7 @@ func (cs *compileState) parseRangeVar(e ast.Expr, defaultPos token.Pos, msg stri
 	return ident.Name, ident.Pos(), true
 }
 
-func (cs *compileState) parseForRange(block *block, fname string, stmt *ast.RangeStmt, inParams, outParams []variable, returnType shaderir.Type) ([]shaderir.Stmt, bool) {
+func (cs *compileState) parseForRange(block *block, fname string, stmt *ast.RangeStmt, inParams, outParams []variable, returnType shaderir.Type) ([]draftStmt, bool) {
 	msg := "range-statement must follow this format: for (varname) := range (constant integer or array) { ..."
 
 	exprs, ts, ss, ok := cs.parseExpr(block, fname, stmt.X, true)
@@ -1195,7 +1208,7 @@ func (cs *compileState) parseForRange(block *block, fname string, stmt *ast.Rang
 	}
 
 	var end gconstant.Value
-	var endExpr shaderir.Expr
+	var endExpr draftExpr
 	var elmType shaderir.Type
 	// The counter is of the count's type, int or uint.
 	vartype := shaderir.Type{Main: shaderir.Int}
@@ -1251,12 +1264,12 @@ func (cs *compileState) parseForRange(block *block, fname string, stmt *ast.Rang
 
 	// A count that is not a constant is read once, before the loop, as Go reads it: into a local of
 	// its own, which the body cannot reach (MyGo's).
-	var count []shaderir.Stmt
+	var count []draftStmt
 	if end == nil {
 		idx := block.totalLocalVariableCount()
 		block.vars = append(block.vars, variable{typ: vartype})
-		local := shaderir.Expr{Type: shaderir.LocalVariable, Index: idx}
-		count = append(count, shaderir.Stmt{Type: shaderir.Assign, Exprs: []shaderir.Expr{local, endExpr}})
+		local := draftExpr{Type: shaderir.LocalVariable, Index: idx}
+		count = append(count, draftStmt{Type: shaderir.Assign, Exprs: []draftExpr{local, endExpr}})
 		endExpr = local
 	}
 
@@ -1302,7 +1315,7 @@ func (cs *compileState) parseForRange(block *block, fname string, stmt *ast.Rang
 					{
 						Type: shaderir.Index,
 						Exprs: []shaderir.Expr{
-							exprs[0],
+							exprs[0].ir(),
 							{
 								Type:  shaderir.LocalVariable,
 								Index: varidx,
@@ -1331,11 +1344,11 @@ func (cs *compileState) parseForRange(block *block, fname string, stmt *ast.Rang
 	}
 
 	if end != nil {
-		endExpr = shaderir.Expr{Type: shaderir.NumberExpr, Const: end}
+		endExpr = draftExpr{Type: shaderir.NumberExpr, Const: end}
 	}
-	return append(count, shaderir.Stmt{
+	return append(count, draftStmt{
 		Type:        shaderir.For,
-		Exprs:       []shaderir.Expr{{Type: shaderir.NumberExpr, Const: gconstant.MakeInt64(0)}, endExpr},
+		Exprs:       []draftExpr{{Type: shaderir.NumberExpr, Const: gconstant.MakeInt64(0)}, endExpr},
 		Blocks:      []*shaderir.Block{bodyir},
 		ForVarType:  vartype,
 		ForVarIndex: varidx,
