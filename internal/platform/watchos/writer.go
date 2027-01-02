@@ -88,8 +88,9 @@ func (w *writer) input(id driver.NodeID, placeholder string, masked, disabled bo
 }
 
 // alert encodes opAlert: id (u32), title (str), message (str), action count
-// (u32), and each action's label (str) and role (u8), matching Host.swift's
-// Store.apply(.alert).
+// (u32), each action's label (str) and role (u8), and hasInput (flag) followed
+// when set by value (str), placeholder (str), required (flag) and secure (flag),
+// matching Host.swift's Store.apply(.alert).
 func (w *writer) alert(a *driver.AlertConfig) {
 	w.op(opAlert, driver.NodeID(a.ID))
 	w.str(a.Title)
@@ -105,6 +106,13 @@ func (w *writer) alert(a *driver.AlertConfig) {
 			role = 2
 		}
 		w.byte(role)
+	}
+	w.flag(a.Input != nil)
+	if a.Input != nil {
+		w.str(a.Input.Value)
+		w.str(a.Input.Placeholder)
+		w.flag(a.Input.Required)
+		w.flag(a.Input.Secure)
 	}
 }
 

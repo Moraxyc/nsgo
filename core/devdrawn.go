@@ -18,6 +18,27 @@ const transformProps = uint16(1<<driver.PropTranslateX | 1<<driver.PropTranslate
 // Transition.Properties is 0 (everything except TransitionLayout).
 const allStyleTransitionProps = driver.TransitionDrawn
 
+// hitTransitionProps is the subset of style transition properties that affect
+// drawn geometry, clipping, or hit-test visibility.
+const hitTransitionProps = driver.TransitionTransform | driver.TransitionClipPath | driver.TransitionOpacity
+
+func clipPathEqual(a, b *driver.ClipPath) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func transitionStyleDiffers(a, b driver.ViewStyle) bool {
+	return a.Transform != b.Transform || a.Origin != b.Origin ||
+		!clipPathEqual(a.ClipPath(), b.ClipPath()) || a.Opacity != b.Opacity
+}
+
+func transitionHitChanged(a, b driver.ViewStyle) bool {
+	return a.Transform != b.Transform || a.Origin != b.Origin ||
+		!clipPathEqual(a.ClipPath(), b.ClipPath()) || (a.Opacity <= 0) != (b.Opacity <= 0)
+}
+
 // devDrawn tracks where views actually draw on screen while DevTools or their
 // overlay read bounds: the native animation graph, style transform transitions,
 // layout animations (frame moves, matched geometry, scale-ins), keyframes, and
@@ -282,20 +303,20 @@ func (t *Tree) syncDevDrawn(now time.Time) {
 				if props == 0 {
 					props = allStyleTransitionProps
 				}
-				if props&driver.TransitionTransform != 0 {
-					first := driver.MixStyles(from, s, 0, driver.TransitionTransform)
-					last := driver.MixStyles(from, s, 1, driver.TransitionTransform)
-					if first.Transform != last.Transform || first.Origin != last.Origin {
+				if trProps := props & hitTransitionProps; trProps != 0 {
+					first := driver.MixStyles(from, s, 0, trProps)
+					last := driver.MixStyles(from, s, 1, trProps)
+					if transitionStyleDiffers(first, last) {
 						v.transition = &drawnTransition{
 							from:     from,
 							to:       s,
 							start:    now.Add(tr.Delay),
 							duration: tr.Duration,
 							curve:    tr.Easing,
-							props:    driver.TransitionTransform,
+							props:    trProps,
 							shown:    first,
 						}
-						if !t.isDevNode(it.ID) {
+						if !t.isDevNode(it.ID) && (first.Transform != last.Transform || first.Origin != last.Origin) {
 							moved = true
 						}
 					}
@@ -419,14 +440,15 @@ func (d *devDrawn) step(t *Tree, now time.Time) bool {
 				}
 				if x >= 1 {
 					v.transition = nil
-					if tr.shown.Transform != tr.to.Transform || tr.shown.Origin != tr.to.Origin {
+					if transitionHitChanged(tr.shown, tr.to) {
 						changed = true
 					}
 				} else {
 					p := tr.curve.At(x)
 					next := driver.MixStyles(tr.from, tr.to, p, tr.props)
-					if next.Transform != tr.shown.Transform || next.Origin != tr.shown.Origin {
-						tr.shown = next
+					prev := tr.shown
+					tr.shown = next
+					if transitionHitChanged(next, prev) {
 						changed = true
 					}
 				}
@@ -585,7 +607,10 @@ func (t *Tree) drawnFrame(n *node) Bounds {
 // drawnStyle returns n's ViewStyle as currently drawn, incorporating active
 // style transitions and bound animated values.
 func (t *Tree) drawnStyle(n *node) driver.ViewStyle {
-	vs := *n.sent.viewStyle
+	vs := driver.DefaultViewStyle
+	if n.sent.viewStyle != nil {
+		vs = *n.sent.viewStyle
+	}
 	d := t.devDrawn
 	if d == nil {
 		return vs

@@ -822,6 +822,9 @@ func (t *Tree) emitAnimation() {
 	if len(t.anim.ops) == 0 {
 		return
 	}
+	if t.devSource == nil && t.devDrawn == nil {
+		t.ensureDevDrawnMidCommit()
+	}
 	t.items = append(t.items, driver.MountItem{Kind: driver.ItemAnimation, Payload: t.anim.ops})
 	t.anim.ops = nil
 }

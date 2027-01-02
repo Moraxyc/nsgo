@@ -255,7 +255,7 @@ func (w *window) buildEnvironment(lazy bool) driver.Environment {
 		FontScale:               float32(regDWORD(`Software\Microsoft\Accessibility`, "TextScaleFactor", 100)) / 100,
 		ReduceMotion:            !systemFlag(spiGetClientAreaAnimation, true),
 		IncreaseContrast:        highContrastEnabled(),
-		ScreenReader:            systemFlag(spiGetScreenReader, false),
+		ScreenReader:            screenReaderRunning(),
 		KeyboardCues:            keyboardCuesSetting(systemFlag(spiGetKeyboardCues, false)),
 		DoubleClickInterval:     doubleClickInterval(),
 		MonoAudio:               regDWORD(`Software\Microsoft\Multimedia\Audio`, "AccessibilityMonoMixState", 0) != 0,
@@ -295,7 +295,7 @@ func (w *window) buildEnvironment(lazy bool) driver.Environment {
 		WindowFrame:           w.windowFrame(),
 		NativeWindow:          w.nativeWindow(),
 		CanDockPanels:         !w.embedded,
-		PopupMaterials:        hostBackdrops(),
+		PopupMaterials:        popupMaterials(w),
 		WindowCapabilities:    w.windowCapabilities(),
 		Lifecycle:             w.lifecycle(),
 		LowPowerMode:          lowPowerMode(),
@@ -665,7 +665,18 @@ func (w *window) updateEnvironment() {
 	accentChanged := env.AccentColor != w.env.AccentColor
 	redock := w.dock.Edge != driver.WindowPlaceDefault && w.visible && !slices.Equal(env.Displays, w.env.Displays)
 	wasReduced := w.motionReduced()
+	lifecycleChanged := env.Lifecycle != w.env.Lifecycle
+	if env.PopupMaterials != w.env.PopupMaterials && len(w.overlayPopups) > 0 {
+		// The popups take or drop the system's blur.
+		w.redrawAll()
+	}
 	w.env = env
+	if env.ScreenReader && w.surfaceID == 0 && w.screenReaderStop == nil {
+		w.watchScreenReader()
+	}
+	if lifecycleChanged {
+		w.followCursorPlay()
+	}
 	if w.motionReduced() != wasReduced {
 		w.reviseKeyframes()
 	}
@@ -688,6 +699,7 @@ func (w *window) updateEnvironment() {
 	if redock {
 		w.placeDockedPanel()
 	}
+	w.updateSDRWhite()
 }
 
 func (w *window) reportFrameWindow() {

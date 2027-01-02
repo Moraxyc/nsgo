@@ -98,6 +98,7 @@ func CompilePipelineWithOptions(p *shaderir.Program, version GLSLVersion, opts P
 	if (p.ComputeFunc.Block != nil || len(p.Workgroups) > 0) && !supportsCompute {
 		return PipelineSource{}, fmt.Errorf("glsl: compute shaders require GLSL 4.30 or GLSL ES 3.10 (unsupported on GLSL 3.30 / ES 3.00 / WebGL 2)")
 	}
+	p = p.WithoutDeadCode()
 	w := &pipeWriter{
 		p:                 p,
 		version:           version,

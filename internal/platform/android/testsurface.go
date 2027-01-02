@@ -357,5 +357,5 @@ func (t *testSurface) ReceiveShare(items []driver.SharedItem) {
 // ChooseDockMenu implements testhost.Surface: Android has no app icon menu.
 func (t *testSurface) ChooseDockMenu(uint32) error { return testhost.ErrNoMenu }
 
-// ChoosePopup implements testhost.Surface: the core shows no native context menus here.
+// ChoosePopup implements testhost.Surface: Android shows its popup menu (ItemPopupMenu) in a window of its own, whose items this surface cannot choose.
 func (t *testSurface) ChoosePopup(uint32) error { return testhost.ErrNoMenu }

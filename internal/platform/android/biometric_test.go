@@ -37,17 +37,23 @@ func TestDeviceCredentialCapabilityBitAndJavaSync(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	viewSrc := string(viewSrcBytes)
+	if !strings.Contains(string(viewSrcBytes), "Protocol.CAP_DEVICE_CREDENTIAL") {
+		t.Errorf("NsgoView.java missing expected snippet %q", "Protocol.CAP_DEVICE_CREDENTIAL")
+	}
+	bioSrcBytes, err := os.ReadFile(filepath.Join("java", "dev", "oneo", "nsgo", "Biometrics.java"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bioSrc := string(bioSrcBytes)
 	for _, want := range []string{
-		"Protocol.CAP_DEVICE_CREDENTIAL",
 		"isDeviceSecure()",
 		"setAllowedAuthenticators(",
 		"BiometricManager.Authenticators.DEVICE_CREDENTIAL",
 		"setDeviceCredentialAllowed(true)",
 		"Protocol.BIOMETRIC_LOCKED_OUT",
 	} {
-		if !strings.Contains(viewSrc, want) {
-			t.Errorf("NsgoView.java missing expected snippet %q", want)
+		if !strings.Contains(bioSrc, want) {
+			t.Errorf("Biometrics.java missing expected snippet %q", want)
 		}
 	}
 }

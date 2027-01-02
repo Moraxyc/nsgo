@@ -60,7 +60,7 @@ func wasmParameters(name string, args []uintptr) []wasmParameter {
 			return one(2, "bool")
 		}
 		typ := map[uintptr]string{
-			dataCols: "u16", dataRows: "u16", dataCursorX: "u16", dataCursorY: "u16", dataCursorStyle: "GhosttyStyle", dataActiveScreen: "i32", dataKittyKeyboardFlags: "u8", dataScrollbar: "GhosttyTerminalScrollbar", dataMouseTracking: "bool", dataTitle: "GhosttyString", dataPwd: "GhosttyString", dataScrollbackRows: "usize", dataViewportActive: "bool", dataMode: "GhosttyTerminalModeConfig", dataMouseShape: "i32", dataKittyGraphics: "pointer", dataSelection: "GhosttySelection",
+			dataCols: "u16", dataRows: "u16", dataCursorX: "u16", dataCursorY: "u16", dataCursorStyle: "GhosttyStyle", dataActiveScreen: "i32", dataKittyKeyboardFlags: "u8", dataScrollbar: "GhosttyTerminalScrollbar", dataMouseTracking: "bool", dataShiftCapture: "bool", dataTitle: "GhosttyString", dataPwd: "GhosttyString", dataScrollbackRows: "usize", dataViewportActive: "bool", dataMode: "GhosttyTerminalModeConfig", dataMouseShape: "i32", dataKittyGraphics: "pointer", dataSelection: "GhosttySelection",
 		}[args[1]]
 		if args[1] >= dataColorFg && args[1] < dataColorFg+3 || args[1] >= dataColorFgDefault && args[1] < dataColorFgDefault+3 {
 			typ = "GhosttyColorRgb"

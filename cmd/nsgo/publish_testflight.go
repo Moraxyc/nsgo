@@ -36,6 +36,7 @@ type applePublishOptions struct {
 	usesNonExemptEncryption *bool
 	submitForReview         *bool
 	notify                  *bool
+	uploaded                bool
 	dryRun                  bool
 }
 
@@ -139,11 +140,18 @@ type testFlightPlan struct {
 	feedbackEmail           string
 	locales                 []testFlightLocaleNotes
 	review                  testFlightReviewDetails
-	dryRun                  bool
+	// uploaded distributes the build App Store Connect already has instead of uploading the package.
+	uploaded bool
+	dryRun   bool
 }
 
 func (p testFlightPlan) active() bool {
-	return p.dryRun || len(p.groups) > 0 || len(p.testers) > 0 ||
+	return p.dryRun || p.configured()
+}
+
+// configured reports whether the plan has TestFlight settings to apply.
+func (p testFlightPlan) configured() bool {
+	return len(p.groups) > 0 || len(p.testers) > 0 ||
 		p.file != nil || p.usesNonExemptEncryption != nil ||
 		p.notify != nil || p.submitForReview != nil ||
 		p.feedbackEmail != "" || len(p.locales) > 0 || p.review.hasAny()
@@ -190,7 +198,7 @@ type testFlightDesiredTester struct {
 // (nsgo.yaml, CLI flags, declarative TestFlight file, store listings, and env vars).
 func buildTestFlightPlan(o applePublishOptions, p *project, build appleUpload) (testFlightPlan, error) {
 	var plan testFlightPlan
-	plan.dryRun = o.dryRun
+	plan.dryRun, plan.uploaded = o.dryRun, o.uploaded
 
 	var cfg projectcfg.TestFlightConfig
 	if p != nil {
@@ -296,6 +304,9 @@ func buildTestFlightPlan(o applePublishOptions, p *project, build appleUpload) (
 			return testFlightPlan{}, fmt.Errorf("TestFlight beta review demo account requires %s in the environment", betaDemoPasswordEnv)
 		}
 		plan.review.DemoAccountPassword = pw
+	}
+	if plan.uploaded && !plan.configured() {
+		return testFlightPlan{}, errors.New("-uploaded needs TestFlight settings to apply, such as -group")
 	}
 
 	return plan, nil
@@ -658,7 +669,8 @@ func validTestFlightEmail(s string) bool {
 }
 
 // publishWithPlan runs App Store Connect preflight, optional TestFlight group/tester
-// sync, build upload with altool, and post-processing TestFlight distribution.
+// sync, build upload with altool unless the build is uploaded already, and
+// post-processing TestFlight distribution.
 func (u appleUploader) publishWithPlan(ctx context.Context, file string, build appleUpload, plan testFlightPlan) error {
 	_, _, err := u.publishWithPlanResult(ctx, file, build, plan)
 	return err
@@ -673,7 +685,7 @@ func (u appleUploader) publishWithPlanResult(ctx context.Context, file string, b
 	if err := checkAppleAgreementsPreflight(ctx, u.webAgreements, u.paidApp, u.webAgreementsStrict); err != nil {
 		return applePublishResult{}, nil, err
 	}
-	appID, err := u.preflightBuild(ctx, build)
+	appID, err := u.preflightBuild(ctx, build, plan.uploaded)
 	if err != nil {
 		return applePublishResult{}, nil, err
 	}
@@ -714,8 +726,10 @@ func (u appleUploader) publishWithPlanResult(ctx context.Context, file string, b
 		}
 	}
 
-	if err := u.uploadPackage(ctx, file, build); err != nil {
-		return applePublishResult{}, nil, err
+	if !plan.uploaded {
+		if err := u.uploadPackage(ctx, file, build); err != nil {
+			return applePublishResult{}, nil, err
+		}
 	}
 
 	processed, err := u.waitForProcessedBuild(ctx, appID, build)

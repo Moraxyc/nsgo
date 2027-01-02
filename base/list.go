@@ -418,6 +418,41 @@ func (l List) Render(cx *core.Scope) core.Node {
 	// binds them anew, above another list's.
 	focused, held := core.NewSignal(cx, false), core.NewSignal(cx, 0)
 	take := func() { held.Update(func(n int) int { return n + 1 }) }
+	var rowRefs map[any]*core.Ref
+	var rowRefsRev *core.Signal[int]
+	if selectable {
+		rowRefs = make(map[any]*core.Ref)
+		rowRefsRev = core.NewSignal(cx, 0)
+	}
+	registerRow := func(key any, ref *core.Ref) {
+		if ref == nil {
+			return
+		}
+		rowRefs[key] = ref
+		if l.Selection.cursor == key {
+			rowRefsRev.Set(rowRefsRev.GetUntracked() + 1)
+		}
+	}
+	unregisterRow := func(key any, ref *core.Ref) {
+		if rowRefs[key] != ref {
+			return
+		}
+		delete(rowRefs, key)
+		if l.Selection.cursor == key {
+			rowRefsRev.Set(rowRefsRev.GetUntracked() + 1)
+		}
+	}
+	activeDescendant := func() *core.Ref {
+		if !focused.Get() && held.Get() == 0 {
+			return nil
+		}
+		cur := l.Selection.Cursor()
+		if cur == nil {
+			return nil
+		}
+		rowRefsRev.Get()
+		return rowRefs[cur]
+	}
 	cell := func(cx *core.Scope, r core.ListRow) core.Node {
 		var content []core.Node
 		if l.Row != nil {
@@ -448,6 +483,32 @@ func (l List) Render(cx *core.Scope) core.Node {
 			v.PartStates = func() core.PartStates {
 				return core.PartStates{Focused: focused.Get() && s.Cursor() == k.key(r.Index())}
 			}
+			var regKey any
+			regHas := false
+			cx.Effect(func() {
+				i := r.Index()
+				var key any
+				has := i >= 0 && i < count()
+				if has {
+					key = k.key(i)
+				}
+				cx.Untrack(func() {
+					if regHas != has || regKey != key {
+						if regHas {
+							unregisterRow(regKey, me)
+						}
+						regKey, regHas = key, has
+						if has {
+							registerRow(key, me)
+						}
+					}
+				})
+			})
+			cx.Cleanup(func() {
+				if regHas {
+					unregisterRow(regKey, me)
+				}
+			})
 			cx.Effect(func() {
 				if i := spoken.Get(); i >= 0 && i == r.Index() {
 					cx.Untrack(func() {
@@ -489,6 +550,8 @@ func (l List) Render(cx *core.Scope) core.Node {
 		return outer
 	}
 	outer.Role = core.RoleListbox
+	outer.MultiSelectable = l.Selection.Multiple()
+	outer.ActiveDescendantFunc = activeDescendant
 	outer.Children = append(outer.Children, core.Dynamic(func(cx *core.Scope) core.Node {
 		if held.Get() == 0 {
 			return nil

@@ -36,10 +36,23 @@ func open(path string) (handle uintptr, err error) {
 			err = fmt.Errorf("WebAssembly module: %v", failure)
 		}
 	}()
-	bytes := library.Wasm()
+	source, size, err := library.Wasm()
+	if err != nil {
+		return 0, err
+	}
+	defer source.Close()
 	wasm.array = js.Global().Get("Uint8Array")
-	array := wasm.array.New(len(bytes))
-	js.CopyBytesToJS(array, bytes)
+	array := wasm.array.New(size)
+	// Copied in pieces, as Go's memory would keep the size of a whole copy.
+	buf := make([]byte, 64<<10)
+	for at := 0; at < size; {
+		n, err := source.Read(buf)
+		if n == 0 && err != nil {
+			return 0, err
+		}
+		js.CopyBytesToJS(array.Call("subarray", at), buf[:n])
+		at += n
+	}
 	api := js.Global().Get("WebAssembly")
 	module := api.Get("Module").New(array)
 	instance := api.Get("Instance").New(module)

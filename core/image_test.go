@@ -732,7 +732,8 @@ func TestImageSourceHeadersSnapshotNormalizationAndKeep(t *testing.T) {
 		return View{
 			Style: Style{
 				CursorImage: &CustomCursor{
-					Image: ImageSource{URI: "https://cdn.example/cur.png", Headers: curHdr},
+					Image:   ImageSource{URI: "https://cdn.example/cur.png", Headers: curHdr},
+					Image3x: ImageSource{URI: "https://cdn.example/cur3x.png", Headers: curHdr},
 				},
 			},
 			Children: []Node{
@@ -775,7 +776,7 @@ func TestImageSourceHeadersSnapshotNormalizationAndKeep(t *testing.T) {
 			sentCursor = it.ViewStyle.CursorImage
 		}
 	}
-	if sentCursor == nil || sentCursor.Image.Headers["Cookie"] != "sid=abc" {
+	if sentCursor == nil || sentCursor.Image.Headers["Cookie"] != "sid=abc" || sentCursor.Image3x.Headers["Cookie"] != "sid=abc" {
 		t.Fatalf("committed CursorImage headers = %+v, want Cookie=sid=abc", sentCursor)
 	}
 

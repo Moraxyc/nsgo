@@ -4,11 +4,13 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/internal/shader/wgsl"
+	"github.com/nsgo-dev/nsgo/internal/shaderir"
 	"github.com/nsgo-dev/nsgo/internal/shaderir/glsl"
 	"github.com/nsgo-dev/nsgo/internal/shaderir/hlsl"
 	"github.com/nsgo-dev/nsgo/internal/shaderir/msl"
@@ -142,6 +144,37 @@ func TestLoopConstantRange(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), at) || !strings.Contains(err.Error(), c.err) {
 			t.Errorf("%s: %v, want an error at %sit %s", c.loop, err, at, c.err)
 		}
+	}
+}
+
+// A loop's counter hides a constant of its name from the loop's own step, which then is not constant.
+func TestLoopStepReadsItsCounter(t *testing.T) {
+	prog, err := wgsl.CompilePipeline(`const i = 2;
+const n = 3;
+@group(0) @binding(0) var<storage, read_write> out: array<u32>;
+@compute @workgroup_size(1)
+fn cs_main() {
+	for (var i = 1; i < 100; i += i) { out[i] = 1u; }
+	for (var k = 1; k < 100; k += i + n) { out[k] = 1u; }
+}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var deltas []string
+	var walk func(b *shaderir.Block)
+	walk = func(b *shaderir.Block) {
+		for _, s := range b.Stmts {
+			if s.Type == shaderir.For && !s.IsForeverLoop() {
+				deltas = append(deltas, s.ForDelta.String())
+			}
+			for _, b := range s.Blocks {
+				walk(b)
+			}
+		}
+	}
+	walk(prog.IR.ComputeFunc.Block)
+	if want := []string{"5"}; !slices.Equal(deltas, want) {
+		t.Errorf("loops of a constant step have the steps %v, want %v", deltas, want)
 	}
 }
 

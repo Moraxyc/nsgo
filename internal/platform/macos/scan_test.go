@@ -4,8 +4,11 @@ package macos
 
 import (
 	"bytes"
+	"context"
 	"image"
 	"image/jpeg"
+	"os"
+	"os/exec"
 	"testing"
 	"time"
 
@@ -17,10 +20,32 @@ import (
 	"github.com/nsgo-dev/nsgo/internal/platform/apple"
 )
 
+// inOwnScanProcess runs the test again in a process of its own, and says whether this is that one: an earlier test may have left the app hidden, and a hidden app's window takes no sheet.
+func inOwnScanProcess(t *testing.T) bool {
+	t.Helper()
+	const env = "NSGO_TEST_SCAN_PROCESS"
+	if os.Getenv(env) == t.Name() {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v")
+	cmd.Env = append(os.Environ(), env+"="+t.Name())
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	return false
+}
+
 func TestScannerCancelClosesTheAppKitSheet(t *testing.T) {
 	if testing.Short() {
 		t.Skip("opens a native window")
 	}
+	if !inOwnScanProcess(t) {
+		return
+	}
+	eng := engine.Start(actionEngine{}, func(*core.Scope) core.Node { return core.View{} }, engine.Options{Event: func(uint32, driver.Event) {}})
+	defer eng.Close()
 	onMain(func() {
 		loadAppKit()
 		pool := objc.ID(apple.Class("NSAutoreleasePool")).Send(selNew)
@@ -42,7 +67,7 @@ func TestScannerCancelClosesTheAppKitSheet(t *testing.T) {
 		// Give the sheet an empty capture session. No permission prompt or
 		// camera stream is needed to exercise AppKit's cancellation path.
 		session := objc.ID(apple.Class("AVCaptureSession")).Send(selNew)
-		s := &surface{window: parent, closed: true, language: "en"}
+		s := &surface{window: parent, engine: eng, language: "en"}
 		stops := 0
 		sc := &scanner{s: s, session: session, stop: func() {
 			stops++
@@ -72,6 +97,9 @@ func TestScannerCancelClosesTheAppKitSheet(t *testing.T) {
 func TestTakePhotoSheetShootsAndAnswers(t *testing.T) {
 	if testing.Short() {
 		t.Skip("opens a native window")
+	}
+	if !inOwnScanProcess(t) {
+		return
 	}
 	var shot bytes.Buffer
 	if err := jpeg.Encode(&shot, image.NewRGBA(image.Rect(0, 0, 8, 4)), nil); err != nil {
@@ -109,6 +137,9 @@ func TestTakePhotoSheetShootsAndAnswers(t *testing.T) {
 		sc.delegate = objc.ID(scannerDelegate).Send(selNew)
 		scanners[sc.delegate] = sc
 		sc.showWindow()
+		if parent.Send(sel("attachedSheet")) != sc.window {
+			t.Fatal("the camera did not attach to the requesting window")
+		}
 		buttons := sc.window.Send(sel("contentView")).Send(sel("subviews"))
 		var titles []string
 		apple.ForEach(buttons, func(b objc.ID) {

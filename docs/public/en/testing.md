@@ -65,6 +65,7 @@ An app started with a function, `nsgo.Run(func(app *core.Scope) {...})`, is test
 - **Pointer**: `Hover`, `RightClick`, `RightClickAt`, `Drag`, `DragTo`, `LongPressDrag`, `Touch`, `TouchWith` (a pen with its pressure and tilt), `Pan`, `SwipeAction`, `Pinch`, `Wheel`, `Scroll`, `Fling`, `ScrollIntoView`.
 - **Input methods**: `Compose` composes text in a field, `Commit` commits it and `Compose` with `""` cancels it. Headless, `OnChange` hears only what is committed, as on Windows and Linux. Pass `nsgotest.InlineComposition()` to `Start` or `StartApp` to have the text hold what is composed and `OnChange` hear it, as on macOS, iOS, Android and the web ([values set while composing](forms.md#values-set-while-composing)). Test both when a component combines `Value` with `OnCompositionChange`.
 - **Focus**: `Focus`, then `Key("Return")`. A closed modal gives the focus back to what had it.
+- With an iOS environment, `Ref.Undo` and `Ref.Redo` exercise a focused editor's `IOS.HistoryActions` headless. Test UIKit's own undo history on a target.
 - **Menus and alerts**: `ChooseMenu`, `ChoosePopup`; under an iOS `Environment`, `Press` on a `base.MenuButton` opens its menu (`View.Menu`) as `app.PopupMenu` for `ChoosePopup`, as `LongPress` and `RightClick` do the system's context menu of a `ui.ContextMenu` under `ui.Adapt.System` (`View.ContextMenu`); `Alerts()` lists alerts, `Answer` picks an action and `AnswerInput` types into an alert's field first, which a watch's environment does not show. An unanswered alert gets its cancel action.
 - **Navigation and back gestures**: `Back`, `HeaderBack`, `SwipeClose`, and headless predictive back `StartBack(edge, progress)` (`Progress`, `Cancel`, `Finish`, and `BackPreview()`).
 - **Windows and tray**: `Surfaces()` lists windows, panels and tray views; `Surface("title:Settings")` acts on one, and `Surface.Window()` reads the window commands it sent. `Trays()` and `Tray("index:0")` inspect live tray icons (`Title`, `Tooltip`, `Icon`, `Template`, `HasView`, `Visible`, `Surface`), and `ClickTray` invokes primary or secondary tray clicks headless and on macOS, Windows and Linux targets. `CloseWindow`, `RequestQuit` and `RequestRestart` test closing and restarting.
@@ -218,6 +219,7 @@ img, err := nsgotest.Render(app.Find("id:score").Drawing, core.Size{Width: 600, 
   ```go
   nsgotest.EditGPUFeatures(func(f *nsgotest.GPUFeatures) { f.ExtendedFormats = false })
   ```
+- `nsgotest.GPUSDRWhiteScale(2.5)` starts the GPU views in `gpu.ColorSpaceExtendedLinearSRGB` as on a display whose SDR white has that value, and `app.SetGPUSDRWhiteScale(selector, 6)` changes one as the SDR brightness slider does ([displays](windows.md#displays)).
 - `nsgotest.TranslateShader` checks a shader compiles for every backend.
 
 `gpu.NewHardwareRenderer` draws on the GPU without a window. For compute passes and ray queries alone, `gpu.NewComputeRenderer` picks the API that computes best: Metal on macOS and iOS, and Vulkan on Windows, Linux and Android. Its device may not draw: `Device.SupportsRenderPasses()` is then false, and `CreatePipeline` returns a `gpu.ErrUnsupported` error.
@@ -260,7 +262,7 @@ On a standalone `gpu.SoftwareRenderer`, readbacks and decoded texture sources ar
 
 ## Widgets and Live Activities
 
-`nsgotest.Widgets(true)` records what the app publishes; `app.Widgets()` reads the timelines, `app.WidgetTimeline(kind, config)` what a configured widget shows and `app.WidgetOptions(kind, parameter)` the options it offers. `nsgotest.LiveActivities(true)` records Live Activities; `app.LiveActivities()` reads them. Passing `false` tests the unavailable case.
+`nsgotest.Widgets(true)` records what the app publishes; `app.Widgets()` reads the timelines, `app.WidgetTimeline(kind, config)` what a configured widget shows and `app.WidgetOptions(kind, parameter)` the options it offers. `nsgotest.PlacedWidgets(...)` sets the widgets `widget.Placements` reports as the app starts, and `app.SetPlacedWidgets(...)` while it runs. `nsgotest.LiveActivities(true)` records Live Activities; `app.LiveActivities()` reads them. Passing `false` tests the unavailable case.
 
 ## Media reports
 

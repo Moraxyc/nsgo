@@ -39,7 +39,7 @@ a.End(nil, widget.DismissAt(time.Now().Add(2*time.Hour)))
 
 ## Yang ditampilkan
 
-Kedua platform menampilkan judul, isi, status atau timer, kemajuan, hingga tiga aksi, dan warna aksen. Di iOS, view dari `widget` bisa menggantikan bagian Layar Kunci dan Dynamic Island:
+Kedua platform menampilkan judul, isi, status atau timer, kemajuan, hingga tiga aksi, dan warna aksen. Android menampilkan ikon aplikasi sebagai ganti `Symbol`, dan tanpa ikon pada aksi. Di iOS, view dari `widget` bisa menggantikan bagian Layar Kunci dan Dynamic Island:
 
 ```go
 widget.ActivityContent{

@@ -350,6 +350,14 @@ func (cx *Scope) ReadClipboardImage(done func(img ClipboardImage, ok bool, err e
 		enableService(t, driver.ClipboardImageEnabler.EnableClipboardImages)
 	}
 	cx.readClipboard(driver.ClipboardReadImage, func(ev driver.Event) {
+		if res, ok := ev.Data.(driver.ClipboardResult); ok && res.Err != nil {
+			if errors.Is(res.Err, errors.ErrUnsupported) {
+				done(ClipboardImage{}, false, Unavailable(res.Err.Error()))
+				return
+			}
+			done(ClipboardImage{}, false, res.Err)
+			return
+		}
 		img, _ := ev.Data.(*driver.ClipboardImage)
 		switch {
 		case img == nil:
@@ -673,7 +681,7 @@ func (t *Tree) fontsChangedFor(families []string) {
 			switch {
 			case n.text != nil:
 				n.text.stale = true
-				n.text.fontStale = true
+				n.text.setFlag(tfFontStale, true)
 				t.markResolve(n)
 				t.markLayout(n)
 			case n.input != nil:
@@ -715,7 +723,7 @@ func (t *Tree) FontsChanged() {
 		switch {
 		case n.text != nil:
 			n.text.stale = true
-			n.text.fontStale = false
+			n.text.setFlag(tfFontStale, false)
 			t.markLayout(n)
 		case n.input != nil:
 			n.input.lineH = 0
@@ -845,10 +853,14 @@ func (cx *Scope) RequestReview() {
 
 // PickOptions say how PickImages picks and prepares images.
 type PickOptions struct {
-	// Multiple lets the user pick several images, at most Limit (0: up
-	// to MaxPicked).
+	// Multiple lets the user pick several images, at most Limit (0:
+	// MaxPicked). Each is held in memory, so a Limit above MaxPicked is the
+	// app's to judge; PickMedia and PickFiles hold none. The system's photo
+	// picker may allow fewer.
 	Multiple bool
 	Limit    int
+	// OnOverLimit, when set, hears how many images the user chose when that is more than the limit, just before done gets the first of them. The system's dialogs on desktops, the web and iOS's and Android's for files have no limit to hold the user to; phones' photo pickers stop the user there.
+	OnOverLimit func(chosen int)
 	// MaxDimension scales images whose longer side has more pixels down
 	// to it, encoding them again; 0 keeps their size.
 	MaxDimension int
@@ -863,20 +875,28 @@ type PickOptions struct {
 
 // request is o as the platform carries it out.
 func (o PickOptions) request() driver.PickRequest {
-	return driver.PickRequest{Limit: pickLimit(o.Multiple, o.Limit), MaxDimension: max(o.MaxDimension, 0),
+	limit := pickLimit(o.Multiple, o.Limit)
+	if limit == 0 {
+		limit = driver.MaxPicked
+	}
+	return driver.PickRequest{Limit: limit, MaxDimension: max(o.MaxDimension, 0),
 		Quality: min(max(o.Quality, 0), 1), Format: o.Format}
 }
 
 // pickLimit is the most a pick answers with: 1 for a single pick, else
-// limit, up to MaxPicked (0: MaxPicked).
+// limit, 0 for no limit.
 func pickLimit(multiple bool, limit int) int {
-	switch {
-	case !multiple:
+	if !multiple {
 		return 1
-	case limit > 0:
-		return min(limit, driver.MaxPicked)
 	}
-	return driver.MaxPicked
+	return max(limit, 0)
+}
+
+// tellOverLimit calls fn, when set, with how many the user chose in the pick ev answers with got of them, when that is more than limit.
+func tellOverLimit(fn func(chosen int), ev driver.Event, got, limit int) {
+	if chosen := max(ev.Index, got); fn != nil && limit > 0 && chosen > limit {
+		fn(chosen)
+	}
 }
 
 // PickImages shows the system's photo picker and calls done with the
@@ -893,6 +913,7 @@ func (cx *Scope) PickImages(o PickOptions, done func(files []PickedFile)) {
 	enableService(t, driver.FilePickerEnabler.EnableFilePickers)
 	t.request(cx, driver.MountItem{Kind: driver.ItemPickImages, Payload: &r}, func(ev driver.Event) {
 		files, _ := ev.Data.([]driver.PickedFile)
+		tellOverLimit(o.OnOverLimit, ev, len(files), r.Limit)
 		if done != nil {
 			done(driver.FinishPick(r, files, nil))
 		}
@@ -909,8 +930,8 @@ type PhotoOptions struct {
 	Quality float32
 }
 
-// ErrNoCamera is TakePhoto's failure where Env.CanTakePhoto is false.
-var ErrNoCamera = errors.New("core: no camera to take a photo with")
+// ErrNoCamera is TakePhoto's failure where Env.CanTakePhoto is false. It carries CodeUnavailable and wraps errors.ErrUnsupported.
+var ErrNoCamera error = Unavailable("core: no camera to take a photo with")
 
 // TakePhoto shows the system's camera for the user to take one photo
 // and calls done with it, a JPEG turned upright and prepared as o says,
@@ -954,10 +975,12 @@ func (cx *Scope) TakePhoto(o PhotoOptions, done func(photo *PickedFile, err erro
 
 // PickFilesOptions say which files PickFiles offers.
 type PickFilesOptions struct {
-	// Multiple lets the user pick several files, at most Limit (0: up to
-	// MaxPicked).
+	// Multiple lets the user pick several files, at most Limit (0: as many
+	// as they choose).
 	Multiple bool
 	Limit    int
+	// OnOverLimit, when set, hears how many files the user chose when that is more than Limit, just before done gets the first of them. The system's dialogs on desktops, the web and iOS's and Android's for files have no limit to hold the user to.
+	OnOverLimit func(chosen int)
 	// Types are the files offered: media types (application/pdf), families (image/*) and extensions (.zip); none offers every file, but no packages. On macOS an extension offers packages too (.app), whose Path is a folder.
 	Types []string
 	// TypesName names Types in the type menu of the pickers that have one, Windows' and Linux's; "" shows the English "Files", or on Windows "All files" where every file is offered.
@@ -1019,6 +1042,7 @@ func (cx *Scope) PickFiles(o PickFilesOptions, done func(files []File, err error
 			return
 		}
 		files, _ := ev.Data.([]driver.File)
+		tellOverLimit(o.OnOverLimit, ev, len(files), r.Limit)
 		done(driver.FinishFiles(r, files), nil)
 	})
 }
@@ -1037,10 +1061,12 @@ const (
 
 // PickMediaOptions say which media items PickMedia offers.
 type PickMediaOptions struct {
-	// Multiple lets the user pick several items, at most Limit (0: up to
-	// MaxPicked).
+	// Multiple lets the user pick several items, at most Limit (0: as many
+	// as they choose, or as the system's photo picker allows).
 	Multiple bool
 	Limit    int
+	// OnOverLimit, when set, hears how many items the user chose when that is more than Limit, just before done gets the first of them. The system's dialogs on desktops, the web and iOS's and Android's for files have no limit to hold the user to; iOS's photo picker stops the user there.
+	OnOverLimit func(chosen int)
 	// Kind selects whether images, videos, or both (the zero value, MediaAll)
 	// are offered.
 	Kind MediaKind
@@ -1086,6 +1112,7 @@ func (cx *Scope) PickMedia(o PickMediaOptions, done func(files []File, err error
 			return
 		}
 		files, _ := ev.Data.([]driver.File)
+		tellOverLimit(o.OnOverLimit, ev, len(files), r.Limit)
 		done(driver.FinishFiles(r.FilesRequest(), files), nil)
 	})
 }
@@ -1112,10 +1139,12 @@ var ErrNoMediaURI = driver.ErrNoMediaURI
 
 // PickDirectoriesOptions say how PickDirectories picks folders.
 type PickDirectoriesOptions struct {
-	// Multiple lets the user pick several folders, at most Limit (0: up
-	// to MaxPicked).
+	// Multiple lets the user pick several folders, at most Limit (0: as
+	// many as they choose).
 	Multiple bool
 	Limit    int
+	// OnOverLimit, when set, hears how many folders the user chose when that is more than Limit, just before done gets the first of them. The system's dialogs on desktops, the web and iOS's and Android's for files have no limit to hold the user to.
+	OnOverLimit func(chosen int)
 	// Title, Button and Start are hints as in PickFilesOptions.
 	Title  string
 	Button string
@@ -1143,6 +1172,7 @@ func (cx *Scope) PickDirectories(o PickDirectoriesOptions, done func(dirs []Dire
 			return
 		}
 		dirs, _ := ev.Data.([]driver.Directory)
+		tellOverLimit(o.OnOverLimit, ev, len(dirs), r.Limit)
 		done(driver.FinishDirectories(r, dirs), nil)
 	})
 }
@@ -1263,8 +1293,9 @@ type SaveOptions struct {
 	// Accept runs on the engine's goroutine after the user chooses where to
 	// save. A nil return approves the destination. If it returns an error,
 	// SaveFile leaves the destination untouched. On macOS, Windows and
-	// Linux's in-process GTK chooser, the dialog stays open for another choice.
-	// Cancelling after a refusal reports the refused destination and error. Elsewhere a refusal
+	// Linux, the user chooses again: the dialog stays open, or Linux's desktop
+	// portal shows another with the error as its title. Cancelling after a
+	// refusal reports the refused destination and error. Elsewhere a refusal
 	// completes the save with that destination and error.
 	// Android passes the chosen tree URI with the app's file name in its
 	// name query parameter. The web has no destination path and skips Accept.
@@ -1369,9 +1400,9 @@ func (cx *Scope) saveFile(o SaveOptions, done func(saved bool, path string, err 
 		idiom := cx.Env().idiom.GetUntracked()
 		if (host != OSIOS && host != OSAndroid) || idiom == IdiomWatch || idiom == IdiomTV {
 			if video {
-				answer(false, "", errors.New("video library saving is available on iOS and Android"))
+				answer(false, "", Unavailable("video library saving is available on iOS and Android"))
 			} else {
-				answer(false, "", errors.New("photo library saving is available on iOS and Android"))
+				answer(false, "", Unavailable("photo library saving is available on iOS and Android"))
 			}
 			return
 		}
@@ -1661,15 +1692,15 @@ func (cx *Scope) OpenFile(f SharedFile, done func(opened bool, err error)) {
 	enableService(t, driver.FilePickerEnabler.EnableFilePickers)
 	t.request(cx, driver.MountItem{Kind: driver.ItemOpenFile, Payload: &r}, func(ev driver.Event) {
 		if ev.Text != "" {
-			answer(false, errors.New(ev.Text))
+			answer(false, filesError(ev.Text))
 			return
 		}
 		answer(ev.Finished, nil)
 	})
 }
 
-// ErrNoTrash is what TrashFile answers when the item's volume has no Trash or Recycle Bin, or its Recycle Bin would not keep the item, such as a file larger than the bin on Windows, which leaves the item where it was.
-var ErrNoTrash = errors.New("core: the volume has no trash")
+// ErrNoTrash is what TrashFile answers when the item's volume has no Trash or Recycle Bin, or its Recycle Bin would not keep the item, such as a file larger than the bin on Windows, which leaves the item where it was. It carries CodeUnavailable and wraps errors.ErrUnsupported.
+var ErrNoTrash error = Unavailable("core: the volume has no trash")
 
 // RevealFile is the core's part of desktop.RevealFile, which apps use: it opens the file manager with the file or folder at path selected, and answers an error when the path is missing or the platform has no file manager. Code held to an Access reveals what it allows with AccessOpen.
 func (cx *Scope) RevealFile(path string, done func(error)) {
@@ -1699,11 +1730,11 @@ func (cx *Scope) RevealFile(path string, done func(error)) {
 	enableService(t, driver.FilePickerEnabler.EnableFilePickers)
 	t.request(cx, driver.MountItem{Kind: driver.ItemRevealFile, Payload: &f}, func(ev driver.Event) {
 		if ev.Text != "" {
-			answer(errors.New(ev.Text))
+			answer(filesError(ev.Text))
 			return
 		}
 		if !ev.Finished {
-			answer(errors.New(driver.NoFileRevealer))
+			answer(Unavailable(driver.NoFileRevealer))
 			return
 		}
 		answer(nil)
@@ -2023,10 +2054,16 @@ func StartAgain(args []string) error {
 // ErrNoFileChooser is what PickFiles, PickDirectories, SaveFile and ChooseSaveDestination fail with on a Linux session where GTK's GSettings schemas are not installed, so GTK cannot show its file chooser, and no desktop portal shows one either. Wrapping the app so it finds the schemas, as NixOS's wrapGAppsHook does, or running a portal fixes it.
 var ErrNoFileChooser = &Error{Code: CodeUnavailable, Message: driver.NoFileChooser, Err: errors.ErrUnsupported}
 
-// filesError is the error a file picker or save dialog answered with.
+// filesError is the error a file picker, file action or save dialog answered with.
 func filesError(text string) error {
-	if text == driver.NoFileChooser {
+	switch text {
+	case driver.NoFileChooser:
 		return ErrNoFileChooser
+	case driver.NoFilePicker, driver.NoMediaPicker, driver.NoDirectoryPicker,
+		driver.NoSaveDialog, driver.NoFileOpener, driver.NoFileRevealer,
+		driver.NoShareSheet, driver.NoDirectoryPersistence:
+		return Unavailable(text)
+	default:
+		return errors.New(text)
 	}
-	return errors.New(text)
 }

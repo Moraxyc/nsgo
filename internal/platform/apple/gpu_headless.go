@@ -43,6 +43,7 @@ func newGPUHeadless(cfg driver.GPUViewConfig, width, height int, emit func(*driv
 	if dev == 0 {
 		return nil, errors.New("this machine has no Metal device")
 	}
+	ownShaderCache(dev)
 	queue := dev.Send(sel("newCommandQueue"))
 	if queue == 0 {
 		dev.Send(selRelease)

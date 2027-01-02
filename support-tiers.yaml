@@ -153,7 +153,7 @@ targets:
       - .github/workflows/quality.yml
       - .github/workflows/release.yml
       - .github/workflows/android-runtime.yml
-    ci_gate: Cross-vetted (android_arm64 plus nsgodev,nsgoandroidhost), Java runtime parity verified against committed classes.dex/classes.jar in release.yml, and tested on API 35 emulators (android-emulator-a/b/c).
+    ci_gate: Cross-vetted (android_arm64 plus nsgodev,nsgoandroidhost), Java runtime parity verified against the pinned classes.dex/classes.jar in release.yml, and tested on API 35 emulators (android-emulator-a/b/c).
     test_gate: Go wire-protocol tests, Android JVM host runtime tests, multi-shard API 35 emulator suites, and nsgotest.RunBackendContract.
     perf_gate: Regression budgets in perf-budgets.yaml (android-emulator-60hz, android-device-60hz, android-device-120hz) verified via tools/perfcheck and FrameTimeline/gfxinfo ingestion.
     perf_profiles:

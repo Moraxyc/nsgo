@@ -93,8 +93,12 @@ func scrollMethods() []objc.MethodDef {
 }
 
 // scrollPanShouldBegin lets a scroll view's pan begin unless the drag
-// goes past its edge and a scroll view around it can move that way.
+// goes past its edge and a scroll view around it can move that way, and
+// refuses a UINavigationBar's long-press recognizer over custom header views.
 func scrollPanShouldBegin(self objc.ID, cmd objc.SEL, r objc.ID) bool {
+	if headerBarLongPress(self, r) {
+		return false
+	}
 	if r != self.Send(selPanRecognizer) {
 		return apple.SendSuper[bool](self, cmd, r)
 	}
@@ -108,7 +112,7 @@ func scrollPanYields(s, r objc.ID, horizontalOnly bool) bool {
 	}
 	if math.Abs(d.Y) > math.Abs(d.X) && !canScroll(s, false, d.Y) {
 		for parent := s.Send(selSuperview); parent != 0; parent = parent.Send(selSuperview) {
-			if overlay := views[parent]; overlay != nil && overlay.hand != nil && overlay.scrollTarget() != nil {
+			if overlay := views[parent]; overlay != nil && overlay.native == parent && overlay.hand != nil && overlay.scrollTarget() != nil {
 				return true
 			}
 		}

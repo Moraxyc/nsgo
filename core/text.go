@@ -78,6 +78,7 @@ type ApproxLayout struct {
 	rawLines    []approxLine
 	rawSingle   approxLine
 	hasSingle   bool
+	vertical    bool
 	// inline single-line backing arrays avoid heap slices for the common case.
 	lineTextBuf [1]string
 	lineBoxBuf  [1]TextLine
@@ -120,6 +121,7 @@ func (l *ApproxLayout) Release() {
 	l.srcAtts = nil
 	l.rawSingle = approxLine{}
 	l.hasSingle = false
+	l.vertical = false
 	l.lineTextBuf[0] = ""
 	l.lineBoxBuf[0] = TextLine{}
 
@@ -871,18 +873,30 @@ func (a *approxText) measureLines(maxWidth Points) Size {
 	}
 }
 
-func (a *approxText) Measure(maxWidth Points) Size {
-	if line, ok := a.singleLine(maxWidth); ok {
-		return Size{Width: line.width, Height: line.height}
+func (a *approxText) Measure(maxExtent Points) Size {
+	var s Size
+	if line, ok := a.singleLine(maxExtent); ok {
+		s = Size{Width: line.width, Height: line.height}
+	} else {
+		s = a.measureLines(maxExtent)
 	}
-	return a.measureLines(maxWidth)
+	if a.t.Style.WritingMode.IsVertical() {
+		return Size{Width: s.Height, Height: s.Width}
+	}
+	return s
 }
 
 func (a *approxText) Layout(size Size) driver.TextLayout {
 	l := approxLayoutPool.Get().(*ApproxLayout)
 	l.pooled = true
 	l.extraRefs.Store(0)
-	if line, ok := a.singleLine(size.Width + 0.01); ok {
+	vertical := a.t.Style.WritingMode.IsVertical()
+	l.vertical = vertical
+	wrapLimit := size.Width + 0.01
+	if vertical {
+		wrapLimit = size.Height + 0.01
+	}
+	if line, ok := a.singleLine(wrapLimit); ok {
 		l.Size = size
 		l.srcText = a.t.Text
 		l.srcCW = a.charWidth()
@@ -891,13 +905,17 @@ func (a *approxText) Layout(size Size) driver.TextLayout {
 		fs := a.t.Style.Font.Size
 		l.lineTextBuf[0] = line.text
 		l.Lines = l.lineTextBuf[:1]
+		box := Bounds{Origin: Point{X: line.indent, Y: 0}, Size: Size{Width: line.width - line.indent, Height: line.height}}
+		if vertical {
+			box = Bounds{Origin: Point{X: size.Width - line.height, Y: line.indent}, Size: Size{Width: line.height, Height: line.width - line.indent}}
+		}
 		l.lineBoxBuf[0] = TextLine{Start: line.start, End: line.end,
-			Bounds:   Bounds{Origin: Point{X: line.indent, Y: 0}, Size: Size{Width: line.width - line.indent, Height: line.height}},
+			Bounds:   box,
 			Ascender: line.ascent, Descender: line.height - line.ascent, CapHeight: fs * 0.7, XHeight: fs / 2}
 		l.lines = l.lineBoxBuf[:1]
 		return l
 	}
-	lines := a.appendLines(l.rawLines[:0], size.Width+0.01)
+	lines := a.appendLines(l.rawLines[:0], wrapLimit)
 	l.Size = size
 	l.srcText = a.t.Text
 	l.srcCW = a.charWidth()
@@ -929,10 +947,22 @@ func (a *approxText) Layout(size Size) driver.TextLayout {
 		}
 	}
 	var y Points
+	x := size.Width
 	fs := a.t.Style.Font.Size
 	font, _, _ := a.fontMetrics()
 	for _, line := range lines {
 		l.Lines = append(l.Lines, line.text)
+		if vertical {
+			x -= line.height
+			l.lines = append(l.lines, TextLine{Start: line.start, End: line.end,
+				Bounds:   Bounds{Origin: Point{X: x, Y: line.indent}, Size: Size{Width: line.height, Height: line.width - line.indent}},
+				Ascender: line.ascent, Descender: line.height - line.ascent, CapHeight: fs * 0.7, XHeight: fs / 2})
+			for _, at := range line.atts {
+				att := a.t.Attachments[at.index]
+				l.attachments[at.index] = approxBox{box: Bounds{Origin: Point{X: x + (line.height-att.Size.Width)/2, Y: at.x}, Size: att.Size}, shown: true}
+			}
+			continue
+		}
 		l.lines = append(l.lines, TextLine{Start: line.start, End: line.end,
 			Bounds:   Bounds{Origin: Point{X: line.indent, Y: y}, Size: Size{Width: line.width - line.indent, Height: line.height}},
 			Ascender: line.ascent, Descender: line.height - line.ascent, CapHeight: fs * 0.7, XHeight: fs / 2})

@@ -32,59 +32,72 @@ func DataURL(data []byte) string {
 }
 
 // CustomCursorDeclarations returns the CSS cursor property values for a view's
-// named and custom cursors, in progressive-enhancement order: a universal
-// url() declaration followed by -webkit-image-set() and image-set() when a 2x
-// representation is present so HiDPI displays select it automatically.
-// Returns nil when no cursor property should be emitted.
-func CustomCursorDeclarations(named driver.Cursor, custom *driver.CustomCursor, url1x, url2x string, dpr float32) []string {
+// named and custom cursors, urls being the custom one's images by density from
+// 1x, in progressive-enhancement order: a universal url() declaration, then
+// -webkit-image-set() and image-set() when there is a 2x or 3x image, so HiDPI
+// displays show the closest. The plain url() stays 1x, as it draws a pixel a
+// point. Returns nil when no cursor property should be emitted.
+func CustomCursorDeclarations(named driver.Cursor, custom *driver.CustomCursor, urls [3]string) []string {
 	if custom == nil {
 		if named == driver.CursorAuto {
 			return nil
 		}
 		return []string{named.Name()}
 	}
-	fb := custom.EffectiveFallback(named)
-	if url1x == "" && url2x == "" {
+	first, sets := "", ""
+	for i, u := range urls {
+		if u == "" {
+			continue
+		}
+		u = cursorCSSURL(u)
+		if first == "" {
+			first = u
+		} else {
+			sets += ", "
+		}
+		sets += fmt.Sprintf("%s %dx", u, i+1)
+	}
+	if first == "" {
+		fb := custom.EffectiveFallback(named)
 		if fb == driver.CursorAuto {
 			return nil
 		}
 		return []string{fb.Name()}
 	}
-	kw := fb.Name()
-	if fb == driver.CursorAuto {
-		kw = driver.CursorDefault.Name()
+	x, y, kw := cursorPlace(named, custom)
+	decls := []string{fmt.Sprintf("%s %d %d, %s", first, x, y, kw)}
+	if urls[1] != "" || urls[2] != "" {
+		for _, set := range []string{"-webkit-image-set", "image-set"} {
+			decls = append(decls, fmt.Sprintf("%s(%s) %d %d, %s", set, sets, x, y, kw))
+		}
 	}
-	hot := driver.ClampHotspot(custom.Hotspot, custom.LogicalSize())
-	hx := int(math.Round(float64(hot.X)))
-	hy := int(math.Round(float64(hot.Y)))
+	return decls
+}
 
-	switch {
-	case url1x != "" && url2x != "":
-		u1, u2 := cursorCSSURL(url1x), cursorCSSURL(url2x)
-		// Emit url() first for browsers without image-set in cursor, then
-		// -webkit-image-set and standard image-set so HiDPI displays pick 2x.
-		primary := u1
-		if dpr >= driver.CustomCursorHiDPIScale {
-			// Still keep 1x in plain url() so browsers without image-set don't
-			// draw the 2x bitmap at double logical size; image-set overrides it
-			// on supporting browsers.
-			primary = u1
+// CursorFrameValue returns the CSS cursor property value that shows an
+// animation's frame at u, of density, in place of the one at was, which covers
+// the time the browser takes to load u. set is the image-set function the
+// browser has, which a density over 1 needs.
+func CursorFrameValue(named driver.Cursor, custom *driver.CustomCursor, u, was string, density int, set string) string {
+	x, y, kw := cursorPlace(named, custom)
+	image := func(u string) string {
+		if density == 1 {
+			return fmt.Sprintf("%s %d %d", cursorCSSURL(u), x, y)
 		}
-		return []string{
-			fmt.Sprintf("%s %d %d, %s", primary, hx, hy, kw),
-			fmt.Sprintf("-webkit-image-set(%s 1x, %s 2x) %d %d, %s", u1, u2, hx, hy, kw),
-			fmt.Sprintf("image-set(%s 1x, %s 2x) %d %d, %s", u1, u2, hx, hy, kw),
-		}
-	case url1x != "":
-		return []string{
-			fmt.Sprintf("%s %d %d, %s", cursorCSSURL(url1x), hx, hy, kw),
-		}
-	default:
-		u2 := cursorCSSURL(url2x)
-		return []string{
-			fmt.Sprintf("%s %d %d, %s", u2, hx, hy, kw),
-			fmt.Sprintf("-webkit-image-set(%s 2x) %d %d, %s", u2, hx, hy, kw),
-			fmt.Sprintf("image-set(%s 2x) %d %d, %s", u2, hx, hy, kw),
-		}
+		return fmt.Sprintf("%s(%s %dx) %d %d", set, cursorCSSURL(u), density, x, y)
 	}
+	if was == "" || was == u {
+		return image(u) + ", " + kw
+	}
+	return image(u) + ", " + image(was) + ", " + kw
+}
+
+// cursorPlace returns custom's hotspot and the keyword CSS needs after its images.
+func cursorPlace(named driver.Cursor, custom *driver.CustomCursor) (x, y int, keyword string) {
+	hot := driver.ClampHotspot(custom.Hotspot, custom.LogicalSize())
+	fb := custom.EffectiveFallback(named)
+	if fb == driver.CursorAuto {
+		fb = driver.CursorDefault
+	}
+	return int(math.Round(float64(hot.X))), int(math.Round(float64(hot.Y))), fb.Name()
 }

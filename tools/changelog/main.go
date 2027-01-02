@@ -2,9 +2,10 @@
 //
 //	go run ./tools/changelog check
 //	go run ./tools/changelog release [-date YYYY-MM-DD] [-no-runtime] X.Y.Z
+//	go run ./tools/changelog publish-runtime
 //	go run ./tools/changelog metrics [BASE [TIP]]
 //
-// check validates the fragments; release rewrites CHANGELOG.md with a flat `## [X.Y.Z] - YYYY-MM-DD` section under `# Changelog` (replacing any previous release section) and deletes them, once every release nsgo names for a command (commandReleases in cmd/nsgo/delegate.go) is a tag or this release, and after replacing a stale Android runtime with one the android-runtime.yml workflow builds on main (runtime.go), unless -no-runtime, then prints the metrics of the fixes since the previous release; metrics prints them for BASE..TIP, the previous release before TIP and HEAD by default (metrics.go).
+// check validates the fragments; release rewrites CHANGELOG.md with a flat `## [X.Y.Z] - YYYY-MM-DD` section under `# Changelog` (replacing any previous release section) and deletes them, once every release nsgo names for a command (commandReleases in cmd/nsgo/delegate.go) is a tag or this release, and after pinning, in place of a stale Android runtime, one the android-runtime.yml workflow builds and publishes on main (runtime.go), unless -no-runtime, then prints the metrics of the fixes since the previous release; publish-runtime, which that workflow runs, publishes the runtime build.sh built as a prerelease and pins it; metrics prints them for BASE..TIP, the previous release before TIP and HEAD by default (metrics.go).
 package main
 
 import (
@@ -24,6 +25,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/nsgo-dev/nsgo/tools/internal/prebuiltrelease"
 )
 
 const (
@@ -64,7 +67,7 @@ func main() {
 }
 
 func usage() error {
-	return errors.New("usage: changelog check | release [-date YYYY-MM-DD] [-no-runtime] X.Y.Z | metrics [BASE [TIP]]")
+	return errors.New("usage: changelog check | release [-date YYYY-MM-DD] [-no-runtime] X.Y.Z | publish-runtime | metrics [BASE [TIP]]")
 }
 
 func run(root string, args []string, now time.Time) error {
@@ -85,7 +88,7 @@ func run(root string, args []string, now time.Time) error {
 	case "release":
 		fs := flag.NewFlagSet("release", flag.ContinueOnError)
 		date := fs.String("date", now.UTC().Format(time.DateOnly), "the release's date")
-		noRuntime := fs.Bool("no-runtime", false, "leave the Android runtime as committed rather than rebuilding it when its Java changed")
+		noRuntime := fs.Bool("no-runtime", false, "leave the Android runtime as pinned rather than rebuilding it when its Java changed")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
@@ -97,6 +100,11 @@ func run(root string, args []string, now time.Time) error {
 			rt = newRebuild()
 		}
 		return release(root, fs.Arg(0), *date, rt)
+	case "publish-runtime":
+		if len(rest) != 0 {
+			return usage()
+		}
+		return publishRuntime(root, prebuiltrelease.CLI{})
 	case "metrics":
 		if len(rest) > 2 {
 			return usage()
@@ -337,7 +345,7 @@ func cut(text, version, date string, frags []fragment) (string, error) {
 	return b.String(), nil
 }
 
-// release cuts the version's section; with rt, it first brings the Android runtime up to date with its Java, so the release's pull request carries the files release.yml checks.
+// release cuts the version's section; with rt, it first brings the Android runtime up to date with its Java, so the release's pull request carries the manifest whose files release.yml checks.
 func release(root, version, date string, rt *rebuild) error {
 	path := filepath.Join(root, changelogFile)
 	data, err := os.ReadFile(path)

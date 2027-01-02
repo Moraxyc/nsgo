@@ -43,3 +43,18 @@ func (a *App) sizeSystemControl(v *View) {
 		a.post(driver.Event{Kind: driver.EventNativeSize, ID: v.ID, Size: size})
 	}
 }
+
+// changeNative reports the user's choice in v as the platform does, whose own controls show it before the app hears of it.
+func (a *App) changeNative(v *View, choice any) {
+	prop := ""
+	switch v.Component {
+	case driver.SwitchComponent:
+		prop = "checked"
+	case driver.SegmentedComponent, driver.TabBarComponent:
+		prop = "selectedIndex"
+	}
+	if prop != "" && a.target == nil && v.NativeProps != nil {
+		v.NativeProps[prop] = choice
+	}
+	a.dispatch(driver.Event{Kind: driver.EventNative, ID: v.ID, Text: "change", Data: choice})
+}

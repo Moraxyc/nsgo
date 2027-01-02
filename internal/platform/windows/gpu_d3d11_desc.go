@@ -1902,7 +1902,9 @@ type d3dGPUController struct {
 	ready       bool
 	lost        bool
 	disposed    bool
-	single      bool // whether the device's surface has 1 sample a pixel, whatever cfg asks for
+	// sdrWhite is the SDR white scale of extended linear sRGB on the view's display, and sentWhite the one the app was last told for its swapchain.
+	sdrWhite, sentWhite float32
+	single              bool // whether the device's surface has 1 sample a pixel, whatever cfg asks for
 
 	swap             d3dReleaser
 	buffers          map[driver.GPUID]*d3dTrackedBuffer
@@ -1941,6 +1943,30 @@ func (c *d3dGPUController) Configure(cfg driver.GPUViewConfig) {
 	c.cfg = cfg
 }
 
+// SetSDRWhiteScale takes the value SDR white has in extended linear sRGB on the view's display, emitting GPUEventSDRWhiteScale when that changes the swapchain's.
+func (c *d3dGPUController) SetSDRWhiteScale(scale float32) {
+	c.sdrWhite = scale
+	c.reportSDRWhite()
+}
+
+func (c *d3dGPUController) reportSDRWhite() {
+	if c.disposed || !c.ready || c.lost || c.swap == nil {
+		return
+	}
+	if scale := c.swapColorSpace().SDRWhiteScale(c.sdrWhite); scale != c.sentWhite {
+		c.sentWhite = scale
+		c.emitEvent(&driver.GPUEvent{Kind: driver.GPUEventSDRWhiteScale, Generation: c.generation, SDRWhiteScale: scale})
+	}
+}
+
+// swapColorSpace returns the color space the swapchain was made with.
+func (c *d3dGPUController) swapColorSpace() driver.GPUColorSpace {
+	if info, ok := c.swap.(d3dSwapInfo); ok && info.SurfaceColorSpace() != driver.GPUColorSpaceDefault {
+		return info.SurfaceColorSpace()
+	}
+	return driver.GPUColorSpaceSRGB
+}
+
 // MountOrResize initializes the GPU view's swapchain on first mount (emitting GPUEventDeviceReady) or resizes it when physical pixel dimensions change (emitting GPUEventResize).
 func (c *d3dGPUController) MountOrResize(pw, ph uint32) bool {
 	if c.disposed {
@@ -1977,13 +2003,11 @@ func (c *d3dGPUController) MountOrResize(pw, ph uint32) bool {
 		c.ready = true
 		c.lost = false
 		surfFmt := driver.GPUFormatBGRA8Unorm
-		surfCS := driver.GPUColorSpaceSRGB
+		surfCS := c.swapColorSpace()
+		c.sentWhite = surfCS.SDRWhiteScale(c.sdrWhite)
 		if info, ok := swap.(d3dSwapInfo); ok {
 			if f := info.SurfaceFormat(); f != driver.GPUFormatUndefined {
 				surfFmt = f
-			}
-			if cs := info.SurfaceColorSpace(); cs != driver.GPUColorSpaceDefault {
-				surfCS = cs
 			}
 		}
 		var adapter driver.GPUAdapterInfo
@@ -2014,6 +2038,7 @@ func (c *d3dGPUController) MountOrResize(pw, ph uint32) bool {
 			Height:            int(ph),
 			SurfaceFormat:     surfFmt,
 			SurfaceColorSpace: surfCS,
+			SDRWhiteScale:     c.sentWhite,
 			SurfaceSamples:    samples,
 			Limits:            d3d11LimitsForFeatureLevel(featureLevel),
 			Features:          feats,
@@ -2027,6 +2052,7 @@ func (c *d3dGPUController) MountOrResize(pw, ph uint32) bool {
 			Height:     int(ph),
 		})
 	}
+	c.reportSDRWhite() // a swapchain made again may have another color space
 	if wasReady && hadSamples && cfg.SampleCount == 4 && c.swapSamples() == 1 {
 		c.emitError(driver.GPUErrorOutOfMemory, driver.GPUSamplesLost(int(pw), int(ph)))
 	}

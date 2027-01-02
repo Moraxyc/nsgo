@@ -99,6 +99,9 @@ public final class InputFieldCheck {
                 @Override public void paste(String text, String data) {}
                 @Override public void scroll(float x, float y, float maxY) {}
                 @Override public void editAction(int action) {}
+                @Override public void textCommand(String command) {
+                    events.add("cmd:" + command);
+                }
                 @Override public void contextMenu(float x, float y, int edits) {
                     events.add("menu:" + edits);
                 }
@@ -118,6 +121,10 @@ public final class InputFieldCheck {
         }
 
         void configure(boolean multiline, int maxLength, boolean readonly, boolean disabled, int highlight) throws IOException {
+            configure(multiline, maxLength, readonly, disabled, highlight, 0);
+        }
+
+        void configure(boolean multiline, int maxLength, boolean readonly, boolean disabled, int highlight, int flags) throws IOException {
             ByteArrayOutputStream buf = new ByteArrayOutputStream();
             DataOutputStream out = new DataOutputStream(buf);
             out.writeByte(multiline ? 1 : 0);
@@ -125,7 +132,7 @@ public final class InputFieldCheck {
             out.writeByte(InputField.BLUR_AND_SUBMIT);
             out.writeByte(0); // returnKey
             out.writeByte(0); // capitalize
-            out.writeByte(0); // flags
+            out.writeByte(flags); // flags
             out.writeInt(0);  // autofill length
             out.writeInt(0);  // placeholderColor
             out.writeInt(0);  // caretColor
@@ -927,6 +934,75 @@ public final class InputFieldCheck {
                 throw new AssertionError("multiline field did not pass Ctrl+F13");
             }
             expect("multiline-pass", f.events, "pass:f13:down:1");
+        }
+
+        // ReportTextCommands (flags bit 3): hardware-keyboard EditText navigation,
+        // deletion, and Select All commands report EVENT_TEXT_COMMAND without
+        // emitting EVENT_KEY_PRESS or running while composing/disabled/virtual-DEL.
+        {
+            Fixture f = new Fixture(false);
+            f.trackKeys = true;
+            f.configure(false, 0, false, false, 0, 1 << 3);
+            f.field.setValue("abc", 0);
+            f.events.clear();
+
+            if (!f.field.onKeyDown(KeyEvent.KEYCODE_DPAD_LEFT, new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.META_ALT_ON))) {
+                throw new AssertionError("Alt+Left was not consumed");
+            }
+            if (!f.field.onKeyDown(KeyEvent.KEYCODE_DPAD_RIGHT, new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.META_CTRL_ON | KeyEvent.META_SHIFT_ON))) {
+                throw new AssertionError("Ctrl+Shift+Right was not consumed");
+            }
+            if (!f.field.onKeyDown(KeyEvent.KEYCODE_MOVE_HOME, new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MOVE_HOME, KeyEvent.META_CTRL_ON))) {
+                throw new AssertionError("Ctrl+Home was not consumed");
+            }
+            if (!f.field.onKeyDown(KeyEvent.KEYCODE_DEL, new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL, 0, 1))) {
+                throw new AssertionError("hardware Backspace was not consumed");
+            }
+            if (!f.field.onKeyDown(KeyEvent.KEYCODE_DEL, new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL, KeyEvent.META_ALT_ON, 1))) {
+                throw new AssertionError("Alt+Backspace was not consumed");
+            }
+            if (!f.field.onKeyDown(KeyEvent.KEYCODE_FORWARD_DEL, new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_FORWARD_DEL, KeyEvent.META_CTRL_ON, 1))) {
+                throw new AssertionError("Ctrl+Delete was not consumed");
+            }
+            if (!f.field.onKeyShortcut(KeyEvent.KEYCODE_A, new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_A, KeyEvent.META_CTRL_ON, 1))) {
+                throw new AssertionError("Ctrl+A shortcut was not consumed");
+            }
+            expect("android-text-commands", f.events,
+                    "cmd:moveToBeginningOfLine:",
+                    "cmd:moveWordRightAndModifySelection:",
+                    "cmd:moveToBeginningOfDocument:",
+                    "cmd:deleteBackward:",
+                    "cmd:deleteToBeginningOfLine:",
+                    "cmd:deleteWordForward:",
+                    "cmd:selectAll:");
+
+            // Unmodified Backspace from a virtual keyboard stays on EditText's own path.
+            f.events.clear();
+            if (f.field.onKeyDown(KeyEvent.KEYCODE_DEL, new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL, 0, android.view.KeyCharacterMap.VIRTUAL_KEYBOARD))) {
+                throw new AssertionError("virtual keyboard Backspace should not be intercepted as text command");
+            }
+            expect("virtual-del", f.events, "key:Backspace");
+
+            // Active IME composition suppresses text commands.
+            f.ic.setComposingText("ni", 1);
+            f.events.clear();
+            if (f.field.onKeyDown(KeyEvent.KEYCODE_DPAD_LEFT, new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.META_ALT_ON))) {
+                throw new AssertionError("composing field intercepted Alt+Left");
+            }
+            expect("composing-no-cmd", f.events);
+            f.ic.commitText("ni", 1);
+
+            // Disabled input suppresses text commands; plain input without flag does too.
+            f.configure(false, 0, false, true, 0, 1 << 3);
+            f.events.clear();
+            if (f.field.onKeyDown(KeyEvent.KEYCODE_MOVE_HOME, new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MOVE_HOME, KeyEvent.META_CTRL_ON))) {
+                throw new AssertionError("disabled field intercepted Ctrl+Home");
+            }
+            f.configure(false, 0, false, false, 0, 0);
+            if (f.field.onKeyDown(KeyEvent.KEYCODE_MOVE_HOME, new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MOVE_HOME, KeyEvent.META_CTRL_ON))) {
+                throw new AssertionError("plain field intercepted Ctrl+Home");
+            }
+            expect("disabled-and-plain-no-cmd", f.events);
         }
     }
 }

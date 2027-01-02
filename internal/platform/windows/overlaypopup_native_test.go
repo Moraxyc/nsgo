@@ -114,7 +114,9 @@ func TestOverlayShowsPastItsWindow(t *testing.T) {
 
 // TestOverlayPopupShowsBackdropMaterial opens a rounded menu with a
 // backdrop material past the bottom of its window: on Windows 11 its popup
-// window places the system's blur under it, at its box and corners.
+// window places the system's blur under it, at its box and corners, while
+// the system draws one, and none once it stops, such as with transparency
+// effects turned off.
 func TestOverlayPopupShowsBackdropMaterial(t *testing.T) {
 	if testing.Short() {
 		t.Skip("opens a window")
@@ -122,6 +124,11 @@ func TestOverlayPopupShowsBackdropMaterial(t *testing.T) {
 	if !hostBackdrops() {
 		t.Skip("the host backdrop brush needs Windows 11")
 	}
+	var blurs atomic.Bool
+	blurs.Store(true)
+	materials := popupMaterials
+	popupMaterials = func(*window) bool { return blurs.Load() }
+	t.Cleanup(func() { popupMaterials = materials })
 	app := func(cx *core.Scope) core.Node {
 		var trigger core.Ref
 		return core.View{Style: core.Style{Width: core.Pct(100), Height: core.Pct(100), Background: driver.RGB(0xffffff)}, Children: []core.Node{
@@ -170,6 +177,48 @@ func TestOverlayPopupShowsBackdropMaterial(t *testing.T) {
 	if !near(p.left, room) || !near(p.top, room) {
 		t.Fatalf("placed at %v,%v, want the popup's motion room %v in", p.left, p.top, room)
 	}
+	for _, on := range []bool{false, true} {
+		blurs.Store(on)
+		onMain(t, hwnd, func(w *window) { w.updateEnvironment() })
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			has := !on
+			onMain(t, hwnd, func(w *window) { has = len(w.overlayPopups) == 1 && w.overlayPopups[0].backdrop != nil })
+			if has == on {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("the open popup's backdrop is there: %v, want %v", has, on)
+			}
+		}
+	}
+}
+
+// TestPopupMaterialsNeedAGPU checks that an app on the software renderer
+// hears that popups draw no material: DWM draws the host backdrop brush
+// solid dark there, which made light menus unreadable (#7766).
+func TestPopupMaterialsNeedAGPU(t *testing.T) {
+	if testing.Short() {
+		t.Skip("opens a window")
+	}
+	d3d, err := createD3D(d3dDriverHardware)
+	if err == nil {
+		var desc dxgiAdapterDesc
+		err = readD3D11AdapterDesc(d3d, &desc)
+		d3d.release()
+		if err == nil && !desc.isWARP() {
+			t.Skip("the machine has a GPU")
+		}
+	}
+	hwnd := startApp(t, "nsgo-popup-materials", func(*core.Scope) core.Node { return core.View{} }, 300, 200)
+	onMain(t, hwnd, func(w *window) {
+		if w.env.PopupMaterials {
+			t.Error("popups draw a material without a GPU")
+		}
+		fastEffects.known = false
+		start := time.Now()
+		effectsFast(hwnd)
+		t.Logf("asking the compositor took %v", time.Since(start))
+	})
 }
 
 // TestOverlayPopupLayeredOnlyWhileCrossing verifies that overlay popup HWNDs

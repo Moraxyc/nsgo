@@ -154,6 +154,9 @@ func TestWatchHostUsageDescriptionGuards(t *testing.T) {
 		`Button("OK", role: .cancel)`,
 		"store.answerAlert(a.id, index: -1)",
 		"store.dismissedAlert()",
+		"SecureField(input.placeholder, text: $store.alertText)",
+		"TextField(input.placeholder, text: $store.alertText)",
+		".disabled(a.input?.required == true && store.alertText.isEmpty && action.1 != 1)",
 	} {
 		if !strings.Contains(src, key) {
 			t.Errorf("watch/Host.swift is missing %s", key)
@@ -379,6 +382,7 @@ do {
 	w.op(.alert, 5); w.str("Title"); w.str("Msg"); w.u32(2)
 	w.str("OK"); w.u8(0)
 	w.str("Cancel"); w.u8(1)
+	w.u8(0)
 	w.op(.stickyCells, 1); w.u32(1); w.u32(1); w.f64(0); w.f64(100)
 	w.op(.crown); w.u8(1)
 
@@ -448,6 +452,7 @@ do {
 		w.str("Item \(i)")
 		w.u8(UInt8(i % 3))
 	}
+	w.u8(0)
 	w.op(.crown); w.u8(2)
 
 	apply(store, w.buf)
@@ -468,24 +473,25 @@ do {
 //    binding dismissal does not answer a second time.
 do {
 	let store = Store()
-	var answers: [(UInt32, Int32)] = []
-	store.onAlertAnswer = { id, idx in answers.append((id, idx)) }
+	var answers: [(UInt32, Int32, Bool, String)] = []
+	store.onAlertAnswer = { id, idx, fin, text in answers.append((id, idx, fin, text)) }
 
 	var w = Writer()
 	w.op(.alert, 10)
 	w.str("Saved")
 	w.str("")
 	w.u32(0)
+	w.u8(0)
 	apply(store, w.buf)
 
 	guard let a = store.alert else { fail("no-action alert not presented") }
-	check(a.id == 10 && a.actions.isEmpty, "no-action alert mismatch")
+	check(a.id == 10 && a.actions.isEmpty && a.input == nil, "no-action alert mismatch")
 	store.answerAlert(a.id, index: -1)
 	store.dismissedAlert()
 	store.finishPendingDismiss(a.id)
 	check(store.alert == nil, "alert should be cleared after OK")
-	check(answers.count == 1 && answers[0].0 == 10 && answers[0].1 == -1,
-		"no-action answers = \(answers), want [(10, -1)]")
+	check(answers.count == 1 && answers[0].0 == 10 && answers[0].1 == -1 && !answers[0].2 && answers[0].3 == "",
+		"no-action answers = \(answers), want [(10, -1, false, \"\")]")
 }
 
 // 6. Dismissal without a button press answers -1 once; button press arriving in
@@ -493,51 +499,51 @@ do {
 //    suppresses the pending -1.
 do {
 	let store = Store()
-	var answers: [(UInt32, Int32)] = []
-	store.onAlertAnswer = { id, idx in answers.append((id, idx)) }
+	var answers: [(UInt32, Int32, Bool, String)] = []
+	store.onAlertAnswer = { id, idx, fin, text in answers.append((id, idx, fin, text)) }
 
 	// Implicit dismissal only.
 	var w1 = Writer()
-	w1.op(.alert, 20); w1.str("Info"); w1.str(""); w1.u32(1); w1.str("Done"); w1.u8(0)
+	w1.op(.alert, 20); w1.str("Info"); w1.str(""); w1.u32(1); w1.str("Done"); w1.u8(0); w1.u8(0)
 	apply(store, w1.buf)
 	store.dismissedAlert()
 	store.finishPendingDismiss(20)
 	store.answerAlert(20, index: 0) // late button press ignored
-	check(answers.count == 1 && answers[0].0 == 20 && answers[0].1 == -1,
-		"implicit dismiss answers = \(answers), want [(20, -1)]")
+	check(answers.count == 1 && answers[0].0 == 20 && answers[0].1 == -1 && !answers[0].2,
+		"implicit dismiss answers = \(answers), want [(20, -1, false, \"\")]")
 
 	// Reverse order: isPresented cleared before button closure runs.
 	store.presentNextAlert()
 	answers.removeAll()
 	var w2 = Writer()
 	w2.op(.alert, 21); w2.str("Confirm"); w2.str(""); w2.u32(2)
-	w2.str("Cancel"); w2.u8(1); w2.str("Delete"); w2.u8(2)
+	w2.str("Cancel"); w2.u8(1); w2.str("Delete"); w2.u8(2); w2.u8(0)
 	apply(store, w2.buf)
 	store.dismissedAlert()
 	store.answerAlert(21, index: 1)
 	store.finishPendingDismiss(21)
-	check(answers.count == 1 && answers[0].0 == 21 && answers[0].1 == 1,
-		"reverse-order button answers = \(answers), want [(21, 1)]")
+	check(answers.count == 1 && answers[0].0 == 21 && answers[0].1 == 1 && !answers[0].2,
+		"reverse-order button answers = \(answers), want [(21, 1, false, \"\")]")
 }
 
 // 7. Second alert arriving while one is showing (or synchronously from its
 //    callback) is queued and presented in order so both callbacks run once.
 do {
 	let store = Store()
-	var answers: [(UInt32, Int32)] = []
-	store.onAlertAnswer = { id, idx in
-		answers.append((id, idx))
+	var answers: [(UInt32, Int32, Bool, String)] = []
+	store.onAlertAnswer = { id, idx, fin, text in
+		answers.append((id, idx, fin, text))
 		// Answering alert 31 synchronously enqueues alert 32 while 31 is dismissing.
 		if id == 31 {
 			var w3 = Writer()
-			w3.op(.alert, 32); w3.str("Third"); w3.str(""); w3.u32(0)
+			w3.op(.alert, 32); w3.str("Third"); w3.str(""); w3.u32(0); w3.u8(0)
 			apply(store, w3.buf)
 		}
 	}
 
 	var w = Writer()
-	w.op(.alert, 30); w.str("First"); w.str(""); w.u32(1); w.str("OK"); w.u8(0)
-	w.op(.alert, 31); w.str("Second"); w.str(""); w.u32(1); w.str("Yes"); w.u8(0)
+	w.op(.alert, 30); w.str("First"); w.str(""); w.u32(1); w.str("OK"); w.u8(0); w.u8(0)
+	w.op(.alert, 31); w.str("Second"); w.str(""); w.u32(1); w.str("Yes"); w.u8(0); w.u8(0)
 	apply(store, w.buf)
 
 	check(store.alert?.id == 30, "first alert should stay active, got \(String(describing: store.alert?.id))")
@@ -566,13 +572,13 @@ do {
 //    advances the queue cleanly.
 do {
 	let store = Store()
-	var answers: [(UInt32, Int32)] = []
-	store.onAlertAnswer = { id, idx in answers.append((id, idx)) }
+	var answers: [(UInt32, Int32, Bool, String)] = []
+	store.onAlertAnswer = { id, idx, fin, text in answers.append((id, idx, fin, text)) }
 
 	var w = Writer()
-	w.op(.alert, 40); w.str("A"); w.str(""); w.u32(0)
-	w.op(.alert, 41); w.str("B"); w.str(""); w.u32(0)
-	w.op(.alert, 42); w.str("C"); w.str(""); w.u32(0)
+	w.op(.alert, 40); w.str("A"); w.str(""); w.u32(0); w.u8(0)
+	w.op(.alert, 41); w.str("B"); w.str(""); w.u32(0); w.u8(0)
+	w.op(.alert, 42); w.str("C"); w.str(""); w.u32(0); w.u8(0)
 	apply(store, w.buf)
 
 	var d = Writer()
@@ -638,6 +644,73 @@ do {
 	send("speaker.wave.3", value: 0.8, color: 0x00ff00ff)
 	check(store.nodes[4]?.symbolRenamed == false, "new value must play the automatic transition")
 	check(store.nodes[4]?.symbol?.value == 0.8, "value = \(String(describing: store.nodes[4]?.symbol?.value))")
+}
+
+// 11. opAlert with AlertInput decodes value/placeholder/required/secure,
+//     populates alertText on present and dequeue, preserves edited text across
+//     reverse-order dismissal, clears alertText after answering or opDismiss,
+//     and ignores truncated input payloads cleanly.
+do {
+	let store = Store()
+	var answers: [(UInt32, Int32, Bool, String)] = []
+	store.onAlertAnswer = { id, idx, fin, text in answers.append((id, idx, fin, text)) }
+
+	var w = Writer()
+	w.op(.alert, 50); w.str("Rename"); w.str("Enter name"); w.u32(2)
+	w.str("Cancel"); w.u8(1); w.str("Save"); w.u8(0)
+	w.u8(1); w.str("Trip"); w.str("Name"); w.u8(1); w.u8(0)
+	w.op(.alert, 51); w.str("Unlock"); w.str(""); w.u32(2)
+	w.str("Cancel"); w.u8(1); w.str("Unlock"); w.u8(0)
+	w.u8(1); w.str("seed"); w.str("Password"); w.u8(1); w.u8(1)
+	w.op(.crown); w.u8(1)
+	apply(store, w.buf)
+
+	guard let a50 = store.alert, let in50 = a50.input else { fail("alert 50 input missing") }
+	check(a50.id == 50 && in50.value == "Trip" && in50.placeholder == "Name" && in50.required && !in50.secure, "a50 input mismatch")
+	check(store.alertText == "Trip", "alertText = \(store.alertText), want Trip")
+	check(store.crownMode == 1, "trailing crownMode after opAlert input = \(store.crownMode)")
+
+	// Reverse-order dismissal: isPresented clears before button closure fires.
+	store.alertText = "Holiday"
+	store.dismissedAlert()
+	store.answerAlert(50, index: 1)
+	store.finishPendingDismiss(50)
+	check(store.alertText == "", "alertText must clear after answering")
+	check(answers.count == 1 && answers[0].0 == 50 && answers[0].1 == 1 && answers[0].2 && answers[0].3 == "Holiday",
+		"reverse-order input answer = \(answers)")
+
+	// Queued secure alert loads its starting text on presentNextAlert.
+	store.presentNextAlert()
+	guard let a51 = store.alert, let in51 = a51.input else { fail("alert 51 input missing") }
+	check(a51.id == 51 && in51.secure && in51.required && in51.placeholder == "Password", "a51 input mismatch")
+	check(store.alertText == "seed", "queued alertText = \(store.alertText), want seed")
+	store.alertText = "hunter2"
+	store.dismissedAlert()
+	store.finishPendingDismiss(51)
+	check(store.alertText == "", "alertText must clear after implicit dismiss")
+	check(answers.count == 2 && answers[1].0 == 51 && answers[1].1 == -1 && answers[1].2 && answers[1].3 == "hunter2",
+		"implicit dismiss input answer = \(answers)")
+
+	// opDismiss clears alertText without calling onAlertAnswer.
+	store.presentNextAlert()
+	var w52 = Writer()
+	w52.op(.alert, 52); w52.str("Pin"); w52.str(""); w52.u32(1); w52.str("OK"); w52.u8(0)
+	w52.u8(1); w52.str("secret"); w52.str("PIN"); w52.u8(0); w52.u8(1)
+	apply(store, w52.buf)
+	check(store.alertText == "secret", "alert 52 text = \(store.alertText)")
+	var d52 = Writer()
+	d52.op(.dismiss, 52)
+	apply(store, d52.buf)
+	check(store.alert == nil && store.alertText == "", "opDismiss must clear alert and alertText")
+	check(answers.count == 2, "opDismiss must not invoke onAlertAnswer")
+
+	// Truncated input payload must not present a partial alert.
+	let sTrunc = Store()
+	var trunc = Writer()
+	trunc.op(.alert, 53); trunc.str("T"); trunc.str(""); trunc.u32(0)
+	trunc.u8(1); trunc.str("val"); trunc.str("ph"); trunc.u8(1) // missing secure byte
+	apply(sTrunc, trunc.buf)
+	check(sTrunc.alert == nil, "truncated alert input must not present")
 }
 `
 

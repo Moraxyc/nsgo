@@ -116,10 +116,13 @@ func installationFolder(folder, name string) string {
 	}
 	return filepath.Join(folder, name)
 }
-func confirmInstall(shown Manifest, folderName, dir string, w dialogWords) (string, bool, bool, error) {
+func confirmInstall(shown Manifest, folderName, dir string, desktop bool, w dialogWords) (string, bool, bool, error) {
 	d := dialog(shown.Name, w.Install+" "+shown.Name, dir, w)
 	d.button(2, w.Cancel)
 	d.string(92, w.Desktop)
+	if desktop {
+		d.number(20, 8|0x100|w.layoutFlag()) // TDF_VERIFICATION_FLAG_CHECKED
+	}
 	d.button(100, w.Install)
 	d.button(101, w.Browse)
 	d.number(72, 100)

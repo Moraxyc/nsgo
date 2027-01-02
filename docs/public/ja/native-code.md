@@ -14,7 +14,8 @@ order: 58
 | Linux | purego | `nsgo-natives.yaml` に宣言した `.so` | `GtkWidget` |
 | Android | Java クラス経由 | [`android.classes`](building/configuration.md#android-ネイティブクラス) の Java | `View` クラス |
 | Web | `syscall/js`、ページのホストモジュール | ホストモジュールが読み込む JavaScript | DOM 要素 |
-| HarmonyOS、watchOS、ミニプログラム、ターミナル | 純粋な Go のみ | — | — |
+| ターミナル | 純粋な Go | — | `core.TerminalRenderer` |
+| HarmonyOS、watchOS、ミニプログラム | 純粋な Go のみ | — | — |
 
 どれでもできないこと（特殊なマニフェストの項目など）は、アプリを[自分のネイティブプロジェクト](#アプリを包むネイティブプロジェクト)に入れます。
 
@@ -38,7 +39,7 @@ core.Native{
 }
 ```
 
-テキストフィールドなど、独自のコントロールがキーボードフォーカスを受け取るコンポーネントは `core.NativeFocuser` を実装します。`Focusable` を設定すると Tab が要素に届き、`Focus` は `core.NativeFocusForward`、`NativeFocusBackward`、`NativeFocusProgrammatic` のいずれかを受け取り、自分のコントロールにフォーカスしたかを返します。フォーカスがコンポーネントのビューを離れるまで要素は `OnFocus` の状態を保ち、離れると `Blur` が呼ばれます。最初と最後のコントロールは `NativeContext.FocusNext` と `FocusPrevious` でフォーカスを渡します。現在は macOS、Windows、Linux、iOS、Android、Web が対応しています。
+テキストフィールドなど、独自のコントロールがキーボードフォーカスを受け取るコンポーネントは `core.NativeFocuser` を実装します。`Focusable` を設定すると Tab が要素に届き、`Focus` は `core.NativeFocusForward`、`NativeFocusBackward`、`NativeFocusProgrammatic` のいずれかを受け取り、自分のコントロールにフォーカスしたかを返します。フォーカスがコンポーネントのビューを離れるまで要素は `OnFocus` の状態を保ち、離れると `Blur` が呼ばれます。最初と最後のコントロールは `NativeContext.FocusNext` と `FocusPrevious` でフォーカスを渡します。macOS、Windows、Linux、iOS、Android、Web、ターミナルがこれに対応します。tvOS は Tab 順序ではなく UIKit のリモコン向けフォーカスエンジン（`UIFocusSystem`）がフォーカスを移動するため、`NativeFocuser` と `FocusNext`/`FocusPrevious` は動作しません。リモコンで要素自体にフォーカスを当てるには `Focusable` を設定し、コンポーネント自身の UIKit サブビューに直接フォーカスを当てたい場合は設定しないでください。HarmonyOS、watchOS、ミニプログラムはカスタムのネイティブコンポーネントをホストせず、`NativeFocuser` もルーティングしません。
 
 ### ウィンドウのハンドル
 
@@ -173,9 +174,13 @@ android:
 el := js.Global().Get("document").Call("createElement", "input")
 ```
 
-### HarmonyOS、watchOS、ミニプログラム、ターミナル
+### ターミナル
 
-純粋な Go だけです。これらのターゲットはネイティブコンポーネントもライブラリも受け付けません。
+`nsgotui` ビルドタグの下で `nsgo.Component` を使ってターミナルコンポーネントを登録します。コンポーネントに `core.TerminalRenderer` を実装する（または `View` から返す）と、`Set` と `Write` で `*core.TerminalGrid` にセルを描画できます。`nsgo/` 以下の名前は予約されています。`core.NativeFocuser` を実装して `Focusable` を設定すると、Tab フォーカスに参加し `NativeContext.FocusNext` と `FocusPrevious` でフォーカスを渡せます。
+
+### HarmonyOS、watchOS、ミニプログラム
+
+純粋な Go だけです。これらのターゲットはカスタムのネイティブコンポーネントやライブラリを受け付けないため、`core.NativeFocuser` と `NativeContext.FocusNext`/`FocusPrevious` は適用されません（ミニプログラムは `Native.OnError` で `errors.ErrUnsupported` を返し、HarmonyOS のビルド済み ArkTS ホストは組み込みの `core.TabBar` のみを描画します）。
 
 ## アプリを包むネイティブプロジェクト
 

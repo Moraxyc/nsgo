@@ -11,7 +11,7 @@ order: 55
 nsgo dev
 ```
 
-`dev` mem-build dan membuka aplikasi, lalu mem-build ulang dan memulai ulang setiap kali Anda menyimpan. Dalam satu sesi, jendela tetap di tempatnya dan tumpukan navigasi mempertahankan halamannya; `core.DevKeep` mempertahankan state lain di antara restart.
+`dev` mem-build dan membuka aplikasi, lalu mem-build ulang dan memulai ulang setiap kali Anda menyimpan. Dalam satu sesi, jendela mempertahankan ukuran, layar penuh, dan, kecuali di Wayland, tempatnya, dan tumpukan navigasi mempertahankan halamannya; `core.DevKeep` mempertahankan state lain di antara restart.
 
 Jalankan di tempat lain dengan `-target`, dan pilih perangkat dengan `-device`:
 

@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -114,12 +113,19 @@ func main() {
 		t.Fatalf("building host: %v\n%s", err, out)
 	}
 
-	repoLib := func(arch string) string {
-		return filepath.Join(root, "base", "terminal", "internal", "library", "lib", "linux-"+arch, "libghostty-vt.so")
+	library, err := LibraryPath()
+	if err != nil {
+		t.Fatal(err)
 	}
-	otherArch := "arm64"
-	if runtime.GOARCH == "arm64" {
-		otherArch = "amd64"
+	// otherArch is the library under another machine's ELF header, EM_S390, which the loader passes over.
+	otherArch := filepath.Join(t.TempDir(), "libghostty-vt.so")
+	foreign, err := os.ReadFile(library)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign[18] = 22
+	if err := os.WriteFile(otherArch, foreign, 0o755); err != nil {
+		t.Fatal(err)
 	}
 	copyTo := func(t *testing.T, src, dst string) {
 		t.Helper()
@@ -150,7 +156,7 @@ func main() {
 				dir := t.TempDir()
 				exe := filepath.Join(dir, "host")
 				copyTo(t, built, exe)
-				return exe, sonameDir(t, repoLib(runtime.GOARCH))
+				return exe, sonameDir(t, library)
 			},
 			wantLoaded: true,
 		},
@@ -160,7 +166,7 @@ func main() {
 				dir := t.TempDir()
 				exe := filepath.Join(dir, "host")
 				copyTo(t, built, exe)
-				copyTo(t, repoLib(runtime.GOARCH), filepath.Join(dir, "libghostty-vt.so"))
+				copyTo(t, library, filepath.Join(dir, "libghostty-vt.so"))
 				return exe, t.TempDir()
 			},
 			wantLoaded: true,
@@ -181,7 +187,7 @@ func main() {
 				dir := t.TempDir()
 				exe := filepath.Join(dir, "host")
 				copyTo(t, built, exe)
-				return exe, sonameDir(t, repoLib(otherArch))
+				return exe, sonameDir(t, otherArch)
 			},
 			wantLoaded: false,
 		},

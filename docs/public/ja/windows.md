@@ -71,7 +71,7 @@ nsgo.Run(App, nsgo.WindowTitleBar(core.TitleBarHidden, 40))
 desktop.OpenPanel(cx, desktop.PanelOptions{Width: 600, Height: 400, PointerEvents: desktop.WindowPointerPainted}, Pet)
 ```
 
-`Image.HitTestAlpha` は macOS と Windows で画像の透明なピクセルにポインタを通します。ポインタを受け取らないウィンドウには、ショートカットやトレイアイコンなど戻る手段を用意してください。
+`Image` とコントロールのない `Video` の `HitTestAlpha` は、macOS、Windows、Linux で透明なピクセルと、収めた画像の周りの余白にポインタを通します。ポインタを受け取らないウィンドウには、ショートカットやトレイアイコンなど戻る手段を用意してください。
 
 ## 画面収録から外す
 
@@ -149,7 +149,7 @@ warning := core.Text{ContentFunc: func() string {
 - `desktop.CursorPoint` はアプリの外でもポインタの位置を読みます。
 - `desktop.IdleTime` はユーザーが最後にキーボードやマウスに触れてからの時間を返し、`desktop.WatchIdle` はチャットアプリの離席状態のように、離れたときと戻ったときに呼ばれます。
 
-ほとんどの Wayland コンポジタ、スマートフォン、Web では使えません。
+スマートフォンと Web では使えません。ほとんどの Wayland コンポジタでは `desktop.WatchIdle` だけが使えるので、`desktop.CanWatchIdle` と `desktop.CanReadIdleTime` を確かめてください。
 
 ## フルスクリーン
 
@@ -158,3 +158,15 @@ warning := core.Text{ContentFunc: func() string {
 ## ディスプレイ
 
 `cx.Env().Display()` はウィンドウのあるディスプレイを、`cx.Env().Displays()` はすべてのディスプレイを、リフレッシュレートと HDR 対応とともに返します。
+
+GPU ビューは `gpu.ViewProps.ColorSpace` で HDR サーフェスを要求できます。`gpu.ColorSpaceExtendedLinearSRGB` の 1.0 は、Apple プラットフォームでは SDR の白ですが、HDR モードの Windows ディスプレイでは 80 ニトです。そのため、UI の色のように 1.0 を SDR の白とするリニア色には `SurfaceSDRWhiteScale` を掛けます。
+
+```go
+OnFrame: func(f *gpu.Frame) {
+	// The fragment shader multiplies its linear output by this uniform.
+	uniforms.SDRWhite = f.Device().SurfaceSDRWhiteScale()
+	draw(f, uniforms)
+},
+```
+
+この値は SDR の明るさ設定、HDR の切り替え、ディスプレイ間のウィンドウ移動に追従します。そのとき `OnDemand` のビューは 1 フレームを描画します。`OnFrame` を使わずに描画するビューは `OnSDRWhiteScaleChange` で描き直します。ほかの色空間では常に 1 で、HDR が使えないときに戻る sRGB も同じです（`Device.SurfaceColorSpace`）。

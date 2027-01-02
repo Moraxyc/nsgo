@@ -286,6 +286,8 @@ type (
 	Length = driver.Length
 	// LineBreak is where the lines of a text that wraps may break.
 	LineBreak = driver.LineBreak
+	// WritingMode sets how a text's lines run and stack.
+	WritingMode = driver.WritingMode
 	// LineCap ends open strokes.
 	LineCap = driver.LineCap
 	// LineJoin joins stroke segments.
@@ -699,8 +701,8 @@ const (
 	PickCurrent    = driver.PickCurrent
 )
 
-// MaxPicked is the most images, files or folders one PickImages,
-// PickFiles or PickDirectories answers with.
+// MaxPicked is the most images PickImages answers with when
+// PickOptions.Limit is 0. The other pickers have no limit of their own.
 const MaxPicked = driver.MaxPicked
 
 // MaxClipboardImage is the most bytes of a PNG ReadClipboardImage gives.
@@ -1292,6 +1294,11 @@ const (
 	LineBreakAuto     = driver.LineBreakAuto
 	LineBreakSpaces   = driver.LineBreakSpaces
 	LineBreakAnywhere = driver.LineBreakAnywhere
+)
+
+const (
+	WritingModeHorizontal = driver.WritingModeHorizontal
+	WritingModeVerticalRL = driver.WritingModeVerticalRL
 )
 
 const (

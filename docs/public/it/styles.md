@@ -111,4 +111,4 @@ core.HStack(row,
 
 ## Cursori
 
-Lascia stare il puntatore sugli elementi premibili: mantengono la freccia della piattaforma. `Style.Cursor` serve per ciò che la freccia non sa dire, come `core.CursorText` o `core.CursorColResize`. `Style.CursorImage` accetta un'immagine personalizzata su desktop e web.
+Lascia stare il puntatore sugli elementi premibili: mantengono la freccia della piattaforma. `Style.Cursor` serve per ciò che la freccia non sa dire, come `core.CursorText` o `core.CursorColResize`. `Style.CursorImage` accetta un'immagine personalizzata su desktop e web, con `Image2x` e `Image3x` per gli schermi ad alta densità. Un PNG, GIF o WebP animato viene riprodotto finché il puntatore resta sulla vista nell'app attiva.

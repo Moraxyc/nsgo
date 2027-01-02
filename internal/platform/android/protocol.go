@@ -578,6 +578,9 @@ func writeViewPropsWithCurrent(w *writer, p *driver.ViewProps, sendScrollTarget,
 			w.str(a.Label)
 		}
 	}
+	if w.dragFiles {
+		writeDragFiles(w, p)
+	}
 }
 
 // writeDocument writes a custom editor's document after ActiveDescendant and Controls, for a runtime with capAccessibilityDocument: 0 for none, else 1, its text, its selection and its runs, each its document range, its view and its range of that view's text, all in UTF-16 units.
@@ -719,6 +722,8 @@ type writer struct {
 	itemMotion bool
 	// selectionActions is set for a runtime that negotiated featSelectionActions (ViewProps).
 	selectionActions bool
+	// dragFiles is set for a runtime that negotiated featDragFiles (ViewProps).
+	dragFiles bool
 	// menuIcon encodes a menu entry's icon for a runtime that negotiated featMenuIcons, else nil (writeMenuEntries).
 	menuIcon func(driver.MenuIcon) []byte
 	// selectionCount is set for a runtime that negotiated featShownText (ItemSelection).
@@ -847,6 +852,7 @@ func readEnvironmentEighth(r *reader) (driver.Environment, byte) {
 	eighth := readEighthCapabilities(r)
 	env.ClipboardWriteResult = clipboardWriteResultSupported(third, eighth)
 	env.TreeOrder = eighth&capTreeOrder != 0
+	env.SignInWithGoogle = googleSignInSupported(third, eighth)
 	return env, eighth
 }
 
@@ -1102,6 +1108,9 @@ const capTreeOrder = 4
 // capCanvasTextLanguage is the eighth capability byte's bit for a runtime whose CanvasNode, CanvasSplit and CanvasDamage read bit 4 of DrawFillText and DrawStrokeText's flags byte and the trailing language tag, applying it via Paint.setTextLocale (Protocol.CAP_CANVAS_TEXT_LANGUAGE). Older prebuilt runtimes leave it clear so Go omits the language tag and keeps the prior op encoding.
 const capCanvasTextLanguage = 8
 
+// capGoogleSignIn is the eighth capability byte's bit for an embedded runtime with Credential Manager Google ID dependencies on the classpath or an NsgoGoogleSignInBridge registered that reads extGoogleSignIn (Protocol.CAP_GOOGLE_SIGN_IN). Standalone APKs and older prebuilt runtimes leave it clear so Env.CanSignInWithGoogle stays false.
+const capGoogleSignIn = 16
+
 // readEighthCapabilities reads the eighth capability byte appended after the short date pattern; older runtimes stop earlier and read as 0.
 func readEighthCapabilities(r *reader) byte {
 	if len(r.buf) > 0 {
@@ -1113,6 +1122,19 @@ func readEighthCapabilities(r *reader) byte {
 // clipboardWriteResultSupported reports whether a runtime with these third and eighth capability bytes answers extClipboard text writes in msgClipboardReply.
 func clipboardWriteResultSupported(third, eighth byte) bool {
 	return eighth&capClipboardWriteResult != 0 && third&capExtendedMessages != 0
+}
+
+// googleSignInSupported reports whether an embedded runtime with these third and eighth capability bytes handles extGoogleSignIn via Credential Manager or an NsgoGoogleSignInBridge.
+func googleSignInSupported(third, eighth byte) bool {
+	return eighth&capGoogleSignIn != 0 && third&capExtendedMessages != 0
+}
+
+// networkOf reads the network from the environment's second flag byte, or msgNetwork's: bit 8 says it is known, 16 that it is online and 32 expensive.
+func networkOf(bits byte) *driver.Network {
+	if bits&8 == 0 {
+		return nil
+	}
+	return &driver.Network{Online: bits&16 != 0, Expensive: bits&32 != 0}
 }
 
 // notificationImageSupported reports whether a runtime with these third and seventh capability bytes accepts extNotification with icon and image bytes.
@@ -1255,9 +1277,7 @@ func readEnvironmentCapabilities(r *reader) (driver.Environment, byte, byte) {
 	// A camera the app may read frames of: one the device has, and CAMERA in the app's manifest.
 	env.ScanCode = more&2 != 0
 	env.CanRequestReview = more&4 != 0
-	if more&8 != 0 {
-		env.Network = &driver.Network{Online: more&16 != 0, Expensive: more&32 != 0}
-	}
+	env.Network = networkOf(more)
 	// Play Games Services available through the runtime reflection hook.
 	env.CanUseGameServices = more&64 != 0
 	// Google Play Games Services Snapshots client is present and signed in.
@@ -1483,6 +1503,38 @@ func readEvent(r *reader, ids *eventIDs) (uint32, driver.Event, string, uint64) 
 	return from, ev, data, gen
 }
 
+// Keep the original array for plain and scheduled notifications. The options
+// field has the same framing in foreground, image and background delivery.
+func notificationOptionsJSON(n *driver.Notification) string {
+	actions := notificationActionsJSON(n.Actions)
+	if n.Conversation == nil && n.Channel.ID == "" {
+		return actions
+	}
+	if actions == "" {
+		actions = "[]"
+	}
+	var b []byte
+	b = append(b, `{"actions":`...)
+	b = append(b, actions...)
+	if n.Conversation != nil {
+		c := *n.Conversation
+		// Android's MessagingStyle retains the last 25 messages.
+		if len(c.Messages) > 25 {
+			c.Messages = c.Messages[len(c.Messages)-25:]
+		}
+		data, _ := json.Marshal(c)
+		b = append(b, `,"conversation":`...)
+		b = append(b, data...)
+	}
+	if n.Channel.ID != "" {
+		data, _ := json.Marshal(n.Channel)
+		b = append(b, `,"channel":`...)
+		b = append(b, data...)
+	}
+	b = append(b, '}')
+	return string(b)
+}
+
 // readComposition reads the selection and clauses of a composition as ComposingSpans.describe writes them: numbers a space apart, the selection's start and end, -1 for none, then six for each clause.
 func readComposition(ev *driver.Event, detail string) {
 	var n []int
@@ -1632,7 +1684,7 @@ func writeEditing(w *writer, in *driver.InputConfig, sendHighlight bool) {
 	w.byte(byte(in.Submit()))
 	w.byte(byte(in.ReturnKey))
 	w.byte(byte(in.AutoCapitalize))
-	w.flags(in.NoAutoCorrect, in.HideCaret, in.HideIndicator)
+	w.flags(in.NoAutoCorrect, in.HideCaret, in.HideIndicator, in.ReportTextCommands)
 	hint, ok := autofillHints[in.AutoComplete]
 	if !ok {
 		hint = "-"
@@ -1730,6 +1782,14 @@ func readPaste(text, data string) *driver.PasteEvent {
 	return p
 }
 
+// pickerLimit is the limit word Java reads for a pick of at most limit, 0 for no limit, which Java, whose limits start at 1, knows as its largest int.
+func pickerLimit(limit int) uint32 {
+	if limit <= 0 {
+		return math.MaxInt32
+	}
+	return uint32(min(limit, math.MaxInt32))
+}
+
 // readPicked reads the files an EventPick carries in its data, one per
 // line: the name, the MIME type, the width, the height, the time it was
 // last changed in milliseconds and the bytes: "file:" and the path of the
@@ -1786,6 +1846,15 @@ func readDropped(data, cacheDir string) []string {
 		}
 	}
 	return uris
+}
+
+// readOpened reads the path of the copy Java made of a document another app
+// opened, none for one outside <cacheDir>/nsgo-files/open*.
+func readOpened(data, cacheDir string) []string {
+	if p, ok := copiedPath(cacheDir, "open", data); ok {
+		return []string{p}
+	}
+	return nil
 }
 
 // pickedCachePath verifies that p names a file directly inside Java's pick
@@ -1933,12 +2002,15 @@ func writeTextPrepare(w *writer, t *driver.AttributedText, surface uint32) {
 		sp := &t.Spans[i]
 		w.flags(sp.Hidden, sp.LinkOnly())
 	}
-	// A first-line indent and then where lines break follow them only when the text has either, so a runtime that predates them reads every other text unchanged.
-	if t.Style.Indent > 0 || t.Style.LineBreak != 0 {
+	// A first-line indent, where lines break, and writing mode follow only when needed, so a runtime that predates them reads every other text unchanged.
+	if t.Style.Indent > 0 || t.Style.LineBreak != 0 || t.Style.WritingMode != 0 {
 		w.points(max(t.Style.Indent, 0))
 	}
-	if t.Style.LineBreak != 0 {
+	if t.Style.LineBreak != 0 || t.Style.WritingMode != 0 {
 		w.byte(byte(t.Style.LineBreak))
+	}
+	if t.Style.WritingMode != 0 {
+		w.byte(byte(t.Style.WritingMode))
 	}
 	// The surface ID comes after everything else, which a runtime that predates it never reads; the base style's flag says it is there.
 	w.u32(surface)

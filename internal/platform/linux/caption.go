@@ -108,7 +108,8 @@ func (w *window) captionPlacement() caption.Placement {
 }
 
 // captionPalette resolves the caption buttons' colors from GTK's active theme
-// for w.win, falling back to Adwaita light/dark colors when unavailable.
+// for w.win where they read on the appearance the app shows, else Adwaita's
+// light or dark colors.
 func (w *window) captionPalette() captionPalette {
 	bindCaptionTheme()
 	var lookup func(string) (driver.Color, bool)
@@ -204,7 +205,7 @@ func (w *window) setTitlebar(titlebar uintptr) {
 // unrealize drops the GtkWindow's GdkSurface, which GTK makes anew as the window next shows; the toplevel's state is watched again as it maps (rewatchToplevel).
 func (w *window) unrealize() {
 	w.limits.rewatchState = w.watchedRoot != 0
-	w.limits.native = 0
+	w.limits.native, w.input.watched = 0, 0
 	gtkWidgetUnrealize(w.win)
 }
 

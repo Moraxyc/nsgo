@@ -123,7 +123,8 @@ build:
 # apple: { orientations: [portrait, landscape_left] }  # 全屏 App 在 iPad 上支援的方向
 # apple: { multiple_scenes: true }  # 允許在 iPad 上開啟 App 的多個視窗，每個視窗顯示主檢視並有各自的狀態
 # apple: { info: { UIBackgroundModes: [audio] } }  # iOS 畫中畫的後臺播放模式
-# android: { permissions: [REQUEST_INSTALL_PACKAGES] }  # 執行時所需之外的清單許可權
+# android: { permissions: [CAMERA] }  # 執行時所需之外的清單許可權
+# android: { direct_permissions: [REQUEST_INSTALL_PACKAGES] }  # 商店版（-channel store）以外的建置才申請的許可權
 # android: { recording: true }  # microphone.RecordWAV 錄音所用的麥克風服務，連同 RECORD_AUDIO、前臺服務許可權和 POST_NOTIFICATIONS；從 Android 13 起 RecordWAV 會一併申請後者以顯示錄音通知，使用者拒絕時照常錄音
 # android: { background_downloads: true }  # cx.Download 使用的 dataSync 前臺服務
 # android: { data_sync: true }  # mobile.StartDataSync 使用的通用 dataSync 前臺服務

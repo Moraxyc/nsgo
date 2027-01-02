@@ -37,6 +37,7 @@ import (
 	"github.com/nsgo-dev/nsgo/internal/driver"
 	"github.com/nsgo-dev/nsgo/internal/platform/field"
 	"github.com/nsgo-dev/nsgo/internal/platform/scrollbar"
+	"github.com/nsgo-dev/nsgo/internal/platform/viewtree"
 )
 
 var (
@@ -1245,6 +1246,9 @@ func (in *textInput) focusable() bool { return !in.config.Disabled && !in.v.dele
 // tabTo focuses in, reached with Tab: as in Windows' dialogs, its text
 // is selected.
 func (w *window) tabTo(in *textInput) {
+	if wh := webViews.Load(); wh != nil {
+		wh.blurFocused(w)
+	}
 	w.setFocus(in)
 	if in.focused {
 		in.selectAll()
@@ -1261,7 +1265,13 @@ func (w *window) tab(back bool) bool {
 	if back {
 		dir = driver.NativeFocusBackward
 	}
-	return w.tabFrom(w.focusedView(), back, dir)
+	cur := w.focusedView()
+	if cur == nil {
+		if wv := w.focusedWeb(); wv != nil {
+			cur = wv.v
+		}
+	}
+	return w.tabFrom(cur, back, dir)
 }
 
 // tabFrom is tab from cur, a component's view handing the focus on
@@ -1296,19 +1306,13 @@ func (w *window) tabFrom(cur *view, back bool, dir driver.NativeFocusDirection) 
 			scope = found
 		}
 	}
-	var stops []*view
-	from := -1 // the stops before start's place
+	var raw []*view
 	var collect func(v *view)
 	collect = func(v *view) {
 		if v.viewStyle().Hidden || (v != scope && v.kind == driver.KindModal) {
 			return
 		}
-		if w.focusableIn(v, modalScope) {
-			stops = append(stops, v)
-		}
-		if v == start {
-			from = len(stops)
-		}
+		raw = append(raw, v)
 		for _, c := range v.treeChildren() {
 			collect(c)
 		}
@@ -1322,7 +1326,25 @@ func (w *window) tabFrom(cur *view, back bool, dir driver.NativeFocusDirection) 
 			}
 		}
 	}
+	ordered := viewtree.TabOrder(raw,
+		func(v *view) driver.NodeID { return v.id },
+		func(v *view) *view { return v.parent },
+		func(v *view) driver.NodeID { return v.viewProps().TabAfter },
+	)
+	var stops []*view
+	from := -1 // the stops before start's place
+	for _, v := range ordered {
+		if w.focusableIn(v, modalScope) {
+			stops = append(stops, v)
+		}
+		if v == start {
+			from = len(stops)
+		}
+	}
 	if len(stops) == 0 {
+		if cur != nil && cur.web != nil && cur.web.focused {
+			cur.web.focusWindow()
+		}
 		return scope != modalScope
 	}
 	next := 0
@@ -1342,11 +1364,25 @@ func (w *window) tabFrom(cur *view, back bool, dir driver.NativeFocusDirection) 
 			next = from % len(stops)
 		}
 	}
-	if in := stops[next].field; in != nil {
+	target := stops[next]
+	if target.web != nil && dir != driver.NativeFocusProgrammatic {
+		if w.tabWebVisited[target] {
+			if cur != nil && cur.web != nil && cur.web.focused {
+				cur.web.focusWindow()
+			}
+			return true
+		}
+		if w.tabWebVisited == nil {
+			w.tabWebVisited = map[*view]bool{}
+			defer func() { w.tabWebVisited = nil }()
+		}
+		w.tabWebVisited[target] = true
+	}
+	if in := target.field; in != nil {
 		w.tabTo(in)
 	} else {
 		w.focusDir = dir
-		w.focusView(stops[next])
+		w.focusView(target)
 		w.focusDir = driver.NativeFocusProgrammatic
 	}
 	return true
@@ -1430,32 +1466,40 @@ func revealAxis(offset, length, from, size driver.Points) driver.Points {
 	return offset
 }
 
+// hideBlurredPanel hides a HideOnBlur panel that lost the focus, marks the tray icon that showed it and tells the app.
+func (w *window) hideBlurredPanel() {
+	w.cancelPanelFrame()
+	w.visible = false
+	showWindow.Call(w.hwnd, swHide)
+	tray := w.blurTray
+	if tray == 0 {
+		tray = w.anchor
+	}
+	w.blurTray = 0
+	if w.hostWindow != nil && tray != 0 {
+		w.hostWindow.panelBlurred(tray)
+	}
+	if w.engine != nil {
+		w.engine.Dispatch(driver.Event{Kind: driver.EventWindowHidden})
+	}
+}
+
 // windowFocus follows the window getting or losing the keyboard: the focused field keeps the focus, without a caret while the window is inactive, and the keys held come up, as their ups go elsewhere now (including into a page's WebView2, which takes the native focus from the window).
-func (w *window) windowFocus(focused bool) {
+func (w *window) windowFocus(focused bool) { w.focusChanged(focused, false) }
+
+// focusChanged is windowFocus, leaving the mouse buttons held down with keepButtons.
+func (w *window) focusChanged(focused, keepButtons bool) {
 	w.inactive = !focused
 	if !focused {
 		w.releaseKeys()
-		if !hasActiveWinValueDrag() {
+		if !keepButtons && !hasActiveWinValueDrag() {
 			w.releaseMouseButtons()
 		}
 	}
 	if focused {
 		w.focused = true
 	} else if w.kind == driver.SurfacePanel && w.hideOnBlur && w.visible && w.focused {
-		w.cancelPanelFrame()
-		w.visible = false
-		showWindow.Call(w.hwnd, swHide)
-		tray := w.blurTray
-		if tray == 0 {
-			tray = w.anchor
-		}
-		w.blurTray = 0
-		if w.hostWindow != nil && tray != 0 {
-			w.hostWindow.panelBlurred(tray)
-		}
-		if w.engine != nil {
-			w.engine.Dispatch(driver.Event{Kind: driver.EventWindowHidden})
-		}
+		w.hideBlurredPanel()
 	}
 	if focused {
 		if !w.updateIME() && w.imeState.enabled {
@@ -2547,7 +2591,20 @@ func (w *window) fieldChar(unit uint16) {
 // fieldKey handles a key down for the focused field, reporting whether it
 // did; the modifiers are read from the keyboard's state.
 func (w *window) fieldKey(vk uintptr) bool {
-	return w.editKey(vk, keyDown(vkControl), keyDown(vkShift), keyDown(vkMenu))
+	return w.fieldKeyWith(vk, keyDown(vkControl), keyDown(vkShift), keyDown(vkMenu))
+}
+
+// fieldKeyWith handles a keyboard key down for the focused field with explicit
+// modifiers: inputs with ReportTextCommands dispatch standard Windows field
+// commands via EventTextCommand instead of mutating their own buffer.
+func (w *window) fieldKeyWith(vk uintptr, ctrl, shift, alt bool) bool {
+	if in := w.focusedField(); in != nil {
+		if cmd := resolveWindowsTextCommand(in.config, in.isComposing() || in.model.composition != nil, vk, ctrl, shift, alt); cmd != "" {
+			in.fs.Dispatch(driver.Event{Kind: driver.EventTextCommand, ID: in.fs.ID, Text: cmd})
+			return true
+		}
+	}
+	return w.editKey(vk, ctrl, shift, alt)
 }
 
 // editKey is fieldKey with the modifiers given: the menu's and the

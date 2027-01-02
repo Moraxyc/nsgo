@@ -16,21 +16,32 @@ import (
 
 // handOn hands the native views of old, a region's children before it ran
 // again, on to what took their places among its children now. The caller
-// discards old.
-func (t *Tree) handOn(region *node, old []*node) {
+// discards old, then installs any returned focusStart so Tab goes on from
+// the removed view's place among the kept views.
+func (t *Tree) handOn(region *node, old []*node) (place focusStart, setPlace, started bool) {
 	if len(old) == 0 || len(region.children) == 0 {
-		return
+		return focusStart{}, false, false
 	}
 	var pairs [][2]*node
 	pairs = t.matchViews(pairs, appendHandOnViews(nil, old), appendHandOnViews(nil, region.children), true)
 	if len(pairs) == 0 {
-		return
+		return focusStart{}, false, false
 	}
 	handed := make(map[*node]*node, len(pairs))
 	for _, p := range pairs {
 		handed[p[0]] = p[1]
 	}
 	keepFocus := t.focus == nil || handed[t.focus] != nil || !inOldRegion(old, t.focus)
+	if !keepFocus {
+		rect := t.surfaceBoundsUncached(t.focus)
+		if s := t.handOnPlace(region, old, handed, t.focus, rect); s.parent != nil {
+			place, setPlace, started = s, true, true
+		}
+	} else if t.focusStart.parent != nil {
+		if s, ok := t.handOnFocusStart(region, old, handed, t.focusStart); ok {
+			place, setPlace = s, true
+		}
+	}
 	for _, p := range pairs {
 		t.takeView(p[0], p[1], keepFocus)
 	}
@@ -49,6 +60,7 @@ func (t *Tree) handOn(region *node, old []*node) {
 			sp.sent.children[i] = n
 		}
 	}
+	return place, setPlace, started
 }
 
 // matchViews pairs the views of old with those of now that take their
@@ -98,19 +110,154 @@ func (t *Tree) matchViews(pairs [][2]*node, old, now []*node, certain bool) [][2
 		if !pairCertain && t.itemBound(o, n) {
 			continue
 		}
+		// A focused view only hands on to a view that takes focus; otherwise
+		// it leaves the tree so OnBlur runs and Tab goes on from its place.
+		if t.holdsFocus(o) && !isNodeFocusStop(n) {
+			continue
+		}
 		pairs = append(pairs, [2]*node{o, n})
 		pairs = t.matchViews(pairs, appendHandOnViews(nil, o.children), appendHandOnViews(nil, n.children), pairCertain)
 	}
 	return pairs
 }
 
-// itemBound reports whether the pair carries state that belongs to the
-// item: the focus or an uncontrolled input's text.
-func (t *Tree) itemBound(o, n *node) bool {
+// holdsFocus reports whether o holds focus state that belongs to the view.
+func (t *Tree) holdsFocus(o *node) bool {
 	if o == t.focus || o == t.blurredHidden || o == t.focusVisibleOn {
 		return true
 	}
+	if page := t.coveredPage(o); page != nil && page.screen.focus == o {
+		return true
+	}
+	return false
+}
+
+// itemBound reports whether the pair carries state that belongs to the
+// item: the focus or an uncontrolled input's text.
+func (t *Tree) itemBound(o, n *node) bool {
+	if t.holdsFocus(o) {
+		return true
+	}
 	return o.input != nil && o.input.valueFn == nil || n.input != nil && n.input.valueFn == nil
+}
+
+// handOnPlace maps the place of n (inside old, before discard) onto the new
+// tree using handed. rect is in surface coordinates.
+func (t *Tree) handOnPlace(region *node, old []*node, handed map[*node]*node, n *node, rect Bounds) focusStart {
+	for child := n; child != nil; child = child.parent {
+		if h := child.hoist; h != nil && h.host != nil {
+			host := h.host
+			if host.deleted {
+				return focusStart{}
+			}
+			s := focusStart{parent: host, hosted: true, rect: rect}
+			if np, ok := handed[host]; ok {
+				s.parent = np
+			}
+			for i := slices.Index(host.hosted, child) - 1; i >= 0; i-- {
+				if !host.hosted[i].deleted && !inOldRegion(old, host.hosted[i]) {
+					s.after = host.hosted[i]
+					break
+				}
+			}
+			s.rect.Origin = minus(s.rect.Origin, t.placeOrigin(host))
+			return s
+		}
+		p := child.parent
+		if p == nil || p.deleted {
+			return focusStart{}
+		}
+		siblings := p.childrenInTree()
+		if p == region {
+			siblings = old
+		}
+		if idx := slices.Index(siblings, child); idx > 0 {
+			for i := idx - 1; i >= 0; i-- {
+				if vOld, vNew := lastHandedIn(siblings[i], handed); vNew != nil {
+					s := focusStart{parent: vNew.parent, after: vNew, rect: rect}
+					s.rect.Origin = minus(s.rect.Origin, t.placeOrigin(vOld.parent))
+					return s
+				}
+			}
+		}
+		if np, ok := handed[p]; ok {
+			s := focusStart{parent: np, rect: rect}
+			s.rect.Origin = minus(s.rect.Origin, t.placeOrigin(p))
+			return s
+		}
+		if p == region {
+			s := focusStart{parent: region, rect: rect}
+			s.rect.Origin = minus(s.rect.Origin, t.placeOrigin(region))
+			return s
+		}
+	}
+	return focusStart{}
+}
+
+// handOnFocusStart maps an existing focusStart inside old (or after one of
+// old in region) onto the kept views in handed.
+func (t *Tree) handOnFocusStart(region *node, old []*node, handed map[*node]*node, s focusStart) (focusStart, bool) {
+	if s.parent == region && s.after != nil {
+		if idx := slices.Index(old, s.after); idx >= 0 {
+			for i := idx; i >= 0; i-- {
+				if _, vNew := lastHandedIn(old[i], handed); vNew != nil {
+					return focusStart{parent: vNew.parent, after: vNew, rect: s.rect}, true
+				}
+			}
+			return focusStart{parent: region, rect: s.rect}, true
+		}
+		return focusStart{}, false
+	}
+	if !inOldRegion(old, s.parent) {
+		return focusStart{}, false
+	}
+	rect := s.rect
+	origin := t.placeOrigin(s.parent)
+	rect.Origin = Point{X: rect.Origin.X + origin.X, Y: rect.Origin.Y + origin.Y}
+	if s.list == nil {
+		if !s.hosted && s.after != nil {
+			siblings := s.parent.childrenInTree()
+			if idx := slices.Index(siblings, s.after); idx >= 0 {
+				for i := idx; i >= 0; i-- {
+					if vOld, vNew := lastHandedIn(siblings[i], handed); vNew != nil {
+						next := focusStart{parent: vNew.parent, after: vNew, rect: rect}
+						next.rect.Origin = minus(next.rect.Origin, t.placeOrigin(vOld.parent))
+						return next, true
+					}
+				}
+			}
+		}
+		if np, ok := handed[s.parent]; ok {
+			next := focusStart{parent: np, hosted: s.hosted, rect: rect}
+			next.rect.Origin = minus(next.rect.Origin, t.placeOrigin(s.parent))
+			return next, true
+		}
+	}
+	next := t.handOnPlace(region, old, handed, s.parent, rect)
+	return next, next.parent != nil
+}
+
+// lastHandedIn returns the last non-hoisted view in n (in tree order) that
+// handed on to a node in the new tree, with its counterpart.
+func lastHandedIn(n *node, handed map[*node]*node) (o, nw *node) {
+	if n.hoist != nil {
+		return nil, nil
+	}
+	if n.kind != 0 {
+		if nw := handed[n]; nw != nil {
+			return n, nw
+		}
+		return nil, nil
+	}
+	if n.place != nil || n.held != nil {
+		return nil, nil
+	}
+	for _, c := range slices.Backward(n.childrenInTree()) {
+		if o, nw := lastHandedIn(c, handed); nw != nil {
+			return o, nw
+		}
+	}
+	return nil, nil
 }
 
 // inOldRegion reports whether n is one of old or inside one.
@@ -328,7 +475,7 @@ func (t *Tree) reportHandedOnScroll(n *node) {
 // for it, and the text the user typed into an uncontrolled field, which
 // the view keeps with its selection. A controlled field shows its value.
 func (t *Tree) takeInput(n *node, oi, ni *inputNode) {
-	ni.sent, ni.shown, ni.count, ni.edits, ni.rebased = oi.sent, oi.shown, oi.count, oi.edits, oi.rebased
+	ni.sent, ni.shown, ni.count, ni.edits, ni.composing, ni.composed = oi.sent, oi.shown, oi.count, oi.edits, oi.composing, oi.composed
 	if ni.valueFn == nil {
 		ni.value = oi.value
 	}

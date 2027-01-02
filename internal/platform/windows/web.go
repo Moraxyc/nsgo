@@ -17,8 +17,9 @@ package windows
 // through SendPointerInput. The page's cursor comes back through
 // CursorChanged. A press on the page gives it the keyboard focus
 // (MoveFocus: WebView2 then takes keys and the IME itself, and the focused
-// field blurs, as NSH's text_input::blur_all); a press elsewhere, Tab out of the page (MoveFocusRequested)
-// and hiding the page give it back to the window. The page is rasterized
+// field blurs, as NSH's text_input::blur_all); Tab enters the page with
+// MoveFocus(next/previous), and a press elsewhere, Tab out of the page
+// (MoveFocusRequested) and hiding the page give focus back to the window. The page is rasterized
 // at the window's scale; its bounds are where its view is in window
 // pixels, which WebView2 places pop-ups and the IME's candidates from.
 //
@@ -878,8 +879,7 @@ func (wv *webView) listenInput() {
 		if wv.closed || wv.controller != controller {
 			return
 		}
-		wv.focusWindow()
-		(*comObject)(args).call(moveFocusPutHandled, 1)
+		wv.moveFocusRequested((*comObject)(args))
 	}))
 	// WebView2 takes the keys in its own windows, which the window's message loop never sees. Its accelerator event, raised before the page gets a key with Control or Alt held or one that types no character, lets the keymap and the application menu take those as they take the window's own keys, by the page's focus.
 	controller.subscribe(controllerAddAcceleratorKeyPressed, newHandler(&iidAcceleratorKeyPressed, func(_ uintptr, args unsafe.Pointer) {
@@ -1884,11 +1884,62 @@ func (wv *webView) moved() {
 	}
 }
 
-// takeFocus gives the page the keyboard focus.
-func (wv *webView) takeFocus() {
+// focusable reports whether wv can take keyboard focus into its page.
+func (wv *webView) focusable() bool {
+	return wv != nil && !wv.closed && !wv.failed && !wv.needsRemake && wv.controller != nil &&
+		(wv.v == nil || !wv.v.viewProps().NoFocus)
+}
+
+// webMoveFocusReason maps NSGo's focus entry direction to WebView2's COREWEBVIEW2_MOVE_FOCUS_REASON.
+func webMoveFocusReason(dir driver.NativeFocusDirection) uintptr {
+	switch dir {
+	case driver.NativeFocusForward:
+		return webMoveFocusNext
+	case driver.NativeFocusBackward:
+		return webMoveFocusPrevious
+	default:
+		return webMoveFocusProgrammatic
+	}
+}
+
+// takeFocus gives the page the keyboard focus programmatically.
+func (wv *webView) takeFocus() { wv.takeFocusWith(driver.NativeFocusProgrammatic) }
+
+// takeFocusWith gives the page the keyboard focus with dir (programmatic, Tab forward or Shift+Tab backward).
+func (wv *webView) takeFocusWith(dir driver.NativeFocusDirection) {
 	if wv.controller != nil {
-		const programmatic = 0
-		wv.controller.call(controllerMoveFocus, programmatic)
+		wv.controller.call(controllerMoveFocus, webMoveFocusReason(dir))
+	}
+}
+
+// moveFocusRequested handles WebView2's MoveFocusRequested when Tab or Shift+Tab leaves the page, returning focus to the window and advancing to the adjacent Tab stop.
+func (wv *webView) moveFocusRequested(args *comObject) {
+	if wv.closed || args == nil {
+		return
+	}
+	var reason int32
+	hasReason := !failed(args.call(moveFocusGetReason, uintptr(unsafe.Pointer(&reason))))
+	args.call(moveFocusPutHandled, 1)
+	if !hasReason || wv.w.alert != nil || wv.w.fullscreenVideo != nil || wv.w.scanner != nil {
+		wv.focusWindow()
+		return
+	}
+	var back bool
+	var dir driver.NativeFocusDirection
+	switch reason {
+	case webMoveFocusNext:
+		back, dir = false, driver.NativeFocusForward
+	case webMoveFocusPrevious:
+		back, dir = true, driver.NativeFocusBackward
+	default:
+		wv.focusWindow()
+		return
+	}
+	if wv.w.engine != nil {
+		wv.w.engine.InputModality(driver.ModalityKeyboard)
+	}
+	if !wv.w.tabFrom(wv.v, back, dir) && wv.focused {
+		wv.focusWindow()
 	}
 }
 

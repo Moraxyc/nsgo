@@ -19,6 +19,7 @@ import android.text.StaticLayout;
 import android.text.TextPaint;
 import android.text.TextUtils;
 import android.text.format.DateUtils;
+import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
 
@@ -26,6 +27,8 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.text.DateFormat;
 import java.util.ArrayList;
 import java.util.Date;
@@ -34,12 +37,13 @@ import java.util.Locale;
 
 /** Lays out the same JSON nodes WidgetKit reads, then draws a bounded bitmap for RemoteViews. */
 final class WidgetRenderer {
+    /** What a tap inside bounds does: open url, or run a widget.Button's action when it has one. */
     static final class Link {
-        final RectF bounds; final String url, label;
-        Link(RectF bounds, String url, String label) { this.bounds = bounds; this.url = url; this.label = label; }
+        final RectF bounds; final String url, action, label;
+        Link(RectF bounds, String url, String action, String label) { this.bounds = bounds; this.url = url; this.action = action; this.label = label; }
     }
     static final class Timer {
-        RectF bounds; long date; float size; int color, gravity;
+        RectF bounds; long date; float size; int color, gravity; String layout, features;
     }
     static final class Result {
         Bitmap bitmap;
@@ -53,7 +57,8 @@ final class WidgetRenderer {
         final ArrayList<Box> children = new ArrayList<>();
         float width, height;
         Box(JSONObject node) { this.node = node; }
-        String type() { return node.optString("t", ""); }
+        /** The node's type; a button lays out its children as a column does. */
+        String type() { String t = node.optString("t", ""); return "button".equals(t) ? "column" : t; }
         boolean flexible(boolean horizontal) {
             return "spacer".equals(type()) || node.optDouble(horizontal ? "width" : "height", 0) <= 0 && node.optBoolean(horizontal ? "fillW" : "fillH");
         }
@@ -65,6 +70,7 @@ final class WidgetRenderer {
     private final long now;
     private final float fontScale, maximumWidth, maximumHeight;
     private final HashMap<String, Bitmap> images = new HashMap<>();
+    private final HashMap<String, WidgetSymbol> drawings = new HashMap<>();
     private final StringBuilder description = new StringBuilder();
     private final Result result = new Result();
     private Canvas canvas;
@@ -118,7 +124,15 @@ final class WidgetRenderer {
         if (children != null) for (int i = 0; i < Math.min(children.length(), 4096); i++) box.children.add(measure(children.optJSONObject(i), availableW, availableH, depth + 1));
         float w = 0, h = 0;
         switch (box.type()) {
-            case "text": case "date": case "symbol": {
+            case "symbol":
+                // A drawn symbol is as high as its font, as core.Icon is, and one without artwork keeps that space.
+                if (drawing(node) != null || text(node).isEmpty()) {
+                    float[] size = symbolSize(node, availableW, availableH);
+                    w = size[0]; h = size[1];
+                    break;
+                }
+                // Else its character, as text.
+            case "text": case "date": {
                 TextPaint paint = textPaint(node, dark ? Color.WHITE : Color.BLACK);
                 String text = text(node);
                 w = Math.min(availableW, Math.max(1, (float) Math.ceil(Layout.getDesiredWidth(text, paint))));
@@ -138,7 +152,7 @@ final class WidgetRenderer {
             case "progress": w = Math.min(120, availableW); h = 4; break;
             case "gauge": w = h = Math.min(44, Math.min(availableW, availableH)); break;
             case "divider": w = availableW; h = 1; break;
-            case "row": case "column": case "stack": case "button": {
+            case "row": case "column": case "stack": {
                 boolean row = "row".equals(box.type()), column = "column".equals(box.type());
                 float gap = (float) node.optDouble("gap", 0);
                 for (Box child : box.children) {
@@ -163,17 +177,16 @@ final class WidgetRenderer {
         float radius = Math.max(0, (float) n.optDouble("radius", 0));
         canvas.save();
         RectF bounds = new RectF(x, y, x + width, y + height);
-        String link = n.optString("link", "");
-        if (!link.isEmpty() && result.links.size() < 64) {
-            RectF visible = new RectF(bounds);
-            if (visible.intersect(0, 0, maximumWidth, maximumHeight)) result.links.add(new Link(visible, link, collectText(n).isEmpty() ? link : collectText(n)));
-        }
+        // Later regions lie over earlier ones, so the innermost takes the tap, and a button's press goes before a link of its own.
+        addLink(n, bounds, n.optString("link", ""), "");
+        addLink(n, bounds, "", n.optString("action", ""));
         if (radius > 0) { Path clip = new Path(); clip.addRoundRect(bounds, radius, radius, Path.Direction.CW); canvas.clipPath(clip); }
         if (n.optJSONObject("bg") != null) { Paint fill = paint(color(n.optJSONObject("bg"), Color.TRANSPARENT)); canvas.drawRoundRect(bounds, radius, radius, fill); }
         float[] p = padding(n);
         float left = x + p[3], top = y + p[0], w = Math.max(0, width - p[1] - p[3]), h = Math.max(0, height - p[0] - p[2]);
         switch (box.type()) {
-            case "text": case "date": case "symbol": drawText(n, left, top, w, h, color); break;
+            case "symbol": if (drawing(n) != null) { drawSymbol(n, left, top, w, h, color); break; }
+            case "text": case "date": drawText(n, left, top, w, h, color); break;
             case "image": drawImage(n, left, top, w, h); break;
             case "rectangle": canvas.drawRoundRect(bounds, radius, radius, paint(color)); break;
             case "divider": canvas.drawRect(left, top + h / 2, left + w, top + h / 2 + 1, paint(withAlpha(color, 0.25f))); break;
@@ -193,6 +206,14 @@ final class WidgetRenderer {
             default: drawChildren(box, left, top, w, h, color);
         }
         canvas.restore();
+    }
+
+    private void addLink(JSONObject n, RectF bounds, String url, String action) {
+        if (url.isEmpty() && action.isEmpty() || result.links.size() >= 64) return;
+        RectF visible = new RectF(bounds);
+        if (!visible.intersect(0, 0, maximumWidth, maximumHeight)) return;
+        String label = collectText(n);
+        result.links.add(new Link(visible, url, action, !label.isEmpty() ? label : url.isEmpty() ? action : url));
     }
 
     private void drawChildren(Box parent, float x, float y, float width, float height, int color) {
@@ -244,17 +265,18 @@ final class WidgetRenderer {
     }
     private static int channel(double value) { return (int) Math.round(Math.max(0, Math.min(1, value)) * 255); }
 
+    private static String design(JSONObject font) { return font == null ? "" : font.optString("design", ""); }
+    private static int weight(JSONObject font) { return font == null ? 400 : font.optInt("weight", "headline".equals(font.optString("style")) ? 600 : 400); }
+    private static boolean italic(JSONObject font) { return font != null && font.optBoolean("italic"); }
+
     private TextPaint textPaint(JSONObject n, int color) {
         JSONObject font = n.optJSONObject("font");
         TextPaint paint = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
         float size = 17;
-        String design = "", style = "";
-        int weight = 400; boolean italic = false;
         if (font != null) {
-            style = font.optString("style", ""); design = font.optString("design", ""); weight = font.optInt("weight", 400); italic = font.optBoolean("italic");
-            switch (style) {
+            switch (font.optString("style", "")) {
                 case "largeTitle": size = 34; break; case "title": size = 28; break; case "title2": size = 22; break;
-                case "title3": size = 20; break; case "headline": weight = font.optInt("weight", 600); break;
+                case "title3": size = 20; break;
                 case "subheadline": size = 15; break; case "callout": size = 16; break; case "footnote": size = 13; break;
                 case "caption": size = 12; break; case "caption2": size = 11; break;
             }
@@ -263,8 +285,7 @@ final class WidgetRenderer {
             if (font.optBoolean("smallCaps")) features += features.isEmpty() ? "smcp" : ",smcp";
             if (!features.isEmpty()) paint.setFontFeatureSettings(features);
         } else size *= fontScale;
-        String family = "serif".equals(design) ? "serif" : "monospaced".equals(design) ? "monospace" : "rounded".equals(design) ? "sans-serif-rounded" : "sans-serif";
-        paint.setTypeface(Typeface.create(Typeface.create(family, Typeface.NORMAL), Math.max(100, Math.min(weight, 900)), italic));
+        paint.setTypeface(Typeface.create(Typeface.create(WidgetFont.family(design(font)), Typeface.NORMAL), Math.max(100, Math.min(weight(font), 900)), italic(font)));
         paint.setTextSize(Math.max(1, Math.min(size, 512))); paint.setColor(color);
         return paint;
     }
@@ -285,10 +306,14 @@ final class WidgetRenderer {
         if (width <= 0 || height <= 0) return;
         TextPaint paint = textPaint(n, color);
         String text = text(n);
+        if (text.isEmpty()) return;
         if (description.length() > 0) description.append(", "); description.append(text);
         if ("date".equals(n.optString("t")) && "timer".equals(n.optString("dateStyle")) && result.timers.size() < 16) {
             Timer timer = new Timer(); timer.bounds = new RectF(x, y, x + width, y + height); timer.date = (long) (n.optDouble("date", 0) * 1000);
             timer.size = paint.getTextSize(); timer.color = color;
+            JSONObject font = n.optJSONObject("font");
+            timer.layout = WidgetFont.timerLayout(design(font), weight(font), italic(font));
+            timer.features = paint.getFontFeatureSettings();
             timer.gravity = "end".equals(n.optString("textAlign")) ? Gravity.END : "center".equals(n.optString("textAlign")) ? Gravity.CENTER_HORIZONTAL : Gravity.START;
             result.timers.add(timer);
             return;
@@ -298,7 +323,7 @@ final class WidgetRenderer {
     }
 
     private String text(JSONObject n) {
-        if ("symbol".equals(n.optString("t"))) return symbol(n.optString("symbol", ""));
+        if ("symbol".equals(n.optString("t"))) return WidgetSymbol.glyph(n.optString("symbol", ""));
         if (!"date".equals(n.optString("t"))) return n.optString("text", "");
         long date = (long) (n.optDouble("date", 0) * 1000);
         String style = n.optString("dateStyle", "time");
@@ -327,15 +352,37 @@ final class WidgetRenderer {
         if (result.nextRefresh == 0 || date < result.nextRefresh) result.nextRefresh = date;
     }
 
-    private static String symbol(String name) {
-        switch (name) {
-            case "number": return "#"; case "plus": return "+"; case "minus": return "−";
-            case "checkmark": return "✓"; case "xmark": return "×"; case "star": return "☆"; case "star.fill": return "★";
-            case "heart": return "♡"; case "heart.fill": return "♥"; case "circle": return "○"; case "circle.fill": return "●";
-            case "square": return "□"; case "square.fill": return "■"; case "chevron.left": return "‹"; case "chevron.right": return "›";
-            case "arrow.left": return "←"; case "arrow.right": return "→"; case "arrow.up": return "↑"; case "arrow.down": return "↓";
-            default: return "";
-        }
+    /** A symbol's size in the space it has: as high as its font and as wide as its drawing makes it, or square without one. */
+    private float[] symbolSize(JSONObject n, float width, float height) {
+        WidgetSymbol drawing = drawing(n);
+        float high = textPaint(n, Color.BLACK).getTextSize(), wide = drawing == null ? high : high * drawing.width / drawing.height;
+        float fit = Math.min(1, Math.min(width / wide, height / high));
+        return new float[] {wide * fit, high * fit};
+    }
+
+    /** Draws a symbol's SVG at its font's size in the middle of its space, its currentColor in color. */
+    private void drawSymbol(JSONObject n, float x, float y, float width, float height, int color) {
+        if (width <= 0 || height <= 0) return;
+        WidgetSymbol drawing = drawing(n);
+        float[] size = symbolSize(n, width, height);
+        float scale = size[1] / drawing.height;
+        canvas.save();
+        canvas.translate(x + (width - size[0]) / 2, y + (height - size[1]) / 2); canvas.scale(scale, scale);
+        try { CanvasNode.play(canvas, drawing.width, drawing.height, drawing.ops, color); }
+        catch (RuntimeException broken) { Log.w("nsgo", "widgets: the drawing of symbol " + n.optString("symbol"), broken); }
+        canvas.restore();
+    }
+
+    /** The SVG of a symbol, which entries with the same one share, or null without one this runtime reads. */
+    private WidgetSymbol drawing(JSONObject n) {
+        String name = n.optString("drawing", "");
+        if (!name.matches("img-[a-f0-9]{32}")) return null;
+        if (drawings.containsKey(name)) return drawings.get(name);
+        WidgetSymbol drawing = null;
+        File file = new File(directory, name);
+        try { if (file.length() <= 2 * 1024 * 1024) drawing = WidgetSymbol.read(Files.readAllBytes(file.toPath())); }
+        catch (IOException missing) { /* draws as without one */ }
+        drawings.put(name, drawing); return drawing;
     }
 
     private Bitmap image(String name) {

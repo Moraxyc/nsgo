@@ -95,6 +95,8 @@ var layers = []struct {
 	{"internal/icumsg", nil},
 	{"internal/driver", []string{"internal/brotli", "internal/colorspace", "internal/exif", "internal/geometry", "internal/keystroke", "internal/mimeinfo", "internal/shaderir", "internal/sysdigest"}},
 	{"internal/sysdigest", nil},
+	// The pins of the files NSGo cannot build with Go, which the terminal and the nsgo tool read.
+	{"internal/prebuilt", nil},
 	{"internal/dev/locales", []string{"core", "i18n"}},
 	// DevTools hand the automation's agent each surface's batches and events.
 	{"internal/devtools", []string{"internal/driver"}},
@@ -125,17 +127,21 @@ var layers = []struct {
 	{"internal/platform/canvasmesh", []string{"internal/driver"}},
 	{"internal/platform/canvasshade", []string{"internal/driver", "internal/platform/canvasdither"}},
 	{"internal/platform/canvastest", []string{"internal/driver"}},
+	{"internal/platform/cursortest", nil},
 	{"internal/platform/codescan", []string{"internal/driver"}},
 	{"internal/platform/qrpayload", nil},
 	{"internal/platform/field", []string{"internal/driver"}},
 	{"internal/platform/finger", []string{"internal/driver"}},
 	{"internal/platform/fontfile", []string{"internal/driver"}},
 	{"internal/platform/gputest", []string{"core", "gpu", "internal/colorspace"}},
+	{"internal/platform/terminaltest", []string{"base/terminal", "core"}},
 	{"internal/platform/hover", []string{"internal/driver"}},
 	{"internal/platform/icu", []string{"internal/driver"}},
 	// Animated images decode a frame at a time for core and, sharing the compositing, for imagedecode's players. It has no init, so an app that decodes no frames links none of it.
 	{"internal/exif", nil},
 	{"internal/imageframes", []string{"internal/colorspace", "internal/driver", "internal/exif"}},
+	// Animated custom cursors' frames and their timing, which every desktop backend and the web share, link only with custom cursors.
+	{"internal/platform/customcursor", []string{"internal/exif", "internal/imageframes"}},
 	{"internal/platform/imagedecode", []string{"internal/colorspace", "internal/driver", "internal/exif", "internal/imageframes", "internal/platform/svgdecode"}},
 	{"internal/platform/svgdecode", []string{"internal/driver"}},
 	{"internal/platform/imageload", []string{"internal/driver", "internal/exif"}},
@@ -197,7 +203,7 @@ var layers = []struct {
 	{"internal/purego/", []string{"internal/purego/"}},
 	// Android arm64's terminal binding reaches bionic through internal/purego until upstream purego ships cgo-free Android support.
 	{"base/terminal/internal/vt", []string{"base/", "internal/exif", "internal/purego"}},
-	{"base/terminal/internal/library", []string{"internal/sysdigest"}},
+	{"base/terminal/internal/library", []string{"internal/prebuilt", "internal/sysdigest"}},
 	// The terminal reads core's shortcut names with the runtime's stroke splitter.
 	{"base/terminal", []string{"core", "base/", "i18n", "internal/colorspace", "internal/keystroke"}},
 	{"base/", []string{"core", "base/", "i18n", "internal/colorspace", "internal/mdlist"}},
@@ -242,8 +248,8 @@ var layers = []struct {
 	{"targets", nil},
 	// The nsgo tool links no component or runtime, so changing them does not build it again; its plugins, such as nsgo-tsx's, do what needs them.
 	{"cmd/nsgo/shareextension", []string{"internal/platform/objcblock", "internal/platform/shareinbox"}},
-	{"cmd/", []string{"cmd/", "image/svg", "internal/brotli", "internal/cldr", "internal/icumsg", "project", "targets", "toolplugin", "internal/automation", "internal/appcast", "internal/appstartup", "internal/colorspace", "internal/filelock", "internal/fullmatrix", "internal/keystroke", "internal/mimeinfo", "internal/platform/android/runtime", "internal/shader", "internal/shader/wgsl", "internal/shaderir", "internal/tailwind", "internal/updatemanifest", "internal/updatepatch", "updater/updatekey"}},
-	{"tools/", []string{"core"}},
+	{"cmd/", []string{"cmd/", "image/svg", "internal/brotli", "internal/cldr", "internal/icumsg", "project", "targets", "toolplugin", "internal/automation", "internal/appcast", "internal/appstartup", "internal/colorspace", "internal/filelock", "internal/fullmatrix", "internal/keystroke", "internal/mimeinfo", "internal/platform/android/runtime", "internal/prebuilt", "internal/shader", "internal/shader/wgsl", "internal/shaderir", "internal/tailwind", "internal/updatemanifest", "internal/updatepatch", "updater/updatekey"}},
+	{"tools/", []string{"core", "internal/prebuilt", "internal/platform/android/runtime", "tools/internal/"}},
 }
 
 // diagnostics is what every library package may import besides its layer's: internal/logging, which imports nothing of NSGo's, so each package writes NSGo's diagnostics at their level, which NSGO_LOG and a platform's sink see (#4003).
@@ -257,8 +263,8 @@ var platformShared = []string{
 	"internal/imageframes",
 	"internal/syslocale",
 	"internal/platform/authscheme",
-	"internal/audiosession", "internal/platform/apple", "internal/platform/canvas2d", "internal/platform/canvasdither", "internal/platform/canvaslang", "internal/platform/canvasmesh", "internal/platform/canvasshade", "internal/platform/canvastest", "internal/platform/caption", "internal/platform/codescan", "internal/platform/cuda", "internal/platform/qrpayload", "internal/platform/field", "internal/platform/finger",
-	"internal/platform/appimage", "internal/platform/fontfile", "internal/platform/hover", "internal/platform/icu", "internal/platform/imagedecode", "internal/platform/svgdecode", "internal/platform/imageload", "internal/platform/knownfolder", "internal/platform/loopback", "internal/platform/menuspeech", "internal/platform/menutext", "internal/platform/objcblock", "internal/platform/perfhud", "internal/platform/picked", "internal/platform/privacy", "internal/platform/queue", "internal/platform/raster", "internal/platform/raster/gofallback", "internal/platform/scrollbar", "internal/platform/shareinbox", "internal/platform/speechd",
+	"internal/audiosession", "internal/platform/apple", "internal/platform/canvas2d", "internal/platform/canvasdither", "internal/platform/canvaslang", "internal/platform/canvasmesh", "internal/platform/canvasshade", "internal/platform/canvastest", "internal/platform/caption", "internal/platform/codescan", "internal/platform/cuda", "internal/platform/cursortest", "internal/platform/qrpayload", "internal/platform/field", "internal/platform/finger",
+	"internal/platform/appimage", "internal/platform/customcursor", "internal/platform/fontfile", "internal/platform/hover", "internal/platform/icu", "internal/platform/imagedecode", "internal/platform/svgdecode", "internal/platform/imageload", "internal/platform/knownfolder", "internal/platform/loopback", "internal/platform/menuspeech", "internal/platform/menutext", "internal/platform/objcblock", "internal/platform/perfhud", "internal/platform/picked", "internal/platform/privacy", "internal/platform/queue", "internal/platform/raster", "internal/platform/raster/gofallback", "internal/platform/scrollbar", "internal/platform/shareinbox", "internal/platform/speechd",
 	"internal/platform/mp3tag", "internal/platform/ops", "internal/platform/pcmoutput", "internal/platform/textruns", "internal/platform/textselect", "internal/platform/unixinstance", "internal/platform/updatedownload", "internal/platform/updatefeed", "internal/platform/updates", "internal/platform/videoalpha", "internal/platform/videoplay", "internal/platform/viewtree", "internal/platform/vkgpu", "internal/platform/wasmhost", "internal/platform/glgpu", "internal/platform/webgl", "internal/platform/webpcm", "internal/platform/webstorage", "internal/platform/webstyle", "internal/shaderir/",
 }
 

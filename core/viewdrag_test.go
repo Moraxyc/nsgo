@@ -305,3 +305,37 @@ func TestViewDragProposal(t *testing.T) {
 		t.Fatalf("after accepted end: drops=%d drag=%v", drops, h.tree.drag)
 	}
 }
+
+func TestViewDragDropsOnAnimatedTargetMidAnimation(t *testing.T) {
+	var tx *AnimatedValue
+	var cxRoot *Scope
+	var received DragEvent
+	drops := 0
+	h := newHost(t, Size{Width: 320, Height: 200}, func(cx *Scope) Node {
+		cxRoot = cx
+		tx = NewAnimatedValue(cx, 0)
+		return View{Style: Style{Width: Pt(320), Height: Pt(200)}, Children: []Node{
+			View{TestID: "source", Style: Style{Position: Absolute, Left: Pt(0), Top: Pt(0), Width: Pt(60), Height: Pt(60)}, DragValue: "clip"},
+			View{TestID: "dest", Style: Style{
+				Position: Absolute, Left: Pt(0), Top: Pt(100), Width: Pt(80), Height: Pt(60),
+				Animated: &AnimatedStyle{TranslateX: tx},
+			}, OnDrop: func(e DragEvent) {
+				drops++
+				received = e
+			}},
+		}}
+	})
+	h.commit()
+	cxRoot.StartAnimation(Timing(tx, 200, TimingConfig{Duration: 400 * time.Millisecond, Easing: BezierEasing(Linear)}), nil)
+	h.commit()
+
+	h.clock.Advance(200 * time.Millisecond)
+	// Start drag on source, drag over mid-animation presented position (120, 120) -> local (20, 20).
+	h.tree.Dispatch(finger(GestureBegan, Point{X: 20, Y: 20}, 0))
+	h.tree.Dispatch(finger(GestureChanged, Point{X: 120, Y: 120}, 10))
+	h.tree.Dispatch(finger(GestureEnded, Point{X: 120, Y: 120}, 20))
+	h.commit()
+	if drops != 1 || received.Value != "clip" || received.Position.X < 19 || received.Position.X > 21 || received.Position.Y != 20 {
+		t.Fatalf("animated view drag drop = %d, %+v; want 1 drop at local (20,20)", drops, received)
+	}
+}

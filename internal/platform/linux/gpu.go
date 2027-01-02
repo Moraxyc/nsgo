@@ -24,24 +24,22 @@ import (
 // glGPUView hosts a GtkGLArea for a driver.KindGPU view and executes off-commit driver.GPUFrame batches on its OpenGL 3.3 Core or OpenGL ES 3.0 context through libepoxy (purego, zero cgo).
 type glGPUView struct {
 	hosted
-	area              uintptr
-	cfg               driver.GPUViewConfig
-	ctx               *glgpu.Context
-	generation        uint32
-	realized          bool
-	hasRendered       bool
-	width             int
-	height            int
-	surfaceFormat     driver.GPUTextureFormat
-	surfaceColorSpace driver.GPUColorSpace
-	colorCleanup      func()
-	resetStatus       func() uint32
-	hdrFBO            uint32
-	hdrTex            uint32
-	hdrW, hdrH        int
-	msaa              glgpu.SwapchainMSAA
-	single            bool // whether the device's surface has 1 sample a pixel, whatever cfg asks for
-	frames            []driver.GPUFrame
+	area          uintptr
+	cfg           driver.GPUViewConfig
+	ctx           *glgpu.Context
+	generation    uint32
+	realized      bool
+	hasRendered   bool
+	width         int
+	height        int
+	surfaceFormat driver.GPUTextureFormat
+	resetStatus   func() uint32
+	hdrFBO        uint32
+	hdrTex        uint32
+	hdrW, hdrH    int
+	msaa          glgpu.SwapchainMSAA
+	single        bool // whether the device's surface has 1 sample a pixel, whatever cfg asks for
+	frames        []driver.GPUFrame
 }
 
 // Additional OpenGL 3.3 Core / OpenGL ES 3.0 and GtkGLArea functions bound lazily through libepoxy and GTK 4.
@@ -989,10 +987,6 @@ func (w *window) closeGPU(v *view) {
 		}
 		g.ctx = nil
 	}
-	if g.colorCleanup != nil {
-		g.colorCleanup()
-		g.colorCleanup = nil
-	}
 	completeGPUFrames(g.frames)
 	g.frames = nil
 	g.realized = false
@@ -1221,22 +1215,9 @@ func (w *window) initGPUContext(v *view, g *glGPUView, context uintptr) bool {
 	if cu != nil {
 		g.ctx.SetCUDA(cu)
 	}
-	if g.colorCleanup != nil {
-		g.colorCleanup()
-		g.colorCleanup = nil
-	}
-	var gdkSurf uintptr
-	if w.surface != 0 {
-		if native := gtkWidgetGetNative(w.surface); native != 0 {
-			gdkSurf = gtkNativeGetSurface(native)
-		}
-	}
-	negotiatedCS, colorCleanup := setWaylandSurfaceColorSpace(gdkSurf, g.cfg.ColorSpace)
-	surfFmt, surfCS := resolveLinuxGPUSurface(g.cfg, negotiatedCS)
+	surfFmt, surfCS := resolveLinuxGPUSurface(g.cfg)
 	g.surfaceFormat = surfFmt
-	g.surfaceColorSpace = surfCS
 	g.ctx.SetSurfaceFormat(surfFmt)
-	g.colorCleanup = colorCleanup
 	g.resetStatus = probeGLGraphicsResetStatus(api, es)
 
 	g.realized = true
@@ -1271,6 +1252,7 @@ func (w *window) initGPUContext(v *view, g *glGPUView, context uintptr) bool {
 				Height:            ph,
 				SurfaceFormat:     surfFmt,
 				SurfaceColorSpace: surfCS,
+				SDRWhiteScale:     1,
 				SurfaceSamples:    samples,
 				Limits:            lim,
 				Features:          feat,
@@ -1453,9 +1435,9 @@ func gpuResizeCallback(area uintptr, width, height int32, data uintptr) {
 	}
 }
 
-// handleGPURenderError drains queued GPU frames, runs Wayland color-management
-// cleanup, clears dead GL state, and emits GPUEventDeviceLost (when realized)
-// or GPUEventError (before first realization).
+// handleGPURenderError drains queued GPU frames, clears dead GL state, and
+// emits GPUEventDeviceLost (when realized) or GPUEventError (before first
+// realization).
 func (w *window) handleGPURenderError(v *view, g *glGPUView, msg string) {
 	w.loseGPU(v, g, driver.GPULostReset, msg)
 }
@@ -1465,10 +1447,6 @@ func (w *window) loseGPU(v *view, g *glGPUView, reason driver.GPUDeviceLostReaso
 	frames := g.frames
 	g.frames = nil
 	completeGPUFrames(frames)
-	if g.colorCleanup != nil {
-		g.colorCleanup()
-		g.colorCleanup = nil
-	}
 	g.hasRendered = false
 	g.hdrFBO, g.hdrTex, g.hdrW, g.hdrH = 0, 0, 0, 0
 	g.msaa.Reset()
@@ -1652,10 +1630,6 @@ func gpuUnrealizeCallback(area, data uintptr) {
 		g.releaseHDRTarget()
 		g.msaa.Release(g.ctx.GL())
 		g.ctx.DestroyAll()
-	}
-	if g.colorCleanup != nil {
-		g.colorCleanup()
-		g.colorCleanup = nil
 	}
 	g.ctx = nil
 	g.resetStatus = nil

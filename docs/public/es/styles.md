@@ -111,4 +111,4 @@ core.HStack(row,
 
 ## Cursores
 
-Deja el puntero en paz en los elementos pulsables: mantienen la flecha de la plataforma. `Style.Cursor` es para lo que la flecha no puede expresar, como `core.CursorText` o `core.CursorColResize`. `Style.CursorImage` usa una imagen propia en escritorio y web.
+Deja el puntero en paz en los elementos pulsables: mantienen la flecha de la plataforma. `Style.Cursor` es para lo que la flecha no puede expresar, como `core.CursorText` o `core.CursorColResize`. `Style.CursorImage` usa una imagen propia en escritorio y web, con `Image2x` e `Image3x` para pantallas densas. Un PNG, GIF o WebP animado se reproduce mientras el puntero está sobre la vista en la app activa.

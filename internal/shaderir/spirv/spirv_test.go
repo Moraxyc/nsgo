@@ -924,3 +924,40 @@ fn main() {
 		}
 	}
 }
+
+// Blocks that constants end early or make endless must still make a well-formed module.
+func TestComputeConstantBranches(t *testing.T) {
+	_, parsed := compileWGSLCompute(t, `
+const F: bool = false;
+const T: bool = true;
+@group(0) @binding(0) var<storage, read_write> out: array<f32>;
+
+fn heavy(x: f32) -> f32 {
+	return sin(x) * cos(x);
+}
+
+fn early(x: f32) -> f32 {
+	while (T) {
+		out[1] += 1.0;
+		if (out[1] > x) { return x; }
+	}
+	return heavy(x);
+}
+
+@compute @workgroup_size(1)
+fn main() {
+	out[0] = early(3.0);
+	for (var i = 0; i < 4; i++) {
+		if (F && heavy(out[0]) > 0.5) { out[1] = 2.0; }
+		if (T) { continue; }
+		out[i] = heavy(1.0);
+	}
+	loop { if (F) { break; } if (out[0] > 1.0) { return; } }
+	if (T) { return; }
+	out[2] = heavy(2.0);
+}
+`)
+	if got := parsed.opCounts[opFunction]; got != 3 {
+		t.Errorf("%d functions, want main, early and heavy, which a loop only run-time code ends still reaches", got)
+	}
+}

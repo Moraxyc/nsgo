@@ -335,6 +335,7 @@ func TestTouchDragsScrollAndPullsToRefresh(t *testing.T) {
 			OnRefresh: func() { refreshing.Set(true); refreshed <- true }, Refreshing: refreshing.Get}
 	}
 	hwnd := startApp(t, "nsgo-touch", app, 200, 300)
+	allowMotion(t, hwnd)
 	var scroll *view
 	deadline := time.Now().Add(5 * time.Second)
 	for scroll == nil && time.Now().Before(deadline) {

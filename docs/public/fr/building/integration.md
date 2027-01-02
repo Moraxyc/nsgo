@@ -16,9 +16,18 @@ apps:
     autostart: app.desktop
 ```
 
+Par défaut, un Flatpak ne peut pas lire le réglage : `desktop.LaunchAtLogin` renvoie la dernière réponse du portail pendant cette exécution et, après un redémarrage, false jusqu'à ce que l'application le définisse à nouveau. Pour lire l'état du système, même après un changement hors de l'application, ajoutez le dossier de démarrage automatique à `finish-args` dans votre copie de `flatpak/<id>.yml`, car chaque build réécrit ce fichier :
+
+```yaml
+finish-args:
+  - --filesystem=xdg-config/autostart:ro
+```
+
+Le `.flatpak` écrit par `nsgo build` n'a pas cette autorisation. Son utilisateur peut l'accorder avec `flatpak override --user --filesystem=xdg-config/autostart:ro <id>`.
+
 ## Types de fichiers
 
-`file_types` enregistre les documents qu'ouvre l'application, sur macOS, Windows, Linux et iOS :
+`file_types` enregistre les documents qu'ouvre l'application, sur macOS, Windows, Linux, iOS, Android et HarmonyOS :
 
 ```yaml
 file_types:
@@ -38,7 +47,8 @@ desktop.OnOpenFiles(cx, func(paths []string) { open(paths[0]) })
 ```
 
 - Sur Windows et Linux, les chemins de fichiers parmi les arguments de lancement s'ouvrent ; `nsgo.LaunchFiles(parse)` laisse une application en ligne de commande décider quels arguments sont des fichiers.
-- iOS copie les documents dans des fichiers temporaires ; déplacez-les dans `cx.DataDir()` pour les garder.
+- iOS, Android et HarmonyOS copient les documents dans des fichiers temporaires ; déplacez-les dans `cx.DataDir()` pour les garder.
+- Android choisit les applications par type de média, pas par extension : avec une extension propre, l'application est proposée pour tout fichier de type inconnu. Indiquez `platforms` sans `android` pour l'éviter.
 - `desktop.AddRecentFile` ajoute à Ouvrir l'élément récent et à la Jump List.
 - `desktop.SetDockMenu` fixe des actions sur l'icône de l'application dans le Dock ou la barre des tâches.
 - `desktop.SetAppIcon` change l'icône de l'application en cours dans le Dock ou sur les boutons de la barre des tâches de ses fenêtres, et `nil` rétablit celle du paquet ; elle dure jusqu'à la fermeture, donc redéfinissez-la au lancement, et `desktop.CanSetAppIcon` vaut false sous Linux.
@@ -69,6 +79,8 @@ Le même `app_links` ouvre les liens HTTPS dans l'application Android :
 ```yaml
 app_links: [example.com, shop.example.com]
 ```
+
+Une entrée avec un chemin ne prend que ce chemin ou, avec `*` à la fin, tous ceux qui commencent ainsi : `example.com/invite`, `example.com/orders/*`. Sur iOS, le fichier `apple-app-site-association` de l'hôte choisit les chemins.
 
 Chaque hôte sert `/.well-known/assetlinks.json` avec l'ID de l'application et l'empreinte du certificat ([guide d'Android](https://developer.android.com/training/app-links/verify-applinks)).
 

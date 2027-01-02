@@ -258,3 +258,64 @@ func TestIBusBesideALayoutWithoutLatinLetters(t *testing.T) {
 		textStep{"Ctrl+C", slowly(presses('c', xkControl)), "mod+c"},
 	)
 }
+
+// A Value or Selection set right after a key press — between the key and IBus's
+// first preedit in asynchronous mode (IBUS_ENABLE_SYNC_MODE=0) — must not reset
+// the input method and drop the first letter (#7169).
+func TestIBusValueAndSelectionBeforePreedit(t *testing.T) {
+	needsIBus(t)
+	for _, multiline := range []bool{false, true} {
+		for _, mode := range []string{"value", "selection"} {
+			t.Run(fmt.Sprintf("multiline=%t/%s", multiline, mode), func(t *testing.T) {
+				var scope *core.Scope
+				var val *core.Signal[string]
+				ref := new(core.Ref)
+				key := func(x *xtest, sym uint) {
+					code := uint32(x.keycode(x.dpy, sym))
+					x.key(x.dpy, code, 1, 0)
+					x.key(x.dpy, code, 0, 0)
+					x.sync(x.dpy, 0)
+				}
+				want := `a:comp(true,"日") a:comp(true,"明") a:change("X明") a:comp(false,"")`
+				if mode == "selection" {
+					want = `a:comp(true,"日") a:comp(true,"明") a:change("ab明") a:comp(false,"")`
+				}
+				runTextSteps(t, "nsgo-ibus-gap", func(l *eventLog, cx *core.Scope) []core.Node {
+					scope, val = cx, core.NewSignal(cx, "ab")
+					in := loggedInput(l, "a", core.Input{
+						Ref:       ref,
+						Multiline: multiline,
+						Value:     val.Get,
+						OnChange: func(s string) {
+							l.add("a:change(%q)", s)
+							val.Set(s)
+						},
+					})
+					in.OnSelectionChange, in.OnKeyPress, in.OnFocus = nil, nil, nil
+					return []core.Node{in}
+				},
+					textStep{"focus at the end", func(*window, *xtest) {
+						scope.Post(func() { ref.Focus(); ref.SetSelection(2, 2) })
+						time.Sleep(300 * time.Millisecond)
+					}, ""},
+					textStep{"press a, update in the preedit gap, then b and space", func(_ *window, x *xtest) {
+						key(x, 'a')
+						time.Sleep(2 * time.Millisecond)
+						scope.Post(func() {
+							if mode == "value" {
+								val.Set("X")
+							} else {
+								ref.SetSelection(1, 1)
+							}
+						})
+						time.Sleep(300 * time.Millisecond)
+						key(x, 'b')
+						time.Sleep(300 * time.Millisecond)
+						key(x, ' ')
+						time.Sleep(300 * time.Millisecond)
+					}, want},
+				)
+			})
+		}
+	}
+}

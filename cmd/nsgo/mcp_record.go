@@ -478,7 +478,7 @@ func readMainPackage(dir, skip string) (*mainPackage, error) {
 // nsgoPath is the import path of package nsgo, whose Run an app's main calls.
 const nsgoPath = "github.com/nsgo-dev/nsgo"
 
-// findRoot returns what the files' nsgo.Run runs: a function of the package, started with Start when it returns a view and StartApp when it is the app's function, a variable, which a TSX app's Root is, or another package's name, as examples/embedded's app.Root is.
+// findRoot returns what the files' nsgo.Run runs: a function of the package, started with Start when it returns a view and StartApp when it is the app's function, a variable, which a TSX app's Root is, or another package's name, as examples/embedded's app.App is, which counts as a view: only the package's own files are read, so export's app param says it is the app's function.
 func findRoot(files []*ast.File) testRoot {
 	funcs := map[string]*ast.FuncType{}
 	vars := map[string]*ast.ValueSpec{}
@@ -592,7 +592,7 @@ func rootOf(arg ast.Expr, funcs map[string]*ast.FuncType, vars map[string]*ast.V
 		}
 	case *ast.SelectorExpr:
 		if pkg, ok := x.X.(*ast.Ident); ok && imports[pkg.Name] != "" {
-			// Another package's root view, as Run's other form is a function of the app's own.
+			// Another package's declaration is not read, so it is taken for a root view.
 			return testRoot{expr: pkg.Name + "." + x.Sel.Name, imp: imports[pkg.Name]}
 		}
 	}

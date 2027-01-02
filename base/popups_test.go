@@ -2976,3 +2976,57 @@ func TestDialogBusyAndTestIDFollowTheirSignals(t *testing.T) {
 		})
 	}
 }
+
+func TestPopoverPopupLabel(t *testing.T) {
+	t.Run("static", func(t *testing.T) {
+		app := startDesktop(t, func(cx *core.Scope) core.Node {
+			return base.Popover{
+				Label:      "More",
+				PopupLabel: "Options",
+				TestID:     "trigger",
+				Trigger:    core.Text{Content: "More"},
+				Children:   []core.Node{base.Button{Label: "Action", TestID: "action", Children: []core.Node{core.Text{Content: "Action"}}}},
+			}
+		})
+		app.Press("id:trigger")
+		if got := app.Find("id:trigger").Props.Label; got != "More" {
+			t.Fatalf("trigger label = %q, want More", got)
+		}
+		dialog := app.Find("role:dialog Options")
+		if dialog.Props.Label != "Options" {
+			t.Fatalf("popup label = %q, want Options", dialog.Props.Label)
+		}
+	})
+	t.Run("reactive", func(t *testing.T) {
+		var popupLabel *core.Signal[string]
+		mounts := 0
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			popupLabel = core.NewSignal(cx, "Filters")
+			return base.Popover{
+				Label:          "Open",
+				PopupLabelFunc: popupLabel.Get,
+				TestID:         "trigger",
+				Trigger:        core.Text{Content: "Open"},
+				Children: []core.Node{core.Func(func(*core.Scope) core.Node {
+					mounts++
+					return base.Button{Label: "Apply", TestID: "apply", OnPress: func(core.PressEvent) {}, Children: []core.Node{core.Text{Content: "Apply"}}}
+				})},
+			}
+		}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop, OS: core.OSMacOS}))
+		app.Press("id:trigger")
+		before := app.Find("role:dialog Filters")
+		app.Focus("id:apply")
+		app.Post(func() { popupLabel.Set("Filtres") })
+		app.Settle()
+		after := app.Find("role:dialog Filtres")
+		if after.ID != before.ID {
+			t.Fatalf("popup remounted on PopupLabelFunc update: %v -> %v", before.ID, after.ID)
+		}
+		if !app.Find("id:apply").Focused {
+			t.Fatal("PopupLabelFunc update lost focus inside the popup")
+		}
+		if mounts != 1 {
+			t.Fatalf("popup content mounted %d times, want 1", mounts)
+		}
+	})
+}

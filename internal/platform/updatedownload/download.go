@@ -161,7 +161,7 @@ func transient(err error) bool {
 	return true
 }
 
-// Download streams an update package over HTTPS (rejecting HTTPS-to-HTTP redirects) to a partial file in dir from each of its sources in turn (update.Sources, else update.Download), until one serves it. A source that fails, answers with an error or stalls for SourceStall leaves what it sent for the next to resume with HTTP Range, and a source resumes its own bytes with If-Range too; the final SHA-256 decides, so a mismatch discards the file and starts again from the same source. A round over the sources that failed transiently is retried Retries times, waiting RetryWait and twice as long each time, resuming what the partial file holds, until Quiet passes without a byte. When the installed copy is an earlier version's package (PatchBase) that one of update.Patches makes the new one from, it downloads that patch instead and applies it, falling back to the whole package on any failure. It verifies size, SHA-256 and any platform package metadata directly from the staged file before atomically renaming it to an unpredictable filename in dir. Unverified, rejected, or empty files are removed; non-empty partial files from interrupted transfers are retained in caller-supplied directories so retries resume instead of starting from zero.
+// Download streams an update package over HTTPS (rejecting HTTPS-to-HTTP redirects) to a partial file in dir from each of its sources in turn (update.Sources, else update.Download), until one serves it. A source that fails, answers with an error or stalls for SourceStall leaves what it sent for the next to resume with HTTP Range, and a source resumes its own bytes with If-Range too; a large file is read over several connections from a source that answers ranges (Connections). The final SHA-256 decides, so a mismatch discards the file and starts again from the same source. A round over the sources that failed transiently is retried Retries times, waiting RetryWait and twice as long each time, resuming what the partial file holds, until Quiet passes without a byte. When the installed copy is an earlier version's package (PatchBase) that one of update.Patches makes the new one from, it downloads that patch instead and applies it, falling back to the whole package on any failure. It verifies size, SHA-256 and any platform package metadata directly from the staged file before atomically renaming it to an unpredictable filename in dir. Unverified, rejected, or empty files are removed; non-empty partial files from interrupted transfers are retained in caller-supplied directories so retries resume instead of starting from zero.
 func Download(ctx context.Context, update driver.Update, dir string, progress func(driver.UpdateDownloadProgress)) (string, error) {
 	return download(ctx, update, dir, progress, true)
 }
@@ -302,8 +302,9 @@ func fetch(ctx context.Context, update driver.Update, urls []*url.URL, dir, part
 		defer mu.Unlock()
 		return time.Since(lastByte)
 	}
-	// wholeOnly holds the sources that answered a Range request with the whole file.
-	wholeOnly := map[*url.URL]bool{}
+	states := make([]sourceState, len(urls))
+	held := &pieces{dir: dir}
+	defer held.drop()
 	best, left, wait := existing, Retries, RetryWait
 	for {
 		var errs []error
@@ -313,14 +314,10 @@ func fetch(ctx context.Context, update driver.Update, urls []*url.URL, dir, part
 				break
 			}
 			minBytes := int64(StallBytes)
-			if i == len(urls)-1 && wholeOnly[source] {
+			if i == len(urls)-1 && states[i].wholeOnly {
 				minBytes = 1
 			}
-			ignoredRange := false
-			verified, err := downloadFrom(ctx, source, dir, partName, metaName, update, pkg, minBytes, &ignoredRange, heard)
-			if ignoredRange {
-				wholeOnly[source] = true
-			}
+			verified, err := downloadFrom(ctx, source, partName, metaName, update, pkg, minBytes, &states[i], held, heard)
 			if err == nil {
 				return verified, nil
 			}
@@ -331,7 +328,7 @@ func fetch(ctx context.Context, update driver.Update, urls []*url.URL, dir, part
 			retry = retry || transient(err)
 		}
 		// A round that added to the partial download made progress, so the retries start again; one whose bytes a source sent again from the start did not.
-		if n := readPartSize(partName); n > best {
+		if n := readPartSize(partName) + held.size(); n > best {
 			best, left, wait = n, Retries, RetryWait
 		}
 		if !retry || left <= 0 || quiet()+wait >= Quiet {
@@ -469,8 +466,8 @@ func downloadPatched(ctx context.Context, update, patch driver.Update, basePath,
 	return dst, nil
 }
 
-// downloadFrom reads the rest of the file at partName from source and verifies it, as a package when pkg says so, noting in ignoredRange a source that answers a Range request with the whole file. A source that sends less than minBytes in a SourceStall is left with errStalled, and one that sends more bytes than the file has is left at once, its bytes removed. Bytes that fail verification are removed; when they were resumed, source is asked once more for the whole file.
-func downloadFrom(ctx context.Context, source *url.URL, dir, partName, metaName string, update driver.Update, pkg bool, minBytes int64, ignoredRange *bool, report imageload.Progress) (Verified, error) {
+// downloadFrom reads the rest of the file at partName from source and verifies it, as a package when pkg says so, noting in st what it learns of source, and keeping in held what several connections read beyond the partial file. A source that sends less than minBytes in a SourceStall is left with errStalled, and one that sends more bytes than the file has is left at once, its bytes removed. Bytes that fail verification are removed; when they were resumed, source is asked once more for the whole file.
+func downloadFrom(ctx context.Context, source *url.URL, partName, metaName string, update driver.Update, pkg bool, minBytes int64, st *sourceState, held *pieces, report imageload.Progress) (Verified, error) {
 	parent := ctx
 	ctx, report, stop := stallGuard(ctx, minBytes, report)
 	defer stop()
@@ -485,7 +482,7 @@ func downloadFrom(ctx context.Context, source *url.URL, dir, partName, metaName 
 		removePart(partName, metaName)
 		existing = 0
 	}
-	resumed, err := fetchToFile(ctx, source, dir, partName, metaName, existing, update.Size, ignoredRange, report)
+	resumed, err := fetchToFile(ctx, source, partName, metaName, update.Size, st, held, report)
 	if errors.Is(err, errTooLarge) {
 		removePart(partName, metaName)
 	}
@@ -702,11 +699,35 @@ func doFetch(ctx context.Context, startURL *url.URL, headers imageload.Header, d
 	return resp, wroteToFile, nil
 }
 
-func fetchToFile(ctx context.Context, startURL *url.URL, dir, partName, metaName string, existing, expectedTotal int64, ignoredRange *bool, report imageload.Progress) (bool, error) {
-	if existing <= 0 {
-		return fetchFullToFile(ctx, startURL, partName, metaName, expectedTotal, report)
+// fetchToFile reads the rest of a file of size bytes from startURL to partName, and reports whether it asked for a range, whose bytes the caller checks together with those already there. A large rest is read over several connections once the source answered a range of a few bytes with just those (fetchPieces). A source that answers it with the whole file has sent the download already, and one whose pieces do not agree sends it again over one connection.
+func fetchToFile(ctx context.Context, startURL *url.URL, partName, metaName string, size int64, st *sourceState, held *pieces, report imageload.Progress) (bool, error) {
+	existing := readPartSize(partName)
+	if st.segmented(size - existing) {
+		ranged, err := fetchRange(ctx, startURL, partName, metaName, existing, held.probeEnd(existing), size, st, held, report)
+		if err != nil || !ranged {
+			return ranged, err
+		}
+		if existing = readPartSize(partName); !st.single {
+			err := fetchPieces(ctx, startURL, partName, held, st, readPartMeta(metaName), size, report)
+			if !errors.Is(err, errPieces) {
+				return true, err
+			}
+			logging.Warnf("nsgo: updates: downloading over one connection: %v", err)
+			st.single = true
+			held.drop()
+			removePart(partName, metaName)
+			existing = 0
+		}
 	}
+	held.drop()
+	if existing <= 0 {
+		return fetchFullToFile(ctx, startURL, partName, metaName, size, report)
+	}
+	return fetchRange(ctx, startURL, partName, metaName, existing, 0, size, st, held, report)
+}
 
+// fetchRange appends the file's bytes from existing to end, exclusive, or to its end for 0, to partName, falling back to the whole file when the answer is not that range. It reports whether it was.
+func fetchRange(ctx context.Context, startURL *url.URL, partName, metaName string, existing, end, expectedTotal int64, st *sourceState, held *pieces, report imageload.Progress) (bool, error) {
 	source := startURL.String()
 	meta := readPartMeta(metaName)
 	if meta.Source != source {
@@ -714,12 +735,16 @@ func fetchToFile(ctx context.Context, startURL *url.URL, dir, partName, metaName
 		meta = partMeta{}
 	}
 	headers := imageload.Header{"Cache-Control": {"no-cache"}}
-	headers.Set("Range", fmt.Sprintf("bytes=%d-", existing))
+	if end > 0 {
+		headers.Set("Range", fmt.Sprintf("bytes=%d-%d", existing, end-1))
+	} else {
+		headers.Set("Range", fmt.Sprintf("bytes=%d-", existing))
+	}
 	if validator := meta.ifRange(); validator != "" {
 		headers.Set("If-Range", validator)
 	}
 
-	chunk, err := os.CreateTemp(dir, ".nsgo-update-chunk-*.tmp")
+	chunk, err := os.CreateTemp(held.dir, ".nsgo-update-chunk-*.tmp")
 	if err != nil {
 		return false, fmt.Errorf("updater: create resume file: %w", err)
 	}
@@ -730,6 +755,8 @@ func fetchToFile(ctx context.Context, startURL *url.URL, dir, partName, metaName
 	}
 	defer os.Remove(chunkName)
 
+	// What the pieces hold counts until an answer with the whole file replaces them.
+	ahead := held.size()
 	resumeReport := func(loaded, total int64) {
 		if report == nil {
 			return
@@ -739,7 +766,7 @@ func fetchToFile(ctx context.Context, startURL *url.URL, dir, partName, metaName
 				report(loaded, expectedTotal)
 				return
 			}
-			report(min(existing+loaded, expectedTotal), expectedTotal)
+			report(min(existing+loaded+ahead, expectedTotal), expectedTotal)
 			return
 		}
 		if total > 0 {
@@ -752,7 +779,7 @@ func fetchToFile(ctx context.Context, startURL *url.URL, dir, partName, metaName
 	// A source that ignores Range answers with the whole package, so an answer may carry as many bytes as the package has, but no more.
 	resp, wroteToFile, err := doFetch(ctx, startURL, headers, chunkName, expectedTotal, resumeReport)
 	if resp != nil && resp.Status == 200 {
-		*ignoredRange = true
+		st.wholeOnly = true
 	}
 	if err != nil {
 		if errors.Is(err, errTooLarge) {
@@ -806,12 +833,15 @@ func fetchToFile(ctx context.Context, startURL *url.URL, dir, partName, metaName
 			}
 		}
 		writePartMeta(metaName, metaFromHeader(source, resp.Header))
+		if total <= 0 {
+			st.single = true
+		}
 		if report != nil {
 			finalTotal := total
 			if finalTotal <= 0 {
-				finalTotal = existing + wantChunk
+				finalTotal = expectedTotal
 			}
-			report(existing+wantChunk, finalTotal)
+			report(existing+wantChunk+ahead, finalTotal)
 		}
 		return true, nil
 
@@ -835,6 +865,11 @@ func fetchToFile(ctx context.Context, startURL *url.URL, dir, partName, metaName
 	default:
 		if resp.Status == 404 || resp.Status == 410 {
 			removePart(partName, metaName)
+		}
+		if existing == 0 && resp.Status != 404 && resp.Status != 410 && !transient(statusError(resp.Status)) {
+			// It may refuse only ranges.
+			st.single = true
+			return fetchFullToFile(ctx, startURL, partName, metaName, expectedTotal, report)
 		}
 		return false, statusError(resp.Status)
 	}
@@ -904,20 +939,28 @@ func parseContentRange(header string) (start, end, total int64, ok bool) {
 	return start, end, total, true
 }
 
-func appendFile(dstPath, srcPath string) error {
-	info, err := os.Lstat(dstPath)
+// openPart opens the partial file at path to append to it, making it when there is none.
+func openPart(path string) (*os.File, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE|os.O_EXCL, 0o600)
+	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return errors.New("updater: partial download is not a regular file")
+		return nil, errors.New("updater: partial download is not a regular file")
 	}
+	return os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
+}
+
+func appendFile(dstPath, srcPath string) error {
 	src, err := os.Open(srcPath)
 	if err != nil {
 		return err
 	}
 	defer src.Close()
-	dst, err := os.OpenFile(dstPath, os.O_WRONLY|os.O_APPEND, 0o600)
+	dst, err := openPart(dstPath)
 	if err != nil {
 		return err
 	}
@@ -930,14 +973,7 @@ func appendFile(dstPath, srcPath string) error {
 }
 
 func appendBytes(dstPath string, data []byte) error {
-	info, err := os.Lstat(dstPath)
-	if err != nil {
-		return err
-	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return errors.New("updater: partial download is not a regular file")
-	}
-	dst, err := os.OpenFile(dstPath, os.O_WRONLY|os.O_APPEND, 0o600)
+	dst, err := openPart(dstPath)
 	if err != nil {
 		return err
 	}

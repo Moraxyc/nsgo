@@ -172,6 +172,7 @@ type surface struct {
 	paragraphs       map[paragraphKey]*paragraphStyle
 	classes          classSheet
 	cursorURLs       map[string]string
+	cursorPlay       cursorPlay    // the animated cursor under the pointer
 	css              cssText       // the buffer CSS for a class is built in
 	dom              dom           // frames and texts applied in bulk (dom.go)
 	parked           js.Value      // a hidden, inert element removed views wait in
@@ -319,6 +320,7 @@ type surface struct {
 	components driver.NativeComponents
 	unknown    map[string]bool // component names warned about
 	drag       *view           // the view files are dragged over
+	fileDrag   *fileDrag       // the files dragged out of a view, nil for none
 	// shading are the shader views to draw once the batch or the frame
 	// is applied.
 	shading []*view
@@ -336,6 +338,8 @@ type surface struct {
 	keyCodeNames map[string]string
 	heldMouse    bool
 	mouseHeld    map[driver.MouseButton]heldMouseBtn
+	// releasedEarly are the mouse buttons reported up before they came up: a later up of theirs is not a second release.
+	releasedEarly driver.EarlyReleases
 	// aux follows the presses of buttons other than the left one toward an aux click.
 	aux driver.AuxClicks
 }
@@ -1000,6 +1004,7 @@ type richText struct {
 	// start of the next, in the width it was last broken at.
 	lineBreak driver.LineBreak
 	hangs     [][2]int
+	vertical  bool
 }
 
 // span is a styled run of the text, from byte start to byte end.
@@ -1041,9 +1046,10 @@ type textLayout struct {
 	richText
 	// boxes are where the attachments' placeholders landed, in the
 	// content box; shown is false for those the line limit cut off.
-	boxes []attachmentBox
-	s     *surface
-	width driver.Points
+	boxes  []attachmentBox
+	s      *surface
+	width  driver.Points
+	height driver.Points
 	// oneLine is a text measured on a canvas that fits its width: the
 	// element keeps it on one line, as a fraction of a point between the
 	// canvas's width and the page's must not wrap it. A text whose lines
@@ -1073,20 +1079,53 @@ func (l *textLayout) caretLines() driver.CaretLayout {
 	m := p.hold()
 	defer p.Release()
 	l.s.measureCSS.set1("width", webstyle.Px(l.width))
+	if l.vertical {
+		l.s.measureCSS.set1("height", webstyle.Px(l.height))
+		defer l.s.measureCSS.set1("height", "auto")
+	} else {
+		l.s.measureCSS.set1("height", "auto")
+	}
 	l.s.measureCSS.set1("max-width", "none")
+	l.s.measureCSS.set1("max-height", "none")
 	l.s.measureCSS.set1("white-space", whiteSpace(l.oneLine))
 	defer l.s.measureCSS.set1("white-space", whiteSpace(false))
 	defer l.s.measureCSS.set1("width", "max-content")
 	origin := m.Call("getBoundingClientRect")
 	left, top := origin.Get("left").Float(), origin.Get("top").Float()
-	rtl := js.Global().Call("getComputedStyle", m).Get("direction").String() == "rtl"
+	rtl := !l.vertical && js.Global().Call("getComputedStyle", m).Get("direction").String() == "rtl"
 	r := l.s.doc.Call("createRange")
 	var out driver.CaretLayout
 	var bottom float64
+	var colLeft float64
 	unit := 0 // the UTF-16 offset of the node walked
 	add := func(start, end int, b js.Value, right bool) {
 		x0, y0 := b.Get("left").Float()-left, b.Get("top").Float()-top
 		x1, y1 := x0+b.Get("width").Float(), y0+b.Get("height").Float()
+		if l.vertical {
+			if x1 <= x0 {
+				return
+			}
+			if k := len(out); k == 0 || x1 <= colLeft+0.5 {
+				if k > 0 {
+					out[k-1].End = start
+				}
+				out = append(out, driver.CaretLine{Start: start,
+					Box: driver.Bounds{Origin: driver.Point{X: driver.Points(x0), Y: driver.Points(y0)},
+						Size: driver.Size{Width: driver.Points(x1 - x0), Height: driver.Points(y1 - y0)}}})
+				colLeft = x0
+			}
+			cl := &out[len(out)-1]
+			y := min(float64(cl.Box.Origin.Y), y0)
+			cl.Box.Size.Height = driver.Points(max(float64(cl.Box.Origin.Y+cl.Box.Size.Height), y1) - y)
+			cl.Box.Origin.Y = driver.Points(y)
+			x := min(float64(cl.Box.Origin.X), x0)
+			cl.Box.Size.Width = driver.Points(max(float64(cl.Box.Origin.X+cl.Box.Size.Width), x1) - x)
+			cl.Box.Origin.X = driver.Points(x)
+			cl.Clusters = append(cl.Clusters, driver.CaretCluster{Start: start, End: end, Left: driver.Points(y0),
+				Right: driver.Points(y1)})
+			colLeft = min(colLeft, x0)
+			return
+		}
 		if y1 <= y0 {
 			return
 		}
@@ -1247,7 +1286,8 @@ func (s *surface) Prepare(t *driver.AttributedText) driver.PreparedText {
 		s:    s,
 		text: t.Text, language: t.Style.Font.Language, style: style, spans: spans,
 		attachments: t.Attachments, aligns: aligns, copies: copies, copyItems: copyItems,
-		drawn: drawn, maxLines: t.MaxLines, para: ps, indent: t.Style.Indent,
+		drawn: drawn, maxLines: t.MaxLines, para: ps, vertical: t.Style.WritingMode.IsVertical(),
+		indent: t.Style.Indent,
 	}
 	if t.MaxLines != 1 && t.Text != "" {
 		p.lineBreak = t.Style.LineBreak
@@ -1342,6 +1382,13 @@ func (s *surface) paragraphStyle(t *driver.AttributedText) *paragraphStyle {
 	// last text's.
 	style["display"], style["-webkit-box-orient"], style["-webkit-line-clamp"], style["overflow"] =
 		"block", "", "", "visible"
+	if t.Style.WritingMode.IsVertical() {
+		style["writing-mode"] = "vertical-rl"
+		style["text-orientation"] = "mixed"
+	} else {
+		style["writing-mode"] = "horizontal-tb"
+		style["text-orientation"] = "mixed"
+	}
 	style["text-shadow"] = webstyle.TextShadow(t.Shadow)
 	if hasTabs {
 		style["tab-size"] = s.tabSizeCSS(t.Style)
@@ -1691,16 +1738,30 @@ func (r *richText) fill(s *surface, el js.Value, interactive bool, held *spanCla
 }
 
 // Measure implements core.PreparedText with the browser's layout.
-func (p *preparedText) Measure(maxWidth driver.Points) driver.Size {
-	if size, ok := p.quick(); ok && (maxWidth.IsAuto() || size.Width <= maxWidth) {
+func (p *preparedText) Measure(maxExtent driver.Points) driver.Size {
+	if size, ok := p.quick(); ok && (maxExtent.IsAuto() || size.Width <= maxExtent) {
 		return size
 	}
-	p.breakAt(maxWidth)
+	p.breakAt(maxExtent)
 	m := p.hold()
 	limit := "none"
-	if !maxWidth.IsAuto() {
-		limit = webstyle.Px(maxWidth)
+	if !maxExtent.IsAuto() {
+		limit = webstyle.Px(maxExtent)
 	}
+	if p.vertical {
+		p.s.measureCSS.set1("width", "max-content")
+		p.s.measureCSS.set1("height", "max-content")
+		p.s.measureCSS.set1("max-width", "none")
+		p.s.measureCSS.set1("max-height", limit)
+		r := m.Call("getBoundingClientRect")
+		h := r.Get("height").Float()
+		if p.text == "" {
+			h = 0
+		}
+		return driver.Size{Width: driver.Points(r.Get("width").Float()), Height: driver.Points(h)}
+	}
+	p.s.measureCSS.set1("height", "auto")
+	p.s.measureCSS.set1("max-height", "none")
 	p.s.measureCSS.set1("max-width", limit)
 	r := m.Call("getBoundingClientRect")
 	w := r.Get("width").Float()
@@ -1710,7 +1771,7 @@ func (p *preparedText) Measure(maxWidth driver.Points) driver.Size {
 	return driver.Size{Width: driver.Points(w), Height: driver.Points(r.Get("height").Float())}
 }
 
-// unclamped returns the width of p on one line.
+// unclamped returns the inline extent of p on one line (width horizontally, height vertically).
 func (p *preparedText) unclamped() driver.Points {
 	if size, ok := p.quick(); ok {
 		return size.Width
@@ -1718,11 +1779,21 @@ func (p *preparedText) unclamped() driver.Points {
 	p.breakAt(driver.Auto)
 	m := p.hold()
 	p.s.measureCSS.set1("max-width", "none")
+	p.s.measureCSS.set1("max-height", "none")
+	if p.vertical {
+		p.s.measureCSS.set1("width", "max-content")
+		p.s.measureCSS.set1("height", "max-content")
+		return driver.Points(m.Call("getBoundingClientRect").Get("height").Float())
+	}
+	p.s.measureCSS.set1("height", "auto")
 	return driver.Points(m.Call("getBoundingClientRect").Get("width").Float())
 }
 
 // FirstBaseline measures the actual browser line baseline, including the metrics of any fallback fonts. The bottom of an empty inline block with baseline alignment sits on that baseline.
 func (l *textLayout) FirstBaseline() (driver.Points, bool) {
+	if l.vertical {
+		return 0, false
+	}
 	p := &preparedText{s: l.s, richText: l.richText}
 	m := p.hold()
 	defer p.Release()
@@ -1752,7 +1823,14 @@ func (l *textLayout) TextLines() []driver.TextLine {
 	m := p.hold()
 	defer p.Release()
 	l.s.measureCSS.set1("width", webstyle.Px(l.width))
+	if l.vertical {
+		l.s.measureCSS.set1("height", webstyle.Px(l.height))
+		defer l.s.measureCSS.set1("height", "auto")
+	} else {
+		l.s.measureCSS.set1("height", "auto")
+	}
 	l.s.measureCSS.set1("max-width", "none")
+	l.s.measureCSS.set1("max-height", "none")
 	l.s.measureCSS.set1("white-space", whiteSpace(l.oneLine))
 	defer l.s.measureCSS.set1("white-space", whiteSpace(false))
 	defer l.s.measureCSS.set1("width", "max-content")
@@ -1761,6 +1839,7 @@ func (l *textLayout) TextLines() []driver.TextLine {
 	r := l.s.doc.Call("createRange")
 	var lines []driver.TextLine
 	var bottom float64
+	var colLeft float64
 	at := 0       // the byte offset of the node walked
 	opens := -1   // that of an attachment a line starts with, until its first character
 	opensAt := 0. // where that is
@@ -1778,6 +1857,30 @@ func (l *textLayout) TextLines() []driver.TextLine {
 				b := r.Call("getBoundingClientRect")
 				x0, y0 := b.Get("left").Float()-left, b.Get("top").Float()-top
 				x1, y1 := x0+b.Get("width").Float(), y0+b.Get("height").Float()
+				if l.vertical {
+					if x1 <= x0 {
+						continue
+					}
+					if k := len(lines); k == 0 || x1 <= colLeft+0.5 {
+						font := n.Get("parentElement").Call("closest", "span, div")
+						tl := l.s.lineAt(font, at+i, x0, y0, x1-x0, y1-y0)
+						tl.Bounds = driver.Bounds{Origin: driver.Point{X: driver.Points(x0), Y: driver.Points(y0)},
+							Size: driver.Size{Width: driver.Points(x1 - x0), Height: driver.Points(y1 - y0)}}
+						lines = append(lines, tl)
+						colLeft = x0
+					} else {
+						last := &lines[k-1]
+						y := min(float64(last.Bounds.Origin.Y), y0)
+						bot := max(float64(last.Bounds.Origin.Y+last.Bounds.Size.Height), y1)
+						last.Bounds.Origin.Y, last.Bounds.Size.Height = driver.Points(y), driver.Points(bot-y)
+						x := min(float64(last.Bounds.Origin.X), x0)
+						right := max(float64(last.Bounds.Origin.X+last.Bounds.Size.Width), x1)
+						last.Bounds.Origin.X, last.Bounds.Size.Width = driver.Points(x), driver.Points(right-x)
+						colLeft = min(colLeft, x0)
+					}
+					lines[len(lines)-1].End = at + i + len(string(c))
+					continue
+				}
 				if y1 <= y0 {
 					continue
 				}
@@ -1882,12 +1985,16 @@ func (p *preparedText) hold() js.Value {
 // it lays the text out in the measuring element at size's width, as the
 // element drawing it will, and reads where their placeholders landed.
 func (p *preparedText) Layout(size driver.Size) driver.TextLayout {
+	inlineLimit := size.Width
+	if p.vertical {
+		inlineLimit = size.Height
+	}
 	// The most characters that fit around the ellipsis, as a text of
 	// their own.
 	fits := func(c *driver.AttributedText) bool {
 		q := p.s.Prepare(c).(*preparedText)
 		defer q.Release()
-		return q.unclamped() <= size.Width+0.01
+		return q.unclamped() <= inlineLimit+0.01
 	}
 	var cut driver.AttributedText
 	switch {
@@ -1902,7 +2009,7 @@ func (p *preparedText) Layout(size driver.Size) driver.TextLayout {
 		if len(lines) > p.cut.MaxLines {
 			cut = p.cut.CutRest(lines[p.cut.MaxLines-1].Start, fits)
 		}
-	case p.unclamped() > size.Width+0.01:
+	case p.unclamped() > inlineLimit+0.01:
 		cut = p.cut.CutToFit(fits)
 	}
 	if cut.Text != "" {
@@ -1925,16 +2032,23 @@ func (p *preparedText) Layout(size driver.Size) driver.TextLayout {
 	if q, ok := p.quick(); ok && q.Width <= size.Width {
 		oneLine, p.hangs = true, nil
 	} else {
-		p.breakAt(size.Width)
+		p.breakAt(inlineLimit)
 	}
-	l := &textLayout{richText: p.richText, s: p.s, width: size.Width, oneLine: oneLine}
+	l := &textLayout{richText: p.richText, s: p.s, width: size.Width, height: size.Height, oneLine: oneLine}
 	l.carets.Set(l.caretLines)
 	if len(p.attachments) == 0 {
 		return l
 	}
 	m := p.hold()
 	p.s.measureCSS.set1("width", webstyle.Px(size.Width))
+	if p.vertical {
+		p.s.measureCSS.set1("height", webstyle.Px(size.Height))
+		defer p.s.measureCSS.set1("height", "auto")
+	} else {
+		p.s.measureCSS.set1("height", "auto")
+	}
 	p.s.measureCSS.set1("max-width", "none")
+	p.s.measureCSS.set1("max-height", "none")
 	r := m.Call("getBoundingClientRect")
 	left, top := r.Get("left").Float(), r.Get("top").Float()
 	// A line limit hides the lines below the element's height.
@@ -3109,6 +3223,9 @@ func (s *surface) setFeel(v *view) {
 	c := v.feelCSSWith(s.css[:0], s)
 	s.setClass(v.el, &v.feel, c)
 	s.css = c
+	if follow, ok := webCursorFollows.Get(); ok {
+		follow(s, v)
+	}
 }
 
 // feelCSS appends to c what v's events and props make of the pointer: its cursor only from Style.Cursor or Style.CursorImage, so pressable views keep the arrow as on the desktops; the browser's touch scrolling and zooming kept out of its gestures and raw touches; pressable views, views with gestures and views that follow raw touches keep the page's own text selection and callout out, pressable views its tap highlight too, and a selection area selects text, also when it hears touches, which tooltips and observers such as ContextMenu's ask for without claiming them.
@@ -3119,13 +3236,11 @@ func (v *view) feelCSS(c cssText) cssText {
 func (v *view) feelCSSWith(c cssText, s *surface) cssText {
 	vs := v.viewStyle()
 	if vs.CursorImage != nil {
-		var dpr float32 = 1
-		if s != nil && s.env.PixelRatio > 0 {
-			dpr = s.env.PixelRatio
+		var urls [3]string
+		for i, src := range driver.CursorImages(vs.CursorImage) {
+			urls[i] = s.cursorURL(*src)
 		}
-		url1x := s.cursorURL(vs.CursorImage.Image)
-		url2x := s.cursorURL(vs.CursorImage.Image2x)
-		for _, decl := range webstyle.CustomCursorDeclarations(vs.Cursor, vs.CursorImage, url1x, url2x, dpr) {
+		for _, decl := range webstyle.CustomCursorDeclarations(vs.Cursor, vs.CursorImage, urls) {
 			c.add("cursor", decl)
 		}
 	} else if vs.Cursor != driver.CursorAuto {
@@ -3667,10 +3782,11 @@ func (v *view) pressable() bool {
 }
 
 func (s *surface) setEvents(v *view, m driver.EventMask) {
-	if m.Has(driver.EventViewDrag) != v.events.Has(driver.EventViewDrag) {
-		v.el.Set("draggable", m.Has(driver.EventViewDrag))
-	}
+	dragged := v.draggable()
 	v.events = m
+	if v.draggable() != dragged {
+		v.el.Set("draggable", !dragged)
+	}
 	if v.input != nil {
 		v.input.fs.Events = m
 	}
@@ -3881,6 +3997,7 @@ func (s *surface) mouseButtonDown(e js.Value) {
 		return
 	}
 	s.engine.InputModality(driver.ModalityPointer)
+	s.releasedEarly.Forget(btn)
 	v := s.mouseViewFor(e.Get("target"))
 	if v == nil && !s.heldMouse {
 		return
@@ -3956,6 +4073,9 @@ func (s *surface) mouseButtonUp(e js.Value) {
 		})
 		return
 	}
+	if s.releasedEarly.Take(btn) {
+		return
+	}
 	if v := s.mouseViewFor(e.Get("target")); v != nil && !s.pressing.finger {
 		ev := s.pointerAt(v, driver.EventMouseUp, x, y, e)
 		ev.ID, ev.Button, ev.Count = v.id, btn, clicks
@@ -3971,6 +4091,7 @@ func (s *surface) releaseMouseButtons() {
 	for b := driver.MouseButtonLeft; b <= driver.MouseButtonForward; b++ {
 		if h, ok := s.mouseHeld[b]; ok {
 			delete(s.mouseHeld, b)
+			s.releasedEarly.Add(b)
 			s.engine.Dispatch(driver.Event{Kind: driver.EventMouseUp, ID: h.id, Button: b})
 		}
 	}
@@ -4185,6 +4306,9 @@ func (s *surface) closeResources() {
 		s.hostObserverFn = js.Func{}
 	}
 	s.watchClose()
+	if fn, ok := webCursorClose.Get(); ok {
+		fn(s)
+	}
 	s.listeners.release()
 	s.closeUpdates()
 	if fn, ok := webAudioClose.Get(); ok {

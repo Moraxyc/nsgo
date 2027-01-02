@@ -8,21 +8,64 @@ import (
 	"github.com/nsgo-dev/nsgo/internal/driver"
 )
 
+// composedEdit holds the state of an in-flight composition whose edits the app
+// answered in OnChange rather than replacing externally: value is the app's
+// value after the last edit, withheld from the field while composing so
+// cancelling the composition does not resurrect rewritten letters, and
+// baseShown/baseValue are what the field showed and what the app held before
+// the composition's first edit.
+type composedEdit struct {
+	value     string
+	baseShown string
+	baseValue string
+}
+
 // rebase is the text the app hears of ev, a field's edit. A value the app set takes a moment to reach the field, and an edit made meanwhile is one of the text the field still showed: the app hears it made to its own value, or what it cleared, formatted or refused would come back. ok is false for an edit of the app's value itself, heard as it is.
 func (in *inputNode) rebase(ev driver.Event) (text string, ok bool) {
-	in.rebased = nil
-	if ev.Shown == nil || *ev.Shown == in.value || in.valueFn == nil {
+	if ev.Shown == nil || in.valueFn == nil {
+		in.composed = nil
+		return ev.Text, false
+	}
+	if in.composing && in.composed != nil && in.value == in.composed.value {
+		shown, base := in.composed.baseShown, in.composed.baseValue
+		if shown == base {
+			text = ev.Text
+		} else {
+			text = rebaseEdit(shown, ev.Text, base, in.config.MaxLength)
+		}
+		if *ev.Shown != in.value {
+			in.typedCaret, in.listCaret = 0, 0
+			return text, true
+		}
+		return text, false
+	}
+	var baseShown, baseValue string
+	if in.composing {
+		baseShown, baseValue = *ev.Shown, in.value
+	}
+	if *ev.Shown == in.value {
+		if in.composing {
+			in.composed = &composedEdit{value: ev.Text, baseShown: baseShown, baseValue: baseValue}
+		} else {
+			in.composed = nil
+		}
 		return ev.Text, false
 	}
 	in.typedCaret, in.listCaret = 0, 0
 	text = rebaseEdit(*ev.Shown, ev.Text, in.value, in.config.MaxLength)
-	in.rebased = &text
+	if in.composing {
+		in.composed = &composedEdit{value: text, baseShown: baseShown, baseValue: baseValue}
+	} else {
+		in.composed = nil
+	}
 	return text, true
 }
 
-// composesRebased reports whether the field's value is a rebased edit an input method still composes in. The field gets it once the composition ends: one held for that end would bring back what the user cancels.
-func (in *inputNode) composesRebased() bool {
-	return in.composing && in.rebased != nil && in.value == *in.rebased
+// composesEdit reports whether the field's value came from answering an edit
+// while an input method composes. The field gets it once the composition ends:
+// holding it on the platform would apply it when the user cancels.
+func (in *inputNode) composesEdit() bool {
+	return in.composing && in.composed != nil && in.value == in.composed.value
 }
 
 // rebaseEdit makes the edit that turned shown into text to value instead, which the app made of shown, leaving no more than maxLength UTF-16 units of what it inserts when that is set.

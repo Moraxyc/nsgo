@@ -1,7 +1,7 @@
 name: NSGoGallery
 id: dev.nsgo.gallery
 version: 1.0.0
-build_number: 6
+build_number: 8
 
 dev:
   target: native
@@ -27,6 +27,7 @@ build:
 apple:
   purchases: true
   info:
+    ITSAppUsesNonExemptEncryption: false
     NSMicrophoneUsageDescription: The System page dictates what you say.
     NSSpeechRecognitionUsageDescription: The System page turns what you say into text.
     NSCameraUsageDescription: The System page takes a photo with the camera.
@@ -42,7 +43,6 @@ apple:
     NSBluetoothAlwaysUsageDescription: The System page shows how the app asks for Bluetooth.
     NSAppleMusicUsageDescription: The System page shows how the app asks for your media library.
     NSLocalNetworkUsageDescription: The System page shows how the app asks for the local network.
-    NSUserTrackingUsageDescription: The System page shows how the app asks for tracking.
 
 android:
   permissions: [POST_NOTIFICATIONS, USE_BIOMETRIC, RECORD_AUDIO, CAMERA, READ_CALENDAR, WRITE_CALENDAR, BLUETOOTH_CONNECT, BLUETOOTH, READ_MEDIA_AUDIO, READ_EXTERNAL_STORAGE, ACCESS_COARSE_LOCATION, ACCESS_FINE_LOCATION, FOREGROUND_SERVICE, FOREGROUND_SERVICE_LOCATION]

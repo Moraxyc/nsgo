@@ -46,7 +46,7 @@ I file rilasciati da altre app arrivano tramite `OnFileDrop`. `core.FileFromURL`
 
 ## File fuori dall'app
 
-Su desktop, `Desktop.DragFiles` permette a una vista di trascinare file nel Finder, in Esplora risorse, nella posta o in qualsiasi app che accetta file:
+`Desktop.DragFiles` permette a una vista di trascinare file nel Finder, in Esplora risorse, nella posta o in qualsiasi app che accetta file:
 
 ```go
 core.View{
@@ -61,7 +61,9 @@ core.View{
 
 - L'altra app copia i file; `DragFilesMove` le permette di spostarli.
 - `OnDragFilesEnd` riporta `core.DragCopied`, `DragMoved`, `DragLinked` o `DragCancelled`.
-- Su iOS il trascinamento inizia tenendo premuta la vista e spostandola; l'altra app copia sempre, e `IOS.LoadDragFile` scrive un file solo quando lei lo chiede.
-- Android e il web lo ignorano.
+- Su iOS e Android il trascinamento inizia tenendo premuta la vista e l'altra app copia sempre.
+- Su macOS, Windows, Linux, iOS e Android, `Desktop.LoadDragFile` scrive un file solo quando l'altra app lo chiede (su Linux alla richiesta di `text/uri-list`; i file manager che precaricano gli URI al passaggio possono chiamarlo prima del rilascio).
+- Su Android le cartelle e i file fuori dalla memoria propria dell'app vengono esclusi.
+- Sul web `DragFiles` restituisce URL; solo i browser Chromium su Windows e macOS salvano un file rilasciato fuori dalla pagina, e solo il primo.
 
 Testalo con `app.DragFilesOut("id:recording", core.DragCopied)`.

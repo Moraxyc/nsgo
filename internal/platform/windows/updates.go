@@ -28,34 +28,19 @@ var winUpdateConfig updates.Config
 // winLegacyPreferences are the choices WinSparkle, which direct builds before NSGo's own updater updated with, kept in the registry, which package updater moves into its own partition once.
 var winLegacyPreferences *driver.UpdatePreference
 
-// ResolveUpdates finds out, once as the app starts, where the running copy came from and how it updates, which decide, the app's update policy, chooses (updates.ResolveWindows): a copy in the directory NSGo's setup registered for the current user is the setup's, any other a portable executable. Only a build that reads a release manifest asks.
+// ResolveUpdates finds out, once as the app starts, where the running copy came from and how it updates, which decide, the app's update policy, chooses (updates.ResolveWindows). A build that reads no release manifest, as a store's, looks only for the MSIX package it runs from.
 func ResolveUpdates(c updates.Config, decide func(driver.UpdateOrigin) driver.UpdateAction) updates.Config {
-	if !c.ReadsManifest() {
+	exe, _ := os.Executable()
+	found := windowsCopy(c, exe)
+	if !c.ReadsManifest() && found.MSIX == "" {
 		return c
 	}
-	exe, _ := os.Executable()
-	return updates.ResolveWindows(c, exe, setupLocation(c.ID), updates.DirWritable, decide)
-}
-
-// setupLocation is the directory NSGo's setup registered the app with id as installed in, for the current user, under the uninstall key it shares with the app's earlier NSIS installers; "" for none.
-func setupLocation(id string) string {
-	if id == "" {
-		return ""
-	}
-	key, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Uninstall\`+id, registry.QUERY_VALUE)
-	if err != nil {
-		return ""
-	}
-	defer key.Close()
-	dir, _, err := key.GetStringValue("InstallLocation")
-	if err != nil {
-		return ""
-	}
-	return dir
+	return updates.ResolveWindows(c, found, updates.DirWritable, decide)
 }
 
 func prepareUpdates(c updates.Config, _ uintptr) {
 	winUpdateConfig, winLegacyPreferences = c, nil
+	driver.PackagedIcon = func() []byte { return moduleIcon(0) }
 	if !c.ReadsManifest() {
 		return
 	}
@@ -124,7 +109,7 @@ func installUpdate(c updates.Config, path string) error {
 	defer updatedownload.ForgetVerified(path)
 	switch {
 	case c.PageOnly:
-	case c.Action == driver.UpdateActionPackage && c.Origin.Manager == driver.SetupManager:
+	case c.Action == driver.UpdateActionPackage && driver.SetupInstalled(c.Origin):
 		restarter := setupRestarter{setup: path}
 		switch prev := driver.AppRestarter.(type) {
 		case setupRestarter:

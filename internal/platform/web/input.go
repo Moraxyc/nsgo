@@ -161,6 +161,15 @@ func (s *surface) setFieldElement(v *view, tag string) {
 		key := e.Get("key").String()
 		composing := composingKey(e)
 		in.soft, in.deleted = key == "Unidentified", false
+		if !e.Get("defaultPrevented").Bool() && !composing && !in.fs.Composing() {
+			if cmds := resolveWebKeyTextCommands(in.fs.Config, false, apple, key, e.Get("code").String(), keyModifiers(e)); len(cmds) > 0 {
+				e.Call("preventDefault")
+				for _, cmd := range cmds {
+					in.fs.Dispatch(driver.Event{Kind: driver.EventTextCommand, ID: v.id, Text: cmd})
+				}
+				return
+			}
+		}
 		switch {
 		case key == "Enter":
 			if composing {
@@ -229,6 +238,18 @@ func (s *surface) setFieldElement(v *view, tag string) {
 // fieldTyped reports the key behind an edit about to happen, which a shortcut and a read-only field never make. An input method's text is one key as it commits (compositionend), except a software keyboard's, which composes each word as it is typed: its keydowns say no key, so each change of the composition is one.
 func (s *surface) fieldTyped(v *view, e js.Value) {
 	in, el := v.input, v.inner
+	if cmd := resolveWebBeforeInputTextCommand(
+		in.fs.Config,
+		in.fs.Composing() || e.Get("isComposing").Bool(),
+		in.inserting,
+		in.soft,
+		e.Get("cancelable").Bool(),
+		e.Get("inputType").String(),
+	); cmd != "" {
+		e.Call("preventDefault")
+		in.fs.Dispatch(driver.Event{Kind: driver.EventTextCommand, ID: v.id, Text: cmd})
+		return
+	}
 	if in.inserting || in.fs.Config.Readonly {
 		return
 	}

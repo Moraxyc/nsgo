@@ -11,7 +11,7 @@ order: 55
 nsgo dev
 ```
 
-`dev` compila e abre o app, e o recompila e reinicia a cada vez que você salva. Dentro de uma sessão, a janela mantém seu lugar e as pilhas de navegação mantêm suas páginas; `core.DevKeep` mantém outros estados entre reinícios.
+`dev` compila e abre o app, e o recompila e reinicia a cada vez que você salva. Dentro de uma sessão, a janela mantém o tamanho, a tela cheia e, exceto no Wayland, seu lugar, e as pilhas de navegação mantêm suas páginas; `core.DevKeep` mantém outros estados entre reinícios.
 
 Execute em outro lugar com `-target`, e escolha um dispositivo com `-device`:
 

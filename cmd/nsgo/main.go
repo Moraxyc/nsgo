@@ -7,7 +7,7 @@
 //	nsgo mcp   [dev flags] [dir]                         serve MCP on standard input and output to drive the
 //	                                                      app nsgo dev -automation runs, started if none does
 //	nsgo build [-target all|T,...] [flags] [dir]         build packages for nsgo.yaml's targets or all platforms
-//	nsgo fetch -target T,...                            list pinned packaging downloads for the targets
+//	nsgo fetch -target T,... [-embed] [-download]       list, or download, the pinned files builds for the targets need
 //	nsgo serve [-addr host:port] [-header 'Name: value'] [-open] dir
 //	                                                      serve a web build on -addr alone, with these headers
 //	nsgo test  [-v] [-run R] [-bench R] [-failfast] [-race] [-count N] [-cover] [-junit F] [-trace] [-target T [-fps]] [packages... | dir | entry] [-- go test flags]
@@ -47,12 +47,14 @@
 //	                                                      upload built packages to itch.io
 //	nsgo publish miniprogram -target minigame_wechat|minigame_douyin|miniprogram_wechat|miniprogram_douyin [-version V] [-desc D] [-preview qr.png | -check] [dir | built project]
 //	                                                      preview or upload a built mini game or mini program with WeChat's or Douyin's tool
-//	nsgo publish release [-store appstore|play|all] [-plan] [-json] [-submit] [-track TRACK] [-rollout FRACTION] [dir]
+//	nsgo publish release [-store appstore|play|all] [-plan] [-json] [-submit | -prepare-review] [-track TRACK] [-rollout FRACTION] [dir]
 //	                                                      plan, diff and run a resumable multi-store release across App Store Connect and Google Play
 //	nsgo publish ios|macos [-group G,...] [-tester E,...] [-testflight FILE] [-listings DIR] [-uses-non-exempt-encryption=B] [-submit=B] [-notify=B] [-dry-run] [-paid] [-session FILE] [-check-role] [-json] <file>
 //	                                                      upload a signed IPA or PKG to App Store Connect
-//	nsgo publish review [-listings DIR] [-platform P] [-version V] [-build B] [-dry-run] [-cancel] [dir]
+//	nsgo publish review [-whats-new locale=file] [-listings DIR] [-platform P] [-version V] [-build B] [-dry-run] [-cancel] [dir]
 //	                                                      attach a build, write App Review details and submit (or cancel) an App Store version for review
+//	nsgo publish review -resubmit -build B [-listings DIR] [-platform P] [-version V] [-dry-run] [dir]
+//	                                                      retry the corrected review item with its original build
 //	nsgo publish status [-store appstore|play|all] [-platform P] [-track T] [-watch] [-until C] [-interval D] [-timeout D] [-json] [dir]
 //	                                                      show read-only App Store Connect and Google Play release status
 //	nsgo publish agreements [status|download|accept] [flags]
@@ -319,11 +321,13 @@ func runBuildCommand(ctx context.Context, args []string) error {
 
 func runFetchCommand(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("fetch", flag.ExitOnError)
-	target := fs.String("target", "", "list pinned packaging downloads for these comma-separated `targets`")
+	target := fs.String("target", "", "list the pinned files builds for these comma-separated `targets` download")
+	embed := fs.Bool("embed", false, "list those of build -embed's frameworks and libraries")
+	download := fs.Bool("download", false, "download them too, into $NSGO_DOWNLOADS_DIR or the user's cache")
 	if err := parseCommand(fs, args, 0); err != nil {
 		return err
 	}
-	return listPackagingPins(os.Stdout, *target)
+	return fetchPins(ctx, os.Stdout, *target, *embed, *download)
 }
 
 func runTestCommand(ctx context.Context, args []string) error {
@@ -607,7 +611,7 @@ func usage() {
   nsgo dev   [-target native|web|ios|ios_simulator|tvos|tvos_simulator|android] [-android-host] [-hot-reload=false] [-release] [-trace] [-profile cpu|heap|trace] [-automation] [-fps] [-lang L] [-device D] [-port N] [-open=false] [dir]
   nsgo mcp   [dev flags] [dir]
   nsgo build [-target all|macos_arm64,windows_x64,linux_x64,ios,web,...] [-output DIR] [-open] [-fps] [-run [-device D]] [dir]
-  nsgo fetch -target all|T,...
+  nsgo fetch -target all|T,... [-embed] [-download]
   nsgo serve [-addr host:port] [-header 'Name: value' ...] [-open] dir
   nsgo test  [-v] [-run REGEXP] [-bench REGEXP] [-failfast] [-race] [-count N] [-cover] [-junit FILE] [-trace] [-target macos|windows|linux|web|ios_simulator|tvos_simulator|android [-fps]] [packages... | dir | entry < steps] [-- go test flags]
   nsgo check [-target all|macos_arm64,windows_x64,linux_x64,ios,web,...] [dir | dir/... ...]
@@ -627,7 +631,7 @@ func usage() {
   nsgo sign feed [-o FILE] [-keep N] MANIFEST[=URL] ...
   nsgo publish itch -target web,macos_arm64 [dir]
   nsgo publish miniprogram -target minigame_wechat|minigame_douyin|miniprogram_wechat|miniprogram_douyin [-version V] [-desc D] [-preview qr.png | -check] [dir | built project]
-  nsgo publish release [-store appstore|play|all] [-plan] [-json] [-submit] [-track TRACK] [-rollout FRACTION] [dir]
+  nsgo publish release [-store appstore|play|all] [-plan] [-json] [-submit | -prepare-review] [-track TRACK] [-rollout FRACTION] [dir]
   nsgo publish -store appstore|play|microsoft|all [-listings DIR] [-products FILE] [-storekit FILE] [-data-safety FILE] [-app-privacy] [-check-role] [-dry-run] [-platform P] [-version V] [-phased-release] [-track T] [-version-code N] [-flight NAME] [-rollout FRACTION] [-json] [dir | package.msix]
   nsgo publish -data-safety FILE [-dry-run] [dir]
   nsgo publish -store appgallery|xiaomi|oppo|vivo|taptap [-android-channel NAME] [-release-notes FILE] [-listings DIR] [-dry-run] [dir | app.apk]
@@ -639,8 +643,9 @@ func usage() {
   nsgo publish sandbox list|update|clear-history|create|delete [flags]
   nsgo publish -store steam [-target T,...] [-branch B] [-live] [-preview] [-dry-run] [-version V] [-output DIR] [-desc D] [dir]
   nsgo publish ios|macos [-group G,...] [-tester E,...] [-testflight FILE] [-listings DIR] [-uses-non-exempt-encryption=B] [-submit=B] [-notify=B] [-dry-run] [-paid] [-session FILE] [-check-role] [-json] <file>
+  nsgo publish review -resubmit -build B [-listings DIR] [-platform P] [-version V] [-dry-run] [dir]
   nsgo publish status [-store appstore|play|all] [-platform P] [-track T] [-watch] [-until C] [-interval D] [-timeout D] [-json] [dir]
-  nsgo publish review [-listings DIR] [-platform P] [-version V] [-build B] [-dry-run] [-cancel] [dir]
+  nsgo publish review [-whats-new locale=file] [-listings DIR] [-platform P] [-version V] [-build B] [-dry-run] [-cancel] [dir]
   nsgo publish agreements [status] [-team ID] [-session FILE] [-paid] [dir]
   nsgo publish agreements download -id ID -out FILE [-overwrite] [-team ID] [-session FILE]
   nsgo publish agreements accept -id ID [-id ID ...] -confirm [-team ID] [-session FILE]

@@ -180,7 +180,7 @@ The channel decides who updates the app. `-channel` overrides `updates.channel`:
 | `steam` | Steam | Steam does ([depots](stores.md#steam-depots)) |
 | `none` | Linux distributions and repackagers | Nothing |
 
-Never upload a direct build to a store. Direct releases also write a Homebrew cask and a winget manifest into `dist/releases`. An app installed by a store, Flatpak, Nix or TestFlight leaves updates to it.
+Never upload a direct build to a store. Direct releases also write a Homebrew cask and a winget manifest into `dist/releases`. An app installed by a store, Flatpak, Nix, Scoop or TestFlight leaves updates to it.
 
 ### Linux copies
 
@@ -212,11 +212,12 @@ On Windows, a copy in the folder the setup installed it in runs the next release
 
 | Copy | By default |
 | --- | --- |
-| Installed by the setup | Runs the next setup |
+| Installed by the setup, run by the user or by winget | Runs the next setup |
 | The portable executable, in a folder the user can write | Replaces itself, keeping the old one as `<name>.exe.old` until the next launch |
 | Either, in a folder the user cannot write | Offers the release's page |
+| Installed by Scoop or an MSIX package, or by winget as a portable package | Leaves it to them |
 
-The portable executable carries its license notices inside, so its package must hold nothing else: no resources, libraries, commands or `windows.command_line`. `updater.Origin` reports the setup as `Manager: "setup"` and a portable copy as `OriginPortable`, and the same `Policy` decides.
+The portable executable carries its license notices inside, so its package must hold nothing else: no resources, libraries, commands or `windows.command_line`. `updater.Origin` reports the setup as `Manager: "setup"` and a portable copy as `OriginPortable`, and the same `Policy` decides. `Manager` is `"winget"` where the manifest NSGo writes ran the setup, or winget installed a portable package, and `"Scoop"` or `"MSIX"` for theirs. On macOS, the app a Homebrew cask installed is an `OriginBundle` with `Manager: "Homebrew"`, which replaces itself as any other does, since the cask says `auto_updates true`.
 
 ### Checking from the app
 
@@ -250,7 +251,7 @@ updater.Find(cx, false, func(u updater.Update) {
 })
 ```
 
-- `Find`'s `true` checks as automatic checks do, phased rollouts included.
+- `Find`'s `true` checks as automatic checks do, phased rollouts included. It also finds a version the user skipped in NSGo's window: say nothing about `updater.Status(cx).Skipped`.
 - Each release's `Notes` are Markdown in the language the app shows, else the default ones. Notes kept in a file beside the manifest have an empty `Markdown` until `updater.LoadNotes(cx, r.Notes, func(markdown string, err error) {…})` reads them. Show them with `ui.TextView{Markdown: markdown}`.
 - `updater.Status(cx)` follows the download (`Phase`, `Loaded`, `Total`) until the update is ready (`PhaseReady`). `Download` fails with `updater.ErrGone` when every source answers 404 or 410, as when a newer release replaced the package: call `Find` again.
 - `Install` installs now and restarts. `InstallOnQuit` installs once the app quits, on Linux, Windows and macOS; Android's installer asks the user, so use `Install` there.

@@ -322,6 +322,7 @@ const (
 	dataMode           = 37
 	dataCursorAtPrompt = 39
 	dataMouseShape     = 41
+	dataShiftCapture   = 43
 
 	formatterOptEmit      = 1
 	formatterOptUnwrap    = 2
@@ -618,6 +619,13 @@ func (t *Terminal) SetModeDefault(m Mode, v bool) {
 func (t *Terminal) MouseTracking() bool {
 	t.scratch.b = false
 	return t.getOK(dataMouseTracking, unsafe.Pointer(&t.scratch.b)) && t.scratch.b
+}
+
+// MouseShiftCapture returns whether the program wants mouse events with Shift held (XTSHIFTESCAPE, CSI > Ps s). set is false until it says so, and again after a full reset.
+func (t *Terminal) MouseShiftCapture() (capture, set bool) {
+	t.scratch.b = false
+	set = t.getOK(dataShiftCapture, unsafe.Pointer(&t.scratch.b))
+	return set && t.scratch.b, set
 }
 
 // GhosttyMouseShape values returned by Terminal.MouseShape.

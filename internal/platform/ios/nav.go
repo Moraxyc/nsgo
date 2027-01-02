@@ -338,7 +338,7 @@ func navMethods() []objc.MethodDef {
 		{Cmd: selHeaderItem, Fn: headerItemPressed},
 		{Cmd: sel("safeAreaInsetsDidChange"), Fn: func(self objc.ID, cmd objc.SEL) {
 			apple.Super(self, cmd)
-			if v := views[self]; v != nil {
+			if v := views[self]; v != nil && v.container != self {
 				if v.bar != nil {
 					v.surface.reportScreenInsets(v)
 				}

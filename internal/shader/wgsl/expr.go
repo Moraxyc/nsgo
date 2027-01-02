@@ -760,8 +760,22 @@ func (c *checker) binary(x *binaryExpr, out *[]shaderir.Stmt) value {
 			return value{t: tBool, c: constant.MakeBool(constant.BoolVal(a.c) || constant.BoolVal(b.c))}
 		}
 		if len(pre) > 0 {
+			left := c.ir(a)
+			v, ok, calls := left.Decided()
+			decided := ok && !calls
+			if decided && v == (x.op == "&&") {
+				*out = append(*out, pre...)
+				return value{t: tBool, e: c.ir(b)}
+			}
 			tmp := c.newLocal(tBool)
-			*out = append(*out, assign(local(tmp, tBool), c.ir(a)))
+			if decided {
+				// The right side never runs, but what it names still counts as used.
+				dead := c.newBlock()
+				dead.Stmts = append(pre, assign(local(tmp, tBool), c.ir(b)))
+				*out = append(*out, shaderir.Stmt{Type: shaderir.If, Exprs: []shaderir.Expr{boolConst(false)}, Blocks: []*shaderir.Block{dead}})
+				return value{t: tBool, e: boolConst(v)}
+			}
+			*out = append(*out, assign(local(tmp, tBool), left))
 			cond := local(tmp, tBool)
 			if x.op == "||" {
 				cond = not(cond)

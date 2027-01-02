@@ -156,7 +156,7 @@ func DefaultUpdaterPolicy(o UpdaterOrigin) UpdaterAction {
 		return UpdaterActionPage
 	case o.Kind == UpdaterOriginPackage && o.Direct && o.Can(UpdaterActionPackage):
 		return UpdaterActionPackage
-	case o.Kind == UpdaterOriginPackage && o.Manager == driver.SetupManager:
+	case driver.SetupInstalled(o):
 		// NSGo's setup installed it where the app may not write, which the setup cannot update.
 		return UpdaterActionPage
 	default:

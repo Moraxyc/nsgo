@@ -4,7 +4,7 @@
 // the app group's container. Kinds.swift adds it to the bundle in apps
 // with live_activities.
 
-#if os(iOS)
+#if os(iOS) && !targetEnvironment(macCatalyst)
 import ActivityKit
 import SwiftUI
 import WidgetKit

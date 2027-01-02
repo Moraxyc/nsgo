@@ -33,6 +33,8 @@ var (
 	andAgeSignalsReply   driver.Service[func(*surface, []byte)]
 	andPurchases         driver.Service[func(*surface, uint32, uint32, *driver.PurchaseRequest)]
 	andPurchasesReply    driver.Service[func(*surface, []byte)]
+	andGoogleSignIn      driver.Service[func(*surface, uint32, uint32, *driver.GoogleSignInRequest)]
+	andGoogleSignInReply driver.Service[func(*surface, []byte)]
 	andAudioStage        driver.Service[func(*surface, uint32, *driver.MountBatch)]
 	andAudioLimit        driver.Service[func(*surface, uint32, *driver.MountBatch) *driver.MountBatch]
 	andAudioReport       driver.Service[func(*surface, *reader)]
@@ -114,6 +116,12 @@ func (*surface) EnableNowPlaying() {
 func (*surface) EnableAgeRange() {
 	andAgeSignals.Enable((*surface).ageSignals)
 	andAgeSignalsReply.Enable((*surface).ageSignalsReply)
+}
+
+// EnableGoogleSignIn implements driver.GoogleSignInEnabler.
+func (*surface) EnableGoogleSignIn() {
+	andGoogleSignIn.Enable((*surface).googleSignIn)
+	andGoogleSignInReply.Enable((*surface).googleSignInReply)
 }
 
 // EnablePurchases implements driver.PurchaseEnabler.
@@ -223,6 +231,7 @@ func (*overlay) EnableDiscovery()       { (*surface)(nil).EnableDiscovery() }
 func (*overlay) EnableDiskSpace()       { (*surface)(nil).EnableDiskSpace() }
 func (*overlay) EnableNowPlaying()      { (*surface)(nil).EnableNowPlaying() }
 func (*overlay) EnableAgeRange()        { (*surface)(nil).EnableAgeRange() }
+func (*overlay) EnableGoogleSignIn()    { (*surface)(nil).EnableGoogleSignIn() }
 func (o *overlay) EnablePurchases()     { o.s.EnablePurchases() }
 func (o *overlay) EnableAudio()         { o.s.EnableAudio() }
 func (*overlay) EnableSensors()         { (*surface)(nil).EnableSensors() }

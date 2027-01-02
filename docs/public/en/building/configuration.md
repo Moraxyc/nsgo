@@ -165,6 +165,7 @@ build:
 # apple: { sign_in_with_apple: true }  # the Sign in with Apple entitlement, for iOS, tvOS and Mac App Store builds
 # apple: { keychain_access_groups: [dev.example.shared] }  # extra Apple keychain access groups alongside <TEAM>.<id> (validated against signing profiles)
 # apple: { app_attest: production }    # the App Attest entitlement ("development" or "production"), for iOS, tvOS and Mac App Store builds
+# apple: { push: true }  # the push entitlement, for messages from the app's server through Apple's service on iOS, for mobile.OnPush (push.md)
 # apple: { services_id: com.example.hello.web }  # Services ID for Sign in with Apple on the web and non-Apple platforms
 # apple: { purchases: true }  # StoreKit's library, which in-app purchases go through, in macOS, iOS and tvOS packages
 # ios: { declared_age_range: true }  # Apple Declared Age Range helper framework and com.apple.developer.declared-age-range entitlement on iOS 26+
@@ -176,7 +177,8 @@ build:
 # apple: { info: { UIBackgroundModes: [audio] } }  # background playback for iOS Picture in Picture
 # background: { refresh: true, processing: true }  # core.OnBackgroundRefresh and core.OnBackgroundProcessing on iOS, tvOS and Android: BGTaskScheduler tasks/modes in Info.plist, BackgroundRefreshService in the Android manifest (background.md)
 # shortcuts: [{ id: new, title: New Note, subtitle: Blank note, icon: square.and.pencil, link: myapp://notes/new }]  # static shortcuts on iOS (UIApplicationShortcutItems), Android (res/xml/shortcuts.xml), macOS Dock, Windows Jump Lists and Linux .desktop Actions
-# android: { permissions: [REQUEST_INSTALL_PACKAGES] }  # manifest permissions beyond the runtime's
+# android: { permissions: [CAMERA] }  # manifest permissions beyond the runtime's
+# android: { direct_permissions: [REQUEST_INSTALL_PACKAGES] }  # permissions that a store's build (-channel store) leaves out
 # android: { recording: true }  # the microphone service microphone.RecordWAV records in, with RECORD_AUDIO, the foreground-service permissions and POST_NOTIFICATIONS, which RecordWAV asks for so its notification shows from Android 13; a refusal still records
 # android: { uses_cleartext_traffic: true }  # allow plain HTTP to any host in the APK and App Bundle
 # android: { background_downloads: true }  # dataSync foreground service for cx.Download

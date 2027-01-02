@@ -46,7 +46,7 @@ Başka uygulamalardan bırakılan dosyalar `OnFileDrop` ile gelir. `core.FileFro
 
 ## Dosyaları uygulamanın dışına
 
-Masaüstünde `Desktop.DragFiles`, bir görünümün dosyaları Finder'a, Gezgin'e, e-postaya veya dosya kabul eden herhangi bir uygulamaya sürüklemesini sağlar:
+`Desktop.DragFiles`, bir görünümün dosyaları Finder'a, Gezgin'e, e-postaya veya dosya kabul eden herhangi bir uygulamaya sürüklemesini sağlar:
 
 ```go
 core.View{
@@ -61,7 +61,9 @@ core.View{
 
 - Diğer uygulama dosyaları kopyalar; `DragFilesMove` onları taşımasına izin verir.
 - `OnDragFilesEnd`, `core.DragCopied`, `DragMoved`, `DragLinked` veya `DragCancelled` bildirir.
-- iOS'ta sürükleme, görünüm basılı tutulup hareket ettirilince başlar; diğer uygulama her zaman kopyalar ve `IOS.LoadDragFile` bir dosyayı ancak o istediğinde yazar.
-- Android ve web bunu yok sayar.
+- iOS ve Android'de sürükleme, görünüm basılı tutulunca başlar ve diğer uygulama her zaman kopyalar.
+- macOS, Windows, Linux, iOS ve Android'de `Desktop.LoadDragFile` bir dosyayı ancak diğer uygulama istediğinde yazar (Linux'ta `text/uri-list` okunduğunda çalışır; üzerine gelindiğinde URI'leri önceden yükleyen dosya yöneticileri bırakmadan önce çağırabilir).
+- Android'de klasörler ve uygulamanın kendi depolama alanı dışındaki dosyalar dışarıda bırakılır.
+- Web'de `DragFiles` URL döndürür; sayfanın dışına bırakılan dosyayı yalnızca Windows ve macOS'taki Chromium tarayıcıları, o da yalnızca ilkini kaydeder.
 
 `app.DragFilesOut("id:recording", core.DragCopied)` ile test edin.

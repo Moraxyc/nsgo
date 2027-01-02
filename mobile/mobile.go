@@ -161,7 +161,7 @@ func ExitApp(cx *core.Scope) { cx.ExitApp() }
 // when not nil, learns whether the installer started, with the error
 // when it did not: a missing file, an app whose manifest does not ask
 // for android.permission.REQUEST_INSTALL_PACKAGES (nsgo.yaml's
-// android.permissions; an embedding host's own manifest), or a failed
+// android.permissions or android.direct_permissions; an embedding host's own manifest), or a failed
 // launch. That it started says nothing of whether the user installed
 // the package. Where the user has not let the app install packages
 // (CanInstallPackages), the installer sends them to the setting first.

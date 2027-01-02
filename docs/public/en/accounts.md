@@ -112,6 +112,69 @@ apple:
   sign_in_with_apple: true  # com.apple.developer.applesignin, in iOS and tvOS packages and Mac App Store builds
 ```
 
+## Sign in with Google
+
+`cx.SignInWithGoogle` requests a Google ID token through Android's Credential Manager (`GetGoogleIdOption`) in an embedded Gradle host (`nsgo build -embed`). Standalone Android APKs and other targets keep zero Google Identity / Credential Manager bytecode, report `cx.Env().CanSignInWithGoogle()` false, and answer `core.GoogleSignInUnavailable` (use `cx.AuthSession` for cross-platform OAuth 2.0 + PKCE).
+
+```go
+nonce := rand.Text() // sent to your server, which checks the token's nonce claim against its SHA-256
+cx.SignInWithGoogle(core.GoogleSignInOptions{
+	ServerClientID:             serverClientID, // your OAuth 2.0 Web client ID
+	Nonce:                      nonce,
+	FilterByAuthorizedAccounts: true,
+}, func(c core.GoogleCredential, err error) {
+	switch {
+	case errors.Is(err, core.GoogleSignInCancelled):
+	case errors.Is(err, core.GoogleSignInNoCredentials):
+		// Retry with FilterByAuthorizedAccounts: false to show all Google accounts on the device.
+	case err != nil:
+		showError(err)
+	default:
+		verifyGoogleIDTokenOnServer(c.IDToken, nonce)
+	}
+})
+```
+
+### Android (embedded host)
+
+Build the Android library with `nsgo build -embed -target android_arm64` and add Credential Manager and Google ID in your Gradle host:
+
+```kotlin
+// app/build.gradle.kts
+dependencies {
+	implementation(files("libs/MyApp.aar"))
+	implementation("androidx.credentials:credentials:1.5.0")
+	implementation("androidx.credentials:credentials-play-services-auth:1.5.0")
+	implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
+}
+```
+
+When those dependencies are on the host's classpath, NSGo reflects onto `CredentialManager` and `GetGoogleIdOption` automatically and `cx.Env().CanSignInWithGoogle()` becomes `true`. Keep the reflected classes when shrinking (`R8` / ProGuard, also listed in `internal/platform/android/runtime/play-review.pro`):
+
+```proguard
+-keep interface androidx.credentials.CredentialManager { *; }
+-keep class androidx.credentials.CredentialManager$Companion { *; }
+-keep class androidx.credentials.CredentialOption { *; }
+-keep class androidx.credentials.GetCredentialRequest { *; }
+-keep class androidx.credentials.GetCredentialRequest$Builder { *; }
+-keep class androidx.credentials.GetCredentialResponse { *; }
+-keep class androidx.credentials.Credential { *; }
+-keep class androidx.credentials.CustomCredential { *; }
+-keep interface androidx.credentials.CredentialManagerCallback { *; }
+-keep class androidx.credentials.exceptions.GetCredentialException { *; }
+-keep class androidx.credentials.exceptions.GetCredentialCancellationException { *; }
+-keep class androidx.credentials.exceptions.NoCredentialException { *; }
+-keep class androidx.credentials.exceptions.GetCredentialUnsupportedException { *; }
+-keep class androidx.credentials.exceptions.GetCredentialProviderConfigurationException { *; }
+-keep class com.google.android.libraries.identity.googleid.GetGoogleIdOption { *; }
+-keep class com.google.android.libraries.identity.googleid.GetGoogleIdOption$Builder { *; }
+-keep class com.google.android.libraries.identity.googleid.GoogleIdTokenCredential { *; }
+-keep class com.google.android.libraries.identity.googleid.GoogleIdTokenCredential$Companion { *; }
+-keep class com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException { *; }
+```
+
+Hosts that want custom Credential Manager handling or test injection can also implement `dev.oneo.nsgo.NsgoGoogleSignInBridge` and register it with `engine.setGoogleSignInBridge(bridge)` (or `nsgoView.setGoogleSignInBridge(bridge)`). In headless tests, enable `core.Environment{SignInWithGoogle: true}`, configure `nsgotest.App.GoogleSignIn`, and inspect `nsgotest.App.GoogleSignIns`.
+
 ## In-app purchases
 
 Sell through the App Store on macOS, iOS and tvOS, or through Google Play Billing from an embedded Android host. On Apple targets, enable StoreKit in `nsgo.yaml`:

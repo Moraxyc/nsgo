@@ -45,6 +45,7 @@ func (v *rv) sinkView() core.Node {
 	clear := core.RGBA(0xffffff, 0)
 	field := core.Input{Ref: v.sinkRef, Label: v.p.Label, AutoFocus: v.p.AutoFocus, AutoCapitalize: v.p.AutoCapitalize, NoAutoCorrect: v.p.NoAutoCorrect, InputAccessoryViewID: v.p.InputAccessoryViewID, ReturnKeyType: v.p.ReturnKeyType, ReturnKeyTypeFunc: v.p.ReturnKeyTypeFunc, Value: v.sink.Get, HideCaret: true,
 		PasteBehavior: core.PasteReport, SubmitBehavior: core.SubmitBehaviorSubmit,
+		IOS:          core.IOSInputProps{HistoryActions: v.historyActions},
 		ReadonlyFunc: func() bool { v.rev.Get(); return !v.s.Editable() },
 		OnPaste:      v.pasted, OnEditAction: v.editAction, OnTextCommand: v.textCommand, OnChange: v.sinkChanged,
 		OnSubmit: func(string) {
@@ -124,6 +125,18 @@ func (v *rv) sinkView() core.Node {
 		}
 	}
 	return field
+}
+
+func (v *rv) historyActions() core.EditAction {
+	v.rev.Get()
+	var actions core.EditAction
+	if v.s.Can(Undo) {
+		actions |= core.EditUndo
+	}
+	if v.s.Can(Redo) {
+		actions |= core.EditRedo
+	}
+	return actions
 }
 
 func (v *rv) pasted(p core.PasteEvent) {

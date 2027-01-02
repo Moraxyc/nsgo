@@ -561,8 +561,15 @@ func (c *MeasureCache) put(k measureKey, s driver.Size) {
 	c.now[k] = s
 }
 
-// Words returns how wide each of words measures unwrapped, asking the Batcher
-// for those not in the cache in one batch.
+func inlineExtent(s driver.Size, mode driver.WritingMode) driver.Points {
+	if mode.IsVertical() {
+		return s.Height
+	}
+	return s.Width
+}
+
+// Words returns how wide (or tall, for vertical text) each of words measures
+// unwrapped, asking the Batcher for those not in the cache in one batch.
 func (c *MeasureCache) Words(engine driver.TextEngine, words []driver.AttributedText) []driver.Points {
 	widths := make([]driver.Points, len(words))
 	var reqs []driver.TextMeasureRequest
@@ -577,7 +584,7 @@ func (c *MeasureCache) Words(engine driver.TextEngine, words []driver.Attributed
 		}
 		first[h] = i
 		if c.Has(h, driver.Auto) {
-			widths[i] = c.Size(h, nil, driver.Auto).Width
+			widths[i] = inlineExtent(c.Size(h, nil, driver.Auto), words[i].Style.WritingMode)
 			continue
 		}
 		reqs = append(reqs, driver.TextMeasureRequest{Prepared: engine.Prepare(&words[i]), MaxWidth: driver.Auto})
@@ -589,9 +596,9 @@ func (c *MeasureCache) Words(engine driver.TextEngine, words []driver.Attributed
 			i := asked[k]
 			if k < completed {
 				c.Put(hashes[i], driver.Auto, sizes[k])
-				widths[i] = sizes[k].Width
+				widths[i] = inlineExtent(sizes[k], words[i].Style.WritingMode)
 			} else {
-				widths[i] = c.Size(hashes[i], r.Prepared, driver.Auto).Width
+				widths[i] = inlineExtent(c.Size(hashes[i], r.Prepared, driver.Auto), words[i].Style.WritingMode)
 			}
 			r.Prepared.Release()
 		}
@@ -602,15 +609,15 @@ func (c *MeasureCache) Words(engine driver.TextEngine, words []driver.Attributed
 	return widths
 }
 
-// Word returns how wide at measures unwrapped, preparing it only
-// when the cache has not measured it. at is one word of a larger
-// text, spans and attachments included, and the hash covers them.
+// Word returns how wide (or tall, for vertical text) at measures unwrapped,
+// preparing it only when the cache has not measured it. at is one word of a
+// larger text, spans and attachments included, and the hash covers them.
 func (c *MeasureCache) Word(engine driver.TextEngine, at *driver.AttributedText) driver.Points {
 	h := c.Hash(at)
 	k := measureKey{text: h, auto: true}
 	if s, ok := c.now[k]; ok {
 		c.Hits++
-		return s.Width
+		return inlineExtent(s, at.Style.WritingMode)
 	}
 	s, ok := c.old[k]
 	if ok {
@@ -631,7 +638,7 @@ func (c *MeasureCache) Word(engine driver.TextEngine, at *driver.AttributedText)
 		}
 	}
 	c.put(k, s)
-	return s.Width
+	return inlineExtent(s, at.Style.WritingMode)
 }
 
 type plainTextHashKey struct {

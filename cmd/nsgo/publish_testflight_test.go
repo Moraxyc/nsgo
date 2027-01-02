@@ -1262,6 +1262,59 @@ func TestPublishTestFlightPagination(t *testing.T) {
 	})
 }
 
+// TestPublishTestFlightUploadedBuild sends a build that internal testers already have to an external group and to review, without another upload.
+func TestPublishTestFlightUploadedBuild(t *testing.T) {
+	asc := newFakeTestFlightServer(t, "dev.nsgo.example")
+	asc.addGroup(&fakeASCGroup{ID: "grp-int", Name: "Internal", IsInternalGroup: true})
+	asc.addGroup(&fakeASCGroup{ID: "grp-ext", Name: "External", IsInternalGroup: false})
+	build := appleUpload{bundle: "dev.nsgo.example", version: "1.0.0", build: "20", platform: "IOS"}
+	uploads := 0
+	u := asc.uploader(func(_ context.Context, _ string, b appleUpload) error {
+		uploads++
+		asc.addBuild(&fakeTestFlightBuild{ID: "build-20", Version: b.version, BuildNumber: b.build, Platform: b.platform})
+		return nil
+	})
+	publish := func(o applePublishOptions) error {
+		t.Helper()
+		plan, err := buildTestFlightPlan(o, nil, build)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u.publishWithPlan(t.Context(), "Example.ipa", build, plan)
+	}
+
+	if err := publish(applePublishOptions{groups: "External", uploaded: true}); err == nil || !strings.Contains(err.Error(), "has no build 20") {
+		t.Errorf("distribute a build that was never uploaded: %v", err)
+	}
+	if err := publish(applePublishOptions{groups: "Internal"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := publish(applePublishOptions{groups: "External"}); err == nil || !strings.Contains(err.Error(), "-uploaded") {
+		t.Errorf("upload the build again: %v", err)
+	}
+	if err := publish(applePublishOptions{groups: "External", uploaded: true, dryRun: true}); err != nil {
+		t.Errorf("dry run: %v", err)
+	}
+	if asc.groupBuilds["grp-ext"]["build-20"] {
+		t.Error("the dry run gave the build to the external group")
+	}
+	if err := publish(applePublishOptions{groups: "External", uploaded: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !asc.groupBuilds["grp-ext"]["build-20"] {
+		t.Error("the external group lacks the build")
+	}
+	if sub := asc.reviewSubmissions["build-20"]; sub == nil {
+		t.Error("the build was not submitted for Beta App Review")
+	}
+	if uploads != 1 {
+		t.Errorf("%d uploads, want 1", uploads)
+	}
+	if _, err := buildTestFlightPlan(applePublishOptions{uploaded: true}, nil, build); err == nil || !strings.Contains(err.Error(), "TestFlight settings") {
+		t.Errorf("no settings to apply: %v", err)
+	}
+}
+
 func TestPublishTestFlightSubmitFalseAndEligibility(t *testing.T) {
 	t.Run("submit=false skips beta app review for external group", func(t *testing.T) {
 		asc := newFakeTestFlightServer(t, "dev.nsgo.example")

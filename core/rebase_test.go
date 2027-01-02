@@ -1,6 +1,7 @@
 package core
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -340,6 +341,94 @@ func TestCompositionInControlledFields(t *testing.T) {
 			f.settle(want)
 		}
 	}
+}
+
+// Cancelling a composition in a field whose app rewrites its value in OnChange
+// drops the composed letters (including non-1-to-1 rewrites), while committing
+// unchanged applies the rewritten value and an external value set mid-composition
+// still wins on cancel (#7065).
+func TestCancelledCompositionInControlledFields(t *testing.T) {
+	rewriters := map[string]func(old, text string) string{
+		"ni to XYZ": func(_, s string) string { return strings.ReplaceAll(s, "ni", "XYZ") },
+		"n to NN":   func(_, s string) string { return strings.ReplaceAll(s, "n", "NN") },
+	}
+	maps.Copy(rewriters, controlled)
+	for name, change := range rewriters {
+		t.Run(name, func(t *testing.T) {
+			f := newLateField(t, Input{}, change)
+			start := change("ab", "ab")
+			if name == "refuses all" {
+				start = "kept"
+			}
+			f.value.Set(start)
+			f.flush()
+			f.take()
+
+			// Cancel after multi-step composition.
+			f.compose("n", false)
+			f.edit(start+"n", len([]rune(start+"n")))
+			f.flush()
+			if f.waiting != nil {
+				t.Fatalf("sent %q during composition after first update", f.waiting.Value)
+			}
+			f.compose("ni", false)
+			f.edit(start+"ni", len([]rune(start+"ni")))
+			f.flush()
+			if f.waiting != nil {
+				t.Fatalf("sent %q during composition after second update", f.waiting.Value)
+			}
+			f.edit(start, len([]rune(start)))
+			f.compose("", true)
+			f.settle(start)
+
+			// Subsequent typing applies cleanly to the pre-composition text.
+			f.edit(start+"c", len([]rune(start+"c")))
+			wantAfterC := change(start, start+"c")
+			f.settle(wantAfterC)
+
+			// Committing composed text unchanged applies the app's rewritten value once ended.
+			f.compose("ni", false)
+			f.edit(wantAfterC+"ni", len([]rune(wantAfterC+"ni")))
+			f.flush()
+			if f.waiting != nil {
+				t.Fatalf("sent %q while composing before unchanged commit", f.waiting.Value)
+			}
+			f.compose("", true)
+			wantCommitted := change(wantAfterC, wantAfterC+"ni")
+			f.settle(wantCommitted)
+		})
+	}
+
+	t.Run("non-1-to-1 commit other text", func(t *testing.T) {
+		f := newLateField(t, Input{}, func(_, s string) string { return strings.ReplaceAll(s, "ni", "XYZ") })
+		f.value.Set("ab")
+		f.flush()
+		f.take()
+		f.compose("ni", false)
+		f.edit("abni", 4)
+		f.flush()
+		f.edit("ab你", 3)
+		f.compose("", true)
+		f.settle("ab你")
+	})
+
+	t.Run("external value set after OnChange rewrite still sends during composition", func(t *testing.T) {
+		f := newLateField(t, Input{}, controlled["upper case"])
+		f.value.Set("AB")
+		f.flush()
+		f.take()
+		f.compose("ni", false)
+		f.edit("ABni", 4)
+		f.flush()
+		if f.waiting != nil {
+			t.Fatalf("sent %q for OnChange rewrite during composition", f.waiting.Value)
+		}
+		f.value.Set("RESET")
+		f.flush()
+		if f.waiting == nil || f.waiting.Value != "RESET" {
+			t.Fatalf("external value was not sent during composition: waiting=%+v", f.waiting)
+		}
+	})
 }
 
 func TestAlign(t *testing.T) {

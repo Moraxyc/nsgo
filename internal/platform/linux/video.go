@@ -35,6 +35,8 @@ type video struct {
 	loadTimerData uintptr
 	controls      bool // the widget is a GtkVideo
 	alpha         bool // source declares an alpha channel
+	// contents counts what the stream showed: it names a frame.
+	contents uint64
 }
 
 // videoPrerollTimeout is how long a Linux video waits without preroll progress
@@ -536,6 +538,7 @@ func videoSizeCallback(stream uintptr, data uintptr) {
 
 func videoContentsCallback(stream uintptr, data uintptr) {
 	if w, v := videoOf(data, stream); v != nil {
+		v.video.contents++
 		w.videoFrameReady(v)
 	}
 }

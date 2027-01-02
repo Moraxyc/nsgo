@@ -11,7 +11,7 @@ order: 55
 nsgo dev
 ```
 
-`dev` uygulamayı derler ve açar; her kaydettiğinizde yeniden derler ve yeniden başlatır. Bir oturum içinde pencere yerini, gezinme yığınları sayfalarını korur; `core.DevKeep` diğer durumları yeniden başlatmalar arasında korur.
+`dev` uygulamayı derler ve açar; her kaydettiğinizde yeniden derler ve yeniden başlatır. Bir oturum içinde pencere boyutunu, tam ekranını ve Wayland dışında yerini, gezinme yığınları sayfalarını korur; `core.DevKeep` diğer durumları yeniden başlatmalar arasında korur.
 
 `-target` ile başka yerde çalıştırın ve `-device` ile bir cihaz seçin:
 

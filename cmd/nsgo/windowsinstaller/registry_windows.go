@@ -422,7 +422,10 @@ func sameDirectory(a, b string) bool {
 	return a != "" && b != "" && strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
 }
 
-func registerUninstall(m Manifest, dir, pathOwned string) error {
+// wingetPackageValue is the uninstall entry's value naming the winget package the app was installed as, which winget's manifest passes as /WINGET and the app's updater reads (internal/platform/windows.setupInstallation): winget itself records nothing of an app its setup installs.
+const wingetPackageValue = "NsgoWingetPackage"
+
+func registerUninstall(m Manifest, dir, pathOwned, winget string) error {
 	key := m.UninstallKey()
 	uninstaller := `"` + filepath.Join(dir, "Uninstall.exe") + `"`
 	values := map[string]string{"DisplayName": m.Name, "DisplayVersion": m.Version, "DisplayIcon": filepath.Join(dir, m.Exe), "InstallLocation": dir, "UninstallString": uninstaller, "QuietUninstallString": uninstaller + " /S"}
@@ -439,6 +442,13 @@ func registerUninstall(m Manifest, dir, pathOwned string) error {
 			return err
 		}
 	} else if err := deleteValue(key, pathOwnedValue); err != nil {
+		return err
+	}
+	if winget != "" {
+		if err := writeString(key, wingetPackageValue, winget); err != nil {
+			return err
+		}
+	} else if err := deleteValue(key, wingetPackageValue); err != nil {
 		return err
 	}
 	for _, name := range []string{"NoModify", "NoRepair"} {

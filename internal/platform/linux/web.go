@@ -323,6 +323,7 @@ const (
 	webkitNetworkCancelled    = 302 // WEBKIT_NETWORK_ERROR_CANCELLED
 	webkitNetworkUnknown      = 301 // WEBKIT_NETWORK_ERROR_UNKNOWN_PROTOCOL
 	webkitNetworkFailed       = 399 // WEBKIT_NETWORK_ERROR_FAILED
+	gIOCancelled              = 19  // G_IO_ERROR_CANCELLED
 	webkitPolicyInterrupt     = 102 // WEBKIT_POLICY_ERROR_FRAME_LOAD_INTERRUPTED_BY_POLICY_CHANGE
 	webkitNewWindowAction     = 1   // WEBKIT_POLICY_DECISION_TYPE_NEW_WINDOW_ACTION
 	webkitResponse            = 2   // WEBKIT_POLICY_DECISION_TYPE_RESPONSE
@@ -358,6 +359,8 @@ type web struct {
 	ownStep       string                       // the URI of the entry a history command granted ownNavigation for, until a back-forward action to it; "" for loadWeb's load or a reload
 	aboutPending  bool                         // a refused about: action, possibly a frame's, may start the next top-level load
 	startPending  bool                         // hold that load's start until its top-level URI commits
+	srcTry        int                          // which try at loading the source's address runs, until it commits or fails; 0 for other loads
+	srcRetry      int                          // the try that waits to start after the one before failed (retryWeb); 0 for none
 	uriPending    bool                         // a page-made load awaits its main resource request to name its destination
 	ownPage       bool                         // the page last committed is the app's source (loadWeb's)
 	ownHistory    map[uintptr]driver.WebSource // retained native history entries created by the app
@@ -559,6 +562,7 @@ func installWebScripts(wv *web) {
 }
 
 func (wv *web) prepareNavigation() {
+	wv.srcTry, wv.srcRetry = 0, 0
 	if wv.bridge.prepareHostNavigation() {
 		installWebScripts(wv)
 	}
@@ -1087,6 +1091,7 @@ func (w *window) loadWeb(v *view) {
 		wv.prepareNavigation()
 		wv.htmlShown = false
 		wv.ownNavigation = true
+		wv.srcTry = 1
 		if len(wv.config.Headers) == 0 {
 			webkitWebViewLoadURI(wv.widget, cstr(src.Src))
 			return
@@ -1185,6 +1190,7 @@ func (w *window) webCommand(v *view, c driver.WebCommand, value string, data any
 	case driver.WebGoForward:
 		if v.web.htmlShown && v.web.htmlAnchor != 0 {
 			v.web.htmlShown = false
+			v.web.srcRetry = 0
 			v.web.ownNavigation, v.web.ownStep = false, ""
 			webkitWebViewGoToHistory(page, v.web.htmlAnchor)
 			return
@@ -1192,6 +1198,7 @@ func (w *window) webCommand(v *view, c driver.WebCommand, value string, data any
 		v.web.useHistory(webkitBackForwardListGetForwardItem(webkitWebViewGetBackForwardList(page)))
 		webkitWebViewGoForward(page)
 	case driver.WebStopLoading:
+		v.web.srcRetry = 0
 		webkitWebViewStopLoading(page)
 	case driver.WebPostMessage:
 		evaluate(page, driver.WebMessageScript(value))
@@ -1293,6 +1300,7 @@ func (w *window) closeWeb(v *view) {
 	w.unhost(v, &wv.hosted)
 	if wv.session != 0 {
 		// The Incognito page's own session, whose website data goes with its last reference.
+		delete(webTrusts, wv.session)
 		gObjectUnref(wv.session)
 	}
 }
@@ -1305,6 +1313,7 @@ func (wv *web) ownsHistory(item uintptr) bool {
 // useHistory grants only the app-created native entry selected by a host command. Frame navigation actions never set this flag.
 func (wv *web) useHistory(item uintptr) {
 	src, own := wv.ownHistory[item]
+	wv.srcRetry = 0
 	wv.ownNavigation, wv.ownStep = item != 0 && own, ""
 	if wv.ownNavigation {
 		wv.source = src
@@ -1469,7 +1478,8 @@ func webLoadChangedCallback(page uintptr, event uint32, data uintptr) {
 		v.web.aboutPending = false
 		// A page-made load can still expose the old URI here, so its start waits for its main resource request (webResourceStartedCallback), which names the destination without mistaking a frame's navigation action for the top level's.
 		v.web.uriPending = !v.web.ownNavigation
-		if !v.web.startPending && !v.web.uriPending {
+		// The app saw the first try at its source start.
+		if !v.web.startPending && !v.web.uriPending && v.web.srcTry <= 1 {
 			w.navigated(v, true, driver.EventLoadStart)
 		}
 	case webkitLoadRedirected:
@@ -1493,6 +1503,7 @@ func webLoadChangedCallback(page uintptr, event uint32, data uintptr) {
 		start := v.web.startPending || v.web.uriPending
 		v.web.aboutPending, v.web.startPending, v.web.uriPending = false, false, false
 		v.web.ownNavigation, v.web.ownStep, v.web.refused, v.web.restoring = false, "", false, false
+		v.web.srcTry = 0
 		// An about: page has no response for webPolicyCallback to hold, and WebKit has made its document by the time the top level's load starts, so the top level's is held as it commits, load-changed being only the top level's: it posts nothing and reports no load, and the view goes back to the page before it. Any other page the config refuses that got here without a response goes the same way.
 		if !own && !v.web.config.Navigable(uri) {
 			reported := v.web.failed // by refuseLoad
@@ -1644,6 +1655,9 @@ func tlsCertificateDER(certificate uintptr) []byte {
 	return bytes.Clone(unsafe.Slice((*byte)(cPointer(array.data)), array.len))
 }
 
+// webTrusts are the certificates the app accepted in each network session, which no request should have refused (retryWeb).
+var webTrusts = map[uintptr]driver.WebTrusted{}
+
 // trustCertificate has the network session of page accept t's certificate from its host.
 func trustCertificate(page uintptr, t driver.WebTrust) {
 	text := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: t.Certificate})
@@ -1656,7 +1670,33 @@ func trustCertificate(page uintptr, t driver.WebTrust) {
 	if strings.Contains(host, ":") {
 		host = "[" + host + "]" // as WebKit writes the host of a URL
 	}
-	webkitNetworkSessionAllowTLSCertificate(webkitWebViewGetNetworkSession(page), certificate, cstr(host))
+	session := webkitWebViewGetNetworkSession(page)
+	webkitNetworkSessionAllowTLSCertificate(session, certificate, cstr(host))
+	trusted := webTrusts[session]
+	trusted.Add(t)
+	webTrusts[session] = trusted
+}
+
+// webSrcTries is how often a source's address is tried when its load fails through WebKit's own doing (retryWeb).
+const webSrcTries = 5
+
+// retryWeb loads v's source again, as its given try, once WebKit has ended the load that failed, unless another navigation or a stop came first. Two things fail a load of ours on a busy machine, through no fault of the app's or the server's:
+//
+//   - WebKit opens a connection for a page before the page's own request (a preconnect), and libsoup hands it to that request while it is still being made. Where the preconnect has refused the server's certificate and so cancelled the connection, but libsoup does not know yet, the request ends with GIO's cancelled error instead of the certificate's.
+//   - The network process hears of a certificate the app trusts from this process, and of the request from the web process, so the request can come first and have that certificate refused.
+func (w *window) retryWeb(v *view, try int) {
+	wv := v.web
+	wv.srcRetry = try
+	gen := wv.processGen
+	w.post(func() {
+		if w.closing.Load() || v.deleted || v.web != wv || wv.terminated || wv.processGen != gen || wv.srcRetry != try || webkitWebViewIsLoading(wv.widget) != 0 {
+			return
+		}
+		w.loadWeb(v)
+		if wv.srcTry != 0 {
+			wv.srcTry = try
+		}
+	})
 }
 
 func webLoadFailedCallback(page uintptr, event uint32, uri, gerr uintptr, data uintptr) int32 {
@@ -1674,7 +1714,8 @@ func webLoadFailedCallback(page uintptr, event uint32, uri, gerr uintptr, data u
 		w.navigatedTo(v, goString(uri), true, driver.EventLoadStart)
 	}
 	refused := v.web.failed // refuseLoad reported it
-	v.web.failed = true
+	try := v.web.srcTry
+	v.web.failed, v.web.srcTry = true, 0
 	v.web.ownNavigation, v.web.ownStep = false, ""
 	v.web.aboutPending, v.web.startPending, v.web.uriPending = false, false, false
 	v.web.bridge.loadFailed()
@@ -1683,6 +1724,14 @@ func webLoadFailedCallback(page uintptr, event uint32, uri, gerr uintptr, data u
 		// Stopped or replaced by another navigation: not errors.
 		cancelled := e.domain == webkitNetworkErrorQuark() && e.code == webkitNetworkCancelled ||
 			e.domain == webkitPolicyErrorQuark() && e.code == webkitPolicyInterrupt
+		tooEarly := false // the app accepted the certificate that was refused
+		if u, err := url.Parse(goString(uri)); err == nil {
+			tooEarly = webTrusts[webkitWebViewGetNetworkSession(page)].Accepts(u.Hostname(), certificate)
+		}
+		if (e.domain == gIOErrorQuark() && e.code == gIOCancelled || tooEarly) && try > 0 && try < webSrcTries {
+			cancelled = true
+			w.retryWeb(v, try+1)
+		}
 		v.web.stopped = cancelled
 		if url := goString(uri); !cancelled && !pageScheme(url) && !v.web.config.Navigable(url) {
 			// restrictTopLevel's filter blocked it before its resource started.

@@ -362,7 +362,8 @@ func buildIOSApp(ctx context.Context, p *project, sys *appleOS, dir string, simu
 // Simulated.xcent: the application identifier, without which the
 // Keychain refuses every read and write (errSecMissingEntitlement), and
 // on iOS the app group its ad hoc signature claims, without which the
-// app cannot reach the group's container. The simulator refuses to
+// app cannot reach the group's container, and push, without which Apple's
+// service gives it no token. The simulator refuses to
 // launch an app whose ad hoc signature claims the identifier, so it goes
 // in the executable, not the signature (signIOSSimulatorBundle). It has
 // no team prefix, as the simulator needs none, so that items stay
@@ -376,6 +377,9 @@ func (p *project) simulatedEntitlements(sys *appleOS) map[string]any {
 	}
 	if sys == iOS {
 		maps.Copy(ents, p.simulatorEntitlements())
+		if p.Apple.Push {
+			ents[pushEntitlement] = "development"
+		}
 		if p.iosAssetPacks() {
 			maps.Copy(ents, p.groupEntitlements())
 		}
@@ -790,7 +794,7 @@ func iosProjectData(p *project, sys *appleOS, team string) map[string]any {
 	return data
 }
 
-// xcodeEntitlements are the claims Xcode's automatic signing registers: explicit keychain access groups matching store builds, widget or App Clip groups, clip association, Associated Domains, Sign in with Apple and iCloud when cloud/icloud asks for it.
+// xcodeEntitlements are the claims Xcode's automatic signing registers: explicit keychain access groups matching store builds, widget or App Clip groups, clip association, Associated Domains, Sign in with Apple, push and iCloud when cloud/icloud asks for it.
 func (p *project) xcodeEntitlements(widgets, clip bool) map[string]any {
 	ents := map[string]any{
 		keychainAccessGroupsEntitlement: p.xcodeKeychainAccessGroups(p.ID),
@@ -809,6 +813,9 @@ func (p *project) xcodeEntitlements(widgets, clip bool) map[string]any {
 	}
 	if p.Apple.AppAttest != "" && !clip {
 		ents[appAttestEntitlement] = p.Apple.AppAttest
+	}
+	if p.Apple.Push {
+		ents[pushEntitlement] = "development"
 	}
 	if clip {
 		ents["com.apple.developer.associated-appclip-app-identifiers"] = []any{"$(AppIdentifierPrefix)" + p.AppClip.ID}

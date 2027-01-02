@@ -2,7 +2,10 @@
 
 package library
 
-import "runtime"
+import (
+	"embed"
+	"runtime"
+)
 
 // name is the library's file name beside the executable.
 var name = func() string {
@@ -16,5 +19,8 @@ var name = func() string {
 	}
 }()
 
+// prefetched is false, as a package must carry its library.
+const prefetched = false
+
 // embedded is empty: the nsgo tool stages the build beside the executable.
-var embedded []byte
+var embedded embed.FS

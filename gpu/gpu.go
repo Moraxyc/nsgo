@@ -269,7 +269,7 @@ const (
 	FormatRGBA32F  TextureFormat = FormatRGBA32Float
 )
 
-// ColorSpace identifies the color primaries and transfer function of a gpu.View swapchain.
+// ColorSpace identifies the color primaries and transfer function of a gpu.View swapchain. A view asks for one, and Device.SurfaceColorSpace tells which it got: sRGB where the platform or the display cannot show it, and always on Linux, Android and the web.
 type ColorSpace uint8
 
 const (
@@ -278,7 +278,10 @@ const (
 	// ColorSpaceSRGB is standard sRGB (Rec. 709 primaries, sRGB transfer, [0, 1] range).
 	ColorSpaceSRGB ColorSpace = ColorSpace(driver.GPUColorSpaceSRGB)
 	// ColorSpaceExtendedLinearSRGB is linear-light extended-range sRGB / scRGB
-	// (Rec. 709 primaries, linear transfer, 1.0 = SDR reference white, values > 1.0 for HDR).
+	// (Rec. 709 primaries, linear transfer). What 1.0 shows is the platform's:
+	// SDR white on Apple's EDR, 80 nits on a Windows display in HDR mode.
+	// Multiply colors whose 1.0 is SDR white by Device.SurfaceSDRWhiteScale
+	// before writing them; larger values are HDR highlights.
 	ColorSpaceExtendedLinearSRGB ColorSpace = ColorSpace(driver.GPUColorSpaceExtendedLinearSRGB)
 	// ColorSpaceHDR10PQ is BT.2020 primaries with SMPTE ST 2084 (PQ) transfer.
 	ColorSpaceHDR10PQ ColorSpace = ColorSpace(driver.GPUColorSpaceHDR10PQ)

@@ -215,7 +215,7 @@ func (p *Program) MemoizeRayQuery() {
 	p.rayQueryOf = p
 }
 
-// walkRayQuery reports whether p uses ray queries. Backends emit every function of p, reached or not, so it looks at the entry points and all of p.Funcs.
+// walkRayQuery reports whether p uses ray queries, in the entry points or any of p.Funcs, reached or not.
 func (p *Program) walkRayQuery() bool {
 	for i := range p.Bindings {
 		if p.Bindings[i].Kind == BindingAccelerationStructure {

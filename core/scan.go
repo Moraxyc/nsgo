@@ -34,8 +34,8 @@ type ScanOptions struct {
 	Kinds []CodeKind
 }
 
-// ErrNoScanner is ScanCode's failure where Env.CanScanCode is false.
-var ErrNoScanner = errors.New("core: no camera to scan a code with")
+// ErrNoScanner is ScanCode's failure where Env.CanScanCode is false. It carries CodeUnavailable and wraps errors.ErrUnsupported.
+var ErrNoScanner error = Unavailable("core: no camera to scan a code with")
 
 // ScanCode shows the camera for the user to point at a code, and calls done with the first one it reads of the kinds o asks for, as the camera sees it, or with nil when the user closes it; err says what failed, such as a refused permission or ErrNoScanner. macOS and iOS read codes with AVFoundation's metadata output and need NSCameraUsageDescription in the app's Info.plist. On macOS the preview appears in an AppKit sheet when the app has a visible window. On iOS it fills the screen. Android shows Camera2's preview and reads its frames in Go, every kind but PDF417, and needs CAMERA in the app's manifest (nsgo.yaml's android.permissions). Windows (MediaCapture) and Linux (the desktop Camera portal with GStreamer pipewiresrc) show the preview in a modal over the window and read its frames in Go, as Android does; the web shows it over the page and reads it with getUserMedia and BarcodeDetector. A code holds whatever whoever printed it chose, so treat its text as untrusted input.
 func (cx *Scope) ScanCode(o ScanOptions, done func(code *ScannedCode, err error)) {

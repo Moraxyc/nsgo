@@ -20,7 +20,7 @@ func (t *testSurface) WindowState() (testhost.WindowState, error) {
 		}
 		visible := objc.Send[bool](t.s.window, sel("isVisible"))
 		// A window ordered out is never the key window, whatever AppKit still reports.
-		state = testhost.WindowState{Frame: t.s.windowFrame(), Visible: visible, Focused: visible && objc.Send[bool](t.s.window, sel("isKeyWindow"))}
+		state = testhost.WindowState{Frame: t.s.windowFrame(), Visible: visible, Focused: visible && (objc.Send[bool](t.s.window, sel("isKeyWindow")) || overlayPanelKey(t.s))}
 	})
 	return state, err
 }

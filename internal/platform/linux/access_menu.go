@@ -62,7 +62,7 @@ func (w *window) syncFieldMenu(v *view) {
 	bindWindowLimits()
 	gtkWidgetActionSetEnabled(v.textView, cstr("menu.popup"), boolInt(!offers))
 	if offers {
-		insertMenuAction(v.textView, "context", "menu", v.widget)
+		insertAction(v.textView, "context", "menu", cbAccessMenu, v.widget)
 	} else {
 		gtkWidgetInsertActionGroup(v.textView, cstr("context"), 0)
 	}
@@ -86,14 +86,14 @@ func (w *window) syncMenuAction(v *view) {
 		v.menuAction = false
 		return
 	}
-	insertMenuAction(v.widget, "menu", "popup", v.widget)
+	insertAction(v.widget, "menu", "popup", cbAccessMenu, v.widget)
 	v.menuAction = true
 }
 
-// insertMenuAction gives widget the action prefix.name, which asks for the context menu of the view whose widget is host.
-func insertMenuAction(widget uintptr, prefix, name string, host uintptr) {
+// insertAction gives widget the action prefix.name, which calls callback for the view whose widget is host.
+func insertAction(widget uintptr, prefix, name string, callback, host uintptr) {
 	action, group := gSimpleActionNew(cstr(name), 0), gSimpleActionGroupNew()
-	gSignalConnect(action, "activate", cbAccessMenu, host)
+	gSignalConnect(action, "activate", callback, host)
 	gActionMapAddAction(group, action)
 	gtkWidgetInsertActionGroup(widget, cstr(prefix), group)
 	gObjectUnref(action)

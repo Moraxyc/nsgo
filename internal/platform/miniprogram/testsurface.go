@@ -27,7 +27,10 @@ type liveSurface struct {
 	seq        int
 }
 
-var _ testhost.Surface = (*liveSurface)(nil)
+var (
+	_ testhost.Surface           = (*liveSurface)(nil)
+	_ testhost.AlertInputSurface = (*liveSurface)(nil)
+)
 
 func (t *liveSurface) exec(fn func()) {
 	if t.run != nil {
@@ -331,7 +334,43 @@ func (t *liveSurface) Answer(id uint32, index int) error {
 			err = fmt.Errorf("the alert has no button %d", index)
 			return
 		}
-		t.m.answerAlert(id, index)
+		text := ""
+		shown := alertShowsInput(c)
+		if shown {
+			text = c.Input.Value
+		}
+		if shown && driver.AlertDisabled(c, index, text) {
+			err = fmt.Errorf("button %d of alert %d is disabled while its field is empty", index, id)
+			return
+		}
+		t.m.answerAlert(id, index, text, shown)
+	})
+	return err
+}
+
+// AnswerInput implements testhost.AlertInputSurface: it puts text in the
+// alert's field, as typing would, then answers it.
+func (t *liveSurface) AnswerInput(id uint32, index int, text string) error {
+	var err error
+	t.exec(func() {
+		c, ok := t.m.alerts[id]
+		if !ok {
+			err = fmt.Errorf("no alert %d shows", id)
+			return
+		}
+		if !alertShowsInput(c) {
+			err = fmt.Errorf("alert %d shows no text field", id)
+			return
+		}
+		if index < -1 || index >= len(c.Actions) {
+			err = fmt.Errorf("the alert has no button %d", index)
+			return
+		}
+		if driver.AlertDisabled(c, index, text) {
+			err = fmt.Errorf("button %d of alert %d is disabled while its field is empty", index, id)
+			return
+		}
+		t.m.answerAlert(id, index, text, true)
 	})
 	return err
 }

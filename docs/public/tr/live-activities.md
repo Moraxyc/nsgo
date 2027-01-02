@@ -39,7 +39,7 @@ a.End(nil, widget.DismissAt(time.Now().Add(2*time.Hour)))
 
 ## Ne gösterir
 
-İki platform da başlık, gövde, durum veya zamanlayıcı, ilerleme, en fazla üç eylem ve bir renk tonu gösterir. iOS'ta `widget` görünümleri Kilit Ekranının ve Dynamic Island'ın bölümlerinin yerini alabilir:
+İki platform da başlık, gövde, durum veya zamanlayıcı, ilerleme, en fazla üç eylem ve bir renk tonu gösterir. Android, `Symbol` yerine uygulamanın simgesini gösterir; eylemlerde simge yoktur. iOS'ta `widget` görünümleri Kilit Ekranının ve Dynamic Island'ın bölümlerinin yerini alabilir:
 
 ```go
 widget.ActivityContent{

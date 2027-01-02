@@ -55,7 +55,7 @@ func TestCameraStreamJava(t *testing.T) {
 	}
 
 	stubs := []string{
-		writeStub("android/content/pm/PackageInfo.java", `package android.content.pm; public class PackageInfo { public String[] requestedPermissions; }`),
+		writeStub("android/content/pm/PackageInfo.java", `package android.content.pm; public class PackageInfo { public String[] requestedPermissions = { "android.permission.CAMERA" }; }`),
 		writeStub("android/content/pm/PackageManager.java", `package android.content.pm;
 public class PackageManager {
     public static final int GET_PERMISSIONS = 4096;
@@ -71,7 +71,8 @@ public class Context {
     public Context getApplicationContext() { return this; }
     public PackageManager getPackageManager() { return new PackageManager(); }
     public String getPackageName() { return "dev.nsgo.test"; }
-    public int checkSelfPermission(String p) { return PackageManager.PERMISSION_GRANTED; }
+    public static int permission = PackageManager.PERMISSION_GRANTED;
+    public int checkSelfPermission(String p) { return permission; }
     public Object getSystemService(String name) { return null; }
 }`),
 		writeStub("android/view/Display.java", `package android.view; public class Display { public int getRotation() { return Surface.ROTATION_0; } }`),
@@ -295,7 +296,38 @@ public final class CameraStreamCheck {
         // 4. Encode reports to ensure wire codec compiles and produces valid frames.
         byte[] encoded = CameraStream.encodeFrameReport(7, nv12);
         if (encoded[0] != Protocol.CAMERA_REP_FRAME) throw new AssertionError("bad report tag");
+
+        // 5. A start waiting for the user's answer is answered once: as granted or refused, at once without an activity to ask from, and not at all once stopped.
+        android.content.Context.permission = android.content.pm.PackageManager.PERMISSION_DENIED;
+        List<java.util.function.Consumer<Boolean>> asks = new java.util.ArrayList<>();
+        List<Integer> answers = new java.util.ArrayList<>();
+        boolean[] activity = { true };
+        CameraStream streams = new CameraStream(new android.content.Context(), () -> null, answered -> {
+            if (activity[0]) asks.add(answered);
+            return activity[0];
+        }, (kind, payload) -> answers.add(ByteBuffer.wrap(payload, 1, 4).getInt()));
+        for (int id = 1; id <= 3; id++) streams.message(start(id));
+        streams.message(new java.io.DataInputStream(new java.io.ByteArrayInputStream(
+            ByteBuffer.allocate(5).put((byte) Protocol.CAMERA_CMD_STOP).putInt(2).array())));
+        activity[0] = false;
+        streams.message(start(4));
+        if (!answers.equals(Arrays.asList(4))) throw new AssertionError("answers before the user's: " + answers);
+        for (int round = 0; round < 2; round++) for (java.util.function.Consumer<Boolean> a : asks) a.accept(true);
+        if (!answers.equals(Arrays.asList(4, 1, 3))) throw new AssertionError("answers after the user's: " + answers);
         System.out.println("CAMERA_STREAM_OK");
+    }
+
+    private static java.io.DataInputStream start(int id) throws java.io.IOException {
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+        java.io.DataOutputStream out = new java.io.DataOutputStream(bytes);
+        out.writeByte(Protocol.CAMERA_CMD_START);
+        out.writeInt(id);
+        out.writeInt(100 + id);
+        Protocol.writeString(out, "");
+        out.writeByte(0);
+        for (int i = 0; i < 3; i++) out.writeInt(0);
+        out.writeByte(0);
+        return new java.io.DataInputStream(new java.io.ByteArrayInputStream(bytes.toByteArray()));
     }
 }`),
 	}

@@ -54,6 +54,7 @@ func (w *window) setPointerLock(it *driver.MountItem) {
 		return
 	}
 	lockedPointer.owner, lockedPointer.token, lockedPointer.capture = w, token, capture
+	w.followCursorPlay()
 }
 
 func (w *window) releasePointer(report bool) {
@@ -63,6 +64,7 @@ func (w *window) releasePointer(report bool) {
 	token, capture := lockedPointer.token, lockedPointer.capture
 	lockedPointer.owner, lockedPointer.capture = nil, nil
 	capture.close()
+	w.followCursorPlay()
 	if report && w.engine != nil {
 		w.engine.Dispatch(token.Unlocked())
 	}

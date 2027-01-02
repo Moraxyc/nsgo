@@ -304,6 +304,10 @@ func TestHiddenTitleBarNativeThemeAppearance(t *testing.T) {
 		if light.fg == 0x717171ff || light.fg == 0xb7b7b7ff {
 			t.Errorf("light caption fg = %#08x, must come from GTK theme rather than Windows gray", uint32(light.fg))
 		}
+		// Whatever theme GTK has, the buttons read on the appearance shown.
+		if dark.fg.Dark() || !light.fg.Dark() {
+			t.Errorf("caption fg = %#08x in dark and %#08x in light, want light on dark and dark on light", uint32(dark.fg), uint32(light.fg))
+		}
 	})
 }
 

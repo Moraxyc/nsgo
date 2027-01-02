@@ -87,7 +87,7 @@ func TestHiddenSpansSkippedJava(t *testing.T) {
 		writeTextPrepare(&input, &tc.at, 0)
 	}
 
-	out := runJavaAlgorithm(t, "hiddenspan", "HiddenSpanCheck", input.buf, "Text", "LineBoxes", "LineWrap", "TextNode", "Protocol", "FontFallback", "RasterScale", "TextCopy")
+	out := runJavaAlgorithm(t, "hiddenspan", "HiddenSpanCheck", input.buf, "Text", "VerticalText", "LineBoxes", "LineWrap", "TextNode", "Protocol", "FontFallback", "RasterScale", "TextCopy")
 	r := reader{out}
 	for _, tc := range cases {
 		w, h := r.float(), r.float()

@@ -15,6 +15,8 @@ public class TextureView extends View {
     // Android's real TextureView defaults mOpaque to true.
     private boolean opaque = true;
     private int setOpaqueCalls;
+    /** What getSurfaceTexture answers, which a test sets. */
+    public SurfaceTexture texture;
 
     public TextureView(Context context) { super(context); }
     public void setOpaque(boolean opaque) {
@@ -24,5 +26,6 @@ public class TextureView extends View {
     public boolean isOpaque() { return opaque; }
     public int setOpaqueCalls() { return setOpaqueCalls; }
     public void setSurfaceTextureListener(SurfaceTextureListener l) {}
+    public SurfaceTexture getSurfaceTexture() { return texture; }
     public void setTransform(Matrix transform) {}
 }

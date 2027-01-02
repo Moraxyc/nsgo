@@ -52,23 +52,21 @@ func TestServicesReachTheSystem(t *testing.T) {
 		c.SetApplicationMenu([]core.MenuItem{{Label: "File", Items: []core.MenuItem{{Label: "New", OnSelect: func() {}}}}})
 		return core.View{Style: core.Style{Background: driver.RGB(0xffffff)}}
 	}
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(app, Options{Title: title, Width: 360, Height: 240})
-		status <- "returned"
-	}()
-	hwnd := waitForWindow(t, title, done)
+	rt := startRunThread(t, app, Options{Title: title, Width: 360, Height: 240})
+	hwnd := waitForWindow(t, title, rt.done)
 	if hwnd == 0 {
 		return
 	}
+	rt.setHWND(hwnd)
 	// The window shows before the app's function runs.
 	select {
 	case <-started:
+	case <-rt.done:
+		t.Fatal("the app exited before starting")
 	case <-time.After(5 * time.Second):
 		t.Fatal("the app did not start")
 	}
+	rt.setCloser(func() { cx.Post(cx.Quit) })
 	ask := func(fn func(say func(string))) string {
 		t.Helper()
 		cx.Post(func() { fn(func(s string) { status <- s }) })
@@ -368,10 +366,7 @@ func TestServicesReachTheSystem(t *testing.T) {
 
 	cx.Post(cx.Quit)
 	select {
-	case s := <-status:
-		if s != "returned" {
-			t.Errorf("status = %s", s)
-		}
+	case <-rt.done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("Quit did not return from Run")
 	}
@@ -391,16 +386,12 @@ func TestCaptionButtonsAndMaterialFollowTheApp(t *testing.T) {
 		c.SetTitleBar(core.TitleBarHidden, 40)
 		return core.View{}
 	}
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(app, Options{Title: title, Width: 360, Height: 240, Material: driver.WindowMaterialMica})
-	}()
-	hwnd := waitForWindow(t, title, done)
+	rt := startRunThread(t, app, Options{Title: title, Width: 360, Height: 240, Material: driver.WindowMaterialMica})
+	hwnd := waitForWindow(t, title, rt.done)
 	if hwnd == 0 {
 		return
 	}
+	rt.setHWND(hwnd)
 	// until polls the window's thread until check holds.
 	until := func(what string, check func(w *window) bool) {
 		t.Helper()
@@ -516,10 +507,110 @@ func TestCaptionButtonsAndMaterialFollowTheApp(t *testing.T) {
 	}
 	cx.Post(cx.Quit)
 	select {
-	case <-done:
+	case <-rt.done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("Quit did not return from Run")
 	}
+}
+
+// TestPickersAnswerEveryFileChosen names many files in the open dialog: the app gets them all, however long their names together, or the limit it asked for and how many there were (#7686).
+func TestPickersAnswerEveryFileChosen(t *testing.T) {
+	if testing.Short() {
+		t.Skip("opens a window")
+	}
+	const title = "nsgo-pick-many"
+	scopes := make(chan *core.Scope, 1)
+	rt := startRunThread(t, func(cx *core.Scope) core.Node {
+		scopes <- cx
+		return core.View{}
+	}, Options{Title: title, Width: 360, Height: 240})
+	hwnd := waitForWindow(t, title, rt.done)
+	if hwnd == 0 {
+		return
+	}
+	rt.setHWND(hwnd)
+	var cx *core.Scope
+	select {
+	case cx = <-scopes:
+	case <-rt.done:
+		t.Fatal("the app exited before starting")
+	case <-time.After(5 * time.Second):
+		t.Fatal("the app did not start")
+	}
+	rt.setCloser(func() { cx.Post(cx.Quit) })
+	status := make(chan string, 1)
+	previousAnswers := dialogAnswers
+	dialogAnswers = status
+	t.Cleanup(func() { dialogAnswers = previousAnswers })
+
+	var shot bytes.Buffer
+	png.Encode(&shot, image.NewRGBA(image.Rect(0, 0, 1, 1)))
+	// folder makes a folder of count PNGs whose names have length characters, short enough for the shell, whose paths end at 260.
+	folder := func(count, length int) string {
+		dir := t.TempDir()
+		for i := range count {
+			name := fmt.Sprintf("%0*d.png", length-len(".png"), i)
+			if err := os.WriteFile(filepath.Join(dir, name), shot.Bytes(), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+	for _, c := range []struct {
+		name, dir, want string
+		started         bool // the dialog starts in dir, which PickImages cannot ask for
+		pick            func(start string, told *int)
+	}{
+		{"files", folder(150, 12), "150 0 <nil>", true, func(start string, told *int) {
+			cx.PickFiles(core.PickFilesOptions{Multiple: true, Start: start, OnOverLimit: func(n int) { *told = n }}, func(files []core.File, err error) {
+				status <- fmt.Sprintf("%d %d %v", len(files), *told, err)
+			})
+		}},
+		{"files past a limit", folder(150, 12), "120 150 <nil>", true, func(start string, told *int) {
+			cx.PickFiles(core.PickFilesOptions{Multiple: true, Limit: 120, Start: start, OnOverLimit: func(n int) { *told = n }}, func(files []core.File, err error) {
+				status <- fmt.Sprintf("%d %d %v", len(files), *told, err)
+			})
+		}},
+		// 500 names of 150 characters, more than 64Ki of them.
+		{"images with long names", folder(500, 150), "100 500", false, func(_ string, told *int) {
+			cx.PickImages(core.PickOptions{Multiple: true, OnOverLimit: func(n int) { *told = n }}, func(files []core.PickedFile) {
+				status <- fmt.Sprintf("%d %d", len(files), *told)
+			})
+		}},
+	} {
+		cx.Post(func() { c.pick(c.dir, new(int)) })
+		chooseAll(t, hwnd, c.dir, c.started)
+		if got := dialogAnswer(t, hwnd, status); got != c.want {
+			t.Errorf("%s answered %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// chooseAll types the name of every file in dir into the file dialog hwnd shows and presses Open. A dialog that did not start in dir opens it first, as names are looked up in the folder it shows.
+func chooseAll(t *testing.T, hwnd uintptr, dir string, started bool) {
+	t.Helper()
+	const wmSetText, idOK = 0x000C, 1
+	dlg, field := fileDialog(t, hwnd)
+	if !started {
+		sendMessage.Call(field, wmSetText, 0, uintptr(unsafe.Pointer(wide(dir))))
+		postMessageW.Call(dlg, wmCommand, idOK, 0)
+		// The dialog empties its name field once it has opened the folder.
+		for deadline := time.Now().Add(dialogTimeout); windowText(field) != ""; dlg, field = fileDialog(t, hwnd) {
+			if time.Now().After(deadline) {
+				t.Fatalf("the dialog did not open %s\n%s", dir, dialogDiagnostics(hwnd))
+			}
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names strings.Builder
+	for _, entry := range entries {
+		fmt.Fprintf(&names, "%q ", entry.Name())
+	}
+	sendMessage.Call(field, wmSetText, 0, uintptr(unsafe.Pointer(wide(names.String()))))
+	postMessageW.Call(dlg, wmCommand, idOK, 0)
 }
 
 func TestSaveDialogStartsInFolder(t *testing.T) {
@@ -528,33 +619,24 @@ func TestSaveDialogStartsInFolder(t *testing.T) {
 	}
 	const title = "nsgo-save-start-folder"
 	scopes := make(chan *core.Scope, 1)
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(func(cx *core.Scope) core.Node {
-			scopes <- cx
-			return core.View{}
-		}, Options{Title: title, Width: 360, Height: 240})
-	}()
-	hwnd := waitForWindow(t, title, done)
+	rt := startRunThread(t, func(cx *core.Scope) core.Node {
+		scopes <- cx
+		return core.View{}
+	}, Options{Title: title, Width: 360, Height: 240})
+	hwnd := waitForWindow(t, title, rt.done)
 	if hwnd == 0 {
 		return
 	}
+	rt.setHWND(hwnd)
 	var cx *core.Scope
 	select {
 	case cx = <-scopes:
+	case <-rt.done:
+		t.Fatal("the app exited before starting")
 	case <-time.After(5 * time.Second):
 		t.Fatal("the app did not start")
 	}
-	t.Cleanup(func() {
-		cx.Post(cx.Quit)
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Error("Quit did not return from Run")
-		}
-	})
+	rt.setCloser(func() { cx.Post(cx.Quit) })
 	status := make(chan string, 1)
 	previousAnswers := dialogAnswers
 	dialogAnswers = status
@@ -795,12 +877,13 @@ type guiThreadInfo struct {
 	CaretRect                                   [4]int32
 }
 
-// answerFileDialog types path into the dialog hwnd shows and presses OK.
+// answerFileDialog types path over the name in the dialog hwnd shows and presses OK. WM_SETTEXT only looks the same: the edit does not report it as it reports typing, and the save dialog answers with the name it had.
 func answerFileDialog(t *testing.T, hwnd uintptr, path string) {
 	t.Helper()
-	const wmSetText, idOK = 0x000C, 1
+	const idOK = 1
 	dlg, field := fileDialog(t, hwnd)
-	sendMessage.Call(field, wmSetText, 0, uintptr(unsafe.Pointer(wide(path))))
+	sendMessage.Call(field, uintptr(emSetSel), 0, ^uintptr(0))
+	sendMessage.Call(field, uintptr(emReplaceSel), 0, uintptr(unsafe.Pointer(wide(path))))
 	postMessageW.Call(dlg, wmCommand, idOK, 0)
 }
 

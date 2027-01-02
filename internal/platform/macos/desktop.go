@@ -682,6 +682,9 @@ func dragsWindow(hit, stop objc.ID) bool {
 			continue
 		}
 		if v.native != n {
+			if n == v.content {
+				continue
+			}
 			return false // an input's field
 		}
 		switch v.windowDrag {

@@ -71,7 +71,7 @@ nsgo.Run(App, nsgo.WindowTitleBar(core.TitleBarHidden, 40))
 desktop.OpenPanel(cx, desktop.PanelOptions{Width: 600, Height: 400, PointerEvents: desktop.WindowPointerPainted}, Pet)
 ```
 
-`Image.HitTestAlpha`, macOS ve Windows'ta bir görselin saydam piksellerinden işaretçiyi geçirir. İşaretçi almayan bir pencere, kısayol veya tepsi simgesi gibi başka bir geri dönüş yoluna ihtiyaç duyar.
+Bir `Image` veya denetimsiz `Video` için `HitTestAlpha`, macOS, Windows ve Linux'ta işaretçiyi saydam piksellerden ve sığdırılan görüntünün çevresindeki boşluktan geçirir. İşaretçi almayan bir pencere, kısayol veya tepsi simgesi gibi başka bir geri dönüş yoluna ihtiyaç duyar.
 
 ## Ekran yakalamalarının dışında kalmak
 
@@ -149,7 +149,7 @@ warning := core.Text{ContentFunc: func() string {
 - `desktop.CursorPoint`, uygulamanın dışında bile işaretçinin konumunu okur.
 - `desktop.IdleTime`, kullanıcının klavyeye veya fareye en son ne zaman dokunduğunu söyler; `desktop.WatchIdle`, bir sohbet uygulamasının uzakta durumu gibi, boşta kaldıklarında ve döndüklerinde haber verir.
 
-İkisi de çoğu Wayland bileşimcisinde, telefonlarda ve web'de çalışmaz.
+İkisi de telefonlarda ve web'de çalışmaz. Çoğu Wayland bileşimcisinde yalnızca `desktop.WatchIdle` çalışır: `desktop.CanWatchIdle` ve `desktop.CanReadIdleTime` değerlerini kontrol edin.
 
 ## Tam ekran
 
@@ -158,3 +158,15 @@ warning := core.Text{ContentFunc: func() string {
 ## Ekranlar
 
 `cx.Env().Display()` pencerenin ekranını tanımlar ve `cx.Env().Displays()` hepsini yenileme hızları ve HDR desteğiyle listeler.
+
+Bir GPU görünümü `gpu.ViewProps.ColorSpace` ile HDR yüzeyi isteyebilir. `gpu.ColorSpaceExtendedLinearSRGB` içinde 1.0, Apple platformlarında SDR beyazıdır, HDR modundaki bir Windows ekranında ise 80 nittir. Bu yüzden arayüz renkleri gibi 1.0 değeri SDR beyazı olan doğrusal renkleri `SurfaceSDRWhiteScale` ile çarpın:
+
+```go
+OnFrame: func(f *gpu.Frame) {
+	// The fragment shader multiplies its linear output by this uniform.
+	uniforms.SDRWhite = f.Device().SurfaceSDRWhiteScale()
+	draw(f, uniforms)
+},
+```
+
+Değer, SDR parlaklık ayarını, HDR'nin açılıp kapanmasını ve pencerenin başka ekrana taşınmasını izler. `OnDemand` kullanan görünüm o zaman bir kare çizer; `OnFrame` olmadan çizen görünüm `OnSDRWhiteScaleChange` içinde yeniden çizer. Diğer tüm renk uzaylarında 1'dir; HDR yokken kullanılan sRGB de buna dahildir (`Device.SurfaceColorSpace`).

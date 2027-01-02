@@ -53,3 +53,35 @@ func TestNestedOffscreenWaitsForInnerImages(t *testing.T) {
 		t.Fatal("the finished drawing would be drawn again on every paint")
 	}
 }
+
+// An image that masks what is below it masks all of it until it loads, rather than letting the unmasked drawing show.
+func TestLoadingImagesMaskEverything(t *testing.T) {
+	doc := js.Global().Get("document")
+	if !doc.Truthy() {
+		t.Skip("run with nsgo test -target web")
+	}
+	picture := driver.ImageSource{URI: "https://example.invalid/never-loads.png"}
+	size := driver.Size{Width: 4, Height: 4}
+	sprite := []driver.AtlasSprite{{Rect: driver.Bounds{Size: driver.Size{Width: 2, Height: 2}}, Transform: driver.AtlasTransform{A: 1, D: 1}, Color: 0xffffffff}}
+	masks := map[string]func(*driver.Drawing){
+		"image": func(d *driver.Drawing) { d.DrawImageIn(picture, 0, 0, 4, 4) },
+		"atlas": func(d *driver.Drawing) { d.DrawAtlas(picture, sprite) },
+	}
+	alphas := map[driver.CompositeOp]int{driver.CompositeDestinationIn: 0, driver.CompositeCopy: 0, driver.CompositeSourceOver: 255, driver.CompositeMultiply: 255}
+	for name, draw := range masks {
+		for op, want := range alphas {
+			s := &surface{doc: doc}
+			s.EnableOffscreen()
+			d := driver.NewDrawing(nil)
+			d.SetFillColor(driver.RGB(0)).FillRect(0, 0, 4, 4).SetComposite(op)
+			draw(d)
+			canvas, _, ok := s.offscreenCanvas(&driver.OffscreenCanvas{ID: 1, Version: 1, Size: size, Drawing: d}, &view{id: 1})
+			if !ok {
+				t.Fatal("the offscreen drawing has no canvas")
+			}
+			if got := canvas.Call("getContext", "2d").Call("getImageData", 2, 2, 1, 1).Get("data").Index(3).Int(); got != want {
+				t.Errorf("%s, %s: the fill below has alpha %d while the image loads, want %d", name, op.Name(), got, want)
+			}
+		}
+	}
+}

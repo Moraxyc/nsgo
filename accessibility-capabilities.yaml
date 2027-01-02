@@ -349,7 +349,7 @@ targets:
         notes: Keeps active Tab stops focusable in GTK/AT-SPI, orders AT-SPI accessible sibling chains by ItemTreeOrder on GTK 4.10+, and supports modal focus restoration and ItemAccessibilityFocus.
       actions:
         status: partial
-        notes: Supports GtkAccessibleRange.set_current_value and keyboard activation/standard key actions, and opens context menus through the menu.popup action, context.menu on a multi-line field that listens (none on a single-line one); GTK 4 has no custom accessibility actions API (access.go).
+        notes: Supports GtkAccessibleRange.set_current_value and keyboard activation/standard key actions, presses views through the view.press action (access_press.go), and opens context menus through the menu.popup action, context.menu on a multi-line field that listens (none on a single-line one); GTK 4 has no custom accessibility actions API (access.go).
         fallback: Custom accessibility action menus are omitted cleanly while standard keyboard and range actions work.
       live_regions_and_announcements:
         status: supported

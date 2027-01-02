@@ -68,6 +68,7 @@ func CompileComputeWithOptions(p *shaderir.Program, opts CompileOptions) (Comput
 		return ComputeModule{}, fmt.Errorf("spirv: program has no compute entry point")
 	}
 
+	p = p.WithoutDeadCode()
 	entry := p.ComputeEntry
 	if entry == "" {
 		entry = "main"

@@ -25,16 +25,17 @@ type viewDrop struct {
 }
 
 type viewDrag struct {
-	source, target *node
-	value          any
-	at             Point
-	point          *Signal[Point]
-	event          DragEvent
-	checked        map[*node]bool
-	stop           func()
-	last           time.Time
-	native         bool
-	outside        bool
+	source, target   *node
+	value            any
+	at               Point
+	point            *Signal[Point]
+	event            DragEvent
+	checked          map[*node]bool
+	stop             func()
+	stopPresentation func()
+	last             time.Time
+	native           bool
+	outside          bool
 }
 
 func (v *viewDrop) partData() []string {
@@ -181,6 +182,11 @@ func (t *Tree) beginViewDrag(n *node, at Point) {
 	t.finishViewDrag(false)
 	d := &viewDrag{source: n, value: n.drop.value, point: NewSignal(n.owner, at), at: at, checked: make(map[*node]bool)}
 	t.drag = d
+	d.stopPresentation = n.owner.WatchPresentation(func() {
+		if t.drag == d && !d.outside {
+			t.moveViewDrag(d, false)
+		}
+	})
 	n.drop.dragging = true
 	n.drop.show.Set(d)
 	t.dragState(n)
@@ -208,15 +214,17 @@ func (t *Tree) beginViewDrag(n *node, at Point) {
 
 // dragScroll steps the innermost scroll view that can move, including a list's own viewport.
 func (t *Tree) dragScroll(at Point, dt time.Duration) bool {
-	for n := t.hitLeaf(at); n != nil; n = n.nativeParent() {
+	leaf, frame, hasFrame := t.hitLeafPresented(at)
+	for n := leaf; n != nil; n = n.nativeParent() {
 		sc := n.scroll
 		if sc == nil || sc.config.Behavior.NoScroll || !t.labelActive(n) {
 			continue
 		}
-		local := n.surfacePoint(at)
-		pos, extent, total := local.Y, n.frame.Size.Height, sc.content.Height
+		local := t.presentedPoint(n, at, frame, hasFrame)
+		size := t.presentedSize(n, frame, hasFrame)
+		pos, extent, total := local.Y, size.Height, sc.content.Height
 		if sc.config.Horizontal {
-			pos, extent, total = local.X, n.frame.Size.Width, sc.content.Width
+			pos, extent, total = local.X, size.Width, sc.content.Width
 		}
 		band := min(40, extent/3)
 		if band <= 0 || total <= extent {
@@ -244,7 +252,8 @@ func (t *Tree) moveViewDrag(d *viewDrag, over bool) driver.ViewDragProposal {
 	}
 	var next *node
 	var refused bool
-	for n := t.hitLeafAt(d.at); n != nil; n = n.nativeParent() {
+	leaf, frame, hasFrame := t.hitLeafAtPresented(d.at)
+	for n := leaf; n != nil; n = n.nativeParent() {
 		if n.drop == nil || n.drop.drop == nil || !n.alive() || disabledWithin(n) || !t.labelActive(n) {
 			continue
 		}
@@ -278,7 +287,7 @@ func (t *Tree) moveViewDrag(d *viewDrag, over bool) driver.ViewDragProposal {
 		}
 		return driver.ViewDragCancel
 	}
-	d.event = DragEvent{Value: d.value, Position: next.surfacePoint(d.at), Size: next.frame.Size}
+	d.event = DragEvent{Value: d.value, Position: t.presentedPoint(next, d.at, frame, hasFrame), Size: t.presentedSize(next, frame, hasFrame)}
 	if changed {
 		d.target = next
 		next.drop.inside = true
@@ -330,4 +339,8 @@ func (t *Tree) finishViewDrag(drop bool) {
 		t.dragState(n)
 	}
 	t.leaveViewDrag(d, drop)
+	if d.stopPresentation != nil {
+		d.stopPresentation()
+		d.stopPresentation = nil
+	}
 }

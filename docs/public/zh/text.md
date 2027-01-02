@@ -18,6 +18,7 @@ core.Text{Content: "Hello from NSGo", Style: core.Style{
 ```
 
 - `Content` 是固定内容；`ContentFunc` 跟随 signal。
+- `WritingMode` 可设为 `core.WritingModeVerticalRL` 以竖排显示中文和日文文本（默认 `core.WritingModeHorizontal`），只作用于当前 `core.Text`，不会继承给子视图。行自上而下、列自右向左排布；中日文字符与竖排标点直立并使用竖排字形（`vert`），拉丁字符顺时针旋转 90°。固定高度下会自动向左换列，`MaxLines` 与 `EllipsizeMode` 按列生效。支持 macOS、iOS、tvOS、watchOS、Windows、Linux、Android 和 Web（仅限展示文本，输入框保持横排）。
 - `MaxLines` 限制行数，`EllipsizeMode` 决定省略号的位置。
 - `Style.LineBreak` 决定在哪里换行。`core.LineBreakSpaces` 只在空白处换行，`git status --short` 这样的命令不会把 `--` 留在行尾；只有一个词本身就比一行宽时才会从词中间断开。`core.LineBreakAnywhere` 可在任意两个字符之间换行，适合哈希值和长标识符。默认按平台对文本语言的规则换行；外层视图设置了其他值时，用 `core.LineBreakAuto` 恢复默认。它作用于整段文本，因此 span 上的设置会被忽略，输入框也会忽略它。复制的内容和屏幕阅读器读到的文本不变。
 - `AdjustsFontSizeToFit` 缩小文字以放得下，最小到 `MinimumFontScale`。
@@ -149,7 +150,7 @@ return core.VStack(core.Style{Gap: 8},
 
 在 `ui/richeditor.View` 上设置 `BlockHandle: richeditor.BlockHandle`，选区所在的块旁边就会在页边显示一个手柄。拖动它可以把这个块，或选区覆盖的所有块，移到指示线所在的位置，只占一步撤销；按 Escape，或在没有指示线的地方松开，文档保持不变。触摸屏的页边很窄，不便抓取，因此在 `cx.Env().Desktop()` 为 true 时设置。`Styles.BlockHandle`、`DragPreview`、`DragSource` 和 `DropCursor` 设置各部分的样式。应用使用自己的手柄时，在它的 `Responder` 里调用 session 的 `DragBlock`、`DragTo`、`EndDrag` 和 `CancelDrag`。
 
-自定义文本控件可以用 `Ref.OpenEditMenu` 在聚焦的 `core.Input` 上打开系统编辑菜单，拖动选区手柄时用 `Ref.ShowTextLoupe` 和 `Ref.HideTextLoupe` 显示和隐藏系统的文本放大镜（iOS 17+ 的 `UITextLoupeSession`、Android 的 `Magnifier`）。
+自定义文本控件可以用 `Ref.OpenEditMenu` 在聚焦的 `core.Input` 上打开系统编辑菜单，拖动选区手柄时用 `Ref.ShowTextLoupe` 和 `Ref.HideTextLoupe` 显示和隐藏系统的文本放大镜（iOS 17+ 的 `UITextLoupeSession`、Android 的 `Magnifier`），并用 `Input.OnTextCommand` 接收各 Tier 1 平台输入框的编辑命令（macOS 按键绑定与 `~/Library/KeyBindings`、iOS 硬件键盘 Emacs 快捷键、Linux GTK 4 `GtkText`/`GtkTextView` 动作信号、Windows 标准 Win32/RichEdit 输入框按键、Android 硬件键盘 `EditText` 按键，以及 Web 输入框按键与可取消的 `beforeinput` 删除命令；输入法合成期间不上报）。
 
 ## 代码编辑
 

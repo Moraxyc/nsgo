@@ -1,7 +1,6 @@
 package main
 
 import (
-	"archive/zip"
 	"bytes"
 	"crypto/sha256"
 	"errors"
@@ -412,26 +411,6 @@ func ThirdPartyNotices() string { return notices }
 	after := build(filepath.Join(dir, "one"), "Fixture upstream notice, edited.")
 	if bytes.Contains(after, []byte(before)) {
 		t.Error("release Wasm retained the previous notice")
-	}
-}
-
-func TestAndroidReviewNotices(t *testing.T) {
-	var data bytes.Buffer
-	z := zip.NewWriter(&data)
-	f, err := z.Create("META-INF/nsgo-play-review-NOTICE.txt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	const notice = "Play Core Software Development Kit Terms of Service\nSDK license text\n"
-	if _, err := f.Write([]byte(notice)); err != nil {
-		t.Fatal(err)
-	}
-	if err := z.Close(); err != nil {
-		t.Fatal(err)
-	}
-	got, err := androidReviewNotices(data.Bytes())
-	if err != nil || !strings.Contains(got, notice) {
-		t.Fatalf("SDK notices lost from packaged runtime: %q, %v", got, err)
 	}
 }
 

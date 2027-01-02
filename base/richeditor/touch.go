@@ -705,7 +705,7 @@ func (v *rv) closeEditMenu() {
 	v.sinkRef.CloseEditMenu()
 }
 
-// editAction runs an action chosen from the system's touch edit menu.
+// editAction runs an action from the system's edit menu or undo manager.
 func (v *rv) editAction(act core.EditAction) {
 	v.touch.menu = editMenuState{kind: menuClosed}
 	switch act {
@@ -713,6 +713,14 @@ func (v *rv) editAction(act core.EditAction) {
 		v.copy()
 	case core.EditCut:
 		v.cut()
+	case core.EditUndo:
+		if v.s.Editable() {
+			v.s.Run(Undo)
+		}
+	case core.EditRedo:
+		if v.s.Editable() {
+			v.s.Run(Redo)
+		}
 	case core.EditSelectAll:
 		v.s.Run(SelectAll)
 		v.takeTouchSelection()

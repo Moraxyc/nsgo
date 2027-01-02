@@ -746,7 +746,7 @@ func (g *gallery) sidebar(tr locales.Messages) []core.Node {
 				}
 				return core.Style{}
 			},
-			Children: []core.Node{ui.Sidebar{TestID: "sidebar", Sections: sections, Selected: g.selected.Get, OnSelect: g.selectDemo}},
+			Children: []core.Node{ui.Sidebar{TestID: "sidebar", Label: t.title(tr), Sections: sections, Selected: g.selected.Get, OnSelect: g.selectDemo}},
 		})
 	}
 	return []core.Node{core.VStack(ui.FillRest, lists...)}

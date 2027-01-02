@@ -16,9 +16,18 @@ apps:
     autostart: app.desktop
 ```
 
+Por padrão, um Flatpak não consegue ler a configuração: `desktop.LaunchAtLogin` devolve a última resposta do portal nesta execução e, depois de reiniciar, false até o app defini-la de novo. Para ler o que o sistema tem, inclusive após uma mudança fora do app, adicione a pasta de inicialização automática a `finish-args` na sua cópia de `flatpak/<id>.yml`, pois cada build reescreve esse arquivo:
+
+```yaml
+finish-args:
+  - --filesystem=xdg-config/autostart:ro
+```
+
+O `.flatpak` que `nsgo build` grava não tem essa permissão. O usuário pode concedê-la com `flatpak override --user --filesystem=xdg-config/autostart:ro <id>`.
+
 ## Tipos de arquivo
 
-`file_types` registra os documentos que o app abre, no macOS, Windows, Linux e iOS:
+`file_types` registra os documentos que o app abre, no macOS, Windows, Linux, iOS, Android e HarmonyOS:
 
 ```yaml
 file_types:
@@ -38,7 +47,8 @@ desktop.OnOpenFiles(cx, func(paths []string) { open(paths[0]) })
 ```
 
 - No Windows e Linux, caminhos de arquivos entre os argumentos de inicialização são abertos; `nsgo.LaunchFiles(parse)` deixa um app de linha de comando decidir quais argumentos são arquivos.
-- O iOS copia documentos para arquivos temporários; mova-os para `cx.DataDir()` para mantê-los.
+- iOS, Android e HarmonyOS copiam documentos para arquivos temporários; mova-os para `cx.DataDir()` para mantê-los.
+- O Android escolhe apps pelo tipo de mídia, não pela extensão: com uma extensão própria, o app é oferecido para todo arquivo de tipo desconhecido. Indique `platforms` sem `android` para evitar isso.
 - `desktop.AddRecentFile` adiciona a Abrir Recentes e à Jump List.
 - `desktop.SetDockMenu` define ações no ícone do app no Dock ou na barra de tarefas.
 - `desktop.SetAppIcon` troca o ícone do app em execução no Dock ou nos botões da barra de tarefas das suas janelas, e `nil` restaura o do pacote; dura até o app fechar, então defina-o de novo ao iniciar, e `desktop.CanSetAppIcon` é false no Linux.
@@ -69,6 +79,8 @@ O mesmo `app_links` abre links HTTPS no app Android:
 ```yaml
 app_links: [example.com, shop.example.com]
 ```
+
+Uma entrada com caminho recebe só esse caminho ou, com `*` no fim, todos os que começam assim: `example.com/invite`, `example.com/orders/*`. No iOS, o arquivo `apple-app-site-association` do host escolhe os caminhos.
 
 Cada host serve `/.well-known/assetlinks.json` com o ID do app e a impressão digital do certificado ([guia do Android](https://developer.android.com/training/app-links/verify-applinks)).
 

@@ -160,6 +160,7 @@ const (
 	ctPane        = 50033
 
 	eventFocusChanged     = 20005
+	eventElementSelected  = 20012
 	eventLiveRegionChange = 20024
 	structureInvalidated  = 2 // StructureChangeType_ChildrenInvalidated
 	uiaAppendRuntimeID    = 3
@@ -286,6 +287,7 @@ func (w *window) getObject(wParam, lParam uintptr) (uintptr, bool) {
 	if int32(lParam) != uiaRootObjectID || uiaReturnRawElementProvider.Find() != nil {
 		return 0, false
 	}
+	w.checkScreenReaderOnObject()
 	root := w.element(0, 0)
 	r, _, _ := uiaReturnRawElementProvider.Call(w.hwnd, wParam, lParam, uintptr(unsafe.Pointer(&root.simple)))
 	runtime.KeepAlive(root)
@@ -650,7 +652,12 @@ func (e *uiaElement) spec(v *view) uiaSpec {
 	s.selectable = p.SelectionItem || p.Role == driver.RoleTab || p.Role == driver.RoleRadio || p.Role == driver.RoleOption || p.Selected
 	s.selected = p.Selected || p.Role == driver.RoleRadio && p.Checked
 	if e.w != nil {
-		s.focusable, s.focused = e.w.focusableView(v), e.w.focusedView() == v
+		if active := e.w.activeRowFocus(); active != nil {
+			s.focusable = e.w.focusableView(v) || v == active
+			s.focused = v == active
+		} else {
+			s.focusable, s.focused = e.w.focusableView(v), e.w.focusedView() == v
+		}
 	}
 	if in := v.field; in != nil {
 		s.focusable, s.focused, s.password = true, in.focused, in.masked()
@@ -1237,6 +1244,12 @@ func uiaGetFocus(i *uiaIface, out *unsafe.Pointer) uintptr {
 		}
 		w.clearCanvasFocus()
 	}
+	if active := w.activeRowFocus(); active != nil {
+		e := w.element(active.id, 0)
+		e.addRef()
+		*out = unsafe.Pointer(&e.fragment)
+		return sOK
+	}
 	if v := w.focusedView(); v != nil {
 		e := w.element(v.id, 0)
 		e.addRef()
@@ -1652,6 +1665,9 @@ func (w *window) uiaChanged(held []uiaShown) {
 			a.setBool(was.selected)
 			b.setBool(now.selected)
 			h.e.raise(propSelectionItemSelected, &a, &b)
+			if h.e.part > 0 && now.selectable && now.selected {
+				w.uiaElementSelected(h.e)
+			}
 		}
 		if was.level != now.level {
 			var a, b variant
@@ -1801,23 +1817,89 @@ func (v *view) HidesAccess() bool {
 	return hidesSubtree(v) || v.window != nil && v.window.modalCovers()[v]
 }
 
-// uiaFocusChanged tells clients field v took the keyboard focus. Under a dialog the window draws, whose buttons have the keys, they hear of it as the dialog closes (dialogFocusReturned).
-func (w *window) uiaFocusChanged(v *view) {
-	if v == nil || w.drawnDialog() != nil || !uiaListening() {
+// activeRowFocus returns the live active descendant of the focused view when
+// keyboard focus rests on a row-holding container (RoleListbox, RoleTree, etc.)
+// so UIA focus and Narrator follow the active row while keys stay on the container.
+func (w *window) activeRowFocus() *view {
+	v := w.focusedView()
+	if v == nil || v.deleted || v.field != nil || !v.viewProps().Role.HoldsRows() {
+		return nil
+	}
+	if id := v.viewProps().ActiveDescendant; id != 0 {
+		if target := w.view(id); target != nil && !target.deleted && !hidesSubtree(target) {
+			return target
+		}
+	}
+	return nil
+}
+
+// uiaFocusHook and uiaSelectedHook, when set by tests, intercept UIA focus and selection events.
+var (
+	uiaFocusHook    func(provider *uiaElement)
+	uiaSelectedHook func(provider *uiaElement)
+)
+
+func (w *window) uiaRaiseFocus(e *uiaElement) {
+	if e == nil || w.drawnDialog() != nil {
 		return
 	}
-	e := w.element(v.id, 0)
+	if uiaFocusHook != nil {
+		uiaFocusHook(e)
+		return
+	}
+	if !uiaListening() {
+		return
+	}
 	uiaRaiseAutomationEvent.Call(uintptr(unsafe.Pointer(&e.simple)), eventFocusChanged)
+}
+
+func (w *window) uiaElementSelected(e *uiaElement) {
+	if e == nil || w.drawnDialog() != nil {
+		return
+	}
+	if uiaSelectedHook != nil {
+		uiaSelectedHook(e)
+		return
+	}
+	if !uiaListening() {
+		return
+	}
+	uiaRaiseAutomationEvent.Call(uintptr(unsafe.Pointer(&e.simple)), eventElementSelected)
+}
+
+// uiaFocusChanged tells clients field v took the keyboard focus. Under a dialog the window draws, whose buttons have the keys, they hear of it as the dialog closes (dialogFocusReturned).
+func (w *window) uiaFocusChanged(v *view) {
+	if v == nil || w.drawnDialog() != nil {
+		return
+	}
+	target := v
+	if active := w.activeRowFocus(); active != nil && v == w.focusedView() {
+		target = active
+	}
+	w.uiaRaiseFocus(w.element(target.id, 0))
 }
 
 // uiaNotifyHook, when set by tests, intercepts active-descendant UIA notification events.
 var uiaNotifyHook func(provider *uiaElement, text, activity string)
 
-// uiaAnnounceActiveDescendant announces a newly active option from its own UIA
-// provider with NotificationProcessing_MostRecent so rapid arrowing speaks the
-// latest option without moving keyboard focus or changing committed selection.
+// uiaAnnounceActiveDescendant updates UIA clients when ViewProps.ActiveDescendant changes.
+// A focused row-holding container (RoleListbox, RoleTree, etc.) moves UIA focus to the
+// active row (or back to the container when cleared) so Narrator follows it while keyboard
+// input stays on the container; other controls announce the newly active option from its
+// provider with NotificationProcessing_MostRecent without moving focus.
 func (w *window) uiaAnnounceActiveDescendant(v *view, batchAnnounced map[string]bool) {
-	if v == nil || v.deleted || v.viewProps().ActiveDescendant == 0 {
+	if v == nil || v.deleted {
+		return
+	}
+	if v == w.focusedView() && v.field == nil && v.viewProps().Role.HoldsRows() {
+		if active := w.activeRowFocus(); active != nil {
+			w.uiaRaiseFocus(w.element(active.id, 0))
+		} else {
+			w.uiaRaiseFocus(w.element(v.id, 0))
+		}
+		return
+	}
+	if v.viewProps().ActiveDescendant == 0 {
 		return
 	}
 	target := w.view(v.viewProps().ActiveDescendant)

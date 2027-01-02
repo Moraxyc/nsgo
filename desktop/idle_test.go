@@ -72,3 +72,35 @@ func TestWatchIdleReportsEachCrossingOnce(t *testing.T) {
 		t.Fatalf("changes %v after stop, want [true false]", changes)
 	}
 }
+
+// A compositor that offers only ext-idle-notify-v1 gives no idle time, and WatchIdle still reports each crossing.
+func TestWatchIdleWithoutAnIdleTime(t *testing.T) {
+	var cx *core.Scope
+	var changes []bool
+	var stop func()
+	app := nsgotest.Start(t, func(c *core.Scope) core.Node {
+		cx = c
+		stop = desktop.WatchIdle(c, 5*time.Minute, func(idle bool) { changes = append(changes, idle) })
+		return core.Text{Content: "Watch"}
+	}, nsgotest.Environment(core.Environment{OS: core.OSLinux, CanWatchIdle: true}))
+	if !core.Untracked(cx, func() bool { return desktop.CanWatchIdle(cx) && !desktop.CanReadIdleTime(cx) }) {
+		t.Fatal("want CanWatchIdle without CanReadIdleTime")
+	}
+	// The compositor counts from the watch's start, whatever came before it.
+	app.SetIdleTime(time.Hour)
+	app.Advance(4 * time.Minute)
+	if len(changes) != 0 {
+		t.Fatalf("changes %v before the threshold", changes)
+	}
+	app.Advance(2 * time.Minute)
+	app.SetIdleTime(0)
+	app.Advance(4 * time.Minute)
+	if !slices.Equal(changes, []bool{true, false}) {
+		t.Fatalf("changes %v after an input, want [true false]", changes)
+	}
+	app.Post(stop)
+	app.Advance(time.Hour)
+	if !slices.Equal(changes, []bool{true, false}) {
+		t.Fatalf("changes %v after stop, want [true false]", changes)
+	}
+}

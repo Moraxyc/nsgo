@@ -1472,7 +1472,7 @@ func TestUnorm16ReadbackIsPackedAsStored(t *testing.T) {
 	}
 }
 
-// A runtime built before the 16-bit formats, such as the committed classes.dex between releases, would create RGBA8 textures for them.
+// A runtime built before the 16-bit formats, such as the pinned classes.dex between releases, would create RGBA8 textures for them.
 func TestSixteenBitFormatsOfTheRuntime(t *testing.T) {
 	for _, tc := range []struct {
 		caps        byte
@@ -1491,7 +1491,7 @@ func TestSixteenBitFormatsOfTheRuntime(t *testing.T) {
 	}
 }
 
-// TestGPUBindGroupSubresourceFollowsNegotiation checks that the mip level and array layer of a bind group entry go only to a runtime that announced featGPUBindGroupSubresource. One built before it, such as the committed classes.dex between releases, must get the entries it reads, byte for byte, with another level or layer refused as unsupported rather than bound as level 0.
+// TestGPUBindGroupSubresourceFollowsNegotiation checks that the mip level and array layer of a bind group entry go only to a runtime that announced featGPUBindGroupSubresource. One built before it, such as the pinned classes.dex between releases, must get the entries it reads, byte for byte, with another level or layer refused as unsupported rather than bound as level 0.
 func TestGPUBindGroupSubresourceFollowsNegotiation(t *testing.T) {
 	older := supportedProtocolFeatures &^ featGPUBindGroupSubresource
 	encode := func(features uint64, entries ...driver.GPUBindGroupEntry) ([]byte, error) {

@@ -16,9 +16,18 @@ apps:
     autostart: app.desktop
 ```
 
+Flatpak は既定では設定を読めません。`desktop.LaunchAtLogin` は今回の起動中にポータルが最後に返した答えを返し、再起動後はアプリが設定し直すまで false を返します。アプリの外での変更も含めてシステムの状態を読むには、自分用にコピーした `flatpak/<id>.yml` の `finish-args` に自動起動のフォルダを加えます。元のファイルはビルドのたびに書き直されます。
+
+```yaml
+finish-args:
+  - --filesystem=xdg-config/autostart:ro
+```
+
+`nsgo build` が書き出す `.flatpak` にはこの権限がありません。ユーザーは `flatpak override --user --filesystem=xdg-config/autostart:ro <id>` で許可できます。
+
 ## ファイルの種類
 
-`file_types` は、macOS、Windows、Linux、iOS でアプリが開ける書類を登録します。
+`file_types` は、macOS、Windows、Linux、iOS、Android、HarmonyOS でアプリが開ける書類を登録します。
 
 ```yaml
 file_types:
@@ -38,7 +47,8 @@ desktop.OnOpenFiles(cx, func(paths []string) { open(paths[0]) })
 ```
 
 - Windows と Linux では、起動引数のファイルパスが開かれます。`nsgo.LaunchFiles(parse)` で、コマンドラインアプリはどの引数がファイルかを自分で決められます。
-- iOS は書類を一時ファイルにコピーします。残すには `cx.DataDir()` に移してください。
+- iOS、Android、HarmonyOS は書類を一時ファイルにコピーします。残すには `cx.DataDir()` に移してください。
+- Android は拡張子ではなくメディアタイプでアプリを選ぶため、独自の拡張子を登録したアプリは、種類が不明なすべてのファイルで候補に表示されます。避けるには `platforms` を `android` なしで指定してください。
 - `desktop.AddRecentFile` は「最近使った項目」とジャンプリストに加えます。
 - `desktop.SetDockMenu` は Dock かタスクバーのアイコンに操作を設定します。
 - `desktop.SetAppIcon` は実行中のアプリのアイコンを Dock やウィンドウのタスクバーボタンで差し替え、`nil` でパッケージのアイコンに戻します。アプリの終了までしか続かないので起動時に設定し直してください。Linux では `desktop.CanSetAppIcon` が false です。
@@ -69,6 +79,8 @@ desktop.OnOpenLinks(cx, func(links []string) { show(links[0]) })
 ```yaml
 app_links: [example.com, shop.example.com]
 ```
+
+パスを付けた項目はそのパスだけを、末尾に `*` を付けるとそれで始まるすべてのパスを受け取ります：`example.com/invite`、`example.com/orders/*`。iOS ではホストの `apple-app-site-association` ファイルがパスを決めます。
 
 各ホストは、アプリの ID と証明書のフィンガープリントを書いた `/.well-known/assetlinks.json` を配信します（[Android のガイド](https://developer.android.com/training/app-links/verify-applinks)）。
 

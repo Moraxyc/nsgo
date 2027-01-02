@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -128,14 +127,9 @@ document.body.append(f);
 		}
 		return core.View{Style: core.Style{Direction: core.Row}, Children: views}
 	}
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(app, Options{Title: "Web own history", Width: 300, Height: 100})
-	}()
+	rt := startRunThread(t, app, Options{Title: "Web own history", Width: 300, Height: 100})
 	select {
-	case <-done:
+	case <-rt.done:
 	case <-time.After(30 * time.Second):
 		t.Fatal("the own pages did not reload and traverse history")
 	}
@@ -214,14 +208,9 @@ func TestWebNavigationStateTracksPageEdits(t *testing.T) {
 			},
 		}
 	}
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(app, Options{Title: "Web navigation state", Width: 300, Height: 170})
-	}()
+	rt := startRunThread(t, app, Options{Title: "Web navigation state", Width: 300, Height: 170})
 	select {
-	case <-done:
+	case <-rt.done:
 	case <-time.After(30 * time.Second):
 		t.Fatal("the web view did not report all navigation states")
 	}
@@ -298,14 +287,9 @@ func TestWebStoppedLoadReportsThePageShown(t *testing.T) {
 			},
 		}
 	}
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(app, Options{Title: "Web stopped load", Width: 300, Height: 170})
-	}()
+	rt := startRunThread(t, app, Options{Title: "Web stopped load", Width: 300, Height: 170})
 	select {
-	case <-done:
+	case <-rt.done:
 	case <-time.After(30 * time.Second):
 		t.Fatalf("the web view reported %d of %d navigation states", at, len(steps))
 	}

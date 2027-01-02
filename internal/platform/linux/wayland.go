@@ -192,6 +192,7 @@ func dispatchWaylandQueues() {
 	dispatchWaylandFrontmost()
 	dispatchWaylandColor()
 	dispatchWaylandPopupBlur()
+	dispatchWaylandIdle()
 }
 
 // hostLoop is set by NewView: a host never runs (*window).run, so
@@ -212,7 +213,7 @@ func pollWaylandQueuesForHost() {
 // waylandHostPollCallback is the host poll's tick. It stops once no private
 // queue is left, and the next server starts it again.
 func waylandHostPollCallback(uintptr) int32 {
-	if frontmostWayland == nil && wlCMServer == nil && !wlPopupBlurActive() {
+	if frontmostWayland == nil && wlCMServer == nil && wlIdleServer == nil && !wlPopupBlurActive() {
 		hostDispatch = 0
 		return 0
 	}

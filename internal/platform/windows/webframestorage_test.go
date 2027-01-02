@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -65,7 +64,7 @@ for (const src of ['`+other.URL+`/frame', '`+strings.Replace(server.URL, "127.0.
 }
 Promise.all(got).then(c => window.nsgo.postMessage(c.join(', ')));</script>`)
 
-	dir := t.TempDir()
+	dir := profileDir(t)
 	for _, loads := range []string{"1/1", "2/2"} {
 		cmd := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v")
 		cmd.Env = append(os.Environ(), "NSGO_TEST_WEBVIEW2_PROCESS="+t.Name(), "NSGO_TEST_SERVER="+server.URL, "APPDATA="+dir, "LOCALAPPDATA="+dir)
@@ -94,24 +93,12 @@ func frameStorageApp(t *testing.T) {
 				cx.AfterFunc(2*time.Second, func() { cx.SetTitle(title + "|done") })
 			}}
 	}
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(app, Options{Title: title, Width: 320, Height: 240})
-	}()
-	hwnd := waitForWindow(t, title, done)
+	rt := startRunThread(t, app, Options{Title: title, Width: 320, Height: 240})
+	hwnd := waitForWindow(t, title, rt.done)
 	if hwnd == 0 {
 		return
 	}
-	defer func() {
-		postMessageW.Call(hwnd, wmClose, 0, 0)
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Error("the window did not close")
-		}
-	}()
+	rt.setHWND(hwnd)
 	// The first start of the browser process can take a while.
 	deadline := time.Now().Add(30 * time.Second)
 	for got := windowText(hwnd); got != title+"|done"; got = windowText(hwnd) {

@@ -5,7 +5,7 @@
 // nsgo_activity_listen. Errors return as strings the caller frees with
 // nsgo_free: "ended" for an activity that no longer runs.
 
-#if os(iOS)
+#if os(iOS) && !targetEnvironment(macCatalyst)
 import ActivityKit
 import Foundation
 

@@ -26,6 +26,10 @@ var (
 	cfCommonModes        uintptr
 	symCFRunLoopPerform  uintptr
 	symCFRunLoopWakeUp   uintptr
+	observerCreate       func(allocator uintptr, activities uint, repeats bool, order int, handler objc.Block) uintptr
+	observerAdd          func(loop, observer uintptr, mode objc.ID)
+	observerInvalidate   func(observer uintptr)
+	observerRelease      func(observer uintptr)
 	mainWork             objc.Block
 	msgSend              uintptr
 	setQOS               func(class uint32, priority int32) int32
@@ -53,6 +57,10 @@ func loadSystem(cf uintptr) {
 	cfCommonModes = constant(cf, "kCFRunLoopCommonModes")
 	symCFRunLoopPerform = symbol(cf, "CFRunLoopPerformBlock")
 	symCFRunLoopWakeUp = symbol(cf, "CFRunLoopWakeUp")
+	purego.RegisterLibFunc(&observerCreate, cf, "CFRunLoopObserverCreateWithHandler")
+	purego.RegisterLibFunc(&observerAdd, cf, "CFRunLoopAddObserver")
+	purego.RegisterLibFunc(&observerInvalidate, cf, "CFRunLoopObserverInvalidate")
+	purego.RegisterLibFunc(&observerRelease, cf, "CFRelease")
 	mainWork = objcblock.New(func(objc.Block) { runMainStep() })
 	runtimeLib := load("/usr/lib/libobjc.A.dylib")
 	poolPushAddr = symbol(runtimeLib, "objc_autoreleasePoolPush")
@@ -131,6 +139,19 @@ func OnMain(fn func()) {
 	mainMu.Unlock()
 	if schedule {
 		scheduleMain()
+	}
+}
+
+// OnMainLoopEntry runs fn once, as the main run loop next starts to run in mode, before any work or event waiting there. stop takes fn back if it has not run. Both are for the main thread.
+func OnMainLoopEntry(mode string, fn func()) (stop func()) {
+	const entry = 1 // kCFRunLoopEntry
+	block := objcblock.New(func(_ objc.Block, _, _ uintptr) { WithPool(fn) })
+	observer := observerCreate(0, entry, false, 0, block)
+	block.Release()
+	observerAdd(mainRunLoop, observer, NSString(mode))
+	return func() {
+		observerInvalidate(observer)
+		observerRelease(observer)
 	}
 }
 

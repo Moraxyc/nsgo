@@ -294,16 +294,14 @@ func (p *project) appleSigningSpecs(targets []string, cacheDir string) []applePr
 			}
 			if len(p.AppLinks) > 0 {
 				addCap(&main.capabilities, "ASSOCIATED_DOMAINS")
-				for _, host := range p.AppLinks {
-					main.requireAssociatedDom = append(main.requireAssociatedDom, "applinks:"+host)
-				}
+				main.requireAssociatedDom = append(main.requireAssociatedDom, p.associatedDomains()...)
 			}
 			if p.cloudEnabled() {
 				addCap(&main.capabilities, "ICLOUD")
 				main.requireCloudKV = cloud.KVStore
 				main.requireCloudContainers = slices.Clone(cloud.Containers)
 			}
-			if a := p.LiveActivities; a.Enabled && (a.Push == nil || *a.Push) {
+			if a := p.LiveActivities; p.Apple.Push || a.Enabled && (a.Push == nil || *a.Push) {
 				addCap(&main.capabilities, "PUSH_NOTIFICATIONS")
 				main.requirePush = true
 			}
@@ -456,9 +454,7 @@ func (p *project) appleSigningSpecs(targets []string, cacheDir string) []applePr
 			}
 			if len(p.AppLinks) > 0 {
 				addCap(&watch.capabilities, "ASSOCIATED_DOMAINS")
-				for _, host := range p.AppLinks {
-					watch.requireAssociatedDom = append(watch.requireAssociatedDom, "applinks:"+host)
-				}
+				watch.requireAssociatedDom = append(watch.requireAssociatedDom, p.associatedDomains()...)
 			}
 			if p.cloudEnabled() {
 				addCap(&watch.capabilities, "ICLOUD")

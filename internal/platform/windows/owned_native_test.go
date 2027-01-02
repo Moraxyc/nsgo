@@ -3,7 +3,6 @@
 package windows
 
 import (
-	"runtime"
 	"testing"
 	"time"
 
@@ -41,28 +40,16 @@ func TestOwnedWindowsFollowVisibility(t *testing.T) {
 		cx.OpenWindow(opts("nsgo-owned-other", nil), view)
 		opened <- handles{cx, parent, child, grandchild, hidden}
 	})
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(app, Options{Title: "nsgo-owned-app", Width: 120, Height: 80, Hidden: true})
-	}()
-	root := waitForWindow(t, "nsgo-owned-app", done)
-	t.Cleanup(func() {
-		postMessageW.Call(root, wmClose, 0, 0)
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Error("app did not close")
-		}
-	})
-	parent := waitForWindow(t, "nsgo-owned-parent", done)
-	child := waitForWindow(t, "nsgo-owned-child", done)
-	grandchild := waitForWindow(t, "nsgo-owned-grandchild", done)
-	hidden := waitForWindow(t, "nsgo-owned-hidden", done)
-	other := waitForWindow(t, "nsgo-owned-other", done)
-	initialParent := waitForWindow(t, "nsgo-owned-initial-parent", done)
-	initialChild := waitForWindow(t, "nsgo-owned-initial-child", done)
+	rt := startRunThread(t, app, Options{Title: "nsgo-owned-app", Width: 120, Height: 80, Hidden: true})
+	root := waitForWindow(t, "nsgo-owned-app", rt.done)
+	rt.setHWND(root)
+	parent := waitForWindow(t, "nsgo-owned-parent", rt.done)
+	child := waitForWindow(t, "nsgo-owned-child", rt.done)
+	grandchild := waitForWindow(t, "nsgo-owned-grandchild", rt.done)
+	hidden := waitForWindow(t, "nsgo-owned-hidden", rt.done)
+	other := waitForWindow(t, "nsgo-owned-other", rt.done)
+	initialParent := waitForWindow(t, "nsgo-owned-initial-parent", rt.done)
+	initialChild := waitForWindow(t, "nsgo-owned-initial-child", rt.done)
 	h := <-opened
 	shown := func(hwnd uintptr) bool { r, _, _ := isWindowVisible.Call(hwnd); return r != 0 }
 	wait := func(what string, ready func() bool) {

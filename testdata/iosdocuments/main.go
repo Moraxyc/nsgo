@@ -1,5 +1,5 @@
-// Command iosdocuments records real system document opens for the iOS
-// packaging test. The delayed handler exercises launch-file queuing.
+// Command iosdocuments records real system document opens for the iOS and
+// Android packaging tests. The delayed handler exercises launch-file queuing.
 package main
 
 import (
@@ -30,6 +30,9 @@ func root(cx *core.Scope) core.Node {
 		if kind == "file" {
 			sum := sha256.Sum256([]byte(body))
 			event.SHA256 = hex.EncodeToString(sum[:])
+			if len(body) > 64<<10 {
+				event.Body = ""
+			}
 		}
 		data, err := json.Marshal(event)
 		if err != nil {

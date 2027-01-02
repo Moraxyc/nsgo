@@ -36,7 +36,7 @@ final class VideoFrame {
                 int maxEdge = Math.max(0, in.readInt());
                 String path = Protocol.readString(in);
                 reporter.report(decode(id, path, atMs, maxEdge));
-            } catch (IOException | RuntimeException failure) {
+            } catch (IOException | RuntimeException | OutOfMemoryError failure) {
                 String message = failure.getMessage();
                 reporter.report(reply(id, message == null || message.isEmpty() ? failure.toString() : message, 0, 0, 0, null));
             }

@@ -39,7 +39,7 @@ a.End(nil, widget.DismissAt(time.Now().Add(2*time.Hour)))
 
 ## O que ela mostra
 
-As duas plataformas mostram título, corpo, status ou timer, progresso, até três ações e uma cor. No iOS, views de `widget` podem substituir partes da tela bloqueada e da Dynamic Island:
+As duas plataformas mostram título, corpo, status ou timer, progresso, até três ações e uma cor. O Android mostra o ícone do app no lugar de `Symbol`, e nenhum ícone nas ações. No iOS, views de `widget` podem substituir partes da tela bloqueada e da Dynamic Island:
 
 ```go
 widget.ActivityContent{

@@ -317,7 +317,8 @@ func (s Settings) sidebar(cx *core.Scope) core.Node {
 		}
 		last.Items = append(last.Items, SidebarItem{ID: c.ID, Text: c.Title, TextFunc: c.TitleFunc, Icon: c.Icon, Dimmed: c.Dimmed, TestID: "settings-nav-" + c.ID})
 	}
-	return Sidebar{Sections: sections, OnSelect: s.choose, Selected: func() string {
+	label, labelFunc := textPair(s.Title, s.TitleFunc)
+	return Sidebar{Label: label, LabelFunc: labelFunc, Sections: sections, OnSelect: s.choose, Selected: func() string {
 		if i := s.selected(); i >= 0 {
 			return s.Categories[i].ID
 		}

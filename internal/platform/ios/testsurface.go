@@ -522,7 +522,7 @@ func (t *testSurface) pressDevice(w objc.ID, at driver.Point, hold time.Duration
 				isControl:    isCtrl,
 				isAxElement:  objc.Send[bool](n, sel("isAccessibilityElement")),
 			}
-			if v := views[n]; v != nil && v.surface == t.s && v.id != 0 {
+			if v := views[n]; v != nil && v.native == n && v.surface == t.s && v.id != 0 {
 				if v.input != nil && v.input.field != 0 {
 					node.isTextEditor = true
 				}
@@ -762,7 +762,7 @@ func (t *testSurface) pinchDevice(w objc.ID, at driver.Point, scales []float32) 
 		var ids []*view
 		for n := hit; n != 0; n = n.Send(selSuperview) {
 			v := views[n]
-			if v == nil || v.surface != t.s || v.id == 0 {
+			if v == nil || v.native != n || v.surface != t.s || v.id == 0 {
 				continue
 			}
 			node := devicePinchNode{
@@ -845,7 +845,7 @@ func (t *testSurface) dragDevice(w objc.ID, path []driver.Point) error {
 		wp := apple.CGPoint{X: float64(steps[0].X), Y: float64(steps[0].Y)}
 		hit := w.Send(sel("hitTest:withEvent:"), wp, objc.ID(0))
 		for n := hit; n != 0; n = n.Send(selSuperview) {
-			if v := views[n]; v != nil && v.surface == t.s && v.id != 0 && v.events.Has(driver.EventPan) {
+			if v := views[n]; v != nil && v.native == n && v.surface == t.s && v.id != 0 && v.events.Has(driver.EventPan) {
 				panView = v
 				break
 			}
@@ -994,7 +994,7 @@ func (t *testSurface) scrollDevice(w objc.ID, at, delta driver.Point) error {
 		var firstScroll objc.ID
 		var firstTo driver.Point
 		for n := hit; n != 0; n = n.Send(selSuperview) {
-			if v := views[n]; firstScroll == 0 && v != nil && v.surface == t.s && v.id != 0 && v.events.Has(driver.EventWheel) {
+			if v := views[n]; firstScroll == 0 && v != nil && v.native == n && v.surface == t.s && v.id != 0 && v.events.Has(driver.EventWheel) {
 				local, page := t.viewPointAndPage(w, v, at)
 				// One OnWheel declines goes on to the views around it.
 				if t.s.engine.DispatchWheel(driver.Event{
@@ -1484,7 +1484,7 @@ func (t *testSurface) keyDevice(w objc.ID, key string) error {
 		if !consumed && onTV() && !t.s.editing() {
 			switch parsed {
 			case "escape":
-				if tvMenuGoesBack(t.s.history, t.s.topModal() != nil, t.s.topmostCapture() != nil) {
+				if tvMenuGoesBack(t.s.history, t.s.topModal() != nil, t.s.topmostCapture() != nil, t.s.shownContextMenu != nil) {
 					t.s.engine.Dispatch(driver.Event{Kind: driver.EventBack})
 				}
 			}

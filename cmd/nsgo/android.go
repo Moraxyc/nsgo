@@ -208,7 +208,7 @@ func writeNativeSymbolsZip(w io.Writer, entries []apk.File) error {
 // runtime, manifest and resources, then signs the resulting APK or App Bundle.
 func buildAndroidPackage(ctx context.Context, p *project, dir, ext string,
 	write func(io.Writer, []byte, apk.Manifest, []apk.File, *apk.Key) error, buildIDs map[string]string, goarches ...string) (string, error) {
-	files, err := androidRuntimeFiles(p)
+	files, err := androidRuntimeFiles(ctx, p)
 	if err != nil {
 		return "", err
 	}
@@ -312,15 +312,19 @@ func buildAndroidPackage(ctx context.Context, p *project, dir, ext string,
 	return writeAndroidPackage(ctx, p, dir, ext, files, libraries, "", write)
 }
 
-func androidRuntimeFiles(p *project) ([]apk.File, error) {
-	if err := p.androidWidgetRuntime(androidruntime.ClassesDex); err != nil {
+func androidRuntimeFiles(ctx context.Context, p *project) ([]apk.File, error) {
+	rt, err := loadAndroidRuntime(ctx, p.Dir)
+	if err != nil {
+		return nil, err
+	}
+	if err := p.androidWidgetRuntime(rt.dex); err != nil {
 		return nil, err
 	}
 	classes, err := androidClassFiles(p)
 	if err != nil {
 		return nil, err
 	}
-	return append([]apk.File{{Name: "classes.dex", Data: androidruntime.ClassesDex}}, classes...), nil
+	return append([]apk.File{{Name: "classes.dex", Data: rt.dex}}, classes...), nil
 }
 
 func writeAndroidPackage(ctx context.Context, p *project, dir, ext string, files []apk.File, libraries []string, hostConfig string,
@@ -383,15 +387,15 @@ func androidGhosttyLibrary(ctx context.Context, p *project, goarch, abi string) 
 	if dir == "" {
 		return apk.File{}, nil
 	}
-	return androidGhosttyFile(dir, goarch, abi)
+	return androidGhosttyFile(ctx, dir, goarch, abi)
 }
 
-func androidGhosttyFile(dir, goarch, abi string) (apk.File, error) {
-	path := filepath.Join(dir, "lib", "android-"+goarch, "libghostty-vt.so")
+func androidGhosttyFile(ctx context.Context, dir, goarch, abi string) (apk.File, error) {
+	path, err := ghosttyLibrary(ctx, dir, "android-"+goarch)
+	if err != nil {
+		return apk.File{}, fmt.Errorf("base/terminal: %w", err)
+	}
 	if err := validateNativeBinary(path, "android_"+goArchName(goarch)); err != nil {
-		if _, statErr := os.Stat(path); statErr != nil {
-			return apk.File{}, fmt.Errorf("base/terminal: read Android libghostty-vt: %w", statErr)
-		}
 		return apk.File{}, fmt.Errorf("base/terminal: libghostty-vt: %w", err)
 	}
 	data, err := os.ReadFile(path)

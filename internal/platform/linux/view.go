@@ -34,16 +34,25 @@ type view struct {
 	allocated    bool // true once place allocated v.widget with a non-empty size
 	// transformedKids is ItemOverflow's Transformed: a child may be drawn transformed, outside overflow.
 	transformedKids bool
-	id              driver.NodeID
-	kind            driver.ViewKind
-	parent          *view
-	children        []*view
-	frame           driver.Bounds
-	style           *driver.ViewStyle
-	events          driver.EventMask
-	props           *driver.ViewProps
-	overflow        driver.Bounds // where its children reach outside it (ItemOverflow)
-	allocOrigin     driver.Point  // shownFrame().Origin when place last allocated v.widget
+	imagePending    bool // the image waits for its first layout to decode
+	dying           bool // deleted but still drawn while it leaves (dyingParent)
+	// keyframeDrawn is the value of drawKeyframe last recorded by step, moved,
+	// reposition, changed or a change path: a change of it reallocates the
+	// parent once.
+	keyframeDrawn            bool
+	id                       driver.NodeID
+	kind                     driver.ViewKind
+	styled                   bool
+	scrollContentPlaced      bool
+	scrollContentAllocNeeded bool
+	parent                   *view
+	children                 []*view
+	frame                    driver.Bounds
+	style                    *driver.ViewStyle
+	events                   driver.EventMask
+	props                    *driver.ViewProps
+	overflow                 driver.Bounds // where its children reach outside it (ItemOverflow)
+	allocOrigin              driver.Point  // shownFrame().Origin when place last allocated v.widget
 
 	// A text view's layout and where it goes in the view, its content
 	// and the UTF-16 range of it a selection highlights.
@@ -62,10 +71,10 @@ type view struct {
 	refreshing bool
 	glideShows bool
 	presented  bool
-	// The bar: when it last showed, its opacity, and whether its fade runs on the frame clock.
-	barShown   time.Time
-	barAlpha   float32
+	// The bar: whether its fade runs on the frame clock, its opacity, and when it last showed.
 	barTicking bool
+	barAlpha   float32
+	barShown   time.Time
 
 	// access is what GTK was last told of the view, and parts a canvas's
 	// named parts (access.go). focusable and editorFocusable cache what
@@ -74,6 +83,7 @@ type view struct {
 	parts           []canvasPart
 	accessCovered   bool // a modal covers it: assistive technology does not see it
 	menuAction      bool // widget, or a multi-line field's textView, has the context menu action (syncMenuAction)
+	pressAction     bool // widget has the press action (syncPressAction)
 	focusable       bool
 	editorFocusable bool
 
@@ -113,15 +123,14 @@ type view struct {
 	// selection, which the text inserted next may replace.
 	acting, changed, deleting, replacing bool
 	entryRises                           bool // whether entry's attributes hold runRises
-	inputScrollApplied                   uint32
+	inputScrollReported                  bool
+	inputScrollApplied, lastInputApplied uint32
 	lastInputScroll                      driver.Point
 	lastInputScrollMax                   driver.Points
-	lastInputApplied                     uint32
-	inputScrollReported                  bool
-	imagePending                         bool // the image waits for its first layout to decode
 
 	// An image view's configuration, source and placeholder.
 	image               *driver.ImageConfig
+	alphaRegion         *alphaRects // what its picture, or a video's, gave a painted window's input region
 	source, placeholder imageSlot
 
 	// A canvas's drawing, and what of it must be drawn again.
@@ -165,14 +174,6 @@ type view struct {
 	// child widgets still parented to v.widget while detached from v.children.
 	dyingChildren int
 	dyingParent   *view
-	styled        bool
-	// keyframeDrawn is the value of drawKeyframe last recorded by step, moved,
-	// reposition, changed or a change path: a change of it reallocates the
-	// parent once.
-	keyframeDrawn            bool
-	scrollContentPlaced      bool
-	scrollContentAllocNeeded bool
-	dying                    bool
 }
 
 // plainChildren reports whether v.widget's GTK child list consists solely of
@@ -468,6 +469,11 @@ func (v *view) PointerReach(p driver.Point) (local driver.Point, self, children 
 		return local, false, false
 	}
 	self, children = driver.ReachView(v.shownFrame().Size, v.viewProps(), v.overflow, v.transformedKids, v.shownStyle().ClipPath(), local)
+	if self && v.win != nil && v.win.input.mode == driver.WindowPointerPainted {
+		if a, ok := v.pictureAlpha(); ok {
+			self = driver.Bounds{Size: v.shownFrame().Size}.Contains(local) && a.hit(local)
+		}
+	}
 	return local, self, children
 }
 
@@ -544,6 +550,7 @@ func (w *window) updatePointerCursor() {
 	root := w.view(w.root)
 	if name := w.overrideCursor(root); name != "" {
 		w.cursorText = nil
+		w.leaveCustomCursor()
 		w.setSurfaceCursorName("override:"+name, name)
 		return
 	}
@@ -609,14 +616,14 @@ func (w *window) updatePointerCursor() {
 			cursor = custom.EffectiveFallback(cursor)
 		}
 	}
+	if customCur == 0 {
+		w.leaveCustomCursor()
+	}
 	switch {
 	case w.surfaceCursorSet && customKey != "" && customKey == w.surfaceCursorKey:
 		// Already showing this custom cursor.
 	case customCur != 0:
-		gtkWidgetSetCursor(w.surface, customCur)
-		if w.grabCursorWidget != 0 {
-			gtkWidgetSetCursor(w.grabCursorWidget, customCur)
-		}
+		w.setSurfaceCursor(customCur)
 		w.surfaceCursor, w.surfaceCursorKey, w.surfaceCursorSet = cursor, customKey, true
 	case w.surfaceCursorSet && w.surfaceCursorKey == "" && cursor == w.surfaceCursor:
 		// GTK makes a new cursor for every name it is given.

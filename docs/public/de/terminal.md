@@ -56,7 +56,7 @@ view := terminal.View{
 
 ## Maus und Menüs
 
-- Programme, die die Maus anfordern, bekommen Klicks und Ziehen; Umschalt wählt weiterhin aus. Ein `MouseReporting`, das false zurückgibt, behält die Maus für die Auswahl.
+- Programme, die die Maus anfordern, bekommen Klicks und Ziehen; Umschalt wählt weiterhin aus, sofern das Programm die Taste nicht anfordert; `MouseShiftCapture` ändert das. Ein `MouseReporting`, das false zurückgibt, behält die Maus für die Auswahl.
 - `ReadOnly: true` zeigt die Ausgabe des Programms, ohne ihm Tasten, Einfügungen, die Maus oder den Fokus zu senden; Auswählen, Kopieren, Suchen und Scrollen funktionieren weiter.
 - Rechtsklick öffnet Kopieren, Einsetzen, Alles auswählen und Leeren. `RightClickAction` ändert das.
 - Programme können mit dem Kitty-Protokoll Bilder zeigen; `Options.ImageLimit` begrenzt ihren Speicher.

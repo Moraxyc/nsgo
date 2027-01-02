@@ -31,12 +31,19 @@ func ceil(p Points, ratio float32) Points {
 	return Points(up)
 }
 
-// floor rounds a width down to a device pixel of ratio pixels per point. One that is a whole pixel but for float32 stays that pixel, as in ceil.
-func floor(p Points, ratio float32) Points {
+// roundPixel rounds a width to a device pixel of ratio pixels per point using
+// layout.Round's half-up rule so a growing input at a whole-pixel position is
+// measured at its final rounded content width on the first layout pass.
+func roundPixel(p Points, ratio float32) Points {
 	if ratio <= 0 {
 		ratio = 1
 	}
-	return Points(float32(math.Floor(float64(float32(p)*ratio+1e-3))) / ratio)
+	r := float64(ratio)
+	px := float64(p) * r
+	if t := math.Trunc(px); t != px {
+		px = math.Floor(math.Round(px*64)*(1.0/64.0) + 0.5)
+	}
+	return Points(float32(px / r))
 }
 
 // borders returns the border widths layout uses.
@@ -113,27 +120,42 @@ func (n *node) Measure(known layout.Size[layout.Opt], available layout.Size[layo
 	var m Size
 	switch {
 	case n.text != nil:
-		// available is the content box: a known width is the border box,
+		// available is the content box: a known size is the border box,
 		// so measuring at it would ignore the text's own padding.
-		// Unwrapped lines are as wide as they are, whatever the space.
-		width := Auto
-		switch {
-		case n.text.noWrap:
-		case available.Width.Kind == layout.SpaceDefinite:
-			width = Points(available.Width.Value)
-			if available.Width.Fit && !known.Width.Valid {
-				width = n.text.fitContent(width, available.Width.Max)
+		// Unwrapped lines extend as far as they need, whatever the space.
+		limit := Auto
+		if n.text.writingMode.IsVertical() {
+			switch {
+			case n.text.noWrap:
+			case available.Height.Kind == layout.SpaceDefinite:
+				limit = Points(available.Height.Value)
+				if available.Height.Fit && !known.Height.Valid {
+					limit = n.text.fitContent(limit, available.Height.Max)
+				}
+			case known.Height.Valid:
+				limit = Points(known.Height.Value)
+			case available.Height.Kind == layout.SpaceMinContent:
+				limit = n.text.minContent()
 			}
-		case known.Width.Valid:
-			width = Points(known.Width.Value)
-		case available.Width.Kind == layout.SpaceMinContent:
-			width = n.text.minContent()
+		} else {
+			switch {
+			case n.text.noWrap:
+			case available.Width.Kind == layout.SpaceDefinite:
+				limit = Points(available.Width.Value)
+				if available.Width.Fit && !known.Width.Valid {
+					limit = n.text.fitContent(limit, available.Width.Max)
+				}
+			case known.Width.Valid:
+				limit = Points(known.Width.Value)
+			case available.Width.Kind == layout.SpaceMinContent:
+				limit = n.text.minContent()
+			}
 		}
-		if !width.IsAuto() {
-			width = max(width, 0)
+		if !limit.IsAuto() {
+			limit = max(limit, 0)
 		}
 		if n.text.resolved {
-			m = n.text.size(width)
+			m = n.text.size(limit)
 		}
 		m = Size{Width: ceil(m.Width, n.text.ratio), Height: ceil(m.Height, n.text.ratio)}
 	case n.input != nil:
@@ -261,8 +283,7 @@ func (t *Tree) boundary(n *node) bool {
 // what it gave before leaves its parent's layout standing and only its
 // subtree's frames change, another marks its parent, as a change of its
 // own would. It reports whether it laid any out.
-func (t *Tree) relayoutBoundaries() bool {
-	relaid := false
+func (t *Tree) relayoutBoundaries() (relaid, cullDirty bool) {
 	// The deepest first, popped from the end: an outer boundary laid out
 	// from its caches leaves an inner one's subtree as it was, and its
 	// frames would clear the inner one's mark unlaid.
@@ -306,8 +327,20 @@ func (t *Tree) relayoutBoundaries() bool {
 		layout.RoundFrom(b, origin, t.ratio)
 		t.syncFrames(b)
 		relaid = true
+		inList := false
+		for q := b; q != nil; q = q.nativeParent() {
+			if q.list != nil {
+				inList = true
+				break
+			}
+		}
+		if inList {
+			t.cullScrolled(b)
+		} else {
+			cullDirty = true
+		}
 	}
-	return relaid
+	return relaid, cullDirty
 }
 
 // layoutOrigin is where the box n's layout is relative to is in n's
@@ -779,11 +812,13 @@ func (j Justify) layout() layout.AlignContent {
 // layout lays the root view out at the surface size, then the overlays
 // and modals it hosts, then those its frames host.
 func (t *Tree) layout() {
-	relaid := t.relayoutBoundaries()
+	relaid, cullDirty := t.relayoutBoundaries()
 	if relaid {
 		t.layoutRuns++
-		t.cull.dirty = true
-		t.cull.clearCols()
+		if cullDirty {
+			t.cull.dirty = true
+			t.cull.clearCols()
+		}
 		if !t.view.layoutDirty {
 			if t.hoistedDirty || anchored(t.view) {
 				t.hoistedDirty = false

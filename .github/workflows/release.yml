@@ -138,7 +138,7 @@ jobs:
 
   android-runtime:
     name: Check the Android runtime is current
-    # Pull requests no longer commit classes.dex and classes.jar (#1759); `go run ./tools/changelog release` rebuilds them with android-runtime.yml when the Java changed since their last rebuild, deciding from Git history, and this exact comparison is the guard behind it. A release whose committed binaries were not built from its own Java would ship a runtime that does not match its sources, so this rebuilds them and refuses the release when they differ.
+    # The runtime is pinned in prebuilt.txt, and `go run ./tools/changelog release` pins a new one, which android-runtime.yml builds and publishes, when the Java or build.sh changed since; this exact comparison is the guard behind it. A release whose pinned files were not built from its own Java would ship a runtime that does not match its sources, so this downloads them as users' builds do, rebuilds them and refuses the release when they differ.
     runs-on: blacksmith-4vcpu-ubuntu-2404
     container:
       image: ghcr.io/nsgo-dev/ci-android-rt@sha256:98d0d614235437ec09c3113a4dbac290fe38377b9931859009220d34ba059028
@@ -150,21 +150,21 @@ jobs:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1
         with:
           persist-credentials: false
-      - name: Rebuild the runtime and compare it with the committed one
+      - name: Rebuild the runtime and compare it with the pinned one
         run: |
           set -euo pipefail
           runtime=internal/platform/android/runtime
-          committed="$RUNNER_TEMP/committed"
-          mkdir -p "$committed"
-          cp "$runtime/classes.dex" "$runtime/classes.jar" "$committed/"
-          if [ -f "$runtime/source.sha256" ]; then
-            cp "$runtime/source.sha256" "$committed/"
-          fi
+          pinned="$RUNNER_TEMP/pinned"
+          mkdir -p "$pinned"
+          awk '$1 == "url" { url = $2 } $1 == "file" { print $2, url "/" $3, $5 }' "$runtime/prebuilt.txt" | while read -r name url sum; do
+            curl -fsSL --retry 3 -o "$pinned/$name" "$url"
+            echo "$sum  $pinned/$name" | sha256sum -c -
+          done
           # The same build as test.yml's android-runtime job and android-runtime.yml, which also installs the SDK packages the runner image lacks.
           .github/scripts/build-android-runtime.sh
           dexdump=$(find "$ANDROID_HOME/build-tools" -mindepth 2 -maxdepth 2 -name dexdump | sort -V | tail -n 1)
           if [ -z "$dexdump" ]; then
-            echo "::error::No dexdump in $ANDROID_HOME/build-tools, so the committed classes.dex cannot be compared."
+            echo "::error::No dexdump in $ANDROID_HOME/build-tools, so the pinned classes.dex cannot be compared."
             exit 1
           fi
 
@@ -179,9 +179,9 @@ jobs:
             '
           }
           # Listed into files rather than compared through process substitution, so a failing unzip or dexdump stops the step instead of leaving two empty listings that match.
-          entries "$committed/classes.jar" > "$RUNNER_TEMP/committed-jar.txt"
+          entries "$pinned/classes.jar" > "$RUNNER_TEMP/pinned-jar.txt"
           entries "$runtime/classes.jar" > "$RUNNER_TEMP/built-jar.txt"
-          declarations "$committed/classes.dex" > "$RUNNER_TEMP/committed-dex.txt"
+          declarations "$pinned/classes.dex" > "$RUNNER_TEMP/pinned-dex.txt"
           declarations "$runtime/classes.dex" > "$RUNNER_TEMP/built-dex.txt"
           for listing in built-jar built-dex; do
             if [ ! -s "$RUNNER_TEMP/$listing.txt" ]; then
@@ -189,39 +189,24 @@ jobs:
               exit 1
             fi
           done
-          built_hash=$(tr -d '[:space:]' < "$runtime/source.sha256")
+          java_hash() { unzip -p "$1" META-INF/nsgo-runtime.sha256 | tr -d '[:space:]'; }
+          built_hash=$(java_hash "$runtime/classes.jar")
           if [ -z "$built_hash" ]; then
-            echo "::error::The rebuilt runtime's source.sha256 is empty."
+            echo "::error::The rebuilt classes.jar does not record the hash of its Java."
             exit 1
           fi
           stale=""
-          if ! diff -u "$RUNNER_TEMP/committed-jar.txt" "$RUNNER_TEMP/built-jar.txt"; then
+          if ! diff -u "$RUNNER_TEMP/pinned-jar.txt" "$RUNNER_TEMP/built-jar.txt"; then
             stale="$stale classes.jar"
           fi
-          if ! diff -u "$RUNNER_TEMP/committed-dex.txt" "$RUNNER_TEMP/built-dex.txt"; then
+          if ! diff -u "$RUNNER_TEMP/pinned-dex.txt" "$RUNNER_TEMP/built-dex.txt"; then
             stale="$stale classes.dex"
           fi
-          committed_hash=""
-          if [ -f "$committed/source.sha256" ]; then
-            committed_hash=$(tr -d '[:space:]' < "$committed/source.sha256")
-          fi
-          if [ "$committed_hash" != "$built_hash" ]; then
-            echo "source.sha256 mismatch: committed=${committed_hash:-missing} built=$built_hash"
-            stale="$stale source.sha256"
-          fi
-          jar_hash=$(unzip -p "$committed/classes.jar" META-INF/nsgo-runtime.sha256 2>/dev/null | tr -d '[:space:]' || true)
-          if [ "$jar_hash" != "$built_hash" ]; then
-            echo "classes.jar META-INF/nsgo-runtime.sha256 mismatch: committed=${jar_hash:-missing} built=$built_hash"
-            case " $stale " in
-              *" classes.jar "*) ;;
-              *) stale="$stale classes.jar" ;;
-            esac
-          fi
           if [ -n "$stale" ]; then
-            echo "::error title=Stale Android runtime::The committed$stale in $runtime at $GITHUB_SHA was not built from this commit's Java ($built_hash). Run go run ./tools/changelog release on main's tip, which rebuilds them with android-runtime.yml, or rebuild them with $runtime/build.sh on main's tip in a bot/android-runtime pull request; then release the merged commit."
+            echo "::error title=Stale Android runtime::The pinned$stale of $runtime/prebuilt.txt at $GITHUB_SHA was not built from this commit's Java ($built_hash). Run go run ./tools/changelog release on main's tip, which pins a runtime android-runtime.yml builds and publishes, or publish one built with $runtime/build.sh, as that script says, in a bot/android-runtime pull request; then release the merged commit."
             exit 1
           fi
-          echo "The committed Android runtime matches the Java of $GITHUB_SHA ($built_hash)."
+          echo "The pinned Android runtime matches the Java of $GITHUB_SHA ($built_hash)."
 
   test:
     name: Test

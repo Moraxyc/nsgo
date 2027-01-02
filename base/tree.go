@@ -572,6 +572,26 @@ func (t Tree) Render(cx *core.Scope) core.Node {
 	// where a press moves no focus.
 	focused, held := core.NewSignal(cx, false), core.NewSignal(cx, 0)
 	a11y := core.NewSignal(cx, -1)
+	rowRefs := make(map[int]*core.Ref)
+	rowRefsRev := core.NewSignal(cx, 0)
+	registerRow := func(n int, ref *core.Ref) {
+		if n < 0 || ref == nil {
+			return
+		}
+		rowRefs[n] = ref
+		if cursor.GetUntracked() == n {
+			rowRefsRev.Set(rowRefsRev.GetUntracked() + 1)
+		}
+	}
+	unregisterRow := func(n int, ref *core.Ref) {
+		if n < 0 || rowRefs[n] != ref {
+			return
+		}
+		delete(rowRefs, n)
+		if cursor.GetUntracked() == n {
+			rowRefsRev.Set(rowRefsRev.GetUntracked() + 1)
+		}
+	}
 	env := cx.Env()
 	// known: rows show whole, first to last; placed: the list said so.
 	first, last, known, placed := 0, 0, false, false
@@ -754,6 +774,17 @@ func (t Tree) Render(cx *core.Scope) core.Node {
 		}
 	}
 	active := func() bool { return (focused.Get() || held.Get() > 0) && !is(t.Disabled) }
+	activeDescendant := func() *core.Ref {
+		if !active() {
+			return nil
+		}
+		n := cursor.Get()
+		if n < 0 {
+			return nil
+		}
+		rowRefsRev.Get()
+		return rowRefs[n]
+	}
 	keys := bindWhile(active, core.KeyNotEditing, true,
 		controlKey{"down", true, move(stepNext)}, controlKey{"up", true, move(stepPrevious)},
 		controlKey{"home", false, move(stepFirst)}, controlKey{"end", false, move(stepLast)},
@@ -838,6 +869,22 @@ func (t Tree) Render(cx *core.Scope) core.Node {
 		isSelected := func() bool { n := node.Get(); return n >= 0 && litSelected.is(n) }
 		atCursor := func() bool { n := node.Get(); return n >= 0 && litCursor.is(n) }
 		me := new(core.Ref)
+		regNode := -1
+		var regFlat *treeFlat
+		cx.Effect(func() {
+			f := flat.Get()
+			n := node.Get()
+			cx.Untrack(func() {
+				if regFlat != f || regNode != n {
+					unregisterRow(regNode, me)
+					regFlat, regNode = f, n
+					if n >= 0 {
+						registerRow(n, me)
+					}
+				}
+			})
+		})
+		cx.Cleanup(func() { unregisterRow(regNode, me) })
 		cx.Effect(func() {
 			if a := a11y.Get(); a >= 0 && a == node.Get() {
 				cx.Untrack(func() {
@@ -904,7 +951,8 @@ func (t Tree) Render(cx *core.Scope) core.Node {
 	listStyle := core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinHeight: core.Pt(0)}.Merge(t.ListStyle)
 	return core.View{Ref: root, Class: t.Class, Style: t.Style, StyleFunc: t.StyleFunc, Role: core.RoleTree, Label: t.Label, LabelFunc: t.LabelFunc, TestID: t.TestID, OnLayout: t.OnLayout, OnFocusIn: t.OnFocusIn, OnFocusOut: t.OnFocusOut, Tooltip: t.Tooltip,
 		Disabled: t.Disabled, Invalid: t.Invalid,
-		Focusable: func() bool { return !is(t.Disabled) },
+		ActiveDescendantFunc: activeDescendant,
+		Focusable:            func() bool { return !is(t.Disabled) },
 		OnFocus: func() {
 			focused.Set(true)
 			// The screen reader's focus goes to the row the keys act on.

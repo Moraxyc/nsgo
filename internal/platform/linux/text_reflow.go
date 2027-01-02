@@ -209,7 +209,7 @@ func (r *textReflow) release(w *window) {
 // runs, glyphs and line-break opportunities when p qualifies for pure-Go reflow.
 // Callers must be on the GTK main thread (windowed) or hold headlessPangoMu.
 func (p *preparedText) buildReflowLocked() *textReflow {
-	if p.layout == 0 || p.text == "" || p.style.RTL || p.maxLines > 0 ||
+	if p.layout == 0 || p.text == "" || p.style.RTL || p.style.WritingMode.IsVertical() || p.maxLines > 0 ||
 		(p.style.Align != 0 && p.style.Align != driver.TextAlignStart && p.style.Align != driver.TextAlignLeft) ||
 		p.style.Indent != 0 || p.style.LineBreak != 0 ||
 		p.letterSpaced() || len(p.atts) > 0 || p.hasHidden() ||

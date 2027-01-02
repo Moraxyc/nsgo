@@ -1680,7 +1680,11 @@ func (c *checker) canonicalFor(s *forStmt, out *[]shaderir.Stmt) bool {
 		if x, ok := u.lhs.(*identExpr); !ok || x.name != d.name || u.op != "+=" && u.op != "-=" {
 			return false
 		}
+		// The counter hides a constant of its name from its own step, and is none.
+		c.push()
+		c.declare(d.name, d.pos, &symbol{kind: symLocal, t: ty{k: kI32}})
 		v, ok := c.tryConstant(u.rhs)
+		c.pop()
 		if !ok || v.c == nil || (v.c.Kind() != constant.Int && v.c.Kind() != constant.Float) || constant.Sign(v.c) == 0 {
 			return false
 		}

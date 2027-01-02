@@ -121,8 +121,8 @@ domains:
         fallback: Mobile-only status bar, orientation, and App Clip items are safe no-ops; tvOS focus engine drives navigation.
       watchos:
         status: partial
-        notes: SwiftUI host mounts views, text, images, modals, and frame-clock animations within a screen-sized visibility window; native UIKit/AppKit host views (KindNative), status bar, orientation, and web head items are absent.
-        fallback: KindNative and desktop/web-only chrome items are ignored cleanly without panicking; out-of-viewport scroll children are materialized lazily on demand.
+        notes: SwiftUI host mounts views, text, images, modals, SF Symbol native views, and frame-clock animations within a screen-sized visibility window; custom UIKit/AppKit host views (non-symbol KindNative), status bar, orientation, and web head items are absent.
+        fallback: Non-symbol KindNative items report CodeUnavailable wrapping errors.ErrUnsupported, and desktop/web-only chrome items are ignored cleanly without panicking; out-of-viewport scroll children are materialized lazily on demand.
       android:
         status: supported
         notes: Full Android View mounting over the runtime pipe, predictive back preview, status bar, orientation, animations, and native Android View hosting; Apple-only and web-only chrome items are intentional no-ops.
@@ -283,6 +283,7 @@ domains:
       - ItemStartDrag
       - ItemCancelDrag
       - ItemIdleTime
+      - ItemWatchIdle
       - ItemHaptic
       - ItemHapticPattern
     targets:
@@ -307,8 +308,8 @@ domains:
         notes: Full mouse, touch, touchpad scroll, pinch, keymaps, global hotkeys, pointer lock/watch, cursor point, and idle time; haptics are absent on desktop hardware and degrade to no-ops.
       linux:
         status: partial
-        notes: Full GTK 4 mouse, touch, keymaps, and pointer lock; global pointer watch and cursor point are X11-only (Wayland protocols forbid global pointer snooping), idle time depends on GNOME/KDE/XScreenSaver, and haptics are absent.
-        fallback: Env.CanWatchPointer, Env.CanReadIdleTime, and Env.CanLockPointer accurately reflect session capabilities; unsupported requests answer cleanly without blocking.
+        notes: Full GTK 4 mouse, touch, keymaps, and pointer lock; global pointer watch and cursor point are X11-only (Wayland protocols forbid global pointer snooping), idle time depends on GNOME/KDE/XScreenSaver (other Wayland compositors may only say when the user goes idle and returns), and haptics are absent.
+        fallback: Env.CanWatchPointer, Env.CanReadIdleTime, Env.CanWatchIdle, and Env.CanLockPointer accurately reflect session capabilities; unsupported requests answer cleanly without blocking.
       web:
         status: partial
         notes: Full DOM pointer/touch/wheel/keyboard events, Pointer Lock API, and basic vibration where browsers allow it; global desktop hotkeys, cross-app cursor point, global pointer watch, and OS idle time are unavailable in browser sandboxes.
@@ -579,7 +580,7 @@ domains:
       watchos:
         status: unsupported
         notes: watchOS SwiftUI host renders via Core Graphics and exposes no Metal swapchain or shader view.
-        fallback: Env.SupportsGPU is false; KindShader and KindGPU items are ignored cleanly or report GPU unavailable without crashing.
+        fallback: Env.SupportsGPU is false; ItemShader reports CodeUnavailable wrapping errors.ErrUnsupported, while shader transition/input and KindGPU items are clean no-ops.
       android:
         status: supported
         notes: OpenGL ES 3.x (GLSL) powers KindShader and KindGPU (with compute/storage gated by device GLES version).
@@ -641,7 +642,7 @@ domains:
       watchos:
         status: partial
         notes: Supports speech synthesis (AVSpeechSynthesizer, Env.CanSpeak); video views, audio playback engine, PiP, Now Playing, and speech recognition are unavailable.
-        fallback: Env.CanPlayAudio, Env.CanRecognizeSpeech, and Env.CanShowNowPlaying are false; unsupported media items report errors or act as safe no-ops.
+        fallback: Env.CanPlayAudio, Env.CanRecognizeSpeech, and Env.CanShowNowPlaying are false; KindVideo reports *core.MediaError (MediaErrorNoPlayer) wrapping errors.ErrUnsupported, and StartSpeech ends with SpeechUnavailable wrapping errors.ErrUnsupported.
       android:
         status: supported
         notes: Android VideoNode, MediaSession Now Playing, audio playback, speech recognition, and TextToSpeech; Picture in Picture and separate video audio tracks remain partial (tracked in GitHub issues).
@@ -714,7 +715,7 @@ domains:
         notes: Full NSPasteboard (text, images, items, files), NSOpenPanel/NSSavePanel with preflight and security-scoped bookmarks, Quick Look, screen color sampler, Reveal/Trash, Recent files, and NSSharingService; no primary selection.
       ios:
         status: partial
-        notes: Supports UIPasteboard (text/images), PHPicker, document picker, photo and video library saving, camera capture, code scanner, share sheet, and Quick Look; desktop Reveal/Trash, screen color sampler, and file-copy clipboard are absent.
+        notes: Supports UIPasteboard (text/images), PHPicker, document picker, photo and video library saving, camera capture, code scanner, share sheet, files dragged out to other apps, and Quick Look; desktop Reveal/Trash, screen color sampler, and file-copy clipboard are absent.
         fallback: Desktop-only file/clipboard items are gated by Env flags or return explicit unsupported answers without hanging.
       tvos:
         status: unsupported
@@ -723,10 +724,10 @@ domains:
       watchos:
         status: unsupported
         notes: watchOS provides no system clipboard, file/photo pickers, camera, code scanner, or share sheet.
-        fallback: Env capability flags stay false; file/clipboard requests complete cleanly with unavailable errors.
+        fallback: Env capability flags stay false; file, picker, share, camera, scanner, and error-returning clipboard requests report errors.ErrUnsupported (SetClipboard reports ClipboardFailed, and error-free reads/image picks answer empty).
       android:
         status: partial
-        notes: Supports text/image clipboard, SAF file/directory pickers and persisted grants, save preflight, photo and video saving (including content:// SourceURI streaming), camera, code scan, files dropped from other apps (copied to the app's cache), and share intents; desktop Quick Look, Reveal/Trash, and screen color picker are absent.
+        notes: Supports text/image clipboard, SAF file/directory pickers and persisted grants, save preflight, photo and video saving (including content:// SourceURI streaming), camera, code scan, files dropped from other apps (copied to the app's cache) and dragged out to them, and share intents; desktop Quick Look, Reveal/Trash, and screen color picker are absent.
         fallback: Unsupported desktop file items are gated by Env or answer cleanly with unavailable errors.
       windows:
         status: supported
@@ -737,7 +738,7 @@ domains:
         fallback: Env flags gate unsupported items (ClipboardItems, Camera, ScanCode, CanQuickLook) and requests answer cleanly without blocking.
       web:
         status: partial
-        notes: Supports browser Clipboard API (text/images), file input / File System Access pickers, downloads, Web Share, and EyeDropper where the browser exposes them; local filesystem Reveal/Trash, Quick Look, and file-path clipboard are unavailable.
+        notes: Supports browser Clipboard API (text/images), file input / File System Access pickers, downloads, Web Share, files dragged out of Chromium on Windows and macOS, and EyeDropper where the browser exposes them; local filesystem Reveal/Trash, Quick Look, and file-path clipboard are unavailable.
         fallback: Browser-restricted operations answer deterministically with unsupported/cancelled results and Env flags reflect availability.
       tui:
         status: fallback
@@ -788,13 +789,13 @@ domains:
         notes: Shows a view's own menu (ItemViewMenu, base.MenuButton) as a UIMenu from a button over the view, in its items' order, and the context menu of a view (ui.ContextMenu under Adapt.System) or a text's span (textview.TextView's links) through UIContextMenuInteraction; iOS manages scenes at the OS level and has no desktop window frames, menu bar, popup menus at a point, tray icons, or app-initiated quit.
         fallback: Desktop window/menu/tray/quit items are safe no-ops, PopupMenu answers closed at once, and Env.WindowCapabilities is zero.
       tvos:
-        status: unsupported
-        notes: tvOS is a single-surface living-room OS with no desktop windows, menus, or tray icons.
-        fallback: Desktop window/menu/tray/quit items are safe no-ops and Env.WindowCapabilities is zero.
+        status: partial
+        notes: Shows a view's own menu (ItemViewMenu, base.MenuButton) as a UIMenu from the select button of the remote, from tvOS 17.4; tvOS is a single-surface living-room OS with no desktop windows, menu bar, context menus, popup menus at a point, or tray icons.
+        fallback: Desktop window/menu/tray/quit items are safe no-ops, PopupMenu answers closed at once, as base.MenuButton does before tvOS 17.4, and Env.WindowCapabilities is zero.
       watchos:
         status: unsupported
-        notes: watchOS runs a single watch surface with no desktop windows, menus, or tray icons.
-        fallback: Desktop window/menu/tray/quit items are safe no-ops and Env.WindowCapabilities is zero.
+        notes: watchOS runs a single watch surface with no desktop windows, menus, or tray icons, and SwiftUI's Menu is unavailable there.
+        fallback: Desktop window/menu/tray/quit items are safe no-ops, PopupMenu and base.MenuButton answer closed at once (use ui.Menu), and Env.WindowCapabilities is zero.
       android:
         status: partial
         notes: Supports ItemQuit (finishing the Activity), ItemPopupMenu (android.widget.PopupMenu, with a runtime that negotiates featPopupMenu) and system overlay surfaces (with SYSTEM_ALERT_WINDOW); desktop menu bars, tray icons, Dock, and launch-at-login are absent.
@@ -823,9 +824,9 @@ domains:
         notes: Mini games run on a single host canvas with no desktop windows, menus, or trays.
         fallback: Desktop window/menu/tray/quit items are dropped cleanly as no-ops.
       harmonyos:
-        status: unsupported
-        notes: HarmonyOS target currently runs a single ArkUI window without desktop multi-window, tray, or menu bar APIs.
-        fallback: Desktop window/menu/tray/quit items are dropped cleanly as no-ops, and ItemPopupMenu answers closed at once.
+        status: partial
+        notes: Shows ItemPopupMenu (base.MenuButton, desktop.PopupMenu) as ArkUI's menu, without icons, subtitles or shortcuts; the target currently runs a single ArkUI window without desktop multi-window, tray, or menu bar APIs.
+        fallback: Desktop window/menu/tray/quit items are dropped cleanly as no-ops.
 
   system_services:
     summary: Native alerts, URL opening, runtime permissions, notifications and badges, biometrics, location/motion sensors, power assertions, background time, disk space, LAN discovery, updates, auth sessions, sign-in providers, in-app purchases, age signals, store reviews, and package installation.
@@ -854,6 +855,7 @@ domains:
       - ItemAuthSession
       - ItemSignInWithApple
       - ItemAppleCredentialState
+      - ItemSignInWithGoogle
       - ItemMiniProgramSignIn
       - ItemPurchase
       - ItemRequestReview
@@ -878,7 +880,7 @@ domains:
         fallback: Unsupported services report unavailable deterministically through Env flags and standard fallback answers.
       android:
         status: partial
-        notes: Full alerts, URLs, runtime/overlay permissions, notifications/badges, biometrics, location/motion sensors, wake locks, disk space, NSD discovery, Custom Tabs auth, APK package install, Play Age Signals, and review prompts; StoreKit/Play Billing and Sign in with Apple are unavailable (tracked in GitHub issues).
+        notes: Full alerts, URLs, runtime/overlay permissions, notifications/badges, biometrics, location/motion sensors, wake locks, disk space, NSD discovery, Custom Tabs auth, Google ID sign-in via Credential Manager (embedded Gradle hosts), Play Billing (embedded Gradle hosts), APK package install, Play Age Signals, and review prompts; Sign in with Apple and standalone-APK Play SDKs are unavailable.
         fallback: Apple-only and unconfigured store services are gated by Env flags and report unavailable cleanly.
       windows:
         status: partial
@@ -1303,10 +1305,12 @@ symbols:
     guards: [desktop.IsAvailable, Env.Desktop]
     targets:
       ios: unsupported
+      tvos: unsupported
       android: unsupported
       linux: supported
       web: unsupported
       tui: unsupported
+      harmonyos: unsupported
   - package: core
     symbol: Scope
     member: OpenWindow
@@ -1316,10 +1320,12 @@ symbols:
     guards: [desktop.IsAvailable, Env.Desktop]
     targets:
       ios: unsupported
+      tvos: unsupported
       android: unsupported
       linux: supported
       web: unsupported
       tui: unsupported
+      harmonyos: unsupported
   - package: desktop
     symbol: OpenPanel
     kind: func
@@ -1328,10 +1334,12 @@ symbols:
     guards: [desktop.IsAvailable, desktop.CanDockPanels, Env.Desktop, Env.CanDockPanels]
     targets:
       ios: unsupported
+      tvos: unsupported
       android: unsupported
       linux: supported
       web: unsupported
       tui: unsupported
+      harmonyos: unsupported
   - package: core
     symbol: Scope
     member: OpenPanel
@@ -1341,10 +1349,12 @@ symbols:
     guards: [desktop.IsAvailable, desktop.CanDockPanels, Env.Desktop, Env.CanDockPanels]
     targets:
       ios: unsupported
+      tvos: unsupported
       android: unsupported
       linux: supported
       web: unsupported
       tui: unsupported
+      harmonyos: unsupported
   - package: desktop
     symbol: NewTray
     kind: func
@@ -1353,10 +1363,12 @@ symbols:
     guards: [desktop.IsAvailable, Env.Desktop]
     targets:
       ios: unsupported
+      tvos: unsupported
       android: unsupported
       linux: supported
       web: unsupported
       tui: unsupported
+      harmonyos: unsupported
   - package: core
     symbol: Scope
     member: NewTray
@@ -1366,10 +1378,12 @@ symbols:
     guards: [desktop.IsAvailable, Env.Desktop]
     targets:
       ios: unsupported
+      tvos: unsupported
       android: unsupported
       linux: supported
       web: unsupported
       tui: unsupported
+      harmonyos: unsupported
   - package: desktop
     symbol: SetApplicationMenu
     kind: func
@@ -1378,10 +1392,12 @@ symbols:
     guards: [desktop.IsAvailable, Env.Desktop]
     targets:
       ios: unsupported
+      tvos: unsupported
       android: unsupported
       linux: supported
       web: unsupported
       tui: unsupported
+      harmonyos: unsupported
   - package: core
     symbol: Scope
     member: SetApplicationMenu
@@ -1391,10 +1407,12 @@ symbols:
     guards: [desktop.IsAvailable, Env.Desktop]
     targets:
       ios: unsupported
+      tvos: unsupported
       android: unsupported
       linux: supported
       web: unsupported
       tui: unsupported
+      harmonyos: unsupported
   - package: desktop
     symbol: SetMenuBar
     kind: func
@@ -1403,10 +1421,12 @@ symbols:
     guards: [desktop.IsAvailable, Env.Desktop]
     targets:
       ios: unsupported
+      tvos: unsupported
       android: unsupported
       linux: supported
       web: unsupported
       tui: unsupported
+      harmonyos: unsupported
   - package: desktop
     symbol: SetDockMenu
     kind: func
@@ -1415,10 +1435,12 @@ symbols:
     guards: [desktop.IsAvailable, Env.Desktop]
     targets:
       ios: unsupported
+      tvos: unsupported
       android: unsupported
       linux: supported
       web: unsupported
       tui: unsupported
+      harmonyos: unsupported
   - package: core
     symbol: Scope
     member: SetDockMenu
@@ -1428,10 +1450,12 @@ symbols:
     guards: [desktop.IsAvailable, Env.Desktop]
     targets:
       ios: unsupported
+      tvos: unsupported
       android: unsupported
       linux: supported
       web: unsupported
       tui: unsupported
+      harmonyos: unsupported
   - package: desktop
     symbol: SetDockVisible
     kind: func
@@ -1440,11 +1464,13 @@ symbols:
     guards: [desktop.IsAvailable, Env.Desktop]
     targets:
       ios: unsupported
+      tvos: unsupported
       android: unsupported
       windows: unsupported
       linux: unsupported
       web: unsupported
       tui: unsupported
+      harmonyos: unsupported
   - package: core
     symbol: Scope
     member: SetDockVisible
@@ -1454,11 +1480,13 @@ symbols:
     guards: [desktop.IsAvailable, Env.Desktop]
     targets:
       ios: unsupported
+      tvos: unsupported
       android: unsupported
       windows: unsupported
       linux: unsupported
       web: unsupported
       tui: unsupported
+      harmonyos: unsupported
   - package: desktop
     symbol: SetAppIcon
     kind: func
@@ -1467,10 +1495,12 @@ symbols:
     guards: [desktop.CanSetAppIcon, Env.CanSetAppIcon]
     targets:
       ios: unsupported
+      tvos: unsupported
       android: unsupported
       linux: unsupported
       web: unsupported
       tui: unsupported
+      harmonyos: unsupported
   - package: core
     symbol: Scope
     member: SetAppIcon
@@ -1480,10 +1510,12 @@ symbols:
     guards: [desktop.CanSetAppIcon, Env.CanSetAppIcon]
     targets:
       ios: unsupported
+      tvos: unsupported
       android: unsupported
       linux: unsupported
       web: unsupported
       tui: unsupported
+      harmonyos: unsupported
   - package: desktop
     symbol: SetLaunchAtLogin
     kind: func
@@ -1492,10 +1524,12 @@ symbols:
     guards: [desktop.IsAvailable, Env.Desktop]
     targets:
       ios: unsupported
+      tvos: unsupported
       android: unsupported
       linux: supported
       web: unsupported
       tui: unsupported
+      harmonyos: unsupported
   - package: core
     symbol: Scope
     member: SetLaunchAtLogin
@@ -1505,10 +1539,12 @@ symbols:
     guards: [desktop.IsAvailable, Env.Desktop]
     targets:
       ios: unsupported
+      tvos: unsupported
       android: unsupported
       linux: supported
       web: unsupported
       tui: unsupported
+      harmonyos: unsupported
   - package: desktop
     symbol: LaunchAtLogin
     kind: func
@@ -1517,10 +1553,12 @@ symbols:
     guards: [desktop.IsAvailable, Env.Desktop]
     targets:
       ios: unsupported
+      tvos: unsupported
       android: unsupported
       linux: supported
       web: unsupported
       tui: unsupported
+      harmonyos: unsupported
   - package: core
     symbol: Scope
     member: SetTaskProgress
@@ -1530,10 +1568,12 @@ symbols:
     guards: [desktop.IsAvailable, Env.Desktop]
     targets:
       ios: unsupported
+      tvos: unsupported
       android: unsupported
       linux: supported
       web: unsupported
       tui: unsupported
+      harmonyos: unsupported
   - package: desktop
     symbol: SetWindowFrame
     kind: func
@@ -1542,10 +1582,12 @@ symbols:
     guards: [desktop.CanPlaceWindows, Env.CanPlaceWindows]
     targets:
       ios: unsupported
+      tvos: unsupported
       android: unsupported
       linux: partial
       web: unsupported
       tui: unsupported
+      harmonyos: unsupported
   - package: desktop
     symbol: SetWindowLevel
     kind: func
@@ -1554,10 +1596,12 @@ symbols:
     guards: [desktop.CanSetWindowLevel, Env.CanSetWindowLevel]
     targets:
       ios: unsupported
+      tvos: unsupported
       android: unsupported
       linux: partial
       web: unsupported
       tui: unsupported
+      harmonyos: unsupported
   - package: desktop
     symbol: SetWindowWorkspaces
     kind: func
@@ -1566,11 +1610,13 @@ symbols:
     guards: [desktop.CanSetWindowWorkspaces, Env.CanSetWindowWorkspaces]
     targets:
       ios: unsupported
+      tvos: unsupported
       android: unsupported
       windows: unsupported
       linux: partial
       web: unsupported
       tui: unsupported
+      harmonyos: unsupported
   - package: desktop
     symbol: SetWindowExcludedFromCapture
     kind: func
@@ -1579,10 +1625,12 @@ symbols:
     guards: [desktop.CanExcludeWindowsFromCapture, Env.CanExcludeWindowsFromCapture]
     targets:
       ios: unsupported
+      tvos: unsupported
       android: unsupported
       linux: partial
       web: unsupported
       tui: unsupported
+      harmonyos: unsupported
   - package: desktop
     symbol: SetWindowTransparent
     kind: func
@@ -1591,10 +1639,12 @@ symbols:
     guards: [desktop.CanMakeWindowsTransparent, Env.CanMakeWindowsTransparent]
     targets:
       ios: unsupported
+      tvos: unsupported
       android: unsupported
       linux: supported
       web: unsupported
       tui: unsupported
+      harmonyos: unsupported
   - package: desktop
     symbol: SetSkipTaskbar
     kind: func
@@ -1603,10 +1653,12 @@ symbols:
     guards: [desktop.CanSkipTaskbar, Env.CanSkipTaskbar]
     targets:
       ios: unsupported
+      tvos: unsupported
       android: unsupported
       linux: partial
       web: unsupported
       tui: unsupported
+      harmonyos: unsupported
   - package: desktop
     symbol: SetFullScreen
     kind: func
@@ -1615,10 +1667,12 @@ symbols:
     guards: [desktop.CanFullScreen, Env.CanFullScreen]
     targets:
       ios: unsupported
+      tvos: unsupported
       android: unsupported
       linux: supported
       web: supported
       tui: unsupported
+      harmonyos: unsupported
   - package: desktop
     symbol: PopupMenu
     kind: func
@@ -1626,10 +1680,12 @@ symbols:
     item: ItemPopupMenu
     targets:
       ios: unsupported
+      tvos: unsupported
       android: supported
       linux: supported
       web: supported
       tui: unsupported
+      harmonyos: supported
   - package: core
     symbol: Scope
     member: PopupMenu
@@ -1638,10 +1694,12 @@ symbols:
     item: ItemPopupMenu
     targets:
       ios: unsupported
+      tvos: unsupported
       android: supported
       linux: supported
       web: supported
       tui: unsupported
+      harmonyos: supported
   - package: core
     symbol: Scope
     member: PopupMenuBelow
@@ -1650,10 +1708,12 @@ symbols:
     item: ItemPopupMenu
     targets:
       ios: unsupported
+      tvos: unsupported
       android: supported
       linux: supported
       web: supported
       tui: unsupported
+      harmonyos: supported
   - package: base
     symbol: MenuButton
     kind: type
@@ -1662,11 +1722,13 @@ symbols:
     targets:
       macos: supported
       ios: supported
+      tvos: partial
       android: supported
       windows: supported
       linux: supported
       web: supported
       tui: unsupported
+      harmonyos: supported
 
   # --- files_clipboard_and_drag ---
   - package: desktop
@@ -2282,8 +2344,8 @@ symbols:
     symbol: WatchIdle
     kind: func
     domain: gestures_and_input
-    item: ItemIdleTime
-    guards: [desktop.CanReadIdleTime, Scope.CanReadIdleTime]
+    item: ItemWatchIdle
+    guards: [desktop.CanWatchIdle, Scope.CanWatchIdle, desktop.CanReadIdleTime, Scope.CanReadIdleTime]
     targets:
       ios: unsupported
       tvos: unsupported
@@ -2302,6 +2364,24 @@ symbols:
     domain: gestures_and_input
     item: ItemIdleTime
     guards: [desktop.CanReadIdleTime, Scope.CanReadIdleTime]
+    targets:
+      ios: unsupported
+      tvos: unsupported
+      watchos: unsupported
+      android: unsupported
+      linux: partial
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: WatchIdle
+    kind: method
+    domain: gestures_and_input
+    item: ItemWatchIdle
+    guards: [desktop.CanWatchIdle, Scope.CanWatchIdle]
     targets:
       ios: unsupported
       tvos: unsupported
@@ -2603,6 +2683,20 @@ symbols:
       miniprogram: unsupported
       minigame: unsupported
       harmonyos: unsupported
+  - package: core
+    symbol: Text
+    member: WritingMode
+    kind: field
+    domain: text_and_ime
+    item: ItemText
+    targets:
+      tvos: supported
+      watchos: supported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+    notes: Vertical right-to-left typesetting (WritingModeVerticalRL) with upright CJK glyphs, vertical punctuation forms (vert), and rotated Latin runs on Apple (CoreText), Windows (DirectWrite), Linux (Pango), Android, and Web; unsupported targets render horizontally.
 
   # --- system_services ---
   - package: core
@@ -2613,14 +2707,14 @@ symbols:
     item: ItemAlert
     targets:
       tvos: supported
-      watchos: unsupported
+      watchos: supported
       android: supported
       windows: supported
       linux: supported
       web: supported
-      tui: unsupported
-      miniprogram: unsupported
-      minigame: unsupported
+      tui: supported
+      miniprogram: partial
+      minigame: partial
       harmonyos: unsupported
   - package: base
     symbol: AlertDialog
@@ -2630,14 +2724,14 @@ symbols:
     item: ItemAlert
     targets:
       tvos: supported
-      watchos: unsupported
+      watchos: supported
       android: supported
       windows: supported
       linux: supported
       web: supported
-      tui: unsupported
-      miniprogram: unsupported
-      minigame: unsupported
+      tui: supported
+      miniprogram: partial
+      minigame: partial
       harmonyos: unsupported
   - package: core
     symbol: Scope
@@ -2675,6 +2769,27 @@ symbols:
       miniprogram: unsupported
       minigame: unsupported
       harmonyos: unsupported
+  - package: core
+    symbol: Scope
+    member: SignInWithGoogle
+    kind: method
+    domain: system_services
+    item: ItemSignInWithGoogle
+    guards: [Env.CanSignInWithGoogle]
+    targets:
+      macos: unsupported
+      ios: unsupported
+      tvos: unsupported
+      watchos: unsupported
+      android: partial
+      windows: unsupported
+      linux: unsupported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+    notes: Supported on Android embedded Gradle hosts supplying androidx.credentials + googleid (or NsgoGoogleSignInBridge); standalone APKs and other targets report Env.CanSignInWithGoogle false and answer core.GoogleSignInUnavailable.
   - package: core
     symbol: Scope
     member: SignInMiniProgram
@@ -3006,11 +3121,13 @@ symbols:
     targets:
       macos: unsupported
       ios: unsupported
+      tvos: unsupported
       android: supported
       windows: unsupported
       linux: unsupported
       web: unsupported
       tui: unsupported
+      harmonyos: unsupported
   - package: core
     symbol: Scope
     member: OpenOverlay
@@ -3020,11 +3137,13 @@ symbols:
     targets:
       macos: unsupported
       ios: unsupported
+      tvos: unsupported
       android: supported
       windows: unsupported
       linux: unsupported
       web: unsupported
       tui: unsupported
+      harmonyos: unsupported
   - package: mobile
     symbol: OverlayPermission
     kind: func

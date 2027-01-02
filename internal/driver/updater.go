@@ -38,11 +38,11 @@ type UpdaterState struct {
 type UpdateOrigin struct {
 	// Kind is the form the copy takes.
 	Kind UpdateOriginKind
-	// Manager names what owns the copy: dpkg, pacman, rpm, Nix, Guix, Homebrew, Flatpak or Snap, as each spells itself, or setup, NSGo's Windows setup; "" when nothing does, or nothing is known.
+	// Manager names what owns the copy: dpkg, pacman, rpm, Nix, Guix, Homebrew, Flatpak, Snap, Scoop, winget or MSIX, as each spells itself, or setup, NSGo's Windows setup; "" when nothing does, or nothing is known.
 	Manager string
-	// Package is the owning package's name, "" with no Manager or for a macOS app copied out of Nix's store: the app's ID for NSGo's Windows setup, the name of the key it registers the installation under.
+	// Package is the owning package's name, "" with no Manager or for a macOS app copied out of Nix's store: the app's ID for NSGo's Windows setup, the name of the key it registers the installation under, the package's identifier for winget, its family name for MSIX and the cask's token for a Homebrew cask.
 	Package string
-	// Direct reports that the owning package carries NSGo's direct-release marker, which nsgo build writes into the metadata of the direct channel's Debian and Arch packages and which a package rebuilt from their files does not inherit, and that NSGo's Windows setup, the direct channel's installer, installed the copy.
+	// Direct reports that the owning package carries NSGo's direct-release marker, which nsgo build writes into the metadata of the direct channel's Debian and Arch packages and which a package rebuilt from their files does not inherit, and that NSGo's Windows setup, the direct channel's installer, installed the copy, run by the user or by winget.
 	Direct bool
 	// Writable reports whether the app may write the directory holding Path, where replacing the copy in place puts the new one, and for a macOS bundle the bundle itself, which is neither translocated nor on a read-only volume.
 	Writable bool
@@ -62,7 +62,7 @@ const (
 	UpdateOriginBinary
 	// UpdateOriginPackage is a copy that Manager owns.
 	UpdateOriginPackage
-	// UpdateOriginPortable is a Windows executable no setup installed, run where the user put it.
+	// UpdateOriginPortable is a Windows executable no setup or package manager installed, run where the user put it.
 	UpdateOriginPortable
 	// UpdateOriginBundle is a macOS app bundle.
 	UpdateOriginBundle
@@ -70,6 +70,18 @@ const (
 
 // SetupManager is the Manager of a Windows copy NSGo's setup installed.
 const SetupManager = "setup"
+
+// The Managers of Windows copies other than NSGo's setup alone. WingetManager is one of two: a copy winget ran NSGo's setup for, which is Direct and the setup updates (SetupInstalled), or a portable one winget put in place itself.
+const (
+	WingetManager = "winget"
+	ScoopManager  = "Scoop"
+	MSIXManager   = "MSIX"
+)
+
+// SetupInstalled reports whether NSGo's Windows setup installed the copy from o, run by the user or by winget, so the release's setup updates it.
+func SetupInstalled(o UpdateOrigin) bool {
+	return o.Kind == UpdateOriginPackage && (o.Manager == SetupManager || o.Manager == WingetManager && o.Direct)
+}
 
 // UpdateAction is how an installed copy updates (updater.Action).
 type UpdateAction uint8
@@ -89,7 +101,7 @@ const (
 func (in UpdateOrigin) Can(a UpdateAction) bool {
 	switch a {
 	case UpdateActionPackage:
-		return in.Kind == UpdateOriginPackage && in.Package != "" && (in.Manager == "dpkg" || in.Manager == "pacman" || in.Manager == SetupManager && in.Writable)
+		return in.Kind == UpdateOriginPackage && in.Package != "" && (in.Manager == "dpkg" || in.Manager == "pacman" || SetupInstalled(in) && in.Writable)
 	case UpdateActionReplace:
 		return (in.Kind == UpdateOriginAppImage || in.Kind == UpdateOriginPortable || in.Kind == UpdateOriginBundle) && in.Writable
 	case UpdateActionNone, UpdateActionPage:

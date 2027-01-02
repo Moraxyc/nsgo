@@ -203,6 +203,9 @@ func (w *window) showPanel(at driver.Bounds, side driver.WindowPlacement, align 
 	if side != driver.WindowPlaceDefault {
 		w.panelFramed = false
 	}
+	if side != driver.WindowPlaceDefault || w.unmanaged && !w.panelFramed {
+		w.finishPanelSize()
+	}
 	w.applyFit()
 	if (w.unmanaged || side != driver.WindowPlaceDefault && w.noActivate) && !w.placePanel() {
 		w.placementFailed()

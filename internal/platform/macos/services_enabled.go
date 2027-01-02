@@ -83,7 +83,7 @@ var (
 	diskSpaces          driver.Service[func(*surface, *driver.MountItem)]
 	awakes              driver.Service[func(*surface, *driver.MountItem)]
 	awakeReleases       driver.Service[func(*surface)]
-	customCursors       driver.Service[func(*surface, *driver.CustomCursor) objc.ID]
+	customCursors       driver.Service[func(*surface, *driver.CustomCursor) objc.ID] // given nil, stops an animated one
 	canvasImageKeeps    driver.Service[func(*surface, string)]
 	canvasImageReleases driver.Service[func(*surface, string)]
 	canvasImageClear    driver.Service[func(*surface)]

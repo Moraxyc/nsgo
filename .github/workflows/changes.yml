@@ -1,8 +1,8 @@
 name: Changes
 
-# Tells test.yml and check.yml what a change can affect: whether it can affect Apple's targets, so their Apple jobs skip a pull request that cannot; whether it can affect the Windows backend, so test.yml's windows job skips one that cannot; whether it can affect Windows IME composition, so the windows job on a hosted runner in the merge queue skips installing the Japanese, Chinese and Korean input methods (25 to 43 minutes from Windows Update) and the tests that need them (hosted pull requests always skip the Windows Update install); whether it touches more than the docs, so test.yml's jobs for other systems and the browser skip a docs-only one; and whether it can affect Android's, the web's or Linux's builds, so check.yml's secondary and tagsets jobs and the builds for other targets in its primary job and test.yml's test and Gallery (web) skip what it cannot. The jobs skip through their own if: rather than a workflow's paths filter, as a required check that never starts blocks the pull request, while a skipped job counts as passed.
+# Tells test.yml, apple.yml and check.yml what a change can affect: whether it can affect Apple's targets, so their Apple jobs skip a pull request that cannot; whether it can affect the Windows backend, so test.yml's windows job skips one that cannot; whether it can affect Windows IME composition, so test.yml's windows-ime job, which installs the Japanese, Chinese and Korean input methods from Windows Update for 25 to 43 minutes, skips one that cannot (a pull request always skips it); whether it touches more than the docs, so test.yml's jobs for other systems and the browser skip a docs-only one; and whether it can affect Android's, the web's or Linux's builds, so check.yml's secondary and tagsets jobs and the builds for other targets in its primary job and test.yml's test and Gallery (web) skip what it cannot. The jobs skip through their own if: rather than a workflow's paths filter, as a required check that never starts blocks the pull request, while a skipped job counts as passed.
 #
-# The decision is .github/scripts/changes.sh, which check.yml's primary job and test.yml's test, which do not wait for this workflow, run in a step of their own. It answers true for every push, tag and manual run. For a pull request or a merge queue group, apple, windows, android, web and linux are false only when every file the change touches is a docs file or belongs to another platform alone, windows_ime is false only when no file is in the code the script lists as able to affect IME composition on Windows, and code is false only when every file is a docs file; for those and code anything the script does not list as safe to skip, shared or new, runs the jobs. A called workflow runs on its caller's event, so it sees merge_group wherever test.yml and check.yml trigger on it.
+# The decision is .github/scripts/changes.sh, which check.yml's primary job, which does not wait for this workflow, runs in a step of its own. It answers true for every push, tag and manual run. For a pull request or a merge queue group, apple, windows, android, web and linux are false only when every file the change touches is a docs file or belongs to another platform alone, windows_ime is false only when no file is in the code the script lists as able to affect IME composition on Windows, and code is false only when every file is a docs file; for those and code anything the script does not list as safe to skip, shared or new, runs the jobs. A called workflow runs on its caller's event, so it sees merge_group wherever test.yml and check.yml trigger on it.
 
 on:
   workflow_call:
@@ -10,6 +10,9 @@ on:
       apple:
         description: "'false' when the change cannot affect Apple's targets, 'true' otherwise."
         value: ${{ jobs.detect.outputs.apple }}
+      apple_own:
+        description: "'false' when the change touches none of Apple's own code, 'true' otherwise. Shared code can affect Apple's targets all the same."
+        value: ${{ jobs.detect.outputs.apple_own }}
       windows:
         description: "'false' when the change cannot affect the Windows backend or what its tests build, 'true' otherwise."
         value: ${{ jobs.detect.outputs.windows }}
@@ -17,7 +20,7 @@ on:
         description: "'false' when the change cannot affect IME composition on Windows, 'true' otherwise."
         value: ${{ jobs.detect.outputs.windows_ime }}
       code:
-        description: "'false' when the change touches only the docs, 'true' otherwise. Tests read the docs too, so test.yml's Linux test job runs whatever this says."
+        description: "'false' when the change touches only the docs, 'true' otherwise. Tests read the docs too, so test.yml's package suite runs whatever this says."
         value: ${{ jobs.detect.outputs.code }}
       android:
         description: "'false' when the change cannot affect Android's builds, 'true' otherwise."
@@ -40,6 +43,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       apple: ${{ steps.detect.outputs.apple }}
+      apple_own: ${{ steps.detect.outputs.apple_own }}
       windows: ${{ steps.detect.outputs.windows }}
       windows_ime: ${{ steps.detect.outputs.windows_ime }}
       code: ${{ steps.detect.outputs.code }}

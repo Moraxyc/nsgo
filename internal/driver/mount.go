@@ -500,7 +500,7 @@ const (
 	ItemEditCommand
 	// ItemAppIcon shows the PNG Data ([]byte) as the running app's icon, or the packaged icon again when it is empty, without changing the app's files. Core sends it only where Environment.CanSetAppIcon is set, with an image it decoded.
 	ItemAppIcon
-	// ItemViewMenu gives view ID the system's menu of Menu, which a tap or hardware-keyboard activation on the view opens natively, or takes it away when Menu is empty. iOS covers the view with a button whose primary action is a UIMenu of the entries in their order, forwarding press state, reporting a chosen item with EventMenu and dismissal with EventMenuClosed (carrying ID with Count == 0). Core sends it only on iOS.
+	// ItemViewMenu gives view ID the system's menu of Menu, which a tap or hardware-keyboard activation on the view opens natively, or takes it away when Menu is empty. iOS covers the view with a button whose primary action is a UIMenu of the entries in their order, forwarding press state, reporting a chosen item with EventMenu and dismissal with EventMenuClosed (carrying ID with Count == 0). On tvOS 17.4 and later the select button of the remote opens it on the focused view; a view has no context menu there, and watchOS shows neither. Core sends it only where OS is OSIOS, those two included.
 	ItemViewMenu
 	// ItemCommitComposition ends the input method's composition in text field ID as the user's commit would: what it composed stays in the text, then a value set during the composition applies, as at any composition's end. Nothing happens without a composition.
 	ItemCommitComposition
@@ -523,6 +523,10 @@ const (
 	ItemFocusStart
 	// ItemSaveVideo is ItemSaveFile targeting the video library on Android's pipe.
 	ItemSaveVideo
+	// ItemWatchIdle has the platform say with EventIdleWatch Count when the user has made no input in any app for Time and when they make one again (On), or ends watch Count. Sent only where Environment.CanWatchIdle is set.
+	ItemWatchIdle
+	// ItemSignInWithGoogle requests a Google ID token via Credential Manager (GoogleSignIn); the platform answers with EventSignInWithGoogle carrying Count and Data a *GoogleSignInAnswer. Sent only where the environment says SignInWithGoogle.
+	ItemSignInWithGoogle
 )
 
 // EditAction is an editing action of an input's edit menus (ItemEditMenu, EventEditAction, ItemEditCommand), and a bitmask of them, such as the actions an input's EventContextMenu reports it can take.
@@ -630,6 +634,36 @@ type Notification struct {
 	At              time.Time
 	Repeat          NotificationRepeat
 	Actions         []NotificationAction
+	Conversation    *NotificationConversation
+	Channel         NotificationChannel
+}
+
+// NotificationChannel selects an Android notification channel for non-silent
+// notifications without a custom Sound.File. Other platforms ignore it.
+type NotificationChannel struct {
+	// ID names the channel under nsgo's namespace ("nsgo.ch.<ID>").
+	// Empty uses the default notification channel.
+	ID string
+	// Name is the user-visible channel label in Android settings.
+	Name string
+	// High requests IMPORTANCE_HIGH with vibration when creating the channel.
+	High bool
+}
+
+// NotificationConversation supplies an immediate notification's Android messaging style.
+type NotificationConversation struct {
+	// User is the local user's display name. Title names a group chat; leave it empty for a direct message.
+	User, Title string
+	// GroupID groups separate notifications and identifies their summary on press. GroupTitle labels it.
+	GroupID, GroupTitle string
+	// Messages are new messages in timeline order. An empty slice replaces history with the plain notification.
+	Messages []NotificationMessage
+}
+
+// NotificationMessage is one message from Sender, identified by SenderID. ID identifies the message across updates.
+type NotificationMessage struct {
+	ID, SenderID, Sender, Text string
+	UnixMilli                  int64
 }
 
 // NotificationAction is a notification's button, as core's.
@@ -713,7 +747,7 @@ type MountItem struct {
 	Point       Point         // ItemScrollTo
 	Selection   TextRange     // ItemSelection
 	Events      EventMask     // ItemEvents
-	Time        time.Duration // ItemVideoSeek
+	Time        time.Duration // ItemVideoSeek, ItemWatchIdle
 	OffscreenID uint64        // ItemReleaseOffscreen
 	Bytes       int64         // ItemImageCacheLimit
 	ID          NodeID
@@ -811,6 +845,10 @@ func (m MountItem) Auth() *AuthRequest            { v, _ := m.Payload.(*AuthRequ
 func (m MountItem) Cookies() *WebCookiesRequest   { v, _ := m.Payload.(*WebCookiesRequest); return v }
 func (m MountItem) AppleSignIn() *AppleSignInRequest {
 	v, _ := m.Payload.(*AppleSignInRequest)
+	return v
+}
+func (m MountItem) GoogleSignIn() *GoogleSignInRequest {
+	v, _ := m.Payload.(*GoogleSignInRequest)
 	return v
 }
 func (m MountItem) Speak() *SpeakRequest           { v, _ := m.Payload.(*SpeakRequest); return v }
@@ -1413,6 +1451,10 @@ type InputConfig struct {
 	AccessoryID string
 	// Multiline takes several lines in a multi-line control.
 	Multiline bool
+	// ReportHistory routes native undo and redo to the document through
+	// EventEditAction even when HistoryActions currently offers neither.
+	ReportHistory  bool
+	HistoryActions EditAction
 	// MaxLength caps what the user enters, in UTF-16 units; 0 sets none.
 	MaxLength int
 	// SubmitBehavior is as set; platforms read Submit.
@@ -1452,6 +1494,15 @@ type InputConfig struct {
 	CompositionBox Bounds
 }
 
+// DocumentHistory is the operations available from a custom editor.
+// ReportHistory determines ownership even when this returns zero.
+func (c *InputConfig) DocumentHistory() EditAction {
+	if !c.ReportHistory || c.Readonly || c.Disabled {
+		return 0
+	}
+	return c.HistoryActions & (EditUndo | EditRedo)
+}
+
 // Equal reports whether a and b describe the same input configuration.
 func (a InputConfig) Equal(b InputConfig) bool {
 	return a.Style.Equal(b.Style) && a.Placeholder == b.Placeholder &&
@@ -1466,6 +1517,7 @@ func (a InputConfig) Equal(b InputConfig) bool {
 		a.SelectionColor == b.SelectionColor && a.CaretColor == b.CaretColor &&
 		a.AccentColor == b.AccentColor && a.HideCaret == b.HideCaret &&
 		a.HideIndicator == b.HideIndicator && a.PasteBehavior == b.PasteBehavior &&
+		a.ReportHistory == b.ReportHistory && a.HistoryActions == b.HistoryActions &&
 		a.ReportTextCommands == b.ReportTextCommands && a.ReportCaretDrag == b.ReportCaretDrag &&
 		a.CompositionBox == b.CompositionBox
 }
@@ -1622,10 +1674,10 @@ type ViewProps struct {
 	// Ripple is Android's press ripple, nil for none. It is shared and
 	// never changed, as Actions is.
 	Ripple *Ripple
-	// DragFiles are the absolute paths of the local files a drag on the view carries out of the app, on the desktops and iOS (core.DesktopViewProps.DragFiles), nil for none; the view's events then hold EventDragFilesEnd. The list is shared and never changed, as Actions is; read it with DragFileList. DragFilesMove lets the destination move them rather than copy them.
+	// DragFiles are the absolute paths of the local files a drag on the view carries out of the app (core.DesktopViewProps.DragFiles), URLs on the web, nil for none; the view's events then hold EventDragFilesEnd. The list is shared and never changed, as Actions is; read it with DragFileList. DragFilesMove lets the destination move them rather than copy them.
 	DragFiles     *[]string
 	DragFilesMove bool
-	// LoadDragFile writes one of DragFiles once the destination asks for it (core.IOSViewProps.LoadDragFile), nil for files that are there. iOS calls it on a goroutine of its own.
+	// LoadDragFile writes one of DragFiles once the destination asks for it (core.DesktopViewProps.LoadDragFile), nil for files that are there. macOS, Windows, Linux, iOS and Android call it on a goroutine of its own.
 	LoadDragFile *func(ctx context.Context, path string) error
 	// AcceptsValueDrop reports whether the view accepts desktop value drops (core.DesktopViewProps.OnValueDrop != nil). DropValueTypes, when non-nil and non-empty, restricts accepted payload Type names; read it with DropValueTypeList. DropValueActions, when non-zero, restricts accepted DragActions.
 	AcceptsValueDrop bool
@@ -1812,6 +1864,12 @@ type TextEngine interface {
 	Prepare(text *AttributedText) PreparedText
 }
 
+// SurfaceTextEngine is an optional TextEngine interface for backends whose surfaces each keep the text prepared for them, as Android's Java runtime does: a layout another surface's engine made does not show in it. The tree of an opened surface prepares its text with its own from when the engine attaches it. Backends that share text across the process leave it out.
+type SurfaceTextEngine interface {
+	TextEngine
+	PreparesForSurface()
+}
+
 // FontRegistrar is a TextEngine that registers fonts as the app runs, as a TSX module's imports do: RegisterFont makes the families of the font file data (TrueType, OpenType, a collection, WOFF 1.0 or WOFF2) available to the text it prepares from then on. A platform that loads a font later tells the engine (FontsChanged), which prepares its text and records its canvases again.
 type FontRegistrar interface {
 	RegisterFont(data []byte) error
@@ -1879,9 +1937,10 @@ type SharedTextLayout interface {
 
 // PreparedText is text a TextEngine shaped.
 type PreparedText interface {
-	// Measure returns the size of the text wrapped at maxWidth (Auto: no
-	// wrapping).
-	Measure(maxWidth Points) Size
+	// Measure returns the size of the text wrapped at maxExtent (Auto: no
+	// wrapping). For horizontal text maxExtent is the wrapping width; for
+	// vertical text it is the wrapping height.
+	Measure(maxExtent Points) Size
 	// Layout returns the text laid out in size, for the main thread to
 	// draw.
 	Layout(size Size) TextLayout

@@ -129,7 +129,7 @@ func (p EffortPicker) Render(cx *core.Scope) core.Node {
 	}}
 	style, states := chip.shape()
 	trigger := base.Popover{Open: open.Get, OnOpenChange: func(v bool, _ base.Reason) { open.Set(v) }, Placement: core.PlaceTop, Align: core.AlignStart, Offset: 4, Margin: 8,
-		Style: style, StyleFunc: states, Trigger: core.Group(chip.face(cx)), Label: p.Label, TestID: p.TestID, PopupStyleFunc: chatPopup(cx),
+		Style: style, StyleFunc: states, Trigger: core.Group(chip.face(cx)), Label: p.Label, PopupLabel: p.Label, TestID: p.TestID, PopupStyleFunc: chatPopup(cx),
 		PopupStyle: core.Style{Padding: core.All(0), MaxWidth: core.Pt(480)},
 		Children:   []core.Node{core.Func(func(cx *core.Scope) core.Node { return p.panel(cx, motion, selected) })}}
 	tooltip := p.Tooltip

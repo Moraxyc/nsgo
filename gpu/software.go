@@ -22,8 +22,12 @@ type SoftwareRenderer struct {
 
 // SoftwareRendererConfig sets up the device NewSoftwareRendererFromConfig makes. Its zero value is NewSoftwareRenderer's device without a depth buffer.
 type SoftwareRendererConfig struct {
-	// ColorFormat is the swapchain's color format. FormatUndefined means FormatRGBA8Unorm.
+	// ColorFormat is the swapchain's color format. FormatUndefined means what a View takes: FormatRGBA16Float in ColorSpaceExtendedLinearSRGB, FormatRGB10A2Unorm in ColorSpaceHDR10PQ and ColorSpaceHDR10HLG, and FormatRGBA8Unorm otherwise.
 	ColorFormat TextureFormat
+	// ColorSpace is the color space Device.SurfaceColorSpace reports; the pixels stay as drawn. ColorSpaceDefault means ColorSpaceSRGB.
+	ColorSpace ColorSpace
+	// SDRWhiteScale is what Device.SurfaceSDRWhiteScale returns when ColorSpace is ColorSpaceExtendedLinearSRGB, such as 2.5 for a Windows display whose SDR white is 200 nits. Zero means 1.
+	SDRWhiteScale float32
 	// DepthFormat is the swapchain's depth/stencil format, such as FormatDepth24Plus. FormatUndefined means none.
 	DepthFormat TextureFormat
 	// SampleCount is 1 (default) or 4 for swapchain MSAA. Any other value, or 4 with Features whose MSAA4x is false, gives 1 with no error, as on a View. Device.SurfaceSampleCount reports the result.
@@ -74,7 +78,14 @@ func NewSoftwareRendererFromConfig(width, height int, cfg SoftwareRendererConfig
 		features = *cfg.Features
 	}
 	if colorFormat == FormatUndefined {
-		colorFormat = FormatRGBA8Unorm
+		switch cfg.ColorSpace {
+		case ColorSpaceExtendedLinearSRGB:
+			colorFormat = FormatRGBA16Float
+		case ColorSpaceHDR10PQ, ColorSpaceHDR10HLG:
+			colorFormat = FormatRGB10A2Unorm
+		default:
+			colorFormat = FormatRGBA8Unorm
+		}
 	}
 	if sampleCount != 4 || !features.MSAA4x {
 		sampleCount = 1
@@ -96,7 +107,7 @@ func NewSoftwareRendererFromConfig(width, height int, cfg SoftwareRendererConfig
 		width,
 		height,
 		colorFormat,
-		ColorSpaceSRGB,
+		cfg.ColorSpace,
 		fif,
 		limitsFromDriver(driver.DefaultSoftwareGPULimits()),
 		features,
@@ -105,6 +116,7 @@ func NewSoftwareRendererFromConfig(width, height int, cfg SoftwareRendererConfig
 	)
 	dev.directMapped = true
 	dev.formatUsages = usages
+	dev.setSDRWhiteScale(cfg.SDRWhiteScale)
 	dev.surfaceSamples = sampleCount
 	dev.surfaceDepth = depthFormat
 	soft.SetReadbackHandler(func(rbs []driver.GPUSoftReadback, err error) {

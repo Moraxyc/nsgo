@@ -36,6 +36,7 @@ func CompilePipeline(p *shaderir.Program) (PipelineSource, error) {
 	if p == nil {
 		return PipelineSource{}, fmt.Errorf("msl: nil program")
 	}
+	p = p.WithoutDeadCode()
 	w := &pipeWriter{
 		p:           p,
 		bindingSlot: make([]uint32, len(p.Bindings)),

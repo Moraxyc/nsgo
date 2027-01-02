@@ -86,8 +86,11 @@ var (
 	ctFontGetCapHeight            func(uintptr) float64
 	cgContextSetShadowWithColor   func(ctx uintptr, offset CGSize, blur float64, color uintptr)
 	cgContextClipToRect           func(ctx uintptr, r CGRect)
+	ctContextSetTextMatrix        func(ctx uintptr, m affine)
 
 	attrFont, attrColor, attrKern, attrBaseline, attrParagraph uintptr
+	attrVerticalForms, attrFrameProgression                    uintptr
+	cfBoolTrue, verticalFrameAttrs                             uintptr
 	attrTraits, attrWeight, attrSymbolic                       uintptr
 	attrFeatureSettings, attrFeatureTag, attrFeatureValue      uintptr
 	attrVariation                                              uintptr
@@ -188,11 +191,14 @@ func loadText(cf, cg uintptr) {
 	reg(&ctFontGetCapHeight, ct, "CTFontGetCapHeight")
 	reg(&cgContextSetShadowWithColor, cg, "CGContextSetShadowWithColor")
 	reg(&cgContextClipToRect, cg, "CGContextClipToRect")
+	reg(&ctContextSetTextMatrix, cg, "CGContextSetTextMatrix")
 	attrFont = constant(ct, "kCTFontAttributeName")
 	attrColor = constant(ct, "kCTForegroundColorAttributeName")
 	attrKern = constant(ct, "kCTKernAttributeName")
 	attrBaseline = constant(ct, "kCTBaselineOffsetAttributeName")
 	attrParagraph = constant(ct, "kCTParagraphStyleAttributeName")
+	attrVerticalForms = optionalConstant(ct, "kCTVerticalFormsAttributeName")
+	attrFrameProgression = optionalConstant(ct, "kCTFrameProgressionAttributeName")
 	attrTraits = constant(ct, "kCTFontTraitsAttribute")
 	attrWeight = constant(ct, "kCTFontWeightTrait")
 	attrSymbolic = constant(ct, "kCTFontSymbolicTrait")
@@ -213,8 +219,14 @@ func loadText(cf, cg uintptr) {
 	hiddenAttrVal = int32Number(1)
 	unboundedOption := optionalConstant(ct, "kCTTypesetterOptionAllowUnboundedLayout")
 	trueValue := optionalConstant(cf, "kCFBooleanTrue")
+	cfBoolTrue = trueValue
 	if unboundedOption != 0 && trueValue != 0 {
 		unboundedTypesetterOptions = dictionary([]uintptr{unboundedOption}, []uintptr{trueValue})
+	}
+	if attrFrameProgression != 0 {
+		rtlProg := int32Number(1) // kCTFrameProgressionRightToLeft
+		verticalFrameAttrs = dictionary([]uintptr{attrFrameProgression}, []uintptr{rtlProg})
+		Release(rtlProg)
 	}
 	syntheticObliqueData = cfDataCreate(0, (*byte)(unsafe.Pointer(&syntheticObliqueMatrix)), int(unsafe.Sizeof(syntheticObliqueMatrix)))
 	reg(&ctFontDescriptorCreateWithAttrs, ct, "CTFontDescriptorCreateWithAttributes")
@@ -991,7 +1003,8 @@ func attributed(t *driver.AttributedText, laid string, toUTF16 []int, fonts []dr
 	Release(str)
 	Release(attrs)
 	needBaseRangeTags := noLang && len(baseLangRanges) > 0
-	if !needBaseRangeTags && len(t.Spans) == 0 && len(t.Attachments) == 0 {
+	vertical := t.Style.WritingMode.IsVertical()
+	if !needBaseRangeTags && !vertical && len(t.Spans) == 0 && len(t.Attachments) == 0 {
 		return out
 	}
 	m := cfAttributedStringMutable(0, 0, out)
@@ -1064,6 +1077,17 @@ func attributed(t *driver.AttributedText, laid string, toUTF16 []int, fonts []dr
 		cfAttributedStringSetAttrs(m, r.Location, r.Length, a, false)
 		Release(a)
 		Release(d)
+	}
+	if vertical && attrVerticalForms != 0 && cfBoolTrue != 0 && len(toUTF16) > 0 {
+		for _, vr := range driver.VerticalRuns(t.Text) {
+			if !vr.Upright || vr.Start >= len(toUTF16) || vr.End >= len(toUTF16) {
+				continue
+			}
+			loc, endLoc := toUTF16[vr.Start], toUTF16[vr.End]
+			if endLoc > loc {
+				cfAttributedStringSetAttr(m, loc, endLoc-loc, attrVerticalForms, cfBoolTrue)
+			}
+		}
 	}
 	return m
 }
@@ -1171,7 +1195,8 @@ func (e TextEngine) PrepareBatch(texts []*driver.AttributedText) []driver.Prepar
 }
 
 func (TextEngine) prepareInPool(t *driver.AttributedText) *prepared {
-	plainASCII := isASCIILine(t.Text)
+	vertical := t.Style.WritingMode.IsVertical()
+	plainASCII := !vertical && isASCIILine(t.Text)
 	var laid string
 	var toUTF16, toUTF8, pads []int
 	var decos []decoration
@@ -1204,7 +1229,7 @@ func (TextEngine) prepareInPool(t *driver.AttributedText) *prepared {
 	p := &prepared{str: str, utf16Len: utf16Len, style: t.Style, maxLines: t.MaxLines, ellipsize: t.Ellipsize,
 		shadow: t.Shadow, strut: strut, hasHidden: t.HasHidden(), antialiased: antialiased(t), plainASCII: plainASCII, text: t.Text, toUTF8: toUTF8,
 		toUTF16: toUTF16, pads: pads, decos: decos, atts: t.Attachments, fonts: fonts}
-	p.oneLine = oneLineFast && (plainASCII || len(t.Spans) == 0 && isSingleLine(t.Text)) && len(t.Attachments) == 0 && len(p.decos) == 0 && t.Style.LineHeight == 0 && t.Style.Indent <= 0
+	p.oneLine = !vertical && oneLineFast && (plainASCII || len(t.Spans) == 0 && isSingleLine(t.Text)) && len(t.Attachments) == 0 && len(p.decos) == 0 && t.Style.LineHeight == 0 && t.Style.Indent <= 0
 	if p.oneLine || p.maxLines > 0 && p.ellipsize != driver.EllipsizeClip {
 		p.flush = flushOf(t.Style)
 	}
@@ -1447,6 +1472,9 @@ func (p *prepared) Measure(maxWidth driver.Points) driver.Size {
 
 // measure is Measure without the cache.
 func (p *prepared) measure(maxWidth driver.Points) driver.Size {
+	if p.style.WritingMode.IsVertical() {
+		return p.measureVertical(maxWidth)
+	}
 	if p.emptyHeight > 0 {
 		return driver.Size{Height: driver.Points(framedHeight(p.emptyHeight))}
 	}
@@ -1649,7 +1677,159 @@ func (p *prepared) Layout(size driver.Size) driver.TextLayout {
 	return l
 }
 
+// verticalColMetrics computes the horizontal column width and baseline offsets
+// (right of baseline = ascent, left of baseline = descent) for a vertical
+// CTLine under strut s.
+func verticalColMetrics(line uintptr, s strutSpec) lineMetrics {
+	var a, d, ld float64
+	if line != 0 {
+		ctLineGetTypographicBounds(line, &a, &d, &ld)
+	}
+	nat := a + d + ld
+	colW := nat
+	target := s.ascent + s.descent + s.leading
+	if s.minLineHeight > 0 {
+		target = s.minLineHeight
+	}
+	if s.maxLineHeight > 0 && s.minLineHeight > 0 && math.Abs(s.maxLineHeight-s.minLineHeight) <= strutEps {
+		colW = s.minLineHeight
+	} else if target > colW {
+		colW = target
+	}
+	extra := colW - nat
+	return lineMetrics{
+		ascent:  a + extra/2,
+		descent: d + ld + extra/2,
+	}
+}
+
+func (p *prepared) measureVertical(maxHeight driver.Points) driver.Size {
+	if p.emptyHeight > 0 {
+		return driver.Size{Width: driver.Points(framedHeight(p.emptyHeight))}
+	}
+	h := float64(unbounded)
+	if !maxHeight.IsAuto() {
+		h = float64(maxHeight)
+		if h > 0 {
+			h += wrapSlack
+		}
+	}
+	path := rectPath(CGSize{Width: tall, Height: h})
+	frame := ctFramesetterCreateFrame(p.framesetter(), 0, 0, path, verticalFrameAttrs)
+	cgPathRelease(path)
+	if frame == 0 {
+		return driver.Size{}
+	}
+	defer Release(frame)
+	arr := ctFrameGetLines(frame)
+	n := cfArrayGetCount(arr)
+	if n == 0 {
+		size := ctFramesetterSuggestSize(p.framesetter(), 0, 0, verticalFrameAttrs, unbounded, h, 0)
+		return driver.Size{Width: driver.Points(framedHeight(size.Width)), Height: withinSlack(size.Height, maxHeight)}
+	}
+	shown := n
+	if p.maxLines > 0 && n > p.maxLines {
+		shown = p.maxLines
+	}
+	var totalW, maxLen float64
+	for i := range shown {
+		line := cfArrayGetValueAtIndex(arr, i)
+		colLen := ctLineGetTypographicBounds(line, nil, nil, nil)
+		m := verticalColMetrics(line, p.strut)
+		totalW += m.ascent + m.descent
+		if colLen > maxLen {
+			maxLen = colLen
+		}
+	}
+	if p.maxLines > 0 && n > p.maxLines && !maxHeight.IsAuto() && p.ellipsize != driver.EllipsizeClip {
+		last := cfArrayGetValueAtIndex(arr, shown-1)
+		r := ctLineGetStringRange(last)
+		p.ensureOffsets()
+		if c, _ := utf8.DecodeLastRuneInString(p.text[:p.toUTF8[r.Location+r.Length]]); !driver.MandatoryBreak(c) {
+			return driver.Size{Width: driver.Points(framedHeight(totalW)), Height: maxHeight}
+		}
+	}
+	return driver.Size{Width: driver.Points(framedHeight(totalW)), Height: withinSlack(maxLen, maxHeight)}
+}
+
+func (p *prepared) layoutVertical(size driver.Size) *Layout {
+	l := &Layout{utf16Len: p.utf16Len, width: float64(size.Width), height: float64(size.Height), vertical: true,
+		text: p.text, toUTF8: p.toUTF8, pads: p.pads, shadow: p.shadow, strut: p.strut, hasHidden: p.hasHidden, antialiased: p.antialiased}
+	if p.emptyHeight > 0 {
+		return l
+	}
+	boxH := float64(size.Height) + wrapSlack
+	probePath := rectPath(CGSize{Width: tall, Height: boxH})
+	probeFrame := ctFramesetterCreateFrame(p.framesetter(), 0, 0, probePath, verticalFrameAttrs)
+	cgPathRelease(probePath)
+	if probeFrame == 0 {
+		return l
+	}
+	defer Release(probeFrame)
+	arr := ctFrameGetLines(probeFrame)
+	n := cfArrayGetCount(arr)
+	if n == 0 {
+		return l
+	}
+	truncate := p.maxLines > 0 && n > p.maxLines
+	shown := n
+	if truncate {
+		shown = p.maxLines
+	}
+	if truncate {
+		r := ctLineGetStringRange(cfArrayGetValueAtIndex(arr, shown-1))
+		rest := cfAttributedStringSubstr(0, p.str, r.Location, cfAttributedStringLength(p.str)-r.Location)
+		line := verticalLine(rest)
+		if p.ellipsize == driver.EllipsizeClip {
+			l.truncated, l.clip = line, float64(size.Height)
+		} else {
+			l.truncated = truncatedLine(line, rest, max(float64(size.Height), 0), p.truncationKind(), p.style)
+			l.ellipsized = l.truncated != 0
+			Release(line)
+		}
+		Release(rest)
+		l.restStart = r.Location
+		l.lines = make([]uintptr, shown-1)
+	} else {
+		l.lines = make([]uintptr, shown)
+	}
+	l.shown = shown
+	l.origins = make([]CGPoint, shown)
+	l.metrics = make([]lineMetrics, shown)
+	x := float64(size.Width)
+	flush := flushOf(p.style)
+	for i := range shown {
+		orig := cfArrayGetValueAtIndex(arr, i)
+		var cur uintptr
+		if i < len(l.lines) {
+			cur = cfRetain(orig)
+			l.lines[i] = cur
+		} else {
+			cur = l.truncated
+		}
+		m := verticalColMetrics(orig, p.strut)
+		l.metrics[i] = m
+		x -= m.ascent
+		var y float64
+		if cur != 0 && flush != 0 {
+			y = ctLinePenOffsetForFlush(cur, flush, float64(size.Height))
+			if y < 0 {
+				y = 0
+			}
+		}
+		l.origins[i] = CGPoint{X: x, Y: y}
+		x -= m.descent
+	}
+	if truncate && l.truncated == 0 {
+		l.shown = len(l.lines)
+	}
+	return l
+}
+
 func (p *prepared) layout(size driver.Size) *Layout {
+	if p.style.WritingMode.IsVertical() {
+		return p.layoutVertical(size)
+	}
 	l := &Layout{utf16Len: p.utf16Len, height: float64(size.Height), slackShift: wrapSlackShift(p.style), text: p.text, toUTF8: p.toUTF8, pads: p.pads, shadow: p.shadow, strut: p.strut, hasHidden: p.hasHidden, antialiased: p.antialiased}
 	if p.emptyHeight > 0 {
 		return l
@@ -1811,6 +1991,30 @@ func ellipsisIndex(line uintptr) int {
 	return -1
 }
 
+// verticalLine creates a single unwrapped vertical CTLine from str using a
+// right-to-left CTFrame so CoreText computes vertical glyph metrics and
+// orientation (unlike CTLineCreateWithAttributedString, which always lays out
+// horizontal metrics).
+func verticalLine(str uintptr) uintptr {
+	fs := ctFramesetterCreate(str)
+	if fs == 0 {
+		return ctLineCreateWithAttrString(str)
+	}
+	defer Release(fs)
+	path := rectPath(CGSize{Width: tall, Height: tall})
+	frame := ctFramesetterCreateFrame(fs, 0, 0, path, verticalFrameAttrs)
+	cgPathRelease(path)
+	if frame == 0 {
+		return ctLineCreateWithAttrString(str)
+	}
+	defer Release(frame)
+	arr := ctFrameGetLines(frame)
+	if cfArrayGetCount(arr) == 0 {
+		return ctLineCreateWithAttrString(str)
+	}
+	return cfRetain(cfArrayGetValueAtIndex(arr, 0))
+}
+
 func ellipsisToken(attrs uintptr, base driver.TextStyle) uintptr {
 	text := CFString("…")
 	defer Release(text)
@@ -1822,8 +2026,14 @@ func ellipsisToken(attrs uintptr, base driver.TextStyle) uintptr {
 	tagged := cfDictionaryCreateMutableCopy(0, 0, attrs)
 	defer Release(tagged)
 	cfDictionarySet(tagged, attrTruncToken, hiddenAttrVal)
+	if base.WritingMode.IsVertical() && attrVerticalForms != 0 && cfBoolTrue != 0 {
+		cfDictionarySet(tagged, attrVerticalForms, cfBoolTrue)
+	}
 	ellipsis := cfAttributedStringCreate(0, text, tagged)
 	defer Release(ellipsis)
+	if base.WritingMode.IsVertical() {
+		return verticalLine(ellipsis)
+	}
 	return ctLineCreateWithAttrString(ellipsis)
 }
 
@@ -1848,7 +2058,9 @@ type Layout struct {
 	box        CGSize
 	utf16Len   int
 	made       sync.Once
+	width      float64
 	height     float64
+	vertical   bool
 	slackShift float64
 	strut      strutSpec
 	// frameOrigins, frameMetrics and strutted are populated for frame by prepareFrame (either eagerly in layout or lazily inside made.Do).
@@ -2230,6 +2442,16 @@ func (l *Layout) TextLines() []driver.TextLine {
 			tl := driver.TextLine{Ascender: driver.Points(m.ascent), Descender: driver.Points(m.descent),
 				Bounds: driver.Bounds{Origin: driver.Point{X: driver.Points(baselines[i].X), Y: driver.Points(baselines[i].Y - m.ascent - m.leading/2)},
 					Size: driver.Size{Width: driver.Points(width), Height: driver.Points(m.ascent + m.descent + m.leading)}}}
+			if l.vertical {
+				topY := baselines[i].Y
+				if l.frame != 0 {
+					topY = l.box.Height - baselines[i].Y
+				}
+				tl.Bounds = driver.Bounds{
+					Origin: driver.Point{X: driver.Points(baselines[i].X - m.descent - m.leading/2), Y: driver.Points(topY)},
+					Size:   driver.Size{Width: driver.Points(m.ascent + m.descent + m.leading), Height: driver.Points(width)},
+				}
+			}
 			if n := l.utf16Units(); n >= 0 {
 				tl.Start, tl.End = l.byteAt(min(max(start, 0), n)), l.byteAt(min(max(end, 0), n))
 			}
@@ -2258,10 +2480,22 @@ func (l *Layout) IndexAt(p CGPoint, box CGRect) int {
 			width := ctLineGetTypographicBounds(line, nil, nil, nil)
 			m := metrics[i]
 			o := baselines[i]
-			if y < o.Y-m.ascent-m.leading/2 || y > o.Y+m.descent+m.leading/2 {
-				continue
+			var lx float64
+			if l.vertical {
+				topY := o.Y
+				if l.frame != 0 {
+					topY = l.box.Height - o.Y
+				}
+				if x < o.X-m.descent-m.leading/2 || x > o.X+m.ascent+m.leading/2 {
+					continue
+				}
+				lx = y - topY
+			} else {
+				if y < o.Y-m.ascent-m.leading/2 || y > o.Y+m.descent+m.leading/2 {
+					continue
+				}
+				lx = x - o.X
 			}
-			lx := x - o.X
 			if lx < 0 || lx > width {
 				return
 			}
@@ -2356,7 +2590,7 @@ func (l *Layout) DrawDirect(ctx uintptr, layerHeight, originX, originY float64, 
 	if l == nil || ctx == 0 || l.empty() {
 		return true
 	}
-	if l.shadow.Color != 0 || len(l.over) > 0 || l.hasHidden || l.antialiased ||
+	if l.vertical || l.shadow.Color != 0 || len(l.over) > 0 || l.hasHidden || l.antialiased ||
 		l.frame != 0 || l.str != 0 || l.shown != 1 || l.clip > 0 || l.truncated == 0 {
 		return false
 	}
@@ -2449,6 +2683,10 @@ func (l *Layout) drawGlyphs(ctx uintptr, viewHeight float64, box CGRect) {
 	// CoreText draws bottom-up; flip the view's top-down coordinates.
 	cgContextTranslateCTM(ctx, 0, viewHeight)
 	cgContextScaleCTM(ctx, 1, -1)
+	if l.vertical {
+		l.drawVerticalGlyphs(ctx, viewHeight, box)
+		return
+	}
 	if l.hasHidden || l.antialiased {
 		l.drawRuns(ctx, viewHeight, box)
 		return
@@ -2484,6 +2722,55 @@ func (l *Layout) drawGlyphs(ctx uintptr, viewHeight float64, box CGRect) {
 		if line == l.truncated && l.clip > 0 {
 			cgContextRestoreGState(ctx)
 		}
+	}
+}
+
+// drawVerticalGlyphs draws a vertical-rl CoreText layout into ctx (already
+// flipped to bottom-up CG coordinates).
+func (l *Layout) drawVerticalGlyphs(ctx uintptr, viewHeight float64, box CGRect) {
+	if frame := l.laid(); frame != 0 && !l.hasHidden && !l.antialiased {
+		cgContextTranslateCTM(ctx, box.Origin.X, viewHeight-box.Origin.Y-l.box.Height)
+		ctFrameDraw(frame, ctx)
+		return
+	}
+	lines, origins, _ := l.placed()
+	top := viewHeight - box.Origin.Y
+	for i, line := range lines {
+		o := origins[i]
+		ox := box.Origin.X + o.X
+		var oy float64
+		if l.frame != 0 {
+			oy = viewHeight - box.Origin.Y - l.box.Height + o.Y
+		} else {
+			oy = top - o.Y
+		}
+		cgContextSaveGState(ctx)
+		if line == l.truncated && l.clip > 0 {
+			cgContextClipToRect(ctx, Rect(-tall, top-l.clip, 2*tall, l.clip))
+		}
+		ctContextSetTextMatrix(ctx, affine{A: 0, B: -1, C: 1, D: 0, X: ox, Y: oy})
+		if l.hasHidden || l.antialiased {
+			runs := ctLineGetGlyphRuns(line)
+			for k := range cfArrayGetCount(runs) {
+				run := cfArrayGetValueAtIndex(runs, k)
+				attrs := ctRunGetAttributes(run)
+				if cfDictionaryGetValue(attrs, attrHidden) != 0 {
+					continue
+				}
+				plain := cfDictionaryGetValue(attrs, attrAntialiased) != 0
+				if plain {
+					cgContextSaveGState(ctx)
+					cgContextSetShouldSmoothFonts(ctx, false)
+				}
+				ctRunDraw(run, ctx, 0, 0)
+				if plain {
+					cgContextRestoreGState(ctx)
+				}
+			}
+		} else {
+			ctLineDraw(line, ctx)
+		}
+		cgContextRestoreGState(ctx)
 	}
 }
 

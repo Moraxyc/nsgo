@@ -61,10 +61,7 @@ func TestAndroidRuntimeDriftDetection(t *testing.T) {
 	dexShort := androidruntime.ShortHash(androidruntime.DexHash(dex))
 
 	t.Run("matching hash emits no warning", func(t *testing.T) {
-		root, appDir, hash := makeSyntheticNSGoTree(t, "class Main {}\n")
-		if err := os.WriteFile(filepath.Join(root, "internal", "platform", "android", "runtime", androidruntime.SourceHashFile), []byte(hash+"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		_, appDir, hash := makeSyntheticNSGoTree(t, "class Main {}\n")
 		jar := makeRuntimeJar(t, map[string]string{
 			"dev/oneo/nsgo/Main.class":        "bytecode",
 			androidruntime.JarSourceHashEntry: hash + "\n",
@@ -89,11 +86,8 @@ func TestAndroidRuntimeDriftDetection(t *testing.T) {
 	})
 
 	t.Run("drifted Java source emits warning naming both hashes", func(t *testing.T) {
-		root, appDir, currentHash := makeSyntheticNSGoTree(t, "class Main { int updated = 1; }\n")
+		_, appDir, currentHash := makeSyntheticNSGoTree(t, "class Main { int updated = 1; }\n")
 		staleHash := strings.Repeat("ab", 32)
-		if err := os.WriteFile(filepath.Join(root, "internal", "platform", "android", "runtime", androidruntime.SourceHashFile), []byte(staleHash+"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
 		jar := makeRuntimeJar(t, map[string]string{
 			"dev/oneo/nsgo/Main.class":        "bytecode",
 			androidruntime.JarSourceHashEntry: staleHash + "\n",

@@ -56,7 +56,7 @@ ui.ContextMenu{Trigger: fileRow, Children: []core.Node{
 
 ## 系统菜单
 
-`base.MenuButton` 从它的内容打开系统自己的菜单：iOS 上是 UIKit 的菜单，Android 上是弹出菜单，macOS、Windows 和 Linux 上是右键菜单，Web 上是 NSGo 画在页面上的菜单。它和 `desktop.PopupMenu` 一样接受 `core.MenuItem`，无论菜单朝哪边打开，都按给定顺序排列。菜单项的 `Icon` 在 macOS、Windows、Linux、iOS 以及 Android 10 及以上显示在文字旁；Web 的菜单不显示图标和快捷键。样式设了 `GlassEffect` 时，在 iOS 26 及以上，按钮的玻璃会连同内容一起变形成菜单，和系统按钮一样；内容（例如角标）超出按钮时除外。
+`base.MenuButton` 从它的内容打开系统自己的菜单：iOS 以及 tvOS 17.4 及以上是 UIKit 的菜单（tvOS 上由遥控器的选择键打开），Android 上是弹出菜单，HarmonyOS 上是 ArkUI 的菜单，macOS、Windows 和 Linux 上是右键菜单，Web 上和终端里是 NSGo 自己画的菜单。它和 `desktop.PopupMenu` 一样接受 `core.MenuItem`，无论菜单朝哪边打开，都按给定顺序排列。菜单项的 `Icon` 在 macOS、Windows、Linux、iOS 以及 Android 10 及以上显示在文字旁；Web 和 HarmonyOS 的菜单不显示图标、副标题和快捷键。其他目标打不开菜单：系统没有这种菜单的 watchOS、tvOS 17.0 至 17.3 和小程序。在这些目标上用 `ui.Menu`，它由 NSGo 绘制，每个目标都能用。样式设了 `GlassEffect` 时，在 iOS 26 及以上，按钮的玻璃会连同内容一起变形成菜单，和系统按钮一样；内容（例如角标）超出按钮时除外。
 
 ```go
 base.MenuButton{Label: "排序", Children: []core.Node{sortLabel}, Items: func() []core.MenuItem {

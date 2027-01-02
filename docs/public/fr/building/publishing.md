@@ -168,7 +168,7 @@ Le canal décide qui met à jour l'application. `-channel` remplace `updates.cha
 | `steam` | Steam | Steam s'en charge ([dépôts](stores.md#dépôts-steam)) |
 | `none` | Distributions Linux et réempaqueteurs | Rien |
 
-Ne téléversez jamais une compilation directe sur un store. Les publications directes écrivent aussi un cask Homebrew et un manifeste winget dans `dist/releases`. Une application installée par un store, Flatpak, Nix ou TestFlight lui laisse les mises à jour.
+Ne téléversez jamais une compilation directe sur un store. Les publications directes écrivent aussi un cask Homebrew et un manifeste winget dans `dist/releases`. Une application installée par un store, Flatpak, Nix, Scoop ou TestFlight lui laisse les mises à jour.
 
 ### Copies sous Linux
 
@@ -200,11 +200,12 @@ Sous Windows, une copie dans le dossier où l'installeur l'a installée lance l'
 
 | Copie | Par défaut |
 | --- | --- |
-| Installée par l'installeur | Lance l'installeur suivant |
+| Installée par l'installeur, lancé par l'utilisateur ou par winget | Lance l'installeur suivant |
 | L'exécutable portable, dans un dossier où l'utilisateur peut écrire | Se remplace lui-même et garde l'ancien sous `<name>.exe.old` jusqu'au prochain lancement |
 | L'une ou l'autre, dans un dossier où l'utilisateur ne peut pas écrire | Propose la page de la version |
+| Installée par Scoop ou un paquet MSIX, ou par winget comme paquet portable | Leur laisse les mises à jour |
 
-L'exécutable portable porte ses mentions de licence en lui-même, donc son paquet ne doit rien contenir d'autre : ni ressources, ni bibliothèques, ni commandes, ni `windows.command_line`. `updater.Origin` signale l'installeur par `Manager: "setup"` et une copie portable par `OriginPortable`, et la même `Policy` décide.
+L'exécutable portable porte ses mentions de licence en lui-même, donc son paquet ne doit rien contenir d'autre : ni ressources, ni bibliothèques, ni commandes, ni `windows.command_line`. `updater.Origin` signale l'installeur par `Manager: "setup"` et une copie portable par `OriginPortable`, et la même `Policy` décide. `Manager` vaut `"winget"` quand le manifeste écrit par NSGo a lancé l'installeur ou que winget a installé un paquet portable, et `"Scoop"` ou `"MSIX"` pour leurs copies. Sur macOS, l'application installée par un cask Homebrew est un `OriginBundle` avec `Manager: "Homebrew"`, qui se remplace lui-même comme tout autre, puisque le cask indique `auto_updates true`.
 
 ### Vérifier depuis l'application
 
@@ -238,7 +239,7 @@ updater.Find(cx, false, func(u updater.Update) {
 })
 ```
 
-- `true` pour `Find` vérifie comme les vérifications automatiques, déploiements progressifs compris.
+- `true` pour `Find` vérifie comme les vérifications automatiques, déploiements progressifs compris. Il trouve aussi une version que l’utilisateur a ignorée dans la fenêtre de NSGo : ne signalez pas `updater.Status(cx).Skipped`.
 - Les `Notes` de chaque version sont en Markdown dans la langue qu'affiche l'app, sinon celles par défaut. Les notes gardées dans un fichier à côté du manifeste ont un `Markdown` vide jusqu'à ce que `updater.LoadNotes(cx, r.Notes, func(markdown string, err error) {…})` les lise. Affichez-les avec `ui.TextView{Markdown: markdown}`.
 - `updater.Status(cx)` suit le téléchargement (`Phase`, `Loaded`, `Total`) jusqu’à ce que la mise à jour soit prête (`PhaseReady`).
 - `Install` installe tout de suite et redémarre. `InstallOnQuit` installe quand l’app quitte, sous Linux, Windows et macOS ; l’installeur d’Android demande à l’utilisateur, donc utilisez-y `Install`.

@@ -179,25 +179,32 @@ func endTestApps() {
 	testThread.apps = live
 }
 
+// destroyTestApp asks testThread to destroy w's root window (and with it every
+// window the app opened) without waiting for the app to finish ending.
+func destroyTestApp(w *window) {
+	if w == nil {
+		return
+	}
+	select {
+	case <-w.closed:
+	default:
+		w.post(func() {
+			if hwnd := w.hwnd; !w.destroyed && hwnd != 0 {
+				w.destroying = true
+				destroyWindowFn(hwnd)
+				if !w.destroyed {
+					w.onDestroy(hwnd)
+				}
+			}
+		})
+	}
+}
+
 // closeTestApp destroys the windows of a test's app, its root and with it
 // every window the app opened, and waits for the app to end, so no window of
 // a finished test stays behind the next test's.
 func closeTestApp(w *window, ended <-chan struct{}) {
-	if w != nil {
-		select {
-		case <-w.closed:
-		default:
-			w.post(func() {
-				if hwnd := w.hwnd; !w.destroyed && hwnd != 0 {
-					w.destroying = true
-					destroyWindowFn(hwnd)
-					if !w.destroyed {
-						w.onDestroy(hwnd)
-					}
-				}
-			})
-		}
-	}
+	destroyTestApp(w)
 	select {
 	case <-ended:
 	case <-time.After(10 * time.Second):

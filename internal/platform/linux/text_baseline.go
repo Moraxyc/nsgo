@@ -21,7 +21,7 @@ const pangoAnalysisIsEllipsis = 1 << 1
 //
 // Before 1.50 Pango keeps every run on its line's baseline, and its glyph items end before yOffset.
 func alignRuns(l uintptr, s *textSource) {
-	if pangoLayoutIterGetRunBaseline == nil {
+	if pangoLayoutIterGetRunBaseline == nil || (s != nil && s.style.WritingMode.IsVertical()) {
 		return
 	}
 	want := func(gi *pangoGlyphItem) int32 {

@@ -19,7 +19,7 @@ func TestTypeKeepsTheTextGivenMultiline(t *testing.T) { checkTypedText(t, true) 
 
 // checkTypedText checks that Type leaves in a field the text it was given, whatever the software keyboard does to a user's: it corrects, capitalizes, and makes smart quotes and dashes and a period of two spaces, and put another word in place of many, as the keys of a test have no place on it. The field keeps its own traits, and the keyboard takes them again as the field takes the focus.
 func checkTypedText(t *testing.T, multiline bool) {
-	if onTV() {
+	if OnTVForTest() {
 		t.Skip("the iPhone and iPad software keyboard")
 	}
 	steps := []struct {

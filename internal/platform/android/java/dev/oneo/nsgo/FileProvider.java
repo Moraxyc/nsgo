@@ -6,6 +6,8 @@ import android.content.Context;
 import android.database.Cursor;
 import android.database.MatrixCursor;
 import android.net.Uri;
+import android.os.CancellationSignal;
+import android.os.OperationCanceledException;
 import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
 import java.io.File;
@@ -16,7 +18,7 @@ import java.util.List;
 /**
  * Serves the app's files to the apps it hands them to: the image it put
  * on the clipboard, a file it opens in another app and the files it
- * shares; and lets the camera app write the photo it takes into the
+ * shares or drags out (FileDrag); and lets the camera app write the photo it takes into the
  * file of the cache's nsgo-camera made for it. The manifest declares it unexported with grantUriPermissions,
  * so only an app granted a URI reads its file, and names its authority
  * after the app's package.
@@ -61,6 +63,30 @@ public final class FileProvider extends ContentProvider {
         return true;
     }
 
+    /** The URI of a file a drag carries out of the app; the app writes the file key names, null for none, once it is opened (FileDrag.load). */
+    static Uri dragged(Context context, File file, String name, String mime, String key) throws IOException {
+        Uri uri = uri(context, file, name, mime);
+        return key == null ? uri : uri.buildUpon().appendQueryParameter(DRAG, key).build();
+    }
+
+    /** The parameter of a URI that names its file to FileDrag. */
+    private static final String DRAG = "drag";
+
+    /** Waits for the app to have written the file uri names, where a drag carries it that the app writes as it is read. */
+    private static void load(Uri uri, CancellationSignal signal) throws FileNotFoundException {
+        FileDrag.Load load = FileDrag.load(uri.getQueryParameter(DRAG));
+        if (load == null) return;
+        if (signal != null) signal.setOnCancelListener(load::cancel);
+        try {
+            load.await();
+        } catch (IOException e) {
+            if (load.cancelled()) throw new OperationCanceledException();
+            throw new FileNotFoundException(uri + ": " + e.getMessage());
+        } finally {
+            if (signal != null) signal.setOnCancelListener(null);
+        }
+    }
+
     /** The file uri names, which must still be under its root. */
     private File file(Uri uri) throws FileNotFoundException {
         List<String> segments = uri.getPathSegments();
@@ -80,6 +106,12 @@ public final class FileProvider extends ContentProvider {
 
     @Override
     public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
+        return openFile(uri, mode, null);
+    }
+
+    @Override
+    public ParcelFileDescriptor openFile(Uri uri, String mode, CancellationSignal signal) throws FileNotFoundException {
+        load(uri, signal);
         File f = file(uri);
         if (mode.contains("w")) {
             if (!photo(f)) throw new FileNotFoundException(uri + " is not writable");
@@ -107,11 +139,14 @@ public final class FileProvider extends ContentProvider {
 
     @Override
     public Cursor query(Uri uri, String[] projection, String selection, String[] args, String order) {
-        File f;
-        try {
-            f = file(uri);
-        } catch (FileNotFoundException e) {
-            return null;
+        // The size of a file the app is yet to write is unknown.
+        File f = null;
+        if (uri.getQueryParameter(DRAG) == null) {
+            try {
+                f = file(uri);
+            } catch (FileNotFoundException e) {
+                return null;
+            }
         }
         if (projection == null) projection = new String[] {OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE};
         // Only the columns asked for that the provider knows, as apps
@@ -125,7 +160,7 @@ public final class FileProvider extends ContentProvider {
                 row[n++] = uri.getLastPathSegment();
             } else if (OpenableColumns.SIZE.equals(c)) {
                 columns[n] = c;
-                row[n++] = f.length();
+                row[n++] = f == null ? null : f.length();
             }
         }
         MatrixCursor cursor = new MatrixCursor(java.util.Arrays.copyOf(columns, n), 1);

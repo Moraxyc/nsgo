@@ -56,7 +56,7 @@ view := terminal.View{
 
 ## Fare ve menüler
 
-- Fareyi isteyen programlar tıklamaları ve sürüklemeleri alır; Shift yine seçim yapar. false döndüren bir `MouseReporting` fareyi seçim için tutar.
+- Fareyi isteyen programlar tıklamaları ve sürüklemeleri alır; Program Shift'i istemedikçe Shift yine seçim yapar; bunu `MouseShiftCapture` değiştirir. false döndüren bir `MouseReporting` fareyi seçim için tutar.
 - `ReadOnly: true` programın çıktısını gösterir ama ona tuşları, yapıştırmaları, fareyi ve odağı göndermez; seçme, kopyalama, arama ve kaydırma çalışmaya devam eder.
 - Sağ tıklama Kopyala, Yapıştır, Tümünü Seç ve Temizle'yi açar. `RightClickAction` bunu değiştirir.
 - Programlar Kitty protokolüyle görsel gösterebilir; `Options.ImageLimit` belleklerini sınırlar.

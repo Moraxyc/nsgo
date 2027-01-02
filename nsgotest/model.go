@@ -106,6 +106,7 @@ type View struct {
 	// held is a value the app set meanwhile, applied when it ends.
 	Composing string
 	held      *driver.MountItem
+	history   core.EditAction
 	// inText is where the text holds what is composed, in UTF-16 units, empty when it does not (InlineComposition).
 	inText  driver.TextRange
 	heldSel *driver.MountItem // an ItemSelection
@@ -1030,6 +1031,7 @@ func (a *App) apply(b *driver.MountBatch) {
 			v.textLayout, v.textBox = it.Text.Layout, it.Text.Content
 		case driver.ItemInput:
 			next := inputConfig(*it.Input())
+			v.history = it.Input().DocumentHistory()
 			if a.target == nil && v.Focused && v.Composing != "" && !v.Input.Disabled && !v.Input.Readonly && (next.Disabled || next.Readonly) {
 				a.commitComposingOnEnd(v)
 			}
@@ -1420,6 +1422,8 @@ func (a *App) apply(b *driver.MountBatch) {
 			a.signInMiniProgram(it)
 		case driver.ItemSignInWithApple:
 			a.signInWithApple(&it)
+		case driver.ItemSignInWithGoogle:
+			a.signInWithGoogle(&it)
 		case driver.ItemAppleCredentialState:
 			state := cmp.Or(a.AppleCredentialStates[it.Value], core.AppleCredentialNotFound)
 			a.post(driver.Event{Kind: driver.EventSignInWithApple, Count: it.Count, Index: int(state)})
@@ -1645,6 +1649,8 @@ func (a *App) apply(b *driver.MountBatch) {
 		case driver.ItemIdleTime:
 			d, ok := a.idleTime()
 			a.post(driver.Event{Kind: driver.EventIdleTime, Count: it.Count, Duration: d, Finished: ok})
+		case driver.ItemWatchIdle:
+			a.watchIdle(it.Count, it.On, it.Time)
 		case driver.ItemSetLaunchAtLogin:
 			// Nothing answers it: the app asks afterwards.
 			a.answerer(it.Count)
@@ -2172,6 +2178,36 @@ func (a *App) signInWithApple(it *driver.MountItem) {
 	a.post(ev)
 }
 
+// signInWithGoogle records an ItemSignInWithGoogle and answers it as GoogleSignIn says, cancelled without it.
+func (a *App) signInWithGoogle(it *driver.MountItem) {
+	req := it.GoogleSignIn()
+	r := GoogleSignInRequest{
+		ServerClientID:             req.ServerClientID,
+		Nonce:                      req.Nonce,
+		FilterByAuthorizedAccounts: req.FilterByAuthorizedAccounts,
+		AutoSelectEnabled:          req.AutoSelectEnabled,
+		HostedDomainFilter:         req.HostedDomainFilter,
+	}
+	a.GoogleSignIns = append(a.GoogleSignIns, r)
+	ans := &driver.GoogleSignInAnswer{Error: driver.GoogleSignInCancelled}
+	if a.GoogleSignIn != nil {
+		c, err := a.GoogleSignIn(r)
+		var code core.GoogleSignInError
+		switch {
+		case err == nil:
+			cred := driver.GoogleCredential(c)
+			ans = &driver.GoogleSignInAnswer{Credential: &cred}
+		case errors.As(err, &code):
+			msg := strings.TrimPrefix(err.Error(), code.Error())
+			msg = strings.TrimPrefix(msg, ": ")
+			ans = &driver.GoogleSignInAnswer{Error: string(code), Message: msg}
+		default:
+			ans = &driver.GoogleSignInAnswer{Error: driver.GoogleSignInFailed, Message: err.Error()}
+		}
+	}
+	a.post(driver.Event{Kind: driver.EventSignInWithGoogle, Count: it.Count, Data: ans})
+}
+
 // webCookies answers an ItemWebCookies as a platform with a web view cookie store does: it sets cookies in WebCookies (or WebDataStores[r.DataStore]), lists those of them the filter picks and that have not expired at the clock's wall time, clears the store, or deletes a named store.
 func (a *App) webCookies(id uint32, r *driver.WebCookiesRequest) {
 	if (r.DataStore != "" || r.Op == driver.WebCookiesDelete) &&
@@ -2366,7 +2402,13 @@ func (a *App) CloseGuide() {
 
 // takeNotification shows d, or keeps it pending for its At, replacing the one of its ID, shown or pending.
 func (a *App) takeNotification(d driver.Notification) {
-	n := core.Notification{ID: d.ID, Title: d.Title, Body: d.Body, Icon: driver.CloneImageSource(d.Icon), Image: driver.CloneImageSource(d.Image), Silent: d.Silent, Sound: core.NotificationSound(d.Sound), At: d.At, Repeat: core.NotificationRepeat(d.Repeat)}
+	n := core.Notification{ID: d.ID, Title: d.Title, Body: d.Body, Channel: core.NotificationChannel(d.Channel), Icon: driver.CloneImageSource(d.Icon), Image: driver.CloneImageSource(d.Image), Silent: d.Silent, Sound: core.NotificationSound(d.Sound), At: d.At, Repeat: core.NotificationRepeat(d.Repeat)}
+	if c := d.Conversation; c != nil {
+		n.Conversation = &core.NotificationConversation{User: c.User, Title: c.Title, GroupID: c.GroupID, GroupTitle: c.GroupTitle}
+		for _, m := range c.Messages {
+			n.Conversation.Messages = append(n.Conversation.Messages, core.NotificationMessage(m))
+		}
+	}
 	for _, action := range d.Actions {
 		n.Actions = append(n.Actions, core.NotificationAction(action))
 	}
@@ -2650,8 +2692,8 @@ func (a *App) insertText(v *View, text string) {
 
 // inputEdits is the edit actions field v can take, as its EventContextMenu
 // reports them headless: Cut and Copy with a selection, Paste with text on
-// the test's clipboard and Select All with text. Headless fields keep no
-// history to undo.
+// the test's clipboard and Select All with text. Only a custom editor
+// supplies a history in headless mode.
 func (a *App) inputEdits(v *View) core.EditAction {
 	var acts core.EditAction
 	editable := !v.Input.Readonly && !v.Input.Disabled
@@ -2664,6 +2706,9 @@ func (a *App) inputEdits(v *View) core.EditAction {
 	if editable && a.Clipboard != "" {
 		acts |= core.EditPaste
 	}
+	if v.Focused {
+		acts |= v.history
+	}
 	if v.Text != "" {
 		acts |= core.EditSelectAll
 	}
@@ -2672,8 +2717,7 @@ func (a *App) inputEdits(v *View) core.EditAction {
 
 // editCommand is ItemEditCommand in headless mode: Cut and Copy move the
 // selection to the test's clipboard, Paste reports it as the user's paste
-// would, Select All selects the text; Undo and Redo do nothing, as
-// headless fields keep no history.
+// would, Select All selects the text and a document handles Undo and Redo.
 func (a *App) editCommand(v *View, act core.EditAction) {
 	if v == nil || v.Kind != KindInput || a.inputEdits(v)&act == 0 {
 		return
@@ -2681,6 +2725,8 @@ func (a *App) editCommand(v *View, act core.EditAction) {
 	r := v.Selection
 	start, end := driver.UTF16Offset(v.Text, min(r.Start, r.End)), driver.UTF16Offset(v.Text, max(r.Start, r.End))
 	switch act {
+	case core.EditUndo, core.EditRedo:
+		a.post(driver.Event{Kind: driver.EventEditAction, ID: v.ID, Count: uint32(act)})
 	case core.EditCut, core.EditCopy:
 		a.Clipboard = v.Text[start:end]
 		a.ClipboardChangeCount++

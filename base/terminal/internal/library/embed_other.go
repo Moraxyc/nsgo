@@ -2,8 +2,12 @@
 
 package library
 
+import "embed"
+
 // name is the library's file name beside the executable; embedded is
 // empty where no build is embedded, iOS's being in its app.
 const name = ""
 
-var embedded []byte
+const prefetched = false
+
+var embedded embed.FS

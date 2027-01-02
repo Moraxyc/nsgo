@@ -42,6 +42,8 @@ type area struct {
 	targets []*target
 	// stop ends the frames that scroll what the pointer rests near the edge of, nil while nothing scrolls.
 	stop func()
+	// stopPresentation ends native presentation geometry observation once the active drag finishes.
+	stopPresentation func()
 }
 
 type session struct {
@@ -92,12 +94,24 @@ func (a *area) begin(s *source, at core.Point) {
 	drag := &session{source: s, data: data}
 	a.point.Set(at)
 	a.current.Set(drag)
+	a.watchPresentation()
 	if s.p.OnStart != nil {
 		s.cx.Run(func() { s.p.OnStart(data) })
 	}
 	if a.current.GetUntracked() == drag {
 		a.move(at)
 	}
+}
+
+func (a *area) watchPresentation() {
+	if a.stopPresentation != nil {
+		return
+	}
+	a.stopPresentation = a.cx.WatchPresentation(func() {
+		if a.current.GetUntracked() != nil {
+			a.track(a.point.GetUntracked())
+		}
+	})
 }
 
 func (a *area) pick(s *session, at core.Point) (*target, core.Point) {
@@ -203,6 +217,10 @@ func (a *area) finish(drop bool) {
 		if a.current.GetUntracked() != s {
 			return
 		}
+	}
+	if a.stopPresentation != nil {
+		a.stopPresentation()
+		a.stopPresentation = nil
 	}
 	a.current.Set(nil)
 	result := Result{Data: s.data}

@@ -1,6 +1,5 @@
 package dev.oneo.nsgo;
 
-import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -12,13 +11,12 @@ import android.speech.SpeechRecognizer;
 import android.util.Log;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.function.Consumer;
 
 /**
- * Recognizing speech through Android's SpeechRecognizer, as core's StartSpeech: one session in the process at a time, a new one aborting the one before. Requests RECORD_AUDIO from the activity when declared in the manifest and not yet granted; without RECORD_AUDIO in the manifest a session ends not-allowed. Its state is the main thread's.
+ * Recognizing speech through Android's SpeechRecognizer, as core's StartSpeech: one session per engine at a time, a new one aborting the one before. Works with only the application context once RECORD_AUDIO is granted; requests RECORD_AUDIO through Host.askPermission when declared in the manifest and not yet granted, ending not-allowed without an activity or without RECORD_AUDIO in the manifest. Its state is the main thread's.
  */
 final class Speech {
-    private Speech() {}
-
     static final int PERMISSION_REQUEST = 0x6e7f;
     static final String PERMISSION = "android.permission.RECORD_AUDIO";
 
@@ -27,10 +25,18 @@ final class Speech {
     // What EVENT_SPEECH reports, as driver.SpeechPhase.
     static final int STARTED = 0, RESULT = 1, ENDED = 2;
 
-    private static Session current;
+    interface Host {
+        Context context();
+        /** Asks the user for RECORD_AUDIO; returns false without a usable activity. */
+        boolean askPermission(Consumer<Boolean> answered);
+        void answer(int surface, long count, int phase, String text, boolean finalResult, String error);
+    }
+
+    private final Host host;
+    private Session current;
 
     private static final class Session {
-        final NsgoView view;
+        final int surface;
         final long count;
         final String lang;
         final boolean interim;
@@ -40,12 +46,16 @@ final class Speech {
         boolean waitingPermission;
         boolean done;
 
-        Session(NsgoView view, long count, String lang, boolean interim) {
-            this.view = view;
+        Session(int surface, long count, String lang, boolean interim) {
+            this.surface = surface;
             this.count = count;
             this.lang = lang == null ? "" : lang;
             this.interim = interim;
         }
+    }
+
+    Speech(Host host) {
+        this.host = host;
     }
 
     /**
@@ -71,14 +81,14 @@ final class Speech {
         }
     }
 
-    /** Carries out ITEM_SPEECH count of view, on the main thread. */
-    static void handle(NsgoView view, long count, int command, String lang, boolean interim) {
+    /** Carries out ITEM_SPEECH count of surface, on the main thread. */
+    void handle(int surface, long count, int command, String lang, boolean interim) {
         switch (command) {
             case START: {
                 if (current != null) teardown(current);
-                Session s = new Session(view, count, lang, interim);
+                Session s = new Session(surface, count, lang, interim);
                 current = s;
-                Context ctx = view.getContext();
+                Context ctx = host.context();
                 if (!available(ctx)) {
                     finish(s, "unavailable");
                     return;
@@ -89,13 +99,20 @@ final class Speech {
                     return;
                 }
                 if (ctx.checkSelfPermission(PERMISSION) != PackageManager.PERMISSION_GRANTED) {
-                    Activity activity = view.activity();
-                    if (activity == null) {
-                        finish(s, "not-allowed");
-                        return;
-                    }
                     s.waitingPermission = true;
-                    activity.requestPermissions(new String[] {PERMISSION}, PERMISSION_REQUEST);
+                    boolean asked = host.askPermission(answered -> {
+                        if (s.done || current != s) return;
+                        s.waitingPermission = false;
+                        if (!answered || ctx.checkSelfPermission(PERMISSION) != PackageManager.PERMISSION_GRANTED) {
+                            finish(s, "not-allowed");
+                            return;
+                        }
+                        begin(s);
+                    });
+                    if (!asked) {
+                        s.waitingPermission = false;
+                        finish(s, "not-allowed");
+                    }
                     return;
                 }
                 begin(s);
@@ -103,7 +120,7 @@ final class Speech {
             }
             case STOP: {
                 Session s = current;
-                if (s == null || s.view != view || s.count != count || s.done) return;
+                if (s == null || s.surface != surface || s.count != count || s.done) return;
                 if (s.waitingPermission || s.recognizer == null) {
                     finish(s, "");
                     return;
@@ -117,7 +134,7 @@ final class Speech {
             }
             case ABORT: {
                 Session s = current;
-                if (s != null && s.view == view && s.count == count) {
+                if (s != null && s.surface == surface && s.count == count) {
                     teardown(s);
                 }
                 break;
@@ -125,28 +142,16 @@ final class Speech {
         }
     }
 
-    /** Hears the activity's RECORD_AUDIO permission prompt answer for speech recognition. */
-    static void permissionResult(NsgoView view, boolean granted) {
-        Session s = current;
-        if (s == null || s.view != view || !s.waitingPermission || s.done) return;
-        s.waitingPermission = false;
-        if (!granted) {
-            finish(s, "not-allowed");
-            return;
-        }
-        begin(s);
-    }
-
-    /** Tears down any active session owned by view when the view stops or detaches. */
-    static void releaseView(NsgoView view) {
-        if (current != null && current.view == view) {
+    /** Tears down any active session when the engine ends. */
+    void close() {
+        if (current != null) {
             teardown(current);
         }
     }
 
-    private static void begin(Session s) {
+    private void begin(Session s) {
         if (s.done || current != s) return;
-        Context ctx = s.view.getContext();
+        Context ctx = host.context();
         SpeechRecognizer recognizer = createRecognizer(ctx);
         if (recognizer == null) {
             finish(s, "unavailable");
@@ -178,10 +183,10 @@ final class Speech {
                 String text = bestResult(results);
                 if (!text.isEmpty()) {
                     s.text = text;
-                    s.view.answerSpeech(s.count, RESULT, text, true, "");
+                    host.answer(s.surface, s.count, RESULT, text, true, "");
                     finish(s, "");
                 } else if (!s.text.isEmpty()) {
-                    s.view.answerSpeech(s.count, RESULT, s.text, true, "");
+                    host.answer(s.surface, s.count, RESULT, s.text, true, "");
                     finish(s, "");
                 } else {
                     finish(s, "no-speech");
@@ -193,7 +198,7 @@ final class Speech {
                 String text = bestResult(partialResults);
                 if (text.isEmpty()) return;
                 s.text = text;
-                s.view.answerSpeech(s.count, RESULT, text, false, "");
+                host.answer(s.surface, s.count, RESULT, text, false, "");
             }
 
             @Override public void onEvent(int eventType, Bundle params) {}
@@ -227,20 +232,20 @@ final class Speech {
         return null;
     }
 
-    private static void markStarted(Session s) {
+    private void markStarted(Session s) {
         if (s.done || current != s || s.started) return;
         s.started = true;
-        s.view.answerSpeech(s.count, STARTED, "", false, "");
+        host.answer(s.surface, s.count, STARTED, "", false, "");
     }
 
-    private static void finish(Session s, String error) {
+    private void finish(Session s, String error) {
         if (s.done) return;
         String text = s.text;
         teardown(s);
-        s.view.answerSpeech(s.count, ENDED, text, false, error);
+        host.answer(s.surface, s.count, ENDED, text, false, error);
     }
 
-    private static void teardown(Session s) {
+    private void teardown(Session s) {
         s.done = true;
         s.waitingPermission = false;
         if (current == s) current = null;

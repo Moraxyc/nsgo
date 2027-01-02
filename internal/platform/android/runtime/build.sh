@@ -1,8 +1,8 @@
 #!/bin/sh
-# Rebuilds classes.dex, classes.jar and source.sha256 from the Java runtime in ../java after changing it: the dex goes in apps' APKs, the jar in the libraries nsgo build -embed makes for host apps, and source.sha256 (also embedded in classes.jar at META-INF/nsgo-runtime.sha256) records the canonical SHA-256 of the Java sources so nsgo dev/build can detect drift between releases.
+# Rebuilds classes.dex and classes.jar from the Java runtime in ../java: the dex goes in apps' APKs, the jar in the libraries nsgo build -embed makes for host apps. The jar's META-INF/nsgo-runtime.sha256 records the canonical SHA-256 of the Java sources, so nsgo takes these files only while they match the Java.
 #
-# These are the artifacts NSGo cannot build with Go, so they are committed, but never by a pull request that changes ../java or the runtime's build inputs. `go run ./tools/changelog release X.Y.Z` rebuilds them when those changed since the last rebuild, by dispatching .github/workflows/android-runtime.yml, which runs this script on main's tip, and puts them in the release's changelog pull request; between releases, or for a release made with -no-runtime, a maintainer runs it on main and commits them in a bot/android-runtime pull request.
-# It needs a JDK 17+ (CI and the committed files use 21) and a recent d8: the SDK's cmdline-tools, or build-tools 36+. Set ANDROID_HOME to the SDK that holds them.
+# These are the artifacts NSGo cannot build with Go, so nsgo downloads the ones prebuilt.txt pins. Git ignores what this script writes. `go run ./tools/changelog release X.Y.Z` publishes and pins a new build when the Java or this script changed since the last one, by dispatching .github/workflows/android-runtime.yml, which runs this script on main's tip. Without that workflow, run this script on main's tip, then `go run ./tools/changelog publish-runtime`, and merge prebuilt.txt in a bot/android-runtime pull request.
+# It needs a JDK 17+ (CI and the published files use 21) and a recent d8: the SDK's cmdline-tools, or build-tools 36+. Set ANDROID_HOME to the SDK that holds them.
 set -eu
 
 dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -84,5 +84,4 @@ printf '%s\n' "$source_hash" > "$tmp/classes/META-INF/nsgo-runtime.sha256"
 (cd "$tmp/classes" && find . -type f | LC_ALL=C sort > ../list && \
 	touch -t 200001010000.00 $(cat ../list) && \
 	jar --create --file "$dir/classes.jar" --no-manifest --date=2000-01-01T00:00:02Z @../list)
-printf '%s\n' "$source_hash" > "$dir/source.sha256"
-echo "wrote $dir/classes.dex, $dir/classes.jar and $dir/source.sha256 ($source_hash)"
+echo "wrote $dir/classes.dex and $dir/classes.jar ($source_hash)"

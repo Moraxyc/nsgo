@@ -57,10 +57,13 @@ Rows are recycled: read `r.Index()` inside functions such as `ContentFunc`, not 
 - `Header`, `Footer`, `Empty` and `Separator` fill around and between rows.
 - `NumColumns` makes a grid; `Horizontal` scrolls across.
 - `StickyHeaderIndices` pins rows, such as section headers.
+- `StickySpans` lays one `StickyAccessory` over each range of rows in a single-column list that is not inverted, such as a sender's avatar beside their messages. What it holds with `Position: core.Sticky` stays pinned across the whole range.
 - `OnLoadMore` runs near the end, for loading the next page.
 - `OnPrefetch` reports item ranges up to 6 rows past the render window in the direction of travel so you can warm images or data ahead of rendering.
 - `OnContentSizeChange` reports committed measured content-size changes without requiring a scroll event.
 - `Alignment: core.ListAlignEnd` starts at the end and follows new rows, as a chat does.
+- `FollowEnd` returns false to pause end-following, such as while the list shows an older part of a chat.
+- `Ref.ListItemRange` gives a row's start and size in the content, estimated while the row is unmeasured.
 - `AnimateFollowEnd` animates large follow-end jumps (at least a quarter of the viewport) on non-inverted lists while keeping small increments immediate, retargeting mid-flight growth, cancelling on drag, and falling back to immediate following under reduced motion.
 - `Ref.ScrollToIndex` scrolls to a row; `Ref.RevealIndex` scrolls the least distance to show a row whole, or its start when taller than the list.
 - `RowType` pools spare cells by a comparable row kind (read inside `Row` via `r.Type()`), so lists with mixed row shapes recycle each kind without `Dynamic` rebuilding native views.

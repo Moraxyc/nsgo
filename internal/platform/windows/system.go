@@ -21,6 +21,7 @@ import (
 	"golang.org/x/image/bmp"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
+	"github.com/nsgo-dev/nsgo/internal/logging"
 	"github.com/nsgo-dev/nsgo/internal/platform/picked"
 )
 
@@ -29,16 +30,13 @@ import (
 // window's frame and level, and the menu bar that hides.
 
 var (
-	comdlg32             = syscall.NewLazyDLL("comdlg32.dll")
-	uxtheme              = syscall.NewLazyDLL("uxtheme.dll")
-	getOpenFileNameW     = comdlg32.NewProc("GetOpenFileNameW")
-	commDlgExtendedError = comdlg32.NewProc("CommDlgExtendedError")
-	shellExecuteExW      = shell32.NewProc("ShellExecuteExW")
-	isIconic             = user32.NewProc("IsIconic")
-	setForegroundWindow  = user32.NewProc("SetForegroundWindow")
-	bringWindowToTop     = user32.NewProc("BringWindowToTop")
-	getWindowRect        = user32.NewProc("GetWindowRect")
-	endMenu              = user32.NewProc("EndMenu")
+	uxtheme             = syscall.NewLazyDLL("uxtheme.dll")
+	shellExecuteExW     = shell32.NewProc("ShellExecuteExW")
+	isIconic            = user32.NewProc("IsIconic")
+	setForegroundWindow = user32.NewProc("SetForegroundWindow")
+	bringWindowToTop    = user32.NewProc("BringWindowToTop")
+	getWindowRect       = user32.NewProc("GetWindowRect")
+	endMenu             = user32.NewProc("EndMenu")
 )
 
 const (
@@ -47,12 +45,6 @@ const (
 	hwndBottom    = 1
 	hwndTopmost   = ^uintptr(0) // -1
 	hwndNoTopmost = ^uintptr(1) // -2
-
-	ofnAllowMultiSelect = 0x00000200
-	ofnPathMustExist    = 0x00000800
-	ofnFileMustExist    = 0x00001000
-	ofnExplorer         = 0x00080000
-	ofnNoChangeDir      = 0x00000008
 
 	wmDialog       = 0x8000 + 5 // an open or save dialog waits
 	wmPopup        = 0x8000 + 6 // a context menu waits
@@ -421,50 +413,30 @@ func (w *window) trashFile(f driver.SharedFile, id uint32) {
 	w.engine.Dispatch(ev)
 }
 
-// openFileName is OPENFILENAMEW.
-type openFileName struct {
-	StructSize    uint32
-	Owner         uintptr
-	Instance      uintptr
-	Filter        *uint16
-	CustomFilter  *uint16
-	MaxCustFilter uint32
-	FilterIndex   uint32
-	File          *uint16
-	MaxFile       uint32
-	FileTitle     *uint16
-	MaxFileTitle  uint32
-	InitialDir    *uint16
-	Title         *uint16
-	Flags         uint32
-	FileOffset    uint16
-	FileExtension uint16
-	DefExt        *uint16
-	CustData      uintptr
-	Hook          uintptr
-	TemplateName  *uint16
-	Reserved      uintptr
-	ReservedDW    uint32
-	FlagsEx       uint32
-}
-
 // pickImages queues a pick: the open dialog's modal loop must not run in
 // the batch's. The images chosen are read as they are on a goroutine.
 func (w *window) pickImages(r driver.PickRequest, id uint32) {
 	if t := w.opts.test; t != nil && t.options.PickImages != nil {
 		t.options.PickImages(r, func(files []driver.PickedFile) {
-			w.engine.Dispatch(driver.Event{Kind: driver.EventPick, Count: id, Data: driver.FinishPick(r, files, nil)})
+			w.engine.Dispatch(driver.ImagesResult(id, r, files, len(files)))
 		})
 		return
 	}
 	w.queueDialog(func() {
-		paths, _ := w.openDialog("Images", r.DialogExtensions(), r.Limit)
+		offered := driver.FilesRequest{Limit: r.Limit, TypesName: "Images"}
+		for _, ext := range r.DialogExtensions() {
+			offered.Types = append(offered.Types, "."+ext)
+		}
+		paths, err := w.fileDialog(offered)
 		if !w.modalAlive() {
 			return
 		}
+		if err != nil {
+			logging.Errorf("windows: pick images: %v", err) // PickImages tells the app no error
+		}
 		eng := w.engine
 		go func() {
-			ev := driver.Event{Kind: driver.EventPick, Count: id, Data: picked.ReadFiles(r, paths)}
+			ev := driver.Event{Kind: driver.EventPick, Count: id, Data: picked.ReadFiles(r, paths), Index: len(paths)}
 			if !w.isClosed() && eng != nil {
 				eng.Dispatch(ev)
 			}
@@ -793,61 +765,6 @@ func (w *window) showDialog() {
 	modalDialogs.pruneIfEmpty(tid, q)
 }
 
-// dialogError is what CommDlgExtendedError says failed in a dialog that
-// returned false, nil when the user cancelled it.
-func dialogError() error {
-	code, _, _ := commDlgExtendedError.Call()
-	if code == 0 {
-		return nil
-	}
-	return fmt.Errorf("common dialog error %#x", code)
-}
-
-// openDialog returns the paths of the files chosen in Windows' open
-// dialog, at most limit, offering those of exts under name, or every
-// file for none; none when it was cancelled.
-func (w *window) openDialog(name string, exts []string, limit int) ([]string, error) {
-	filter := openDialogFilter(name, exts)
-	buf := make([]uint16, 64<<10)
-	ofn := openFileName{Owner: w.owner(), Filter: &filter[0], File: &buf[0], MaxFile: uint32(len(buf)),
-		Flags: ofnExplorer | ofnFileMustExist | ofnPathMustExist | ofnNoChangeDir}
-	if limit > 1 {
-		ofn.Flags |= ofnAllowMultiSelect
-	}
-	ofn.StructSize = uint32(unsafe.Sizeof(ofn))
-	if ok, _, _ := getOpenFileNameW.Call(uintptr(unsafe.Pointer(&ofn))); ok == 0 {
-		if !w.modalAlive() {
-			return nil, nil
-		}
-		return nil, dialogError()
-	}
-	if !w.modalAlive() {
-		return nil, nil
-	}
-	// One path, or the directory then each name, NUL-separated.
-	var parts []string
-	for start, i := 0, 0; i < len(buf); i++ {
-		if buf[i] == 0 {
-			if i == start {
-				break
-			}
-			parts = append(parts, syscall.UTF16ToString(buf[start:i]))
-			start = i + 1
-		}
-	}
-	if len(parts) <= 1 {
-		return parts, nil
-	}
-	dir := parts[0]
-	paths := make([]string, 0, len(parts)-1)
-	for _, name := range parts[1:] {
-		if len(paths) < max(limit, 1) {
-			paths = append(paths, dir+`\`+name)
-		}
-	}
-	return paths, nil
-}
-
 var (
 	clsidFileOpenDialog = parseGUID("DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7")
 	iidFileOpenDialog   = parseGUID("D57C7288-D4AD-4768-BE02-9D969532D960")
@@ -1009,7 +926,7 @@ type comFilterSpec struct {
 	pattern *uint16
 }
 
-// fileDialog returns the paths of the files chosen in Windows' open dialog (IFileOpenDialog), at most r.Limit, with r's title, button label, type menu and starting folder; none when it was cancelled.
+// fileDialog returns the paths of the files chosen in Windows' open dialog (IFileOpenDialog), several unless r.Limit is 1, with r's title, button label, type menu and starting folder; none when it was cancelled.
 func (w *window) fileDialog(r driver.FilesRequest) ([]string, error) {
 	if err := initCOM(); err != nil {
 		return nil, err
@@ -1023,7 +940,7 @@ func (w *window) fileDialog(r driver.FilesRequest) ([]string, error) {
 	var options uint32
 	dialog.call(fileDialogGetOptions, uintptr(unsafe.Pointer(&options)))
 	options |= fosForceFileSystem | fosPathMustExist | fosNoChangeDir
-	if r.Limit > 1 {
+	if driver.PicksSeveral(r.Limit) {
 		options |= fosAllowMultiSelect
 	}
 	if hr := dialog.call(fileDialogSetOptions, uintptr(options)); failed(hr) {
@@ -1051,7 +968,7 @@ func (w *window) fileDialog(r driver.FilesRequest) ([]string, error) {
 	if failed(hr) {
 		return nil, hresultError("file dialog", hr)
 	}
-	if r.Limit <= 1 {
+	if !driver.PicksSeveral(r.Limit) {
 		var item *comObject
 		if hr := dialog.call(fileDialogGetResult, uintptr(unsafe.Pointer(&item))); failed(hr) || item == nil {
 			return nil, hresultError("no file chosen", hr)
@@ -1063,7 +980,7 @@ func (w *window) fileDialog(r driver.FilesRequest) ([]string, error) {
 		}
 		return []string{path}, nil
 	}
-	return dialogResults(dialog, r.Limit)
+	return dialogResults(dialog)
 }
 
 // fileFilter is the one entry of the file dialog's type menu: r's extensions under TypesName, else "Files", or every file under TypesName, else "All files", when a type has no extensions.
@@ -1124,8 +1041,8 @@ func shellItemPath(item *comObject) (string, error) {
 	return takeString(path), nil
 }
 
-// dialogResults are the paths of the items chosen in a multiple-selection dialog, at most limit.
-func dialogResults(dialog *comObject, limit int) ([]string, error) {
+// dialogResults are the paths of the items chosen in a multiple-selection dialog.
+func dialogResults(dialog *comObject) ([]string, error) {
 	var items *comObject
 	if hr := dialog.call(fileDialogGetResults, uintptr(unsafe.Pointer(&items))); failed(hr) || items == nil {
 		return nil, hresultError("no files chosen", hr)
@@ -1133,11 +1050,11 @@ func dialogResults(dialog *comObject, limit int) ([]string, error) {
 	defer items.release()
 	var n uint32
 	items.call(itemArrayGetCount, uintptr(unsafe.Pointer(&n)))
-	paths := make([]string, 0, min(int(n), max(limit, 1)))
-	for i := uint32(0); i < n && len(paths) < max(limit, 1); i++ {
+	paths := make([]string, 0, n)
+	for i := range n {
 		var item *comObject
-		if failed(items.call(itemArrayGetItemAt, uintptr(i), uintptr(unsafe.Pointer(&item)))) || item == nil {
-			continue
+		if hr := items.call(itemArrayGetItemAt, uintptr(i), uintptr(unsafe.Pointer(&item))); failed(hr) || item == nil {
+			return nil, hresultError("file chosen", hr)
 		}
 		path, err := shellItemPath(item)
 		item.release()
@@ -1149,7 +1066,7 @@ func dialogResults(dialog *comObject, limit int) ([]string, error) {
 	return paths, nil
 }
 
-// folderDialog returns the paths of the folders chosen in Windows' open dialog for folders (IFileOpenDialog), at most r.Limit, with r's title, button label and starting folder; none when it was cancelled.
+// folderDialog returns the paths of the folders chosen in Windows' open dialog for folders (IFileOpenDialog), several unless r.Limit is 1, with r's title, button label and starting folder; none when it was cancelled.
 func (w *window) folderDialog(r driver.DirectoriesRequest) ([]string, error) {
 	if err := initCOM(); err != nil {
 		return nil, err
@@ -1163,7 +1080,7 @@ func (w *window) folderDialog(r driver.DirectoriesRequest) ([]string, error) {
 	var options uint32
 	dialog.call(fileDialogGetOptions, uintptr(unsafe.Pointer(&options)))
 	options |= fosPickFolders | fosForceFileSystem | fosPathMustExist | fosNoChangeDir
-	if r.Limit > 1 {
+	if driver.PicksSeveral(r.Limit) {
 		options |= fosAllowMultiSelect
 	}
 	if r.Title != "" {
@@ -1205,7 +1122,7 @@ func (w *window) folderDialog(r driver.DirectoriesRequest) ([]string, error) {
 	var n uint32
 	items.call(itemArrayGetCount, uintptr(unsafe.Pointer(&n)))
 	var paths []string
-	for i := range min(int(n), max(r.Limit, 1)) {
+	for i := range n {
 		var item *comObject
 		if failed(items.call(itemArrayGetItemAt, uintptr(i), uintptr(unsafe.Pointer(&item)))) || item == nil {
 			continue

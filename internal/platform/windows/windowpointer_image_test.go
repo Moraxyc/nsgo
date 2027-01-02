@@ -77,3 +77,35 @@ func TestPaintedWindowImageAlpha(t *testing.T) {
 		t.Error("zero threshold let the pointer through the image view")
 	}
 }
+
+// TestPaintedWindowVideo takes the pointer on a video's frame, which Windows draws opaque, and lets it through the space the fit leaves around it.
+func TestPaintedWindowVideo(t *testing.T) {
+	w := &window{scale: 1, root: 1, pointerMode: driver.WindowPointerPainted}
+	w.create(1, driver.KindView)
+	w.create(2, driver.KindVideo)
+	root, v := w.view(1), w.view(2)
+	root.frame.Size = driver.Size{Width: 200, Height: 100}
+	root.children = []*view{v}
+	v.parent, v.frame = root, root.frame
+	v.events = 1 << driver.EventPress
+	v.video = &video{w: w, v: v, config: driver.VideoConfig{ResizeMode: driver.Contain, HitTestAlpha: 0.5}}
+	picture, beside := driver.Point{X: 100, Y: 50}, driver.Point{X: 20, Y: 50}
+	if !w.paintedAt(beside) {
+		t.Error("a video without a frame let the pointer through")
+	}
+	v.video.frame = &videoFrame{width: 32, height: 32, filled: true}
+	if !w.paintedAt(picture) {
+		t.Error("a painted window let the pointer through a video's frame")
+	}
+	if w.paintedAt(beside) {
+		t.Error("a painted window took the pointer beside a video's frame")
+	}
+	v.video.config.Controls = true
+	if !w.paintedAt(beside) {
+		t.Error("a video with controls let the pointer through")
+	}
+	v.video.config.Controls, v.video.config.HitTestAlpha = false, 0
+	if !w.paintedAt(beside) {
+		t.Error("a video that does not ask let the pointer through")
+	}
+}

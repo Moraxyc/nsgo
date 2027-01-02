@@ -79,6 +79,18 @@ func SheetQueueBusyForTest() bool {
 	return busy
 }
 
+// ViewHasContainerForTest reports whether view id currently holds its children
+// in an NsgoContainer subview.
+func ViewHasContainerForTest(id driver.NodeID) bool {
+	var has bool
+	onMainSync(func() {
+		if runner != nil && int(id) < len(runner.views) && runner.views[id] != nil {
+			has = runner.views[id].container != 0
+		}
+	})
+	return has
+}
+
 // WindowPointForTest converts a local point in view id into window coordinates. A scroll view's are those of what it shows, not of its content.
 func WindowPointForTest(id driver.NodeID, local driver.Point) (driver.Point, bool) {
 	var out driver.Point

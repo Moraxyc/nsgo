@@ -198,7 +198,7 @@ func (t *testSurface) MouseUp(at driver.Point, button driver.MouseButton, mods d
 	return nil
 }
 
-// BlurWindow implements testhost.BlurWindowSurface, releasing held keys and mouse buttons as window focus loss does.
+// BlurWindow implements testhost.BlurWindowSurface, releasing held keys and mouse buttons and hiding a HideOnBlur panel as window focus loss does.
 func (t *testSurface) BlurWindow() error {
 	t.onLoop(func() {
 		t.heldButtons = 0
@@ -207,6 +207,10 @@ func (t *testSurface) BlurWindow() error {
 		t.w.aux.Cancel()
 		t.w.releaseMouseButtons()
 		t.w.cancelPan()
+		// Whether or not the display server gave the panel the focus, as a test without a window manager never has it.
+		if t.w.opts.test != nil && t.w.kind == driver.SurfacePanel && t.w.hideOnBlur && !t.w.noActivate && t.w.visible {
+			t.w.hideBlurredPanel()
+		}
 	})
 	return nil
 }
@@ -320,14 +324,20 @@ func absPoints(v driver.Points) driver.Points {
 	return v
 }
 
-// Scroll turns the wheel 20 points at a time, 16 ms apart.
+// Scroll turns the wheel 20 points at a time, 16 ms apart, delivering exact
+// point distances to both OnWheel and native scroll views.
 func (t *testSurface) Scroll(at driver.Point, delta driver.Point) error {
 	t.scripted(func() {
 		t.w.wheelBegin()
 	})
 	n := int(max(absPoints(delta.X), absPoints(delta.Y))/20) + 1
+	stepX, stepY := float64(delta.X)/float64(n), float64(delta.Y)/float64(n)
 	for range n {
-		t.scripted(func() { t.w.wheelEvent(0, at, float64(delta.X)/float64(n), float64(delta.Y)/float64(n), true) })
+		t.scripted(func() {
+			if !t.w.wheelTaken(0, at, stepX, stepY, true) {
+				t.w.wheel(at, stepX/touchpadScrollFactor, stepY/touchpadScrollFactor, false)
+			}
+		})
 		time.Sleep(16 * time.Millisecond)
 	}
 	t.scripted(func() {

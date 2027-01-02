@@ -97,6 +97,7 @@ func registerWindowDelegate() {
 				if s := windowSurface(window); s != nil {
 					s.fullScreenEntering = false
 					s.windowFullScreen = false
+					s.devFrame.enterFailed(s)
 					s.syncChildWindows()
 					s.refresh()
 					s.finishFullScreenTransition(true)

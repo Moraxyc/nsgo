@@ -28,6 +28,7 @@ func (t *Tree) Remount() {
 		}
 		if sc := n.scroll; sc != nil {
 			sc.sticky = nil
+			t.stickyDirty = true
 			sc.Reset()
 			t.commands = append(t.commands, driver.MountItem{Kind: driver.ItemZoomTo, ID: n.id, Payload: &driver.ZoomRequest{Scale: sc.zoom}})
 			// The current offset may exceed the unzoomed content's bounds.

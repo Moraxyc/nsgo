@@ -1,6 +1,7 @@
 package dragdrop_test
 
 import (
+	"math"
 	"reflect"
 	"slices"
 	"testing"
@@ -399,5 +400,160 @@ func TestDragHeldAtAnEdgeScrolls(t *testing.T) {
 	app.Advance(time.Second)
 	if offset() != stopped {
 		t.Fatal("the list goes on after the drag")
+	}
+}
+
+func TestDragHitsAnimatedTargetMidAnimation(t *testing.T) {
+	t.Run("animated value", func(t *testing.T) {
+		var tx *core.AnimatedValue
+		var cxRoot *core.Scope
+		var got dragdrop.Event
+		drops := 0
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			cxRoot = cx
+			tx = core.NewAnimatedValue(cx, 0)
+			return dragdrop.Area{Children: []core.Node{
+				core.View{Style: core.Style{Width: core.Pt(400), Height: core.Pt(240)}, Children: []core.Node{
+					dragdrop.Source{View: core.View{TestID: "source", Style: core.Style{Position: core.Absolute, Left: core.Pt(0), Top: core.Pt(0), Width: core.Pt(60), Height: core.Pt(60)}}, Data: func() any { return "card" }},
+					dragdrop.Target{View: core.View{TestID: "target", Style: core.Style{
+						Position: core.Absolute, Left: core.Pt(0), Top: core.Pt(100), Width: core.Pt(80), Height: core.Pt(60),
+						Animated: &core.AnimatedStyle{TranslateX: tx},
+					}}, OnDrop: func(e dragdrop.Event) {
+						drops++
+						got = e
+					}},
+				}},
+			}}
+		}, nsgotest.Size(400, 240), nsgotest.ManualFrames())
+
+		app.Post(func() {
+			cxRoot.StartAnimation(core.Timing(tx, 200, core.TimingConfig{Duration: 400 * time.Millisecond, Easing: core.BezierEasing(core.Linear)}), nil)
+		})
+		app.Settle()
+		app.Advance(200 * time.Millisecond)
+
+		// Dropping on the committed layout rect (20, 120) misses while the target is at X=100..180.
+		finger := app.Touch("source", core.Point{X: 20, Y: 20})
+		finger.Move(core.Point{X: 20, Y: 120})
+		finger.Lift()
+		if drops != 0 {
+			t.Fatalf("drop on stale committed position delivered %d drops, want 0", drops)
+		}
+
+		// Dropping on the mid-animation presented position hits with exact target-local coordinates
+		// matching the clock at release (finger.Touch/Move/Lift advance display frames).
+		finger = app.Touch("source", core.Point{X: 20, Y: 20})
+		finger.Move(core.Point{X: 160, Y: 120})
+		finger.Lift()
+		if drops != 1 || got.Data != "card" || got.Position.X <= 0 || got.Position.X >= 80 || math.Abs(float64(got.Position.Y-20)) > 1.5 {
+			t.Fatalf("mid-animation drop: drops=%d event=%+v, want hit inside target with local Y~20", drops, got)
+		}
+	})
+
+	t.Run("style transition and layout animation", func(t *testing.T) {
+		var moved, shifted *core.Signal[bool]
+		var layoutTarget core.Ref
+		var trDrop, layoutDrop dragdrop.Event
+		trDrops, layoutDrops := 0, 0
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			moved, shifted = core.NewSignal(cx, false), core.NewSignal(cx, false)
+			return dragdrop.Area{Children: []core.Node{
+				core.View{Style: core.Style{Width: core.Pt(400), Height: core.Pt(260)}, Children: []core.Node{
+					dragdrop.Source{View: core.View{TestID: "source", Style: core.Style{Position: core.Absolute, Left: core.Pt(0), Top: core.Pt(0), Width: core.Pt(60), Height: core.Pt(60)}}, Data: func() any { return "item" }},
+					dragdrop.Target{View: core.View{TestID: "tr-target", StyleFunc: func() core.Style {
+						s := core.Style{
+							Position: core.Absolute, Left: core.Pt(0), Top: core.Pt(80), Width: core.Pt(80), Height: core.Pt(50),
+							Transition: core.Transition{Duration: 400 * time.Millisecond, Easing: core.Linear},
+						}
+						if moved.Get() {
+							s.Transform = core.Transform{TranslateX: 200}
+						}
+						return s
+					}}, OnDrop: func(e dragdrop.Event) { trDrops++; trDrop = e }},
+					core.View{Style: core.Style{Position: core.Absolute, Left: core.Pt(0), Top: core.Pt(160), Direction: core.Row}, Children: []core.Node{
+						core.View{StyleFunc: func() core.Style {
+							w := core.Points(0)
+							if shifted.Get() {
+								w = 200
+							}
+							return core.Style{Width: core.Pt(w), Height: core.Pt(50)}
+						}},
+						dragdrop.Target{View: core.View{Ref: &layoutTarget, TestID: "layout-target", Style: core.Style{Width: core.Pt(80), Height: core.Pt(50)}},
+							OnDrop: func(e dragdrop.Event) { layoutDrops++; layoutDrop = e }},
+					}},
+				}},
+			}}
+		}, nsgotest.Size(400, 260), nsgotest.ManualFrames())
+
+		app.Post(func() {
+			moved.Set(true)
+			shifted.Set(true)
+			layoutTarget.AnimateLayout(core.LayoutAnimation{Update: &core.LayoutTransition{Curve: core.LayoutLinear, Duration: 400 * time.Millisecond}})
+		})
+		app.Settle()
+		app.Advance(200 * time.Millisecond)
+
+		finger := app.Touch("source", core.Point{X: 20, Y: 20})
+		finger.Move(core.Point{X: 150, Y: 100})
+		finger.Lift()
+		if trDrops != 1 || trDrop.Position.X <= 0 || trDrop.Position.X >= 80 || math.Abs(float64(trDrop.Position.Y-20)) > 1.5 {
+			t.Fatalf("style transition drop = %d, %+v; want hit inside target with local Y~20", trDrops, trDrop)
+		}
+
+		finger = app.Touch("source", core.Point{X: 20, Y: 20})
+		finger.Move(core.Point{X: 165, Y: 180})
+		finger.Lift()
+		if layoutDrops != 1 || layoutDrop.Position.X <= 0 || layoutDrop.Position.X >= 80 || math.Abs(float64(layoutDrop.Position.Y-20)) > 1.5 {
+			t.Fatalf("layout animation drop = %d, %+v; want hit inside target with local Y~20", layoutDrops, layoutDrop)
+		}
+	})
+}
+
+func TestStationaryDragTracksMovingTargetUnderPointer(t *testing.T) {
+	var tx *core.AnimatedValue
+	var cxRoot *core.Scope
+	enters, moves, leaves, drops := 0, 0, 0, 0
+	var dropEvent dragdrop.Event
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cxRoot = cx
+		tx = core.NewAnimatedValue(cx, 0)
+		return dragdrop.Area{Children: []core.Node{
+			core.View{Style: core.Style{Width: core.Pt(400), Height: core.Pt(240)}, Children: []core.Node{
+				dragdrop.Source{View: core.View{TestID: "source", Style: core.Style{Position: core.Absolute, Left: core.Pt(0), Top: core.Pt(0), Width: core.Pt(60), Height: core.Pt(60)}}, Data: func() any { return "token" }},
+				dragdrop.Target{View: core.View{TestID: "target", Style: core.Style{
+					Position: core.Absolute, Left: core.Pt(0), Top: core.Pt(100), Width: core.Pt(80), Height: core.Pt(60),
+					Animated: &core.AnimatedStyle{TranslateX: tx},
+				}},
+					OnEnter: func(dragdrop.Event) { enters++ },
+					OnMove:  func(dragdrop.Event) { moves++ },
+					OnLeave: func(dragdrop.Event) { leaves++ },
+					OnDrop:  func(e dragdrop.Event) { drops++; dropEvent = e },
+				},
+			}},
+		}}
+	}, nsgotest.Size(400, 240), nsgotest.ManualFrames())
+
+	// Begin drag and hold the pointer stationary at X=140, Y=120 while target starts at X=0..80.
+	finger := app.Touch("source", core.Point{X: 20, Y: 20})
+	finger.Move(core.Point{X: 140, Y: 120})
+	if enters != 0 || leaves != 0 {
+		t.Fatalf("before target moved: enters=%d leaves=%d", enters, leaves)
+	}
+
+	// Animate target from X=0 to X=240 over 400ms (at 200ms it covers X=120..200, under X=140).
+	app.Post(func() {
+		cxRoot.StartAnimation(core.Timing(tx, 240, core.TimingConfig{Duration: 400 * time.Millisecond, Easing: core.BezierEasing(core.Linear)}), nil)
+	})
+	app.Settle()
+	app.Advance(200 * time.Millisecond)
+	if enters != 1 || moves == 0 || leaves != 0 {
+		t.Fatalf("while moving target passed under stationary pointer: enters=%d moves=%d leaves=%d", enters, moves, leaves)
+	}
+
+	// Release while the moving target is under the stationary pointer: drops with accurate local X
+	// (finger.Lift advances one 16.67ms display frame, moving the target ~10pt further right).
+	finger.Lift()
+	if drops != 1 || leaves != 1 || dropEvent.Data != "token" || math.Abs(float64(dropEvent.Position.X-10)) > 2 {
+		t.Fatalf("drop under stationary pointer: drops=%d leaves=%d event=%+v", drops, leaves, dropEvent)
 	}
 }

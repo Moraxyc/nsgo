@@ -59,6 +59,9 @@ func (w *window) restoreMenuFocus() {
 		}
 	}
 	if top == 0 {
+		if w.controlFocus != nil {
+			w.setControlFocus(nil)
+		}
 		return
 	}
 	// A one-line entry keeps its caret and selection, which GTK would change to all of its text.
@@ -67,6 +70,9 @@ func (w *window) restoreMenuFocus() {
 		return
 	}
 	gtkWindowSetFocus(top, target)
+	if w.controlFocus != nil && (w.controlFocus.deleted || target == 0 || w.controlFocus.widget != target) {
+		w.setControlFocus(nil)
+	}
 }
 
 // menuPopupKey follows Alt alone, F10 and top-level mnemonics in a window with no bar. Other Alt chords, including the window manager's, keep their keys.

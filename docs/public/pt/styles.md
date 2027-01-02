@@ -111,4 +111,4 @@ core.HStack(row,
 
 ## Cursores
 
-Deixe o ponteiro em paz sobre elementos tocáveis: eles mantêm a seta da plataforma. `Style.Cursor` é para o que a seta não consegue dizer, como `core.CursorText` ou `core.CursorColResize`. `Style.CursorImage` aceita uma imagem personalizada em desktops e na web.
+Deixe o ponteiro em paz sobre elementos tocáveis: eles mantêm a seta da plataforma. `Style.Cursor` é para o que a seta não consegue dizer, como `core.CursorText` ou `core.CursorColResize`. `Style.CursorImage` aceita uma imagem personalizada em desktops e na web, com `Image2x` e `Image3x` para telas densas. Um PNG, GIF ou WebP animado é reproduzido enquanto o ponteiro está sobre a view no app ativo.

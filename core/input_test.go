@@ -1013,10 +1013,129 @@ func TestMultilineInputTakesItsEditorsHeight(t *testing.T) {
 	}
 	tree.SetEnvironment(Environment{PixelRatio: 2})
 	tree.Commit()
-	want := []string{"v@80x1", "v@80.5x2"}
+	want := []string{"v@81x1", "v@80.5x2"}
 	if got := slices.Compact(asked); !slices.Equal(got, want) {
 		t.Errorf("the editor was asked for %q, want %q", got, want)
 	}
+}
+
+// stepEditorEngine changes height at an exact width threshold to expose any
+// mismatch between measured width and rounded content width.
+type stepEditorEngine struct {
+	ApproxTextEngine
+	threshold Points
+	tall      Points
+	short     Points
+}
+
+type stepEditorText struct {
+	driver.PreparedText
+	threshold Points
+	tall      Points
+	short     Points
+}
+
+func (e stepEditorEngine) PrepareInput(t *driver.AttributedText, _ float32) driver.PreparedInput {
+	return stepEditorText{e.Prepare(t), e.threshold, e.tall, e.short}
+}
+
+func (p stepEditorText) Height(width Points) Points {
+	if width >= p.threshold {
+		return p.short
+	}
+	return p.tall
+}
+
+func (p stepEditorText) Measure(width Points) Size {
+	return Size{Width: width, Height: p.Height(width)}
+}
+
+// TestGrowingInputRefitsToRoundedContentWidth checks that a growing multiline
+// input matches the height for its actual rounded content width across
+// fractional widths, fractional positions, odd-width flex rows, position moves
+// and display scales (#6839).
+func TestGrowingInputRefitsToRoundedContentWidth(t *testing.T) {
+	const (
+		threshold = Points(81)
+		tall      = Points(96)
+		short     = Points(72)
+	)
+	root := NewRoot(RootOptions{})
+	t.Cleanup(root.Dispose)
+	tree := NewTree(root, stepEditorEngine{threshold: threshold, tall: tall, short: short})
+	tree.Resize(Size{Width: 400, Height: 600}, Geometry{})
+
+	var shift *Signal[Points]
+	tree.Mount(func(cx *Scope) Node {
+		shift = NewSignal(cx, Points(0))
+		return View{Style: Style{Width: Pt(400), Height: Pt(600)}, Children: []Node{
+			// 80.5 at x=0 rounds to 81 -> short.
+			View{Style: Style{Position: Absolute, Left: Pt(0)}, Children: []Node{
+				Input{TestID: "w80.5", Multiline: true, DefaultValue: "v", Style: Style{Width: Pt(80.5), FontSize: 16}},
+			}},
+			// 80.3 at x=0.4 rounds [0.4, 80.7] -> [0, 81] = 81 -> short.
+			View{Style: Style{Position: Absolute, Left: Pt(0.4)}, Children: []Node{
+				Input{TestID: "w80.3-x0.4", Multiline: true, DefaultValue: "v", Style: Style{Width: Pt(80.3), FontSize: 16}},
+			}},
+			// 80.7 at x=0.6 rounds [0.6, 81.3] -> [1, 81] = 80 -> tall.
+			View{Style: Style{Position: Absolute, Left: Pt(0.6)}, Children: []Node{
+				Input{TestID: "w80.7-x0.6", Multiline: true, DefaultValue: "v", Style: Style{Width: Pt(80.7), FontSize: 16}},
+			}},
+			// 92.7 with fractional padding 6.4 at x=0.6 rounds box [0.6, 93.3]->[1, 93]=92,
+			// pad left pixel(7.0)-1=6, pad right 93-pixel(86.9)=6 -> content 80 -> tall.
+			View{Style: Style{Position: Absolute, Left: Pt(0.6)}, Children: []Node{
+				Input{TestID: "pad6.4-x0.6", Multiline: true, DefaultValue: "v", Style: Style{Width: Pt(92.7), Padding: All(6.4), FontSize: 16}},
+			}},
+			// Two FlexGrow:1 inputs in a 161pt row split 80.5 each:
+			// first rounds [0, 80.5] -> 81 (short), second [80.5, 161] -> 80 (tall).
+			View{Style: Style{Direction: Row, Width: Pt(161), AlignItems: AlignStart}, Children: []Node{
+				Input{TestID: "flex-a", Multiline: true, DefaultValue: "v", Style: Style{FlexGrow: 1, FontSize: 16}},
+				Input{TestID: "flex-b", Multiline: true, DefaultValue: "v", Style: Style{FlexGrow: 1, FontSize: 16}},
+			}},
+			// Moving horizontally from x=0 to x=0.6 flips rounded width from 81 to 80.
+			View{StyleFunc: func() Style { return Style{Position: Absolute, Left: Pt(shift.Get())} }, Children: []Node{
+				Input{TestID: "moving", Multiline: true, DefaultValue: "v", Style: Style{Width: Pt(80.7), FontSize: 16}},
+			}},
+		}}
+	})
+	find := func(id string) *node {
+		for _, n := range tree.nodes {
+			if n != nil && !n.deleted && n.props.TestID == id {
+				return n
+			}
+		}
+		t.Fatalf("no node %q", id)
+		return nil
+	}
+	check := func(id string, wantW, wantH Points) {
+		t.Helper()
+		c := find(id).input.config.Content.Size
+		if c.Width != wantW || c.Height != wantH {
+			t.Errorf("%s: content size = %v×%v, want %v×%v", id, c.Width, c.Height, wantW, wantH)
+		}
+	}
+
+	tree.Commit()
+	check("w80.5", 81, short)
+	check("w80.3-x0.4", 81, short)
+	check("w80.7-x0.6", 80, tall)
+	check("pad6.4-x0.6", 80, tall)
+	check("flex-a", 81, short)
+	check("flex-b", 80, tall)
+	check("moving", 81, short)
+
+	// Shifting left from 0 to 0.6 changes rounded width from 81 to 80 without
+	// changing the input's own unrounded width.
+	shift.Set(0.6)
+	tree.Commit()
+	check("moving", 80, tall)
+
+	// At scale 2, 80.7 at x=0 rounds to 161/2 = 80.5 (< 81 -> tall), while
+	// 80.7 at x=0.6 rounds [1, 163]/2 = 81 (short).
+	tree.SetEnvironment(Environment{PixelRatio: 2})
+	tree.Commit()
+	check("w80.5", 80.5, tall)
+	check("w80.7-x0.6", 81, short)
 }
 
 func TestCompositionReplacementNeedsCurrentField(t *testing.T) {

@@ -261,6 +261,7 @@ func (s *surface) chooseImages(r driver.PickRequest, id uint32, camera bool) {
 	input.Set("multiple", r.Limit > 1)
 	var change, cancel js.Func
 	answered := false
+	chosen := 0
 	answer := func(files []driver.PickedFile) {
 		if answered {
 			return
@@ -268,11 +269,12 @@ func (s *surface) chooseImages(r driver.PickRequest, id uint32, camera bool) {
 		answered = true
 		change.Release()
 		cancel.Release()
-		s.engine.Dispatch(driver.Event{Kind: driver.EventPick, Count: id, Data: files})
+		s.engine.Dispatch(driver.Event{Kind: driver.EventPick, Count: id, Data: files, Index: chosen})
 	}
 	change = js.FuncOf(func(js.Value, []js.Value) any {
 		list := input.Get("files")
-		n := min(list.Length(), max(r.Limit, 1))
+		chosen = list.Length()
+		n := min(chosen, max(r.Limit, 1))
 		files := make([]driver.PickedFile, n)
 		left := n
 		if n == 0 {

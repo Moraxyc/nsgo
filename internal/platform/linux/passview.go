@@ -100,10 +100,11 @@ func (w *window) remakeWidget(v *view, pass bool) {
 	} else if savedFocus != 0 {
 		w.restoreFocusWidget(savedFocus)
 	}
-	v.menuAction = false
+	v.menuAction, v.pressAction = false, false
 	if w.contextMenus {
 		w.syncMenuAction(v)
 	}
+	v.syncPressAction()
 	w.syncAccessOrder(v)
 	if v.parent != nil {
 		w.syncAccessOrder(v.parent)

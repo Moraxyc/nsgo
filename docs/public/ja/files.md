@@ -20,6 +20,7 @@ cx.PickImages(core.PickOptions{Limit: 1, MaxDimension: 2048}, func(files []core.
 - `cx.TakePhoto` はカメラを開き、`cx.Env().CanTakePhoto` でカメラの有無がわかります。
 - `cx.ScanCode` は QR コードやバーコードを読み取ります。読んだテキストは信頼できない入力として扱ってください。`NSCameraUsageDescription` と Android の `CAMERA` 権限が必要です。
 - `cx.PickFiles` はファイルを、`cx.PickDirectories` はフォルダを選び、`cx.SaveFile` は保存ダイアログを表示します。`SaveOptions.Accept` で書き込む前に保存先を拒否できます。
+- `Multiple` を設定すると、`PickFiles`、`PickMedia`、`PickDirectories` は `Limit` を設定しない限り、ユーザーが選んだものをすべて返します。`PickImages` はすべての画像をメモリに保持するため、`Limit` で変えない限り `core.MaxPicked`（100）枚までです。多くのシステムダイアログでは上限より多く選べます。その場合は `done` が先頭の分を受け取る前に、`OnOverLimit` が選ばれた総数を知らせます。HarmonyOS の 500、ミニプログラムの 100 のように、独自の上限を持つシステムのピッカーもあります。
 - `PickDirectoriesOptions.Persist` は起動をまたいでフォルダへのアクセスを保ちます。`Token` を保存し、あとで `cx.OpenDirectory` で開き直します。
 - `PickDirectoriesOptions.Write` を付けると、`Directory` の `Create`、`Mkdir`、`Rename`、`Remove` でフォルダに書き込めます。フォルダに `Path` がない Android でも使えますが、アプリの goroutine の外で呼び、名前の変更は同じフォルダ内に限られます。`Write` がなければ `fs.ErrPermission` で失敗し、Web ではフォルダに書き込めません。
 - Android では、クラウド上のファイルなど、提供元がサイズを示さないファイルがフォルダに含まれることがあります。その `fs.FileInfo` の `Size()` は -1 で、0 になるのは空のファイルだけです。そのようなファイルは合計に含めないか、合計なしで進捗を表示します。

@@ -410,7 +410,7 @@ func runCheckTasks(ctx context.Context, jobs int, tasks []func(context.Context, 
 	}
 	conc := jobs
 	if conc <= 0 {
-		conc = max(1, runtime.NumCPU()/2)
+		conc = max(1, runtime.GOMAXPROCS(0)/2)
 	}
 	conc = min(conc, len(tasks))
 	workerP := compileWorkers(conc)
@@ -664,7 +664,7 @@ func checkTargets(ctx context.Context, p *project, target string, jobs int, patt
 	active := len(activeNames)
 	slotCount := jobs
 	if slotCount == 0 {
-		slotCount = max(1, runtime.NumCPU()/2)
+		slotCount = max(1, runtime.GOMAXPROCS(0)/2)
 	}
 	slotCount = max(1, min(slotCount, active))
 	workerP := compileWorkers(slotCount)

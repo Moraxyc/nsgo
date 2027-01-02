@@ -74,7 +74,8 @@ const (
 	// GPUColorSpaceSRGB is standard sRGB (Rec. 709 primaries, sRGB transfer, [0, 1] range).
 	GPUColorSpaceSRGB
 	// GPUColorSpaceExtendedLinearSRGB is linear-light extended-range sRGB / scRGB
-	// (Rec. 709 primaries, linear transfer, 1.0 = SDR reference white, values > 1.0 for HDR).
+	// (Rec. 709 primaries, linear transfer). What 1.0 shows is the platform's:
+	// GPUEvent.SDRWhiteScale is the value of SDR white.
 	GPUColorSpaceExtendedLinearSRGB
 	// GPUColorSpaceHDR10PQ is BT.2020 primaries with SMPTE ST 2084 (PQ) transfer.
 	GPUColorSpaceHDR10PQ
@@ -99,6 +100,14 @@ const (
 // IsHDR reports whether c is an HDR / extended dynamic range color space.
 func (c GPUColorSpace) IsHDR() bool {
 	return c == GPUColorSpaceExtendedLinearSRGB || c == GPUColorSpaceHDR10PQ || c == GPUColorSpaceHDR10HLG
+}
+
+// SDRWhiteScale returns the value SDR white has in a swapchain of c on a display where extended linear sRGB has it at extendedLinear: that value in GPUColorSpaceExtendedLinearSRGB, where zero or less means unknown and gives 1, and 1 in every other color space, which has no such scale.
+func (c GPUColorSpace) SDRWhiteScale(extendedLinear float32) float32 {
+	if c == GPUColorSpaceExtendedLinearSRGB && extendedLinear > 0 {
+		return extendedLinear
+	}
+	return 1
 }
 
 // String returns a human-readable identifier for c.
@@ -1331,7 +1340,7 @@ type GPUPipelineArtifacts struct {
 	WGSLFragmentSource            string                     `json:"wgsl_fragment_source,omitempty"`
 }
 
-// GPUPipelineBlobCache persists opaque backend-native compiled pipeline blobs (such as Metal binary archives, D3D11 DXBC bytecode, or OpenGL program binaries) keyed by cache token and backend name. gpu.PipelineCache implements this interface.
+// GPUPipelineBlobCache persists opaque backend-native compiled pipeline blobs (such as Metal binary archives, D3D11 DXBC bytecode, or OpenGL program binaries) keyed by cache token and backend name. gpu.PipelineCache implements this interface. Backends call it from several goroutines at once.
 type GPUPipelineBlobCache interface {
 	GetBackendBlob(key, backend string) ([]byte, bool)
 	PutBackendBlob(key, backend string, data []byte) error
@@ -1766,6 +1775,8 @@ const (
 	GPUEventPassTimings
 	GPUEventFrameComplete
 	GPUEventTextureSource
+	// GPUEventSDRWhiteScale reports a new SDRWhiteScale of the surface.
+	GPUEventSDRWhiteScale
 )
 
 // GPUAdapterInfo identifies the active GPU adapter where the platform exposes it.
@@ -1814,6 +1825,8 @@ type GPUEvent struct {
 	Height            int
 	SurfaceFormat     GPUTextureFormat
 	SurfaceColorSpace GPUColorSpace
+	// SDRWhiteScale is the value SDR white has in a GPUColorSpaceExtendedLinearSRGB surface, for ready and GPUEventSDRWhiteScale events; 0 means 1.
+	SDRWhiteScale float32
 	// SurfaceSamples is how many samples a pixel of the surface has, for a ready event of a backend that finds out as it makes the surface; 0 means what GPUViewConfig.SampleCount asked for, where Features.MSAA4x holds. It stands until the next ready event: a surface refused 4 samples does not try again at another size, and one that loses them at a new size reports GPUSamplesLost and takes them back at the next it can.
 	SurfaceSamples int
 	FramesInFlight int

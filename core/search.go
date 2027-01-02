@@ -112,7 +112,9 @@ func searchIndexError(err error) error {
 // RemoveAllIndexedItems index items with the system's search here: on macOS
 // and iOS where Core Spotlight is available, or in a test app with
 // nsgotest.SearchIndex. Elsewhere (tvOS, Android, Windows, Linux, the web,
-// watchOS, HarmonyOS, mini programs and the terminal) it is false.
+// watchOS, HarmonyOS, mini programs and the terminal) it is false. Android's
+// AppSearch stores items, but the system promises no search screen that shows
+// or opens them.
 func (e *Env) CanIndexItems() bool {
 	return driver.CurrentSearchIndexHost() != nil
 }

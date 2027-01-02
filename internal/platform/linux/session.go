@@ -26,9 +26,16 @@ type sessionMonitor struct {
 	sub           uint32
 }
 
-// watchSession monitors the desktop session through the Inhibit portal when
-// it is available. The monitor itself never inhibits logout or shutdown.
+// watchSession hears the desktop session end, wherever the desktop says so.
 func (w *window) watchSession() {
+	w.watchSessionPortal()
+	w.watchSessionManager()
+	w.watchShutdown()
+}
+
+// watchSessionPortal monitors the desktop session through the Inhibit portal
+// when it is available. The monitor itself never inhibits logout or shutdown.
+func (w *window) watchSessionPortal() {
 	bindSession()
 	portalQueue().enqueue(func() {
 		bus := portalBus(w.opts.ID)

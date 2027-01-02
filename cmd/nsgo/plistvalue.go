@@ -20,22 +20,25 @@ func (p *project) SetsInfo(key string) bool {
 
 // InfoPlist is apple.info as the Info.plist holds it: with NSLocalNetworkUsageDescription, NSBonjourServices also lists the Bonjour type core.PermissionLocalNetwork asks with (appstartup.LocalNetworkProbeType), after the app's own, as iOS refuses to browse a type it does not list.
 func (p *project) InfoPlist() (map[string]any, error) {
-	return p.infoPlist(false, false)
+	return p.infoPlist(false, false, false)
 }
 
-// RefreshInfoPlist is InfoPlist for iOS and tvOS, the systems whose BGTaskScheduler runs core.OnBackgroundRefresh and core.OnBackgroundProcessing: with background.refresh and/or background.processing, BGTaskSchedulerPermittedIdentifiers lists the permitted tasks and UIBackgroundModes adds fetch and/or processing, after the app's own. macOS and watchOS plists leave them out, as nothing there reads them.
+// RefreshInfoPlist is InfoPlist for iOS and tvOS, the systems whose BGTaskScheduler runs core.OnBackgroundRefresh and core.OnBackgroundProcessing: with background.refresh and/or background.processing, BGTaskSchedulerPermittedIdentifiers lists the permitted tasks and UIBackgroundModes adds fetch and/or processing, after the app's own. apple.push adds appstartup.PushKey. macOS and watchOS plists leave them out, as nothing there reads them.
 func (p *project) RefreshInfoPlist() (map[string]any, error) {
-	return p.infoPlist(p.Background.Refresh, p.Background.Processing)
+	return p.infoPlist(p.Background.Refresh, p.Background.Processing, p.Apple.Push)
 }
 
-func (p *project) infoPlist(refresh, processing bool) (map[string]any, error) {
+func (p *project) infoPlist(refresh, processing, push bool) (map[string]any, error) {
 	_, network := p.Apple.Info["NSLocalNetworkUsageDescription"]
-	if !network && !refresh && !processing {
+	if !network && !refresh && !processing && !push {
 		return p.Apple.Info, nil
 	}
 	info := maps.Clone(p.Apple.Info)
 	if info == nil {
 		info = map[string]any{}
+	}
+	if push {
+		info[appstartup.PushKey] = true
 	}
 	if network {
 		if err := appendInfoList(info, "NSBonjourServices", appstartup.LocalNetworkProbeType, "service types, such as [_example._tcp]"); err != nil {

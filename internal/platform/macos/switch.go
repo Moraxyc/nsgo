@@ -35,7 +35,27 @@ func newSwitch(cx *driver.NativeContext) driver.NativeComponent {
 		switchTarget = objc.ID(class).Send(selNew)
 	}
 	if classSwitch == 0 {
+		inSwitchScope := func(self objc.ID) bool {
+			for cur := self.Send(selSuperview); cur != 0; cur = cur.Send(selSuperview) {
+				if v := views[cur]; v != nil && v.surface != nil {
+					return !v.isDisabledInTree() && v.inFocusScope()
+				}
+			}
+			return true
+		}
 		classSwitch = register("NsgoSwitch", apple.Class("NSSwitch"), nil, []objc.MethodDef{
+			{Cmd: sel("acceptsFirstResponder"), Fn: func(self objc.ID, cmd objc.SEL) bool {
+				if !inSwitchScope(self) {
+					return false
+				}
+				return apple.SendSuper[bool](self, cmd)
+			}},
+			{Cmd: sel("canBecomeKeyView"), Fn: func(self objc.ID, cmd objc.SEL) bool {
+				if !inSwitchScope(self) {
+					return false
+				}
+				return apple.SendSuper[bool](self, cmd)
+			}},
 			{Cmd: sel("accessibilityAttributeNames"), Fn: func(self objc.ID, cmd objc.SEL) objc.ID {
 				return accessOnMainID(func() objc.ID {
 					names := apple.SendSuper[objc.ID](self, cmd)

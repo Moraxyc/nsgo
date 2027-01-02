@@ -58,6 +58,45 @@ view.register(component: "host.badge") { context in Badge(context) }
 - 一個行程只能有一份 Go 執行階段。宿主如果已經連結了一個 Go 靜態函式庫，改為在應用程式的 main 套件裡引入那個函式庫的匯出套件，讓 `NSGoStart` 和宿主自己的匯出都來自這一個 framework。
 - 使用 `base/terminal` 的應用程式還需要 `GhosttyVT.xcframework`，選擇 **Embed & Sign**。
 
+### 小工具
+
+應用程式有 `widgets` 或即時動態時，iOS 建置還會寫出 `<Name>Widgets`。其中的擴充功能由你自己的 target 簽署，用你的 Bundle ID、團隊和 App Group：
+
+1. 加入一個 **Widget Extension** target，刪掉 Xcode 在其中產生的檔案。
+2. 只給它一個 **Run Script** 階段：`"$SRCROOT/EmbeddedWidgets/copy-extension.sh"`。
+3. 設定這些建置設定：
+
+   ```
+   // The project
+   NSGO_APP_GROUP = group.com.example.host
+   NSGO_APP_GROUP[sdk=macosx*] = $(DEVELOPMENT_TEAM).com.example.host  // Mac Catalyst
+
+   // The widget extension target
+   INFOPLIST_FILE = EmbeddedWidgets/Widgets-Info.plist
+   CODE_SIGN_ENTITLEMENTS = EmbeddedWidgets/Widgets.entitlements
+   ENABLE_APP_SANDBOX = YES
+   ENTITLEMENTS_DESTINATION = Signature
+   CODE_SIGN_INJECT_BASE_ENTITLEMENTS[sdk=iphonesimulator*] = NO
+   ENABLE_USER_SCRIPT_SANDBOXING = NO
+   ```
+
+4. 給應用程式 target 也加上該 App Group，並把 `App-Info.plist` 的條目放進它的 Info.plist。
+5. 把 `NSGoWidgetKit.xcframework` 加到應用程式 target，選擇 **Embed & Sign**。
+6. 小工具和即時動態裡有按鈕時，把它們的 intent 包含進應用程式；應用程式已有 `AppIntentsPackage` 就加到其中：
+
+   ```swift
+   import AppIntents
+   import NSGoWidgetKit
+
+   @available(iOS 17.0, *)
+   struct HostIntents: AppIntentsPackage {
+   	static var includedPackages: [any AppIntentsPackage.Type] { [NSGoWidgetIntents.self] }
+   }
+   ```
+
+- 點按小工具會用條目的連結開啟你的應用程式，連結要用你自己的 URL scheme；用 `view.send` 轉給視圖。
+- 用於 Mac Catalyst 時，在應用程式和小工具擴充功能 target 上開啟 **Mac Catalyst** 與 **App Sandbox**（`ENABLE_APP_SANDBOX = YES`），並將 `NSGO_APP_GROUP[sdk=macosx*]` 設為帶團隊前綴的 App Group，例如 `$(DEVELOPMENT_TEAM).com.example.host`（不要使用 `$(TeamIdentifierPrefix)`，Xcode 不會在 `Info.plist` 中展開它）。即時動態僅支援 iOS。
+
 ## Android
 
 新增 AAR，並保持原生函式庫解壓：
@@ -108,10 +147,13 @@ app.attachToEngine(engine);
 engine.destroy();
 ```
 
+- 要讓應用程式在 activity 重建期間繼續執行，由前景服務持有引擎。新檢視從舊檢視分離處接著顯示；在另一個檢視仍連線時連線的檢視會開啟自己的 surface，用 `destroySurface()` 結束。將各檢視的 `surfaceId()` 與引擎的 `engineId()` 一起儲存，重建後的 activity 就能用 `attachToEngine(engine, surfaceId)` 讓每個檢視接回自己的 surface；重建時舊檢視要用 `detachFromEngine()` 分離。各檢視共用應用程式函式在 `nsgo.SetMainView` 之前建立的訊號（[範例](https://github.com/nsgo-dev/nsgo/tree/main/examples/embed-android)）。
+- 沒有檢視連線時，通知、Now Playing、PCM 輸出、影片取格、網路變化，以及使用者已授權的相機和麥克風照常可用。只有 activity 才能做的事，例如請求權限或開始 `microphone.RecordWAV`，會立即失敗。
 - `setBackgroundVideoPlaybackEnabled(true)` 配合你自己的 `mediaPlayback` 服務，讓 `core.Video` 在後臺繼續播放。
 - 要檢查 Google Play 更新，新增 `com.google.android.play:app-update:2.1.0` 並保留它的類（[規則](https://github.com/nsgo-dev/nsgo/blob/main/internal/platform/android/runtime/play-review.pro)）。
 - 使用 `mobile.asset_packs` 時，在 Gradle 的 settings 裡 include 建置寫在 `asset-packs/` 下的每個模組，把它們列進應用的 `assetPacks`，並新增 `com.google.android.play:asset-delivery`，Play 下載完 `fast-follow` 套件後即可讀取（[商店資源套件](building/stores.md#商店資源套件)）。
 - 要使用登入會話，在 Activity 上宣告回呼 scheme，並把它的連結轉發給 `view.openLink`。
+- AAR 不會註冊 `file_types`：請在 Activity 上宣告自己的 `VIEW` 篩選器，並由宿主開啟文件。
 - 應用程式的 `widgets` 隨 AAR 一起提供，由宿主的建置合併，宿主無需撰寫 provider。點按小工具會開啟宿主的啟動 Activity，條目的連結作為 intent 的資料；在 `onCreate` 和 `onNewIntent` 中把它傳給 `view.openLink`。要開啟其他 Activity，在 application 的 `<meta-data android:name="dev.oneo.nsgo.widget.activity" android:value="…" />` 中寫明它的完整類別名稱；點按會把它帶到所在任務的最上層，並關閉其上的 Activity。內建 Android 執行階段早於嵌入宿主小工具支援的 NSGo 會發出警告，並把小工具排除在 AAR 之外。
 
 ## 桌面

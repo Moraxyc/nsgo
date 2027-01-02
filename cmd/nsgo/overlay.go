@@ -59,8 +59,8 @@ func cacheFileAt(path, content string) (string, error) {
 	return path, nil
 }
 
-// overlay writes go's -overlay file adding files relative to the app
-// directory. go names the package's files by its directory as $PWD spells
+// overlay writes go's -overlay file adding files, whose names are absolute or
+// relative to the app directory. go names the package's files by its directory as $PWD spells
 // it or by its real path (macOS's /tmp is /private/tmp), so the overlay
 // names both.
 func (p *project) overlay(files map[string]string) (string, error) {
@@ -82,6 +82,10 @@ func (p *project) overlayJSON(files map[string]string) ([]byte, error) {
 	}
 	replace := map[string]string{}
 	for name, src := range files {
+		if filepath.IsAbs(name) {
+			replace[name] = src
+			continue
+		}
 		replace[filepath.Join(abs, name)] = src
 		replace[filepath.Join(real, name)] = src
 	}

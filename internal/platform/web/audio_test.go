@@ -376,16 +376,16 @@ func TestWebAudioSchedulesStarts(t *testing.T) {
 	currentTime := func() float64 { return a.output.Get("currentTime").Float() }
 	// The second voice is scheduled after the context's clock moved on. Chrome may not have rendered when the first is, as it starts rendering once a source plays, while the context already reports running.
 	starts("scheduled starts", func() {}, func() { time.Sleep(70 * time.Millisecond) })
-	// The first voice is scheduled on a suspended clock that then stays stopped for over 150 ms, past the 100 ms the anchor lets currentTime fall behind: both starts still land on the Go clock once it runs.
+	// The first voice is scheduled on a suspended clock that then stays stopped for over 150 ms, past the 100 ms the anchor lets currentTime fall behind: both starts still land on the Go clock once it runs. Playing resumes the output, which would end the stop: a resume of the context's own that does nothing holds it. Suspending again right after that resume instead leaves Chrome's context reporting running, now and then, while its clock stands still.
+	hold := js.FuncOf(func(js.Value, []js.Value) any { return js.Global().Get("Promise").Call("resolve") })
+	defer hold.Release()
 	starts("starts scheduled on a stopped clock", func() {
 		if _, err := await(a.output.Call("suspend")); err != nil {
 			t.Fatalf("suspend the output: %v", err)
 		}
+		a.output.Set("resume", hold)
 	}, func() {
-		// Playing resumed the output: suspend it again for the stop.
-		if _, err := await(a.output.Call("suspend")); err != nil {
-			t.Fatalf("suspend the output: %v", err)
-		}
+		a.output.Delete("resume")
 		stopped := currentTime()
 		time.Sleep(150 * time.Millisecond)
 		if _, err := await(a.output.Call("resume")); err != nil {

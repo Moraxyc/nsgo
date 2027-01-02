@@ -815,9 +815,20 @@ final class Text {
         private final boolean spaced;
         /** How far apart the tab stops are, in a text whose lines this breaks. */
         private final float tab;
+        /** Non-null when this text lays out vertically (writing-mode: vertical-rl). */
+        private final VerticalText vertical;
 
         Prepared(String text, Style style, int maxLines, int ellipsize, Shadow shadow, List<Span> spans,
                 List<Attachment> attachments, float indent, int lineBreak) {
+            this(text, style, maxLines, ellipsize, shadow, spans, attachments, indent, lineBreak,
+                    Protocol.WRITING_MODE_HORIZONTAL);
+        }
+
+        Prepared(String text, Style style, int maxLines, int ellipsize, Shadow shadow, List<Span> spans,
+                List<Attachment> attachments, float indent, int lineBreak, int writingMode) {
+            this.vertical = writingMode == Protocol.WRITING_MODE_VERTICAL_RL
+                    ? new VerticalText(text, style, maxLines, ellipsize, shadow, spans, indent)
+                    : null;
             this.paint = style.paint();
             boolean decorated = spans.isEmpty() && style.drawsDecoration();
             this.indent = indent > 0 ? Math.round(indent) : 0;
@@ -941,8 +952,16 @@ final class Text {
         private int cachedWidthPx = -1;
         private StaticLayout cachedLayout;
 
-        /** The size of the text wrapped at maxWidth, or unwrapped when it is NaN. */
+        /** Whether this text lays out vertically. */
+        boolean isVertical() {
+            return vertical != null;
+        }
+
+        /** The size of the text wrapped at maxWidth (or maxHeight for vertical text), or unwrapped when NaN. */
         float[] measure(float maxWidth) {
+            if (vertical != null) {
+                return vertical.measure(maxWidth);
+            }
             int px = widthPx(maxWidth);
             StaticLayout layout = cachedLayout != null && cachedWidthPx == px
                     ? cachedLayout : buildPx(px, new TextPaint(paint));
@@ -956,6 +975,11 @@ final class Text {
             }
             if (text.length() == 0) width = 0;
             return new float[] {(float) Math.ceil(width), layout.getLineTop(lines)};
+        }
+
+        /** The final vertical layout at maxHeightPx, or null for horizontal text. */
+        VerticalText.Layout layoutVertical(float maxHeightPx) {
+            return vertical != null ? vertical.layout(maxHeightPx) : null;
         }
 
         /** The final layout at width, reusing measure's StaticLayout when the pixel width matches. */

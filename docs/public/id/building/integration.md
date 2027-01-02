@@ -16,9 +16,18 @@ apps:
     autostart: app.desktop
 ```
 
+Secara bawaan Flatpak tidak bisa membaca pengaturan ini: `desktop.LaunchAtLogin` mengembalikan jawaban terakhir portal selama aplikasi berjalan kali ini, dan false setelah dimulai ulang sampai aplikasi mengaturnya lagi. Untuk membaca keadaan di sistem, termasuk setelah perubahan di luar aplikasi, tambahkan folder autostart ke `finish-args` di salinan `flatpak/<id>.yml` Anda, karena setiap build menulis ulang file itu:
+
+```yaml
+finish-args:
+  - --filesystem=xdg-config/autostart:ro
+```
+
+`.flatpak` yang ditulis `nsgo build` tidak punya izin ini. Penggunanya bisa memberikannya dengan `flatpak override --user --filesystem=xdg-config/autostart:ro <id>`.
+
 ## Jenis file
 
-`file_types` mendaftarkan dokumen yang dibuka aplikasi, di macOS, Windows, Linux, dan iOS:
+`file_types` mendaftarkan dokumen yang dibuka aplikasi, di macOS, Windows, Linux, iOS, Android, dan HarmonyOS:
 
 ```yaml
 file_types:
@@ -38,7 +47,8 @@ desktop.OnOpenFiles(cx, func(paths []string) { open(paths[0]) })
 ```
 
 - Di Windows dan Linux, path file di antara argumen peluncuran akan dibuka; `nsgo.LaunchFiles(parse)` memungkinkan aplikasi baris perintah menentukan argumen mana yang berupa file.
-- iOS menyalin dokumen ke file sementara; pindahkan ke `cx.DataDir()` untuk menyimpannya.
+- iOS, Android, dan HarmonyOS menyalin dokumen ke file sementara; pindahkan ke `cx.DataDir()` untuk menyimpannya.
+- Android memilih aplikasi menurut tipe media, bukan ekstensi: dengan ekstensi sendiri, aplikasi ditawarkan untuk setiap file bertipe tak dikenal. Cantumkan `platforms` tanpa `android` untuk menghindarinya.
 - `desktop.AddRecentFile` menambahkan ke Buka Terbaru dan Jump List.
 - `desktop.SetDockMenu` mengatur aksi pada ikon aplikasi di Dock atau taskbar.
 - `desktop.SetAppIcon` mengganti ikon aplikasi yang berjalan di Dock atau di tombol taskbar jendelanya, dan `nil` mengembalikan ikon paket; perubahan bertahan sampai aplikasi keluar, jadi atur lagi saat mulai, dan di Linux `desktop.CanSetAppIcon` bernilai false.
@@ -69,6 +79,8 @@ desktop.OnOpenLinks(cx, func(links []string) { show(links[0]) })
 ```yaml
 app_links: [example.com, shop.example.com]
 ```
+
+Entri dengan path hanya mengambil path itu, atau dengan `*` di akhir semua path yang diawali demikian: `example.com/invite`, `example.com/orders/*`. Di iOS, file `apple-app-site-association` milik host yang menentukan path.
 
 Setiap host menyajikan `/.well-known/assetlinks.json` dengan ID aplikasi dan sidik jari sertifikat ([panduan Android](https://developer.android.com/training/app-links/verify-applinks)).
 

@@ -37,6 +37,9 @@ any thread. Values cross as JSON: dictionaries, arrays, strings, numbers, boolea
 `NSNull`. A view controller that forwards the status bar returns the view's
 `preferredStatusBarStyle` and `prefersStatusBarHidden`.
 
+An app with `widgets` also gets `<Name>Widgets`, whose extension a target of the host signs:
+[Embedding](../../docs/public/en/embedding.md#widgets) has the steps.
+
 To try it without an Xcode project, compile `main.swift` for the simulator against the
 framework's slice and bundle it with `Info.plist`:
 
