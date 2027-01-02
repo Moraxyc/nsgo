@@ -14,6 +14,7 @@ const names = (o) => new Proxy(o, { get: (t, k) => k in t ? t[k] : String(k) });
 const HitTestMode = names({}), Color = names({}), Visibility = names({}), Alignment = names({}), TextAlign = names({}),
   TextOverflow = names({}), InputType = names({}), FontStyle = names({}), ScrollDirection = names({}), BarState = names({}), Curve = names({}),
   TextDecorationType = names({}), TextDecorationStyle = names({}), CopyOptions = names({});
+const curves = { springMotion: (response, dampingFraction) => ({ kind: 'springMotion', response, dampingFraction }) };
 const $r = (s) => '$r(' + s + ')';
 const KIND_TEXT = 2, KIND_INPUT = 3, KIND_SCROLL = 4, KIND_IMAGE = 5, KIND_MODAL = 6, KIND_CANVAS = 7, KIND_WEB = 8, KIND_VIDEO = 9, KIND_NATIVE = 10;
 const vp2px = (n) => n, fontFeatureOf = (own) => own ? 'own' : 'system', clipPathCommands = (c) => c.join(','), setViewPixels = () => {}, viewPixels = new Map();
@@ -79,7 +80,11 @@ renderer.host = host;
 host.renderer = renderer;
 const rootNode = new FakeNode('Stack');
 rootNode.commonAttribute.width(400).height(800);
-renderer.attach({ getFocusController: () => ({ requestFocus() {}, clearFocus() {} }) }, rootNode);
+const animateCalls = [];
+renderer.attach({
+  getFocusController: () => ({ requestFocus() {}, clearFocus() {} }),
+  animateTo: (param, fn) => { animateCalls.push(param); fn(); }
+}, rootNode);
 const batch = (...ops) => { renderer.apply(JSON.stringify(ops)); };
 const errors = [];
 // view is the ops of a view at a frame under parent, pressable when press.
@@ -216,6 +221,17 @@ func TestRendererAppliesOps(t *testing.T) {
 			batch(st(2,[4,8,12,0],[1,2,3,4],['#1','#2','#3','#5']));
 			const oneColor = rWrites + ',' + bWrites;
 			[same, oneCorner, oneColor].join('|')`, `0,0|1,0|1,1`},
+		{"LayoutSpring maps to curves.springMotion with response and dampingFraction instead of Curve.Friction", `
+			batch(...view(1,0,0,0,400,800), ...view(2,1,10,20,100,50));
+			animateCalls.length = 0;
+			batch(['la',0,400,4,0.35,0.65], ['c',3,1], ['f',3,200,300,150,80], ['i',3,1,0], ['match',3,2], ['d',2]);
+			const springAnim = JSON.stringify(animateCalls[0]);
+			animateCalls.length = 0;
+			batch(['la',0,250,2], ['c',4,1], ['f',4,50,60,120,40], ['i',4,1,0], ['match',4,3], ['d',3]);
+			const easeAnim = JSON.stringify(animateCalls[0]);
+			const defSpring = JSON.stringify(layoutCurve(4));
+			[springAnim, easeAnim, defSpring].join('|')`,
+			`{"curve":{"kind":"springMotion","response":0.35,"dampingFraction":0.65}}|{"duration":250,"curve":"EaseOut"}|{"kind":"springMotion","response":0.5,"dampingFraction":1}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			vm := arkRenderer(t)

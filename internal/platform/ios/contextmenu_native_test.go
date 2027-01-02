@@ -16,16 +16,22 @@ import (
 )
 
 // TestLinkContextMenuUsesDetachedSnapshotPreview checks that long-pressing a
-// link inside a multi-line paragraph lifts a detached snapshot anchored to the
-// text view rather than lifting the live text view itself (which would hide the
-// surrounding lines while the menu is open).
+// link inside a multi-line paragraph lifts an opaque, theme-matching detached
+// rounded-pill snapshot anchored to the text view (rather than lifting the live
+// text view, which would hide surrounding lines, or a transparent snapshot,
+// which ghosts over unblurred text on iOS 26+ Liquid Glass), and clips strictly
+// to the link span so immediately adjacent characters never bleed into the pill.
 func TestLinkContextMenuUsesDetachedSnapshotPreview(t *testing.T) {
+	if ios.OnTVForTest() {
+		t.Skip("tvOS has no link context menus")
+	}
 	md := "First line of surrounding prose before the link appears on a lower line. " +
 		"Reload [http://192.168.1.191:4322/](http://192.168.1.191:4322/) on your phone " +
 		"and verify the surrounding paragraph text stays visible while the menu is open.\n\n" +
 		"Introductory line before the wrapped link begins on the next lines of this paragraph. " +
 		"Open [https://nsgo.dev/docs/guides/getting-started-with-native-text-views-and-menus](https://nsgo.dev/docs/guides/getting-started-with-native-text-views-and-menus) " +
-		"and keep reading the trailing lines below to verify multi-line spans."
+		"and keep reading the trailing lines below to verify multi-line spans.\n\n" +
+		"紧贴中文测试：请直接访问[snowmiku.io](https://snowmiku.io)官网查看说明。"
 
 	app := nsgotest.Start(t, func(*core.Scope) core.Node {
 		return core.View{
@@ -81,8 +87,18 @@ func TestLinkContextMenuUsesDetachedSnapshotPreview(t *testing.T) {
 		if !info.TargetIsTextView {
 			t.Fatalf("%s: preview target container should be the original text view", name)
 		}
+		if !info.OpaquePill {
+			t.Fatalf("%s: link preview must have an opaque pill background to avoid ghosting on iOS 26+ Liquid Glass (opaquePill=%v rgb=%d,%d,%d)",
+				name, info.OpaquePill, info.PillR, info.PillG, info.PillB)
+		}
+		if info.PillR > 64 || info.PillG > 64 || info.PillB > 64 {
+			t.Fatalf("%s: dark-mode link preview pill should stay dark, got rgb(%d,%d,%d)", name, info.PillR, info.PillG, info.PillB)
+		}
+		if info.PaddingHasBleed {
+			t.Fatalf("%s: neighboring characters bled into the link preview pill padding", name)
+		}
 		if !info.HasRenderedContent {
-			t.Fatalf("%s: snapshot preview drew no visible pixels (size %.1fx%.1f)", name, info.Width, info.Height)
+			t.Fatalf("%s: snapshot preview drew no visible link ink over its pill (size %.1fx%.1f)", name, info.Width, info.Height)
 		}
 		if info.Height >= info.TextHeight {
 			t.Fatalf("%s: snapshot height %.1f should be smaller than full paragraph height %.1f", name, info.Height, info.TextHeight)
@@ -91,6 +107,67 @@ func TestLinkContextMenuUsesDetachedSnapshotPreview(t *testing.T) {
 
 	checkLink("single-line link", "http://192.168.1.191:4322/")
 	checkLink("multi-line link", "getting-started-with-native-text-views")
+	checkLink("adjacent CJK link", "snowmiku.io")
+}
+
+// TestLinkContextMenuPreviewMatchesLightSurface checks that on a light surface
+// the detached link preview renders an opaque light rounded pill without bleed.
+func TestLinkContextMenuPreviewMatchesLightSurface(t *testing.T) {
+	md := "First line of prose above the link. " +
+		"Visit([snowmiku.io](https://snowmiku.io)) for details and keep reading below."
+
+	app := nsgotest.Start(t, func(*core.Scope) core.Node {
+		return core.View{
+			Style: core.Style{
+				FlexGrow:   1,
+				Background: core.RGB(0xFFFFFF),
+				Padding:    core.Edges{Top: 72, Left: 20, Right: 20, Bottom: 32},
+			},
+			Children: []core.Node{
+				textview.TextView{
+					TestID:   "md-light",
+					Markdown: md,
+					Styles: textview.Styles{
+						textview.PartRoot: {
+							Color:      core.RGB(0x111827),
+							FontSize:   16,
+							LineHeight: 24,
+						},
+						textview.PartLink: {
+							Color: core.RGB(0x2563EB),
+						},
+					},
+					OnLinkPress: func(textview.LinkPressEvent) {},
+				},
+			},
+		}
+	})
+
+	x, y, ok := ios.LinkSpanPointForTest("snowmiku.io")
+	if !ok {
+		t.Fatal("link span rect not found")
+	}
+	app.LongPressAt("text:snowmiku.io", core.Point{X: core.Points(x), Y: core.Points(y)})
+	app.WaitUntil(5*time.Second, func() bool {
+		shown := slices.DeleteFunc(ios.ShownMenuLabelsForTest(), func(s string) bool {
+			return s != "Open Link" && s != "Copy Link"
+		})
+		return len(shown) == 2
+	})
+	info := ios.ActiveLinkContextMenuPreviewForTest()
+	app.ClosePopup()
+	if !info.Found || !info.OpaquePill {
+		t.Fatalf("expected opaque pill on light surface, got %+v", info)
+	}
+	if info.PillR < 240 || info.PillG < 240 || info.PillB < 240 {
+		t.Fatalf("light-mode link preview pill should stay light, got rgb(%d,%d,%d)", info.PillR, info.PillG, info.PillB)
+	}
+	if info.PaddingHasBleed {
+		t.Fatalf("adjacent parentheses bled into the light-mode link preview pill padding")
+	}
+	if !info.HasRenderedContent {
+		t.Fatalf("expected visible link ink over light pill, got %+v", info)
+	}
 }
 
 // TestSystemContextMenuOfAListRow holds a row of a ui.List whose ui.ContextMenu is the system's under Adapt.System: UIKit shows its items beside the row lifted to its rounded corners, the row hears no press, the choice runs, a finger that moves scrolls the list, and a text field in a row keeps its hold.

@@ -1284,19 +1284,33 @@ func (ta *testAudio) renderPlayingRMS(v *soundVoice) (left, right float64) {
 		return objc.Send[int64](playerTime, sel("sampleTime"))
 	}
 	voiceState := func(rendered int) string {
+		engine := ta.audio.engine
+		main := engine.Send(sel("mainMixerNode"))
 		var rate float64
 		var busChannels uint32
-		if v.busFormat != 0 {
-			rate = objc.Send[float64](v.busFormat, sel("sampleRate"))
-			busChannels = objc.Send[uint32](v.busFormat, sel("channelCount"))
+		if main != 0 && v.mixer != 0 {
+			if busFmt := main.Send(sel("inputFormatForBus:"), v.mainBus); busFmt != 0 {
+				rate = objc.Send[float64](busFmt, sel("sampleRate"))
+				busChannels = objc.Send[uint32](busFmt, sel("channelCount"))
+			}
 		}
 		var mixerVolume, mixerPan float32
 		if v.mixer != 0 {
 			mixerVolume = objc.Send[float32](v.mixer, sel("outputVolume"))
 			mixerPan = objc.Send[float32](v.mixer, sel("pan"))
 		}
+		nodeOf := func(cp objc.ID) objc.ID {
+			if cp == 0 {
+				return 0
+			}
+			return cp.Send(sel("node"))
+		}
+		connected := engine != 0 && player != 0 && v.varispeed != 0 && v.mixer != 0 && main != 0 &&
+			nodeOf(engine.Send(sel("inputConnectionPointForNode:inputBus:"), v.varispeed, uint(0))) == player &&
+			nodeOf(engine.Send(sel("inputConnectionPointForNode:inputBus:"), v.mixer, uint(0))) == v.varispeed &&
+			nodeOf(engine.Send(sel("inputConnectionPointForNode:inputBus:"), main, v.mainBus)) == v.mixer
 		playing := player != 0 && objc.Send[bool](player, sel("isPlaying"))
-		return fmt.Sprintf("player played %d frames after %d rendered, bus %g Hz %d channels, mixer volume %.2f pan %.2f, player playing %v connected %v, engine mono %v", played(), rendered, rate, busChannels, mixerVolume, mixerPan, playing, v.player != 0, ta.audio.engineMono)
+		return fmt.Sprintf("player played %d frames after %d rendered, bus %g Hz %d channels, mixer volume %.2f pan %.2f, player playing %v connected %v, engine mono %v", played(), rendered, rate, busChannels, mixerVolume, mixerPan, playing, connected, ta.audio.engineMono)
 	}
 	waited := 0
 	for {
@@ -1976,6 +1990,55 @@ func TestMonoOutputRendersEqualChannelsOffline(t *testing.T) {
 				t.Fatalf("mono render channels differ: L=%.4f R=%.4f (diff=%.4f)", left, right, diff)
 			}
 		})
+	}
+}
+
+// TestFirstSoundPlayRendersOnFirstOfflineBlock verifies that starting playback on a stopped AVAudioEngine connects the voice before starting the engine, so the first 512-frame offline block is already audible with equal mono channels instead of dropping initial blocks while a running graph reconfigures.
+func TestFirstSoundPlayRendersOnFirstOfflineBlock(t *testing.T) {
+	ta := newTestAudio(t)
+	ta.send(1, driver.AudioRequest{
+		Command:     driver.AudioLoad,
+		Source:      driver.ImageSource{Data: stereoLeftOnlyWAV(time.Second, 44100)},
+		MaxBytes:    driver.MaxSoundBytes,
+		MaxDuration: driver.MaxSoundDuration,
+	})
+	ta.wait(1, driver.AudioLoaded, 5*time.Second, nil)
+
+	var left, right float64
+	onMain(func() {
+		if !ta.enableOfflineRendering() {
+			return
+		}
+		ta.audio.Handle(0, &driver.AudioRequest{Command: driver.AudioSetMono, Mono: true})
+		ta.audio.play(1, &driver.AudioRequest{Command: driver.AudioPlay, Volume: 1, Rate: 1, Pan: -1})
+		ta.audio.flush()
+
+		outFmt := ta.audio.engine.Send(sel("manualRenderingFormat"))
+		buf := objc.ID(Class("AVAudioPCMBuffer")).Send(sel("alloc")).Send(sel("initWithPCMFormat:frameCapacity:"), outFmt, uint32(512))
+		defer buf.Send(sel("release"))
+		var nsErr objc.ID
+		if status := objc.Send[int](ta.audio.engine, sel("renderOffline:toBuffer:error:"), uint32(512), buf, unsafe.Pointer(&nsErr)); status != 0 {
+			t.Errorf("renderOffline status %d: %s", status, describeError(nsErr, "failed"))
+			return
+		}
+		n := int(objc.Send[uint32](buf, sel("frameLength")))
+		chPtrs := objc.Send[*[2]*float32](buf, sel("floatChannelData"))
+		lSamples := unsafe.Slice(chPtrs[0], n)
+		rSamples := unsafe.Slice(chPtrs[1], n)
+		var lSum, rSum float64
+		for i := range n {
+			lSum += float64(lSamples[i]) * float64(lSamples[i])
+			rSum += float64(rSamples[i]) * float64(rSamples[i])
+		}
+		left = math.Sqrt(lSum / float64(n))
+		right = math.Sqrt(rSum / float64(n))
+		ta.audio.stop(1)
+	})
+	if left < 0.05 || right < 0.05 {
+		t.Fatalf("first offline block too quiet: L=%.4f R=%.4f", left, right)
+	}
+	if diff := math.Abs(left - right); diff > 0.001 {
+		t.Fatalf("first offline block channels differ: L=%.4f R=%.4f (diff=%.4f)", left, right, diff)
 	}
 }
 

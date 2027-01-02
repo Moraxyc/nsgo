@@ -347,7 +347,7 @@ func (t *Tree) reclaimable(n *node, pinned map[*node]bool) bool {
 
 // syncCulled looks at every scroll view's content: it promotes views that
 // came near a viewport and releases those that went far past it.
-func (t *Tree) syncCulled() {
+func (t *Tree) syncCulled(extra ...*node) {
 	defer t.flushPlaceholderAsks()
 	if t.views.off || !t.cull.dirty && len(t.cull.scrolled) == 0 {
 		return
@@ -384,6 +384,11 @@ func (t *Tree) syncCulled() {
 	}
 	if t.focus != nil {
 		pin(t.focus)
+	}
+	for _, n := range extra {
+		if n != nil {
+			pin(n)
+		}
 	}
 	walk := func(s *node) {
 		if !s.deleted && s.created && !s.hidden && !t.detached(s) && s.scroll != nil && !s.scroll.config.Zooms() && s.list == nil {

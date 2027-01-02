@@ -153,7 +153,7 @@ func (castView) Close()              {}
 - Una prop chiama il setter corrispondente: `renderer` chiama `setRenderer`.
 - `ref.Command("search", []any{5.0})` chiama `search`.
 - Ogni `setOn…Listener` consegna i suoi callback a `OnEvent`.
-- Con `Focusable` impostato, una view i cui controlli prendono il focus della tastiera implementa `dev.oneo.nsgo.NsgoFocusable` al posto di `NativeFocuser`: `focus(int)` riceve `View.FOCUS_FORWARD`, `FOCUS_BACKWARD` o 0 e restituisce se un suo controllo ha preso il focus, `blur()` viene eseguito quando il focus lascia le sue view, e il primo e l’ultimo controllo passano il focus con `NsgoView.focusPrevious(this)` e `NsgoView.focusNext(this)`.
+- Con `Focusable` impostato, il componente Go può implementare `core.NativeFocuser` e chiamare `NativeContext.FocusNext` / `FocusPrevious`, oppure la view Java stessa può implementare `dev.oneo.nsgo.NsgoFocusable`: `focus(int)` riceve `View.FOCUS_FORWARD`, `FOCUS_BACKWARD` o 0 e restituisce se un suo controllo ha preso il focus, `blur()` viene eseguito quando il focus lascia le sue view, e il primo e l’ultimo controllo passano il focus con `NsgoView.focusPrevious(this)` e `NsgoView.focusNext(this)`.
 
 Compila la classe in un `.dex` o JAR DEX con D8 ed elencala in `nsgo.yaml`:
 

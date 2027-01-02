@@ -1,6 +1,6 @@
 # Background time acceptance
 
-This fixture (#5877) checks `core.Scope.HoldBackgroundTime` where iOS really suspends apps, using only its own bundle ID, notifications and data directory. Build it from the repository root with `go tool nsgo build -target ios_simulator -output /tmp/backgroundtime internal/testhost/testdata/backgroundtime` and install it in a booted simulator.
+This fixture (#5877, #5886) checks `core.Scope.HoldBackgroundTime` where iOS and watchOS really suspend apps, using only its own bundle ID, notifications and data directory. Build it from the repository root with `go tool nsgo build -target ios_simulator -output /tmp/backgroundtime internal/testhost/testdata/backgroundtime` (or `-target watchos_simulator` for Apple Watch) and install it in a booted simulator.
 
 Each time the app leaves the screen it starts work, lasting `-work=15s` or, with `-server=<address>`, until that TCP server closes the connection, then shows a notification. Send it away by launching another app and bring it back by launching it again:
 
@@ -10,6 +10,8 @@ xcrun simctl launch booted com.apple.Preferences && sleep 25
 xcrun simctl launch booted dev.nsgo.test.background5877 && sleep 2
 find "$(xcrun simctl get_app_container booted dev.nsgo.test.background5877 data)" -name log.txt -exec cat {} +
 ```
+
+(On a watchOS simulator, launch another built-in watch app such as `com.apple.NanoSettings` in place of `com.apple.Preferences`.)
 
 `log.txt` ticks each second while the app runs, so a gap is a suspension:
 

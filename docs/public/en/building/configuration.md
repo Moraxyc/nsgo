@@ -88,7 +88,7 @@ Use a square `viewBox` for a square logo. `svg.Rasterize` fits it by `preserveAs
 
 ## Launch screen
 
-A background, a centered PNG, or both, on iOS, Android 12+ and the web:
+A background, a centered PNG, or both, on iOS, Android 12+, HarmonyOS and the web:
 
 ```yaml
 launch_screen:

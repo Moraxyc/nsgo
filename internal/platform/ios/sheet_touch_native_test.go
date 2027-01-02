@@ -18,6 +18,9 @@ import (
 )
 
 func TestSheetResponderReceivesTouchesAndBlocksDismiss(t *testing.T) {
+	if ios.OnTVForTest() {
+		t.Skip("a TV has no touch")
+	}
 	const wait = 10 * time.Second
 	var (
 		mu              sync.Mutex
@@ -198,6 +201,9 @@ func TestSheetResponderReceivesTouchesAndBlocksDismiss(t *testing.T) {
 }
 
 func TestSheetEditorTouchSelectionHandleDragsWithoutDismiss(t *testing.T) {
+	if ios.OnTVForTest() {
+		t.Skip("a TV has no touch")
+	}
 	const wait = 10 * time.Second
 	var (
 		ref       editor.Ref
@@ -347,6 +353,9 @@ func TestSheetEditorTouchSelectionHandleDragsWithoutDismiss(t *testing.T) {
 }
 
 func TestSheetEditorLongPressSweepAndHandleInversion(t *testing.T) {
+	if ios.OnTVForTest() {
+		t.Skip("a TV has no touch")
+	}
 	const wait = 10 * time.Second
 	var (
 		ref       editor.Ref
@@ -571,6 +580,9 @@ func TestSheetEditorLongPressSweepAndHandleInversion(t *testing.T) {
 }
 
 func TestSheetResponderPreservesNoCloseOnSwipe(t *testing.T) {
+	if ios.OnTVForTest() {
+		t.Skip("a TV has no touch")
+	}
 	const wait = 10 * time.Second
 	var opened atomic.Bool
 	var moves atomic.Int32
@@ -627,6 +639,9 @@ func TestSheetResponderPreservesNoCloseOnSwipe(t *testing.T) {
 }
 
 func TestSheetResponderUnmountMidDragRestoresSwipe(t *testing.T) {
+	if ios.OnTVForTest() {
+		t.Skip("a TV has no touch")
+	}
 	const wait = 10 * time.Second
 	var (
 		opened    atomic.Bool
@@ -734,6 +749,9 @@ func TestPressReachesASheetsButtons(t *testing.T) {
 // holder (such as one with a border) must not send UIScrollView selectors to
 // NsgoContainer.
 func TestTouchInsideScrollWithBorderContainer(t *testing.T) {
+	if ios.OnTVForTest() {
+		t.Skip("a TV has no touch")
+	}
 	const wait = 10 * time.Second
 	var starts, moves, releases atomic.Int32
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {

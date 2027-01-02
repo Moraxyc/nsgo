@@ -1020,7 +1020,7 @@ func (w *window) wheelEvent(state uint32, at driver.Point, dx, dy float64, inPoi
 func (w *window) wheelEventKnown(state uint32, at driver.Point, dx, dy float64, inPoints, unitKnown bool) {
 	units := wheelScrollUnits(dx, dy, inPoints, unitKnown)
 	if state&gdkControl != 0 {
-		if w.wheelPinch(at, dy) || w.wheelZoom(at, dy) {
+		if (ctrlWheelPinches(units) && w.wheelPinch(at, dy)) || w.wheelZoom(at, dy) {
 			return
 		}
 		// No pinch or zoom target under the pointer: let OnWheel hear Ctrl+wheel without scrolling regular Scroll views.

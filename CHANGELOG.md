@@ -70,7 +70,7 @@ NSGo 0.8.0 unifies semantic theme colors into `core.Color`, adds three-column `S
 - Core: Add `Window.Focused`, `Env.WindowFocused`, `DirectoryFromURL`, and `ClipboardOptions.Done` on more targets. (#5089, #6395, #6552, #6586 by @houko, @oneo-me)
 - Core: Honor `KeyframeAnimation.FrameRate` natively and report `View.AccessibilityCurrent` on every target. (#5167, #5525, #6598, #6626 by @oneo-me)
 - Desktop: Add app shortcuts to Dock menus, Jump Lists, and Linux launchers, and `WindowControls.Offset`. (#5086, #5544, #6594, #6628 by @oneo-me)
-- Desktop: Blend Windows and Linux menu bars with the title bar, enable Edit items by the focused editor, and add Linux F11. (#5086, #5656, #6594, #6636 by @oneo-me)
+- Desktop: Blend Windows and Linux menu bars with the title bar, enable Edit items for focused editors, and add Linux F11. (#5086, #5656, #6594, #6636 by @oneo-me)
 - Linux: Blur behind popups through the compositor and authenticate users with polkit's dialog. (#5291, #6469, #6614 by @oneo-me, @houko)
 - Mobile: Add `apple.devices`, hardware Tab and F1–F24 from a focused `Input`, and Android's file picker for web pages. (#5287, #5712, #6394, #6641 by @oneo-me)
 - Mobile: Report a page's element full screen on Android through `WebView.OnFullScreenChange`. (#5707 by @oneo-me)

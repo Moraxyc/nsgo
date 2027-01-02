@@ -227,14 +227,20 @@ func TestInputMenuKeyOpensInTheField(t *testing.T) {
 			Style:         core.Style{FontSize: 16, Width: driver.Pt(300), Height: driver.Pt(80)},
 			OnContextMenu: func(e core.ContextMenuEvent) { mu.Lock(); at = append(at, e.PagePosition); mu.Unlock() }}}
 	})
-	key := func(prepare func(w *window, in *textInput)) driver.Point {
+	key := func(prepare func(w *window, in *textInput)) (driver.Point, string) {
 		t.Helper()
+		var diag string
 		onMain(t, hwnd, func(w *window) {
 			in := inputField(w, "lines")
 			prepare(w, in)
 			sendMessage.Call(hwnd, wmContextMenu, hwnd, contextFromKey)
+			if in.re != nil {
+				s, e := in.re.getSel()
+				pos, _, _ := in.re.vScrollMetrics()
+				diag = fmt.Sprintf("sel=%d..%d scroll=%g caret=%+v inactive=%v", s, e, pos, in.re.caret, w.inactive)
+			}
 		})
-		time.Sleep(100 * time.Millisecond)
+		windows[hwnd].engine.Sync()
 		mu.Lock()
 		defer mu.Unlock()
 		if len(at) == 0 {
@@ -242,20 +248,38 @@ func TestInputMenuKeyOpensInTheField(t *testing.T) {
 		}
 		p := at[len(at)-1]
 		at = nil
-		return p
+		return p, diag
 	}
-	if p := key(func(w *window, _ *textInput) { pressInput(w, "lines", 20, 30) }); p.X < 5 || p.X > 30 || p.Y < 25 || p.Y > 60 {
-		t.Errorf("the caret on the second line: the menu is at %v", p)
+	if p, d := key(func(w *window, _ *textInput) { pressInput(w, "lines", 20, 30) }); p.X < 5 || p.X > 30 || p.Y < 25 || p.Y > 60 {
+		t.Errorf("the caret on the second line: the menu is at %v (%s)", p, d)
 	}
 	// As before the first paint, which the key can come ahead of.
-	if p := key(func(_ *window, in *textInput) { in.world, in.drawn = matrix{}, false }); p.X < 5 || p.X > 30 || p.Y < 25 || p.Y > 60 {
-		t.Errorf("the field not drawn yet: the menu is at %v, want it at the caret on the second line", p)
+	if p, d := key(func(_ *window, in *textInput) { in.world, in.drawn = matrix{}, false }); p.X < 5 || p.X > 30 || p.Y < 25 || p.Y > 60 {
+		t.Errorf("the field not drawn yet: the menu is at %v, want it at the caret on the second line (%s)", p, d)
 	}
-	if p := key(func(w *window, in *textInput) { w.editKey(vkEnd, true, false, false); in.setScroll(0, true) }); p.X < 0 || p.X > 300 || p.Y < 60 || p.Y > 80 {
-		t.Errorf("the caret scrolled out below: the menu is at %v, want the field's bottom edge", p)
-	}
-	if p := key(func(w *window, in *textInput) { pressInput(w, "lines", 5, 5); in.setScroll(1e5, true) }); p.X < 0 || p.X > 300 || p.Y < 0 || p.Y > 25 {
-		t.Errorf("the caret scrolled out above: the menu is at %v, want the field's top edge", p)
+	for _, tc := range []struct {
+		name     string
+		inactive bool
+	}{
+		{"active", false},
+		{"inactive", true},
+		{"active again", false},
+	} {
+		if p, d := key(func(w *window, in *textInput) {
+			if tc.inactive != w.inactive {
+				w.windowFocus(!tc.inactive)
+			}
+			w.editKey(vkEnd, true, false, false)
+			in.setScroll(0, true)
+		}); p.X < 0 || p.X > 300 || p.Y < 60 || p.Y > 80 {
+			t.Errorf("%s, the caret scrolled out below: the menu is at %v, want the field's bottom edge (%s)", tc.name, p, d)
+		}
+		if p, d := key(func(w *window, in *textInput) {
+			pressInput(w, "lines", 5, 5)
+			in.setScroll(1e5, true)
+		}); p.X < 0 || p.X > 300 || p.Y < 0 || p.Y > 10 {
+			t.Errorf("%s, the caret scrolled out above: the menu is at %v, want the field's top edge (%s)", tc.name, p, d)
+		}
 	}
 }
 

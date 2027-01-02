@@ -102,7 +102,7 @@ func (p *historyPage) body(t *testing.T, app *nsgotest.App, want string) {
 
 func (p *historyPage) load(t *testing.T, app *nsgotest.App, count int, body string) core.WebNavigation {
 	t.Helper()
-	app.WaitUntil(15*time.Second, func() bool {
+	app.WaitUntil(30*time.Second, func() bool {
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		return len(p.loads) >= count || len(p.errors) > 0

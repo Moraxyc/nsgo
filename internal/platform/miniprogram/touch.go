@@ -316,7 +316,7 @@ func (m *mounter) captureTouches(e *driver.Event, changedID map[int]bool) {
 }
 
 func (m *mounter) shownFrame(v *view) driver.Bounds {
-	f := v.frame
+	f := v.displayFrame()
 	f.Origin.X += v.shift.X
 	f.Origin.Y += v.shift.Y
 	return f
@@ -397,7 +397,7 @@ func (m *mounter) pointerMatrix(v *view) driver.Matrix3D {
 			at.X -= p.offset.X
 			at.Y -= p.offset.Y
 		}
-		mat = driver.ChildPerspective(m.shownStyle(p).ChildPerspective, p.frame.Size, at).Mul(mat)
+		mat = driver.ChildPerspective(m.shownStyle(p).ChildPerspective, p.displayFrame().Size, at).Mul(mat)
 	}
 	return mat
 }
@@ -474,7 +474,7 @@ func (m *mounter) hasTransformedDescendantAt(v *view, now time.Duration) bool {
 		if st.Hidden {
 			continue
 		}
-		if _, kf := m.keyframeMatrix(c, c.frame.Size, now); kf || st.Transform != (driver.Transform{}) || c.shift != (driver.Point{}) {
+		if _, kf := m.keyframeMatrix(c, c.displayFrame().Size, now); kf || st.Transform != (driver.Transform{}) || c.shift != (driver.Point{}) {
 			return true
 		}
 		if !st.Clip && c.kind != driver.KindScroll && m.hasTransformedDescendantAt(c, now) {

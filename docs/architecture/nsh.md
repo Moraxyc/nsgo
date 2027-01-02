@@ -50,11 +50,11 @@ Each subject records the departures of its own area ([by subject](#departures-by
 
 | NSH | NSGo | Why |
 | --- | --- | --- |
-| Android runs `libnsh.so` in the app's process over JNI | A Go executable the Java runtime starts, over pipes ([platforms](../../ARCHITECTURE.md#platforms)) | Go builds Android shared libraries only with cgo and the NDK |
+| Android runs `libnsh.so` in the app's process over JNI | A Go executable the Java runtime starts, over pipes ([platforms](../../ARCHITECTURE.md#platforms), [decision](../decisions/2026-11-14-android-process-pipes.md)) | Go builds Android shared libraries only with cgo and the NDK |
 | A Swift module and a C ABI for iOS hosts | Classes Go registers, one cgo export the tool generates ([embedding](embedding.md)) | NSGo writes no C or Swift |
 | A runtime library loads an app's bundle | The framework, library or program is the app | Go apps are compiled with the engine |
 | The GPUI backend embeds apps in GPUI apps | Desktops embed with `nsgo.NewView` on their own backend | One backend per desktop to keep |
-| `nsh/updater` swaps in the next version itself from a signed `latest.json`, and only links on phones | A signed `nsgo-update.yaml` `nsgo build` writes, read through the app's mirrors on macOS, Windows, Linux and Android, which install its package themselves; the App Store on iOS ([updates](updates.md)) | NSGo first left updates to Sparkle and WinSparkle (2026-11-10), then replaced them with its own updater on every desktop, as NSH's is (decided by the user, 2026-12-15) |
+| `nsh/updater` swaps in the next version itself from a signed `latest.json`, and only links on phones | A signed `nsgo-update.yaml` `nsgo build` writes, read through the app's mirrors on macOS, Windows, Linux and Android, which install its package themselves; the App Store on iOS ([updates](updates.md), [decision](../decisions/2026-12-15-self-hosted-go-updater.md)) | Replaced Sparkle and WinSparkle with a Go self-updater separating mechanism from policy |
 
 ### Consistency across platforms
 
@@ -87,17 +87,19 @@ NSGo departs from NSH and from MyGo in the same direction.
 - `EngineContext`, since a host gives each engine's app function its values directly.
 - The GPUI backend and the LayerFS trial.
 - 32-bit Android (`armeabi-v7a`), since Go links android/arm only with cgo and an NDK.
-- Smoothed mouse-wheel scrolling (NSH's #2661, #5030), since each platform keeps its own wheel's feel (decided by the user, 2026-12-09).
+- Smoothed mouse-wheel scrolling (NSH's #2661, #5030), since each platform keeps its own wheel's feel ([native input and desktop web](../decisions/2026-12-09-native-input-and-desktop-web.md)).
 - A destructive look on `base`'s menu items (NSH's #3717), since `base` has no look: `ui.MenuItemDanger` draws it.
 - `NavPage`'s `contentBackground` fill (NSH's #5343), since `base` has no look: `ui.NavPage` fills each page with the theme's background on every target.
 
 ## Reading NSH's releases
 
-NSGo has grown from NSH and now goes its own way (decided by the user, 2026-11-08): no test runs NSH's apps, its compat cases or anything else from its checkout. Its releases stay a source of designs to port when they suit NSGo. NSH's checkout (`../nsh`, [contributing](../public/en/contributing.md#nsh)) is at the latest release tag, 0.10.0, and open [GitHub issues](https://github.com/nsgo-dev/nsgo/issues) track what NSGo may still take from it. The gallery goes its own way too: its index has Primitives and Components as groups of their own and no search (decided by the user, 2026-11-03), related components share a demo named after the first, such as `Button` with the toggles and `Checkbox` with `Radio` and `Switch` (2026-11-08), and it lists only the components NSGo has. To read a new release:
+NSGo now evolves independently from NSH: no test runs NSH's apps, compat cases, or checkout files, while NSH releases remain a design reference. NSH's checkout (`../nsh`, [contributing](../public/en/contributing.md#nsh)) tracks the latest release tag (0.10.0), and [GitHub issues](https://github.com/nsgo-dev/nsgo/issues) track items worth porting.
+
+The gallery also follows its own structure: Primitives and Components are separate groups with no search, related controls share one demo (such as `Button` with toggles, and `Checkbox` with `Radio` and `Switch`), and only implemented components appear. To review a new NSH release:
 
 1. In NSH's checkout, run `git fetch --tags --force` and check out the release's tag.
 2. Read `git log <old tag>..<new tag>` there and the pages of `nsh/docs/dev/` it changed.
-3. Run the scenarios NSH's pages measure (`performance.md`, `data-table.md` and the other components' Performance sections, `web.md`) on NSH's prebuilt `nsh`, never built from source, and on NSGo on one machine, each backend in turn, as [performance](performance.md#keeping-frames-cheap) does for the DataTable: matching the API leaves what a frame costs unchecked.
+3. Run NSH's benchmark scenarios on its prebuilt `nsh` (never built from source) and on NSGo on the same machine across each backend ([performance](performance.md#keeping-frames-cheap)).
 4. Open a [GitHub issue](https://github.com/nsgo-dev/nsgo/issues) for each thing worth taking, labelled with its platform or area and naming NSH's reference, and update the subjects whose departures changed.
 
 ## Departures by subject

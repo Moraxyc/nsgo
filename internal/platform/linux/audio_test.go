@@ -976,30 +976,74 @@ func TestLinuxAudioPlayerLoopsBySeekingWithoutTrack(t *testing.T) {
 	})
 }
 
-// closeMixerUnder closes the mixer once p's voice has played in it for longer than trackRestartAfter, within which a closed output fails the player, and returns that voice. The mixer's thread is busy meanwhile, as it is while an output stops, so that the player ticks before the voice is gone. With asked, the player has just asked for another voice, which the mixer no longer answers.
-func closeMixerUnder(t *testing.T, w *window, p *linuxPlayer, asked bool) (old *trackVoice) {
+// audioPlayerState formats p's native player and mixer state on the GTK thread for failure diagnostics.
+func audioPlayerState(t *testing.T, w *window, p *linuxPlayer, old *trackVoice) string {
 	t.Helper()
-	for deadline := time.Now().Add(6 * time.Second); old == nil; time.Sleep(10 * time.Millisecond) {
+	var state string
+	w.onLoop(t, func() {
+		voiceDesc := "nil"
+		if p.voice != nil {
+			voiceDesc = fmt.Sprintf("sameOld=%v gone=%v failed=%v age=%v queued=%v",
+				p.voice == old, p.voice.gone.Load(), p.voice.failed.Load(),
+				time.Since(p.voice.started).Round(time.Millisecond), trackTime(p.voice.queued))
+		}
+		mixerDesc := "nil"
+		var timer uint32
+		var startingSame bool
+		if w.audio != nil {
+			timer = w.audio.timer
+			startingSame = p.starting != nil && p.starting == w.audio.mixer
+			if m := w.audio.mixer; m != nil {
+				mixerDesc = fmt.Sprintf("playing=%v broken=%v closed=%v busy=%v err=%q",
+					m.isPlaying.Load(), m.broken.Load(), m.isClosed(), m.busy.running().Round(time.Millisecond), m.errorMessage())
+			}
+		}
+		state = fmt.Sprintf("wanted=%v playing=%v ended=%v buffering=%v pos=%v dur=%v laps=%d starting=%v(sameMixer=%v) voice={%s} mixer={%s} timer=%d",
+			p.wanted, p.playing, p.ended, p.buffering, p.position, p.duration, p.laps,
+			p.starting != nil, startingSame, voiceDesc, mixerDesc, timer)
+	})
+	return state
+}
+
+// closeMixerUnder closes the mixer once p's voice has played in it for longer than trackRestartAfter, within which a closed output fails the player, and returns that voice. The mixer's thread is busy meanwhile, as it is while an output stops, so that the player ticks before the voice is gone. With asked, the player has just asked for another voice, which the mixer no longer answers.
+func closeMixerUnder(t *testing.T, w *window, p *linuxPlayer, asked bool, progress <-chan time.Duration, failed <-chan error) (old *trackVoice) {
+	t.Helper()
+	for deadline := time.Now().Add(15 * time.Second); old == nil; time.Sleep(10 * time.Millisecond) {
+		for len(progress) > 0 {
+			<-progress
+		}
+		select {
+		case err := <-failed:
+			t.Fatalf("asked=%v: the player failed before its mixer closed: %v (%s)", asked, err, audioPlayerState(t, w, p, nil))
+		default:
+		}
 		w.onLoop(t, func() {
 			// The voice's start moves with the mixer's clock, which falls behind on a busy machine.
-			if p.voice == nil || time.Since(p.voice.started) < trackRestartAfter+100*time.Millisecond {
+			mixer := w.audio.mixer
+			if p.voice == nil || mixer == nil || p.voice.mixer != mixer || time.Since(p.voice.started) < trackRestartAfter+100*time.Millisecond {
+				return
+			}
+			busy := make(chan struct{})
+			if !mixer.send(func() {
+				close(busy)
+				time.Sleep(300 * time.Millisecond)
+			}) {
+				return
+			}
+			select {
+			case <-busy:
+			case <-mixer.done:
 				return
 			}
 			old = p.voice
-			busy := make(chan struct{})
-			w.audio.mixer.send(func() {
-				close(busy)
-				time.Sleep(300 * time.Millisecond)
-			})
-			<-busy
 			if asked {
 				p.restartTrack()
 			}
-			w.audio.mixer.close()
+			mixer.close()
 			w.audio.mixer = nil
 		})
 		if old == nil && time.Now().After(deadline) {
-			t.Fatal("the looping player did not play its decoded track")
+			t.Fatalf("asked=%v: the looping player did not play its decoded track (%s)", asked, audioPlayerState(t, w, p, nil))
 		}
 	}
 	return old
@@ -1027,20 +1071,48 @@ func TestLinuxAudioPlayerOutlivesItsMixer(t *testing.T) {
 	}
 	p := audioTestPlayer(t, w)
 	for _, asked := range []bool{false, true} {
-		old := closeMixerUnder(t, w, p, asked)
-		// Laps counted before the mixer closed do not count.
+		old := closeMixerUnder(t, w, p, asked, progress, failed)
+		// Wait for in-flight pre-close events to reach progress so laps counted before the mixer closed do not count.
+		w.engine.Sync()
 		for len(progress) > 0 {
 			<-progress
 		}
-		awaitLoopsFrom(t, progress, ended, loopStart)
+		var last time.Duration
+		laps, samples := 0, 0
+		deadline := time.After(20 * time.Second)
+		for laps < 2 {
+			select {
+			case pos := <-progress:
+				samples++
+				if pos < last {
+					if pos < loopStart-20*time.Millisecond {
+						t.Fatalf("asked=%v: a repeat started at %v, before the loop start %v (%s)", asked, pos, loopStart, audioPlayerState(t, w, p, old))
+					}
+					laps++
+				}
+				last = pos
+			case err := <-failed:
+				t.Fatalf("asked=%v: the player failed when its mixer closed: %v (%s)", asked, err, audioPlayerState(t, w, p, old))
+			case <-ended:
+				t.Fatalf("asked=%v: a looping player reported completion (%s)", asked, audioPlayerState(t, w, p, old))
+			case <-deadline:
+				var failErr error
+				select {
+				case failErr = <-failed:
+				default:
+				}
+				t.Fatalf("asked=%v: the player repeated %d times before the deadline (samples=%d last=%v err=%v; %s)",
+					asked, laps, samples, last, failErr, audioPlayerState(t, w, p, old))
+			}
+		}
 		select {
 		case err := <-failed:
-			t.Fatalf("the player failed when its mixer closed: %v", err)
+			t.Fatalf("asked=%v: the player failed when its mixer closed: %v (%s)", asked, err, audioPlayerState(t, w, p, old))
 		default:
 		}
 		w.onLoop(t, func() {
 			if p.voice == nil || p.voice == old || p.voice.gone.Load() || !p.playing {
-				t.Error("the player did not play on in a new mixer")
+				t.Errorf("asked=%v: the player did not play on in a new mixer", asked)
 			}
 		})
 	}

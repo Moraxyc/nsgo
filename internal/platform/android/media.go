@@ -24,6 +24,7 @@ import (
 type nativeView struct {
 	component driver.NativeComponent
 	host      bool
+	focused   bool
 }
 
 // nativeKey names a native view: its node in the tree of its surface, 0 for the activity's view.
@@ -36,14 +37,26 @@ type nativeKey struct {
 // look it up among the host's (NsgoView.registerComponent).
 const hostClass = "host:"
 
+// closeNativeView blurs a focused NativeFocuser component before closing it.
+func closeNativeView(v *nativeView) {
+	if v == nil || v.component == nil {
+		return
+	}
+	if v.focused {
+		v.focused = false
+		if f, ok := v.component.(driver.NativeFocuser); ok {
+			f.Blur()
+		}
+	}
+	v.component.Close()
+}
+
 // closeNatives closes the components still showing once the app stopped.
 func (s *surface) closeNatives() {
 	s.cmu.Lock()
 	defer s.cmu.Unlock()
 	for key, v := range s.natives {
-		if v.component != nil {
-			v.component.Close()
-		}
+		closeNativeView(v)
 		delete(s.natives, key)
 	}
 }
@@ -56,18 +69,18 @@ func (s *surface) closeSurfaceNatives(id uint32) {
 		if key.surface != id {
 			continue
 		}
-		if v.component != nil {
-			v.component.Close()
-		}
+		closeNativeView(v)
 		delete(s.natives, key)
 	}
 }
 
 // nativeItem is what an ItemNative sends Java: the class to build, empty
-// for none or to keep the one it has, and the setter calls.
+// for none or to keep the one it has, the setter calls, and whether the
+// Go component implements driver.NativeFocuser.
 type nativeItem struct {
-	class string
-	props []driver.AndroidViewProp
+	class   string
+	props   []driver.AndroidViewProp
+	focuser bool
 }
 
 // trackNatives makes and updates the components of the native views of surface's batch b and returns what each ItemNative in b sends Java, in order.
@@ -81,9 +94,7 @@ func (s *surface) trackNatives(surface uint32, b *driver.MountBatch) []nativeIte
 		switch it.Kind {
 		case driver.ItemCreate, driver.ItemDelete:
 			if v := s.natives[key]; v != nil {
-				if v.component != nil {
-					v.component.Close()
-				}
+				closeNativeView(v)
 				delete(s.natives, key)
 			}
 		case driver.ItemNative:
@@ -118,14 +129,18 @@ func (s *surface) configureNative(key nativeKey, c *driver.NativeConfig) nativeI
 			item.class = hostClass + c.Component
 		} else {
 			surface, id := key.surface, key.id
-			v.component = factory(driver.NewNativeContext(
+			cx := driver.NewNativeContext(
 				func(name string, data any) {
 					s.dispatchTo(surface, driver.Event{Kind: driver.EventNative, ID: id, Text: name, Data: data})
 				},
 				func(size driver.Size) {
 					s.dispatchTo(surface, driver.Event{Kind: driver.EventNativeSize, ID: id, Size: size})
 				},
-			))
+			)
+			driver.SetNativeFocusBeside(cx, func(backward bool) {
+				s.sendNativeFocusBeside(surface, id, backward)
+			})
+			v.component = factory(cx)
 		}
 		if v.component != nil {
 			if class, ok := v.component.View().(string); ok {
@@ -146,6 +161,7 @@ func (s *surface) configureNative(key nativeKey, c *driver.NativeConfig) nativeI
 	if v.component == nil {
 		return item
 	}
+	_, item.focuser = v.component.(driver.NativeFocuser)
 	names := make([]string, 0, len(c.Props))
 	for name := range c.Props {
 		names = append(names, name)

@@ -13,6 +13,9 @@ import (
 
 // TestNativeSensitiveClipboard writes a sensitive, expiring text through setItems:options: and clears it on expiry only while the pasteboard still holds it.
 func TestNativeSensitiveClipboard(t *testing.T) {
+	if OnTVForTest() {
+		t.Skip("tvOS has no UIPasteboard")
+	}
 	onMainSync(func() {
 		pb := objc.ID(apple.Class("UIPasteboard")).Send(sel("pasteboardWithUniqueName"))
 		if pb == 0 {

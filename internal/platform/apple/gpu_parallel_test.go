@@ -4,11 +4,16 @@ package apple
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/ebitengine/purego/objc"
+
+	"github.com/nsgo-dev/nsgo/internal/driver"
+	"github.com/nsgo-dev/nsgo/internal/shader/wgsl"
 )
 
 // TestInParallelCallsEachOnce checks that every index is served exactly once, also with fewer calls than threads.
@@ -54,5 +59,66 @@ func TestLibraryAskedForAtOnceCompilesOnce(t *testing.T) {
 	defer mtlLibCacheMu.Unlock()
 	if len(mtlLibBusy) > 0 {
 		t.Errorf("%d libraries are still marked as being compiled", len(mtlLibBusy))
+	}
+}
+
+// TestPipelinesCompileWithTheirStates checks that a frame that creates pipelines and draws with them makes their states along with them, for the depth format of each pass, also of a depth texture the same frame creates, and that it leaves out passes that draw with other pipelines.
+func TestPipelinesCompileWithTheirStates(t *testing.T) {
+	dev, devGen := retainMetalDevice()
+	if dev == 0 {
+		t.Skip("no Metal device available")
+	}
+	defer dev.Send(selRelease)
+	prog, err := wgsl.CompilePipeline(`
+@vertex fn vs(@location(0) p: vec3<f32>) -> @builtin(position) vec4<f32> { return vec4<f32>(p, 1.0); }
+@fragment fn fs() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const (
+		depth driver.GPUID = iota + 1
+		target
+		plain
+		deep
+		idle
+	)
+	rgba := driver.GPUFormatRGBA8Unorm
+	pipeline := func(d *driver.GPUDepthStencilState) *driver.GPUPipelineDesc {
+		return &driver.GPUPipelineDesc{
+			Vertex:        driver.GPUShaderStage{IR: prog.IR, EntryPoint: "vs"},
+			Fragment:      driver.GPUShaderStage{IR: prog.IR, EntryPoint: "fs"},
+			VertexBuffers: []driver.GPUVertexBufferLayout{{Stride: 12, Attributes: []driver.GPUVertexAttribute{{Format: driver.GPUVertexFloat32x3}}}},
+			Targets:       []driver.GPUColorTargetState{{Format: rgba, WriteMask: driver.GPUColorWriteAll}},
+			DepthStencil:  d,
+			SampleCount:   1,
+		}
+	}
+	less := &driver.GPUDepthStencilState{Format: driver.GPUFormatDepth32Float, DepthWrite: true, DepthCompare: driver.GPUCompareLess}
+	ops := []driver.GPUResourceOp{
+		{Kind: driver.GPUOpCreatePipeline, ID: plain, Pipeline: pipeline(nil)},
+		{Kind: driver.GPUOpCreatePipeline, ID: deep, Pipeline: pipeline(less)},
+		{Kind: driver.GPUOpCreatePipeline, ID: idle, Pipeline: pipeline(nil)},
+		{Kind: driver.GPUOpCreateTexture, ID: depth, Texture: &driver.GPUTextureDesc{Width: 4, Height: 4, Layers: 1, MipLevels: 1, Format: driver.GPUFormatDepth32Float, Usage: driver.GPUTextureRenderAttachment}},
+	}
+	color := []driver.GPUColorAttachment{{Texture: target}}
+	draws := func(id driver.GPUID) []driver.GPUCommand {
+		return []driver.GPUCommand{{Kind: driver.GPUCmdSetPipeline, ID: id}}
+	}
+	f := &frameRun{r: &gpuRender{device: dev, deviceGen: devGen}}
+	f.compilePipelines(ops, []driver.GPUPass{
+		{ColorAttachments: color, Commands: draws(plain)},
+		{ColorAttachments: color, DepthStencil: &driver.GPUDepthStencilAttachment{Texture: depth}, Commands: draws(deep)},
+		{IsCompute: true, Commands: draws(idle)},
+	})
+	for i, want := range [][]uint{{0}, {gpuPixelFormat(driver.GPUFormatDepth32Float)}, nil} {
+		p, err := f.newPipeline(&ops[i])
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer p.release()
+		if got := slices.Collect(maps.Keys(p.states)); !slices.Equal(got, want) {
+			t.Errorf("pipeline %d has states for the depth formats %v, want %v", i, got, want)
+		}
 	}
 }

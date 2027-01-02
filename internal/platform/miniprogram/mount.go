@@ -158,6 +158,8 @@ type view struct {
 	// transition is what the page last heard moves the frame, and transitionEnd when that is over; nil when the frame moves at once.
 	transition    *driver.LayoutTransition
 	transitionEnd time.Time
+	// layoutMotion is an in-flight physics LayoutSpring moving v's frame on the frame clock; nil while v's frame is at rest or driven by a timed CSS transition.
+	layoutMotion *driver.LayoutMotion
 	// style, props and scroll are the batch's, shared rather than copied;
 	// nil stands for the zero value (viewStyle, viewProps, scrollConfig),
 	// and ownProps copies them before a change in place.
@@ -216,6 +218,15 @@ type view struct {
 	appearScale            bool
 }
 
+// displayFrame returns the frame v currently shows: its live physics spring
+// frame when moving under LayoutSpring, else its committed layout frame.
+func (v *view) displayFrame() driver.Bounds {
+	if v.layoutMotion != nil {
+		return v.layoutMotion.Shown()
+	}
+	return v.frame
+}
+
 // border returns the width of each side of v's border.
 func (v *view) border() driver.Edges {
 	if v.viewStyle().Borders != (driver.Edges{}) {
@@ -254,6 +265,8 @@ type mounter struct {
 	keys    keyState
 	// repaint are canvases whose drawing waits for an image.
 	repaint map[driver.NodeID]bool
+	// layoutMotions holds views currently animating their frames under physics LayoutSpring on the frame clock.
+	layoutMotions map[*view]struct{}
 	// presenting holds modals currently playing their entrance keyframe animation until tick reaches their end and reports EventModalShown.
 	presenting  map[driver.NodeID]modalPresent
 	now         time.Duration
@@ -369,7 +382,7 @@ func (m *mounter) mount(b *driver.MountBatch) {
 		m.flushVideos()
 	}
 	m.flush()
-	if m.animator.Running() {
+	if m.animator.Running() || len(m.layoutMotions) > 0 {
 		m.startTicking()
 	}
 }
@@ -547,6 +560,10 @@ func (m *mounter) item(b *driver.MountBatch, it *driver.MountItem, detached *dri
 		if m.gl != nil {
 			m.gl(v, it)
 		}
+		if v.layoutMotion != nil {
+			v.layoutMotion = nil
+			delete(m.layoutMotions, v)
+		}
 		m.animator.Forget(v.id)
 		delete(m.repaint, v.id)
 		m.touches.forget(v)
@@ -559,45 +576,67 @@ func (m *mounter) item(b *driver.MountBatch, it *driver.MountItem, detached *dri
 			m.h.dispatch(driver.Event{Kind: driver.EventModalDismissed, ID: v.id})
 		}
 	case driver.ItemFrame:
-		resized := v.frame.Size != it.Frame.Size
+		prevShown := v.displayFrame()
+		wasFramed := v.framed
 		v.frame, v.framed = it.Frame, true
-		if m.emitOps {
-			tr := it.Transition()
-			switch {
-			case tr.End() > 0:
-				v.transition, v.transitionEnd = tr, m.wallNow().Add(tr.End())
-				m.o.op("tr", v.id).str(layoutTransitionCSS(tr))
-			case v.transition != nil && it.Continues() && m.wallNow().Before(v.transitionEnd):
-				// CSS starts a transition over from where the view shows, so it gets the time that is left: on time, though on an easing begun anew.
-				rest := driver.LayoutTransition{Curve: v.transition.Curve, Bezier: v.transition.Bezier, Duration: v.transitionEnd.Sub(m.wallNow())}
-				if rest.Curve == driver.LayoutSpring {
-					// A spring's time comes from its parameters, not Duration; an ease-out has the same curve here (layoutTransitionCSS).
-					rest.Curve = driver.LayoutEaseOut
-				}
-				m.o.op("tr", v.id).str(layoutTransitionCSS(&rest))
-			case v.transition != nil:
+		tr := it.Transition()
+		switch {
+		case tr != nil && tr.Curve == driver.LayoutSpring && !m.reduce && wasFramed:
+			if v.transition != nil {
 				v.transition = nil
-				m.o.op("tr", v.id).str("")
+				if m.emitOps {
+					m.o.op("tr", v.id).str("")
+				}
+			}
+			stamp, _ := m.startTime()
+			if v.layoutMotion != nil {
+				if it.Frame != v.layoutMotion.Target() || *tr != v.layoutMotion.Transition() {
+					v.layoutMotion.Retarget(it.Frame, *tr, stamp)
+				}
+			} else if prevShown != it.Frame {
+				lm := driver.StartLayoutMotion(prevShown, it.Frame, *tr, stamp)
+				v.layoutMotion = &lm
+			}
+			if v.layoutMotion != nil {
+				if v.layoutMotion.Done() {
+					v.layoutMotion = nil
+					delete(m.layoutMotions, v)
+				} else {
+					if m.layoutMotions == nil {
+						m.layoutMotions = map[*view]struct{}{}
+					}
+					m.layoutMotions[v] = struct{}{}
+				}
+			}
+		case tr == nil && it.Continues() && v.layoutMotion != nil:
+			v.layoutMotion.Redirect(it.Frame)
+			if v.layoutMotion.Done() {
+				v.layoutMotion = nil
+				delete(m.layoutMotions, v)
+			}
+		default:
+			if v.layoutMotion != nil {
+				v.layoutMotion = nil
+				delete(m.layoutMotions, v)
+			}
+			if m.emitOps {
+				switch {
+				case tr != nil && tr.Curve != driver.LayoutSpring && tr.End() > 0 && !m.reduce:
+					v.transition, v.transitionEnd = tr, m.wallNow().Add(tr.End())
+					m.o.op("tr", v.id).str(layoutTransitionCSS(tr))
+				case v.transition != nil && it.Continues() && m.wallNow().Before(v.transitionEnd):
+					// CSS starts a transition over from where the view shows, so it gets the time that is left: on time, though on an easing begun anew.
+					rest := driver.LayoutTransition{Curve: v.transition.Curve, Bezier: v.transition.Bezier, Duration: v.transitionEnd.Sub(m.wallNow())}
+					m.o.op("tr", v.id).str(layoutTransitionCSS(&rest))
+				case v.transition != nil:
+					v.transition = nil
+					m.o.op("tr", v.id).str("")
+				}
 			}
 		}
 		m.sendFrame(v)
-		if resized && v.kind == driver.KindScroll && m.scrollChanged != nil {
-			m.scrollChanged(v)
-		}
-		if resized {
-			// Gradients are resolved against the box.
-			if e := v.viewStyle().Effects; e != nil && (len(e.Gradients) > 0 || e.Mask != nil) {
-				m.sendStyle(v)
-			}
-			if v.kind == driver.KindCanvas {
-				m.paint(v)
-			}
-			if v.pixelImage != nil {
-				m.placePixelImage(v)
-			}
-			if v.image != nil && v.viewStyle().TintColor != 0 {
-				m.sendImage(v)
-			}
+		if v.displayFrame().Size != prevShown.Size {
+			m.frameResized(v)
 		}
 	case driver.ItemViewStyle:
 		old := v.border()
@@ -1017,8 +1056,9 @@ func (m *mounter) placePixelImage(v *view) {
 		natural = driver.Size{Width: driver.Points(b.Dx()), Height: driver.Points(b.Dy())}
 	}
 	border := v.border()
-	box := driver.Size{Width: max(0, v.frame.Size.Width-border.Left-border.Right),
-		Height: max(0, v.frame.Size.Height-border.Top-border.Bottom)}
+	size := v.displayFrame().Size
+	box := driver.Size{Width: max(0, size.Width-border.Left-border.Right),
+		Height: max(0, size.Height-border.Top-border.Bottom)}
 	fit := c.ResizeMode.Fit(natural, box, c.Position)
 	css := "left:" + webstyle.Px(fit.Origin.X) + ";top:" + webstyle.Px(fit.Origin.Y) +
 		";width:" + webstyle.Px(fit.Size.Width) + ";height:" + webstyle.Px(fit.Size.Height)
@@ -1069,13 +1109,65 @@ func (m *mounter) sendFrame(v *view) {
 		m.dirty = true
 		return
 	}
-	f := v.frame
+	f := v.displayFrame()
 	if p := v.parent; p != nil && v.kind != driver.KindModal {
 		b := p.border()
 		f.Origin.X -= b.Left
 		f.Origin.Y -= b.Top
 	}
 	m.o.op("f", v.id).pt(f.Origin.X).pt(f.Origin.Y).pt(f.Size.Width).pt(f.Size.Height)
+}
+
+// frameResized updates size-dependent view properties when v's displayed box
+// size changes (from a direct frame commit or a physics spring tick).
+func (m *mounter) frameResized(v *view) {
+	if v.kind == driver.KindScroll && m.scrollChanged != nil {
+		m.scrollChanged(v)
+	}
+	// Gradients are resolved against the box.
+	if e := v.viewStyle().Effects; e != nil && (len(e.Gradients) > 0 || e.Mask != nil) {
+		m.sendStyle(v)
+	}
+	if v.kind == driver.KindCanvas {
+		m.paint(v)
+	}
+	if v.pixelImage != nil {
+		m.placePixelImage(v)
+	}
+	if v.image != nil && v.viewStyle().TintColor != 0 {
+		m.sendImage(v)
+	}
+}
+
+// stepLayoutMotions advances all active physics LayoutSpring frame motions to
+// now, emitting updated frame operations and retiring settled motions.
+func (m *mounter) stepLayoutMotions(now time.Duration) {
+	if len(m.layoutMotions) == 0 {
+		return
+	}
+	views := make([]*view, 0, len(m.layoutMotions))
+	for v := range m.layoutMotions {
+		views = append(views, v)
+	}
+	slices.SortFunc(views, func(a, b *view) int { return cmp.Compare(a.id, b.id) })
+	for _, v := range views {
+		if v.layoutMotion == nil {
+			delete(m.layoutMotions, v)
+			continue
+		}
+		prev := v.layoutMotion.Shown()
+		shown, done := v.layoutMotion.StepFrame(now)
+		if done {
+			v.layoutMotion = nil
+			delete(m.layoutMotions, v)
+		}
+		if shown != prev || done {
+			m.sendFrame(v)
+			if shown.Size != prev.Size {
+				m.frameResized(v)
+			}
+		}
+	}
 }
 
 // sendContentSize sends the size of what scroll view v scrolls over. The core's counts the border, inside which CSS scrolls.
@@ -1194,7 +1286,7 @@ func (m *mounter) pressOutside(hit *view, at driver.Point) {
 		if hit.within(v) || !m.shown(v) {
 			continue
 		}
-		if p, ok := m.surfacePoint(v, at); ok && (driver.Bounds{Size: v.frame.Size}).Contains(p) {
+		if p, ok := m.surfacePoint(v, at); ok && (driver.Bounds{Size: v.displayFrame().Size}).Contains(p) {
 			continue
 		}
 		out = append(out, v)
@@ -1657,7 +1749,8 @@ func (m *mounter) paint(v *view) {
 		return
 	}
 	b := v.border()
-	size := driver.Size{Width: max(v.frame.Size.Width-b.Left-b.Right, 0), Height: max(v.frame.Size.Height-b.Top-b.Bottom, 0)}
+	fsize := v.displayFrame().Size
+	size := driver.Size{Width: max(fsize.Width-b.Left-b.Right, 0), Height: max(fsize.Height-b.Top-b.Bottom, 0)}
 	if size.Width <= 0 || size.Height <= 0 {
 		return
 	}
@@ -1803,6 +1896,7 @@ func (m *mounter) tick(now time.Duration) {
 	m.now, m.hasNow = now, true
 	m.animator.Step(now)
 	m.applyAnimated()
+	m.stepLayoutMotions(now)
 	if m.selecting != nil {
 		m.listSelection(m.selecting)
 		m.sendHandles()
@@ -1827,7 +1921,7 @@ func (m *mounter) tick(now time.Duration) {
 			m.frame()
 		}
 	}
-	if m.animator.Running() || m.frameWanted || len(m.presenting) > 0 {
+	if m.animator.Running() || m.frameWanted || len(m.presenting) > 0 || len(m.layoutMotions) > 0 {
 		m.startTicking()
 	}
 }
@@ -1837,8 +1931,9 @@ func (m *mounter) tick(now time.Duration) {
 func (m *mounter) origin(v *view) driver.Point {
 	var p driver.Point
 	for c := v; c != nil; c = c.parent {
-		p.X += c.frame.Origin.X + c.shift.X
-		p.Y += c.frame.Origin.Y + c.shift.Y
+		o := c.displayFrame().Origin
+		p.X += o.X + c.shift.X
+		p.Y += o.Y + c.shift.Y
 		if c.kind == driver.KindModal {
 			break
 		}
@@ -1991,6 +2086,13 @@ func (m *mounter) scrollPhase(id driver.NodeID, kind driver.EventKind) {
 // edited reports the user changing text field id's text.
 func (m *mounter) edited(id driver.NodeID, text string) {
 	if v := m.view(id); v != nil {
+		if v.inputDisabled || v.inputReadonly {
+			if m.emitOps {
+				m.o.op("iv", v.id).str(v.value)
+				m.flush()
+			}
+			return
+		}
 		v.edits++
 		v.value = text
 		m.send(v, driver.Event{Kind: driver.EventChangeText, Text: text, Count: v.edits})
@@ -2019,6 +2121,13 @@ func (m *mounter) field(id driver.NodeID, kind driver.EventKind, text string) {
 				v.sentFocus = false
 				m.o.op("fo", v.id).boolean(false)
 				m.flush()
+			}
+		case driver.EventSubmitEditing:
+			if v.inputDisabled {
+				return
+			}
+			if v.inputReadonly {
+				text = v.value
 			}
 		}
 		m.send(v, driver.Event{Kind: kind, Text: text})

@@ -645,6 +645,63 @@ func TestTextAndInputsSendLanguageAndKeepAll(t *testing.T) {
 	if len(fds) < 3 || !strings.Contains(fds[len(fds)-1], `"ro":true`) || strings.Contains(fds[len(fds)-1], `"off":true`) {
 		t.Fatalf("readonly input fd = %v, want ro=true and off=false", fds)
 	}
+
+	readonlyMulti := &driver.InputConfig{Multiline: true, Readonly: true, Placeholder: "copy lines"}
+	m.mount(&driver.MountBatch{Items: []driver.MountItem{{Kind: driver.ItemInput, ID: 4, Payload: readonlyMulti}}})
+	fds = h.ops("fd")
+	if len(fds) < 4 || !strings.Contains(fds[len(fds)-1], `"ml":true`) || !strings.Contains(fds[len(fds)-1], `"ro":true`) || strings.Contains(fds[len(fds)-1], `"off":true`) {
+		t.Fatalf("readonly multiline input fd = %v, want ml=true, ro=true and off=false", fds)
+	}
+}
+
+func TestReadonlyAndDisabledFieldsRejectNativeEdits(t *testing.T) {
+	m, h := mounted()
+	m.mount(&driver.MountBatch{Items: []driver.MountItem{
+		{Kind: driver.ItemCreate, ID: 4, View: driver.KindInput},
+		{Kind: driver.ItemInsert, ID: 4, Parent: 1},
+		{Kind: driver.ItemInput, ID: 4, Payload: &driver.InputConfig{Multiline: true, Readonly: true}},
+		{Kind: driver.ItemInputValue, ID: 4, Value: "line 1\nline 2"},
+		{Kind: driver.ItemEvents, ID: 4, Events: 1<<driver.EventChangeText | 1<<driver.EventSubmitEditing},
+		{Kind: driver.ItemCreate, ID: 5, View: driver.KindInput},
+		{Kind: driver.ItemInsert, ID: 5, Parent: 1},
+		{Kind: driver.ItemInput, ID: 5, Payload: &driver.InputConfig{Disabled: true}},
+		{Kind: driver.ItemInputValue, ID: 5, Value: "locked"},
+		{Kind: driver.ItemEvents, ID: 5, Events: 1<<driver.EventChangeText | 1<<driver.EventSubmitEditing},
+	}})
+	h.batches = nil
+	h.events = nil
+
+	// An attempted native edit on a read-only field leaves value/edits intact,
+	// suppresses EventChangeText, and re-emits the held value.
+	m.edited(4, "line 1\nline 2X")
+	if got := m.view(4).value; got != "line 1\nline 2" {
+		t.Fatalf("read-only value = %q, want %q", got, "line 1\nline 2")
+	}
+	if m.view(4).edits != 0 || len(h.events) != 0 {
+		t.Fatalf("read-only edit produced edits=%d events=%+v", m.view(4).edits, h.events)
+	}
+	if ivs := h.ops("iv"); len(ivs) != 1 || ivs[0] != `[4,"line 1\nline 2"]` {
+		t.Fatalf("read-only restore iv = %v", ivs)
+	}
+
+	// Submitting a read-only field reports the held value even if the native
+	// event carried an attempted edit.
+	m.field(4, driver.EventSubmitEditing, "line 1\nline 2X")
+	if len(h.events) != 1 || h.events[0].Kind != driver.EventSubmitEditing || h.events[0].Text != "line 1\nline 2" {
+		t.Fatalf("read-only submit events = %+v, want held value", h.events)
+	}
+
+	// A disabled field rejects both edits and submits.
+	h.batches = nil
+	h.events = nil
+	m.edited(5, "changed")
+	m.field(5, driver.EventSubmitEditing, "changed")
+	if m.view(5).value != "locked" || len(h.events) != 0 {
+		t.Fatalf("disabled field value=%q events=%+v", m.view(5).value, h.events)
+	}
+	if ivs := h.ops("iv"); len(ivs) != 1 || ivs[0] != `[5,"locked"]` {
+		t.Fatalf("disabled restore iv = %v", ivs)
+	}
 }
 
 func TestModalsReportShownAndDismissed(t *testing.T) {
@@ -1330,23 +1387,28 @@ func TestBulkDetachPreservesOrderAndModals(t *testing.T) {
 	}
 }
 
-// A spring says how long it runs by its Response, with no Duration, and moves a frame over the time it takes to settle.
+// A spring says how long it runs by its Response, with no Duration, and moves a frame by physics on the frame clock rather than a CSS transition.
 func TestLayoutSpringWithoutDurationMovesFrame(t *testing.T) {
 	spring := &driver.LayoutTransition{Curve: driver.LayoutSpring, Response: 250 * time.Millisecond, DampingRatio: 0.4}
-	want, _ := json.Marshal([]any{2, layoutTransitionCSS(spring)})
 	m, h := mounted()
 	h.batches = nil
 	moved := frame(2, 50, 0, 10, 10)
 	moved.Payload = spring
 	m.mount(&driver.MountBatch{Items: []driver.MountItem{moved}})
-	if tr := h.ops("tr"); len(tr) != 1 || tr[0] != string(want) {
-		t.Fatalf("tr = %v, want %s", tr, want)
+	if tr := h.ops("tr"); len(tr) != 0 {
+		t.Fatalf("tr = %v, want no CSS transition for LayoutSpring", tr)
 	}
-	// The next plain frame ends it.
+	if len(m.layoutMotions) != 1 || !m.ticking {
+		t.Fatalf("layoutMotions = %d, ticking = %v; want active spring on frame clock", len(m.layoutMotions), m.ticking)
+	}
+	// The next plain frame ends it and snaps directly to the target frame.
 	h.batches = nil
 	m.mount(&driver.MountBatch{Items: []driver.MountItem{frame(2, 0, 0, 10, 10)}})
-	if tr := h.ops("tr"); len(tr) != 1 || tr[0] != `[2,""]` {
-		t.Fatalf("tr after a plain frame = %v", tr)
+	if len(m.layoutMotions) != 0 {
+		t.Fatalf("layoutMotions after a plain frame = %d, want 0", len(m.layoutMotions))
+	}
+	if f := h.ops("f"); len(f) != 1 || f[0] != "[2,0,0,10,10]" {
+		t.Fatalf("f after a plain frame = %v, want [2,0,0,10,10]", f)
 	}
 }
 
@@ -1435,9 +1497,12 @@ func TestFrameContinuesLayoutTransition(t *testing.T) {
 	spring := &driver.LayoutTransition{Curve: driver.LayoutSpring, Response: 250 * time.Millisecond, DampingRatio: 0.4}
 	moving.Frame.Origin.X, moving.Payload = 300, spring
 	apply(moving)
-	now = now.Add(100 * time.Millisecond)
-	want, _ := json.Marshal([]any{1, layoutTransitionCSS(&driver.LayoutTransition{Curve: driver.LayoutEaseOut, Duration: spring.End() - 100*time.Millisecond})})
-	if op := apply(goesOn(320)); op != string(want) {
-		t.Errorf("a continued spring's transition = %s, want the time left, %s", op, want)
+	m.tick(16 * time.Millisecond)
+	m.tick(64 * time.Millisecond)
+	if op := apply(goesOn(320)); op != "" {
+		t.Errorf("a continued spring emitted CSS transition %s, want physics redirect with no CSS tr", op)
+	}
+	if len(m.layoutMotions) != 1 || m.view(1).layoutMotion.Target().Origin.X != 320 {
+		t.Fatalf("continued spring motion = %+v, want active redirect toward x=320", m.view(1).layoutMotion)
 	}
 }

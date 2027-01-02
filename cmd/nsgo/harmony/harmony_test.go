@@ -514,6 +514,10 @@ func TestPackageMinSDKAndOrientation(t *testing.T) {
 		{MinSDK: 27},
 		{Orientation: "Landscape"},
 		{Orientation: "sensorLandscape"},
+		{LaunchScreen: &harmony.LaunchScreen{Light: harmony.LaunchAppearance{Background: "red"}}},
+		{LaunchScreen: &harmony.LaunchScreen{Light: harmony.LaunchAppearance{Background: "#14A7CD80"}}},
+		{LaunchScreen: &harmony.LaunchScreen{Light: harmony.LaunchAppearance{Background: "#14A7CD"}, Dark: harmony.LaunchAppearance{Background: "xyz"}}},
+		{LaunchScreen: &harmony.LaunchScreen{Dark: harmony.LaunchAppearance{Image: []byte("dark")}}},
 	} {
 		if _, err := harmony.Package(t.TempDir(), site, "Bad", "dev.example.bad", "1.0.0", 1, bad); err == nil {
 			t.Errorf("Package accepted %+v", bad)
@@ -522,4 +526,171 @@ func TestPackageMinSDKAndOrientation(t *testing.T) {
 			t.Errorf("PackageWithHost accepted %+v", bad)
 		}
 	}
+}
+
+func TestPackageLaunchScreen(t *testing.T) {
+	dir := t.TempDir()
+	site := filepath.Join(dir, "web")
+	if err := os.MkdirAll(site, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(site, "index.html"), []byte("<html>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	readHAP := func(t *testing.T, hap string) ([]string, map[string][]byte) {
+		t.Helper()
+		zr, err := zip.OpenReader(hap)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer zr.Close()
+		names := make([]string, 0, len(zr.File))
+		files := make(map[string][]byte, len(zr.File))
+		for _, f := range zr.File {
+			if _, dup := files[f.Name]; dup {
+				t.Errorf("duplicate HAP entry %s", f.Name)
+			}
+			names = append(names, f.Name)
+			rc, err := f.Open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := io.ReadAll(rc)
+			rc.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			files[f.Name] = data
+		}
+		return names, files
+	}
+
+	parseAbility := func(t *testing.T, data []byte) (appIcon, abilityIcon, startIcon string, startIconID uint32, startBg string, startBgID uint32) {
+		t.Helper()
+		var mod struct {
+			App struct {
+				Icon string `json:"icon"`
+			} `json:"app"`
+			Module struct {
+				Abilities []struct {
+					Name                    string `json:"name"`
+					Icon                    string `json:"icon"`
+					StartWindowIcon         string `json:"startWindowIcon"`
+					StartWindowIconID       uint32 `json:"startWindowIconId"`
+					StartWindowBackground   string `json:"startWindowBackground"`
+					StartWindowBackgroundID uint32 `json:"startWindowBackgroundId"`
+				} `json:"abilities"`
+			} `json:"module"`
+		}
+		if err := json.Unmarshal(data, &mod); err != nil {
+			t.Fatalf("module.json: %v\n%s", err, data)
+		}
+		for _, a := range mod.Module.Abilities {
+			if a.Name == "EntryAbility" {
+				return mod.App.Icon, a.Icon, a.StartWindowIcon, a.StartWindowIconID, a.StartWindowBackground, a.StartWindowBackgroundID
+			}
+		}
+		t.Fatal("module.json has no EntryAbility")
+		return "", "", "", 0, "", 0
+	}
+
+	t.Run("background and image with dark overrides", func(t *testing.T) {
+		hap, err := harmony.Package(t.TempDir(), site, "Splash", "dev.example.splash", "1.0.0", 1, harmony.Options{
+			LaunchScreen: &harmony.LaunchScreen{
+				Light: harmony.LaunchAppearance{Background: "#F5F1EA", Image: []byte("light-png")},
+				Dark:  harmony.LaunchAppearance{Background: "#201C26", Image: []byte("dark-png")},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		names, files := readHAP(t, hap)
+		if names[0] != "module.json" || names[1] != "resources.index" {
+			t.Errorf("HAP entry order starts with %v, want module.json then resources.index", names[:min(3, len(names))])
+		}
+		appIcon, abIcon, startIcon, startIconID, startBg, startBgID := parseAbility(t, files["module.json"])
+		if appIcon != "$media:app_icon" || abIcon != "$media:app_icon" {
+			t.Errorf("launcher icons changed: app=%q ability=%q", appIcon, abIcon)
+		}
+		if startIcon != "$media:nsgo_launch_image" || startIconID != 0x01000005 {
+			t.Errorf("startWindowIcon = (%q, %#x), want ($media:nsgo_launch_image, 0x01000005)", startIcon, startIconID)
+		}
+		if startBg != "$color:start_window_background" || startBgID != 0x01000002 {
+			t.Errorf("startWindowBackground = (%q, %#x), want ($color:start_window_background, 0x01000002)", startBg, startBgID)
+		}
+		if string(files["resources/base/media/nsgo_launch_image.png"]) != "light-png" {
+			t.Errorf("base media = %q", files["resources/base/media/nsgo_launch_image.png"])
+		}
+		if string(files["resources/dark/media/nsgo_launch_image.png"]) != "dark-png" {
+			t.Errorf("dark media = %q", files["resources/dark/media/nsgo_launch_image.png"])
+		}
+		idx := string(files["resources.index"])
+		for _, want := range []string{"#f5f1ea", "#201c26", "entry/resources/base/media/nsgo_launch_image.png", "entry/resources/dark/media/nsgo_launch_image.png"} {
+			if !strings.Contains(idx, want) {
+				t.Errorf("resources.index missing %q", want)
+			}
+		}
+
+		// Re-packaging an already-built host via PackageWithHost replaces existing launch assets without duplicating entries.
+		hostDir := t.TempDir()
+		for name, data := range files {
+			if strings.HasPrefix(name, "resources/rawfile/") {
+				continue
+			}
+			p := filepath.Join(hostDir, filepath.FromSlash(name))
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, data, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		hap2, err := harmony.PackageWithHost(t.TempDir(), site, hostDir, "Splash", "dev.example.splash", "1.0.0", 1, harmony.Options{
+			LaunchScreen: &harmony.LaunchScreen{
+				Light: harmony.LaunchAppearance{Background: "#102030", Image: []byte("light-only")},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, files2 := readHAP(t, hap2)
+		if string(files2["resources/base/media/nsgo_launch_image.png"]) != "light-only" {
+			t.Errorf("repackaged base media = %q", files2["resources/base/media/nsgo_launch_image.png"])
+		}
+		if _, ok := files2["resources/dark/media/nsgo_launch_image.png"]; ok {
+			t.Error("stale dark launch media survived repackaging")
+		}
+		idx2 := string(files2["resources.index"])
+		if !strings.Contains(idx2, "#102030") || strings.Contains(idx2, "#201c26") {
+			t.Error("repackaged resources.index did not update launch colors cleanly")
+		}
+	})
+
+	t.Run("background only keeps default startWindowIcon", func(t *testing.T) {
+		hap, err := harmony.Package(t.TempDir(), site, "ColorOnly", "dev.example.color", "1.0.0", 1, harmony.Options{
+			LaunchScreen: &harmony.LaunchScreen{
+				Light: harmony.LaunchAppearance{Background: "#14A7CD"},
+				Dark:  harmony.LaunchAppearance{Background: "#0A1020"},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, files := readHAP(t, hap)
+		_, _, startIcon, startIconID, startBg, startBgID := parseAbility(t, files["module.json"])
+		if startIcon != "$media:app_icon" || startIconID != 0x01000001 {
+			t.Errorf("background-only changed startWindowIcon to (%q, %#x)", startIcon, startIconID)
+		}
+		if startBg != "$color:start_window_background" || startBgID != 0x01000002 {
+			t.Errorf("startWindowBackground = (%q, %#x)", startBg, startBgID)
+		}
+		if _, ok := files["resources/base/media/nsgo_launch_image.png"]; ok {
+			t.Error("background-only wrote a launch image file")
+		}
+		idx := string(files["resources.index"])
+		if !strings.Contains(idx, "#14a7cd") || !strings.Contains(idx, "#0a1020") {
+			t.Error("resources.index missing configured light/dark backgrounds")
+		}
+	})
 }

@@ -110,3 +110,36 @@ func SymbolForTest(testID string) (driver.SymbolConfig, bool) {
 	})
 	return c, ok
 }
+
+// ActiveBackgroundTimeHoldsForTest returns the number of currently active
+// background time holds tracked by the watchOS surface.
+func ActiveBackgroundTimeHoldsForTest() int {
+	return s.backgroundTime.activeCount()
+}
+
+// TotalBackgroundTimeActivitiesForTest returns the number of live expiring
+// activities (active or within expiry grace) tracked by the watchOS surface.
+func TotalBackgroundTimeActivitiesForTest() int {
+	return s.backgroundTime.totalCount()
+}
+
+// SetLifecycleForTest delivers a hostLifecycle transition on the main thread
+// (0 active, 1 inactive, 2 background) so simulator tests can exercise leaving
+// and returning to the screen.
+func SetLifecycleForTest(state uint8) {
+	onMainSync(func() { hostLifecycle(state) })
+}
+
+// ExpireAllBackgroundTimeForTest triggers the expiry path on every currently
+// held background time activity on the watchOS surface.
+func ExpireAllBackgroundTimeForTest() {
+	s.backgroundTime.mu.Lock()
+	acts := make([]*watchExpiringActivity, 0, len(s.backgroundTime.holds))
+	for _, a := range s.backgroundTime.holds {
+		acts = append(acts, a)
+	}
+	s.backgroundTime.mu.Unlock()
+	for _, a := range acts {
+		a.run(true)
+	}
+}

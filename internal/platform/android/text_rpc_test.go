@@ -449,3 +449,45 @@ func TestTextRPCRecoversAgainAfterALateReplyDuringRecovery(t *testing.T) {
 		}
 	}
 }
+
+// A second incremental commit must not replace estimates with native sizes before the recovery pass invalidates the layouts that used them.
+func TestTextRPCIncrementalCommitBeforeRecovery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var writes atomic.Int32
+		var rpc *textRPC
+		rpc = newTextRPC(func(payload []byte, _ time.Time) error {
+			if writes.Add(1) > 1 {
+				r := reader{payload}
+				rpc.complete(r.u64(), r.byte(), textReply{inlineLen: 8})
+			}
+			return nil
+		})
+		defer rpc.close()
+		rpc.setBudgets(time.Millisecond, 10*time.Millisecond, 20*time.Millisecond, 40*time.Millisecond)
+		measure := func() error {
+			rpc.beginCommit()
+			defer rpc.endCommit()
+			_, reply := rpc.call(textMeasure, 0, func(*writer) {})
+			return reply.err
+		}
+		done := make(chan error, 1)
+		rpc.setRecovery(func() { done <- measure() })
+		if err := measure(); !errors.Is(err, errTextTimeout) {
+			t.Fatalf("first measure: %v", err)
+		}
+		if err := measure(); !errors.Is(err, errTextBudgetExceeded) || writes.Load() != 1 {
+			t.Fatalf("retried before text invalidation: %v, %d writes", err, writes.Load())
+		}
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("no recovery")
+		}
+		if err := measure(); err != nil {
+			t.Fatalf("after recovery: %v", err)
+		}
+	})
+}

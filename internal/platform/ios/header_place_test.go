@@ -15,6 +15,9 @@ import (
 
 // The middle of a header view is the middle of the glass the bar draws around it, whichever height it has and gets, and a press anywhere on it reaches it (#6133).
 func TestHeaderViewsStandInTheMiddleOfTheirGlass(t *testing.T) {
+	if ios.OnTVForTest() {
+		t.Skip("tvOS navigation bars have no Liquid Glass capsules or orientation changes")
+	}
 	if !ios.HasLiquidGlassForTest() {
 		t.Skip("the bar has glass on iOS 26 and later")
 	}

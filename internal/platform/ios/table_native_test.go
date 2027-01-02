@@ -28,6 +28,9 @@ type tableApp struct {
 // startTable shows build, a page of the app, with the system's controls.
 func startTable(t *testing.T, build func(cx *core.Scope) core.Node) *tableApp {
 	t.Helper()
+	if ios.OnTVForTest() {
+		t.Skip("tvOS does not use inset grouped UITableView for FormList")
+	}
 	return &tableApp{nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		ui.SetAdapt(cx, ui.Adapt{System: ui.SystemAuto, Touch: ui.TouchAuto})
 		return core.View{Style: core.Style{FlexGrow: 1, Background: core.ColorBackground}, Children: []core.Node{build(cx)}}

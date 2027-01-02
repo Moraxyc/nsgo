@@ -253,7 +253,7 @@ func (s *surface) SubmitGPU(frame driver.GPUFrame) {
 func (s *surface) frame(at time.Time) {
 	s.clock.BeginFrame(time.Now())
 	s.clock.Step(s.clock.Elapsed())
-	if s.m.applyAnimated() {
+	if s.m.applyAnimatedFrame() {
 		// A frame the animation moved shows, even when the engine
 		// committed nothing: the monitor counts frames that changed.
 		s.dirty = true

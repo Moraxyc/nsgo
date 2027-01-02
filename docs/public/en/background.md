@@ -92,7 +92,7 @@ For longer work such as indexing, compacting or syncing large files while chargi
 
 ## Finishing work under way
 
-iOS may suspend an app within a second of it leaving the screen. `cx.HoldBackgroundTime` asks for more time, so work that is about to end, such as an upload or a job the app follows on a server, can still end and notify the user. It needs no declaration in `nsgo.yaml`. Take the hold where the app sees itself go to the background:
+iOS, tvOS and watchOS may suspend an app within a second of it leaving the screen. `cx.HoldBackgroundTime` asks for more time, so work that is about to end, such as an upload or a job the app follows on a server, can still end and notify the user. It needs no declaration in `nsgo.yaml`. Take the hold where the app sees itself go to the background:
 
 ```go
 cx.Effect(func() {
@@ -105,11 +105,11 @@ cx.Effect(func() {
 A hold lasts until its scope ends, which is this effect's next run: when the last job ends or the app is back on the screen. Elsewhere, call the function `HoldBackgroundTime` returns; calling it twice is harmless.
 
 - While the app holds time, its goroutines, timers, connections, signals and notifications go on. Show the notification before, or in the same handler as, what ends the hold.
-- Take the hold as the work starts, or in an effect like this one at the latest: one taken later from a goroutine may come after iOS suspended the app.
-- iOS grants about 30 seconds in all for each stay in the background, however many holds the app takes, and may grant less. It is not for work of unknown length: use background processing, or have the server send a push notification.
-- The second argument runs once when iOS takes the time back or refuses it. The hold is over by then, and the app has about a second to save state or show a notification. Take a new hold the next time the app leaves the screen.
+- Take the hold as the work starts, or in an effect like this one at the latest: one taken later from a goroutine may come after the system suspended the app.
+- iOS, tvOS and watchOS grant about 30 seconds in all for each stay in the background, however many holds the app takes, and may grant less. It is not for work of unknown length: use background processing, or have the server send a push notification.
+- The second argument runs once when the system takes the time back or refuses it. The hold is over by then, and the app has about a second to save state or show a notification. Take a new hold the next time the app leaves the screen.
 
-It works on iPhone, iPad and Apple TV, embedded `NSGoView`s included, though Apple TV shows no notifications. Elsewhere it does nothing: desktops keep apps running, and browsers and mini programs have no such time to grant. Android, Apple Watch and HarmonyOS may freeze an app in the background, and the hold does not prevent that there yet; on Android, [`mobile.StartDataSync`](networking.md#android-datasync-keep-alive) keeps a transfer running.
+It works on iPhone, iPad, Apple TV and Apple Watch, embedded `NSGoView`s included, though Apple TV shows no notifications. Elsewhere it does nothing: desktops keep apps running, and browsers and mini programs have no such time to grant. Android and HarmonyOS may freeze an app in the background, and the hold does not prevent that there yet; on Android, [`mobile.StartDataSync`](networking.md#android-datasync-keep-alive) keeps a transfer running.
 
 ## Testing
 

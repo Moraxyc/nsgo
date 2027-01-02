@@ -153,7 +153,7 @@ func (castView) Close()              {}
 - 속성은 대응하는 setter를 호출합니다: `renderer`는 `setRenderer`를 호출합니다.
 - `ref.Command("search", []any{5.0})`은 `search`를 호출합니다.
 - 각 `setOn…Listener`는 콜백을 `OnEvent`로 보냅니다.
-- `Focusable`을 설정하고 자체 컨트롤이 키보드 포커스를 받는 뷰는 `NativeFocuser` 대신 `dev.oneo.nsgo.NsgoFocusable`을 구현합니다. `focus(int)`는 `View.FOCUS_FORWARD`, `FOCUS_BACKWARD` 또는 0을 받고 자체 컨트롤이 포커스를 받았는지 반환하며, 포커스가 뷰를 떠나면 `blur()`가 실행되고, 첫 컨트롤과 마지막 컨트롤은 `NsgoView.focusPrevious(this)`와 `NsgoView.focusNext(this)`로 포커스를 넘깁니다.
+- `Focusable`을 설정하면 Go 컴포넌트가 `core.NativeFocuser`를 구현하고 `NativeContext.FocusNext` / `FocusPrevious`를 호출할 수 있으며, Java 뷰 자체가 `dev.oneo.nsgo.NsgoFocusable`을 구현할 수도 있습니다. `focus(int)`는 `View.FOCUS_FORWARD`, `FOCUS_BACKWARD` 또는 0을 받고 자체 컨트롤이 포커스를 받았는지 반환하며, 포커스가 뷰를 떠나면 `blur()`가 실행되고, 첫 컨트롤과 마지막 컨트롤은 `NsgoView.focusPrevious(this)`와 `NsgoView.focusNext(this)`로 포커스를 넘깁니다.
 
 클래스를 D8로 `.dex`나 DEX JAR로 컴파일하고 `nsgo.yaml`에 적습니다.
 

@@ -41,12 +41,15 @@ type webViewOps struct {
 }
 
 type nativeOps struct {
-	track        func(*surface, uint32, *driver.MountBatch) []nativeItem
-	closeAll     func(*surface)
-	closeSurface func(*surface, uint32)
-	writeNative  func(*writer, *driver.MountItem, nativeItem)
-	writeCommand func(*writer, *driver.MountItem)
-	nativeEvent  func(*surface, uint32, driver.NodeID, string, string)
+	track         func(*surface, uint32, *driver.MountBatch) []nativeItem
+	closeAll      func(*surface)
+	closeSurface  func(*surface, uint32)
+	writeNative   func(*writer, *driver.MountItem, nativeItem)
+	writeCommand  func(*writer, *driver.MountItem)
+	nativeEvent   func(*surface, uint32, driver.NodeID, string, string)
+	nativeFocus   func(*surface, uint32, driver.NodeID, uint32, driver.NativeFocusDirection)
+	nativeBlur    func(*surface, uint32, driver.NodeID)
+	nativeFocused func(*surface, uint32, driver.NodeID)
 }
 
 type gpuOps struct {
@@ -136,12 +139,15 @@ func (*surface) EnableNative() {
 		return
 	}
 	natives.Store(&nativeOps{
-		track:        (*surface).trackNatives,
-		closeAll:     (*surface).closeNatives,
-		closeSurface: (*surface).closeSurfaceNatives,
-		writeNative:  writeNative,
-		writeCommand: writeNativeCommand,
-		nativeEvent:  (*surface).nativeEvent,
+		track:         (*surface).trackNatives,
+		closeAll:      (*surface).closeNatives,
+		closeSurface:  (*surface).closeSurfaceNatives,
+		writeNative:   writeNative,
+		writeCommand:  writeNativeCommand,
+		nativeEvent:   (*surface).nativeEvent,
+		nativeFocus:   (*surface).nativeFocus,
+		nativeBlur:    (*surface).nativeBlur,
+		nativeFocused: (*surface).nativeFocused,
 	})
 }
 
@@ -212,7 +218,8 @@ func writeNative(w *writer, it *driver.MountItem, n nativeItem) {
 		w.str(jsonValue(p.Value))
 	}
 	// The props animated nodes drive, when they changed: Java hands the view their values on the frames they change.
-	w.flags(it.Native().Bind)
+	// Bit 1 marks a Go NativeFocuser component, which older runtimes ignore.
+	w.flags(it.Native().Bind, n.focuser)
 	if it.Native().Bind {
 		w.u32(uint32(len(it.Native().Bindings)))
 		for _, b := range it.Native().Bindings {

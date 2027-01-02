@@ -30,10 +30,11 @@ type SystemSwitch struct {
 	TestID    string
 }
 
-// SystemSwitchAvailable reports whether the platform has a SystemSwitch: macOS, iOS (not a watch), or Android's Material 3 switch, or a web build that runs as them.
+// SystemSwitchAvailable reports whether the platform has a SystemSwitch: macOS, iOS (not a watch or a TV), or Android's Material 3 switch, or a web build that runs as them.
 func SystemSwitchAvailable(cx *Scope) bool {
 	os := cx.Env().host()
-	return os == OSMacOS || os == OSAndroid || (os == OSIOS && cx.Env().Idiom() != IdiomWatch)
+	idiom := cx.Env().Idiom()
+	return os == OSMacOS || os == OSAndroid || (os == OSIOS && idiom != IdiomWatch && idiom != IdiomTV)
 }
 
 // Render implements Node.

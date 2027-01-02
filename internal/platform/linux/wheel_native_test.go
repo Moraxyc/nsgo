@@ -20,6 +20,7 @@ import (
 func TestWheelAndPinchPositionNative(t *testing.T) {
 	var mu sync.Mutex
 	var wheels []core.WheelEvent
+	var pinchBoxWheels []core.WheelEvent
 	var scaledWheels []core.WheelEvent
 	var pinches []core.GestureEvent
 
@@ -54,6 +55,12 @@ func TestWheelAndPinchPositionNative(t *testing.T) {
 						core.View{
 							TestID: "pinch-box",
 							Style:  core.Style{Position: core.Absolute, Left: core.Pt(220), Top: core.Pt(40), Width: core.Pt(120), Height: core.Pt(120)},
+							OnWheel: func(e core.WheelEvent) bool {
+								mu.Lock()
+								pinchBoxWheels = append(pinchBoxWheels, e)
+								mu.Unlock()
+								return true
+							},
 							OnPinch: func(e core.GestureEvent) {
 								mu.Lock()
 								pinches = append(pinches, e)
@@ -211,9 +218,25 @@ func TestWheelAndPinchPositionNative(t *testing.T) {
 		return core.GestureEvent{}
 	}
 
-	// 6. Ctrl+wheel pinch over pinch-box at (260, 95) -> local (40, 55) on Began, Changed, and Ended.
+	// 6a. Discrete Ctrl+wheel notch over pinch-box (which listens to both OnPinch and OnWheel)
+	// reaches OnWheel with the full notch delta and does not synthesize EventPinch.
 	w.onLoop(t, func() {
-		w.wheelEventKnown(gdkControl, driver.Point{X: 260, Y: 95}, 0, -5, false, true)
+		w.wheelEventKnown(gdkControl, driver.Point{X: 260, Y: 95}, 0, -1, false, true)
+	})
+	ev = waitWheel(&pinchBoxWheels, 1)
+	if !ev.Modifiers.Control || ev.Touchpad || math.Abs(float64(ev.Delta.Y-99)) > 1 {
+		t.Errorf("discrete Ctrl+wheel on pinch-box = %+v, want Control + Touchpad=false + Delta.Y=99", ev)
+	}
+	mu.Lock()
+	discretePinches := len(pinches)
+	mu.Unlock()
+	if discretePinches != 0 {
+		t.Errorf("discrete Ctrl+wheel synthesized %d pinch events, want 0", discretePinches)
+	}
+
+	// 6b. Continuous touchpad Ctrl+scroll pinch over pinch-box at (260, 95) -> local (40, 55) on Began, Changed, and Ended.
+	w.onLoop(t, func() {
+		w.wheelEventKnown(gdkControl, driver.Point{X: 260, Y: 95}, 0, -5, true, true)
 	})
 	began := waitPinch(0, core.GestureBegan)
 	changed := waitPinch(0, core.GestureChanged)

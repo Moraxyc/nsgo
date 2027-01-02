@@ -99,7 +99,7 @@ public final class MultiSurfaceLifecycleCheck {
 
         // Send accepted handshake reply with a subset of features + an unknown future bit.
         long peerFeatures = Protocol.FEAT_EXTENDED_MESSAGES | Protocol.FEAT_BULK_TRANSFER
-                | Protocol.FEAT_MULTI_SURFACE | Protocol.FEAT_GENERATION_FENCING | (1L << 50);
+                | Protocol.FEAT_MULTI_SURFACE | Protocol.FEAT_GENERATION_FENCING | (1L << 62);
         DataOutputStream wireOut = new DataOutputStream(toEngine);
         writeHandshakeReply(wireOut, Protocol.HANDSHAKE_ACCEPTED, 2, 1, 2, id, peerFeatures, "");
         writeFrame(wireOut, Protocol.BATCH, ByteBuffer.allocate(8).putInt(0).putInt(1).array());
@@ -111,7 +111,7 @@ public final class MultiSurfaceLifecycleCheck {
         check(engine.hasFeature(Protocol.FEAT_MULTI_SURFACE), "missing FEAT_MULTI_SURFACE");
         check(engine.hasFeature(Protocol.FEAT_GENERATION_FENCING), "missing FEAT_GENERATION_FENCING");
         check(!engine.hasFeature(Protocol.FEAT_NATIVE_CHECKPOINT), "unadvertised feature enabled");
-        check(!engine.hasFeature(1L << 50), "unknown peer bit leaked into negotiated features");
+        check(!engine.hasFeature(1L << 62), "unknown peer bit leaked into negotiated features");
 
         toEngine.close();
         check(ended.await(5, TimeUnit.SECONDS), "engine did not finish cleanly");

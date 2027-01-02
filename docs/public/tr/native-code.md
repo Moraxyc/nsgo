@@ -153,7 +153,7 @@ func (castView) Close()              {}
 - Bir özellik eşleşen setter'ı çağırır: `renderer`, `setRenderer`'ı çağırır.
 - `ref.Command("search", []any{5.0})`, `search`'ü çağırır.
 - Her `setOn…Listener` geri çağrılarını `OnEvent`'e iletir.
-- `Focusable` ayarlıyken, kendi denetimleri klavye odağını alan bir view `NativeFocuser` yerine `dev.oneo.nsgo.NsgoFocusable` uygular: `focus(int)` `View.FOCUS_FORWARD`, `FOCUS_BACKWARD` veya 0 alır ve odağı kendi denetimlerinden birinin alıp almadığını döndürür, odak view'larından ayrılınca `blur()` çalışır, ilk ve son denetimleri odağı `NsgoView.focusPrevious(this)` ve `NsgoView.focusNext(this)` ile devreder.
+- `Focusable` ayarlıyken Go bileşeni `core.NativeFocuser` uygulayıp `NativeContext.FocusNext` / `FocusPrevious` çağırabilir ya da Java view'ın kendisi `dev.oneo.nsgo.NsgoFocusable` uygulayabilir: `focus(int)` `View.FOCUS_FORWARD`, `FOCUS_BACKWARD` veya 0 alır ve odağı kendi denetimlerinden birinin alıp almadığını döndürür, odak view'larından ayrılınca `blur()` çalışır, ilk ve son denetimleri odağı `NsgoView.focusPrevious(this)` ve `NsgoView.focusNext(this)` ile devreder.
 
 Sınıfı D8 ile bir `.dex` veya DEX JAR olarak derleyin ve `nsgo.yaml`'da listeleyin:
 

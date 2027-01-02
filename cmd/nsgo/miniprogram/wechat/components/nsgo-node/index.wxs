@@ -16,6 +16,10 @@ module.exports = {
     var i = n.fd
     return 'left:' + i.x + 'px;top:' + i.y + 'px;width:' + i.w + 'px;height:' + i.h + 'px;' + i.css
   },
+  fieldValue: function (n, roVal) {
+    if (n && n.fd && n.fd.ro && roVal != null) return roVal
+    return n && n.v != null ? n.v : ''
+  },
   selRect: function (hl, r) {
     return 'left:' + r[0] + 'px;top:' + r[1] + 'px;width:' + r[2] + 'px;height:' + r[3] + 'px;background-color:' + hl.c + ';'
   },

@@ -18,6 +18,9 @@ import (
 
 // TestFileDragLeavesTheApp drags files the app writes only once the other app reads them.
 func TestFileDragLeavesTheApp(t *testing.T) {
+	if ios.OnTVForTest() {
+		t.Skip("tvOS has no drag interactions")
+	}
 	dir := t.TempDir()
 	path := func(name string) string { return filepath.Join(dir, name) }
 	if err := os.WriteFile(path("there.png"), []byte("a picture"), 0o600); err != nil {
@@ -86,6 +89,9 @@ func TestFileDragLeavesTheApp(t *testing.T) {
 
 // TestValueDragStaysInTheApp keeps a view's DragValue from other apps.
 func TestValueDragStaysInTheApp(t *testing.T) {
+	if ios.OnTVForTest() {
+		t.Skip("tvOS has no drag interactions")
+	}
 	app := nsgotest.Start(t, func(*core.Scope) core.Node {
 		return core.View{TestID: "source", Style: core.Style{Width: core.Pt(80), Height: core.Pt(80)}, DragValue: "film"}
 	})

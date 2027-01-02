@@ -16,6 +16,9 @@ import (
 )
 
 func TestRichEditorNativeHistory(t *testing.T) {
+	if OnTVForTest() {
+		t.Skip("tvOS does not install UIKit document undo proxies")
+	}
 	s, err := richeditor.NewSession(richeditor.SessionConfig{Extensions: richeditor.StarterKit(richeditor.StarterOptions{})})
 	if err != nil {
 		t.Fatal(err)

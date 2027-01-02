@@ -122,6 +122,15 @@ func hostKey(bundle string, opts Options) (string, error) {
 	if opts.Orientation != "" {
 		io.WriteString(h, "orientation="+opts.Orientation+"\x00")
 	}
+	if opts.LaunchScreen != nil && !opts.LaunchScreen.isEmpty() {
+		io.WriteString(h, "launch.light.bg="+strings.ToLower(opts.LaunchScreen.Light.Background)+"\x00")
+		io.WriteString(h, "launch.dark.bg="+strings.ToLower(opts.LaunchScreen.Dark.Background)+"\x00")
+		io.WriteString(h, "launch.light.img=")
+		h.Write(opts.LaunchScreen.Light.Image)
+		io.WriteString(h, "\x00launch.dark.img=")
+		h.Write(opts.LaunchScreen.Dark.Image)
+		io.WriteString(h, "\x00")
+	}
 	err := fs.WalkDir(templates, "templates", func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
@@ -230,6 +239,21 @@ func materialize(dst, bundle string, opts Options) error {
 				}
 				data = []byte(strings.Replace(s, old, old+"\n        \"orientation\": "+jsonString(opts.Orientation)+",", 1))
 			}
+			if opts.LaunchScreen != nil && len(opts.LaunchScreen.Light.Image) > 0 {
+				const old = `"startWindowIcon": "$media:app_icon"`
+				s := string(data)
+				if !strings.Contains(s, old) {
+					return errors.New("harmonyos: module.json5 has no default startWindowIcon")
+				}
+				data = []byte(strings.Replace(s, old, `"startWindowIcon": "$media:`+launchIconName+`"`, 1))
+			}
+		case "entry/src/main/resources/base/element/color.json":
+			if opts.LaunchScreen != nil && opts.LaunchScreen.Light.Background != "" {
+				data, err = launchColorJSON(opts.LaunchScreen.Light.Background)
+				if err != nil {
+					return err
+				}
+			}
 		}
 		out := filepath.Join(dst, filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
@@ -239,6 +263,34 @@ func materialize(dst, bundle string, opts Options) error {
 	})
 	if err != nil {
 		return err
+	}
+	if opts.LaunchScreen != nil && !opts.LaunchScreen.isEmpty() {
+		writeRes := func(rel string, data []byte) error {
+			out := filepath.Join(dst, "entry", "src", "main", filepath.FromSlash(rel))
+			if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+				return err
+			}
+			return os.WriteFile(out, data, 0o644)
+		}
+		if opts.LaunchScreen.Dark.Background != "" {
+			darkColor, err := launchColorJSON(opts.LaunchScreen.Dark.Background)
+			if err != nil {
+				return err
+			}
+			if err := writeRes("resources/dark/element/color.json", darkColor); err != nil {
+				return err
+			}
+		}
+		if len(opts.LaunchScreen.Light.Image) > 0 {
+			if err := writeRes(launchBaseImageFile, opts.LaunchScreen.Light.Image); err != nil {
+				return err
+			}
+		}
+		if len(opts.LaunchScreen.Dark.Image) > 0 {
+			if err := writeRes(launchDarkImageFile, opts.LaunchScreen.Dark.Image); err != nil {
+				return err
+			}
+		}
 	}
 	web := filepath.Join(dst, "entry", "src", "main", "resources", "rawfile", "web")
 	if err := os.MkdirAll(web, 0o755); err != nil {

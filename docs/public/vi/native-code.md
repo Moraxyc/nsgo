@@ -153,7 +153,7 @@ func (castView) Close()              {}
 - Một prop gọi setter tương ứng: `renderer` gọi `setRenderer`.
 - `ref.Command("search", []any{5.0})` gọi `search`.
 - Mỗi `setOn…Listener` chuyển callback của nó tới `OnEvent`.
-- Khi đặt `Focusable`, view có các điều khiển riêng nhận tiêu điểm bàn phím sẽ triển khai `dev.oneo.nsgo.NsgoFocusable` thay cho `NativeFocuser`: `focus(int)` nhận `View.FOCUS_FORWARD`, `FOCUS_BACKWARD` hoặc 0 và trả về việc một điều khiển của nó có nhận tiêu điểm hay không, `blur()` chạy khi tiêu điểm rời các view của nó, còn điều khiển đầu và cuối chuyển tiêu điểm đi bằng `NsgoView.focusPrevious(this)` và `NsgoView.focusNext(this)`.
+- Khi đặt `Focusable`, thành phần Go có thể triển khai `core.NativeFocuser` và gọi `NativeContext.FocusNext` / `FocusPrevious`, hoặc chính view Java có thể triển khai `dev.oneo.nsgo.NsgoFocusable`: `focus(int)` nhận `View.FOCUS_FORWARD`, `FOCUS_BACKWARD` hoặc 0 và trả về việc một điều khiển của nó có nhận tiêu điểm hay không, `blur()` chạy khi tiêu điểm rời các view của nó, còn điều khiển đầu và cuối chuyển tiêu điểm đi bằng `NsgoView.focusPrevious(this)` và `NsgoView.focusNext(this)`.
 
 Biên dịch lớp thành `.dex` hoặc JAR DEX bằng D8 và liệt kê nó trong `nsgo.yaml`:
 

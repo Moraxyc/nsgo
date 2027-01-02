@@ -16,7 +16,7 @@ Every non-internal library package in the module must appear in `api-stability.y
 
 ### Pre-1.0 (`v0.x.y`)
 
-While NSGo is on `v0.x.y`, keeping the API clean and concise takes priority over preserving legacy shapes ([principles](../../AGENTS.md#principles)):
+While NSGo is on `v0.x.y`, keeping the API clean and concise takes priority over preserving legacy shapes ([principles](../../AGENTS.md#principles), [pre-1.0 API breaking and go:fix](../decisions/2026-12-18-pre-1-api-breaking-and-gofix.md)):
 
 - **Stable packages** may take intentional breaking changes when that produces a simpler, clearer design, **provided**:
   1. Every breaking change is recorded under `### Changed` or `### Removed` with a `Breaking:` prefix in a `changelog.d/` fragment naming the replacement.
@@ -28,7 +28,7 @@ While NSGo is on `v0.x.y`, keeping the API clean and concise takes priority over
 
 ### Renames and moves
 
-A break that only renames or moves a symbol keeps the old name for one minor release as a forwarding declaration that `go fix` inlines, so apps migrate with one command (decided by the user, 2026-12-18):
+A break that only renames or moves a symbol keeps the old name for one minor release as a forwarding declaration that `go fix` inlines, so apps migrate with one command ([decision](../decisions/2026-12-18-pre-1-api-breaking-and-gofix.md)):
 
 ```go
 // Deprecated: Use Frame.
@@ -47,10 +47,11 @@ const Danger = ButtonDanger
 type Preedit = Composition
 ```
 
-- **What qualifies**: a function or method whose body is a single call of its replacement that passes its receiver and parameters on as they are, once each and in order (`x...` for a variadic one), or as fields of an exported config struct (`new(x)` for one that points, never `&x`), with the same results, since `go fix` leaves a call alone when inlining it would need a binding, such as `Old(f())` when the body is `New(x, x)`; a constant that names another constant, and a type alias. The old declaration must keep compiling the code that used it, since `go fix` only rewrites packages that build.
-- **What breaks directly**: struct fields (`//go:fix inline` cannot forward them), changed parameters, results or types, behavior changes, removals without a replacement, and moves into a package that imports the old one, as `updater` imports `core`. A wrapper that needs more than one statement does not qualify either: `go fix` declines to inline it.
-- **Changelog**: the release that renames records it under `### Deprecated`, naming the replacement and `go fix`, with no `Breaking:` entry, since the old name still compiles. The next minor release removes the forwarding declaration and records that under `### Removed` with a `Breaking:` prefix, which `tools/apidiff check` requires.
-- **Checks**: `internal/moduletest/gofix_test.go` requires every exported `//go:fix inline` declaration in a public package to carry a `Deprecated:` paragraph and to have a shape `go fix` inlines: a function whose body is one call of an exported function or method passing its receiver and parameters on once each and in order, bare or as fields of an exported config struct, a constant naming another exported constant, or an alias of an exported type, as `go fix` does not inline a body naming another package's unexported identifier into an app. `go tool nsgo check` runs `go fix -diff` over the repository, so NSGo's own code stops calling a forwarding declaration the moment it is added.
+- **What qualifies**: a single-call forwarding function or method (passing receiver and parameters once each in order, bare or into an exported config struct with `new(x)`), a constant naming another constant, or a type alias. The old declaration must still compile callers.
+- **What breaks directly**: struct fields (`//go:fix inline` cannot forward them), changed parameters/results/types, behavior changes, removals without a replacement, multi-statement wrappers, and moves that would create an import cycle.
+- **Changelog**: record the rename under `### Deprecated` naming the replacement and `go fix` (no `Breaking:` while the old name compiles). Remove the forwarder next minor under `### Removed` with `Breaking:`.
+- **Checks**: `internal/moduletest/gofix_test.go` verifies that every exported `//go:fix inline` declaration carries a `Deprecated:` paragraph and has an inlineable shape naming only exported identifiers.
+- **Self-migration**: `go tool nsgo check` runs `go fix -diff` over the repository so NSGo's own code stops calling a forwarder as soon as it is added.
 
 ### Post-1.0 (`v1.0.0` and later)
 
@@ -79,8 +80,8 @@ When a Stable symbol is superseded (for post-1.0 releases, for pre-1.0 [renames 
 Three layers enforce this policy automatically:
 
 1. **Manifest and marker tests (`internal/moduletest/stability_test.go`)**: run on every `go tool nsgo test ./internal/moduletest`. Verifies `api-stability.yaml` is valid and complete for every public package and that `Experimental:` package doc markers match the manifest.
-2. **Public API diff tool (`tools/apidiff`)**: parses exported declarations (functions, methods, generic type parameters, structs and exported/embedded fields, open and sealed interfaces, defined types, aliases, constants and variables across build-tagged files) and compares a base Git revision against `HEAD` or the working tree:
+2. **Public API diff tool (`tools/apidiff`)**: parses exported declarations across build-tagged files and compares a base Git revision against `HEAD` or the working tree:
    - `go run ./tools/apidiff validate` checks `api-stability.yaml` and `Experimental:` doc markers.
    - `go run ./tools/apidiff diff -base origin/main` reports breaking and additive changes per package.
-   - `go run ./tools/apidiff check -base origin/main` validates the manifest and fails if any `stable` package has an incompatible change (or was removed or downgraded) without a newly added `Breaking:` bullet in `changelog.d/`.
+   - `go run ./tools/apidiff check -base origin/main` validates the manifest and fails on unrecorded `stable` breaking changes (missing a `Breaking:` bullet in `changelog.d/`).
 3. **CI gate (`.github/workflows/quality.yml`)**: the `Public API stability` job runs `NSGO_APIDIFF_BASE=<base_sha> go tool nsgo test -run '^TestRepositoryAPIDiff$' ./tools/apidiff` on every merge queue batch.

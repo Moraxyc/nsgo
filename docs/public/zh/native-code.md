@@ -154,7 +154,7 @@ func (castView) Close()              {}
 - 属性调用对应的 setter：`renderer` 调用 `setRenderer`。
 - `ref.Command("search", []any{5.0})` 调用 `search`。
 - 每个 `setOn…Listener` 把回调送到 `OnEvent`。
-- 设置了 `Focusable` 且自身控件会取得键盘焦点的视图，实现 `dev.oneo.nsgo.NsgoFocusable` 而非 `NativeFocuser`：`focus(int)` 收到 `View.FOCUS_FORWARD`、`FOCUS_BACKWARD` 或 0，返回是否由自身控件取得了焦点；焦点离开它的视图时运行 `blur()`；首尾控件用 `NsgoView.focusPrevious(this)` 和 `NsgoView.focusNext(this)` 把焦点交出去。
+- 设置了 `Focusable` 时，Go 组件可以实现 `core.NativeFocuser` 并调用 `NativeContext.FocusNext` / `FocusPrevious`，或者 Java 视图本身也可以实现 `dev.oneo.nsgo.NsgoFocusable`：`focus(int)` 收到 `View.FOCUS_FORWARD`、`FOCUS_BACKWARD` 或 0，返回是否由自身控件取得了焦点；焦点离开它的视图时运行 `blur()`；首尾控件用 `NsgoView.focusPrevious(this)` 和 `NsgoView.focusNext(this)` 把焦点交出去。
 
 用 D8 把类编译成 `.dex` 或 DEX JAR，并在 `nsgo.yaml` 中列出：
 

@@ -142,3 +142,79 @@ func TestViewPacingSkipsOnTarget(t *testing.T) {
 		t.Fatalf("ViewPacing target skip = %q, want mention of ViewPacing and headless only", capTB.skipped)
 	}
 }
+
+func TestViewPacingRevealAndFocusDistantKeyedRow(t *testing.T) {
+	const count = 200
+	items := make([]int, count)
+	for i := range items {
+		items[i] = i
+	}
+	builtA, builtB := map[int]bool{}, map[int]bool{}
+	var secARef, secBRef core.Ref
+	app := Start(t, func(*core.Scope) core.Node {
+		return core.Scroll{
+			TestID: "scroll",
+			Style:  core.Style{Height: core.Pt(300)},
+			Children: []core.Node{
+				core.View{
+					Ref:    &secARef,
+					TestID: "secA",
+					Children: []core.Node{
+						core.Each(func() []int { return items }, func(i int) int { return i }, func(_ *core.Scope, item func() int, _ func() int) core.Node {
+							i := item()
+							builtA[i] = true
+							return core.View{
+								TestID:    "secA-row-" + strconv.Itoa(i),
+								Focusable: func() bool { return true },
+								Style:     core.Style{Height: core.Pt(44), Margin: core.Edges{Top: 6}, FlexShrink: core.NoShrink},
+								Children:  []core.Node{core.Text{Content: "A " + strconv.Itoa(i)}},
+							}
+						}),
+					},
+				},
+				core.View{
+					Ref:    &secBRef,
+					TestID: "secB",
+					Children: []core.Node{
+						core.Each(func() []int { return items }, func(i int) int { return i }, func(_ *core.Scope, item func() int, _ func() int) core.Node {
+							i := item()
+							builtB[i] = true
+							return core.View{
+								TestID:    "secB-row-" + strconv.Itoa(i),
+								Focusable: func() bool { return true },
+								Style:     core.Style{Height: core.Pt(44), Margin: core.Edges{Top: 6}, FlexShrink: core.NoShrink},
+								Children:  []core.Node{core.Text{Content: "B " + strconv.Itoa(i)}},
+							}
+						}),
+					},
+				},
+			},
+		}
+	}, Size(390, 300), Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}), ViewPacing())
+
+	if builtA[150] || builtB[150] {
+		t.Fatalf("distant rows were built eagerly at mount (A150=%v, B150=%v)", builtA[150], builtB[150])
+	}
+
+	app.Post(func() {
+		secBRef.RevealKey(150, core.RevealOptions{Vertical: core.ScrollAlignCenter})
+		secBRef.FocusKey(150)
+	})
+	app.Settle()
+
+	if !builtB[150] {
+		t.Fatal("secB row 150 was not built by RevealKey/FocusKey")
+	}
+	if builtA[150] || builtB[80] {
+		t.Fatalf("unrelated distant rows were built (A150=%v, B80=%v)", builtA[150], builtB[80])
+	}
+	row := app.FindMounted("id:secB-row-150")
+	if !row.Focused {
+		t.Fatal("secB-row-150 did not receive focus")
+	}
+	scrollBounds := app.FindMounted("id:scroll").Bounds()
+	rowBounds := row.Bounds()
+	if rowBounds.Origin.Y < scrollBounds.Origin.Y || rowBounds.Origin.Y+rowBounds.Size.Height > scrollBounds.Origin.Y+scrollBounds.Size.Height {
+		t.Fatalf("secB-row-150 bounds %+v lie outside scroll viewport %+v", rowBounds, scrollBounds)
+	}
+}

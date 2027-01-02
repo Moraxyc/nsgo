@@ -9,6 +9,7 @@ import (
 	"image"
 	"io"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -37,6 +38,9 @@ type mounter struct {
 	// styling are the views whose style transitions run, which each frame
 	// writes again.
 	styling map[driver.NodeID]struct{}
+	// layoutMotions holds views whose frames animate under physics LayoutSpring
+	// on displaySync.
+	layoutMotions map[driver.NodeID]*view
 	// dropped records once the kinds this mounter has no case for, so the
 	// missing view is said out loud instead of vanishing in a switch.
 	dropped map[driver.ItemKind]bool
@@ -86,6 +90,8 @@ type view struct {
 	// parent and frame place the view on the page.
 	parent        driver.NodeID
 	frame         driver.Bounds
+	framed        bool
+	layoutMotion  *driver.LayoutMotion
 	disabled      bool
 	readonly      bool
 	masked        bool
@@ -182,6 +188,15 @@ func (m *mounter) touch(ev driver.Event) {
 	m.presses.touch(ev)
 }
 
+// displayFrame returns the frame v currently shows: its live physics spring
+// frame while moving under LayoutSpring, else its committed layout frame.
+func (v *view) displayFrame() driver.Bounds {
+	if v.layoutMotion != nil {
+		return v.layoutMotion.Shown()
+	}
+	return v.frame
+}
+
 // viewStyle is v's style, read-only.
 func (v *view) viewStyle() *driver.ViewStyle {
 	if v.style == nil {
@@ -249,10 +264,10 @@ func (m *mounter) mount(b *driver.MountBatch) {
 	}
 }
 
-// animating reports whether the animator or a style transition runs,
-// which the next frame moves.
+// animating reports whether the animator, a style transition or a physics
+// LayoutSpring runs, which the next frame moves.
 func (m *mounter) animating() bool {
-	return m.anim != nil && m.anim.Running() || len(m.styling) > 0
+	return m.anim != nil && m.anim.Running() || len(m.styling) > 0 || len(m.layoutMotions) > 0
 }
 
 // now is the time style transitions step on.
@@ -476,14 +491,78 @@ func (m *mounter) tabSelected(id driver.NodeID, index int) {
 	}
 }
 
-// applyAnimated writes what the animator moved this frame: each view's
-// style with its animated values, and each canvas's drawing with its slots.
-// It reports whether it wrote anything, which is a frame the screen shows.
-func (m *mounter) applyAnimated() bool {
-	if m.anim == nil && len(m.styling) == 0 {
+// emitFrame writes op "f" for v at f and keeps touchScene in sync with the
+// live displayed geometry.
+func (m *mounter) emitFrame(v *view, f driver.Bounds) {
+	m.o.op("f", v.id).num(float64(f.Origin.X)).num(float64(f.Origin.Y)).
+		num(float64(f.Size.Width)).num(float64(f.Size.Height))
+	if m.scene != nil {
+		m.scene.setFrame(v.id, f)
+	}
+}
+
+// stepLayoutMotions advances all active physics LayoutSpring frame motions to
+// now, emitting updated frame ops and retiring settled motions.
+func (m *mounter) stepLayoutMotions(now time.Duration, displayFrame bool) bool {
+	if len(m.layoutMotions) == 0 {
 		return false
 	}
+	ids := make([]driver.NodeID, 0, len(m.layoutMotions))
+	for id := range m.layoutMotions {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
 	changed := false
+	for _, id := range ids {
+		v := m.layoutMotions[id]
+		if v == nil || v.layoutMotion == nil {
+			delete(m.layoutMotions, id)
+			continue
+		}
+		prev := v.layoutMotion.Shown()
+		var shown driver.Bounds
+		var done bool
+		if displayFrame {
+			shown, done = v.layoutMotion.StepFrame(now)
+		} else {
+			shown, done = v.layoutMotion.Step(now)
+		}
+		if done {
+			v.layoutMotion = nil
+			delete(m.layoutMotions, id)
+		}
+		if shown != prev || done {
+			m.emitFrame(v, shown)
+			if shown.Size != prev.Size {
+				st := m.shownStyle(v)
+				if st.ClipPath() != nil || v.viewStyle().ClipPath() != nil {
+					m.style(v.id, v.viewStyle())
+				}
+			}
+			changed = true
+		}
+	}
+	return changed
+}
+
+// applyAnimated writes what the animator, style transitions and physics layout
+// springs moved in real time (commits and direct tests). It reports whether it
+// wrote anything, which is a frame the screen shows.
+func (m *mounter) applyAnimated() bool {
+	return m.applyAnimatedStep(false)
+}
+
+// applyAnimatedFrame writes what moved on a display frame, applying first-frame
+// stall protection to physics layout springs.
+func (m *mounter) applyAnimatedFrame() bool {
+	return m.applyAnimatedStep(true)
+}
+
+func (m *mounter) applyAnimatedStep(displayFrame bool) bool {
+	if m.anim == nil && len(m.styling) == 0 && len(m.layoutMotions) == 0 {
+		return false
+	}
+	changed := m.stepLayoutMotions(m.now(), displayFrame)
 	for id := range m.styling {
 		if v := m.views[id]; v != nil {
 			m.style(id, v.viewStyle())
@@ -556,6 +635,7 @@ func (m *mounter) itemWithDetach(b *driver.MountBatch, it *driver.MountItem, det
 			m.anim.Forget(it.ID)
 		}
 		delete(m.styling, it.ID)
+		delete(m.layoutMotions, it.ID)
 		delete(m.views, it.ID)
 		if m.presses != nil {
 			m.presses.forget(it.ID)
@@ -569,15 +649,55 @@ func (m *mounter) itemWithDetach(b *driver.MountBatch, it *driver.MountItem, det
 			m.anim.Apply(it.Animation())
 		}
 	case driver.ItemFrame:
-		resized := false
-		if v := m.views[it.ID]; v != nil {
-			resized = v.frame.Size != it.Frame.Size
-			v.frame = it.Frame
+		v := m.views[it.ID]
+		if v == nil {
+			m.o.op("f", it.ID).num(float64(it.Frame.Origin.X)).num(float64(it.Frame.Origin.Y)).
+				num(float64(it.Frame.Size.Width)).num(float64(it.Frame.Size.Height))
+			break
 		}
-		m.o.op("f", it.ID).num(float64(it.Frame.Origin.X)).num(float64(it.Frame.Origin.Y)).
-			num(float64(it.Frame.Size.Width)).num(float64(it.Frame.Size.Height))
+		prevShown := v.displayFrame()
+		wasFramed := v.framed
+		v.frame, v.framed = it.Frame, true
+		tr := it.Transition()
+		reduce := m.s != nil && m.s.env.ReduceMotion
+		switch {
+		case tr != nil && tr.Curve == driver.LayoutSpring && !reduce && wasFramed:
+			now := m.now()
+			if v.layoutMotion != nil {
+				if it.Frame != v.layoutMotion.Target() || *tr != v.layoutMotion.Transition() {
+					v.layoutMotion.Retarget(it.Frame, *tr, now)
+				}
+			} else if prevShown != it.Frame {
+				lm := driver.StartLayoutMotion(prevShown, it.Frame, *tr, now)
+				v.layoutMotion = &lm
+			}
+			if v.layoutMotion != nil {
+				if v.layoutMotion.Done() {
+					v.layoutMotion = nil
+					delete(m.layoutMotions, v.id)
+				} else {
+					if m.layoutMotions == nil {
+						m.layoutMotions = map[driver.NodeID]*view{}
+					}
+					m.layoutMotions[v.id] = v
+				}
+			}
+		case tr == nil && it.Continues() && v.layoutMotion != nil:
+			v.layoutMotion.Redirect(it.Frame)
+			if v.layoutMotion.Done() {
+				v.layoutMotion = nil
+				delete(m.layoutMotions, v.id)
+			}
+		default:
+			if v.layoutMotion != nil {
+				v.layoutMotion = nil
+				delete(m.layoutMotions, v.id)
+			}
+		}
+		shown := v.displayFrame()
+		m.emitFrame(v, shown)
 		// A clip path's rectangle is resolved against the view's size.
-		if v := m.views[it.ID]; v != nil && resized {
+		if shown.Size != prevShown.Size {
 			st := m.shownStyle(v)
 			if st.ClipPath() != nil || v.viewStyle().ClipPath() != nil {
 				m.style(it.ID, v.viewStyle())
@@ -914,11 +1034,45 @@ func (m *mounter) itemWithDetach(b *driver.MountBatch, it *driver.MountItem, det
 		}
 	case driver.ItemMatch:
 		// The created view shares the element the deleted view Before
-		// showed: the render layer starts it at Before's frame and moves
-		// it to its own over the "la" before it, which holds for the whole
-		// batch, or puts it there at once without a match.
+		// showed: a LayoutSpring runs by physics on the frame clock so
+		// mid-flight retargets preserve velocity, while timed curves use
+		// ArkUI's animateTo over the "la" op before "match".
 		tr := it.Transition()
 		if tr == nil {
+			break
+		}
+		reduce := m.s != nil && m.s.env.ReduceMotion
+		if tr.Curve == driver.LayoutSpring && !reduce {
+			v, before := m.views[it.ID], m.views[it.Before]
+			if v != nil && before != nil && v.framed {
+				was, _ := m.surfaceBounds(before)
+				cur, _ := m.surfaceBounds(v)
+				fromBounds := driver.Bounds{
+					Origin: driver.Point{
+						X: v.frame.Origin.X + (was.Origin.X - cur.Origin.X),
+						Y: v.frame.Origin.Y + (was.Origin.Y - cur.Origin.Y),
+					},
+					Size: was.Size,
+				}
+				if fromBounds != v.frame {
+					lm := driver.StartLayoutMotion(fromBounds, v.frame, *tr, m.now())
+					if !lm.Done() {
+						prevSize := v.displayFrame().Size
+						v.layoutMotion = &lm
+						if m.layoutMotions == nil {
+							m.layoutMotions = map[driver.NodeID]*view{}
+						}
+						m.layoutMotions[v.id] = v
+						m.emitFrame(v, fromBounds)
+						if fromBounds.Size != prevSize {
+							st := m.shownStyle(v)
+							if st.ClipPath() != nil || v.viewStyle().ClipPath() != nil {
+								m.style(v.id, v.viewStyle())
+							}
+						}
+					}
+				}
+			}
 			break
 		}
 		m.o.op("la", 0).num(float64((tr.End() - tr.Delay).Milliseconds())).num(float64(tr.Curve))
@@ -1183,7 +1337,7 @@ func (m *mounter) style(id driver.NodeID, s *driver.ViewStyle) {
 		} else {
 			v.drawn = nil
 		}
-		size = v.frame.Size
+		size = v.displayFrame().Size
 	}
 	if animated {
 		vs = anim.Apply(vs)
@@ -1543,13 +1697,14 @@ func (m *mounter) selectionChanged(id driver.NodeID, selection driver.TextRange)
 // surfaceBounds returns v's frame on the page and how deep it is: its
 // parents' frames added, with each scroll view's offset taken off.
 func (m *mounter) surfaceBounds(v *view) (driver.Bounds, int) {
-	b := v.frame
+	b := v.displayFrame()
 	depth := 0
 	seen := map[driver.NodeID]bool{v.id: true}
 	for p := m.views[v.parent]; p != nil && !seen[p.id]; p = m.views[p.parent] {
 		seen[p.id] = true
-		b.Origin.X += p.frame.Origin.X
-		b.Origin.Y += p.frame.Origin.Y
+		pf := p.displayFrame()
+		b.Origin.X += pf.Origin.X
+		b.Origin.Y += pf.Origin.Y
 		if p.kind == driver.KindScroll {
 			b.Origin.X -= p.offset.X
 			b.Origin.Y -= p.offset.Y

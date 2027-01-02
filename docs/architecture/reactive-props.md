@@ -4,7 +4,7 @@ NSGo exposes reactive component properties as twin struct fields `X T` and `XFun
 
 ## Decision
 
-**Keep the `X` / `XFunc` twin-field convention.** Do not migrate `core`, `base`, `ui`, `mobile`, `desktop`, or `web` to `Value[T]`, `Prop[T]`, or option/builder constructors.
+**Keep the `X` / `XFunc` twin-field convention** ([decision note](../decisions/2026-12-11-reactive-twin-props.md)). Do not migrate `core`, `base`, `ui`, `mobile`, `desktop`, or `web` to `Value[T]`, `Prop[T]`, or option/builder constructors.
 
 The prototype and repository audit establish four decisive reasons:
 

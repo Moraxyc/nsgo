@@ -18,6 +18,7 @@ import (
 	"slices"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
@@ -54,6 +55,7 @@ var (
 	iidController                     = parseGUID("4d00c0d1-9434-4eb6-8078-8697a560334f")
 	iidController2                    = parseGUID("c979903e-d4ca-4228-92eb-47ee3fa96eab")
 	iidController3                    = parseGUID("f9614724-5d2b-41dc-aef7-73d62b51543b")
+	iidCompositionController2         = parseGUID("0b6a3d24-49cb-4806-ba20-b5e0734a7b26")
 	iidSettings2                      = parseGUID("ee9a0f68-f46c-4e32-ac23-ef8cac224d2a")
 	iidSettings5                      = parseGUID("183e7052-1d03-43a0-ab99-98e043b66b39")
 	iidSettings6                      = parseGUID("11cb3acd-9bc8-43b8-83bf-f40753714f87")
@@ -105,12 +107,13 @@ const (
 	env10CreateControllerOptions   = 20
 	env10CreateCompositionWithOpts = 22
 
-	// ICoreWebView2CompositionController
-	compPutRootVisualTarget = 4
-	compSendMouseInput      = 5
-	compSendPointerInput    = 6
-	compGetCursor           = 7
-	compAddCursorChanged    = 9
+	// ICoreWebView2CompositionController, then ICoreWebView2CompositionController2
+	compPutRootVisualTarget    = 4
+	compSendMouseInput         = 5
+	compSendPointerInput       = 6
+	compGetCursor              = 7
+	compAddCursorChanged       = 9
+	comp2GetAutomationProvider = 11
 
 	// ICoreWebView2Controller, then ICoreWebView2Controller2 and 3
 	controllerPutIsVisible                       = 4
@@ -581,6 +584,9 @@ type webEnvironment struct {
 
 	// It starts once the batch that made its first web view is applied (startWebEnvironments), so that it registers the app schemes of all the batch's web views; w reports a failure to start.
 	started    bool
+	startedAt  time.Time
+	postedAt   time.Time
+	traces     []*webStartTrace
 	w          *window
 	folder     string
 	args       string   // AdditionalBrowserArguments (such as --proxy-server)
@@ -607,6 +613,10 @@ var getCurrentThreadID = kernel32.NewProc("GetCurrentThreadId")
 
 // withWebEnvironment calls fn on the calling UI thread once its environment of profile folder is made, or cannot be; w posts the failure to start. schemes are the app schemes the web view serves and args are optional AdditionalBrowserArguments.
 func withWebEnvironment(w *window, folder string, schemes []string, args string, fn func(*comObject, error)) {
+	withWebEnvironmentTrace(w, folder, schemes, args, nil, fn)
+}
+
+func withWebEnvironmentTrace(w *window, folder string, schemes []string, args string, trace *webStartTrace, fn func(*comObject, error)) {
 	thread, _, _ := getCurrentThreadID.Call()
 	key := webEnvironmentKey{thread, folder}
 	webEnvironmentsMu.Lock()
@@ -628,8 +638,16 @@ func withWebEnvironment(w *window, folder string, schemes []string, args string,
 		e.unregistered(schemes)
 	}
 	if e.done {
+		trace.noteEnvCached()
+		trace.noteEnvReady(e.startedAt, e.postedAt, e.err)
 		fn(e.env, e.err)
 		return
+	}
+	if trace != nil {
+		if e.started {
+			trace.noteEnvStart(e.startedAt, e.postedAt)
+		}
+		e.traces = append(e.traces, trace)
 	}
 	e.waiting = append(e.waiting, fn)
 }
@@ -697,7 +715,16 @@ func startWebEnvironments() {
 	for _, e := range start {
 		e.unregistered(e.schemes)
 		e.schemes = nil
-		if err := startWebEnvironment(e, e.folder, e.registered, e.args); err != nil {
+		e.startedAt = time.Now()
+		for _, tr := range e.traces {
+			tr.noteEnvStart(e.startedAt, time.Time{})
+		}
+		err := startWebEnvironment(e, e.folder, e.registered, e.args)
+		e.postedAt = time.Now()
+		for _, tr := range e.traces {
+			tr.noteEnvStart(e.startedAt, e.postedAt)
+		}
+		if err != nil {
 			// Reported from a message of its own, as the environment's callbacks come.
 			e.w.post(func() { e.finish(nil, err) })
 		}
@@ -718,6 +745,11 @@ func (e *webEnvironment) unregistered(schemes []string) {
 
 func (e *webEnvironment) finish(env *comObject, err error) {
 	e.env, e.err, e.done = env, err, true
+	traces := e.traces
+	e.traces = nil
+	for _, tr := range traces {
+		tr.noteEnvReady(e.startedAt, e.postedAt, err)
+	}
 	waiting := e.waiting
 	e.waiting = nil
 	for _, fn := range waiting {

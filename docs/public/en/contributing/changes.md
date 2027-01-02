@@ -34,7 +34,7 @@ A `fix` that changes code without changing a test (a `_test.go` file, a `testdat
 
 ## Docs and the changelog
 
-- Update the document whose facts change: `docs/architecture/` for how NSGo works, `docs/public/` for how apps use it ([Docs and the website](docs.md)).
+- Update the document whose facts change: `docs/architecture/` for how NSGo works, `docs/decisions/` for costly settled choices, and `docs/public/` for how apps use it ([Docs and the website](docs.md)).
 - Keep `README.md` and `docs/readme/README.zh-CN.md` equivalent.
 - Record what users can see as one line, such as `(#12 by @you)`, in a file of its own in `changelog.d/` under its heading, such as `### Fixed` ([format](https://github.com/nsgo-dev/nsgo/blob/main/changelog.d/README.md)).
 - Put changes that make apps edit their code under `### Breaking`, saying how to update. Public packages are classified in [`api-stability.yaml`](https://github.com/nsgo-dev/nsgo/blob/main/api-stability.yaml), and CI checks incompatible changes to `stable` packages against `### Breaking` entries ([API stability](https://github.com/nsgo-dev/nsgo/blob/main/docs/architecture/api-stability.md)). A pure rename or move instead keeps the old name for one minor release as a forwarding declaration marked `//go:fix inline` and `Deprecated:`, listed under `### Deprecated` ([renames and moves](https://github.com/nsgo-dev/nsgo/blob/main/docs/architecture/api-stability.md#renames-and-moves)).

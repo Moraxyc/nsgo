@@ -1,6 +1,6 @@
 # Pure Go First policy, exception gates, and FFI lifecycle safety
 
-NSGo defaults to a **Pure Go First** build model: assume only macOS, Xcode, and Go on a user's machine; build every target except the Android x86_64 emulator without NDK, Android SDK, JDK, GTK, or Windows toolchains; reach system APIs via `purego` or `syscall`; and keep hand-written C out of the repository ([principles](../../AGENTS.md#principles)).
+NSGo defaults to a **Pure Go First** build model: assume only macOS, Xcode, and Go on a user's machine; build every target except the Android x86_64 emulator without NDK, Android SDK, JDK, GTK, or Windows toolchains; reach system APIs via `purego` or `syscall`; and keep hand-written C out of the repository ([principles](../../AGENTS.md#principles), [pure-go-first](../decisions/2026-12-11-pure-go-first.md), [android-process-pipes](../decisions/2026-11-14-android-process-pipes.md)).
 
 Avoiding cgo preserves simple cross-compilation and fast builds, but it does **not** eliminate FFI hazards. ABI struct alignment, GC pinning, memory ownership, callback table lifetimes, and OS thread affinity still apply across every `purego` and `syscall` boundary. This document formalizes the exception approval process and the FFI safety contract for NSGo's native boundaries ([#3770](https://github.com/nsgo-dev/nsgo/issues/3770)).
 
@@ -55,15 +55,15 @@ Any proposal introducing a new cgo dependency, native bridge language (Swift, C/
 Every `purego` or `syscall` binding in NSGo must satisfy these invariants:
 
 1. **Explicit ABI layouts and static assertions.**
-   - Mark C-facing Go structs with `_ structs.HostLayout` (for Apple/native structs such as `apple.CGPoint`, `apple.CGSize`, `apple.CGRect`, `apple.NSRange`) or fixed-width integer fields (`uint32`, `uint64`, `int32`, `uintptr`) with zero implicit padding (as in `nativeext`'s `cBytesV1`, `cBufferV1`, `cInvokeV1`, `cHandshakeV1`, `cHostV1`, `cDescriptorV1`).
-   - Assert exact `unsafe.Sizeof`, `unsafe.Alignof`, and `unsafe.Offsetof` in automated tests; where a canonical C header exists, cross-check Go offsets against `sizeof`/`offsetof` compiled by the system C compiler (`nativeext/nativeext_desktop_test.go`).
+   - Mark C-facing Go structs with `_ structs.HostLayout` (for Apple structs such as `CGPoint`, `CGSize`, `CGRect`, `NSRange`) or fixed-width integer fields with zero implicit padding (as in `nativeext`'s `c*V1` structs).
+   - Assert exact `unsafe.Sizeof`, `unsafe.Alignof`, and `unsafe.Offsetof` in tests; where a canonical C header exists, cross-check offsets against the system C compiler (`nativeext/nativeext_desktop_test.go`).
 2. **GC pinning and `runtime.KeepAlive`.**
    - Converting a Go pointer (`unsafe.StringData`, `unsafe.SliceData`, `&x`) to `uintptr` for `purego.SyscallN` or `syscall.SyscallN` hides the reference from Go's garbage collector.
-   - Always call `runtime.KeepAlive(v)` **after** the foreign call returns for non-reentrant calls (for example `apple.CFString`), and use `runtime.Pinner` whenever foreign code may retain the address across a re-entrant C-to-Go callback or stack growth (for example `nativeext`'s `pinBytes` and `cHostV1` pinner, and `objcblock.New`).
-   - Never pass a Go stack pointer converted to `uintptr` into native code that copies or retains it asynchronously (the exact bug `internal/platform/objcblock` prevents vs. `purego`'s temporary stack block).
+   - Call `runtime.KeepAlive(v)` after non-reentrant foreign calls (such as `apple.CFString`), and use `runtime.Pinner` whenever foreign code may retain the address across callbacks or stack growth (`nativeext`, `objcblock.New`).
+   - Never pass a Go stack pointer converted to `uintptr` into native code that copies or retains it asynchronously (which `internal/platform/objcblock` prevents vs. `purego`'s temporary stack block).
 3. **Bounded callback trampolines and deterministic invalidation.**
    - `purego.NewCallback` and `syscall.NewCallback` draw from finite process-wide trampoline tables. Never allocate a fresh callback per request or per dynamic library load.
-   - Use either one fixed process-wide set of static trampolines dispatched through monotonic opaque `uint64` handles (`nativeext.ensureTrampolines`), or ref-counted native block copies keyed in a synchronized map (`internal/platform/objcblock`) whose entries are deleted on last native release.
+   - Dispatch through one fixed set of static trampolines keyed by monotonic `uint64` handles (`nativeext.ensureTrampolines`), or ref-counted native block copies cleared on last release (`internal/platform/objcblock`).
    - Recover panics at every C-to-Go callback boundary (`recoverCallbackStatus`) so a Go panic never unwinds across foreign frames; reject stale handles deterministically (`StatusInvalidHandle`).
 4. **OS thread affinity for thread-local FFI state.**
    - Pair every thread-local native scope with `runtime.LockOSThread()` and `defer runtime.UnlockOSThread()` before entering native code and until teardown finishes.

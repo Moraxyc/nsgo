@@ -234,7 +234,8 @@ func (a *linuxAudio) setMono(on bool) {
 }
 
 func (a *linuxAudio) openMixer() *soundMixer {
-	if a.mixer == nil {
+	if a.mixer == nil || a.mixer.isClosed() {
+		a.mixer = nil
 		device := a.device
 		if a.deviceGone {
 			device = ""

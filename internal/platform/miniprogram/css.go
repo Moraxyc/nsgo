@@ -74,8 +74,9 @@ func viewCSS(v *view, parent *view) string {
 		}
 		if len(e.Gradients) > 0 && !hideBg {
 			images := make([]string, len(e.Gradients))
+			size := v.displayFrame().Size
 			for i := range e.Gradients {
-				images[i] = webstyle.Gradient(&e.Gradients[i], v.frame.Size)
+				images[i] = webstyle.Gradient(&e.Gradients[i], size)
 			}
 			c.add("background-image", strings.Join(images, ", "))
 			c.add("background-origin", "border-box")
@@ -92,7 +93,7 @@ func viewCSS(v *view, parent *view) string {
 			c.add("-webkit-clip-path", p)
 		}
 		if e.Mask != nil {
-			m := webstyle.Gradient(e.Mask, v.frame.Size)
+			m := webstyle.Gradient(e.Mask, v.displayFrame().Size)
 			c.add("mask-image", m)
 			c.add("-webkit-mask-image", m)
 		}
@@ -212,8 +213,9 @@ func animatedCSS(v *view) string {
 	return c.String()
 }
 
-// layoutTransitionCSS moves a view's frame as tr says: CSS's transition of
-// its box, a spring sampled as an ease-out.
+// layoutTransitionCSS moves a view's frame as a timed tr says: CSS's
+// transition of its box. LayoutSpring runs by physics on the frame clock
+// instead (mount.go).
 func layoutTransitionCSS(tr *driver.LayoutTransition) string {
 	easing := "ease-in-out"
 	switch tr.Curve {
@@ -221,7 +223,7 @@ func layoutTransitionCSS(tr *driver.LayoutTransition) string {
 		easing = "linear"
 	case driver.LayoutEaseIn:
 		easing = "ease-in"
-	case driver.LayoutEaseOut, driver.LayoutSpring:
+	case driver.LayoutEaseOut:
 		easing = "cubic-bezier(0.2, 0.8, 0.2, 1)"
 	case driver.LayoutBezier:
 		easing = webstyle.Easing(tr.Bezier)
@@ -282,9 +284,10 @@ func imageTintCSS(v *view, maskURL string) string {
 		natural = v.imageNatural
 	}
 	border := v.border()
+	size := v.displayFrame().Size
 	box := driver.Size{
-		Width:  max(0, v.frame.Size.Width-border.Left-border.Right),
-		Height: max(0, v.frame.Size.Height-border.Top-border.Bottom),
+		Width:  max(0, size.Width-border.Left-border.Right),
+		Height: max(0, size.Height-border.Top-border.Bottom),
 	}
 	if natural.Width > 0 && natural.Height > 0 && box.Width > 0 && box.Height > 0 {
 		fit := c.ResizeMode.Fit(natural, box, c.Position)

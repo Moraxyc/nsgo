@@ -21,7 +21,7 @@ Put padding on the content, not around the scroll view, so the scroll bar stays 
 - `OnRefresh` and `Refreshing` add pull to refresh.
 - `OnLoadMore` runs as the end comes near, for the next page, and not while `LoadingMore` returns true.
 - `MinZoomScale` and `MaxZoomScale` allow pinch zoom.
-- `OnScroll` reports the offset; `Ref` scrolls from code with `ScrollTo`, `ScrollToEnd` and `ScrollBy`, and to the row of a `core.Each` with `RevealKey`.
+- `OnScroll` reports the offset; `Ref` scrolls from code with `ScrollTo`, `ScrollToEnd` and `ScrollBy`, reveals a `core.Each` row by key with `RevealKey`, and focuses its first enabled stop with `FocusKey` (building a distant row first under view pacing).
 
 ```go
 page := core.Scroll{

@@ -75,10 +75,11 @@ type surface struct {
 	commitPool apple.CommitPool
 	watchTree
 	watchTouch
-	sensors     apple.Sensors
-	accessCover accessCover
-	auths       authSessions
-	perms       watchPermissions
+	sensors        apple.Sensors
+	accessCover    accessCover
+	auths          authSessions
+	perms          watchPermissions
+	backgroundTime watchBackgroundTime
 
 	opts        Options
 	test        *testOpen
@@ -152,6 +153,7 @@ func Run(root engine.App, opts Options) {
 func newSurface(root engine.App, opts Options) *surface {
 	s := &surface{opts: opts, app: root}
 	s.initTree(time.Now())
+	s.initBackgroundTime()
 	s.animator = driver.NewAnimator(func(e driver.Event) { s.engine.Dispatch(e) })
 	return s
 }
@@ -235,6 +237,7 @@ var hostReady chan struct{}
 // start starts the engine at the surface's size; test, when set, is what
 // a test host opens it with.
 func (s *surface) start(test *testOpen) {
+	s.backgroundTime.releaseAll()
 	opts := engine.Options{ReadAsset: imageload.ReadAsset, ReadAssetProgress: imageload.ReadAssetProgress, OpenAsset: imageload.OpenAsset, Size: s.size, Environment: s.env, NetworkWatcher: apple.NetworkWatcher{}, Thread: apple.RaiseThread, Appearance: s.opts.Appearance,
 		Host: engine.HostOptions{OnError: s.opts.OnError}, Secrets: apple.Keychain{}}
 	opts.SetDirs(engine.AppDirs(s.opts.ID))
@@ -303,9 +306,12 @@ func hostLifecycle(state uint8) {
 	if s.engine != nil {
 		s.engine.SetEnvironment(s.env)
 		// watchOS suspends an app in the background and ends it unheard,
-		// so the OnQuit handlers run as it goes there.
+		// so the OnQuit handlers run as it goes there under a short
+		// expiring activity that also keeps the process alive until the
+		// app's LifecycleBackground commit (such as HoldBackgroundTime)
+		// is mounted.
 		if l == driver.LifecycleBackground {
-			s.engine.Hide()
+			s.hideForBackground()
 		}
 	}
 }
@@ -314,7 +320,7 @@ func hostLifecycle(state uint8) {
 func (s *surface) notify(it *driver.MountItem) {
 	dispatchWatchNotification(it, watchNotificationBackend{
 		permission: apple.NotificationPermission,
-		show:       apple.ShowNotification,
+		show:       showWatchNotification,
 		close:      apple.CloseNotification,
 	}, s.engine.Dispatch)
 }
@@ -518,6 +524,12 @@ func (s *surface) apply(b *driver.MountBatch) {
 			continue
 		case driver.ItemNotificationPermission, driver.ItemShowNotification, driver.ItemCloseNotification:
 			s.notify(it)
+			continue
+		case driver.ItemHoldBackgroundTime:
+			s.holdBackgroundTime(it.Count, it.Value)
+			continue
+		case driver.ItemReleaseBackgroundTime:
+			s.releaseBackgroundTime(it.Count)
 			continue
 		case driver.ItemBadge:
 			// A watch app's icon has no badge.
@@ -790,8 +802,9 @@ func (s *surface) deleteView(v *view, tr *driver.LayoutTransition, now time.Time
 	}
 }
 
-// close reaps any active leaving ghosts on surface teardown.
+// close reaps any active leaving ghosts and ends background holds on surface teardown.
 func (s *surface) close() {
+	s.backgroundTime.close()
 	s.crown.reset()
 	s.closeLeaving(s.destroyPayload)
 }

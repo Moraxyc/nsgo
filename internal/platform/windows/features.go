@@ -65,6 +65,8 @@ type webViewOps struct {
 	wheel          func(*window, int32, int32, int16, bool) bool
 	pointer        func(*window, uint32, uintptr, uintptr) bool
 	edit           func(*window, driver.MenuRole) bool
+	uiaHWND        func(*view) uintptr
+	uiaForHWND     func(*window, uintptr) *view
 }
 
 type nativeOps struct {
@@ -356,6 +358,13 @@ func (*window) EnableWebView() {
 					wv.focusWindow()
 				}
 			}
+			// UIA SetFocus inside WebView2 can move Win32 focus to its child
+			// host HWND without raising GotFocus on the controller; return
+			// Win32 focus to w.hwnd only when focus is inside a WebView2 HWND,
+			// leaving other child HWNDs (native components, editors) untouched.
+			if focus, _, _ := getFocus.Call(); w.focusInWebView(focus) {
+				setFocus.Call(w.hwnd)
+			}
 		},
 		rawMove: func(w *window, x, y int32, tm uint32) bool {
 			wv := w.rawWeb
@@ -396,8 +405,10 @@ func (*window) EnableWebView() {
 			wv, px, py := w.webAt(x, y)
 			return wv != nil && wv.wheel(delta, horizontal, px, py)
 		},
-		pointer: (*window).webPointer,
-		edit:    (*window).webEdit,
+		pointer:    (*window).webPointer,
+		edit:       (*window).webEdit,
+		uiaHWND:    (*view).webUIAHWND,
+		uiaForHWND: (*window).webViewForUIAHWND,
 	})
 }
 

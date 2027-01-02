@@ -349,6 +349,15 @@ func writeGradient(w *writer, g *driver.CanvasGradient) {
 	}
 }
 
+// What msgNativeFocus and extNativeFocus carry, as Protocol.java's NATIVE_FOCUS_*.
+const (
+	nativeFocusFocus    = 1
+	nativeFocusBlur     = 2
+	nativeFocusReply    = 0
+	nativeFocusNext     = 1
+	nativeFocusPrevious = 2
+)
+
 // What a msgSurface reports, after the surface's ID, as Protocol.java's SURFACE_*.
 const (
 	// surfaceState is the window's size and place in points, then the environment as msgEnvironment's; the first attaches the tree.

@@ -731,6 +731,7 @@ func (h *richEditHost) setText(text string) {
 	}
 	h.suppressNotify++
 	defer func() { h.suppressNotify-- }()
+	h.caret.hasPos = false
 
 	st := setTextEx{flags: stDefault | stUnicode, codepage: cpUnicode}
 	set := nsgoToRichEditText(text)
@@ -846,14 +847,25 @@ func (h *richEditHost) setSel(start, end int) {
 	}
 	h.suppressNotify++
 	defer func() { h.suppressNotify-- }()
+	prevS, prevE := h.getSel()
+	prevCaret := h.caret
+	if prevS != start || prevE != end {
+		h.caret.hasPos = false
+	}
 	cr := charRange{cpMin: int32(start), cpMax: int32(end)}
 	h.sendMessage(emExSetSel, 0, uintptr(unsafe.Pointer(&cr)))
+	if !h.caret.hasPos {
+		if curS, curE := h.getSel(); curS == prevS && curE == prevE {
+			h.caret = prevCaret
+		}
+	}
 }
 
 func (h *richEditHost) selectAll() {
 	if h == nil || h.ts2 == nil {
 		return
 	}
+	h.caret.hasPos = false
 	cr := charRange{cpMin: 0, cpMax: -1}
 	h.sendMessage(emExSetSel, 0, uintptr(unsafe.Pointer(&cr)))
 }
@@ -885,7 +897,31 @@ func (h *richEditHost) stopGroupTyping() {
 }
 
 func (h *richEditHost) scrollCaret() {
+	if h == nil || h.ts2 == nil {
+		return
+	}
+	var before point
+	h.sendMessage(emGetScrollPos, 0, uintptr(unsafe.Pointer(&before)))
+	prevCaret := h.caret
+	h.caret.hasPos = false
 	h.sendMessage(emScrollCaret, 0, 0)
+	if !h.caret.hasPos {
+		var after point
+		h.sendMessage(emGetScrollPos, 0, uintptr(unsafe.Pointer(&after)))
+		if after == before {
+			h.caret = prevCaret
+		}
+	}
+}
+
+func (h *richEditHost) posFromChar(cp int) (x, y int32, ok bool) {
+	const unset = math.MinInt32
+	pt := point{X: unset, Y: unset}
+	res, sent := h.sendMessage(emPosFromChar, uintptr(unsafe.Pointer(&pt)), uintptr(cp))
+	if !sent || int32(res) == -1 || (pt.X == unset && pt.Y == unset) {
+		return 0, 0, false
+	}
+	return pt.X, pt.Y, true
 }
 
 // caretRect returns the caret's x, y, height in the content box's DIPs.
@@ -894,20 +930,31 @@ func (h *richEditHost) caretRect() (x, y, height float32, ok bool) {
 		return 0, 0, 0, false
 	}
 	scale := float32(h.scale())
-	// RichEdit moves a caret out of view to -32000.
-	if h.caret.hasPos && h.caret.h > 0 && h.caret.x > -32000 {
+	if h.caret.validPos() {
 		return float32(h.caret.x) / scale, float32(h.caret.y)/scale + h.yOffset, float32(h.caret.h) / scale, true
 	}
-	_, end := h.getSel()
-	var pt point
-	if _, sent := h.sendMessage(emPosFromChar, uintptr(unsafe.Pointer(&pt)), uintptr(end)); sent {
-		lineH := float32(h.in.config.Style.LineHeight)
-		if lineH <= 0 {
-			lineH = max(float32(h.in.config.Style.Font.Size)*1.25, 12)
-		}
-		return float32(pt.X) / scale, float32(pt.Y)/scale + h.yOffset, lineH, true
+	lineH := float32(h.in.config.Style.LineHeight)
+	if lineH <= 0 {
+		lineH = max(float32(h.in.config.Style.Font.Size)*1.25, 12)
 	}
-	return 0, h.yOffset, max(float32(h.in.config.Style.Font.Size)*1.25, 12), true
+	_, end := h.getSel()
+	multiline := h.in != nil && h.in.multiline()
+	caretLine, firstVisible, lineStart := -1, -1, -1
+	if multiline {
+		if l, sent := h.sendMessage(emExLineFromChar, 0, uintptr(end)); sent {
+			caretLine = int(int32(l))
+		}
+		if f, sent := h.sendMessage(emGetFirstVisibleLine, 0, 0); sent {
+			firstVisible = int(int32(f))
+		}
+		if caretLine >= 0 {
+			if idx, sent := h.sendMessage(emLineIndex, uintptr(caretLine), 0); sent {
+				lineStart = int(int32(idx))
+			}
+		}
+	}
+	x, y, height = resolveRichEditCaretPos(multiline, end, caretLine, firstVisible, lineStart, scale, h.yOffset, lineH, h.posFromChar)
+	return x, y, height, true
 }
 
 // rangeRects returns the boxes of the UTF-16 units from to to in the content box's DIPs, one a line, or a point-wide caret's when they are equal.
@@ -921,9 +968,8 @@ func (h *richEditHost) rangeRects(from, to int) []driver.Bounds {
 		lineH = max(float32(h.in.config.Style.Font.Size)*1.25, 12)
 	}
 	at := func(i int) (point, bool) {
-		var pt point
-		_, sent := h.sendMessage(emPosFromChar, uintptr(unsafe.Pointer(&pt)), uintptr(i))
-		return pt, sent
+		x, y, ok := h.posFromChar(i)
+		return point{X: x, Y: y}, ok
 	}
 	box := func(a point, w float32) driver.Bounds {
 		return driver.Bounds{Origin: driver.Point{X: driver.Points(float32(a.X) / scale), Y: driver.Points(float32(a.Y)/scale + h.yOffset)},
@@ -1008,10 +1054,18 @@ func (h *richEditHost) setVScroll(y float32) bool {
 	if target.Y == cur.Y {
 		return false
 	}
+	prevCaret := h.caret
+	h.caret.hasPos = false
 	h.sendMessage(emSetScrollPos, 0, uintptr(unsafe.Pointer(&target)))
 	var after point
 	h.sendMessage(emGetScrollPos, 0, uintptr(unsafe.Pointer(&after)))
-	return after.Y != cur.Y
+	if after.Y == cur.Y {
+		if !h.caret.hasPos {
+			h.caret = prevCaret
+		}
+		return false
+	}
+	return true
 }
 
 func (h *richEditHost) localPixelPoint(at driver.Point) (px, py int32) {

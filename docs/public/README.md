@@ -27,5 +27,5 @@ the site.
 
 The site also serves the English pages as Markdown for language models, at `/llms.txt`, `/llms-full.txt` and `/docs/<page>.md`, and `skills/nsgo/` tells agents the same for apps: keep it current with these pages ([Docs and the website](en/contributing/docs.md#for-agents)).
 
-How the engine works, and why, is in [ARCHITECTURE.md](../../ARCHITECTURE.md)
-and `docs/architecture/`, which stay internal.
+How the engine works, and why, is in [ARCHITECTURE.md](../../ARCHITECTURE.md),
+`docs/architecture/`, and `docs/decisions/`, which stay internal.

@@ -34,7 +34,7 @@ go tool nsgo test    # 运行所有包的测试
 
 ## 文档与更新日志
 
-- 更新事实发生变化的文档：NSGo 的工作原理在 `docs/architecture/`，应用的用法在 `docs/public/`（[文档与网站](docs.md)）。
+- 更新事实发生变化的文档：NSGo 的工作原理在 `docs/architecture/`，高成本技术决策在 `docs/decisions/`，应用的用法在 `docs/public/`（[文档与网站](docs.md)）。
 - 保持 `README.md` 和 `docs/readme/README.zh-CN.md` 内容一致。
 - 用户能看到的改动写成一行，比如 `(#12 by @you)`，放在 `changelog.d/` 中单独的文件里，归到对应的标题下，比如 `### Fixed`（[格式](https://github.com/nsgo-dev/nsgo/blob/main/changelog.d/README.md)）。
 - 需要应用修改代码的改动放在 `### Breaking` 下，并说明如何更新。单纯的改名或换包则把旧名字保留一个次版本，作为标了 `//go:fix inline` 和 `Deprecated:` 的转发声明，写在 `### Deprecated` 下（[改名与移动](https://github.com/nsgo-dev/nsgo/blob/main/docs/architecture/api-stability.md#renames-and-moves)）。

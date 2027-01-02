@@ -819,8 +819,8 @@ func (a *Audio) watchEngine() {
 	}
 }
 
-// readyVoice attaches v's nodes to engine for a buffer of format, on the sound queue: its mixer for its life, and a player and varispeed of format when connect asks or it has none. A voice drained since its last play is stopped only where its player's timeline matters: for a play at a time, and after the engine started again.
-func (a *Audio) readyVoice(engine objc.ID, v *soundVoice, format objc.ID, connect, drained, scheduled bool) bool {
+// readyVoice attaches v's nodes to engine for a buffer of format, on the sound queue: its mixer for its life, and a player and varispeed of format when connect asks or it has none.
+func (a *Audio) readyVoice(engine objc.ID, v *soundVoice, format objc.ID, connect bool) bool {
 	if v.mixer == 0 {
 		mixer := objc.ID(Class("AVAudioMixerNode")).Send(sel("alloc")).Send(sel("init"))
 		if mixer == 0 {
@@ -832,9 +832,6 @@ func (a *Audio) readyVoice(engine objc.ID, v *soundVoice, format objc.ID, connec
 	}
 	if connect || v.player == 0 {
 		return a.connectSource(engine, v, format)
-	}
-	if drained && (scheduled || v.epoch != a.epoch) {
-		v.player.Send(sel("stop"))
 	}
 	return true
 }
@@ -991,11 +988,25 @@ func (a *Audio) play(id uint32, r *driver.AudioRequest) {
 		})
 	}
 	a.queue.push(func() {
-		engine := a.startEngine()
-		a.lastPlay = seq
-		if engine == 0 || !a.readyVoice(engine, v, format, connect, drained, !startAt.IsZero()) {
+		engine := a.audioEngine()
+		reconnected := connect || v.player == 0
+		// Attach and connect the voice before starting a stopped engine so
+		// startAndReturnError: initializes the full graph synchronously instead
+		// of mutating a running engine, which can delay audio past initial render blocks.
+		if engine == 0 || !a.readyVoice(engine, v, format, connect) {
 			failed()
 			return
+		}
+		engine = a.startEngine()
+		a.lastPlay = seq
+		if engine == 0 {
+			failed()
+			return
+		}
+		// A voice drained since its last play is stopped only where its player's
+		// timeline matters: for a play at a time, and after the engine started again.
+		if !reconnected && drained && (!startAt.IsZero() || v.epoch != a.epoch) {
+			v.player.Send(sel("stop"))
 		}
 		v.epoch, v.played = a.epoch, gen
 		v.varispeed.Send(sel("setRate:"), rate)

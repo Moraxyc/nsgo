@@ -153,7 +153,7 @@ func (castView) Close()              {}
 - Свойство вызывает соответствующий сеттер: `renderer` вызывает `setRenderer`.
 - `ref.Command("search", []any{5.0})` вызывает `search`.
 - Каждый `setOn…Listener` передаёт свои колбэки в `OnEvent`.
-- Если задан `Focusable`, view, чьи элементы управления принимают фокус клавиатуры, реализует `dev.oneo.nsgo.NsgoFocusable` вместо `NativeFocuser`: `focus(int)` получает `View.FOCUS_FORWARD`, `FOCUS_BACKWARD` или 0 и возвращает, взял ли фокус её собственный элемент, `blur()` вызывается, когда фокус покидает её view, а первый и последний элементы передают фокус через `NsgoView.focusPrevious(this)` и `NsgoView.focusNext(this)`.
+- Если задан `Focusable`, Go-компонент может реализовать `core.NativeFocuser` и вызывать `NativeContext.FocusNext` / `FocusPrevious`, либо сама Java-view может реализовать `dev.oneo.nsgo.NsgoFocusable`: `focus(int)` получает `View.FOCUS_FORWARD`, `FOCUS_BACKWARD` или 0 и возвращает, взял ли фокус её собственный элемент, `blur()` вызывается, когда фокус покидает её view, а первый и последний элементы передают фокус через `NsgoView.focusPrevious(this)` и `NsgoView.focusNext(this)`.
 
 Скомпилируйте класс в `.dex` или DEX JAR через D8 и укажите его в `nsgo.yaml`:
 

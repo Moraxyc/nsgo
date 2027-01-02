@@ -209,7 +209,7 @@ type LicenseNotice struct {
 	Text    string `yaml:"text"`
 }
 
-// LaunchScreen configures standalone iOS and Android launch screen artwork and the web's loading page.
+// LaunchScreen configures standalone iOS, Android and HarmonyOS launch screen artwork and the web's loading page.
 type LaunchScreen struct {
 	LaunchAppearance `yaml:",inline"`
 	Dark             LaunchAppearance `yaml:"dark"`

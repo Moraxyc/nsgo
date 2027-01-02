@@ -82,3 +82,12 @@ func TestWheelPhaseAndDelta(t *testing.T) {
 		t.Fatalf("touchpad delta = %+v, want {-12 8}", got)
 	}
 }
+
+func TestCtrlWheelPinches(t *testing.T) {
+	if ctrlWheelPinches(true) {
+		t.Fatal("discrete mouse wheel notches must not be synthesized into EventPinch")
+	}
+	if !ctrlWheelPinches(false) {
+		t.Fatal("continuous touchpad surface-point Ctrl+scroll should synthesize EventPinch")
+	}
+}

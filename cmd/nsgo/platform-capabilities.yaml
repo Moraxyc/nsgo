@@ -876,7 +876,7 @@ domains:
         fallback: Unsupported services return deterministic unavailable responses (NoNotification, NoBiometric, Env capability checks).
       watchos:
         status: partial
-        notes: Supports alerts, notifications (in bundle), ASWebAuthenticationSession sign-in, and basic permissions; biometrics, StoreKit, Sign in with Apple, LAN discovery, and package installation are unavailable.
+        notes: Supports alerts, notifications (in bundle), background time holds, ASWebAuthenticationSession sign-in, and basic permissions; biometrics, StoreKit, Sign in with Apple, LAN discovery, and package installation are unavailable.
         fallback: Unsupported services report unavailable deterministically through Env flags and standard fallback answers.
       android:
         status: partial
@@ -938,7 +938,7 @@ domains:
         status: supported
       watchos:
         status: supported
-        notes: Releases SwiftUI nodes, Core Graphics bitmaps, and image caches on Delete and TrimMemory; directory grants and power holds are no-ops.
+        notes: Releases SwiftUI nodes, Core Graphics bitmaps, image caches, and background time holds on Delete, TrimMemory, and ReleaseBackgroundTime; directory grants and keep-awake holds are no-ops.
       android:
         status: supported
         notes: Releases Android Views, image/offscreen caches, wake locks, and SAF grants on Delete/release items.
@@ -3260,7 +3260,7 @@ symbols:
     item: ItemHoldBackgroundTime
     targets:
       tvos: supported
-      watchos: unsupported
+      watchos: supported
       android: supported
       windows: unsupported
       linux: unsupported

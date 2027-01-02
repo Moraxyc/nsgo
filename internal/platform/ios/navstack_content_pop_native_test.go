@@ -370,6 +370,9 @@ func TestStackContentSwipeFollowsRTL(t *testing.T) {
 // column's own stack first, and from its first page goes back to the previous
 // column.
 func TestCompactSplitContentSwipe(t *testing.T) {
+	if ios.OnTVForTest() {
+		t.Skip("tvOS has no UISplitViewController or content swipe-back")
+	}
 	var (
 		visibility *core.Signal[base.ColumnVisibility]
 		detailNav  *base.Nav[string]

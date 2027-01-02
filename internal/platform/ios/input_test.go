@@ -215,6 +215,9 @@ func TestMultilinePlaceholderAccessibility(t *testing.T) {
 
 // TestPastePastMaxLengthAndUndo checks that pasting text longer than MaxLength into both single-line UITextField and multiline UITextView clips on a composed character sequence boundary, inserts cleanly, ignores further pastes once full, and undoes without crashing UIKit's undo manager (#1565).
 func TestPastePastMaxLengthAndUndo(t *testing.T) {
+	if ios.OnTVForTest() {
+		t.Skip("tvOS has no UIPasteboard")
+	}
 	const wait = 5 * time.Second
 	for _, tc := range []struct {
 		name      string
@@ -340,6 +343,9 @@ func TestPastePastMaxLengthAndUndo(t *testing.T) {
 }
 
 func TestInputTextCommandKeyCommands(t *testing.T) {
+	if ios.OnTVForTest() {
+		t.Skip("UIKeyCommand text commands are registered on iOS")
+	}
 	const wait = 5 * time.Second
 	const ctrlFlag uint = 1 << 18
 	var (

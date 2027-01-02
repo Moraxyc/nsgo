@@ -9,7 +9,7 @@ import { camera, cameraPicker } from '@kit.CameraKit';
 import { fileIo as fs, fileUri, picker } from '@kit.CoreFileKit';
 import { accessibility } from '@kit.AccessibilityKit';
 import { formProvider, formBindingData } from '@kit.FormKit';
-import { display, window, typeNode, BuilderNode, NodeController, FrameNode, UIContext, FrameCallback, componentSnapshot, LengthMetricsUnit, PathShape } from '@kit.ArkUI';
+import { display, window, typeNode, BuilderNode, NodeController, FrameNode, UIContext, FrameCallback, componentSnapshot, LengthMetricsUnit, PathShape, curves } from '@kit.ArkUI';
 import { displaySync, text } from '@kit.ArkGraphics2D';
 import { common, ConfigurationConstant, abilityAccessCtrl, bundleManager } from '@kit.AbilityKit';
 import type { Permissions, PermissionRequestResult } from '@kit.AbilityKit';
@@ -651,10 +651,12 @@ class Tree {
   orientationSent: boolean = false;
   // appMode is the driver.Appearance the app shows in.
   appMode: number = 0;
-  // layoutMs and layoutCurve are this batch's layout animation, which a
-  // shared-element match runs over.
+  // layoutMs, layoutCurve, layoutResponse and layoutDamping are this batch's
+  // layout animation, which a shared-element match runs over.
   layoutMs: number = 300;
   layoutCurve: number = 3;
+  layoutResponse: number = 0.5;
+  layoutDamping: number = 1;
   // gone collects the ids this batch deletes, whose FrameNodes the
   // renderer drops before it draws, since the engine reuses ids.
   gone: number[] = [];
@@ -802,6 +804,8 @@ class Tree {
       } else if (code === 'la') {
         this.layoutMs = o[2] as number;
         this.layoutCurve = o[3] as number;
+        this.layoutResponse = o.length > 4 ? (o[4] as number) : 0.5;
+        this.layoutDamping = o.length > 5 ? (o[5] as number) : 1;
       } else if (code === 'ik') {
         canvasImageCache.keep(o[2] as string);
       } else if (code === 'ir') {
@@ -5289,10 +5293,11 @@ function density(): number {
   return DENSITY;
 }
 
-// layoutCurve maps a driver.LayoutCurve to ArkUI's, whose imperative
-// animation takes one of its curves rather than the driver's spring or
-// bezier.
-function layoutCurve(c: number): Curve {
+// layoutCurve maps a driver.LayoutCurve to ArkUI's: timed curves use built-in
+// Curves, while LayoutSpring (4) uses curves.springMotion(response,
+// dampingFraction) so physics parameters govern duration and mid-flight
+// retargets inherit velocity.
+function layoutCurve(c: number, response: number = 0.5, damping: number = 1): Curve | curves.ICurve {
   if (c === 0) {
     return Curve.Linear;
   }
@@ -5303,7 +5308,7 @@ function layoutCurve(c: number): Curve {
     return Curve.EaseOut;
   }
   if (c === 4) {
-    return Curve.Friction;
+    return curves.springMotion(response > 0 ? response : 0.5, damping > 0 ? damping : 1);
   }
   return Curve.EaseInOut;
 }
@@ -5642,7 +5647,11 @@ class Renderer {
         made.commonAttribute.position({ x: v.x + mf.x - v.ax, y: v.y + mf.y - v.ay }).width(mf.w).height(mf.h);
         const ui = this.ui;
         if (ui !== undefined) {
-          ui.animateTo({ duration: host.tree.layoutMs, curve: layoutCurve(host.tree.layoutCurve) }, () => {
+          const curve = layoutCurve(host.tree.layoutCurve, host.tree.layoutResponse, host.tree.layoutDamping);
+          const anim: AnimateParam = host.tree.layoutCurve === 4
+            ? { curve: curve }
+            : { duration: host.tree.layoutMs, curve: curve };
+          ui.animateTo(anim, () => {
             this.update(v, made, full);
           });
         } else {

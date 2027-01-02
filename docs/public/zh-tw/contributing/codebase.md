@@ -26,7 +26,7 @@ NSGo 是一個 Go 模組。應用程式從上層匯入它的套件；每個平�
 
 ## 設計文件
 
-[ARCHITECTURE.md](https://github.com/nsgo-dev/nsgo/blob/main/ARCHITECTURE.md) 描述了套件、執行緒和資料流，並列出 `docs/architecture/` 中的各個主題。修改某部分前，請先閱讀它的主題文件。
+[ARCHITECTURE.md](https://github.com/nsgo-dev/nsgo/blob/main/ARCHITECTURE.md) 描述了套件、執行緒和資料流，並列出 `docs/architecture/` 中的各個主題。高成本的已定技術決策和被拒方案記錄在 `docs/decisions/`。修改程式碼前，請先閱讀相關主題與決策筆記。
 
 [AGENTS.md](https://github.com/nsgo-dev/nsgo/blob/main/AGENTS.md) 包含每個變更都要遵守的規則。主要的幾條：
 

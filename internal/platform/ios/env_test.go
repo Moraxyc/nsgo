@@ -178,3 +178,22 @@ func TestShouldAnchorActionSheetPopover(t *testing.T) {
 		t.Error("Mac Catalyst action sheet must be anchored as a popover")
 	}
 }
+
+func TestIOSFontScale(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		size float64
+		tv   bool
+		want float32
+	}{
+		{"ios default", 17, false, 1},
+		{"ios scaled", 34, false, 2},
+		{"tvos default", 29, true, 1},
+		{"tvos scaled", 38, true, float32(38.0 / 29.0)},
+		{"non-positive falls back", 0, true, 1},
+	} {
+		if got := iosFontScale(tc.size, tc.tv); got != tc.want {
+			t.Errorf("%s: iosFontScale(%v, %v) = %v, want %v", tc.name, tc.size, tc.tv, got, tc.want)
+		}
+	}
+}

@@ -302,7 +302,8 @@ func (rpc *textRPC) beginCommit() {
 	rpc.budgetMu.Lock()
 	rpc.inCommit = true
 	rpc.commitUsed = 0
-	rpc.commitExhausted = false
+	// Intervening commits still reference estimated layouts. Only recovery can refresh all those labels together.
+	rpc.commitExhausted = rpc.needsRecovery && !rpc.recoveryRunning && rpc.onRecover != nil
 	rpc.commitHadFallback = false
 	rpc.budgetMu.Unlock()
 }

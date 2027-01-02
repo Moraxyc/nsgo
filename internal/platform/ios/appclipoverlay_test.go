@@ -15,6 +15,9 @@ import (
 )
 
 func TestAppClipOverlayStoreKitConfiguration(t *testing.T) {
+	if OnTVForTest() {
+		t.Skip("tvOS has no App Clip overlays")
+	}
 	nsgotest.Start(t, func(*core.Scope) core.Node { return core.View{} })
 	onMainSync(func() {
 		configClass, overlayClass := appClipOverlayClasses()
@@ -47,6 +50,9 @@ func TestAppClipOverlayStoreKitConfiguration(t *testing.T) {
 
 // A recording Objective-C overlay exercises the real purego message ABI and scene/engine ownership without claiming an App Store presentation.
 func TestAppClipOverlaySceneOwnership(t *testing.T) {
+	if OnTVForTest() {
+		t.Skip("tvOS has no App Clip overlays")
+	}
 	a := nsgotest.Start(t, func(*core.Scope) core.Node { return core.View{} })
 	// A scene is inactive for its first moments, before which no user can have asked for the overlay.
 	a.WaitUntil(5*time.Second, func() (active bool) {

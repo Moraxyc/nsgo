@@ -6,7 +6,7 @@ The server, its credentials, where it keeps the endpoints and message encryption
 
 ## Decisions
 
-Decided by the user on 2027-01-01, except the second, decided on 2026-12-09 in [#3111](https://github.com/nsgo-dev/nsgo/issues/3111):
+Settled policy ([unified remote push API](../decisions/2027-01-01-unified-remote-push-api.md)):
 
 - Apple's service is one more distributor of the existing API, not an API of its own. Its endpoint is the service's URL for the device's token.
 - Firebase stays with embedding Gradle hosts (`nsgo build -embed`); standalone APKs ship no prebuilt adapter of it.
@@ -18,7 +18,7 @@ Decided by the user on 2027-01-01, except the second, decided on 2026-12-09 in [
 
 Not built. A message with `content-available` reaches `application:didReceiveRemoteNotification:fetchCompletionHandler:` when the package lists `remote-notification` in `UIBackgroundModes`. It would arrive as `PushMessage` in the handler `mobile.OnPush` sets, which needs no engine: a background push launches an iOS app with no scene, as a Live Activity's intent does, and `main` has set the handler by then.
 
-- Apple gives the payload already parsed, as an `NSDictionary`, so `Message` would be its JSON through `NSJSONSerialization`, which keeps neither the server's key order nor its spelling of numbers. A server that needs exact bytes, such as for a signature, sends them as one string value.
+- Apple provides the parsed payload as an `NSDictionary`, so `Message` serializes via `NSJSONSerialization` without preserving key order or number spelling; servers needing exact bytes must send a string value.
 - The completion handler ends the run, with `UIBackgroundFetchResultFailed` for the handler's error, within the 30 seconds iOS gives.
 - iOS delivers such messages when it sees fit, a few an hour, and none after the user swiped the app away. An app that must decrypt or change each notification needs a notification service extension instead, a target of its own.
 
@@ -34,9 +34,13 @@ Not built on iOS, where the host owns the application delegate: it registers and
 
 Not built. FCM Web Push through Google Play services needs no Firebase library and is a distributor today; this is for a host that already uses `firebase-messaging`.
 
-The Android adapter owns `FirebaseMessagingService` (or a compatible provider implementation), token refresh, the notification-channel policy and the service's process lifetime. FCM issues one registration token per app instance and hands its messaging intent (`com.google.firebase.MESSAGING_EVENT`) to one service, so this adapter is also the one [Live Updates by push](https://github.com/nsgo-dev/nsgo/issues/5598) will use: it routes an activity's update to package `widget` and gives `widget.OnPushToken` the same token remote push reports, rather than a second service competing for messages. It hands each message to the job that carries the other distributors' (`BackgroundRefreshService`), which starts the app's process without a view.
+The Android adapter owns `FirebaseMessagingService` (or a compatible provider), token refresh, notification-channel policy, and service process lifetime. Because FCM hands `com.google.firebase.MESSAGING_EVENT` to one service, this adapter also serves [Live Updates by push](https://github.com/nsgo-dev/nsgo/issues/5598) and routes tokens to `widget.OnPushToken`.
 
-The adapter must distinguish notification-only, data-only and mixed FCM messages. Notification-only messages may be displayed by FCM while the app is in the background or its process has ended, and do not necessarily reach the app; a force-stopped app receives no FCM message until the user opens it again; mixed messages follow FCM's documented foreground/background rules. NSGo must document those provider rules instead of promising delivery that FCM cannot provide. A notification FCM displays opens the app's launcher activity with the message's data as the intent's extras, not with the runtime's `Notifications.EXTRA`, the only extra the press path reads (`NsgoActivity.java`), so such a press produces no event today. What gives such a press its ID is open.
+Each message is handed to `BackgroundRefreshService`, which starts the app process without a view.
+
+The adapter must distinguish notification-only, data-only, and mixed FCM messages. Notification-only messages may be shown by FCM while backgrounded or stopped without reaching the app, and force-stopped apps receive nothing until reopened.
+
+A notification displayed by FCM opens the launcher activity with message data as intent extras rather than `Notifications.EXTRA` (`NsgoActivity.java`), so presses currently emit no event; assigning a press ID remains open.
 
 Android 13 notification permission remains the existing `POST_NOTIFICATIONS` manifest and runtime permission. A provider token can exist while that permission is denied; registration and permission are therefore separate results. The adapter reports a token even when the app cannot show a notification, while `ShowNotification` keeps its current permission behavior.
 

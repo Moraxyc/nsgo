@@ -9,7 +9,7 @@ In short: you may fork the code for any purpose, but a fork, or anything else th
 NSGo's trademarks are held by [ONEO](https://oneo.me) personally. Registration in China is in preparation; no registration has been granted or filed yet, so the marks are written with ™, not ®. This policy covers:
 
 - the word mark **NSGo**, in any capitalization or styling;
-- the **NSGo logo**, a slanted "O" led by three speed lines, and its forms in this repository: `examples/gallery/assets/logo-light.svg`, `examples/gallery/assets/logo-dark.svg`, the app icons `examples/gallery/logo.png`, `examples/gallery/assets/Icon.png` and `examples/gallery/assets/AppIcon.icon` (with their `-dev` variants), and the banners in `.github/banner/`.
+- the **NSGo logo**, a slanted "O" led by three speed lines, and its files in this repository: `examples/gallery/assets/logo-{light,dark}.svg`, `examples/gallery/{logo.png,assets/Icon.png,assets/AppIcon.icon}` (with `-dev` variants), and `.github/banner/`.
 
 ## Uses you don't need to ask about
 

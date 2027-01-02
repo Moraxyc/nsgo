@@ -410,6 +410,9 @@ type Tree struct {
 	focusByKeyboard bool
 	focusHint       *node
 	focusNoReveal   *node
+	// focusSeq counts ItemFocus commands queued via command so a later
+	// explicit focus supersedes an earlier deferred FocusKey in the same turn.
+	focusSeq uint64
 	// focusAsked is the view the app last asked to focus, by a Ref's Focus or an input's AutoFocus, and modalFocus the one what opened gave the focus until the platform reports a focus or the user gives input (focusFirst).
 	focusAsked, modalFocus *node
 	// modalBacks are the views the open modals give the focus to as they close (focusUnderModal).
@@ -422,6 +425,8 @@ type Tree struct {
 	frames []*node
 	// reveals are the Reveals asked for, done at the commit's layout.
 	reveals []reveal
+	// keyFocuses are the FocusKey requests waiting for their commit's rows.
+	keyFocuses []focusKey
 	// anchoredScrolls are the Scrolls with AnchorContent, and scrollAnchors what each keeps in place through a round's layout (scrollanchor.go).
 	anchoredScrolls []*node
 	scrollAnchors   []scrollAnchor
@@ -5869,6 +5874,7 @@ func hitWith(n *node, p Point, ok func(*node) bool) (NodeID, Point) {
 func (t *Tree) command(kind driver.ItemKind, n *node) {
 	if kind == driver.ItemFocus {
 		t.focusAsked = n
+		t.focusSeq++
 	}
 	t.commands = append(t.commands, driver.MountItem{Kind: kind, ID: n.id})
 	t.changed = true

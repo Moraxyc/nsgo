@@ -10,12 +10,67 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/nsgo-dev/nsgo/cmd/nsgo/apk"
+	"github.com/nsgo-dev/nsgo/cmd/nsgo/harmony"
 	"github.com/nsgo-dev/nsgo/internal/colorspace"
 )
 
-const launchImageSize = 128 // points or dp
+const (
+	launchImageSize        = 128                 // points or dp
+	harmonyLaunchImageSize = launchImageSize * 2 // 256 px, the startWindowIcon limit
+)
+
+func (p *project) harmonyLaunchScreen() (*harmony.LaunchScreen, error) {
+	s := p.LaunchScreen
+	if s == nil {
+		return nil, nil
+	}
+	light, err := harmonyLaunchAppearance(s.LaunchAppearance)
+	if err != nil {
+		return nil, err
+	}
+	dark, err := harmonyLaunchAppearance(s.Dark)
+	if err != nil {
+		return nil, err
+	}
+	// A fixed appearance selects the launch screen whatever the system's.
+	switch p.Appearance {
+	case "dark":
+		if dark.Background != "" {
+			light.Background = dark.Background
+		} else if light.Background == "" {
+			light.Background = "#000000"
+		}
+		if len(dark.Image) > 0 {
+			light.Image = dark.Image
+		}
+		dark = harmony.LaunchAppearance{}
+	case "light":
+		dark = harmony.LaunchAppearance{}
+	default:
+		// Without a configured background, keep the host's white light background
+		// and use black in dark appearance so dark mode does not flash white.
+		if light.Background == "" && dark.Background == "" {
+			dark.Background = "#000000"
+		}
+	}
+	return &harmony.LaunchScreen{Light: light, Dark: dark}, nil
+}
+
+func harmonyLaunchAppearance(a launchAppearance) (harmony.LaunchAppearance, error) {
+	v := harmony.LaunchAppearance{Background: strings.ToLower(a.Background)}
+	if a.Image == "" {
+		return v, nil
+	}
+	img, err := readLaunchImage(a.Image)
+	if err != nil {
+		return v, err
+	}
+	v.Image = launchPNG(img, harmonyLaunchImageSize, harmonyLaunchImageSize)
+	return v, nil
+}
 
 func (p *project) androidLaunchScreen() (*apk.LaunchScreen, error) {
 	s := p.LaunchScreen

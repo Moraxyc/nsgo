@@ -17,6 +17,9 @@ import (
 
 // A filled button at the header's end has a bar button of its own out of the glass the plain ones share, which stay one row in one capsule, as the button turns plain and back, views come, go and change size, and the app turns right to left (#6155).
 func TestFilledHeaderButtonStandsOutOfTheGlass(t *testing.T) {
+	if ios.OnTVForTest() {
+		t.Skip("tvOS navigation bars have no Liquid Glass capsules")
+	}
 	if !ios.HasLiquidGlassForTest() {
 		t.Skip("the bar has glass on iOS 26 and later")
 	}

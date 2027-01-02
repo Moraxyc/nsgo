@@ -383,13 +383,28 @@ func TestRichEditCaretAndScrollState(t *testing.T) {
 		t.Fatal("caret without position must not be drawable")
 	}
 	c.setPos(12, 4)
-	if !c.drawable() || c.x != 12 || c.y != 4 || c.w != 1 || c.h != 18 {
+	if !c.drawable() || !c.validPos() || c.x != 12 || c.y != 4 || c.w != 1 || c.h != 18 {
 		t.Fatalf("caret state = %+v", c)
 	}
-	// CARET_NULL (non-empty selection) suppresses beam drawing.
+	// Out-of-view sentinel (-32000) on either axis is not a valid on-screen position.
+	c.setPos(-32000, 4)
+	if c.validPos() {
+		t.Fatal("off-screen X caret must not be validPos")
+	}
+	c.setPos(12, -32000)
+	if c.validPos() {
+		t.Fatal("off-screen Y caret must not be validPos")
+	}
+	c.setPos(12, 4)
+	c.show(false)
+	if c.validPos() {
+		t.Fatal("hidden caret must not be validPos")
+	}
+	c.show(true)
+	// CARET_NULL (non-empty selection) suppresses beam drawing and validPos.
 	c.create(caretFlagNull, 1, 18)
-	if c.drawable() {
-		t.Fatal("CARET_NULL caret must not be drawable")
+	if c.drawable() || c.validPos() {
+		t.Fatal("CARET_NULL caret must not be drawable or validPos")
 	}
 	c.create(caretFlagNone, 1, 18)
 	c.destroy()
@@ -409,6 +424,95 @@ func TestRichEditCaretAndScrollState(t *testing.T) {
 	sc.setPos(sbHorz, 25)
 	if !sc.hShown || sc.hMin != 0 || sc.hMax != 300 || sc.hPos != 25 {
 		t.Fatalf("horizontal scroll state = %+v", sc)
+	}
+}
+
+func TestResolveRichEditCaretPos(t *testing.T) {
+	// Normal visible line below line 0 uses EM_POSFROMCHAR directly.
+	x, y, h := resolveRichEditCaretPos(true, 7, 1, 0, 5, 1, 0, 20, func(cp int) (int32, int32, bool) {
+		if cp == 7 {
+			return 18, 21, true
+		}
+		return 0, 0, false
+	})
+	if x != 18 || y != 21 || h != 20 {
+		t.Fatalf("visible second line = (%v, %v, %v), want (18, 21, 20)", x, y, h)
+	}
+
+	// Caret scrolled out below: if EM_POSFROMCHAR(end) returns (0, 0) at buffer end,
+	// fall back to end-1 on the same line.
+	x, y, h = resolveRichEditCaretPos(true, 153, 30, 0, 150, 1, 0, 20, func(cp int) (int32, int32, bool) {
+		if cp == 153 {
+			return 0, 0, true
+		}
+		if cp == 152 {
+			return 18, 630, true
+		}
+		return 0, 0, false
+	})
+	if x != 18 || y != 630 || h != 20 {
+		t.Fatalf("end fallback to end-1 = (%v, %v, %v), want (18, 630, 20)", x, y, h)
+	}
+
+	// Caret scrolled out below: if EM_POSFROMCHAR returns (0, 0) for both end and end-1,
+	// fall back to lineStart, and when all return (0, 0)/fail, estimate from (caretLine-firstVisible)*lineH.
+	x, y, h = resolveRichEditCaretPos(true, 153, 30, 0, 150, 1, 0, 20, func(cp int) (int32, int32, bool) {
+		if cp == 150 {
+			return 0, 630, true
+		}
+		return 0, 0, true
+	})
+	if x != 0 || y != 630 || h != 20 {
+		t.Fatalf("end fallback to lineStart = (%v, %v, %v), want (0, 630, 20)", x, y, h)
+	}
+	x, y, h = resolveRichEditCaretPos(true, 153, 30, 0, 150, 1, 0, 20, func(int) (int32, int32, bool) {
+		return 0, 0, true
+	})
+	if x != 0 || y != 600 || h != 20 {
+		t.Fatalf("scrolled out below line fallback = (%v, %v, %v), want (0, 600, 20)", x, y, h)
+	}
+
+	// Caret scrolled out above: reject bogus (0, 0) and estimate negative Y above viewport.
+	x, y, h = resolveRichEditCaretPos(true, 0, 0, 27, 0, 1, 0, 20, func(int) (int32, int32, bool) {
+		return 0, 0, true
+	})
+	if x != 0 || y != -540 || h != 20 {
+		t.Fatalf("scrolled out above line fallback = (%v, %v, %v), want (0, -540, 20)", x, y, h)
+	}
+
+	// Empty trailing line (end == lineStart): do not probe end-1 on the previous line.
+	var probed []int
+	x, y, h = resolveRichEditCaretPos(true, 150, 30, 0, 150, 1, 0, 20, func(cp int) (int32, int32, bool) {
+		probed = append(probed, cp)
+		if cp == 149 {
+			return 24, 609, true
+		}
+		return 0, 0, false
+	})
+	if len(probed) != 1 || probed[0] != 150 {
+		t.Fatalf("empty trailing line probed %v, want only [150]", probed)
+	}
+	if x != 0 || y != 600 || h != 20 {
+		t.Fatalf("empty trailing line fallback = (%v, %v, %v), want (0, 600, 20)", x, y, h)
+	}
+
+	// First visible line accepts (0, 0) and applies scale + yOffset.
+	x, y, h = resolveRichEditCaretPos(true, 0, 0, 0, 0, 1.5, -2, 20, func(int) (int32, int32, bool) {
+		return 0, 0, true
+	})
+	if x != 0 || y != -2 || h != 20 {
+		t.Fatalf("first visible line = (%v, %v, %v), want (0, -2, 20)", x, y, h)
+	}
+
+	// Single-line field retries end-1 when EM_POSFROMCHAR(end) fails.
+	x, y, h = resolveRichEditCaretPos(false, 5, -1, -1, -1, 2, 4, 18, func(cp int) (int32, int32, bool) {
+		if cp == 4 {
+			return 40, 2, true
+		}
+		return 0, 0, false
+	})
+	if x != 20 || y != 5 || h != 18 {
+		t.Fatalf("single-line end-1 fallback = (%v, %v, %v), want (20, 5, 18)", x, y, h)
 	}
 }
 

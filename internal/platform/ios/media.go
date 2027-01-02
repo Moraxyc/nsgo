@@ -712,14 +712,13 @@ func (s *surface) configureNative(v *view, c *driver.NativeConfig) {
 		if factory == nil && c.Component == driver.SplitViewComponent {
 			factory = func(cx *driver.NativeContext) driver.NativeComponent { return newSplitView(s, cx) }
 		}
-		if factory == nil && c.Component == driver.SwitchComponent {
-			factory = newSwitch
-		}
 		if factory == nil && c.Component == driver.SymbolComponent {
 			factory = newSymbol
 		}
 		if factory == nil && !onTV() {
 			switch c.Component {
+			case driver.SwitchComponent:
+				factory = newSwitch
 			case driver.ButtonComponent:
 				factory = func(cx *driver.NativeContext) driver.NativeComponent { return newUIButton(s, v, cx) }
 			case driver.SegmentedComponent:

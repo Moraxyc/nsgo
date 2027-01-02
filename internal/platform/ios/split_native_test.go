@@ -56,6 +56,10 @@ func (sa *splitApp) width() core.Points {
 }
 
 func startSplit(t *testing.T, keep bool) *splitApp {
+	t.Helper()
+	if ios.OnTVForTest() {
+		t.Skip("tvOS does not use UISplitViewController")
+	}
 	sa := &splitApp{keep: keep}
 	sa.app = nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		sa.env = cx.Env()
@@ -308,6 +312,9 @@ func TestSplitFadesOutWithItsColumns(t *testing.T) {
 // pages, up to the first the visibility shows; going back from a column's
 // first page shows the column before and reports it.
 func TestSplitViewCollapsesIntoOneStack(t *testing.T) {
+	if ios.OnTVForTest() {
+		t.Skip("tvOS does not use UISplitViewController")
+	}
 	t.Run("columns", collapsedSplitShowsItsColumns)
 	t.Run("backdrop", func(t *testing.T) { collapsedSplitFillsBehind(t, true) })
 	t.Run("backdrop of each column", ios.CollapsedSplitBackdropFollowsColumn)
@@ -356,6 +363,9 @@ func collapsedSplitShowsItsColumns(t *testing.T) {
 
 // A phone's split collapses in portrait and expands in landscape, and the stacks move with their columns, those of a hidden column too, whose controllers are in no window, and those in a page of another stack.
 func TestSplitTurnsWithItsHiddenColumns(t *testing.T) {
+	if ios.OnTVForTest() {
+		t.Skip("tvOS does not use UISplitViewController")
+	}
 	var scope *core.Scope
 	var folders *base.Nav[string]
 	sa := &splitApp{}
@@ -404,6 +414,9 @@ func TestSplitTurnsWithItsHiddenColumns(t *testing.T) {
 
 // A turn that collapses the split and expands it again is no column the user showed or hid.
 func TestSplitKeepsItsVisibilityAsItTurns(t *testing.T) {
+	if ios.OnTVForTest() {
+		t.Skip("tvOS does not use UISplitViewController")
+	}
 	var scope *core.Scope
 	sa := &splitApp{}
 	sa.app = nsgotest.Start(t, func(cx *core.Scope) core.Node {
@@ -445,6 +458,9 @@ func TestSplitKeepsItsVisibilityAsItTurns(t *testing.T) {
 // A column's page that carries the sidebar button pops with the button
 // moving to the page under it.
 func TestSplitMovesItsButtonOffAPoppedPage(t *testing.T) {
+	if ios.OnTVForTest() {
+		t.Skip("tvOS does not use UISplitViewController")
+	}
 	nav := new(*base.Nav[string])
 	sa := &splitApp{}
 	sa.app = nsgotest.Start(t, func(cx *core.Scope) core.Node {

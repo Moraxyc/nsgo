@@ -43,9 +43,18 @@ func delivered(done func(string)) {
 }
 
 // remaining is how long iOS still lets the app run in the background.
+// watchOS has no UIApplication.backgroundTimeRemaining and reports "n/a".
 func remaining() string {
-	app := objc.ID(apple.Class("UIApplication")).Send(objc.RegisterName("sharedApplication"))
-	s := objc.Send[float64](app, objc.RegisterName("backgroundTimeRemaining"))
+	cls := apple.Class("UIApplication")
+	if cls == 0 {
+		return "n/a"
+	}
+	app := objc.ID(cls).Send(objc.RegisterName("sharedApplication"))
+	sel := objc.RegisterName("backgroundTimeRemaining")
+	if app == 0 || !objc.Send[bool](app, objc.RegisterName("respondsToSelector:"), sel) {
+		return "n/a"
+	}
+	s := objc.Send[float64](app, sel)
 	if s > math.MaxInt32 {
 		return "unlimited"
 	}

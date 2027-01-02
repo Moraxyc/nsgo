@@ -267,6 +267,12 @@ func (s *touchScene) applyItemBatched(root driver.NodeID, it *driver.MountItem, 
 	}
 }
 
+func (s *touchScene) setFrame(id driver.NodeID, frame driver.Bounds) {
+	if n := s.nodes[id]; n != nil {
+		n.frame = frame
+	}
+}
+
 func (s *touchScene) setScrollOffset(id driver.NodeID, offset driver.Point) {
 	if n := s.nodes[id]; n != nil {
 		n.offset = offset

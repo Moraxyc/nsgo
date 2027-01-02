@@ -88,6 +88,27 @@ func TestHostKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	launchUpper, err := hostKey("com.example.one", Options{LaunchScreen: &LaunchScreen{
+		Light: LaunchAppearance{Background: "#F5F1EA", Image: []byte("light")},
+		Dark:  LaunchAppearance{Background: "#201C26", Image: []byte("dark")},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	launchLower, err := hostKey("com.example.one", Options{LaunchScreen: &LaunchScreen{
+		Light: LaunchAppearance{Background: "#f5f1ea", Image: []byte("light")},
+		Dark:  LaunchAppearance{Background: "#201c26", Image: []byte("dark")},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	launchDarkDiff, err := hostKey("com.example.one", Options{LaunchScreen: &LaunchScreen{
+		Light: LaunchAppearance{Background: "#f5f1ea", Image: []byte("light")},
+		Dark:  LaunchAppearance{Background: "#000000", Image: []byte("dark")},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if a != b {
 		t.Errorf("hostKey is not stable across floor defaults: %s != %s", a, b)
 	}
@@ -96,6 +117,12 @@ func TestHostKey(t *testing.T) {
 	}
 	if a == minKey || a == orientKey || minKey == orientKey {
 		t.Errorf("hostKey collided across options: base=%s min=%s orient=%s", a, minKey, orientKey)
+	}
+	if launchUpper != launchLower {
+		t.Errorf("hostKey varied by hex color case: %s != %s", launchUpper, launchLower)
+	}
+	if a == launchUpper || launchUpper == launchDarkDiff {
+		t.Errorf("hostKey did not vary across launch screen options: base=%s launch=%s darkDiff=%s", a, launchUpper, launchDarkDiff)
 	}
 	if len(a) != 32 {
 		t.Errorf("hostKey length %d, want 32 hex digits", len(a))
@@ -178,9 +205,83 @@ func TestMaterialize(t *testing.T) {
 		t.Fatalf("custom materialize: compatibleSdkVersion=%d orientation=%q, want 23 and auto_rotation_landscape", compat, orient)
 	}
 
-	for _, bad := range []Options{{MinSDK: 19}, {MinSDK: 27}, {Orientation: "Landscape"}} {
+	for _, bad := range []Options{
+		{MinSDK: 19},
+		{MinSDK: 27},
+		{Orientation: "Landscape"},
+		{LaunchScreen: &LaunchScreen{Light: LaunchAppearance{Background: "red"}}},
+		{LaunchScreen: &LaunchScreen{Dark: LaunchAppearance{Image: []byte("dark")}}},
+	} {
 		if err := materialize(t.TempDir(), "com.example.bad", bad); err == nil {
 			t.Errorf("materialize accepted %+v", bad)
+		}
+	}
+
+	launchDir := t.TempDir()
+	if err := materialize(launchDir, "com.example.launch", Options{
+		LaunchScreen: &LaunchScreen{
+			Light: LaunchAppearance{Background: "#F5F1EA", Image: []byte("light-png")},
+			Dark:  LaunchAppearance{Background: "#201C26", Image: []byte("dark-png")},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	readColor := func(rel string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(launchDir, "entry", "src", "main", filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc struct {
+			Color []struct {
+				Name  string `json:"name"`
+				Value string `json:"value"`
+			} `json:"color"`
+		}
+		if err := json.Unmarshal(data, &doc); err != nil {
+			t.Fatalf("%s: %v\n%s", rel, err, data)
+		}
+		if len(doc.Color) != 1 || doc.Color[0].Name != launchBackgroundName {
+			t.Fatalf("%s = %+v", rel, doc.Color)
+		}
+		return doc.Color[0].Value
+	}
+	if got := readColor("resources/base/element/color.json"); got != "#f5f1ea" {
+		t.Errorf("base color = %q, want #f5f1ea", got)
+	}
+	if got := readColor("resources/dark/element/color.json"); got != "#201c26" {
+		t.Errorf("dark color = %q, want #201c26", got)
+	}
+	for rel, want := range map[string]string{
+		launchBaseImageFile: "light-png",
+		launchDarkImageFile: "dark-png",
+	} {
+		got, err := os.ReadFile(filepath.Join(launchDir, "entry", "src", "main", filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatalf("%s: %v", rel, err)
+		}
+		if string(got) != want {
+			t.Errorf("%s = %q, want %q", rel, got, want)
+		}
+	}
+	modBytes, err := os.ReadFile(filepath.Join(launchDir, "entry", "src", "main", "module.json5"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(modBytes), `"startWindowIcon": "$media:nsgo_launch_image"`) {
+		t.Errorf("module.json5 did not update startWindowIcon:\n%s", modBytes)
+	}
+	if !strings.Contains(string(modBytes), `"icon": "$media:app_icon"`) {
+		t.Errorf("module.json5 modified ability icon:\n%s", modBytes)
+	}
+	// Default materialize leaves dark resources and launch media out.
+	for _, absent := range []string{
+		"resources/dark/element/color.json",
+		launchBaseImageFile,
+		launchDarkImageFile,
+	} {
+		if _, err := os.Stat(filepath.Join(dir, "entry", "src", "main", filepath.FromSlash(absent))); !os.IsNotExist(err) {
+			t.Errorf("default materialize unexpectedly created %s", absent)
 		}
 	}
 }
@@ -215,6 +316,9 @@ func TestCompileHostWithoutSDK(t *testing.T) {
 	}
 	if _, err := CompileHost(context.Background(), "com.example.none", Options{Orientation: "Landscape"}); err == nil || errors.Is(err, ErrNoSDK) {
 		t.Fatalf("CompileHost(invalid orientation) = %v, want validation error", err)
+	}
+	if _, err := CompileHost(context.Background(), "com.example.none", Options{LaunchScreen: &LaunchScreen{Light: LaunchAppearance{Background: "invalid"}}}); err == nil || errors.Is(err, ErrNoSDK) {
+		t.Fatalf("CompileHost(invalid launch_screen) = %v, want validation error", err)
 	}
 }
 

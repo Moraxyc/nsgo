@@ -18,6 +18,9 @@ import (
 // target, Forbidden over a refusing view, and Cancel over empty space, so UIKit
 // cancels rather than drops when released over nothing accepting the value.
 func TestViewDragDropProposal(t *testing.T) {
+	if ios.OnTVForTest() {
+		t.Skip("tvOS has no drag-and-drop interactions")
+	}
 	filePath := filepath.Join(t.TempDir(), "clip.txt")
 	if err := os.WriteFile(filePath, []byte("clip"), 0o600); err != nil {
 		t.Fatal(err)

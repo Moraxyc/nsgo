@@ -2698,3 +2698,17 @@ func TestPhonePreferences(t *testing.T) {
 		t.Errorf("settings background = %x, want dark", got)
 	}
 }
+
+// TestAndroidPlotNavigation keeps the dense tick labels consistent when Android runs out of text measurement time during navigation.
+func TestAndroidPlotNavigation(t *testing.T) {
+	if nsgotest.Target() != "android" {
+		t.Skip("needs Android's text engine")
+	}
+	app := startPhone(t, func(cx *core.Scope) { cx.Storage().SetItem(languageKey, "zh-Hans") })
+	openPhone(app, "Button")
+	app.Settle()
+	app.Back()
+	app.Settle()
+	openPhone(app, "Plot")
+	app.Settle()
+}

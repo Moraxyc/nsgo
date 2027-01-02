@@ -783,3 +783,417 @@ func TestEachRevealSettlesAfterPlaceholderReflow(t *testing.T) {
 		}
 	})
 }
+
+func TestEachRevealKeyAndFocusKeyUnderViewPacing(t *testing.T) {
+	itemOrderCheck := func(t *testing.T, b *driver.MountBatch, id NodeID) {
+		t.Helper()
+		createIdx, focusIdx := -1, -1
+		for i, it := range b.Items {
+			if it.ID != id {
+				continue
+			}
+			if it.Kind == driver.ItemCreate && createIdx < 0 {
+				createIdx = i
+			}
+			if it.Kind == driver.ItemFocus {
+				focusIdx = i
+			}
+		}
+		if focusIdx < 0 {
+			t.Fatalf("batch did not emit ItemFocus for view %d", id)
+		}
+		if createIdx >= 0 && createIdx > focusIdx {
+			t.Fatalf("ItemCreate (%d) came after ItemFocus (%d) for view %d", createIdx, focusIdx, id)
+		}
+	}
+
+	t.Run("reveal_and_focus_distant_keyed_row", func(t *testing.T) {
+		items := eachItems(200)
+		built := map[int]bool{}
+		var scrollRef Ref
+		rowStyle := Style{Height: Pt(44), Margin: Edges{Top: 6}, FlexShrink: NoShrink}
+		h := newHost(t, Size{Width: 200, Height: 300}, func(cx *Scope) Node {
+			return Scroll{Ref: &scrollRef, TestID: "scroll", Style: Style{Height: Pt(300)}, Children: []Node{
+				Each(func() []int { return items }, func(i int) int { return i }, func(_ *Scope, item func() int, _ func() int) Node {
+					i := item()
+					built[i] = true
+					return View{
+						TestID:    "row " + strconv.Itoa(i),
+						Focusable: func() bool { return true },
+						Style:     rowStyle,
+					}
+				}),
+			}}
+		})
+		h.commit()
+		h.paced()
+		if built[150] {
+			t.Fatal("row 150 was built eagerly before reveal/focus")
+		}
+
+		scrollRef.RevealKey(150, RevealOptions{Vertical: ScrollAlignStart})
+		scrollRef.FocusKey(150)
+		b := h.commit()
+
+		if !built[150] || !h.has("row 150") {
+			t.Fatal("row 150 was not materialized by RevealKey/FocusKey")
+		}
+		if built[80] || built[195] {
+			t.Fatalf("unrelated distant rows were materialized (built[80]=%v, built[195]=%v)", built[80], built[195])
+		}
+		row150 := h.find("row 150")
+		if !row150.created {
+			t.Fatal("row 150 native view was not created")
+		}
+		itemOrderCheck(t, b, row150.id)
+
+		scroll := h.find("scroll").scroll
+		if got, want := scroll.Offset.Y, row150.frame.Origin.Y; got != want {
+			t.Fatalf("scroll offset Y = %v, want row 150 origin Y = %v", got, want)
+		}
+
+		// Platform reporting EventFocus must honor focusNoReveal and keep the reveal offset.
+		h.tree.Dispatch(driver.Event{Kind: driver.EventFocus, ID: row150.id})
+		h.commit()
+		if h.tree.focus != row150 {
+			t.Fatal("row 150 did not take focus")
+		}
+		if got, want := scroll.Offset.Y, row150.frame.Origin.Y; got != want {
+			t.Fatalf("scroll offset moved after EventFocus: got %v, want %v", got, want)
+		}
+	})
+
+	t.Run("focus_key_alone_materializes_and_focuses_without_scrolling", func(t *testing.T) {
+		items := eachItems(200)
+		built := map[int]bool{}
+		var scrollRef Ref
+		h := newHost(t, Size{Width: 200, Height: 300}, func(cx *Scope) Node {
+			return Scroll{Ref: &scrollRef, TestID: "scroll", Style: Style{Height: Pt(300)}, Children: []Node{
+				Each(func() []int { return items }, func(i int) int { return i }, func(_ *Scope, item func() int, _ func() int) Node {
+					i := item()
+					built[i] = true
+					return View{
+						TestID:    "row " + strconv.Itoa(i),
+						Focusable: func() bool { return true },
+						Style:     Style{Height: Pt(30), FlexShrink: NoShrink},
+					}
+				}),
+			}}
+		})
+		h.commit()
+		h.paced()
+
+		scrollRef.FocusKey(150)
+		b := h.commit()
+		h.paced()
+
+		if !built[150] || !h.has("row 150") {
+			t.Fatal("row 150 was not materialized by FocusKey")
+		}
+		if built[149] || built[151] || built[80] {
+			t.Fatalf("FocusKey alone materialized unrelated distant rows (149=%v, 151=%v, 80=%v)", built[149], built[151], built[80])
+		}
+		row150 := h.find("row 150")
+		if !row150.created {
+			t.Fatal("row 150 was not kept created while awaiting EventFocus")
+		}
+		itemOrderCheck(t, b, row150.id)
+		if got := h.find("scroll").scroll.Offset.Y; got != 0 {
+			t.Fatalf("FocusKey alone scrolled to %v, want 0", got)
+		}
+	})
+
+	t.Run("animated_reveal_key_uses_measured_row_height", func(t *testing.T) {
+		items := eachItems(200)
+		built := map[int]bool{}
+		var scrollRef Ref
+		h := newHost(t, Size{Width: 200, Height: 300}, func(cx *Scope) Node {
+			return Scroll{Ref: &scrollRef, TestID: "scroll", Style: Style{Height: Pt(300)}, Children: []Node{
+				Each(func() []int { return items }, func(i int) int { return i }, func(_ *Scope, item func() int, _ func() int) Node {
+					i := item()
+					built[i] = true
+					height := Points(30)
+					if i == 150 {
+						height = 120
+					}
+					return View{
+						TestID:    "row " + strconv.Itoa(i),
+						Focusable: func() bool { return true },
+						Style:     Style{Height: Pt(height), FlexShrink: NoShrink},
+					}
+				}),
+			}}
+		})
+		h.commit()
+		h.paced()
+
+		scrollRef.RevealKey(150, RevealOptions{Vertical: ScrollAlignCenter, Animated: true})
+		scrollRef.FocusKey(150)
+		b := h.commit()
+
+		if !built[150] || !h.has("row 150") {
+			t.Fatal("row 150 was not materialized for animated RevealKey")
+		}
+		if built[80] || built[149] || built[151] {
+			t.Fatalf("unrelated distant rows were materialized (80=%v, 149=%v, 151=%v)", built[80], built[149], built[151])
+		}
+		row150 := h.find("row 150")
+		if row150.frame.Size.Height != 120 {
+			t.Fatalf("row 150 height = %v, want 120", row150.frame.Size.Height)
+		}
+		var scrollCmd *driver.MountItem
+		for i := range b.Items {
+			if b.Items[i].Kind == driver.ItemScrollTo && b.Items[i].ID == h.find("scroll").id {
+				scrollCmd = &b.Items[i]
+			}
+		}
+		if scrollCmd == nil || !scrollCmd.Animated {
+			t.Fatalf("expected animated ItemScrollTo, got %+v", scrollCmd)
+		}
+		wantY := row150.frame.Origin.Y + row150.frame.Size.Height/2 - 300/2
+		if scrollCmd.Point.Y != wantY {
+			t.Fatalf("animated RevealKey target Y = %v, want %v (origin %v, height %v)", scrollCmd.Point.Y, wantY, row150.frame.Origin.Y, row150.frame.Size.Height)
+		}
+		itemOrderCheck(t, b, row150.id)
+	})
+
+	t.Run("multiple_independent_each_groups_and_overlapping_keys", func(t *testing.T) {
+		items := eachItems(100)
+		builtA, builtB := map[int]bool{}, map[int]bool{}
+		var secARef, secBRef Ref
+		h := newHost(t, Size{Width: 200, Height: 300}, func(cx *Scope) Node {
+			return Scroll{TestID: "scroll", Style: Style{Height: Pt(300)}, Children: []Node{
+				View{TestID: "header", Style: Style{Height: Pt(40), FlexShrink: NoShrink}},
+				View{Ref: &secARef, TestID: "secA", Children: []Node{
+					Each(func() []int { return items }, func(i int) int { return i }, func(_ *Scope, item func() int, _ func() int) Node {
+						i := item()
+						builtA[i] = true
+						return View{TestID: "a-" + strconv.Itoa(i), Focusable: func() bool { return true }, Style: Style{Height: Pt(30), FlexShrink: NoShrink}}
+					}),
+				}},
+				View{TestID: "divider", Style: Style{Height: Pt(20), FlexShrink: NoShrink}},
+				View{Ref: &secBRef, TestID: "secB", Children: []Node{
+					Each(func() []int { return items }, func(i int) int { return i }, func(_ *Scope, item func() int, _ func() int) Node {
+						i := item()
+						builtB[i] = true
+						return View{TestID: "b-" + strconv.Itoa(i), Focusable: func() bool { return true }, Style: Style{Height: Pt(30), FlexShrink: NoShrink}}
+					}),
+				}},
+			}}
+		})
+		h.commit()
+		h.paced()
+		if builtA[80] || builtB[80] {
+			t.Fatalf("distant rows were built eagerly (A80=%v, B80=%v)", builtA[80], builtB[80])
+		}
+
+		secBRef.RevealKey(80, RevealOptions{Vertical: ScrollAlignStart})
+		secBRef.FocusKey(80)
+		b := h.commit()
+
+		if !builtB[80] || !h.has("b-80") {
+			t.Fatal("section B row 80 was not materialized")
+		}
+		if builtA[80] {
+			t.Fatal("section A row 80 should have remained a placeholder")
+		}
+		rowB80 := h.find("b-80")
+		itemOrderCheck(t, b, rowB80.id)
+		wantY := h.find("secB").frame.Origin.Y + rowB80.frame.Origin.Y
+		if got := h.find("scroll").scroll.Offset.Y; got != wantY {
+			t.Fatalf("scroll offset Y = %v, want %v", got, wantY)
+		}
+	})
+
+	t.Run("same_turn_collapsible_show_and_focus", func(t *testing.T) {
+		items := eachItems(150)
+		var open *Signal[bool]
+		var scrollRef Ref
+		h := newHost(t, Size{Width: 200, Height: 300}, func(cx *Scope) Node {
+			open = NewSignal(cx, false)
+			return Scroll{Ref: &scrollRef, TestID: "scroll", Style: Style{Height: Pt(300)}, Children: []Node{
+				Show{When: open.Get, Then: func(*Scope) Node {
+					return Each(func() []int { return items }, func(i int) int { return i }, func(_ *Scope, item func() int, _ func() int) Node {
+						i := item()
+						return View{TestID: "row " + strconv.Itoa(i), Focusable: func() bool { return true }, Style: Style{Height: Pt(30), FlexShrink: NoShrink}}
+					})
+				}},
+			}}
+		})
+		h.commit()
+		h.paced()
+
+		h.root.Batch(func() {
+			open.Set(true)
+			scrollRef.RevealKey(120, RevealOptions{Vertical: ScrollAlignStart})
+			scrollRef.FocusKey(120)
+		})
+		b := h.commit()
+		if !h.has("row 120") {
+			t.Fatal("row 120 was not built when section opened in the same batch")
+		}
+		row120 := h.find("row 120")
+		itemOrderCheck(t, b, row120.id)
+		if got, want := h.find("scroll").scroll.Offset.Y, row120.frame.Origin.Y; got != want {
+			t.Fatalf("scroll offset Y = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("picks_first_enabled_stop_and_respects_later_focus_and_missing_keys", func(t *testing.T) {
+		items := eachItems(100)
+		var scrollRef, otherRef Ref
+		h := newHost(t, Size{Width: 200, Height: 300}, func(cx *Scope) Node {
+			return View{Children: []Node{
+				View{Ref: &otherRef, TestID: "other", Focusable: func() bool { return true }, Style: Style{Height: Pt(30)}},
+				Scroll{Ref: &scrollRef, TestID: "scroll", Style: Style{Height: Pt(300)}, Children: []Node{
+					Each(func() []int { return items }, func(i int) int { return i }, func(_ *Scope, item func() int, _ func() int) Node {
+						i := item()
+						return View{Style: Style{Height: Pt(30), FlexShrink: NoShrink}, Children: []Node{
+							View{TestID: "dis-" + strconv.Itoa(i), Focusable: func() bool { return true }, Disabled: func() bool { return true }, Style: Style{Height: Pt(15)}},
+							View{TestID: "btn-" + strconv.Itoa(i), Focusable: func() bool { return true }, Style: Style{Height: Pt(15)}},
+						}}
+					}),
+				}},
+			}}
+		})
+		h.commit()
+		h.paced()
+
+		// Missing and nil keys must be clean no-ops.
+		scrollRef.RevealKey(nil, RevealOptions{})
+		scrollRef.RevealKey(9999, RevealOptions{})
+		scrollRef.FocusKey(9999)
+		if b := h.commit(); b != nil && (command(b, driver.ItemFocus) != nil || command(b, driver.ItemScrollTo) != nil) {
+			t.Fatalf("missing/nil key emitted commands: %+v", b.Items)
+		}
+
+		// FocusKey skips the disabled stop and focuses the first enabled stop in row 80.
+		scrollRef.FocusKey(80)
+		b := h.commit()
+		btn80 := h.find("btn-80")
+		itemOrderCheck(t, b, btn80.id)
+
+		// A later explicit Ref.Focus in the same turn supersedes an earlier FocusKey.
+		scrollRef.FocusKey(90)
+		otherRef.Focus()
+		b = h.commit()
+		if cmd := command(b, driver.ItemFocus); cmd == nil || cmd.ID != h.find("other").id {
+			t.Fatalf("expected later otherRef.Focus() to win, got %+v", cmd)
+		}
+		if h.has("btn-90") {
+			t.Fatal("superseded FocusKey(90) should not have materialized row 90")
+		}
+	})
+
+	t.Run("focus_key_recreates_previously_built_reclaimed_row", func(t *testing.T) {
+		items := eachItems(200)
+		var scrollRef Ref
+		h := newHost(t, Size{Width: 200, Height: 300}, func(cx *Scope) Node {
+			return Scroll{Ref: &scrollRef, TestID: "scroll", Style: Style{Height: Pt(300)}, Children: []Node{
+				Each(func() []int { return items }, func(i int) int { return i }, func(_ *Scope, item func() int, _ func() int) Node {
+					i := item()
+					return View{TestID: "row " + strconv.Itoa(i), Focusable: func() bool { return true }, Style: Style{Height: Pt(30), FlexShrink: NoShrink}}
+				}),
+			}}
+		})
+		h.commit()
+		h.paced()
+
+		scroll := h.find("scroll")
+		scrollTo(t, h, scroll.id, 4500)
+		if !h.has("row 150") || !h.find("row 150").created {
+			t.Fatal("row 150 was not built and created when scrolled into view")
+		}
+		scrollTo(t, h, scroll.id, 0)
+		if h.find("row 150").created {
+			t.Fatal("row 150 was not reclaimed after scrolling back to top")
+		}
+
+		scrollRef.FocusKey(150)
+		b := h.commit()
+		row150 := h.find("row 150")
+		if !row150.created {
+			t.Fatal("FocusKey did not recreate reclaimed row 150")
+		}
+		itemOrderCheck(t, b, row150.id)
+	})
+
+	t.Run("hidden_display_none_section_does_not_shadow_visible_section", func(t *testing.T) {
+		items := eachItems(100)
+		builtHidden, builtVisible := map[int]bool{}, map[int]bool{}
+		var scrollRef Ref
+		h := newHost(t, Size{Width: 200, Height: 300}, func(cx *Scope) Node {
+			return Scroll{Ref: &scrollRef, TestID: "scroll", Style: Style{Height: Pt(300)}, Children: []Node{
+				View{TestID: "hidden-sec", Style: Style{Display: DisplayNone}, Children: []Node{
+					Each(func() []int { return items }, func(i int) int { return i }, func(_ *Scope, item func() int, _ func() int) Node {
+						i := item()
+						builtHidden[i] = true
+						return View{TestID: "hid-" + strconv.Itoa(i), Focusable: func() bool { return true }, Style: Style{Height: Pt(30), FlexShrink: NoShrink}}
+					}),
+				}},
+				View{TestID: "visible-sec", Children: []Node{
+					Each(func() []int { return items }, func(i int) int { return i }, func(_ *Scope, item func() int, _ func() int) Node {
+						i := item()
+						builtVisible[i] = true
+						return View{TestID: "vis-" + strconv.Itoa(i), Focusable: func() bool { return true }, Style: Style{Height: Pt(30), FlexShrink: NoShrink}}
+					}),
+				}},
+			}}
+		})
+		h.commit()
+		h.paced()
+
+		scrollRef.RevealKey(80, RevealOptions{Vertical: ScrollAlignStart})
+		scrollRef.FocusKey(80)
+		b := h.commit()
+
+		if builtHidden[80] {
+			t.Fatal("hidden DisplayNone section row 80 should not have been materialized")
+		}
+		if !builtVisible[80] || !h.has("vis-80") {
+			t.Fatal("visible section row 80 was not materialized")
+		}
+		vis80 := h.find("vis-80")
+		itemOrderCheck(t, b, vis80.id)
+		if got, want := h.find("scroll").scroll.Offset.Y, vis80.frame.Origin.Y; got != want {
+			t.Fatalf("scroll offset Y = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("effect_focus_in_row_materialized_during_sync_culled_emits_after_create", func(t *testing.T) {
+		items := eachItems(200)
+		var scrollRef Ref
+		h := newHost(t, Size{Width: 200, Height: 300}, func(cx *Scope) Node {
+			return Scroll{Ref: &scrollRef, TestID: "scroll", Style: Style{Height: Pt(300)}, Children: []Node{
+				Each(func() []int { return items }, func(i int) int { return i }, func(cx *Scope, item func() int, _ func() int) Node {
+					i := item()
+					var rowRef Ref
+					if i == 150 {
+						cx.Effect(func() {
+							rowRef.Focus()
+						})
+					}
+					return View{
+						Ref:       &rowRef,
+						TestID:    "row " + strconv.Itoa(i),
+						Focusable: func() bool { return true },
+						Style:     Style{Height: Pt(30), FlexShrink: NoShrink},
+					}
+				}),
+			}}
+		})
+		h.commit()
+		h.paced()
+
+		scrollRef.ScrollTo(Point{Y: 4500}, false)
+		b := h.commit()
+		if !h.has("row 150") {
+			t.Fatal("row 150 was not materialized after ScrollTo")
+		}
+		row150 := h.find("row 150")
+		if !row150.created {
+			t.Fatal("row 150 was not created")
+		}
+		itemOrderCheck(t, b, row150.id)
+	})
+}

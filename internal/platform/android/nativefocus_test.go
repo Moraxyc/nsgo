@@ -86,3 +86,113 @@ gone a
 		t.Errorf("route:\n%s\nwant:\n%s", got, strings.TrimSpace(want))
 	}
 }
+
+// TestNativeFocusPipeJava verifies Protocol.EXT_NATIVE_FOCUS framing,
+// surface routing in Protocol.surfaceIdOfMessage, and Protocol.isExtended
+// acceptance on the JVM.
+func TestNativeFocusPipeJava(t *testing.T) {
+	javac, java := androidJDK(t)
+	src, classes := t.TempDir(), t.TempDir()
+	harness := filepath.Join(src, "dev", "oneo", "nsgo", "NativeFocusPipeCheck.java")
+	if err := os.MkdirAll(filepath.Dir(harness), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(harness, []byte(`package dev.oneo.nsgo;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+
+public final class NativeFocusPipeCheck {
+    public static void main(String[] args) throws Exception {
+        if (!Protocol.isExtended(Protocol.EXT_NATIVE_FOCUS)) {
+            throw new AssertionError("EXT_NATIVE_FOCUS rejected by Protocol.isExtended");
+        }
+        if ((Protocol.SUPPORTED_FEATURES & Protocol.FEAT_NATIVE_FOCUS) == 0) {
+            throw new AssertionError("FEAT_NATIVE_FOCUS missing from SUPPORTED_FEATURES");
+        }
+
+        // Encode EXT_NATIVE_FOCUS reply, next and previous frames as Go writes them and read back via Protocol.readMessage.
+        ByteArrayOutputStream wire = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(wire);
+
+        // 1. Reply on surface 7, node 42, request 9, moved=true
+        writeExt(out, d -> {
+            d.writeInt(7);
+            d.writeInt(42);
+            d.writeByte(Protocol.NATIVE_FOCUS_REPLY);
+            d.writeInt(9);
+            d.writeByte(1);
+        });
+        // 2. FocusNext on surface 0, node 11
+        writeExt(out, d -> {
+            d.writeInt(0);
+            d.writeInt(11);
+            d.writeByte(Protocol.NATIVE_FOCUS_NEXT);
+        });
+        // 3. FocusPrevious on client surface SURFACE_CLIENT_BASE + 3, node 12
+        int clientSurface = Protocol.SURFACE_CLIENT_BASE + 3;
+        writeExt(out, d -> {
+            d.writeInt(clientSurface);
+            d.writeInt(12);
+            d.writeByte(Protocol.NATIVE_FOCUS_PREVIOUS);
+        });
+
+        DataInputStream in = new DataInputStream(new ByteArrayInputStream(wire.toByteArray()));
+
+        Protocol.Message m1 = Protocol.readMessage(in);
+        check(m1 != null && m1.kind == Protocol.EXTENDED, "m1 kind");
+        check(Protocol.surfaceIdOfMessage(m1.kind, m1.payload) == 7, "m1 surface");
+        DataInputStream d1 = new DataInputStream(new ByteArrayInputStream(m1.payload));
+        check(d1.readUnsignedByte() == Protocol.EXT_NATIVE_FOCUS, "m1 ext");
+        check(d1.readInt() == 7 && d1.readInt() == 42, "m1 target");
+        check(d1.readUnsignedByte() == Protocol.NATIVE_FOCUS_REPLY, "m1 op");
+        check(d1.readInt() == 9 && Protocol.flag(d1.readUnsignedByte(), 0), "m1 reply");
+
+        Protocol.Message m2 = Protocol.readMessage(in);
+        check(m2 != null && Protocol.surfaceIdOfMessage(m2.kind, m2.payload) == 0, "m2 surface");
+        DataInputStream d2 = new DataInputStream(new ByteArrayInputStream(m2.payload));
+        check(d2.readUnsignedByte() == Protocol.EXT_NATIVE_FOCUS, "m2 ext");
+        check(d2.readInt() == 0 && d2.readInt() == 11 && d2.readUnsignedByte() == Protocol.NATIVE_FOCUS_NEXT, "m2 next");
+
+        Protocol.Message m3 = Protocol.readMessage(in);
+        check(m3 != null && Protocol.surfaceIdOfMessage(m3.kind, m3.payload) == clientSurface, "m3 surface");
+        DataInputStream d3 = new DataInputStream(new ByteArrayInputStream(m3.payload));
+        check(d3.readUnsignedByte() == Protocol.EXT_NATIVE_FOCUS, "m3 ext");
+        check(d3.readInt() == clientSurface && d3.readInt() == 12 && d3.readUnsignedByte() == Protocol.NATIVE_FOCUS_PREVIOUS, "m3 prev");
+
+        check(Protocol.readMessage(in) == null, "eof");
+        System.out.println("ok");
+    }
+
+    private static void writeExt(DataOutputStream out, Protocol.Body body) throws Exception {
+        ByteArrayOutputStream payload = new ByteArrayOutputStream();
+        DataOutputStream d = new DataOutputStream(payload);
+        d.writeByte(Protocol.EXT_NATIVE_FOCUS);
+        body.write(d);
+        byte[] bytes = payload.toByteArray();
+        out.writeByte(Protocol.EXTENDED);
+        out.writeInt(bytes.length);
+        out.write(bytes);
+    }
+
+    private static void check(boolean ok, String label) {
+        if (!ok) throw new AssertionError(label);
+    }
+}
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.CommandContext(t.Context(), javac, "-encoding", "UTF-8", "-d", classes, harness,
+		filepath.Join("java", "dev", "oneo", "nsgo", "Protocol.java")).CombinedOutput(); err != nil {
+		t.Fatalf("javac: %v\n%s", err, out)
+	}
+	out, err := exec.CommandContext(t.Context(), java, "-cp", classes, "dev.oneo.nsgo.NativeFocusPipeCheck").CombinedOutput()
+	if err != nil {
+		t.Fatalf("java: %v\n%s", err, out)
+	}
+	if strings.TrimSpace(string(out)) != "ok" {
+		t.Fatalf("unexpected output: %q", string(out))
+	}
+}

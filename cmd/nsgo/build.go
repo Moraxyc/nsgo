@@ -1995,11 +1995,16 @@ func buildHarmonyHAP(ctx context.Context, p *project, dir, site string, code int
 	if mode == "" {
 		mode = "auto"
 	}
+	launch, err := p.harmonyLaunchScreen()
+	if err != nil {
+		return "", err
+	}
 	opts := harmony.Options{
-		Permissions: p.Harmonyos.Permissions,
-		MinSDK:      p.Harmonyos.MinSDK,
-		Orientation: p.Harmonyos.Orientation,
-		FileTypes:   p.harmonyFileTypes(),
+		Permissions:  p.Harmonyos.Permissions,
+		MinSDK:       p.Harmonyos.MinSDK,
+		Orientation:  p.Harmonyos.Orientation,
+		FileTypes:    p.harmonyFileTypes(),
+		LaunchScreen: launch,
 	}
 	exact := func(output string) (string, error) {
 		hostDir, err := harmony.CompileHost(ctx, p.ID, opts)

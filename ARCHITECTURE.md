@@ -1,10 +1,6 @@
 # NSGo architecture
 
-NSGo ports [Native Shell (NSH)](https://github.com/longbridge/nsh) to Go. A Go engine owns the reactive graph, tree, styles, layout and text, emitting one `MountBatch` per commit for a thin backend to mount as native views. [GitHub issues](https://github.com/nsgo-dev/nsgo/issues) track gaps.
-
-## Reference implementation
-
-NSH sits beside the repo at its latest release ([contributing](docs/public/en/contributing.md#nsh)) as a reference ([NSGo and NSH](docs/architecture/nsh.md)).
+NSGo ports [Native Shell (NSH)](https://github.com/longbridge/nsh) to Go. A Go engine owns the reactive graph, tree, styles, layout, and text, emitting one `MountBatch` per commit for a thin backend to mount as native views. [GitHub issues](https://github.com/nsgo-dev/nsgo/issues) track gaps, and `docs/decisions/` records costly settled choices.
 
 ## Code map
 
@@ -24,7 +20,7 @@ Apps import public packages; `internal/` is module-private ([boundaries](#bounda
 | `systemproxy` | The proxy of the system's settings for an app's `net/http` transports |
 | `widget`, `keyboard`, `miniprogram`, `apple`, `nativeext` | Widgets/Live Activities, custom keyboards, mini-program host APIs, GC-safe ObjC blocks/pools and desktop C-ABI extensions |
 | `nsgotest`, `automation`, `devtools` | Headless/target tests, app MCP tools and release-stripped in-app DevTools |
-| `targets`, `project`, `toolplugin`, `cmd/nsgo` | Target matrix, `nsgo.yaml` loader, plugin contract and the `nsgo` CLI/packagers |
+| `targets`, `project`, `toolplugin`, `cmd/nsgo` | Target matrix, `nsgo.yaml`, plugins, and the `nsgo` CLI (builds, catalogs, installers) |
 | `internal/*` | `driver` protocol, `engine`, Taffy `layout`, `colorspace`, `shader*` IR, per-target `platform/*` backends and `testhost` |
 | `examples/*` | `gallery`, `previews`, `embedded`/`embed-*`, `hello`, `orbit`, `feed`, `widgets`, `keyboard`, `appclip`, `minigame`, `nativeext`, `a11ycanvas` |
 
@@ -60,10 +56,6 @@ Packages import strictly downward (`internal/moduletest/layering_test.go`).
 - Text prepares and lays out on the engine via `TextEngine`; the main thread only draws layouts.
 - Engines hold zero global state so hosts can embed several engines, one `Tree` per window.
 - Go code is trusted native code; only TSX in `nsgo-tsx` is signed and sandboxed.
-
-## Tool
-
-`nsgo` is the only build entry point, pairing OS and architecture (`macos_arm64`, `windows_x64`), running pinned Go plugins, compiling catalogs to Go, and building desktop installers in Go.
 
 ## Core flows
 
@@ -129,6 +121,7 @@ Unit suites cover `core`, `internal/driver` and `internal/engine`; `nsgotest` ru
 | [Shaders](docs/architecture/shaders.md) | `Shader` views and WGSL/Kage IR |
 | [GPU](docs/architecture/gpu.md) | `gpu` and `gpu/headless` backends |
 | [Components](docs/architecture/components.md) | Unstyled `base` controls and dock |
+| [UI conventions](docs/architecture/ui-conventions.md) | Component, copy, cursor, and gallery rules |
 | [Devices](docs/architecture/device-differences.md) | `ui.SetAdapt` vs input capabilities |
 | [Text view](docs/architecture/textview.md) | `TextView` Markdown/HTML and code |
 | [Text search](docs/architecture/text-search.md) | Document search and highlights |
@@ -143,6 +136,7 @@ Unit suites cover `core`, `internal/driver` and `internal/engine`; `nsgotest` ru
 | [Mini programs](docs/architecture/miniprogram.md) | Mini-program and mini-game runtime |
 | [HarmonyOS](docs/architecture/harmonyos.md) | ArkTS/ArkUI host and HAP builds |
 | [Testing](docs/architecture/testing.md) | `nsgotest` and target test hosts |
+| [CI](docs/architecture/ci.md) | Workflows, caches, PR triage, and prebuilts |
 | [Tool](docs/architecture/tool.md) | `nsgo` CLI, packaging and signing |
 | [Native extensions](docs/architecture/native-extensions.md) | `nativeext` C ABI and residency |
 | [Keyboards](docs/architecture/keyboard.md) | iOS, macOS and IBus keyboards |

@@ -93,3 +93,16 @@ func packTint(r, g, b float64) driver.Color {
 	channel := func(c float64) uint32 { return uint32(float64(max(0, min(1, c))*255) + 0.5) }
 	return driver.RGB(channel(r)<<16 | channel(g)<<8 | channel(b))
 }
+
+// iosFontScale converts UIFontTextStyleBody's point size to NSGo's text size
+// multiplier: the default body style is 17 pt on iOS/iPadOS and 29 pt on tvOS.
+func iosFontScale(bodyPointSize float64, isTV bool) float32 {
+	if bodyPointSize <= 0 {
+		return 1
+	}
+	base := 17.0
+	if isTV {
+		base = 29.0
+	}
+	return float32(bodyPointSize / base)
+}

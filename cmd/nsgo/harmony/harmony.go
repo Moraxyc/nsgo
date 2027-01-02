@@ -47,6 +47,8 @@ type Options struct {
 	Orientation string
 	// FileTypes are the documents EntryAbility opens from other apps.
 	FileTypes []FileType
+	// LaunchScreen configures EntryAbility's start window background color and icon in light and dark appearances.
+	LaunchScreen *LaunchScreen
 }
 
 func validateOptions(opts Options) error {
@@ -58,6 +60,11 @@ func validateOptions(opts Options) error {
 	}
 	if opts.Orientation != "" && !slices.Contains(project.HarmonyOrientations, opts.Orientation) {
 		return fmt.Errorf("harmonyos.orientation: %q is not one of %s", opts.Orientation, strings.Join(project.HarmonyOrientations, ", "))
+	}
+	if opts.LaunchScreen != nil {
+		if err := opts.LaunchScreen.validate(); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -225,6 +232,19 @@ func editEntryAbility(data []byte, edit func(ability map[string]json.RawMessage)
 	return marshalJSONNoEscape(root)
 }
 
+// moduleNameOf reads module.name from a compiled module.json, defaulting to "entry".
+func moduleNameOf(data []byte) string {
+	var parsed struct {
+		Module struct {
+			Name string `json:"name"`
+		} `json:"module"`
+	}
+	if json.Unmarshal(data, &parsed) == nil && parsed.Module.Name != "" {
+		return parsed.Module.Name
+	}
+	return "entry"
+}
+
 // packageFrom writes the HAP from a host tree and the web build in site.
 // When swap is set, the placeholder bundle is replaced by bundle in every
 // host file, the bytecode included; otherwise the host already carries the
@@ -241,6 +261,43 @@ func packageFrom(dir, site, name, bundle, version string, code int, hfs fs.FS, r
 	siteNames, err := walk(os.DirFS(site), ".")
 	if err != nil {
 		return "", err
+	}
+
+	var (
+		launchResIndex     []byte
+		launchBgID         uint32
+		launchIconID       uint32
+		launchMediaEntries map[string][]byte
+	)
+	if opts.LaunchScreen != nil && !opts.LaunchScreen.isEmpty() {
+		rawIndex, err := fs.ReadFile(hfs, path.Join(root, "resources.index"))
+		if err != nil {
+			return "", fmt.Errorf("harmonyos: read resources.index: %w", err)
+		}
+		idx, err := parseResIndex(rawIndex)
+		if err != nil {
+			return "", err
+		}
+		modData, _ := fs.ReadFile(hfs, path.Join(root, "module.json"))
+		launchBgID, launchIconID = idx.applyLaunchScreen(*opts.LaunchScreen, moduleNameOf(modData))
+		launchResIndex, err = idx.marshal()
+		if err != nil {
+			return "", err
+		}
+		if len(opts.LaunchScreen.Light.Image) > 0 {
+			// Replace any pre-existing launch media entries cleanly without duplicates.
+			hostNames = slices.DeleteFunc(hostNames, func(n string) bool {
+				return n == launchBaseImageFile || n == launchDarkImageFile
+			})
+			launchMediaEntries = map[string][]byte{
+				launchBaseImageFile: opts.LaunchScreen.Light.Image,
+			}
+			hostNames = append(hostNames, launchBaseImageFile)
+			if len(opts.LaunchScreen.Dark.Image) > 0 {
+				launchMediaEntries[launchDarkImageFile] = opts.LaunchScreen.Dark.Image
+				hostNames = append(hostNames, launchDarkImageFile)
+			}
+		}
 	}
 	sortByEntry(hostNames)
 
@@ -262,15 +319,26 @@ func packageFrom(dir, site, name, bundle, version string, code int, hfs fs.FS, r
 		if n == "build.sh" {
 			continue
 		}
-		data, err := fs.ReadFile(hfs, path.Join(root, n))
-		if err != nil {
-			return "", err
+		if media, ok := launchMediaEntries[n]; ok {
+			if err := add(n, media); err != nil {
+				return "", err
+			}
+			continue
 		}
-		if swap {
-			// The placeholder appears in the compiled bytecode too, so swap
-			// it as bytes: both names are the same length, which keeps the
-			// bytecode's string lengths and offsets valid.
-			data = bytes.ReplaceAll(data, []byte(hostBundle), []byte(bundle))
+		var data []byte
+		if n == "resources.index" && launchResIndex != nil {
+			data = launchResIndex
+		} else {
+			data, err = fs.ReadFile(hfs, path.Join(root, n))
+			if err != nil {
+				return "", err
+			}
+			if swap {
+				// The placeholder appears in the compiled bytecode too, so swap
+				// it as bytes: both names are the same length, which keeps the
+				// bytecode's string lengths and offsets valid.
+				data = bytes.ReplaceAll(data, []byte(hostBundle), []byte(bundle))
+			}
 		}
 		switch n {
 		case "module.json":
@@ -300,6 +368,22 @@ func packageFrom(dir, site, name, bundle, version string, code int, hfs fs.FS, r
 			if len(opts.FileTypes) > 0 {
 				data, err = editEntryAbility(data, func(ability map[string]json.RawMessage) error {
 					return addFileSkill(ability, skillTypes(opts.FileTypes, bundle))
+				})
+				if err != nil {
+					return "", err
+				}
+			}
+			if launchBgID != 0 || launchIconID != 0 {
+				data, err = editEntryAbility(data, func(ability map[string]json.RawMessage) error {
+					if launchBgID != 0 {
+						ability["startWindowBackground"] = json.RawMessage(jsonString("$color:" + launchBackgroundName))
+						ability["startWindowBackgroundId"] = json.RawMessage(strconv.FormatUint(uint64(launchBgID), 10))
+					}
+					if launchIconID != 0 {
+						ability["startWindowIcon"] = json.RawMessage(jsonString("$media:" + launchIconName))
+						ability["startWindowIconId"] = json.RawMessage(strconv.FormatUint(uint64(launchIconID), 10))
+					}
+					return nil
 				})
 				if err != nil {
 					return "", err

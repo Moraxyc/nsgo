@@ -43,6 +43,18 @@ func (na *navApp) do(change func()) {
 	na.Settle()
 }
 
+// back pops the top screen the way the user does on this platform: the
+// navigation bar's back button on iOS, or the remote's back action on tvOS,
+// where UINavigationBar has no back button and popViewControllerAnimated: is
+// ignored in favour of menuGoesBack.
+func (na *navApp) back() {
+	if ios.OnTVForTest() {
+		na.Back()
+		return
+	}
+	ios.NavBack()
+}
+
 // during returns the states the stack goes through as step runs.
 func during(step func()) []ios.NavState {
 	stop, states := make(chan struct{}), make(chan []ios.NavState)
@@ -119,7 +131,7 @@ func TestStackKeepsItsNavigationBarInPlace(t *testing.T) {
 		na.rest(t, "Home", "Details")
 	})
 	stays("the back button", func() {
-		ios.NavBack()
+		na.back()
 		na.rest(t, "Home")
 	})
 	var got int
@@ -148,7 +160,7 @@ func TestStackAsksTheCoreToPop(t *testing.T) {
 	}
 	na.do(func() { na.nav.Push("Kept") })
 	na.rest(t, "Home", "One", "Kept")
-	ios.NavBack()
+	na.back()
 	na.Settle()
 	time.Sleep(100 * time.Millisecond)
 	na.rest(t, "Home", "One", "Kept")
@@ -167,6 +179,9 @@ func TestStackFillsBehindScreensWithACoveringChild(t *testing.T) {
 
 // A split's columns cover the root's background with the system's.
 func TestStackFillsBehindASplitsScreens(t *testing.T) {
+	if ios.OnTVForTest() {
+		t.Skip("tvOS does not use UISplitViewController")
+	}
 	behindScreens(t, behindCase{root: core.RGB(0x00c000), split: true, fills: true})
 }
 
@@ -251,7 +266,7 @@ func behindScreens(t *testing.T, c behindCase) {
 		na.rest(t, "Home", "Details")
 	}, details<<8|0xff)
 	slides("a pop", func() {
-		ios.NavBack()
+		na.back()
 		na.rest(t, "Home")
 	}, home<<8|0xff)
 	slides("a push whose page changes color", func() {
@@ -292,7 +307,7 @@ func TestStackHidesTheBarWithItsScreen(t *testing.T) {
 	if n := na.rest(t, "Home", "Details"); n.Hidden {
 		t.Fatalf("the pushed header hides: %+v", n)
 	}
-	ios.NavBack()
+	na.back()
 	if n := na.rest(t, "Home"); !n.Hidden {
 		t.Fatalf("the hidden header came back: %+v", n)
 	}
@@ -347,7 +362,7 @@ func TestEmptyHeaderViewsTakeNoBarItem(t *testing.T) {
 	na.do(func() { na.nav.Push("Details") })
 	na.rest(t, "Home", "Details")
 	set(true, false)
-	ios.NavBack()
+	na.back()
 	na.rest(t, "Home")
 	items("the views changed while covered", 1, 0)
 }
@@ -355,6 +370,9 @@ func TestEmptyHeaderViewsTakeNoBarItem(t *testing.T) {
 // The search field is the bar's own, under its title, and a scroll that
 // hides it or collapses a large title gives the bar its height back.
 func TestHeaderSearchAndLargeTitleFollowScrolling(t *testing.T) {
+	if ios.OnTVForTest() {
+		t.Skip("tvOS navigation bars have no large titles or bar search field")
+	}
 	scroll := new(core.Ref)
 	var at core.Point
 	na := startNav(t, func(_ *core.Scope, route string, p *base.NavPage) {
@@ -411,6 +429,9 @@ func TestIndicatorStartsUnderTheHeader(t *testing.T) { indicatorUnderHeader(t, f
 func TestIndicatorStartsUnderASheetsHeader(t *testing.T) { indicatorUnderHeader(t, true) }
 
 func indicatorUnderHeader(t *testing.T, sheet bool) {
+	if ios.OnTVForTest() {
+		t.Skip("tvOS navigation bars have no large titles or bar search field")
+	}
 	scroll := new(core.Ref)
 	na := &navApp{}
 	na.App = nsgotest.Start(t, func(cx *core.Scope) core.Node {

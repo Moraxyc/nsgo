@@ -89,22 +89,25 @@ function frameStyle(f) {
 }
 
 Component({
-  data: { kaStyle: '' },
+  data: { kaStyle: '', roVal: null },
   props: { node: null, onNsgo: () => {} },
   didMount() {
     const n = this.props.node
+    this.syncReadonly(n)
     if (n && n.ka) this.keyframes(n.ka)
     if (n && n.px) this.bindPixels()
     if (n && n.vc) this.videoCommand(n.vc)
   },
   didUpdate() {
     const n = this.props.node
+    this.syncReadonly(n)
     this.keyframes(n ? n.ka : null)
     this.syncPixels(n)
     if (n && n.vc) this.videoCommand(n.vc)
   },
   didUnmount() {
     this.isDetached = true
+    this.roRevertSeq = (this.roRevertSeq || 0) + 1
     this.unbindPixels()
     this.stopKeyframes(false)
     this.touchDown = false
@@ -316,14 +319,55 @@ Component({
     onRefresh() {
       this.send('refresh', this.id())
     },
-    // The template disables a read-only field, as Alipay's onInput cannot put the value back and node is a prop the component does not own; should an input arrive anyway, Go does not hear it.
+    syncReadonly(n) {
+      const id = n ? n.id : null
+      const v = n && n.v != null ? n.v : ''
+      const ro = !!(n && n.fd && n.fd.ro)
+      const ml = !!(n && n.fd && n.fd.ml)
+      const prev = this.roState
+      this.roState = { id, v, ro, ml }
+      if (prev && (prev.id !== id || prev.v !== v || prev.ro !== ro || prev.ml !== ml)) {
+        this.clearReadonlyRevert()
+      }
+    },
+    clearReadonlyRevert() {
+      this.roRevertSeq = (this.roRevertSeq || 0) + 1
+      if (this.data && this.data.roVal != null) {
+        this.setData({ roVal: null })
+      }
+    },
+    // Alipay's onInput has no return value and node is a prop this component
+    // does not own. Read-only <input> and <textarea> stay enabled with
+    // controlled="{{!!node.fd.ro}}" and bind value through component-local
+    // roVal: setting roVal to the attempted value first avoids a blank flash
+    // and guarantees a diff, then clearing roVal in the setData callback
+    // restores node.v.
+    revertReadonly(e, held) {
+      const attempted = e && e.detail && typeof e.detail.value === 'string' ? e.detail.value : null
+      if (attempted === null || attempted === held) {
+        if (this.data && this.data.roVal != null) this.clearReadonlyRevert()
+        return
+      }
+      const seq = (this.roRevertSeq = (this.roRevertSeq || 0) + 1)
+      const id = this.id()
+      this.setData({ roVal: attempted }, () => {
+        if (this.isDetached || this.roRevertSeq !== seq) return
+        const cur = this.props.node
+        if (!cur || cur.id !== id) return
+        this.setData({ roVal: null })
+      })
+    },
     onInput(e) {
       const node = this.props.node
-      if (node && node.fd && node.fd.ro) return
+      if (node && node.fd && node.fd.ro) {
+        this.revertReadonly(e, node.v || '')
+        return
+      }
       this.send('input', this.id(), e.detail.value)
     },
     onConfirm(e) {
-      this.send('confirm', this.id(), e.detail.value)
+      const node = this.props.node
+      this.send('confirm', this.id(), node && node.fd && node.fd.ro ? node.v || '' : e.detail.value)
     },
     onFocus(e) {
       this.send('focus', this.id())
@@ -333,7 +377,9 @@ Component({
         this.send('keyboard', 0, d.height, d.duration || 0.25)
       }
     },
-    onBlur() {
+    onBlur(e) {
+      const node = this.props.node
+      if (node && node.fd && node.fd.ro) this.revertReadonly(e, node.v || '')
       this.send('blur', this.id())
       if (this.keyboardHeight > 0) {
         this.keyboardHeight = 0

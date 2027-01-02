@@ -16,6 +16,9 @@ import (
 // menu in place of UIKit's edit menu, and Ref's edit actions run in the
 // field; an input without one keeps UIKit's menu.
 func TestInputContextMenuReplacesTheEditMenu(t *testing.T) {
+	if ios.OnTVForTest() {
+		t.Skip("tvOS has no touch edit menu")
+	}
 	const wait = 10 * time.Second
 	var ref core.Ref
 	var menus []core.EditAction

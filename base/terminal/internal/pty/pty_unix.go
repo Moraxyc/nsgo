@@ -12,25 +12,32 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"golang.org/x/sys/unix"
 )
 
 type sys struct {
 	master *os.File
 	cmd    *exec.Cmd
 	// mu keeps group signals and reaping together: a reaped PID could name an unrelated process group or session by the next escalation.
-	mu        sync.Mutex
-	reaped    bool
-	closing   bool
-	groupSafe bool
-	shutdown  chan struct{}
+	mu           sync.Mutex
+	reaped       bool
+	closing      bool
+	closedMaster bool
+	groupSafe    bool
+	shutdown     chan struct{}
 	// dead is closed by wait after waitForExit succeeds, before any shutdown wait, so Close can end early once the session is empty.
 	dead      chan struct{}
+	wakeR     *os.File
+	wakeW     *os.File
 	closeOnce sync.Once
 	closeErr  error
 }
 
+var openMasterFunc = openMaster
+
 func (p *PTY) start(o Options) error {
-	master, slaveName, err := openMaster()
+	master, slaveName, err := openMasterFunc()
 	if err != nil {
 		return err
 	}
@@ -96,24 +103,146 @@ func (p *PTY) wait() (int, error) {
 // Read reads the output of the process; it returns io.EOF once no process
 // has the terminal open any more, or after Close.
 func (p *PTY) Read(b []byte) (int, error) {
-	n, err := p.master.Read(b)
-	if err != nil && n == 0 {
-		// Linux reports EIO when the last process with the terminal
-		// open closes it.
-		if errors.Is(err, syscall.EIO) || errors.Is(err, os.ErrClosed) {
-			err = io.EOF
+	for {
+		n, err := p.master.Read(b)
+		if err != nil && n == 0 {
+			if isEAGAIN(err) {
+				if werr := p.waitReady(unix.POLLIN); werr != nil {
+					if errors.Is(werr, os.ErrClosed) {
+						return 0, io.EOF
+					}
+					return 0, werr
+				}
+				continue
+			}
+			// Linux reports EIO when the last process with the terminal
+			// open closes it.
+			if errors.Is(err, syscall.EIO) || errors.Is(err, os.ErrClosed) {
+				err = io.EOF
+			}
 		}
+		return n, err
 	}
-	return n, err
 }
 
 // Write types b into the terminal.
 func (p *PTY) Write(b []byte) (int, error) {
-	n, err := p.master.Write(b)
-	if errors.Is(err, os.ErrClosed) {
-		err = ErrClosed
+	total := 0
+	for {
+		n, err := p.master.Write(b[total:])
+		total += n
+		if err == nil {
+			return total, nil
+		}
+		if isEAGAIN(err) {
+			if werr := p.waitReady(unix.POLLOUT); werr != nil {
+				if errors.Is(werr, os.ErrClosed) {
+					werr = ErrClosed
+				}
+				return total, werr
+			}
+			continue
+		}
+		if errors.Is(err, os.ErrClosed) {
+			err = ErrClosed
+		}
+		return total, err
 	}
-	return n, err
+}
+
+func isEAGAIN(err error) bool {
+	return errors.Is(err, syscall.EAGAIN) || errors.Is(err, syscall.EWOULDBLOCK)
+}
+
+func (p *PTY) isMasterClosed() bool {
+	p.mu.Lock()
+	closed := p.closedMaster
+	p.mu.Unlock()
+	return closed
+}
+
+// ensureWake returns the read end of a self-pipe closed by Close so poll-based
+// fallbacks wake immediately. Created lazily only if master I/O returns EAGAIN.
+func (p *PTY) ensureWake() (*os.File, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closedMaster {
+		return nil, os.ErrClosed
+	}
+	if p.wakeR == nil {
+		r, w, err := os.Pipe()
+		if err != nil {
+			return nil, err
+		}
+		p.wakeR, p.wakeW = r, w
+	}
+	return p.wakeR, nil
+}
+
+// waitReady blocks in poll(2) until master is ready for events (POLLIN or
+// POLLOUT) or Close closes the wake pipe. Reached only when a non-blocking
+// master fd is not managed by Go's runtime netpoller and surfaces EAGAIN.
+func (p *PTY) waitReady(events int16) error {
+	wakeR, err := p.ensureWake()
+	if err != nil {
+		return err
+	}
+	mc, err := p.master.SyscallConn()
+	if err != nil {
+		if p.isMasterClosed() {
+			return os.ErrClosed
+		}
+		return err
+	}
+	wc, err := wakeR.SyscallConn()
+	if err != nil {
+		if p.isMasterClosed() {
+			return os.ErrClosed
+		}
+		return err
+	}
+	var pollErr error
+	var wakeErr error
+	err = mc.Control(func(masterFd uintptr) {
+		wakeErr = wc.Control(func(wakeFd uintptr) {
+			fds := []unix.PollFd{
+				{Fd: int32(masterFd), Events: events},
+				{Fd: int32(wakeFd), Events: unix.POLLIN},
+			}
+			for {
+				fds[0].Revents = 0
+				fds[1].Revents = 0
+				_, perr := unix.Poll(fds, -1)
+				if perr == syscall.EINTR {
+					continue
+				}
+				if perr != nil {
+					pollErr = perr
+					return
+				}
+				if fds[1].Revents != 0 || fds[0].Revents&unix.POLLNVAL != 0 {
+					pollErr = os.ErrClosed
+					return
+				}
+				if fds[0].Revents != 0 {
+					return
+				}
+			}
+		})
+	})
+	if err != nil {
+		if p.isMasterClosed() {
+			return os.ErrClosed
+		}
+		return err
+	}
+	if wakeErr != nil {
+		if p.isMasterClosed() {
+			return os.ErrClosed
+		}
+		return wakeErr
+	}
+	return pollErr
 }
 
 // Resize sets the size of the terminal, which sends the process SIGWINCH.
@@ -134,11 +263,22 @@ func (p *PTY) Close() error {
 		p.mu.Lock()
 		p.closing = !p.reaped
 		active := p.closing
+		p.closedMaster = true
+		wakeW, wakeR := p.wakeW, p.wakeR
+		p.wakeW, p.wakeR = nil, nil
 		p.mu.Unlock()
 		if active {
 			_ = p.signal(syscall.SIGHUP)
 		}
+		// Close wakeW before master so any Read/Write parked in waitReady wakes
+		// immediately and releases its SyscallConn ref before master.Close and wakeR.Close.
+		if wakeW != nil {
+			_ = wakeW.Close()
+		}
 		p.closeErr = p.master.Close()
+		if wakeR != nil {
+			_ = wakeR.Close()
+		}
 		if !active {
 			return
 		}

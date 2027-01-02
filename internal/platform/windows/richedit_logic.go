@@ -187,17 +187,18 @@ const (
 	wmImeRequest    uint32 = 0x0288
 
 	// Standard edit control messages handled by RichEdit.
-	emGetSel          uint32 = 0x00B0
-	emSetSel          uint32 = 0x00B1
-	emGetLineCount    uint32 = 0x00BA
-	emLineIndex       uint32 = 0x00BB
-	emReplaceSel      uint32 = 0x00C2
-	emCanUndo         uint32 = 0x00C6
-	emUndo            uint32 = 0x00C7
-	emSetPasswordChar uint32 = 0x00CC
-	emEmptyUndoBuffer uint32 = 0x00CD
-	emSetReadOnly     uint32 = 0x00CF
-	emGetPasswordChar uint32 = 0x00D2
+	emGetSel              uint32 = 0x00B0
+	emSetSel              uint32 = 0x00B1
+	emGetLineCount        uint32 = 0x00BA
+	emLineIndex           uint32 = 0x00BB
+	emReplaceSel          uint32 = 0x00C2
+	emCanUndo             uint32 = 0x00C6
+	emUndo                uint32 = 0x00C7
+	emSetPasswordChar     uint32 = 0x00CC
+	emEmptyUndoBuffer     uint32 = 0x00CD
+	emGetFirstVisibleLine uint32 = 0x00CE
+	emSetReadOnly         uint32 = 0x00CF
+	emGetPasswordChar     uint32 = 0x00D2
 
 	// RichEdit WM_USER+ messages (Richedit.h).
 	emPosFromChar          uint32 = wmUser + 38
@@ -883,6 +884,73 @@ func (c *richEditCaretState) destroy() {
 // drawable reports whether the host should paint the caret beam.
 func (c *richEditCaretState) drawable() bool {
 	return c.created && c.visible && c.hasPos && c.flags&caretFlagNull == 0
+}
+
+// validPos reports whether c holds a live, visible, on-screen caret position
+// delegated by RichEdit (which moves an out-of-view caret to -32000 and marks
+// non-empty selections with CARET_NULL).
+func (c *richEditCaretState) validPos() bool {
+	return c.drawable() && c.h > 0 && c.x > -32000 && c.y > -32000
+}
+
+// richEditPosMatchesLine reports whether a client-pixel Y coordinate from
+// EM_POSFROMCHAR is consistent with caretLine relative to firstVisible in a
+// multiline RichEdit.
+func richEditPosMatchesLine(py int32, caretLine, firstVisible int) bool {
+	if caretLine < 0 || firstVisible < 0 {
+		return true
+	}
+	switch {
+	case caretLine > firstVisible:
+		return py > 0
+	case caretLine < firstVisible:
+		return py < 0
+	default:
+		return true
+	}
+}
+
+// resolveRichEditCaretPos computes the caret's (x, y, height) in content-box
+// DIPs from EM_POSFROMCHAR and multiline line metrics when RichEdit's delegated
+// logical caret is absent or off-screen.
+//
+// In windowless RichEdit, EM_POSFROMCHAR can fail or return (0, 0) for a
+// character index at the end of the buffer or on a line scrolled out of view.
+// For multiline fields, coordinates that contradict caretLine vs firstVisible
+// are rejected in favor of an in-buffer character on the same line, and
+// ultimately the line offset (caretLine - firstVisible) * lineH so callers such
+// as keyboard context menus clamp to the correct edge.
+func resolveRichEditCaretPos(
+	multiline bool,
+	end, caretLine, firstVisible, lineStart int,
+	scale, yOffset, lineH float32,
+	posFromChar func(cp int) (x, y int32, ok bool),
+) (x, y, height float32) {
+	if scale <= 0 {
+		scale = 1
+	}
+	accept := func(py int32) bool {
+		return !multiline || richEditPosMatchesLine(py, caretLine, firstVisible)
+	}
+	if px, py, ok := posFromChar(end); ok && accept(py) {
+		return float32(px) / scale, float32(py)/scale + yOffset, lineH
+	}
+	if end > 0 {
+		if !multiline || lineStart < 0 || end-1 >= lineStart {
+			if px, py, ok := posFromChar(end - 1); ok && accept(py) {
+				return float32(px) / scale, float32(py)/scale + yOffset, lineH
+			}
+		}
+		if multiline && lineStart >= 0 && lineStart != end && lineStart != end-1 {
+			if px, py, ok := posFromChar(lineStart); ok && accept(py) {
+				return float32(px) / scale, float32(py)/scale + yOffset, lineH
+			}
+		}
+	}
+	if multiline && caretLine >= 0 && firstVisible >= 0 && caretLine != firstVisible {
+		return 0, float32(caretLine-firstVisible)*lineH + yOffset, lineH
+	}
+	return 0, yOffset, lineH
 }
 
 // richEditScrollState tracks scroll bar metrics reported by RichEdit via TxShowScrollBar / TxSetScrollRange / TxSetScrollPos.

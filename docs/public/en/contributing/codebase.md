@@ -26,7 +26,7 @@ Packages import only downward; `internal/moduletest/layering_test.go` checks it.
 
 ## Design documents
 
-[ARCHITECTURE.md](https://github.com/nsgo-dev/nsgo/blob/main/ARCHITECTURE.md) maps the packages, threads and data flow, and lists the subjects in `docs/architecture/`. Read the subject of what you change first.
+[ARCHITECTURE.md](https://github.com/nsgo-dev/nsgo/blob/main/ARCHITECTURE.md) maps the packages, threads and data flow, and lists the subjects in `docs/architecture/`. Costly settled choices and rejected alternatives live in `docs/decisions/`. Read the relevant subject and decisions before changing code.
 
 [AGENTS.md](https://github.com/nsgo-dev/nsgo/blob/main/AGENTS.md) holds the rules every change follows. The main ones:
 

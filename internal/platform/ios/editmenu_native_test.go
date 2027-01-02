@@ -15,6 +15,9 @@ import (
 )
 
 func TestRichEditorNativeTouchEditMenu(t *testing.T) {
+	if ios.OnTVForTest() {
+		t.Skip("tvOS has no touch edit menu")
+	}
 	const wait = 10 * time.Second
 	s, err := richeditor.NewSession(richeditor.SessionConfig{
 		Extensions: richeditor.StarterKit(richeditor.StarterOptions{}), Markdown: "one two three\n",

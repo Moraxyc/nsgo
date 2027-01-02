@@ -631,16 +631,25 @@ func (t *Tree) flushCommands() {
 	t.commands = t.commands[:0]
 }
 
-// flushNonScrollCommands flushes commands except scroll moves when placeholder
-// reflow is scheduling another commit round, so ItemScrollTo/ItemScrollBy run
-// after the reflowed ItemScrollContent instead of being clamped to the
-// pre-reflow content size.
+// flushNonScrollCommands flushes commands except scroll moves, focus commands,
+// and commands targeting not-yet-created views when placeholder reflow is
+// scheduling another commit round, so ItemScrollTo/ItemScrollBy run after the
+// reflowed ItemScrollContent, focused views stay pinned across reflow rounds,
+// and commands queued during syncCulled run after ItemCreate.
 func (t *Tree) flushNonScrollCommands() {
 	kept := t.commands[:0]
 	for _, c := range t.commands {
-		if c.Kind == driver.ItemScrollTo || c.Kind == driver.ItemScrollBy {
+		if c.Kind == driver.ItemScrollTo || c.Kind == driver.ItemScrollBy ||
+			c.Kind == driver.ItemFocus || c.Kind == driver.ItemAccessibilityFocus {
 			kept = append(kept, c)
 			continue
+		}
+		if c.ID != 0 {
+			if n := t.nodes[c.ID]; n != nil && !n.deleted && !n.created {
+				kept = append(kept, c)
+				t.changed = true
+				continue
+			}
 		}
 		if a, ok := c.Payload.(*driver.AlertConfig); ok && c.Kind == driver.ItemAlert {
 			a.FontScale = t.fontScale
@@ -707,7 +716,7 @@ func (t *Tree) commitRound(last bool) {
 		len(t.peerParents) == 0 && len(t.anchoredScrolls) == 0 &&
 		len(t.edgePinned) == 0 && len(t.pendingOverflow) == 0 &&
 		len(t.scrollAnchors) == 0 && len(t.labels) == 0 && len(t.tooltips) == 0 &&
-		len(t.scrollTargets) == 0 && len(t.reveals) == 0 &&
+		len(t.scrollTargets) == 0 && len(t.reveals) == 0 && len(t.keyFocuses) == 0 &&
 		len(t.view.hosted) == 0 && len(t.frames) == 0 && !t.keysChanged &&
 		!t.topBgDirty && !t.hasAttachments && !t.hasGroups && t.updateListsFn == nil && len(t.viewportReaders) == 0 &&
 		t.nav == nil && len(t.backs) == 0 && !t.historyAgain &&
@@ -753,7 +762,11 @@ func (t *Tree) commitRound(last bool) {
 	t.updateContainerReaders()
 	t.resolve(t.view, textFields{Language: lang}, false)
 	for range 4 {
-		if !t.materializeIncompatiblePlaceholders() {
+		changed := t.materializeIncompatiblePlaceholders()
+		if t.materializeKeyTargets() {
+			changed = true
+		}
+		if !changed {
 			break
 		}
 		t.updatePeerStyles()
@@ -861,6 +874,7 @@ func (t *Tree) commitRound(last bool) {
 		t.nav.emitHeaderViews(t)
 	}
 	t.checkPointerLock()
+	t.focusKeyViews()
 	var pendingNoReveal *node
 	if n := t.focusNoReveal; n != nil {
 		for _, it := range t.commands {
@@ -903,7 +917,7 @@ func (t *Tree) commitRound(last bool) {
 	t.emitMoves()
 	t.lap(phaseMount)
 	t.cull.reflow = false
-	t.syncCulled()
+	t.syncCulled(t.focusNoReveal)
 	t.syncRowOrders()
 	for _, id := range t.released {
 		if n := t.nodes[id]; n != nil {
@@ -985,7 +999,7 @@ func (t *Tree) commitRound(last bool) {
 		len(t.attachRefit) == 0 && len(t.placeholderAsks) == 0 &&
 		len(t.classParents) == 0 && len(t.peerParents) == 0 &&
 		len(t.containerReaders) == 0 && len(t.relationRoots) == 0 &&
-		len(t.fastTexts) == 0 && len(t.reveals) == 0 && len(t.waiting) == 0 &&
+		len(t.fastTexts) == 0 && len(t.reveals) == 0 && len(t.keyFocuses) == 0 && len(t.waiting) == 0 &&
 		len(t.listContentChanged) == 0 && len(t.pagesTurned) == 0 &&
 		len(t.pips) == 0 && len(t.accessories) == 0 &&
 		len(t.headerViews) == 0 && len(t.inputBars) == 0 &&

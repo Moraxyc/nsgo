@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/internal/platform/apple"
+	"github.com/nsgo-dev/nsgo/internal/platform/objcblock"
 )
 
 // TestContextMenuKey posts Control+Return, as the window server gives it, to views and fields with the focus: AppKit asks the first responder for its context menu, the nearest view around it that listens hears it once per press, and only when nothing else took the key (#5752). Run owns AppKit's process lifetime, so the test gets a process of its own.
@@ -40,16 +42,33 @@ func TestContextMenuKey(t *testing.T) {
 	}
 	var cgEvent func(source uintptr, code uint16, down bool) objc.ID
 	var setFlags func(event objc.ID, flags uint64)
+	var setInt func(event objc.ID, field uint32, v int64)
 	cg, err := purego.Dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", purego.RTLD_NOW|purego.RTLD_GLOBAL)
 	if err != nil {
 		t.Fatal(err)
 	}
 	purego.RegisterLibFunc(&cgEvent, cg, "CGEventCreateKeyboardEvent")
 	purego.RegisterLibFunc(&setFlags, cg, "CGEventSetFlags")
+	purego.RegisterLibFunc(&setInt, cg, "CGEventSetIntegerValueField")
 
 	const title = "nsgo-context-menu-key"
-	var log []string // only the app's goroutine writes it, and the main one reads it between Syncs
-	add := func(format string, args ...any) { log = append(log, fmt.Sprintf(format, args...)) }
+	var logMu sync.Mutex
+	var log []string
+	add := func(format string, args ...any) {
+		logMu.Lock()
+		log = append(log, fmt.Sprintf(format, args...))
+		logMu.Unlock()
+	}
+	clearLog := func() {
+		logMu.Lock()
+		log = nil
+		logMu.Unlock()
+	}
+	joinedLog := func() string {
+		logMu.Lock()
+		defer logMu.Unlock()
+		return strings.Join(log, " ")
+	}
 	var plain, button, hears, field, lines, own core.Ref
 	var scope *core.Scope
 	var bound *core.Signal[bool]
@@ -112,38 +131,181 @@ func TestContextMenuKey(t *testing.T) {
 			}
 			return fmt.Errorf("%s did not happen within 5s", what)
 		}
-		press := func(code uint16, flags uint, repeats int) {
-			main(func() {
-				for i := range repeats + 1 {
-					for _, down := range []bool{true, false} {
-						if !down && i < repeats {
-							continue
-						}
-						e := cgEvent(0, code, down)
-						setFlags(e, uint64(flags))
-						if i > 0 && down {
-							var setInt func(event objc.ID, field uint32, v int64)
-							purego.RegisterLibFunc(&setInt, cg, "CGEventSetIntegerValueField")
-							setInt(e, 8, 1) // kCGKeyboardEventAutorepeat
-						}
-						nsApp().Send(sel("postEvent:atStart:"), objc.ID(apple.Class("NSEvent")).Send(sel("eventWithCGEvent:"), e), false)
-						apple.Release(uintptr(e))
-					}
+		isKey := func() bool {
+			return objc.Send[bool](nsApp(), sel("isActive")) && live.owns(nsApp().Send(sel("keyWindow")))
+		}
+		activate := func() error {
+			return until("activation", func() bool {
+				if isKey() {
+					return true
 				}
+				activateApp()
+				live.window.Send(sel("makeKeyAndOrderFront:"), objc.ID(0))
+				return isKey()
 			})
 		}
-		focus := func(r *core.Ref) func() {
+		windowState := func() string {
+			var state string
+			main(func() {
+				app := nsApp()
+				keyWin := app.Send(sel("keyWindow"))
+				fr := live.firstResponder()
+				frClass := "<nil>"
+				if fr != 0 {
+					frClass = apple.GoString(fr.Send(sel("className")))
+				}
+				state = fmt.Sprintf("active=%v isKey=%v appKey==win:%v firstResponder=%s",
+					objc.Send[bool](app, sel("isActive")),
+					objc.Send[bool](live.window, sel("isKeyWindow")),
+					keyWin == live.window, frClass)
+			})
+			return state
+		}
+		// A CGEvent-backed NSEvent carries no windowNumber, so AppKit drops it
+		// when another process in the same desktop session steals activation
+		// before NSApplication dequeues the keyDown (#7709). Track our posted
+		// keyDown and a trailing ApplicationDefined marker through a local
+		// monitor so press can re-activate and retry only when AppKit actually
+		// saw the window inactive at delivery time.
+		const markerSubtype = int16(0x4e53)
+		var (
+			pending      bool
+			pendingCode  uint16
+			sawFirstDown bool
+			firstDownKey bool
+			markerSeq    int
+			markerWait   chan struct{}
+		)
+		installMonitor := func() func() {
+			const (
+				typeKeyDown    = 10
+				typeAppDefined = 15
+				maskKeyDown    = 1 << typeKeyDown
+				maskAppDefined = 1 << typeAppDefined
+			)
+			var mon objc.ID
+			main(func() {
+				h := objcblock.New(func(_ objc.Block, event objc.ID) objc.ID {
+					switch objc.Send[uint](event, sel("type")) {
+					case typeKeyDown:
+						if pending && !sawFirstDown &&
+							objc.Send[uint16](event, sel("keyCode")) == pendingCode &&
+							!objc.Send[bool](event, sel("isARepeat")) {
+							sawFirstDown = true
+							firstDownKey = isKey()
+						}
+					case typeAppDefined:
+						if markerWait != nil &&
+							objc.Send[int16](event, sel("subtype")) == markerSubtype &&
+							objc.Send[int](event, sel("data1")) == markerSeq {
+							close(markerWait)
+							markerWait = nil
+							return 0
+						}
+					}
+					return event
+				})
+				nsEvent := objc.ID(apple.Class("NSEvent"))
+				mon = nsEvent.Send(sel("addLocalMonitorForEventsMatchingMask:handler:"), uint64(maskKeyDown|maskAppDefined), h).Send(sel("retain"))
+				h.Release()
+			})
 			return func() {
+				main(func() {
+					if mon != 0 {
+						objc.ID(apple.Class("NSEvent")).Send(sel("removeMonitor:"), mon)
+						mon.Send(selRelease)
+						mon = 0
+					}
+				})
+			}
+		}
+		press := func(code uint16, flags uint, repeats int) error {
+			const typeAppDefined = 15
+			deadline := time.Now().Add(10 * time.Second)
+			for {
+				if err := activate(); err != nil {
+					return err
+				}
+				var (
+					posted  bool
+					markerC chan struct{}
+				)
+				main(func() {
+					if !isKey() {
+						return
+					}
+					pending = true
+					pendingCode = code
+					sawFirstDown = false
+					firstDownKey = false
+					markerSeq++
+					markerC = make(chan struct{})
+					markerWait = markerC
+					for i := range repeats + 1 {
+						for _, down := range []bool{true, false} {
+							if !down && i < repeats {
+								continue
+							}
+							e := cgEvent(0, code, down)
+							setFlags(e, uint64(flags))
+							if i > 0 && down {
+								setInt(e, 8, 1) // kCGKeyboardEventAutorepeat
+							}
+							nsApp().Send(sel("postEvent:atStart:"), objc.ID(apple.Class("NSEvent")).Send(sel("eventWithCGEvent:"), e), false)
+							apple.Release(uintptr(e))
+						}
+					}
+					marker := objc.ID(apple.Class("NSEvent")).Send(
+						sel("otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:"),
+						uint(typeAppDefined), apple.CGPoint{}, uint(0), float64(0),
+						objc.Send[int](live.window, sel("windowNumber")), objc.ID(0),
+						markerSubtype, markerSeq, 0)
+					nsApp().Send(sel("postEvent:atStart:"), marker, false)
+					posted = true
+				})
+				if !posted {
+					if time.Now().After(deadline) {
+						return fmt.Errorf("window lost key status before posting key %d (%s)", code, windowState())
+					}
+					time.Sleep(20 * time.Millisecond)
+					continue
+				}
+				select {
+				case <-markerC:
+				case <-time.After(5 * time.Second):
+					main(func() {
+						pending = false
+						markerWait = nil
+					})
+					return fmt.Errorf("AppKit did not drain key %d within 5s (%s)", code, windowState())
+				}
+				var dropped bool
+				main(func() {
+					pending = false
+					live.engine.Sync()
+					dropped = sawFirstDown && !firstDownKey && joinedLog() == ""
+				})
+				if !dropped {
+					return nil
+				}
+				if time.Now().After(deadline) {
+					return fmt.Errorf("window lost key status while delivering key %d (%s)", code, windowState())
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+		}
+		focus := func(r *core.Ref) func() error {
+			return func() error {
 				var before objc.ID
 				main(func() { before = live.firstResponder() })
 				scope.Post(r.Focus)
-				until("the focus moving", func() bool { return live.firstResponder() != before })
+				return until("the focus moving", func() bool { return live.firstResponder() != before })
 			}
 		}
 		// showMenu asks a view, or a node of the canvas, for its menu as VoiceOver does, and notes in refused one that does not offer it.
 		var refused string
-		showMenu := func(id string, refused *string) func() {
-			return func() {
+		showMenu := func(id string, refused *string) func() error {
+			return func() error {
 				main(func() {
 					var e objc.ID
 					for _, v := range live.views {
@@ -163,9 +325,10 @@ func TestContextMenuKey(t *testing.T) {
 						*refused = id
 					}
 				})
+				return nil
 			}
 		}
-		menuKey := func() { press(36, flagControl, 0) }
+		menuKey := func() error { return press(36, flagControl, 0) }
 		check := func() error {
 			if err := until("the window", func() bool {
 				for s := range surfaces {
@@ -177,22 +340,20 @@ func TestContextMenuKey(t *testing.T) {
 			}); err != nil {
 				return err
 			}
-			if err := until("activation", func() bool {
-				activateApp()
-				live.window.Send(sel("makeKeyAndOrderFront:"), objc.ID(0))
-				return objc.Send[bool](nsApp(), sel("isActive")) && objc.Send[bool](live.window, sel("isKeyWindow"))
-			}); err != nil {
+			if err := activate(); err != nil {
 				return errNoSession{err}
 			}
+			removeMonitor := installMonitor()
+			defer removeMonitor()
 			for _, s := range []struct {
 				name string
-				do   func()
+				do   func() error
 				want string
 			}{
 				{"focus a plain view", focus(&plain), ""},
 				{"Control+Return", menuKey, "outer 1,29 key true"},
-				{"Control+Return held", func() { press(36, flagControl, 3) }, "outer 1,29 key true"},
-				{"Return alone", func() { press(36, 0, 0) }, ""},
+				{"Control+Return held", func() error { return press(36, flagControl, 3) }, "outer 1,29 key true"},
+				{"Return alone", func() error { return press(36, 0, 0) }, ""},
 				{"focus a button", focus(&button), ""},
 				{"Control+Return on it", menuKey, "press"},
 				{"focus a view that takes Return", focus(&hears), ""},
@@ -203,27 +364,29 @@ func TestContextMenuKey(t *testing.T) {
 				{"Control+Return in that", menuKey, "lines key true ctrl true"},
 				{"focus a view with a drawn menu", focus(&own), "own focus"},
 				{"Control+Return opens it", menuKey, "own blur"},
-				{"Escape", func() { press(53, 0, 0) }, "own focus"},
+				{"Escape", func() error { return press(53, 0, 0) }, "own focus"},
 				{"Control+Return again", menuKey, "own blur"},
-				{"Return on the first item", func() { press(36, 0, 0) }, "one own focus"},
+				{"Return on the first item", func() error { return press(36, 0, 0) }, "one own focus"},
 				{"focus the plain view again", focus(&plain), "own blur"},
 				{"AXShowMenu on an unfocused text", showMenu("text", &refused), "outer 1,179 key true"},
 				{"AXShowMenu on a button", showMenu("button", &refused), "outer 1,59 key true"},
 				{"AXShowMenu on a canvas's node", showMenu("bar", &refused), "outer 41,199 key true"},
-				{"bind Control+Return", func() { scope.Post(func() { bound.Set(true) }) }, ""},
+				{"bind Control+Return", func() error { scope.Post(func() { bound.Set(true) }); return nil }, ""},
 				{"Control+Return bound", menuKey, "binding"},
 			} {
-				main(func() { log = nil })
-				s.do()
+				clearLog()
+				if err := s.do(); err != nil {
+					return fmt.Errorf("%s: %w", s.name, err)
+				}
 				var got string
-				until(s.name, func() bool { live.engine.Sync(); got = strings.Join(log, " "); return got == s.want })
+				until(s.name, func() bool { live.engine.Sync(); got = joinedLog(); return got == s.want })
 				time.Sleep(200 * time.Millisecond) // for anything beyond it
-				main(func() { live.engine.Sync(); got = strings.Join(log, " ") })
+				main(func() { live.engine.Sync(); got = joinedLog() })
 				if refused != "" {
 					return fmt.Errorf("%s offers no menu", refused)
 				}
 				if got != s.want {
-					return fmt.Errorf("%s: heard %q, want %q", s.name, got, s.want)
+					return fmt.Errorf("%s: heard %q, want %q (%s)", s.name, got, s.want, windowState())
 				}
 			}
 			return nil

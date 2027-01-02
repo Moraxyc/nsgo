@@ -4,8 +4,10 @@ package linux
 
 import (
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -17,8 +19,11 @@ import (
 )
 
 // fakeSecretPortal serves the Secret portal on the private bus from a thread and a main context of its own. It answers each request delay after it came, with secret, or never when delay is negative.
-func fakeSecretPortal(t *testing.T, secret string, delay *atomic.Int64) {
+// The returned function makes subsequent calls fail with a D-Bus error.
+func fakeSecretPortal(t *testing.T, secret string, delay *atomic.Int64) func(name, detail string) {
 	t.Helper()
+	type failure struct{ name, detail string }
+	var reject atomic.Pointer[failure]
 	var (
 		message     func(uintptr) uintptr
 		fdList      func(uintptr) uintptr
@@ -46,6 +51,10 @@ func fakeSecretPortal(t *testing.T, secret string, delay *atomic.Int64) {
 			defer closeTrayConnection(bus)
 			info := gDBusNodeInfoNewForXML(cstr(xml), nil)
 			vtable := &gDBusInterfaceVTable{MethodCall: purego.NewCallback(func(conn, sender, path, iface, method, params, invocation, data uintptr) {
+				if err := reject.Load(); err != nil {
+					gDBusMethodInvocationReturnDBusError(invocation, cstr(err.name), cstr(err.detail))
+					return
+				}
 				handle, options := gVariantGetChildValue(params, 0), gVariantGetChildValue(params, 1)
 				fd := fdAt(fdList(message(invocation)), handleValue(handle), nil)
 				client := goString(sender)
@@ -81,6 +90,50 @@ func fakeSecretPortal(t *testing.T, secret string, delay *atomic.Int64) {
 		<-stopped
 	})
 	<-owned
+	return func(name, detail string) { reject.Store(&failure{name, detail}) }
+}
+
+// A desktop may run a portal without the Secret interface. With no keyring
+// either, apps must be able to distinguish this from a refusal or a timeout.
+func TestPortalSecretUnavailable(t *testing.T) {
+	if !onPrivateBus(t, "XDG_CONFIG_HOME="+t.TempDir()) {
+		return
+	}
+	if err := openLibs(); err != nil {
+		t.Skip(err)
+	}
+	bindPortalSecret()
+	root := core.NewRoot(core.RootOptions{Secrets: secretStore{}})
+	defer root.Dispose()
+	s := root.Secrets()
+	check := func(t *testing.T, wantUnavailable bool) {
+		t.Helper()
+		_, _, get := s.Get("account")
+		for op, err := range map[string]error{"Get": get, "Set": s.Set("account", "value"), "Delete": s.Delete("account")} {
+			if err == nil || errors.Is(err, core.ErrSecretsUnavailable) != wantUnavailable {
+				t.Errorf("%s returned %v, want unavailable=%t", op, err, wantUnavailable)
+			} else if !wantUnavailable && !strings.Contains(err.Error(), "test refusal") {
+				t.Errorf("%s lost the portal error: %v", op, err)
+			}
+		}
+	}
+	// No service owns the portal name on this bus yet.
+	t.Run("ServiceUnknown", func(t *testing.T) { check(t, true) })
+	reject := fakeSecretPortal(t, "", new(atomic.Int64))
+	const prefix = "org.freedesktop.DBus.Error."
+	for _, name := range []string{"UnknownMethod", "UnknownInterface", "UnknownObject", "NameHasNoOwner"} {
+		t.Run(name, func(t *testing.T) {
+			reject(prefix+name, "no Secret interface")
+			check(t, true)
+		})
+	}
+	for _, name := range []string{"AccessDenied", "NoReply"} {
+		t.Run(name, func(t *testing.T) {
+			// The detail may quote a different error name.
+			reject(prefix+name, "test refusal: "+prefix+"UnknownMethod")
+			check(t, false)
+		})
+	}
 }
 
 // TestPortalSecretLeavesTheGTKLoopToItsThread asks the Secret portal from a goroutine while an app's loop runs. The wait must dispatch nothing of GTK's, hear an answer that comes late although nothing else wakes the loop, and give up in time when none comes.

@@ -58,6 +58,7 @@ const fingers = (list) =>
 Component({
   options: { addGlobalClass: false },
   properties: { node: Object },
+  data: { roVal: null },
   observers: {
     'node.ka': function (ka) {
       this.keyframes(ka)
@@ -71,6 +72,9 @@ Component({
     'node.vc': function (vc) {
       if (this.pixelReady) this.videoCommand(vc)
     },
+    'node.v, node.fd.ro, node.fd.ml, node.id': function () {
+      this.syncReadonly(this.data.node)
+    },
   },
   lifetimes: {
     ready() {
@@ -78,11 +82,13 @@ Component({
       this.bindPixels()
       this.bindCanvas()
       const n = this.data.node
+      this.syncReadonly(n)
       if (n && n.vc) this.videoCommand(n.vc)
     },
     detached() {
       this.isDetached = true
       this.pixelReady = false
+      this.roRevertSeq = (this.roRevertSeq || 0) + 1
       this.unbindPixels()
       this.unbindCanvas()
       this.running = null
@@ -237,10 +243,55 @@ Component({
     onRefresh() {
       this.send('refresh', this.id())
     },
-    // A read-only field is an enabled input, so it focuses, selects and copies, and bindinput returns the value Go holds, which WeChat puts back in the input in place of the edit (a textarea ignores the return, so the template disables a read-only one instead). Go hears no input, and a confirm carries the held value.
+    syncReadonly(n) {
+      const id = n ? n.id : null
+      const v = n && n.v != null ? n.v : ''
+      const ro = !!(n && n.fd && n.fd.ro)
+      const ml = !!(n && n.fd && n.fd.ml)
+      const prev = this.roState
+      this.roState = { id, v, ro, ml }
+      if (prev && (prev.id !== id || prev.v !== v || prev.ro !== ro || prev.ml !== ml)) {
+        this.clearReadonlyRevert()
+      }
+    },
+    clearReadonlyRevert() {
+      this.roRevertSeq = (this.roRevertSeq || 0) + 1
+      if (this.data && this.data.roVal != null) {
+        this.setData({ roVal: null })
+      }
+    },
+    // WeChat, QQ and Douyin ignore bindinput's return value on <textarea>, and
+    // calling setData with the same held value is skipped by template diffing
+    // while the native widget holds the attempted text. Setting roVal to the
+    // attempted text first aligns the diff without flashing empty, then
+    // clearing roVal in the setData callback restores node.v.
+    revertReadonly(e, held) {
+      const attempted = e && e.detail && typeof e.detail.value === 'string' ? e.detail.value : null
+      if (attempted === null || attempted === held) {
+        if (this.data && this.data.roVal != null) this.clearReadonlyRevert()
+        return
+      }
+      const seq = (this.roRevertSeq = (this.roRevertSeq || 0) + 1)
+      const id = this.id()
+      this.setData({ roVal: attempted }, () => {
+        if (this.isDetached || this.roRevertSeq !== seq) return
+        const cur = this.data.node
+        if (!cur || cur.id !== id) return
+        this.setData({ roVal: null })
+      })
+    },
+    // A read-only field stays enabled so it focuses, selects and copies.
+    // Single-line <input> restores the held value synchronously via bindinput's
+    // return value; multiline <textarea> ignores that return and reverts
+    // through roVal setData. Go hears no input, and a confirm carries the held
+    // value.
     onInput(e) {
       const node = this.data.node
-      if (node && node.fd && node.fd.ro) return node.v || ''
+      if (node && node.fd && node.fd.ro) {
+        const held = node.v || ''
+        if (node.fd.ml) this.revertReadonly(e, held)
+        return held
+      }
       this.send('input', this.id(), e.detail.value)
     },
     onConfirm(e) {
@@ -250,7 +301,9 @@ Component({
     onFocus() {
       this.send('focus', this.id())
     },
-    onBlur() {
+    onBlur(e) {
+      const node = this.data.node
+      if (node && node.fd && node.fd.ro && node.fd.ml) this.revertReadonly(e, node.v || '')
       this.send('blur', this.id())
     },
     onKeyboard(e) {

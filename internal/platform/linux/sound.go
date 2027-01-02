@@ -642,6 +642,10 @@ func (m *soundMixer) run() {
 		m.teardown()
 		return
 	}
+	if m.isClosed() {
+		m.teardown()
+		return
+	}
 
 	m.busy.enter()
 	m.tickOnThread(time.Now())
@@ -689,6 +693,9 @@ func (m *soundMixer) run() {
 }
 
 func (m *soundMixer) isClosed() bool {
+	if m == nil {
+		return true
+	}
 	m.mu.Lock()
 	closed := m.closed
 	m.mu.Unlock()
@@ -720,7 +727,7 @@ func (m *soundMixer) drainCommands() bool {
 
 		m.busy.enter()
 		fn()
-		m.updateSnapshotsOnThread(time.Now())
+		m.updateSnapshotsOnThread()
 		m.busy.leave()
 		m.queuedCount.Add(-1)
 		if m.broken.Load() {
@@ -832,7 +839,7 @@ func (m *soundMixer) hasWork() bool {
 	return m.activeCount.Load() > 0 || m.queuedCount.Load() > 0
 }
 
-func (m *soundMixer) updateSnapshotsOnThread(now time.Time) {
+func (m *soundMixer) updateSnapshotsOnThread() {
 	if !m.isPlaying.Load() && m.playingOnThread() {
 		m.isPlaying.Store(true)
 	}
@@ -844,9 +851,10 @@ func (m *soundMixer) updateSnapshotsOnThread(now time.Time) {
 			}
 		}
 		if running := gstElementRunningTime(m.pipeline); running != math.MaxUint64 {
+			at := time.Now()
 			m.clockMu.Lock()
 			m.clockRun = running
-			m.clockAt = now
+			m.clockAt = at
 			m.clockMu.Unlock()
 		}
 	}
@@ -868,7 +876,7 @@ func (m *soundMixer) tickOnThread(now time.Time) {
 	m.sweepOnThread(now, 0)
 	m.startPendingOnThread()
 	m.feedOnThread(now)
-	m.updateSnapshotsOnThread(now)
+	m.updateSnapshotsOnThread()
 }
 
 func (m *soundMixer) setEnded(fn func(uint32, uint32)) {

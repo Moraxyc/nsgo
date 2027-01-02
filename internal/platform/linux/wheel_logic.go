@@ -72,6 +72,14 @@ func wheelPhase(touchpad, began bool) driver.GesturePhase {
 	return driver.GestureChanged
 }
 
+// ctrlWheelPinches reports whether a Ctrl+scroll event should be synthesized
+// into a pinch gesture. Only continuous touchpad surface-point deltas are
+// treated as emulated pinch gestures; discrete mouse wheel notches go to
+// wheelZoom or OnWheel with their full notch delta.
+func ctrlWheelPinches(units bool) bool {
+	return !units
+}
+
 // wheelContentDelta converts GTK scroll deltas (positive down and right) into
 // WheelEvent.Delta (how far content moves, positive down and right).
 func wheelContentDelta(dx, dy float64, units bool) driver.Point {

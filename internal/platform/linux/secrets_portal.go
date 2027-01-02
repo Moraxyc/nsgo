@@ -144,7 +144,7 @@ func portalSecretKeyOn(context, bus uintptr, appID string) ([]byte, error) {
 	if gerr != 0 {
 		gDBusConnectionSignalUnsubscribe(bus, sub)
 		defer gErrorFree(gerr)
-		return nil, fmt.Errorf("secret portal: RetrieveSecret: %s", goString((*gError)(cPointer(gerr)).message))
+		return nil, portalSecretCallError(gerr)
 	}
 	if reply == 0 {
 		gDBusConnectionSignalUnsubscribe(bus, sub)
@@ -194,6 +194,22 @@ func portalSecretKeyOn(context, bus uintptr, appID string) ([]byte, error) {
 	return sum[:], nil
 }
 
+// A running portal can lack the Secret interface. Only the remote error
+// name establishes that it is missing, even if a denial quotes that name.
+func portalSecretCallError(gerr uintptr) error {
+	name := gDBusErrorGetRemoteError(gerr)
+	defer gFree(name)
+	switch goString(name) {
+	case "org.freedesktop.DBus.Error.ServiceUnknown",
+		"org.freedesktop.DBus.Error.NameHasNoOwner",
+		"org.freedesktop.DBus.Error.UnknownObject",
+		"org.freedesktop.DBus.Error.UnknownInterface",
+		"org.freedesktop.DBus.Error.UnknownMethod":
+		return fmt.Errorf("secret portal: RetrieveSecret: %s: %w", gErrorMessage(gerr), driver.ErrNoSecretStore)
+	}
+	return fmt.Errorf("secret portal: RetrieveSecret: %s", gErrorMessage(gerr))
+}
+
 // portalSecretResponseCB listens for the Request::Response of a RetrieveSecret
 // call and records its response code in the portalSecretAnswer data names.
 var portalSecretResponseCB = sync.OnceValue(func() uintptr {
@@ -221,12 +237,15 @@ var (
 	portalSecretID       atomic.Uintptr
 	portalSecretTimeout  = 2 * time.Minute
 	bindPortalSecretOnce sync.Once
+
+	gDBusErrorGetRemoteError func(err uintptr) uintptr
 )
 
 func bindPortalSecret() {
 	bindPortalSecretOnce.Do(func() {
 		bindShare()
 		bindSecrets()
+		purego.RegisterLibFunc(&gDBusErrorGetRemoteError, gioLib, "g_dbus_error_get_remote_error")
 	})
 }
 

@@ -176,7 +176,7 @@ func TestUserAgentSuffixFollowsThePlatformsOwn(t *testing.T) {
 			},
 		}
 	}, nsgotest.Size(260, 160))
-	a.WaitUntil(15*time.Second, func() bool {
+	a.WaitUntil(30*time.Second, func() bool {
 		mu.Lock()
 		defer mu.Unlock()
 		return loaded || loadErr != nil

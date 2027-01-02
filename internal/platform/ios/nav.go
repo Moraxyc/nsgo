@@ -1424,7 +1424,7 @@ func (s *surface) setRunItems(v *view, animated bool) {
 			continue
 		}
 		s.headerMoved(h)
-		fill := it.Fill && !classicTabBar()
+		fill := it.Fill && !onTV() && !classicTabBar()
 		if n := len(want); n > 0 && !fill && !want[n-1].fill {
 			want[n-1].views = append(want[n-1].views, it.View)
 			continue

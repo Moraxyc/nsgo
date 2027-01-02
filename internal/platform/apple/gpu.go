@@ -2045,7 +2045,7 @@ func (r *gpuRender) run(frame driver.GPUFrame) {
 			f.sampleBuf = r.acquireSampleBuffer(timedCount * mtlTimestampSamplesPerPass)
 		}
 	}
-	f.compilePipelines(frame.Ops)
+	f.compilePipelines(frame.Ops, frame.Passes)
 	for i := range frame.Ops {
 		r.op(f, &frame.Ops[i])
 	}
