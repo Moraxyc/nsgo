@@ -22,6 +22,9 @@ type PixelGrid struct {
 
 // Render implements core.Node.
 func (g PixelGrid) Render(cx *core.Scope) core.Node {
+	if cx.Env().Idiom() == core.IdiomPhone {
+		return core.View{TestID: g.TestID, Style: g.Style, Children: g.Children}
+	}
 	colors := ui.ColorsOf(cx)
 	draw := func(d *core.Drawing, size core.Size) {
 		w, h := float64(size.Width), float64(size.Height)

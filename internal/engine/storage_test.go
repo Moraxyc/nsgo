@@ -1507,3 +1507,131 @@ func TestFileStorageCloseStopsWatcherCleanly(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestFileStorageCloseLeavesNothingTouchingDir(t *testing.T) {
+	t.Run("remove_immediately_after_torn_log_write_and_close", func(t *testing.T) {
+		whole := `["set","a","3"]` + "\n" + `["clear"]` + "\n" + `["set","c","4"]` + "\n"
+		for i := range 50 {
+			dir := filepath.Join(t.TempDir(), fmt.Sprintf("iter-%d", i))
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			path, logPath := filepath.Join(dir, "storage.json"), filepath.Join(dir, "storage.log")
+			if err := os.WriteFile(path, []byte(`{"a":"1","b":"2"}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(logPath, []byte(whole+`["set","d","5`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			f := &fileStorage{path: path}
+			root := core.NewRoot(core.RootOptions{Post: func(func()) {}, Storage: NewStorage(f)})
+			s := root.Storage()
+			if keys := s.Keys(); !slices.Equal(keys, []string{"c"}) {
+				root.Dispose()
+				f.Close()
+				t.Fatalf("iter %d: keys = %v, want [c]", i, keys)
+			}
+			if err := s.SetItem("e", "6"); err != nil {
+				root.Dispose()
+				f.Close()
+				t.Fatalf("iter %d: SetItem: %v", i, err)
+			}
+			root.Dispose()
+			f.Close()
+
+			if err := os.RemoveAll(dir); err != nil {
+				t.Fatalf("iter %d: RemoveAll after Close: %v", i, err)
+			}
+			if _, err := os.Stat(dir); !os.IsNotExist(err) {
+				t.Fatalf("iter %d: directory reappeared after RemoveAll: %v", i, err)
+			}
+		}
+	})
+
+	t.Run("remove_immediately_after_external_change_and_close", func(t *testing.T) {
+		for i := range 50 {
+			dir := filepath.Join(t.TempDir(), fmt.Sprintf("ext-%d", i))
+			path := filepath.Join(dir, "storage.json")
+			f := &fileStorage{path: path}
+			root := core.NewRoot(core.RootOptions{Post: func(func()) {}, Storage: NewStorage(f)})
+			s := root.Storage()
+			if err := s.SetItem("a", "1"); err != nil {
+				root.Dispose()
+				f.Close()
+				t.Fatalf("iter %d: initial SetItem: %v", i, err)
+			}
+			// Simulate another process updating disk right before a local write
+			// so both the watcher and WriteErr's mismatch path notify Store.
+			other := &fileStorage{path: path}
+			if err := other.WriteErr(driver.StorageChange{Op: driver.StorageSet, Key: "b", Value: "2"}); err != nil {
+				other.Close()
+				root.Dispose()
+				f.Close()
+				t.Fatalf("iter %d: external WriteErr: %v", i, err)
+			}
+			other.Close()
+			if err := s.SetItem("c", "3"); err != nil {
+				root.Dispose()
+				f.Close()
+				t.Fatalf("iter %d: second SetItem: %v", i, err)
+			}
+			root.Dispose()
+			f.Close()
+
+			if err := os.RemoveAll(dir); err != nil {
+				t.Fatalf("iter %d: RemoveAll after Close: %v", i, err)
+			}
+			if _, err := os.Stat(dir); !os.IsNotExist(err) {
+				t.Fatalf("iter %d: directory reappeared after RemoveAll: %v", i, err)
+			}
+		}
+	})
+
+	t.Run("closed_backend_does_not_touch_dir", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "storage.json")
+		f := &fileStorage{path: path}
+		root := core.NewRoot(core.RootOptions{Post: func(func()) {}, Storage: NewStorage(f)})
+		s := root.Storage()
+		if err := s.SetItem("a", "1"); err != nil {
+			t.Fatal(err)
+		}
+		root.Dispose()
+		f.Close()
+
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if _, err := f.Load(); err == nil {
+			t.Fatal("Load after Close returned nil error")
+		}
+		if _, _, err := f.Read("a"); err == nil {
+			t.Fatal("Read after Close returned nil error")
+		}
+		if err := f.WriteErr(driver.StorageChange{Op: driver.StorageSet, Key: "b", Value: "2"}); err == nil {
+			t.Fatal("WriteErr after Close returned nil error")
+		}
+		if err := f.compact(); err != nil {
+			t.Fatalf("compact after Close = %v, want nil", err)
+		}
+
+		left, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(left) != 0 {
+			var names []string
+			for _, e := range left {
+				names = append(names, e.Name())
+			}
+			t.Fatalf("closed fileStorage created files in dir: %v", names)
+		}
+	})
+}

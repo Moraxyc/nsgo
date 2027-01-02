@@ -71,7 +71,7 @@ nsgo.Run(App, nsgo.WindowTitleBar(core.TitleBarHidden, 40))
 desktop.OpenPanel(cx, desktop.PanelOptions{Width: 600, Height: 400, PointerEvents: desktop.WindowPointerPainted}, Pet)
 ```
 
-`Image.HitTestAlpha` lascia passare il puntatore attraverso i pixel trasparenti di un'immagine su macOS e Windows. Una finestra che non riceve il puntatore ha bisogno di un'altra via di ritorno, come una scorciatoia o un'icona nella barra di sistema.
+`HitTestAlpha` di una `Image` o di un `Video` senza controlli lascia passare il puntatore attraverso i pixel trasparenti e lo spazio attorno all'immagine adattata su macOS, Windows e Linux. Una finestra che non riceve il puntatore ha bisogno di un'altra via di ritorno, come una scorciatoia o un'icona nella barra di sistema.
 
 ## Restare fuori dalle catture dello schermo
 
@@ -149,7 +149,7 @@ warning := core.Text{ContentFunc: func() string {
 - `desktop.CursorPoint` legge la posizione del puntatore, anche fuori dall'app.
 - `desktop.IdleTime` dice da quanto l'utente non tocca tastiera o mouse; `desktop.WatchIdle` avvisa quando diventa inattivo e quando torna, come lo stato "assente" di un'app di chat.
 
-Nessuno dei due funziona nella maggior parte dei compositor Wayland, sui telefoni o sul web.
+Nessuno dei due funziona sui telefoni o sul web. Nella maggior parte dei compositor Wayland funziona solo `desktop.WatchIdle`: verifica `desktop.CanWatchIdle` e `desktop.CanReadIdleTime`.
 
 ## Schermo intero
 
@@ -158,3 +158,15 @@ Nessuno dei due funziona nella maggior parte dei compositor Wayland, sui telefon
 ## Schermi
 
 `cx.Env().Display()` descrive lo schermo della finestra e `cx.Env().Displays()` li elenca tutti, con frequenza di aggiornamento e supporto HDR.
+
+Una vista GPU può richiedere una superficie HDR con `gpu.ViewProps.ColorSpace`. In `gpu.ColorSpaceExtendedLinearSRGB`, 1.0 è il bianco SDR sulle piattaforme Apple, ma 80 nit su uno schermo Windows in modalità HDR. Moltiplica quindi per `SurfaceSDRWhiteScale` i colori lineari il cui 1.0 è il bianco SDR, come quelli di un'interfaccia:
+
+```go
+OnFrame: func(f *gpu.Frame) {
+	// The fragment shader multiplies its linear output by this uniform.
+	uniforms.SDRWhite = f.Device().SurfaceSDRWhiteScale()
+	draw(f, uniforms)
+},
+```
+
+Il valore segue la regolazione della luminosità SDR, l'attivazione dell'HDR e lo spostamento della finestra su un altro schermo. Una vista con `OnDemand` disegna allora un fotogramma; una che disegna senza `OnFrame` ridisegna in `OnSDRWhiteScaleChange`. Vale 1 in ogni altro spazio colore, compreso l'sRGB usato quando l'HDR non è disponibile (`Device.SurfaceColorSpace`).

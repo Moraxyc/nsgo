@@ -122,9 +122,11 @@ type View struct {
 	MenuItemStyle     core.Style
 	MenuItemStyleFunc func() core.Style
 	MenuItemLeading   func(cx *core.Scope, action Action) core.Node
-	// MouseReporting allows programs to capture the mouse when they request it; nil means true. Turning it off leaves selection and scrolling to the view. Shift also bypasses mouse capture unless MouseReportingBypass overrides it.
+	// MouseReporting allows programs to capture the mouse when they request it; nil means true. Turning it off leaves selection and scrolling to the view. MouseShiftCapture chooses what Shift does meanwhile.
 	MouseReporting func() bool
-	// MouseReportingBypass, when set, reports whether a mouse button event is handled by the terminal view or an enclosing menu instead of being reported to the program while mouse reporting is active. When nil, Shift bypasses mouse reporting.
+	// MouseShiftCapture chooses whether a program that captures the mouse also gets it with Shift held, and whether the program may change that: by default Shift selects text unless the program asks for it.
+	MouseShiftCapture MouseShiftCapture
+	// MouseReportingBypass, when set, reports whether a mouse button event is handled by the terminal view or an enclosing menu instead of being reported to the program while mouse reporting is active. When nil, MouseShiftCapture decides.
 	MouseReportingBypass func(core.MouseButtonEvent) bool
 	// MouseScrollMultiplier scales wheel reports and alternate-screen arrow keys, separately for touchpads and discrete wheels, and the scrollback lines a wheel's notch moves (Discrete). A touchpad scrolls the scrollback natively.
 	MouseScrollMultiplier MouseScrollMultiplier

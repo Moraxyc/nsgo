@@ -13,7 +13,6 @@ import (
 	"unicode"
 
 	"github.com/nsgo-dev/nsgo/cmd/nsgo/apk"
-	androidruntime "github.com/nsgo-dev/nsgo/internal/platform/android/runtime"
 )
 
 // nsgo build -embed packages the app for a host app of its own instead of
@@ -292,7 +291,7 @@ var iosLinked = []string{"UIKit", "Foundation", "CoreFoundation", "Security"}
 // buildAppleFramework writes <dir>/<module>.xcframework for sys (iOS: devices,
 // simulator and Mac Catalyst; tvOS: devices and simulator) with NSGo.h, and
 // <dir>/<name>Resources, the app's resources, which the host adds to its bundle
-// as a folder. Each platform is a static library, or with -dynamic a dynamic
+// as a folder; for iOS also the app's widgets (addEmbeddedWidgets). Each platform is a static library, or with -dynamic a dynamic
 // framework the host embeds: Apple mobile platforms forbid Go's c-shared, so
 // the static library is linked into one, which exports only NSGoStart.
 func buildAppleFramework(ctx context.Context, p *project, sys *appleOS, dir string) error {
@@ -424,6 +423,11 @@ func buildAppleFramework(ctx context.Context, p *project, sys *appleOS, dir stri
 	if err := copyResources(p, resources); err != nil {
 		return err
 	}
+	if sys == iOS {
+		if err := addEmbeddedWidgets(ctx, p, selected, dir, tmp); err != nil {
+			return err
+		}
+	}
 	return addAppleEmbeddedLibraries(ctx, p, sys, dir, tmp, minimum)
 }
 
@@ -534,7 +538,7 @@ func writeIOSFrameworkHeaders(root, module, header string) error {
 	return nil
 }
 
-// aarManifest is the library's manifest, which a host's build merges into its own: the runtime starts the app from the native library directory, so native libraries must be extracted, the provider of the files the app hands other apps is named after the host's package, the receiver of scheduled notifications' alarms hears the boot to set them again, and the device's libraries the app uses (androidLibraries) are declared without being required. An app that shows overlays over other apps (androidOverlay), background motion, dataSync, media playback or background refresh declares those services with their permissions, which no other library does, and an app with widgets their receivers (apk.AARWidgets).
+// aarManifest is the library's manifest, which a host's build merges into its own: the runtime starts the app from the native library directory, so native libraries must be extracted, the provider of the files the app hands other apps is named after the host's package, the receiver of scheduled notifications' alarms hears the boot to set them again, and the device's libraries the app uses (androidLibraries) are declared without being required. An app that shows overlays over other apps (androidOverlay), background motion, dataSync, media playback or background refresh declares those services with their permissions, which no other library does, and an app with widgets their receivers (apk.AARWidgets) and the background refresh service, which runs their buttons' presses.
 func aarManifest(overlay bool, libraries []string, backgroundMotion, dataSync, mediaPlayback, backgroundRefresh, backgroundProcessing, push bool, fcm apk.FCM, widgetReceivers string) string {
 	perms, services, queries := "", "", ""
 	hasFGS := false
@@ -631,7 +635,7 @@ func aarManifest(overlay bool, libraries []string, backgroundMotion, dataSync, m
         <meta-data android:name="` + apk.FCMVAPIDMeta + `" android:value="` + html.EscapeString(fcm.VAPID) + `" />
         <meta-data android:name="` + apk.FCMEndpointMeta + `" android:value="` + html.EscapeString(fcm.Endpoint) + `" />`
 	}
-	if backgroundRefresh || backgroundProcessing || push {
+	if backgroundRefresh || backgroundProcessing || push || widgetReceivers != "" {
 		var meta strings.Builder
 		if backgroundRefresh {
 			meta.WriteString(`
@@ -644,6 +648,10 @@ func aarManifest(overlay bool, libraries []string, backgroundMotion, dataSync, m
 		if push {
 			meta.WriteString(`
             <meta-data android:name="dev.oneo.nsgo.background.push" android:value="true" />`)
+		}
+		if widgetReceivers != "" {
+			meta.WriteString(`
+            <meta-data android:name="dev.oneo.nsgo.background.widgets" android:value="true" />`)
 		}
 		services += `
         <service android:name="` + apk.BackgroundRefreshService + `" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE">` + meta.String() + `
@@ -714,13 +722,17 @@ func buildAndroidAAR(ctx context.Context, p *project, dir, goarch string) error 
 	if err != nil {
 		return err
 	}
+	rt, err := loadAndroidRuntime(ctx, p.Dir)
+	if err != nil {
+		return err
+	}
 	stage(ctx, "packaging the AAR")
 	f, err := os.Create(filepath.Join(dir, p.outputStem()+".aar"))
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	if err := writeAndroidAAR(f, p, androidruntime.ClassesJar, libraries, abi, app, ghostty); err != nil {
+	if err := writeAndroidAAR(f, p, rt.jar, libraries, abi, app, ghostty); err != nil {
 		return err
 	}
 	return p.writeGradleAssetPacks(dir)

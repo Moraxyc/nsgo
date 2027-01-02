@@ -35,16 +35,23 @@ func linuxOriginOf(exe, appImage, sandbox string) (in driver.UpdateOrigin, known
 		in.Kind, in.Path, in.Writable = driver.UpdateOriginAppImage, appImage, dirWritable(appImage)
 		return in, true
 	}
-	if in, ok := storeOriginOf(exe); ok {
-		return in, true
-	}
-	if before, rest, ok := strings.Cut(exe, "/Cellar/"); ok && strings.Contains(before, "linuxbrew") {
-		name, _, _ := strings.Cut(rest, "/")
-		in.Kind, in.Manager, in.Package = driver.UpdateOriginPackage, "Homebrew", name
-		in.Writable = dirWritable(exe)
+	if in, ok := ownedOriginOf(exe); ok {
 		return in, true
 	}
 	return in, false
+}
+
+// ownedOriginOf is the copy at path in the store of Nix or Guix (storeOriginOf) or in Homebrew's cellar, which holds what its formulae install, or ok false when path lies in none.
+func ownedOriginOf(path string) (in driver.UpdateOrigin, ok bool) {
+	if in, ok := storeOriginOf(path); ok {
+		return in, true
+	}
+	prefix, rest, ok := strings.Cut(path, "/Cellar/")
+	if !ok || prefix != "/opt/homebrew" && prefix != "/usr/local" && !strings.Contains(prefix, "linuxbrew") {
+		return in, false
+	}
+	name, _, _ := strings.Cut(rest, "/")
+	return driver.UpdateOrigin{Kind: driver.UpdateOriginPackage, Manager: "Homebrew", Package: name, Path: path, Writable: dirWritable(path)}, true
 }
 
 // storeOriginOf is the copy at path in the read-only store of Nix or Guix, or ok false when path lies in neither.

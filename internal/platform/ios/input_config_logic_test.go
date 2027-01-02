@@ -25,11 +25,19 @@ func TestInputConfigContentOnly(t *testing.T) {
 	if !inputConfigContentOnly(true, base, resized) {
 		t.Fatal("content-only change should short-circuit full configure")
 	}
+	editor := base
+	editor.ReportHistory = true
+	typed := editor
+	typed.HistoryActions = driver.EditUndo
+	if !inputConfigContentOnly(true, editor, typed) {
+		t.Fatal("updating document history must leave keyboard traits alone")
+	}
 
 	cases := []struct {
 		name   string
 		mutate func(*driver.InputConfig)
 	}{
+		{"history owner", func(c *driver.InputConfig) { c.ReportHistory = true }},
 		{"multiline", func(c *driver.InputConfig) { c.Multiline = true }},
 		{"readonly", func(c *driver.InputConfig) { c.Readonly = true }},
 		{"disabled", func(c *driver.InputConfig) { c.Disabled = true }},

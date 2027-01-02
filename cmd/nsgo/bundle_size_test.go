@@ -93,6 +93,16 @@ func TestListedPackagesCoreFeatures(t *testing.T) {
 	}
 }
 
+// TestListedPackagesCoreFeaturesAnimatedCursor keeps the decoders of animated images, which play its frames, in an app with a custom cursor that calls no DecodeImageFrames: without them (nsgo_noimageframes) an animated PNG cursor shows nothing.
+func TestListedPackagesCoreFeaturesAnimatedCursor(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{"main.go": "package main\nimport \"github.com/nsgo-dev/nsgo/core\"\nvar cursor core.CustomCursor\nvar _ = core.Style{CursorImage: &cursor}\n"})
+	pkgs := []licensePackage{{ImportPath: "example.com/app", Dir: dir, Imports: []string{nsgoModule + "/core"}, GoFiles: []string{"main.go"}}}
+	if got := listedPackagesCoreFeatures(pkgs, nil); !got.customCursor || !got.imageFrames {
+		t.Fatalf("an app with a custom cursor: customCursor %v, imageFrames %v, want both", got.customCursor, got.imageFrames)
+	}
+}
+
 // TestListedPackagesCoreFeaturesFormRow keeps CSS Grid in an app whose only grid is the one a ui.FormRow lays its Value out with.
 func TestListedPackagesCoreFeaturesFormRow(t *testing.T) {
 	dir := t.TempDir()

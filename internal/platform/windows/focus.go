@@ -16,7 +16,7 @@ func (w *window) focusedView() *view {
 	return w.controlFocus
 }
 
-// focusableView reports whether v is a keyboard stop: an enabled field or a stop view, in no disabled view, that shows within the newest modal or above it.
+// focusableView reports whether v is a keyboard stop: an enabled field, a live web view or a stop view, in no disabled view, that shows within the newest modal or above it.
 func (w *window) focusableView(v *view) bool { return w.focusableIn(v, w.focusScope()) }
 
 // focusableIn is focusableView for a focus scope the caller found once, as Tab does for every view.
@@ -26,6 +26,9 @@ func (w *window) focusableIn(v, scope *view) bool {
 	}
 	if v.field != nil {
 		return v.field.focusable()
+	}
+	if v.web != nil {
+		return v.web.focusable()
 	}
 	return v.viewProps().FocusStop(v.events)
 }
@@ -50,9 +53,11 @@ func reaches(scope, v *view) bool { return isAncestor(scope, v) || above(v, scop
 func (w *window) focusView(v *view) {
 	if v != nil && v.web != nil {
 		// An alert's field keeps the keyboard.
-		if !v.web.focused && w.alertField() == nil && w.reachableIn(v, w.focusScope()) {
+		if w.alertField() == nil && w.focusableView(v) && (!v.web.focused || w.focusDir != driver.NativeFocusProgrammatic) {
+			w.clearCanvasFocus()
 			w.setFocus(nil)
-			v.web.takeFocus()
+			w.revealView(v)
+			v.web.takeFocusWith(w.focusDir)
 		}
 		return
 	}
@@ -93,11 +98,17 @@ func (w *window) blurControl() {
 	}
 }
 
-// keyboardStop reports whether v is a keyboard stop whatever modal shows: in the window, not hidden, an enabled field or a stop view.
+// keyboardStop reports whether v is a keyboard stop whatever modal shows: in the window, not hidden, an enabled field, a live web view or a stop view.
 func (w *window) keyboardStop(v *view) bool { return w.focusableIn(v, w.view(w.root)) }
 
 // coverFocus takes the focus off a field or stop that is no longer a keyboard stop. One a modal covers is kept in covered to get it back as the modal goes. A batch runs it before its focus requests, so a modal that focuses its own stop as it comes still gives the focus back to the stop it covered.
 func (w *window) coverFocus() {
+	if wv := w.focusedWeb(); wv != nil && !w.focusableView(wv.v) {
+		wv.focusWindow()
+		if w.keyboardStop(wv.v) {
+			w.covered = append(w.covered, wv.v)
+		}
+	}
 	v := w.heldView()
 	if v == nil || w.focusableView(v) {
 		return
@@ -119,7 +130,7 @@ func (w *window) checkFocus() {
 	for n := len(w.covered); n > 0 && w.focusableIn(w.covered[n-1], scope); n-- {
 		v := w.covered[n-1]
 		w.covered = w.covered[:n-1]
-		if w.heldView() == nil {
+		if w.heldView() == nil && w.focusedWeb() == nil {
 			w.focusView(v)
 		}
 	}

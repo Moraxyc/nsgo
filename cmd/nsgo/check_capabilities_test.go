@@ -89,12 +89,10 @@ func testOnly() {
 	}
 	want := []string{
 		"main.go:core.WebView (webview): unsupported on tvos, watchos; partial on web",
-		"main.go:base.MenuButton (desktop_windows_and_menus): unsupported on tvos, watchos",
+		"main.go:base.MenuButton (desktop_windows_and_menus): unsupported on watchos; partial on tvos",
 		"main.go:ui.ShortcutInput (gestures_and_input): unsupported on watchos; partial on tvos",
 		"main.go:desktop.OpenWindow (desktop_windows_and_menus): unsupported on tvos, watchos, web",
 		"main.go:mobile.SavePhoto (files_clipboard_and_drag): unsupported on macos, tvos, watchos, web",
-		"main.go:core.AlertConfig.Input (system_services): unsupported on watchos",
-		"main.go:core.AlertConfig.Input (system_services): unsupported on watchos",
 		"main.go:core.Scope.SignInWithApple (system_services): unsupported on watchos, web",
 		"main.go:core.Ref.LockPointer (gestures_and_input): unsupported on tvos, watchos",
 		"main.go:core.Scope.RenderDrawing (canvas): unsupported on watchos", // wait: check canvas on watchos!
@@ -106,6 +104,35 @@ func testOnly() {
 	}
 	if findings[0].Line != 12 || findings[0].Column <= 1 {
 		t.Errorf("first finding position = %s:%d:%d, want line 12 col > 1", findings[0].File, findings[0].Line, findings[0].Column)
+	}
+
+	// AlertConfig.Input is supported on watchos, partial on mini programs, and unsupported on harmonyos.
+	alertDir := t.TempDir()
+	writeFiles(t, alertDir, map[string]string{
+		"go.mod": "module example.com/app\n\ngo 1.26\n",
+		"main.go": `package main
+
+import "github.com/nsgo-dev/nsgo/core"
+
+func ask() {
+	_ = core.AlertConfig{Input: &core.AlertInput{}}
+	cfg := core.AlertConfig{}
+	cfg.Input = &core.AlertInput{}
+}
+`,
+	})
+	alertTargets := capTargetsForTest(t, "watchos", "miniprogram_wechat", "harmonyos")
+	alertFindings := findPlatformCapabilityIssues(alertDir, alertTargets)
+	var gotAlert []string
+	for _, f := range alertFindings {
+		gotAlert = append(gotAlert, f.File+":"+f.message())
+	}
+	wantAlert := []string{
+		"main.go:core.AlertConfig.Input (system_services): unsupported on harmonyos; partial on miniprogram",
+		"main.go:core.AlertConfig.Input (system_services): unsupported on harmonyos; partial on miniprogram",
+	}
+	if !slices.Equal(gotAlert, wantAlert) {
+		t.Fatalf("alert findings =\n  %s\nwant\n  %s", strings.Join(gotAlert, "\n  "), strings.Join(wantAlert, "\n  "))
 	}
 }
 

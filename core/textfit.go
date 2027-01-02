@@ -65,14 +65,18 @@ func (t *Tree) fitAttachmentTexts(n *node) {
 					prepared = fs.fitted
 				}
 				box := tn.box
-				if fraction := tn.alignV.fraction(); fraction > 0 {
+				if fraction := tn.alignV.fraction(); fraction > 0 && !tn.writingMode.IsVertical() {
 					if height := tn.size(box.Size.Width).Height; height < box.Size.Height {
 						box.Origin.Y += fraction * (box.Size.Height - height)
 						box.Size.Height = height
 					}
 				}
 				if tn.noWrap {
-					box.Size.Width = max(box.Size.Width, ceil(prepared.Measure(Auto).Width, t.ratio))
+					if tn.writingMode.IsVertical() {
+						box.Size.Height = max(box.Size.Height, ceil(prepared.Measure(Auto).Height, t.ratio))
+					} else {
+						box.Size.Width = max(box.Size.Width, ceil(prepared.Measure(Auto).Width, t.ratio))
+					}
 				}
 				tn.pending = makeTextContent(text, prepared, box)
 			}

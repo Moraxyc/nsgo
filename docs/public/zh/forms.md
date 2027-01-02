@@ -30,6 +30,7 @@ ui.Input{
 - `MaxLength` 限制长度。
 - `OnKeyPress` 和 `OnPaste` 接收按键和粘贴；设 `PasteBehavior: core.PasteReport` 时可调用 `Ref.InsertText` 作为一次编辑替换选区或在光标处插入。
 - `OnContextMenu` 用自定义菜单替代系统的编辑菜单（`ContextMenuEvent.Anchor` 给出所选行或文本框的纵向范围，便于在文字旁而非遮挡文字处弹出菜单）；选区保持原生，`Ref.EditActions` 报告可执行的编辑动作并由 `Ref` 的 `Cut`、`Copy`、`Paste`、`SelectAll`、`Undo`、`Redo` 执行。位于 `ContextMenu` 触发器中的文本框会改为打开该菜单。
+- iOS 上的自定义编辑器可通过 `Input.IOS.HistoryActions` 返回可用的 `EditUndo` 和 `EditRedo` 标志，在 `OnEditAction` 中执行。历史为空时返回零，函数留空则沿用 UIKit 的撤销历史。
 - macOS 输入法显式回改时，`Composition.Replacement` 记录组字开始前原文中的 UTF-16 范围。富文本编辑器以隐藏输入框的局部文本为准。范围失效或组字结束时该字段为 nil。
 - `Suggest` 配合 `ui.SuggestList`，在 `@` 或其他触发字符后提供补全。
 

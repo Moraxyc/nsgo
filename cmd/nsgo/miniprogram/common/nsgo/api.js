@@ -92,6 +92,22 @@ function alipay(api, my) {
       fail: o.fail,
     })
   api.showModal = (o) => {
+    if (o.editable && typeof my.prompt === 'function') {
+      return call('prompt', {
+        title: o.title,
+        message: o.message || '',
+        placeholder: o.placeholderText || '',
+        okButtonText: o.confirmText,
+        cancelButtonText: o.cancelText,
+        success: (r) =>
+          o.success({
+            confirm: !!r.ok,
+            cancel: !r.ok,
+            content: typeof r.inputValue === 'string' ? r.inputValue : undefined,
+          }),
+        fail: o.fail,
+      })
+    }
     if (!o.showCancel) {
       return call('alert', {
         title: o.title,

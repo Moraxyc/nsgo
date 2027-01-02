@@ -109,6 +109,7 @@ type releaseStepCheckpoint struct {
 }
 
 type releasePublishOptions struct {
+	prepareReview           bool
 	store                   string
 	plan                    bool
 	jsonOut                 bool
@@ -147,6 +148,7 @@ func publishRelease(ctx context.Context, args []string) error {
 	fs.StringVar(&o.version, "version", "", "the release `version` string (default: nsgo.yaml's version)")
 	fs.StringVar(&o.appleFile, "apple-file", "", "signed App Store `.ipa` or `.pkg` file (default: built store package in dist/releases)")
 	fs.StringVar(&o.androidBundle, "android-bundle", "", "signed Google Play `.aab` file (default: built App Bundle in dist/releases)")
+	fs.BoolVar(&o.prepareReview, "prepare-review", false, "create an App Store version if missing and attach an already processed build without uploading, syncing listings or submitting")
 	fs.BoolVar(&o.submit, "submit", false, "submit the App Store version for App Review")
 	fs.StringVar(&o.track, "track", "", "the Google Play `track` (e.g. internal, production)")
 	fs.Func("rollout", "Google Play staged rollout `fraction`, strictly between 0 and 1 (e.g. 0.1)", func(s string) error {
@@ -365,6 +367,9 @@ func runPublishRelease(ctx context.Context, o releasePublishOptions, path string
 	wantAppStore := slices.Contains(stores, storeTargetAppStore)
 	wantPlay := slices.Contains(stores, storeTargetPlay)
 
+	if o.prepareReview && (!wantAppStore || wantPlay || listings != nil || appleFile == "") {
+		return errors.New("publish release: -prepare-review requires an Apple package, App Store only and no listings")
+	}
 	// Apply overrides to listings and run full offline validation across all selected stores first.
 	if listings != nil {
 		listings.Manifest.AppStore.Platform = applePlatform
@@ -892,6 +897,9 @@ func planAppStoreRelease(ctx context.Context, o releasePublishOptions, ac *apple
 		return err
 	}
 
+	if o.prepareReview && (ac.submit || ac.existingBuildID == "" || ac.existingBuildState != "VALID" || ac.renameVersionFrom != "") {
+		return errors.New("publish release: -prepare-review needs an existing VALID build, no conflicting draft and submission disabled")
+	}
 	// Step 2: Metadata & media.
 	metaStep := releaseStepPlan{
 		ID:    "appstore.metadata",
@@ -934,7 +942,7 @@ func planAppStoreRelease(ctx context.Context, o releasePublishOptions, ac *apple
 	if !ac.hasPackage {
 		attachStep.Action = actionSkip
 		attachStep.Summary = "no Apple store package to attach"
-	} else if ac.versionID == "" && ac.listings == nil && !ac.submit {
+	} else if ac.versionID == "" && ac.listings == nil && !ac.submit && !o.prepareReview {
 		attachStep.Action = actionSkip
 		attachStep.Summary = "no App Store version configured for attachment"
 	} else {
@@ -950,6 +958,9 @@ func planAppStoreRelease(ctx context.Context, o releasePublishOptions, ac *apple
 			attachStep.ResourceID = ac.attachedBuildID
 			attachStep.Summary = fmt.Sprintf("build %s already attached to version %s", ac.packageBuild.build, ac.version)
 		} else {
+			if o.prepareReview && (ac.attachedBuildID != "" || ac.attachedBuildVer != "") {
+				return errors.New("publish release: -prepare-review will not replace an attached build")
+			}
 			attachStep.Action = actionUpdate
 			attachStep.Summary = fmt.Sprintf("attach build %s to version %s", ac.packageBuild.build, ac.version)
 			attachStep.Diffs = []releaseFieldDiff{{
@@ -1475,7 +1486,13 @@ func applyAppStoreRelease(ctx context.Context, o releasePublishOptions, ac *appl
 			if ac.listings != nil {
 				copyText = ac.listings.Manifest.AppStore.Copyright
 			}
-			vid, err := ac.client.resolveOrCreateVersion(ctx, ac.appID, ac.platform, ac.version, copyText)
+			var vid string
+			var err error
+			if o.prepareReview {
+				vid, err = ac.client.createVersion(ctx, ac.appID, ac.platform, ac.version, "")
+			} else {
+				vid, err = ac.client.resolveOrCreateVersion(ctx, ac.appID, ac.platform, ac.version, copyText)
+			}
 			if err != nil {
 				return err
 			}

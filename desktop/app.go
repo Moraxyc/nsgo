@@ -169,9 +169,9 @@ func RequestQuit(cx *core.Scope) {
 // OnOpenFiles runs fn with the paths of files the system asks the app to
 // open: the file types nsgo.yaml's file_types declares, opened from the
 // Finder, the Dock or Open With, on Windows and Linux the files named
-// on the command line, and on iOS temporary copies imported through the
-// scene delegate. Move iOS imports into cx.DataDir() to preserve them. Files the
-// app launched to open wait for the first handler.
+// on the command line, and on iOS, Android and HarmonyOS temporary copies.
+// Move those into cx.DataDir() to preserve them. Files the app launched to
+// open wait for the first handler.
 func OnOpenFiles(cx *core.Scope, fn func(paths []string)) { cx.OnOpenFiles(fn) }
 
 // OnOpenLinks runs fn with links of the app's own URL schemes, which nsgo.yaml's url_schemes declares and the macOS, Windows and Linux packages register, that the system asks the app to open: clicked in a browser or another app, or opened with open, start or xdg-open. They reach the running app, on Windows and Linux through its one-instance claim, which brings its window to the front if it shows and does not run OnReopen; the link the app launched to open waits for the first handler. On Windows and Linux any link the app is started with arrives, as a development build registers no scheme, so check the scheme; on Windows a launch that names a link opens no files with it, as the shell does not escape a link's quotes. A link carries whatever the page that made it chose, so treat its contents as untrusted input and confirm with the user before acting on it.
@@ -282,7 +282,7 @@ func TrashFile(cx *core.Scope, path string, done func(trashedAt string, err erro
 // SetLaunchAtLogin has the system start the app as the user logs in, or no more. macOS takes only an app in a bundle, as nsgo build makes it: SMAppService registers it on macOS 13 and later, and a per-user LaunchAgent, which takes effect at the next login, on macOS 11 and 12. Windows uses the user's Run key, or StartupTask in an MSIX; Linux writes an XDG entry, uses Snap's declared autostart file, or requests Flatpak's Background portal. A portal may ask for consent, and Windows does not override a startup task disabled by the user or policy. A failure is logged.
 func SetLaunchAtLogin(cx *core.Scope, on bool) { cx.SetLaunchAtLogin(on) }
 
-// LaunchAtLogin calls done with whether the system starts the app at login: false where registration is unavailable, and on Windows while Startup apps or policy disables it. On Flatpak it reports only the last Background portal reply in this run, false before any reply: that portal has no read-only autostart query.
+// LaunchAtLogin calls done with whether the system starts the app at login: false where registration is unavailable, and on Windows while Startup apps or policy disables it. On Flatpak it reads the host's autostart entry where the app's permissions show it, such as --filesystem=xdg-config/autostart:ro; otherwise it reports only the last Background portal reply in this run, false before any reply, as that portal has no read-only autostart query.
 func LaunchAtLogin(cx *core.Scope, done func(on bool)) { cx.LaunchAtLogin(done) }
 
 // LaunchedAtLogin reports whether the system started this run as a login item, as a tray app reads it to open no window then. It is known when the app's function first runs and stays the same for the run, reopens included; a restart (Restart) reports false. macOS reads the launch Apple event, or the LaunchAgent's marker on macOS 11 and 12, and Windows and Linux the marker their login entries start the app with, or the StartupTask activation kind in an MSIX; phones and the web report false. Tests set it with nsgotest.Environment(core.Environment{LaunchedAtLogin: true}).

@@ -480,6 +480,10 @@ type Text struct {
 	// says: an ellipsis at the last line's end by default.
 	MaxLines      int
 	EllipsizeMode EllipsizeMode
+	// WritingMode sets how lines run and stack (horizontal by default, or
+	// WritingModeVerticalRL for top-to-bottom columns stacked right to left).
+	// It applies only to this Text and is not inherited by anything else.
+	WritingMode WritingMode
 	// NoFontScaling keeps the text's sizes whatever the user's text size
 	// setting; MaxFontSizeMultiplier, when 1 or more, caps the setting's
 	// multiplier for it.
@@ -693,11 +697,12 @@ type Input struct {
 	// is reported; PasteBehavior PasteReport keeps the text out. Images
 	// and files are never inserted, nor the text naming pasted files.
 	OnPaste func(PasteEvent)
-	// OnEditAction receives Cut, Copy or Select All chosen from the edit menu Ref.OpenEditMenu opened on the input; Paste runs OnPaste.
+	// OnEditAction receives Cut, Copy or Select All from Ref.OpenEditMenu
+	// and Undo or Redo from IOS.HistoryActions. Paste runs OnPaste.
 	OnEditAction func(EditAction)
 	// OnContextMenu, set, replaces the platform's context menu on the field: a secondary click, Control-click, the Menu key or Shift+F10, or Control+Return from macOS 15, and the touch edit menu a long press or a tap on the selection opens on iOS and Android, report here instead, while selecting a word and its handles stay the platform's. Ref.EditActions then says which of Ref's edit actions the field can take, for the app's menu to offer. Unset, the field keeps the platform's menu, unless ProvideInputContextMenu gives it one.
 	OnContextMenu func(ContextMenuEvent)
-	// OnTextCommand, set, takes the editing commands the platform's key bindings give the input, so the field no longer runs them on its own text: an editor that draws its own text, behind a hidden sink, runs them on its document instead. macOS and iOS report them, named by Cocoa's NSResponder selectors ("moveToBeginningOfParagraph:", "deleteToEndOfParagraph:", "yank:"): macOS from Control and Emacs keys and ~/Library/KeyBindings alike, iOS from a hardware keyboard's standard Control and Emacs keys; neither while an input method composes.
+	// OnTextCommand, set, takes the editing commands the platform's key bindings give the input, so the field no longer runs them on its own text: an editor that draws its own text, behind a hidden sink, runs them on its document instead. Commands use Cocoa's NSResponder selector names ("moveToBeginningOfParagraph:", "deleteToEndOfParagraph:", "yank:") across all Tier 1 targets—macOS from Control and Emacs keys and ~/Library/KeyBindings, iOS from a hardware keyboard's standard Control and Emacs keys, Linux from GTK 4's GtkText/GtkTextView action signals and Ctrl+A, Windows from standard Win32/RichEdit field keys, Android from EditText's hardware-keyboard editing keys, and the web from browser field keys (including Cocoa Control/Emacs keys on Apple browsers) and cancelable beforeinput deletions/line breaks—never while disabled or composing.
 	OnTextCommand func(command string)
 	// OnCaretDrag, set, takes a keyboard's caret control, as iOS's
 	// trackpad on a held space bar, so the field no longer moves its own
@@ -1437,8 +1442,8 @@ type Image struct {
 	// changes, so an image reused for another picture switches in place.
 	StillFunc func() bool
 	// HitTestAlpha is the minimum picture opacity, from 0 to 1, at which
-	// a painted window takes the pointer on macOS and Windows. Zero
-	// counts the whole image view.
+	// a painted window takes the pointer on macOS, Windows and Linux.
+	// Zero counts the whole image view.
 	HitTestAlpha float32
 	Style        Style
 	StyleFunc    func() Style

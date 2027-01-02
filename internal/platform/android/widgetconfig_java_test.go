@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/nsgo-dev/nsgo/internal/testhost"
 )
 
 // TestWidgetConfigurationsJava runs the runtime's naming of configured widgets' timelines on a JVM against the values package widget's TestConfigurationDir pins, and its moving of configurations to restored widgets' new IDs.
@@ -130,4 +132,66 @@ public final class VerifyWidgetFamilies {
 }
 `
 	runJava(t, "VerifyWidgetFamilies", harness, "WidgetFamilies.java")
+}
+
+// TestWidgetOverlaysStay holds the overlays of a widget's links and buttons to one place that adds them as stable views: as new ones of each update they had no bounds until the launcher's next layout, and a quick second press of a button opened the app. Only a launcher shows the race itself.
+func TestWidgetOverlaysStay(t *testing.T) {
+	testhost.RequireSource(t)
+	src, err := os.ReadFile("java/dev/oneo/nsgo/AppWidgets.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(src), ".addView("); n != 1 {
+		t.Errorf("AppWidgets.java calls addView %d times, want once, for systems before addStableView", n)
+	}
+	if !strings.Contains(string(src), "if (Build.VERSION.SDK_INT >= 31) remote.addStableView(") {
+		t.Error("AppWidgets.java adds no stable views")
+	}
+}
+
+// TestWidgetTimerLayoutsJava checks that each font the runtime names a native timer's layout of is one the tool writes: a missing one leaves the whole widget unloaded in the launcher.
+func TestWidgetTimerLayoutsJava(t *testing.T) {
+	const harness = `package dev.oneo.nsgo;
+
+public final class VerifyWidgetFont {
+    public static void main(String[] args) {
+        check("", 400, false, "nsgo_widget_timer");
+        check("", 400, true, "nsgo_widget_timer_italic");
+        check("", 600, false, "nsgo_widget_timer_600");
+        check("rounded", 900, false, "nsgo_widget_timer_rounded_900");
+        check("serif", 700, true, "nsgo_widget_timer_serif_700_italic");
+        check("monospaced", 400, false, "nsgo_widget_timer_monospaced");
+        // Weights between and beyond the nine, and a design this runtime does not know.
+        check("", 449, false, "nsgo_widget_timer");
+        check("", 450, false, "nsgo_widget_timer_500");
+        check("", 1, false, "nsgo_widget_timer_100");
+        check("", 1000, false, "nsgo_widget_timer_900");
+        check("later", 400, false, "nsgo_widget_timer");
+        System.out.println("ok");
+    }
+
+    static void check(String design, int weight, boolean italic, String want) {
+        String got = WidgetFont.timerLayout(design, weight, italic);
+        if (!got.equals(want)) throw new AssertionError(design + " " + weight + " " + italic + ": " + got + ", want " + want);
+    }
+}
+`
+	runJava(t, "VerifyWidgetFont", harness, "WidgetFont.java")
+}
+
+// TestWidgetTimerSetters holds a native timer to setters launchers of every supported version accept: a TextView's setGravity is remotable only from Android 12, and before it the launcher showed the whole widget as failed.
+func TestWidgetTimerSetters(t *testing.T) {
+	testhost.RequireSource(t)
+	src, err := os.ReadFile("java/dev/oneo/nsgo/AppWidgets.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(src), `setInt(android.R.id.text1, "setGravity"`) {
+		t.Error("AppWidgets.java sets a TextView's gravity")
+	}
+	for _, want := range []string{`setInt(android.R.id.content, "setGravity"`, `"setFontFeatureSettings"`, "setTextViewTextSize(android.R.id.text1", "setTextColor(android.R.id.text1"} {
+		if !strings.Contains(string(src), want) {
+			t.Errorf("AppWidgets.java lacks %s, which a timer the launcher keeps would show as it was", want)
+		}
+	}
 }

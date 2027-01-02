@@ -723,12 +723,19 @@ func (t *Tree) setInput(n *node, v Input) {
 	if v.CompositionBox != nil {
 		in.config.CompositionBox = v.CompositionBox()
 	}
+	if v.IOS.HistoryActions != nil && n.owner.Env().OS() == OSIOS && n.owner.Env().Idiom() != IdiomTV {
+		in.config.ReportHistory = true
+		in.config.HistoryActions = v.IOS.HistoryActions()
+	}
 	t.refreshBar(n)
 	in.valueFn = nil
 	if v.Value != nil {
 		value := v.Value()
 		in.valueFn = func() string { return value }
 		in.value = value
+		if in.composed != nil && in.value != in.composed.value {
+			in.composed = nil
+		}
 	}
 	if in.suggest != nil {
 		in.suggest.sync(in.value)

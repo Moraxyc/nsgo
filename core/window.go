@@ -1444,8 +1444,10 @@ func (t *Tree) surfaceEvent(ev driver.Event) bool {
 		if state <= driver.HotKeyUnsupported {
 			rt.hotKeyState(ev.Count, state)
 		}
-	case driver.EventMiniProgramSignIn, driver.EventCursorPoint, driver.EventIdleTime, driver.EventLaunchAtLogin, driver.EventNotification, driver.EventBiometric, driver.EventPermission, driver.EventOverlayPermission, driver.EventSignInWithApple, driver.EventPurchase, driver.EventAgeRange:
+	case driver.EventMiniProgramSignIn, driver.EventCursorPoint, driver.EventIdleTime, driver.EventLaunchAtLogin, driver.EventNotification, driver.EventBiometric, driver.EventPermission, driver.EventOverlayPermission, driver.EventSignInWithApple, driver.EventSignInWithGoogle, driver.EventPurchase, driver.EventAgeRange:
 		t.answer(ev)
+	case driver.EventIdleWatch:
+		t.idleCrossed(ev.Count, ev.Finished)
 	case driver.EventBackgroundTimeExpired:
 		if expire := t.backgroundTime[ev.Count]; expire != nil {
 			expire()

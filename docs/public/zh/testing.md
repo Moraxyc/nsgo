@@ -62,6 +62,7 @@ func TestMain(m *testing.M) {
 - **按下与输入**：`Press`、`DoublePress`、`LongPress`、`Type`、`Clear`、`Key("mod+a")`。
 - **指针**：`Hover`、`RightClick`、`Drag`、`DragTo`、`Touch`、`TouchWith`（带压力和倾斜的笔）、`Pan`、`Pinch`、`Wheel`、`Scroll`、`ScrollIntoView`。
 - **焦点**：`Focus`，然后 `Key("Return")`。
+- 在 iOS 环境的无窗口测试里，`Ref.Undo` 和 `Ref.Redo` 可验证当前聚焦编辑器的 `IOS.HistoryActions`。UIKit 自带的撤销历史需在目标平台上测试。
 - **菜单与提醒框**：`ChooseMenu`、`ChoosePopup`；在 iOS 的 `Environment` 下，`Press` 一个 `base.MenuButton` 会把它的菜单（`View.Menu`）作为 `app.PopupMenu` 打开，供 `ChoosePopup` 选择，`LongPress` 和 `RightClick` 也会这样打开 `ui.ContextMenu` 在 `ui.Adapt.System` 下的系统右键菜单（`View.ContextMenu`）；`Alerts()` 列出提醒框，`Answer` 选择操作，`AnswerInput` 先往提醒框的文本框里输入；手表的环境不显示文本框。未回答的提醒框会得到它的取消操作。
 - **窗口**：`Surfaces()` 列出窗口、面板和托盘图标；`Surface("title:Settings")` 操作其中一个。`CloseWindow`、`RequestQuit` 和 `RequestRestart` 测试关闭和重启。
 - **系统**：`OpenLinks`、`ReceiveShare`、`DropFiles`、`DragFilesOut`，以及应用发出的请求，比如 `app.Shares`。
@@ -194,11 +195,12 @@ img, err := nsgotest.Render(app.Find("id:score").Drawing, core.Size{Width: 600, 
   ```go
   nsgotest.EditGPUFeatures(func(f *nsgotest.GPUFeatures) { f.ExtendedFormats = false })
   ```
+- `nsgotest.GPUSDRWhiteScale(2.5)` 让使用 `gpu.ColorSpaceExtendedLinearSRGB` 的 GPU 视图如同处于 SDR 白为该值的显示器上，`app.SetGPUSDRWhiteScale(selector, 6)` 则像 SDR 亮度滑块一样改变其中一个（[显示器](windows.md#显示器)）。
 - `nsgotest.TranslateShader` 检查着色器能为每个后端编译。
 
 ## 小组件与实时活动
 
-`nsgotest.Widgets(true)` 记录应用发布的内容；`app.Widgets()` 读取时间线，`app.WidgetTimeline(kind, config)` 读取某个配置的小组件显示的内容，`app.WidgetOptions(kind, parameter)` 读取它提供的选项。`nsgotest.LiveActivities(true)` 记录实时活动；`app.LiveActivities()` 读取它们。传入 `false` 测试不可用的情况。
+`nsgotest.Widgets(true)` 记录应用发布的内容；`app.Widgets()` 读取时间线，`app.WidgetTimeline(kind, config)` 读取某个配置的小组件显示的内容，`app.WidgetOptions(kind, parameter)` 读取它提供的选项。`nsgotest.PlacedWidgets(...)` 设置应用启动时 `widget.Placements` 报告的小组件，`app.SetPlacedWidgets(...)` 在运行中更改它们。`nsgotest.LiveActivities(true)` 记录实时活动；`app.LiveActivities()` 读取它们。传入 `false` 测试不可用的情况。
 
 ## 媒体报告
 

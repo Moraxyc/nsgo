@@ -104,16 +104,15 @@ type Config struct {
 	Cloud CloudConfig `yaml:"cloud"`
 	// ICloud is a top-level alias for Cloud for Apple iCloud entitlements.
 	ICloud CloudConfig `yaml:"icloud"`
-	// FileTypes are the kinds of documents the app opens, which desktop and full
-	// iOS packages register.
+	// FileTypes are the kinds of documents the app opens, which desktop, Android,
+	// HarmonyOS and full iOS packages register.
 	FileTypes []FileType `yaml:"file_types"`
 	// URLSchemes are the schemes of the app's own links, which its desktop, iOS
 	// and Android packages register.
 	URLSchemes []string `yaml:"url_schemes"`
 	// SingleInstance is "strict" for an app whose data two of its processes must never share, such as a database: on macOS, Windows and Linux its dev builds claim the single-instance lock too, quitting rather than handing their launch to a running copy, a lock it cannot take keeps it from starting, and nsgo dev stops the old process before it starts a reloaded one. On Android the app's process locks a file in NSGO_DATA_DIR and does not start while another process holds it. Empty keeps the default, where dev builds run beside any copy.
 	SingleInstance string `yaml:"single_instance"`
-	// AppLinks are the HTTPS hosts associated with the full app on iOS and
-	// Android; the app's server supplies their association files.
+	// AppLinks are the HTTPS hosts associated with the full app on iOS and Android, whose server supplies their association files. An entry with a path, such as example.com/invite or example.com/orders/*, takes only that path, or those starting so, on Android; on iOS the host's association file chooses the paths.
 	AppLinks []string `yaml:"app_links"`
 	// Shortcuts are static home-screen and desktop launcher shortcuts: iOS
 	// UIApplicationShortcutItems, Android res/xml/shortcuts.xml, macOS Dock
@@ -498,6 +497,10 @@ type AppleConfig struct {
 	// AppAttest claims com.apple.developer.devicecheck.appattest-environment
 	// ("development" or "production") for iOS, tvOS and Mac App Store packages.
 	AppAttest string `yaml:"app_attest"`
+	// Push has an iOS app receive push messages through Apple's service
+	// (mobile.PushDistributorAPNs), which needs the aps-environment entitlement
+	// and so an App ID with the Push Notifications capability.
+	Push bool `yaml:"push"`
 	// ServicesID is the Apple Developer Portal Services ID used for Sign in with
 	// Apple on the web and non-Apple platforms (e.g. com.example.app.web).
 	ServicesID string `yaml:"services_id"`
@@ -572,8 +575,8 @@ type CloudConfig struct {
 	Containers []string `yaml:"containers"`
 }
 
-// FileType is a kind of document the app opens, registered by desktop and iOS
-// packages.
+// FileType is a kind of document the app opens, registered by desktop, iOS,
+// Android and HarmonyOS packages.
 type FileType struct {
 	// Name is what the Finder, Explorer and Linux file managers call such a file.
 	Name       string   `yaml:"name"`
@@ -593,12 +596,12 @@ type FileType struct {
 	// A folder entry needs no extensions.
 	Folders bool `yaml:"folders"`
 	// Platforms are the platforms whose packages register it, of macos, ios,
-	// windows and linux: all of them by default.
+	// windows, linux, android and harmonyos: all of them by default.
 	Platforms []string `yaml:"platforms"`
 }
 
 // FileTypePlatforms are the platforms whose packages register file types.
-var FileTypePlatforms = []string{"macos", "ios", "windows", "linux"}
+var FileTypePlatforms = []string{"macos", "ios", "windows", "linux", "android", "harmonyos"}
 
 // On reports whether platform's packages register f: platform is one of
 // FileTypePlatforms.
@@ -804,6 +807,8 @@ func (k *Keyboard) IsASCIICapable() bool {
 // AndroidConfig is nsgo.yaml's android section.
 type AndroidConfig struct {
 	Permissions []string `yaml:"permissions"`
+	// DirectPermissions are asked for by every build but a store's (updates.channel or -channel store), for what the store restricts, such as REQUEST_INSTALL_PACKAGES on Google Play.
+	DirectPermissions []string `yaml:"direct_permissions"`
 	// MinSDK raises the app's minSdkVersion above the runtime's floor (28): the oldest API level its APKs, App Bundles and development host install on.
 	MinSDK    int `yaml:"min_sdk"`
 	TargetSDK int `yaml:"target_sdk"`
@@ -1315,9 +1320,11 @@ func (c *Config) Validate() error {
 		c.Build.Output = "dist"
 	}
 	c.Build.Output = c.Resolve(c.Build.Output)
-	for i, perm := range c.Android.Permissions {
-		if !strings.Contains(perm, ".") {
-			c.Android.Permissions[i] = "android.permission." + perm
+	for _, perms := range [][]string{c.Android.Permissions, c.Android.DirectPermissions} {
+		for i, perm := range perms {
+			if !strings.Contains(perm, ".") {
+				perms[i] = "android.permission." + perm
+			}
 		}
 	}
 	for i, perm := range c.Harmonyos.Permissions {

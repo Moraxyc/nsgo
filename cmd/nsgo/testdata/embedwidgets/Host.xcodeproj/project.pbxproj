@@ -1,0 +1,126 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+		AA0000000000000000000001 /* Host.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Host.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		AA0000000000000000000002 /* HostWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = HostWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		AA0000000000000000000003 /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
+		AA0000000000000000000004 /* NSGoWidgetKit.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = CounterWidgets/NSGoWidgetKit.xcframework; sourceTree = "<group>"; };
+
+		AA0000000000000000000011 /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000003; };
+		AA0000000000000000000012 /* NSGoWidgetKit.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000004; };
+		AA0000000000000000000013 /* NSGoWidgetKit.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000004; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		AA0000000000000000000015 /* HostWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000002; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+
+		AA0000000000000000000021 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (AA0000000000000000000011, ); runOnlyForDeploymentPostprocessing = 0; };
+		AA0000000000000000000022 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (AA0000000000000000000012, ); runOnlyForDeploymentPostprocessing = 0; };
+		AA0000000000000000000023 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		AA0000000000000000000024 /* Embed Frameworks */ = {isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = ""; dstSubfolderSpec = 10; files = (AA0000000000000000000013, ); name = "Embed Frameworks"; runOnlyForDeploymentPostprocessing = 0; };
+		AA0000000000000000000025 /* Embed Foundation Extensions */ = {isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = ""; dstSubfolderSpec = 13; files = (AA0000000000000000000015, ); name = "Embed Foundation Extensions"; runOnlyForDeploymentPostprocessing = 0; };
+		AA0000000000000000000026 /* Copy the NSGo widgets */ = {isa = PBXShellScriptBuildPhase; alwaysOutOfDate = 1; buildActionMask = 2147483647; files = (); inputPaths = (); name = "Copy the NSGo widgets"; outputPaths = (); runOnlyForDeploymentPostprocessing = 0; shellPath = /bin/sh; shellScript = "\"$SRCROOT/CounterWidgets/copy-extension.sh\"\n"; };
+
+		AA0000000000000000000031 = {isa = PBXGroup; children = (AA0000000000000000000003, AA0000000000000000000004, AA0000000000000000000032, ); sourceTree = "<group>"; };
+		AA0000000000000000000032 /* Products */ = {isa = PBXGroup; children = (AA0000000000000000000001, AA0000000000000000000002, ); name = Products; sourceTree = "<group>"; };
+
+		AA0000000000000000000041 /* Host */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AA0000000000000000000062;
+			buildPhases = (
+				AA0000000000000000000021 /* Sources */,
+				AA0000000000000000000022 /* Frameworks */,
+				AA0000000000000000000023 /* Resources */,
+				AA0000000000000000000024 /* Embed Frameworks */,
+				AA0000000000000000000025 /* Embed Foundation Extensions */,
+			);
+			buildRules = ();
+			dependencies = (AA0000000000000000000043, );
+			name = Host;
+			productName = Host;
+			productReference = AA0000000000000000000001;
+			productType = "com.apple.product-type.application";
+		};
+		AA0000000000000000000042 /* HostWidgets */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AA0000000000000000000063;
+			buildPhases = (AA0000000000000000000026 /* Copy the NSGo widgets */, );
+			buildRules = ();
+			dependencies = ();
+			name = HostWidgets;
+			productName = HostWidgets;
+			productReference = AA0000000000000000000002;
+			productType = "com.apple.product-type.app-extension";
+		};
+		AA0000000000000000000043 = {isa = PBXTargetDependency; target = AA0000000000000000000042; targetProxy = AA0000000000000000000044; };
+		AA0000000000000000000044 = {isa = PBXContainerItemProxy; containerPortal = AA0000000000000000000051; proxyType = 1; remoteGlobalIDString = AA0000000000000000000042; remoteInfo = HostWidgets; };
+
+		AA0000000000000000000051 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {BuildIndependentTargetsInParallel = 1; LastUpgradeCheck = 1500; };
+			buildConfigurationList = AA0000000000000000000061;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (en, Base, );
+			mainGroup = AA0000000000000000000031;
+			productRefGroup = AA0000000000000000000032;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (AA0000000000000000000041, AA0000000000000000000042, );
+		};
+
+		AA0000000000000000000061 = {isa = XCConfigurationList; buildConfigurations = (AA0000000000000000000071, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		AA0000000000000000000062 = {isa = XCConfigurationList; buildConfigurations = (AA0000000000000000000072, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		AA0000000000000000000063 = {isa = XCConfigurationList; buildConfigurations = (AA0000000000000000000073, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		AA0000000000000000000071 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				CURRENT_PROJECT_VERSION = 7;
+				DEVELOPMENT_TEAM = ABCDE12345;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				MARKETING_VERSION = 3.2;
+				NSGO_APP_GROUP = group.com.example.host;
+				"NSGO_APP_GROUP[sdk=macosx*]" = "$(DEVELOPMENT_TEAM).com.example.host";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTS_MACCATALYST = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		AA0000000000000000000072 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = CounterWidgets/Widgets.entitlements;
+				ENABLE_APP_SANDBOX = YES;
+				INFOPLIST_FILE = "CounterWidgets/App-Info.plist";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = com.example.host;
+			};
+			name = Release;
+		};
+		AA0000000000000000000073 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = CounterWidgets/Widgets.entitlements;
+				ENABLE_APP_SANDBOX = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				"CODE_SIGN_INJECT_BASE_ENTITLEMENTS[sdk=iphonesimulator*]" = NO;
+				ENTITLEMENTS_DESTINATION = Signature;
+				INFOPLIST_FILE = "CounterWidgets/Widgets-Info.plist";
+				PRODUCT_BUNDLE_IDENTIFIER = com.example.host.widgets;
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
+	};
+	rootObject = AA0000000000000000000051 /* Project object */;
+}

@@ -95,6 +95,70 @@ func TestGrowingInputFitsItsLines(t *testing.T) {
 	}
 }
 
+// TestGrowingInputFitsItsLinesAtFractionalWidths checks that a multiline input without a height matches its editor's lines at fractional widths, fractional positions and fractional padding across scales (#6839).
+func TestGrowingInputFitsItsLinesAtFractionalWidths(t *testing.T) {
+	if testing.Short() {
+		t.Skip("opens a window")
+	}
+	if !richEditAvailable() {
+		t.Skip("msftedit.dll windowless RichEdit unavailable on this architecture")
+	}
+	type placement struct {
+		fracWidth core.Points
+		left      core.Points
+		pad       core.Points
+	}
+	placements := []placement{
+		{fracWidth: 0.5, left: 0, pad: 0},
+		{fracWidth: 0.7, left: 0, pad: 6},
+		{fracWidth: 0.3, left: 0.4, pad: 0},
+		{fracWidth: 0.7, left: 0.6, pad: 6.4},
+	}
+	fields := 0
+	app := func(*core.Scope) core.Node {
+		var kids []core.Node
+		fields = 0
+		for i, text := range growTexts {
+			for _, lineHeight := range []core.Points{0, 24} {
+				for width := core.Points(80); width <= 200; width += 8 {
+					p := placements[fields%len(placements)]
+					fields++
+					style := core.Style{Width: core.Pt(width + p.fracWidth), FontSize: 16, LineHeight: lineHeight}
+					if p.pad > 0 {
+						style.Padding = core.All(p.pad)
+					}
+					kids = append(kids, core.View{Style: core.Style{Position: core.Absolute, Left: core.Pt(p.left)}, Children: []core.Node{
+						core.Input{TestID: fmt.Sprintf("%d/%v/%v+%v", i, lineHeight, width+p.fracWidth, p.left), Multiline: true, DefaultValue: text, Style: style},
+					}})
+				}
+			}
+			// Two FlexGrow inputs sharing an odd width (161 -> 80.5 each) round to 81 and 80.
+			fields += 2
+			kids = append(kids, core.View{Style: core.Style{Position: core.Absolute, Direction: core.Row, Width: core.Pt(161), AlignItems: core.AlignStart}, Children: []core.Node{
+				core.Input{TestID: fmt.Sprintf("%d/flex-a", i), Multiline: true, DefaultValue: text, Style: core.Style{FlexGrow: 1, FontSize: 16}},
+				core.Input{TestID: fmt.Sprintf("%d/flex-b", i), Multiline: true, DefaultValue: text, Style: core.Style{FlexGrow: 1, FontSize: 16}},
+			}})
+		}
+		return core.View{Style: core.Style{Width: core.Pt(320), Height: core.Pt(400)}, Children: kids}
+	}
+	hwnd := startApp(t, "nsgo-growing-inputs-fractional", app, 320, 400)
+	first, _, _ := getDpiForWindow.Call(hwnd)
+	for _, dpi := range []int{int(first), 120, 144, 192, int(first)} {
+		onMain(t, hwnd, func(w *window) {
+			r := rect{Right: int32(400 * dpi / 96), Bottom: int32(500 * dpi / 96)}
+			sendMessage.Call(hwnd, wmDPIChanged, uintptr(dpi|dpi<<16), uintptr(unsafe.Pointer(&r)))
+		})
+		windows[hwnd].engine.Sync()
+		time.Sleep(200 * time.Millisecond)
+		onMain(t, hwnd, func(w *window) {
+			w.applyBatches()
+			if got := checkGrown(t, w, fmt.Sprintf("at %d DPI", dpi)); got != fields {
+				t.Errorf("%d inputs, want %d", got, fields)
+			}
+		})
+	}
+}
+
 // TestGrowingInputFollowsTyping checks that the input stays as tall as its editor's lines as the user types, which binds fonts to the characters another way than setting the text does (#5943).
 func TestGrowingInputFollowsTyping(t *testing.T) {
 	if testing.Short() {

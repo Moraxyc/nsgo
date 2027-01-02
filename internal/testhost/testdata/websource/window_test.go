@@ -55,11 +55,15 @@ func startWindowPage(t *testing.T, access core.Access, web core.WebView) (*nsgot
 	var container core.Style
 	target := nsgotest.Target()
 	ios := target == "ios" || target == "ios_simulator"
-	var inputReady chan struct{}
 	if ios {
 		// Leave the links below the status bar in the iOS test window.
 		container.Padding.Top = 88
-		inputReady = make(chan struct{}, 1)
+	}
+	// Mobile targets touch the page, which can drop what it gets while it starts.
+	touches := ios || target == "android"
+	var timerDone, inputReady chan struct{}
+	if touches {
+		timerDone, inputReady = make(chan struct{}, 1), make(chan struct{}, 1)
 		onMessage := web.OnMessage
 		web.OnMessage = func(message string) {
 			if message == "input-ready" {
@@ -71,6 +75,12 @@ func startWindowPage(t *testing.T, access core.Access, web core.WebView) (*nsgot
 			}
 			if onMessage != nil {
 				onMessage(message)
+			}
+			if strings.HasPrefix(message, "timer:") {
+				select {
+				case timerDone <- struct{}{}:
+				default:
+				}
 			}
 		}
 	}
@@ -98,12 +108,17 @@ func startWindowPage(t *testing.T, access core.Access, web core.WebView) (*nsgot
 		}
 		clickWindowPage(a, t, y)
 	}
-	if !ios {
+	if !touches {
 		return a, click
 	}
-	// The simulator can drop taps during launch. Wait for the page to
-	// acknowledge an inert tap before testing the actual requests.
-	for range 12 {
+	// The page's own request comes first: a tap before it would lend it a user gesture.
+	select {
+	case <-timerDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the page's timer did not ask for a window")
+	}
+	// The simulator can drop taps during launch, and Chromium drops those before a page's first paint. Wait for the page to acknowledge an inert tap before testing the actual requests.
+	for range 40 {
 		click(144)
 		select {
 		case <-inputReady:
@@ -111,7 +126,7 @@ func startWindowPage(t *testing.T, access core.Access, web core.WebView) (*nsgot
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
-	t.Fatal("the iOS web view did not accept the readiness tap")
+	t.Fatal("the web view did not accept the readiness tap")
 	return nil, nil
 }
 

@@ -191,15 +191,17 @@ var (
 		Disabled:     Dimmed(),
 		Hover:        &surfaceHoverStyle,
 		Active:       &surfacePressedStyle,
+		FocusVisible: &surfaceHoverStyle,
 	}
 	menuRowSheetStyle = core.Style{
-		Direction:  core.Row,
-		AlignItems: core.AlignCenter,
-		Gap:        12,
-		MinHeight:  core.Pt(sheetRowHeight),
-		Padding:    core.Symmetric(0, 20),
-		Disabled:   Dimmed(),
-		Active:     &surfacePressedStyle,
+		Direction:    core.Row,
+		AlignItems:   core.AlignCenter,
+		Gap:          12,
+		MinHeight:    core.Pt(sheetRowHeight),
+		Padding:      core.Symmetric(0, 20),
+		Disabled:     Dimmed(),
+		Active:       &surfacePressedStyle,
+		FocusVisible: &surfaceHoverStyle,
 	}
 )
 

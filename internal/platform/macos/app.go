@@ -272,6 +272,7 @@ func newPanel(cfg driver.SurfaceConfig, backgroundTest bool) objc.ID {
 			{Cmd: sel("canBecomeKeyWindow"), Fn: yes},
 			{Cmd: sel("sendEvent:"), Fn: panelSendEvent},
 			{Cmd: selAccessibilityChildrenInNavigationOrder, Fn: windowNavigationChildren},
+			{Cmd: sel("accessibilityFocusedUIElement"), Fn: windowAccessibilityFocusedUIElement},
 			{Cmd: sel("forwardInvocation:"), Fn: unconstrainedFrameForward},
 		})
 		installUnconstrainedFrame(classPanel, panelSuper)

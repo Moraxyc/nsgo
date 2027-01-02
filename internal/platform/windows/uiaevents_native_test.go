@@ -18,6 +18,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/internal/driver"
 )
@@ -29,13 +30,16 @@ var (
 	iidUIAutomation                       = parseGUID("30cbe57d-d9d0-452a-ab13-7ac5ac4825ee")
 	iidUIAutomation5                      = parseGUID("25f700c8-d816-4057-a9dc-3cbdee77e256")
 	iidUIAutomationPropertyChangedHandler = parseGUID("40cd37d4-c756-4b0c-8c6f-bddfeeb13b50")
+	iidUIAutomationEventHandler           = parseGUID("146c3c17-f12e-4e22-8c27-f894b9b79c69")
 	iidUIAutomationNotificationHandler    = parseGUID("c7cb2637-e6c2-4d0c-85de-4948c02175c7")
 )
 
 const (
 	uiaGetRootElement                          = 5
 	uiaElementFromHandle                       = 6
+	uiaGetFocusedElement                       = 8
 	uiaCreateTrueCondition                     = 21
+	uiaAddAutomationEventHandler               = 32
 	uiaAddPropertyChangedEventHandlerNativeArr = 34
 	uiaRemoveAllEventHandlers                  = 41
 	uiaAddNotificationEventHandler             = 68
@@ -568,4 +572,188 @@ func runExternalUIAClient(mode string) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	automation.call(uiaRemoveAllEventHandlers)
+}
+
+type automationEventHandler struct {
+	vtbl *[4]uintptr
+	mu   sync.Mutex
+	got  []string
+}
+
+var automationEventHandlerVtbl = [4]uintptr{
+	syscall.NewCallback(func(this *automationEventHandler, iid *guid, out *uintptr) uintptr {
+		if *iid == iidUnknown || *iid == iidUIAutomationEventHandler {
+			*out = uintptr(unsafe.Pointer(this))
+			return sOK
+		}
+		*out = 0
+		return eNoInterface
+	}),
+	syscall.NewCallback(func(this *automationEventHandler) uintptr { return 1 }),
+	syscall.NewCallback(func(this *automationEventHandler) uintptr { return 1 }),
+	syscall.NewCallback(func(this *automationEventHandler, sender *comObject, eventID uintptr) uintptr {
+		if sender == nil {
+			return sOK
+		}
+		if name, _ := clientProperty(sender, propName); name != nil {
+			this.mu.Lock()
+			this.got = append(this.got, name.(string))
+			this.mu.Unlock()
+		}
+		return sOK
+	}),
+}
+
+func (h *automationEventHandler) events() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.got)
+}
+
+// TestUIAListFocusAndSelectionEvents verifies that arrowing through a focused
+// base.List moves UI Automation focus to each reached row (raising
+// AutomationFocusChangedEvent and ElementSelectedEvent) while keyboard focus
+// remains on the list container (#7844).
+func TestUIAListFocusAndSelectionEvents(t *testing.T) {
+	if testing.Short() {
+		t.Skip("opens a window")
+	}
+	const title = "nsgo-uia-list-focus"
+	var sel *base.Selection
+	name := func(i int) string { return fmt.Sprintf("Row %d", i+1) }
+	hwnd := startApp(t, title, func(cx *core.Scope) core.Node {
+		sel = base.NewSelection(cx, false)
+		cx.Effect(func() {
+			cx.SetTitle(fmt.Sprintf("%s|%v", title, sel.Cursor()))
+		})
+		return base.List{
+			TestID:        "rows",
+			Label:         "Rows",
+			Count:         func() int { return 6 },
+			Selection:     sel,
+			RowLabel:      name,
+			EstimatedSize: 32,
+			Row: func(cx *core.Scope, row core.ListRow) core.Node {
+				return core.Text{ContentFunc: func() string { return name(row.Index()) }}
+			},
+			Style:     core.Style{Width: core.Pt(320), Height: core.Pt(240)},
+			ItemStyle: core.Style{Height: core.Pt(32)},
+		}
+	}, 320, 240)
+	waitForTitle(t, hwnd, title+"|<nil>", 5*time.Second)
+
+	focus := &focusHandler{vtbl: &focusHandlerVtbl}
+	selected := &automationEventHandler{vtbl: &automationEventHandlerVtbl}
+	listening, stop, stopped := make(chan error, 1), make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		coInitializeEx.Call(0, 0)
+		defer coUninitialize.Call()
+		var automation, root *comObject
+		if hr, _, _ := coCreateInstance.Call(uintptr(unsafe.Pointer(&clsidCUIAutomation)), 0, clsctxInprocServer,
+			uintptr(unsafe.Pointer(&iidUIAutomation)), uintptr(unsafe.Pointer(&automation))); failed(hr) {
+			listening <- hresultError("CoCreateInstance(CUIAutomation)", hr)
+			return
+		}
+		defer releaseAll(&root, &automation)
+		if hr := automation.call(uiaElementFromHandle, hwnd, uintptr(unsafe.Pointer(&root))); failed(hr) || root == nil {
+			listening <- hresultError("ElementFromHandle", hr)
+			return
+		}
+		if hr := automation.call(uiaAddFocusChangedEventHandler, 0, uintptr(unsafe.Pointer(focus))); failed(hr) {
+			listening <- hresultError("AddFocusChangedEventHandler", hr)
+			return
+		}
+		if hr := automation.call(uiaAddAutomationEventHandler, eventElementSelected, root.ptr(), treeScopeSubtree, 0, uintptr(unsafe.Pointer(selected))); failed(hr) {
+			listening <- hresultError("AddAutomationEventHandler(ElementSelected)", hr)
+			return
+		}
+		listening <- nil
+		<-stop
+		automation.call(uiaRemoveAllEventHandlers)
+	}()
+	defer func() {
+		close(stop)
+		select {
+		case <-stopped:
+		case <-time.After(uiaClientSetup):
+			t.Error("the client did not remove its handlers")
+		}
+	}()
+	select {
+	case err := <-listening:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(uiaClientSetup):
+		t.Fatal("the client did not start listening")
+	}
+
+	// Focus the list container and dispatch Down twice through its key bindings.
+	onMain(t, hwnd, func(w *window) {
+		for _, v := range w.views {
+			if v != nil && !v.deleted && v.viewProps().TestID == "rows" {
+				w.focusView(v)
+				break
+			}
+		}
+	})
+	dispatchKey := func(key string) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			sent := false
+			onMain(t, hwnd, func(w *window) {
+				for _, b := range w.keys {
+					if b.Key == key {
+						w.engine.Dispatch(driver.Event{Kind: driver.EventKey, Count: b.ID})
+						sent = true
+						return
+					}
+				}
+			})
+			if sent {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("key binding %q never registered", key)
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+	}
+
+	dispatchKey("down")
+	waitForTitle(t, hwnd, title+"|0", 5*time.Second)
+	dispatchKey("down")
+	waitForTitle(t, hwnd, title+"|1", 5*time.Second)
+
+	waitEvents := func(label string, read func() []string, want ...string) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			got := read()
+			ok := true
+			for _, w := range want {
+				if !slices.Contains(got, w) {
+					ok = false
+					break
+				}
+			}
+			if ok {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s = %v, want to contain %v", label, got, want)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	waitEvents("UIA focus events", func() []string {
+		focus.mu.Lock()
+		defer focus.mu.Unlock()
+		return slices.Clone(focus.got)
+	}, "Row 1", "Row 2")
+	waitEvents("UIA ElementSelected events", selected.events, "Row 1", "Row 2")
 }

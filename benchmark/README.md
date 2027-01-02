@@ -114,3 +114,17 @@ Frameworks and cases are keyed by their IDs, the values of `-frameworks` and `-c
 | `android-list/report/` | Prints the apps' frame intervals, FrameTimeline jank, UI thread and RenderThread time a frame, and CPU, overall and by phase | `go run ./android-list/report -tp trace_processor_shell nsgo=OUT recyclerview=OUT nsh=OUT` |
 
 `run.sh` changes no setting on the phone. Keep the phone awake, unlocked and still, with nothing else in the foreground, and compare results of one phone at one refresh rate: Perfetto's FrameTimeline needs Android 12 or later.
+
+## Android transport
+
+`android-ipc/` measures what the pipes between the Android runtime's Java and the app's Go process cost, against a prototype that loads Go into the Java process and calls it through JNI. The prototype exists for this comparison alone: no app uses it ([results](../docs/architecture/android-lifecycle.md#transport)).
+
+| Folder | What |
+| --- | --- |
+| `android-ipc/peer/` | The Go side, one server built as an executable and, with `-tags inprocess`, as a shared library |
+| `android-ipc/java/` | The Java side, whose pipe transport frames, buffers and copies as `NsgoEngine` does |
+| `android-ipc/build.sh` | Builds both: `ANDROID_HOME=… ANDROID_NDK_HOME=… ./android-ipc/build.sh arm64 OUT` (`amd64` for the emulator) |
+| `android-ipc/run.sh` | Runs both on the connected device in turns, a fresh process each: `./android-ipc/run.sh OUT 7 >ipc.csv` |
+| `android-ipc/report/` | Prints the medians as a table: `go run ./android-ipc/report <ipc.csv` |
+
+It runs under `app_process` from the shell, so it measures the transports alone: no views, no app sandbox, and the same message contents for both.

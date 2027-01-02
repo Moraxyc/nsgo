@@ -82,7 +82,10 @@ func TestSpeechUnavailable(t *testing.T) {
 	var ended error
 	s, _ := cx.StartSpeech(SpeechOptions{OnEnd: func(_ string, err error) { ended = err }})
 	h.drain()
-	if !errors.Is(ended, SpeechUnavailable) || !s.Ended() || command(h.commit(), driver.ItemSpeech) != nil {
+	if !errors.Is(ended, SpeechUnavailable) || !errors.Is(ended, errors.ErrUnsupported) || !s.Ended() || command(h.commit(), driver.ItemSpeech) != nil {
 		t.Fatalf("ended with %v", ended)
+	}
+	if errors.Is(SpeechNotAllowed, errors.ErrUnsupported) {
+		t.Fatal("SpeechNotAllowed unexpectedly matches errors.ErrUnsupported")
 	}
 }

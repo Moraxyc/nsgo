@@ -3,10 +3,14 @@
 package library
 
 import (
+	"embed"
 	"fmt"
+	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
+
+	"github.com/nsgo-dev/nsgo/internal/prebuilt"
 )
 
 // Tests here replace systemLibrary and embedded, so they must not run in
@@ -32,10 +36,13 @@ func TestSystemLibraryLinux(t *testing.T) {
 	// the seam: the fallback lives in terminal.Load, not in Find.
 	origEmbedded := embedded
 	t.Cleanup(func() { embedded = origEmbedded })
-	embedded = nil
+	embedded = embed.FS{}
+	t.Setenv("NSGO_DOWNLOADS_DIR", t.TempDir())
 	exe := filepath.Join(t.TempDir(), "host")
 	want := fmt.Sprintf("terminal: libghostty-vt has no build for %s/%s", runtime.GOOS, runtime.GOARCH)
-	if name != "" {
+	if pin, ok, _ := prebuilt.Find(prebuilt.Ghostty, platform); ok && prefetched {
+		want = fmt.Sprintf("terminal: this build carries no libghostty-vt, and there is none at %s: build with the nsgo tool, or run nsgo fetch -download", filepath.Join(os.Getenv("NSGO_DOWNLOADS_DIR"), pin.Name))
+	} else if name != "" {
 		want = fmt.Sprintf("terminal: the app has no %s beside its executable: build it with the nsgo tool", name)
 	}
 	if _, err := find(exe); err == nil || err.Error() != want {

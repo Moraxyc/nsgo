@@ -66,7 +66,7 @@ func allowedPublicDriverType(name string) bool {
 		"WebInputFeatures", "WebInputKind", "WebMedia", "WebNavigation", "WebProxy", "WebSameSite", "WebSnapshot", "WebSubresources",
 		"WebSource", "WebViewCapabilities", "WheelActivation", "WheelSource", "WindowCapabilities", "WindowConstraints", "WindowControls", "WindowControlsStyle",
 		"WindowDrag", "WindowFrame", "WindowLevel", "WindowMaterial",
-		"WindowPlacement", "WindowPointerEvents", "WindowWorkspaces":
+		"WindowPlacement", "WindowPointerEvents", "WindowWorkspaces", "WritingMode":
 		return true
 	// Protocol types still exported by the existing API. Move callers
 	// to app-facing types as these entries are removed (#181).

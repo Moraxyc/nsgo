@@ -142,7 +142,7 @@ func TestPlaceholderVerticalAlignJava(t *testing.T) {
 		writeTextPrepare(&input, &at, 0)
 	}
 
-	out := runJavaAlgorithm(t, "hiddenspan", "PlaceholderAlignCheck", input.buf, "Text", "LineBoxes", "LineWrap", "TextNode", "Protocol", "FontFallback", "RasterScale", "TextCopy")
+	out := runJavaAlgorithm(t, "hiddenspan", "PlaceholderAlignCheck", input.buf, "Text", "VerticalText", "LineBoxes", "LineWrap", "TextNode", "Protocol", "FontFallback", "RasterScale", "TextCopy")
 	r := reader{out}
 	for _, tc := range cases {
 		gotWidth := int32(r.u32())

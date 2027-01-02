@@ -86,7 +86,7 @@ To encode or send named keystrokes programmatically (such as `"ctrl+shift+left"`
 
 ## Mouse and menus
 
-- Programs that ask for the mouse get clicks and drags; Shift bypasses capture by default for selection and secondary-click actions. `MouseReporting` returning false disables mouse capture reactively, and `MouseReportingBypass` customizes which button events yield to the view and enclosing menus while capture is active.
+- Programs that ask for the mouse get clicks and drags; Shift bypasses capture for selection and secondary-click actions unless the program asks for it. `MouseShiftCapture` changes that, as Ghostty's `mouse-shift-capture`: `MouseShiftCaptureOn` gives programs Shift unless they decline it, and `MouseShiftCaptureNever` and `MouseShiftCaptureAlways` ignore what they ask. `MouseReporting` returning false disables mouse capture reactively, and `MouseReportingBypass` customizes which button events yield to the view and enclosing menus while capture is active.
 - Touchpads, touch screens and the scroll bar move the scrollback by pixels, and it may rest between two rows; a mouse wheel steps whole lines, `MouseScrollMultiplier.Discrete` of them a notch.
 - `ReadOnly: true` shows the program's output without sending it keys, pastes, the mouse or the focus; selecting, copying, searching and scrolling still work.
 - Right-click opens Copy, Paste, Select All and Clear. `RightClickAction` changes it.

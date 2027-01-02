@@ -61,16 +61,21 @@ func (t *tree) configureNative(v *view, c *driver.NativeConfig) {
 	if v.native == nil {
 		t.makeComponent(v, c.Component)
 	}
-	if v.native == nil || v.native.comp == nil || len(c.Props) == 0 {
+	if v.native == nil || v.native.comp == nil {
 		return
 	}
-	names := make([]string, 0, len(c.Props))
-	for name := range c.Props {
-		names = append(names, name)
+	if len(c.Props) > 0 {
+		names := make([]string, 0, len(c.Props))
+		for name := range c.Props {
+			names = append(names, name)
+		}
+		slices.Sort(names)
+		for _, name := range names {
+			v.native.comp.SetProp(name, c.Props[name])
+		}
 	}
-	slices.Sort(names)
-	for _, name := range names {
-		v.native.comp.SetProp(name, c.Props[name])
+	if t.focus == v && t.nativeFocus != v {
+		t.focusNative(v, driver.NativeFocusProgrammatic)
 	}
 }
 
@@ -105,6 +110,13 @@ func (t *tree) makeComponent(v *view, name string) {
 			}
 		})
 	})
+	driver.SetNativeFocusBeside(ctx, func(back bool) {
+		dispatch(func() {
+			if alive() {
+				t.focusBeside(v, back)
+			}
+		})
+	})
 	nc.comp = factory(ctx)
 	if nc.comp == nil {
 		return
@@ -131,6 +143,7 @@ func (t *tree) closeNative(v *view) {
 	if v.native == nil {
 		return
 	}
+	t.nativeGone(v)
 	nc := v.native
 	nc.closed = true
 	v.native = nil

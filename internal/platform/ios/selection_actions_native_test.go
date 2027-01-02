@@ -14,7 +14,7 @@ import (
 )
 
 func TestNativeSelectionMenuDispatchesAction(t *testing.T) {
-	if onTV() {
+	if OnTVForTest() {
 		t.Skip("iOS selection menu")
 	}
 	chosen := make(chan string, 1)

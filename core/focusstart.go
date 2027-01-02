@@ -47,6 +47,23 @@ func (t *Tree) leaves(n *node) {
 	}
 }
 
+// blurredAt keeps n's place when Return takes the focus off a text field that
+// stays in the tree, so Tab and MoveFocus go on after it rather than starting
+// over at the window's first control.
+func (t *Tree) blurredAt(n *node) {
+	if n == nil || n.deleted {
+		return
+	}
+	s := placeOf(n)
+	if s.parent == nil {
+		return
+	}
+	s.after = n
+	s.rect = t.surfaceBoundsUncached(n)
+	s.rect.Origin = minus(s.rect.Origin, t.placeOrigin(s.parent))
+	t.focusStart, t.focusStarted, t.changed = s, true, true
+}
+
 // placeOf returns the place of n in the tree, without the rect; the zero focusStart for a node out of the tree.
 func placeOf(n *node) focusStart {
 	kids, s := []*node(nil), focusStart{parent: n.parent}

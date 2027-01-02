@@ -11,7 +11,7 @@ order: 55
 nsgo dev
 ```
 
-`dev` baut und öffnet die App und baut sie bei jedem Speichern neu und startet sie neu. Innerhalb einer Sitzung behält das Fenster seinen Platz und Navigationsstapel ihre Seiten; `core.DevKeep` behält anderen Zustand über Neustarts hinweg.
+`dev` baut und öffnet die App und baut sie bei jedem Speichern neu und startet sie neu. Innerhalb einer Sitzung behält das Fenster Größe, Vollbild und, außer unter Wayland, seinen Platz, und Navigationsstapel behalten ihre Seiten; `core.DevKeep` behält anderen Zustand über Neustarts hinweg.
 
 Starte sie anderswo mit `-target` und wähle ein Gerät mit `-device`:
 

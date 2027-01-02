@@ -59,6 +59,45 @@ view.register(component: "host.badge") { context in Badge(context) }
 - 一个进程只能有一份 Go 运行时。宿主如果已经链接了一个 Go 静态库，改为在应用的 main 包里引入那个库的导出包，让 `NSGoStart` 和宿主自己的导出都来自这一个 framework。
 - 使用 `base/terminal` 的应用还需要 `GhosttyVT.xcframework`，选择 **Embed & Sign**。
 
+### 小组件
+
+应用有 `widgets` 或实时活动时，iOS 构建还会写出 `<Name>Widgets`。其中的扩展由你自己的 target 签名，用你的 Bundle ID、团队和 App Group：
+
+1. 添加一个 **Widget Extension** target，删掉 Xcode 在其中生成的文件。
+2. 只给它一个 **Run Script** 阶段：`"$SRCROOT/EmbeddedWidgets/copy-extension.sh"`。
+3. 设置这些构建设置：
+
+   ```
+   // The project
+   NSGO_APP_GROUP = group.com.example.host
+   NSGO_APP_GROUP[sdk=macosx*] = $(DEVELOPMENT_TEAM).com.example.host  // Mac Catalyst
+
+   // The widget extension target
+   INFOPLIST_FILE = EmbeddedWidgets/Widgets-Info.plist
+   CODE_SIGN_ENTITLEMENTS = EmbeddedWidgets/Widgets.entitlements
+   ENABLE_APP_SANDBOX = YES
+   ENTITLEMENTS_DESTINATION = Signature
+   CODE_SIGN_INJECT_BASE_ENTITLEMENTS[sdk=iphonesimulator*] = NO
+   ENABLE_USER_SCRIPT_SANDBOXING = NO
+   ```
+
+4. 给应用 target 也加上该 App Group，并把 `App-Info.plist` 的条目放进它的 Info.plist。
+5. 把 `NSGoWidgetKit.xcframework` 添加到应用 target，选择 **Embed & Sign**。
+6. 小组件和实时活动里有按钮时，把它们的 intent 包含进应用；应用已有 `AppIntentsPackage` 就加到其中：
+
+   ```swift
+   import AppIntents
+   import NSGoWidgetKit
+
+   @available(iOS 17.0, *)
+   struct HostIntents: AppIntentsPackage {
+   	static var includedPackages: [any AppIntentsPackage.Type] { [NSGoWidgetIntents.self] }
+   }
+   ```
+
+- 点按小组件会用条目的链接打开你的应用，链接要用你自己的 URL scheme；用 `view.send` 转给视图。
+- 用于 Mac Catalyst 时，在应用和小组件扩展 target 上开启 **Mac Catalyst** 与 **App Sandbox**（`ENABLE_APP_SANDBOX = YES`），并将 `NSGO_APP_GROUP[sdk=macosx*]` 设为带团队前缀的 App Group，例如 `$(DEVELOPMENT_TEAM).com.example.host`（不要使用 `$(TeamIdentifierPrefix)`，Xcode 不会在 `Info.plist` 中展开它）。实时活动仅支持 iOS。
+
 ## Android
 
 添加 AAR，并保持原生库解压：
@@ -112,11 +151,14 @@ app.attachToEngine(engine);
 engine.destroy();
 ```
 
+- 要让应用在 activity 重建期间继续运行，由前台服务持有引擎。新视图从旧视图分离处接着显示；在另一个视图仍连接时连接的视图会打开自己的 surface，用 `destroySurface()` 结束。把各视图的 `surfaceId()` 与引擎的 `engineId()` 一起保存，重建后的 activity 就能用 `attachToEngine(engine, surfaceId)` 让每个视图接回自己的 surface；重建时旧视图要用 `detachFromEngine()` 分离。各视图共享应用函数在 `nsgo.SetMainView` 之前创建的信号（[示例](https://github.com/nsgo-dev/nsgo/tree/main/examples/embed-android)）。
+- 没有视图连接时，通知、Now Playing、PCM 输出、视频取帧、网络变化，以及用户已授权的相机和麦克风照常可用。只有 activity 才能做的事，例如请求权限或开始 `microphone.RecordWAV`，会立即失败。
 - `setBackgroundVideoPlaybackEnabled(true)` 配合你自己的 `mediaPlayback` 服务，让 `core.Video` 在后台继续播放。
 - `setBackgroundAudioPlaybackEnabled(true)` 让 `audio.Player` 脱离窗口后仍可开始和继续播放。由你的 `mediaPlayback` 服务保留同一个视图和引擎。显式调用 `detachFromEngine` 会暂停播放器。
 - 要检查 Google Play 更新，添加 `com.google.android.play:app-update:2.1.0` 并保留它的类（[规则](https://github.com/nsgo-dev/nsgo/blob/main/internal/platform/android/runtime/play-review.pro)）。
 - 使用 `mobile.asset_packs` 时，在 Gradle 的 settings 里 include 构建写在 `asset-packs/` 下的每个模块，把它们列进应用的 `assetPacks`，并添加 `com.google.android.play:asset-delivery`，Play 下载完 `fast-follow` 包后即可读取（[商店资源包](building/stores.md#商店资源包)）。
 - 要使用登录会话，在 Activity 上声明回调 scheme，并把它的链接转发给 `view.openLink`。
+- AAR 不注册 `file_types`：请在 Activity 上声明自己的 `VIEW` 过滤器，并由宿主打开文档。
 - 应用的 `widgets` 随 AAR 一起提供，由宿主的构建合并，宿主无需编写 provider。点按小组件会打开宿主的启动 Activity，条目的链接作为 intent 的数据；在 `onCreate` 和 `onNewIntent` 中把它传给 `view.openLink`。要打开其他 Activity，在 application 的 `<meta-data android:name="dev.oneo.nsgo.widget.activity" android:value="…" />` 中写明它的完整类名；点按会把它带到所在任务的最上层，并关闭其上的 Activity。内置 Android 运行时早于嵌入宿主小组件支持的 NSGo 会发出警告，并把小组件排除在 AAR 之外。
 
 ## 桌面

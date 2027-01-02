@@ -112,6 +112,7 @@ func (w *window) setPointerLock(it *driver.MountItem) {
 			break
 		}
 	}
+	w.followCursorPlay()
 }
 
 // rawInputRegistration returns the process's raw input registration for a usage of the generic desktop page, one that removes it when there is none.
@@ -160,6 +161,7 @@ func (w *window) releasePointer(report bool) {
 	for range lock.hides {
 		showCursor.Call(1)
 	}
+	w.followCursorPlay()
 	if report && w.engine != nil {
 		w.engine.Dispatch(lock.token.Unlocked())
 	}

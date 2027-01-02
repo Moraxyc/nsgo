@@ -35,9 +35,9 @@ func isTopmostCaptureProps(p driver.ViewProps) bool {
 	return p.Topmost && p.PointerEvents != driver.PointerEventsBoxNone && p.PointerEvents != driver.PointerEventsNone
 }
 
-// tvMenuGoesBack reports whether the Apple TV remote's Menu button goes back in the app rather than exiting to the home screen.
-func tvMenuGoesBack(history int, hasTopModal, hasTopmostCapture bool) bool {
-	return history > 0 || hasTopModal || hasTopmostCapture
+// tvMenuGoesBack reports whether the Apple TV remote's Menu button goes back in the app rather than exiting to the home screen. While a system menu shows, the button is UIKit's, which closes the menu.
+func tvMenuGoesBack(history int, hasTopModal, hasTopmostCapture, menuShows bool) bool {
+	return !menuShows && (history > 0 || hasTopModal || hasTopmostCapture)
 }
 
 // tvFocusAllowed reports whether a focusable view may take focus on Apple TV under the active capture overlay or modal.

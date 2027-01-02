@@ -21,7 +21,7 @@ widgets:
 # apple: { app_group: group.dev.example.hello }  # the shared App Group, group.<id> by default
 ```
 
-`build` biên dịch phần mở rộng widget của Apple bằng trình biên dịch Swift của Xcode; Android vẽ cùng nội dung dưới dạng App Widget. `name` và `description` có thể là khóa catalog, để dịch chúng.
+`build` biên dịch phần mở rộng widget của Apple bằng trình biên dịch Swift của Xcode; Android vẽ cùng nội dung dưới dạng App Widget. `name` và `description` có thể là khóa catalog, để dịch chúng. Với bản build `-embed` cho iOS, dự án Xcode của host ký phần mở rộng ([nhúng](embedding.md#ios-và-tvos)).
 
 Bản build cho Mac App Store cần `apple.app_group` và các profile `sign.macos_profile` và `sign.widgets_profile` ([cửa hàng](building/stores.md)).
 
@@ -61,7 +61,7 @@ widget.Entry{
 
 ## Nút
 
-`widget.Button` chạy `widget.OnAction` mà không mở ứng dụng, trên iOS 17 và macOS 14 trở lên. Đăng ký trình xử lý trong `main`, trước `nsgo.Run`, và gọi `widget.Update` trước khi nó trả về:
+`widget.Button` chạy `widget.OnAction` mà không mở ứng dụng, trên Android và trên iOS 17, macOS 14 trở lên. Đăng ký trình xử lý trong `main`, trước `nsgo.Run`, và gọi `widget.Update` trước khi nó trả về:
 
 ```go
 widget.Button{Action: "refresh", Children: []widget.View{
@@ -71,4 +71,4 @@ widget.Button{Action: "refresh", Children: []widget.View{
 
 ## Android
 
-Launcher chọn họ theo kích thước widget. Liên kết mở ứng dụng qua một scheme trong `url_schemes`. Các mục tương lai có thể đến trễ khi ở nền. Dùng `Image` cho hình minh họa, vì chỉ các ký hiệu thông dụng được vẽ. AAR của `-embed` cũng mang theo widget, nên host Gradle có chúng cùng Play Billing ([nhúng](embedding.md#android)).
+Launcher chọn họ theo kích thước widget. Liên kết mở ứng dụng qua một scheme trong `url_schemes`. Các mục tương lai có thể đến trễ khi ở nền. `Timer` giữ độ đậm, kiểu thiết kế và chữ nghiêng của phông, nhưng Android không có kiểu bo tròn, và trước Android 12 các độ đậm 200, 600 và 800 hiển thị bằng độ đậm gần nhất của phông hệ thống. Apple chỉ cấp phép ký hiệu của mình cho các nền tảng của hãng, nên hãy đặt cho mỗi `Symbol` một `SVG` để vẽ ở đây, như `lucide.Droplet()`: `currentColor` của nó lấy màu của kiểu, còn màu riêng giữ nguyên. Nếu không có, vài tên đơn giản như `plus` hiện thành ký tự, các tên khác không vẽ gì và ghi một cảnh báo. AAR của `-embed` cũng mang theo widget, nên host Gradle có chúng cùng Play Billing ([nhúng](embedding.md#android)). Khi ứng dụng không chạy, nhấn nút sẽ khởi động nó ở nền, không có giao diện. Android có thể kết thúc ứng dụng ngay sau khi trình xử lý trả về, nên hãy lưu những gì nó thay đổi vào tệp, chẳng hạn trong `core.AppDirs(id).Data`. Lượt nhấn có thể đến trễ nếu người dùng hạn chế mức dùng pin của ứng dụng, và sau khi buộc dừng, các nút không hoạt động cho đến khi mở ứng dụng.

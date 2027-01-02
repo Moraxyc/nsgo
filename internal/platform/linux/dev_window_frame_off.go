@@ -6,7 +6,7 @@ import "github.com/nsgo-dev/nsgo/internal/driver"
 
 type devWindowFrame struct{}
 
-func (*devWindowFrame) restore(*Options)                   {}
-func (*devWindowFrame) start(*window)                      {}
-func (*devWindowFrame) close()                             {}
-func (*devWindowFrame) record(*window, driver.Environment) {}
+func (*devWindowFrame) restore(f driver.WindowFrame) driver.WindowFrame { return f }
+func (*devWindowFrame) start(*window)                                   {}
+func (*devWindowFrame) close()                                          {}
+func (*devWindowFrame) record(*window, driver.Environment)              {}

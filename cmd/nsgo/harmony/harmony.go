@@ -45,6 +45,8 @@ type Options struct {
 	MinSDK int
 	// Orientation sets EntryAbility's orientation from a cold launch; empty leaves it out.
 	Orientation string
+	// FileTypes are the documents EntryAbility opens from other apps.
+	FileTypes []FileType
 }
 
 func validateOptions(opts Options) error {
@@ -178,7 +180,8 @@ func marshalJSONNoEscape(v any) ([]byte, error) {
 	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
 
-func setEntryAbilityOrientation(data []byte, orientation string) ([]byte, error) {
+// editEntryAbility has edit change EntryAbility's fields in a compiled module.json.
+func editEntryAbility(data []byte, edit func(ability map[string]json.RawMessage) error) ([]byte, error) {
 	var root map[string]json.RawMessage
 	if err := json.Unmarshal(data, &root); err != nil {
 		return nil, fmt.Errorf("harmonyos: parse module.json: %w", err)
@@ -203,7 +206,9 @@ func setEntryAbilityOrientation(data []byte, orientation string) ([]byte, error)
 	for _, a := range abilities {
 		var name string
 		if rawName, ok := a["name"]; ok && json.Unmarshal(rawName, &name) == nil && name == "EntryAbility" {
-			a["orientation"] = json.RawMessage(jsonString(orientation))
+			if err := edit(a); err != nil {
+				return nil, err
+			}
 			found = true
 		}
 	}
@@ -226,6 +231,10 @@ func setEntryAbilityOrientation(data []byte, orientation string) ([]byte, error)
 // app's bundle and only the app's values are patched.
 func packageFrom(dir, site, name, bundle, version string, code int, hfs fs.FS, root string, swap bool, opts Options) (string, error) {
 	hostNames, err := walk(hfs, root)
+	if err != nil {
+		return "", err
+	}
+	declared, err := typeDeclarations(opts.FileTypes, bundle)
 	if err != nil {
 		return "", err
 	}
@@ -280,7 +289,18 @@ func packageFrom(dir, site, name, bundle, version string, code int, hfs fs.FS, r
 			}
 			data = []byte(s)
 			if opts.Orientation != "" {
-				data, err = setEntryAbilityOrientation(data, opts.Orientation)
+				data, err = editEntryAbility(data, func(ability map[string]json.RawMessage) error {
+					ability["orientation"] = json.RawMessage(jsonString(opts.Orientation))
+					return nil
+				})
+				if err != nil {
+					return "", err
+				}
+			}
+			if len(opts.FileTypes) > 0 {
+				data, err = editEntryAbility(data, func(ability map[string]json.RawMessage) error {
+					return addFileSkill(ability, skillTypes(opts.FileTypes, bundle))
+				})
 				if err != nil {
 					return "", err
 				}
@@ -299,6 +319,11 @@ func packageFrom(dir, site, name, bundle, version string, code int, hfs fs.FS, r
 			data = []byte(s)
 		}
 		if err := add(n, data); err != nil {
+			return "", err
+		}
+	}
+	if declared != nil {
+		if err := add("resources/rawfile/arkdata/utd/utd.json5", declared); err != nil {
 			return "", err
 		}
 	}

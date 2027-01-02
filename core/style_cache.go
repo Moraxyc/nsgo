@@ -1075,15 +1075,12 @@ func ShareStyle(s Style) *SharedStyle {
 	cp := intern.cloneImmutable(&s)
 	if ci := cp.CursorImage; ci != nil {
 		c := *ci
-		if len(c.Image.Headers) > 0 {
-			c.Image.Headers = driver.NormalizeImageHeaders(c.Image.Headers)
-		} else {
-			c.Image.Headers = nil
-		}
-		if len(c.Image2x.Headers) > 0 {
-			c.Image2x.Headers = driver.NormalizeImageHeaders(c.Image2x.Headers)
-		} else {
-			c.Image2x.Headers = nil
+		for _, image := range driver.CursorImages(&c) {
+			if len(image.Headers) > 0 {
+				image.Headers = driver.NormalizeImageHeaders(image.Headers)
+			} else {
+				image.Headers = nil
+			}
 		}
 		cp.CursorImage = &c
 	}

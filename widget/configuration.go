@@ -95,7 +95,7 @@ func SetOptions(kind, parameter string, options ...Option) error {
 	return publishOptions(kind, parameter, options)
 }
 
-// UpdateConfigured makes the widgets of a kind whose user picked config show a timeline of entries, as Update does for the kind. A widget shows the timeline of its whole configuration, and the kind's, which Update sets, when its configuration has none, such as before the app publishes one for an option the user just picked: publish a timeline for each configuration a widget may show, such as one for each option of a kind's single parameter. Without entries, the configuration's timeline is removed, and its widgets show the kind's. An empty config is Update's. Android reports a parameter nsgo.yaml does not list for the kind; on Apple platforms no widget shows such a configuration's timeline.
+// UpdateConfigured makes the widgets of a kind whose user picked config show a timeline of entries, as Update does for the kind. A widget shows the timeline of its whole configuration, and the kind's, which Update sets, when its configuration has none, such as before the app publishes one for an option the user just picked: publish a timeline for each configuration a widget may show, such as one for each option of a kind's single parameter, or those Placements reports. Without entries, the configuration's timeline is removed, and its widgets show the kind's. An empty config is Update's. Android reports a parameter nsgo.yaml does not list for the kind; on Apple platforms no widget shows such a configuration's timeline.
 //
 // The system has no configured widgets on HarmonyOS, where it reports why.
 func UpdateConfigured(kind string, config Configuration, entries ...Entry) error {

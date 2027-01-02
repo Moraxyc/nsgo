@@ -338,39 +338,9 @@ func attachWinDragImage(dataObj *valueDataObject, src driver.ImageSource, hotspo
 		return
 	}
 	w, h := img.Width, img.Height
-	srcPix := img.Frames[0].Pix
-	if len(srcPix) < w*h*4 {
+	dib := dragPicture{pix: img.Frames[0].Pix, width: w, height: h}.dragImageBitmap()
+	if dib == 0 {
 		return
-	}
-	bi := bitmapInfo{
-		Width:    int32(w),
-		Height:   -int32(h), // top-down 32-bit BGRA DIB
-		Planes:   1,
-		BitCount: 32,
-	}
-	bi.Size = uint32(unsafe.Sizeof(bi)) - 4
-	dc, _, _ := createCompatibleDC.Call(0)
-	if dc == 0 {
-		return
-	}
-	var bits unsafe.Pointer
-	dib, _, _ := createDIBSection.Call(dc, uintptr(unsafe.Pointer(&bi)), 0, uintptr(unsafe.Pointer(&bits)), 0, 0)
-	deleteDC.Call(dc)
-	if dib == 0 || bits == nil {
-		if dib != 0 {
-			deleteObject.Call(dib)
-		}
-		return
-	}
-	// The helper premultiplies the picture itself: premultiplied colors would come out too dark.
-	pix := unsafe.Slice((*byte)(bits), w*h*4)
-	for i := 0; i < len(pix); i += 4 {
-		if a := int(srcPix[i+3]); a > 0 {
-			for c := range 3 {
-				pix[i+c] = byte(min((int(srcPix[i+c])*255+a/2)/a, 255))
-			}
-			pix[i+3] = byte(a)
-		}
 	}
 
 	var helper *comObject

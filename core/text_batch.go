@@ -183,6 +183,10 @@ func (t *Tree) batchMeasureTexts(root *node, space Size, fill bool) {
 		if tn := n.text; tn != nil {
 			if tn.noWrap {
 				enqueue(tn, Auto)
+			} else if tn.writingMode.IsVertical() {
+				if alsoAuto {
+					enqueue(tn, Auto)
+				}
 			} else {
 				if alsoAuto {
 					enqueue(tn, Auto)

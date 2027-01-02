@@ -39,7 +39,7 @@ a.End(nil, widget.DismissAt(time.Now().Add(2*time.Hour)))
 
 ## 보이는 것
 
-두 플랫폼 모두 제목, 본문, 상태나 타이머, 진행률, 최대 세 개의 동작, 색조를 보여 줍니다. iOS에서는 `widget`의 뷰로 잠금 화면과 Dynamic Island의 각 부분을 바꿀 수 있습니다.
+두 플랫폼 모두 제목, 본문, 상태나 타이머, 진행률, 최대 세 개의 동작, 색조를 보여 줍니다. Android는 `Symbol` 대신 앱 아이콘을 보여 주며, 동작에는 아이콘을 표시하지 않습니다. iOS에서는 `widget`의 뷰로 잠금 화면과 Dynamic Island의 각 부분을 바꿀 수 있습니다.
 
 ```go
 widget.ActivityContent{

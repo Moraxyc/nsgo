@@ -2,7 +2,7 @@
 
 package windows
 
-// Files dragged out of the app: a mouse drag on a view whose props carry DragFiles becomes an OLE drag, where its pan would activate. The shell makes the data object from the files' item IDs (an IShellItemArray bound to BHID_DataObject), so it carries CF_HDROP, the shell's ID lists and file contents as Explorer's own drags do, and SHDoDragDrop runs the drag with the shell's drop source and drag image. It offers Copy and Link, and Move when DragFilesMove. SHDoDragDrop returns when the drag ends: the effect the destination took, or, for an optimized move, the shell's "Performed DropEffect", goes to the view.
+// Files dragged out of the app: a mouse drag on a view whose props carry DragFiles becomes an OLE drag, where its pan would activate. Without LoadDragFile, the shell makes the data object from the files' item IDs (an IShellItemArray bound to BHID_DataObject), so it carries CF_HDROP, the shell's ID lists and file contents as Explorer's own drags do; with LoadDragFile, NSGo supplies a custom IDataObject implementing IDataObjectAsyncCapability with CFSTR_FILEDESCRIPTORW and CFSTR_FILECONTENTS backed by MTA IStreams so Explorer reads them off the UI thread. SHDoDragDrop runs the drag with the shell's drop source, under the files' thumbnails (filedragimage.go). It offers Copy (and Link without LoadDragFile), and Move when DragFilesMove. The effect the destination took, or for an optimized move the shell's "Performed DropEffect", goes to the view once the drag (or its async operation) ends.
 
 import (
 	"syscall"
@@ -35,13 +35,49 @@ func (v *view) dragsFiles() bool { return driver.DragsFiles(v.events, v.viewProp
 
 // dragFilesOut drags v's files out of the app until the drag ends, then tells v what the destination did. The mouse button is down: SHDoDragDrop follows it from here, running its own message loop.
 func (w *window) dragFilesOut(v *view) {
+	props := v.viewProps()
+	files := props.DragFileList()
+	if load := props.LoadDragFile; load != nil {
+		dispatchEnd := func(op int) {
+			if !v.deleted && w.engine != nil {
+				w.engine.Dispatch(driver.Event{Kind: driver.EventDragFilesEnd, ID: v.id, Index: op})
+			}
+		}
+		if len(files) == 0 || !w.ensureOLE() {
+			dispatchEnd(driver.DragOperationNone)
+			return
+		}
+		eng := w.engine
+		viewID := v.id
+		data := newPromisedFileDataObject(files, *load, func(op int) {
+			w.post(func() {
+				if !v.deleted && eng != nil {
+					eng.Dispatch(driver.Event{Kind: driver.EventDragFilesEnd, ID: viewID, Index: op})
+				}
+			})
+		})
+		defer data.release()
+		allowed := uint32(dropEffectCopy)
+		if props.DragFilesMove {
+			allowed |= dropEffectMove
+		}
+		w.fileDragImage = readFileDragImage(files, w.scale)
+		defer func() { w.fileDragImage = nil }()
+		var effect uint32
+		hr, _, _ := shDoDragDrop.Call(w.hwnd, data.ptr(), 0, uintptr(allowed), uintptr(unsafe.Pointer(&effect)))
+		if hr != dragdropSDrop && failed(hr) {
+			logging.Errorf("%v", hresultError("nsgo: dragging files out failed", hr))
+		}
+		data.finishDrag(hr, effect)
+		return
+	}
 	op := driver.DragOperationNone
 	defer func() {
 		if !v.deleted {
 			w.engine.Dispatch(driver.Event{Kind: driver.EventDragFilesEnd, ID: v.id, Index: op})
 		}
 	}()
-	data := shellDataObject(v.viewProps().DragFileList())
+	data := shellDataObject(files)
 	if data == nil {
 		return
 	}
@@ -51,9 +87,11 @@ func (w *window) dragFilesOut(v *view) {
 		return
 	}
 	allowed := uint32(dropEffectCopy | dropEffectLink)
-	if v.viewProps().DragFilesMove {
+	if props.DragFilesMove {
 		allowed |= dropEffectMove
 	}
+	w.fileDragImage = readFileDragImage(files, w.scale)
+	defer func() { w.fileDragImage = nil }()
 	var effect uint32
 	hr, _, _ := shDoDragDrop.Call(w.hwnd, data.ptr(), 0, uintptr(allowed), uintptr(unsafe.Pointer(&effect)))
 	if hr != dragdropSDrop {

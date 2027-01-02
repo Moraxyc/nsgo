@@ -200,12 +200,10 @@ func TestCheckDrift(t *testing.T) {
 		}
 	})
 
-	t.Run("matching jar and source.sha256", func(t *testing.T) {
-		rtDir := t.TempDir()
-		writeTestFiles(t, rtDir, map[string]string{SourceHashFile: currentHash + "\n"})
+	t.Run("matching jar", func(t *testing.T) {
 		jar := makeTestJar(t, map[string]string{JarSourceHashEntry: currentHash + "\n"})
 
-		d, err := CheckDrift(javaDir, rtDir, jar, dex)
+		d, err := CheckDrift(javaDir, jar, dex)
 		if err != nil {
 			t.Fatalf("CheckDrift: %v", err)
 		}
@@ -218,11 +216,9 @@ func TestCheckDrift(t *testing.T) {
 	})
 
 	t.Run("drifted java source vs jar hash", func(t *testing.T) {
-		rtDir := t.TempDir()
-		writeTestFiles(t, rtDir, map[string]string{SourceHashFile: staleHash + "\n"})
 		jar := makeTestJar(t, map[string]string{JarSourceHashEntry: staleHash + "\n"})
 
-		d, err := CheckDrift(javaDir, rtDir, jar, dex)
+		d, err := CheckDrift(javaDir, jar, dex)
 		if err != nil {
 			t.Fatalf("CheckDrift: %v", err)
 		}
@@ -238,10 +234,9 @@ func TestCheckDrift(t *testing.T) {
 	})
 
 	t.Run("legacy untagged jar", func(t *testing.T) {
-		rtDir := t.TempDir()
 		jar := makeTestJar(t, map[string]string{"dev/oneo/nsgo/Main.class": "bytecode"})
 
-		d, err := CheckDrift(javaDir, rtDir, jar, dex)
+		d, err := CheckDrift(javaDir, jar, dex)
 		if err != nil {
 			t.Fatalf("CheckDrift: %v", err)
 		}
@@ -253,36 +248,6 @@ func TestCheckDrift(t *testing.T) {
 			if !strings.Contains(s, want) {
 				t.Errorf("Summary %q missing %q", s, want)
 			}
-		}
-	})
-
-	t.Run("matching jar but stale disk source.sha256", func(t *testing.T) {
-		rtDir := t.TempDir()
-		writeTestFiles(t, rtDir, map[string]string{SourceHashFile: staleHash + "\n"})
-		jar := makeTestJar(t, map[string]string{JarSourceHashEntry: currentHash + "\n"})
-
-		d, err := CheckDrift(javaDir, rtDir, jar, dex)
-		if err != nil {
-			t.Fatalf("CheckDrift: %v", err)
-		}
-		if !d.Drifted() || d.Status != DriftMismatch {
-			t.Fatalf("got status %q, want mismatch", d.Status)
-		}
-		s := d.Summary()
-		for _, want := range []string{ShortHash(currentHash), ShortHash(staleHash), SourceHashFile, RebuildCommand} {
-			if !strings.Contains(s, want) {
-				t.Errorf("Summary %q missing %q", s, want)
-			}
-		}
-	})
-
-	t.Run("embedded runtime against repository java", func(t *testing.T) {
-		d, err := CheckDrift(filepath.Join("..", "java"), ".", ClassesJar, ClassesDex)
-		if err != nil {
-			t.Fatalf("CheckDrift on embedded runtime: %v", err)
-		}
-		if d.SourceHash == "" || d.DexHash == "" {
-			t.Fatalf("expected non-empty SourceHash and DexHash, got %+v", d)
 		}
 	})
 }

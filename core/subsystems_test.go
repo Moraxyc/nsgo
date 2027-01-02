@@ -278,6 +278,7 @@ var coreFileSubsystem = map[string]coreSubsystem{
 	"appicon_png.go":        subServices,
 	"appicon_png_off.go":    subServices,
 	"applesignin.go":        subServices,
+	"googlesignin.go":       subServices,
 	"appurl.go":             subServices,
 	"assetpacks.go":         subServices,
 	"assets.go":             subServices,

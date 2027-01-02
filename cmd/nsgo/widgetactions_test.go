@@ -72,7 +72,7 @@ enum Receipt {
 	}
 }
 
-// TestWidgetConfigurationNative runs the extension's reading of what package widget writes: the directory of a configuration's timeline, which widget's TestConfigurationDir pins to the same values, and the options of a parameter.
+// TestWidgetConfigurationNative runs the extension's reading of what package widget writes: the directory of a configuration's timeline, which widget's TestConfigurationDir pins to the same values, and the options of a parameter; and the library's writing of what package widget reads, the placed widgets and the picks of their intents.
 func TestWidgetConfigurationNative(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("needs Xcode")
@@ -82,7 +82,7 @@ func TestWidgetConfigurationNative(t *testing.T) {
 	}
 	dir := t.TempDir()
 	var files []string
-	for _, name := range []string{"Widgets.swift", "Actions.swift"} {
+	for _, name := range []string{"Widgets.swift", "Configurations.swift", "Actions.swift", "Reload.swift"} {
 		source, err := widgetSources.ReadFile("widgets/" + name)
 		if err != nil {
 			t.Fatal(err)
@@ -91,6 +91,11 @@ func TestWidgetConfigurationNative(t *testing.T) {
 		if err := os.WriteFile(files[len(files)-1], source, 0o600); err != nil {
 			t.Fatal(err)
 		}
+	}
+	p := &project{ID: "dev.example.app", Widgets: []widgetKind{{Kind: "cluster", Parameters: []widgetParameter{{Name: "cluster"}, {Name: "view"}}}}}
+	files = append(files, filepath.Join(dir, "KindIntents.swift"))
+	if err := os.WriteFile(files[len(files)-1], []byte(kindIntentsSwift(p, false)), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	const harness = `import Foundation
 import SwiftUI
@@ -121,6 +126,16 @@ import SwiftUI
         precondition(entry.background(for: "medium")?.imageName(for: .light) == "img-00000000000000000000000000000005")
         precondition(entry.background(for: "medium")?.imageName(for: .dark) == "img-00000000000000000000000000000006")
         precondition(entry.background(for: "medium")?.accentedRendering == "fullColor")
+        if #available(macOS 14.0, *) {
+            var intent = NSGoIntent0()
+            precondition(intent.values.isEmpty)
+            intent.p0 = NSGoOption0_0(id: "prod-東京", title: "Production")
+            precondition(intent.values == ["cluster": "prod-東京"])
+            let placed = try JSONEncoder().encode([PlacedWidget(kind: "cluster", configuration: intent.values)])
+            let read = try JSONSerialization.jsonObject(with: placed) as! [[String: Any]]
+            precondition(read[0]["kind"] as? String == "cluster" && read[0]["configuration"] as? [String: String] == ["cluster": "prod-東京"])
+        }
+        precondition(PlacedWidget(kind: "cluster:static", configuration: [:]).kind == "cluster")
         print("configurations, options and timelines read as package widget writes them")
     }
 }

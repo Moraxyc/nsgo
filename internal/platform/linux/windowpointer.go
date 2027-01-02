@@ -2,11 +2,12 @@
 
 package linux
 
-// Where a window takes the pointer (driver.WindowPointerEvents), by its surface's input region, as NSH does: an empty one lets every press, wheel turn and move through to the window below, on X11 and Wayland alike, and one of the painted views' bounds lets it through elsewhere. GTK sets the region itself as it allocates the window, for its client-side shadows, so the window sets its own again as it draws each frame that followed an allocation or changed what the views cover; giving the pointer back, it hands the region to GTK again.
+// Where a window takes the pointer (driver.WindowPointerEvents), by its surface's input region, as NSH does: an empty one lets every press, wheel turn and move through to the window below, on X11 and Wayland alike, and one of the painted views' bounds, or of the opaque part of a picture that asks (mediaalpha.go), lets it through elsewhere. GTK sets the region itself as it allocates the window, for its client-side shadows, so the window sets its own again as it draws each frame that followed an allocation or changed what the views cover; giving the pointer back, it hands the region to GTK again.
 
 import (
 	"math"
 	"slices"
+	"unsafe"
 
 	"github.com/ebitengine/purego"
 
@@ -18,7 +19,10 @@ var (
 	gtkWidgetQueueResize      func(widget uintptr)
 	cairoRegionCreate         func() uintptr
 	cairoRegionUnionRectangle func(region uintptr, r *cairoRectInt) int32
+	cairoRegionFromRectangles func(rects *cairoRectInt, count int32) uintptr
 	cairoRegionDestroy        func(region uintptr)
+
+	cbWindowPointerLayout uintptr
 )
 
 // cairoRectInt is cairo_rectangle_int_t.
@@ -31,6 +35,8 @@ type windowInput struct {
 	set   bool
 	stale bool
 	rects []cairoRectInt
+	// watched is the surface whose layouts mark the region stale.
+	watched uintptr
 }
 
 // bindWindowPointer registers the input region's bindings; bind calls it.
@@ -39,7 +45,17 @@ func bindWindowPointer() {
 	purego.RegisterLibFunc(&gtkWidgetQueueResize, gtkLib, "gtk_widget_queue_resize")
 	purego.RegisterLibFunc(&cairoRegionCreate, cairoLib, "cairo_region_create")
 	purego.RegisterLibFunc(&cairoRegionUnionRectangle, cairoLib, "cairo_region_union_rectangle")
+	purego.RegisterLibFunc(&cairoRegionFromRectangles, cairoLib, "cairo_region_create_rectangles")
 	purego.RegisterLibFunc(&cairoRegionDestroy, cairoLib, "cairo_region_destroy")
+	cbWindowPointerLayout = newCallback(windowPointerLayout)
+}
+
+// windowPointerLayout has a window set its region again in the frame that laid it out: GTK sets its own whenever it allocates the window, such as for a new title, even where the content keeps its size and would not draw.
+func windowPointerLayout(_ uintptr, _, _ int32, data uintptr) {
+	if w := windowOf(data); w != nil && w.win != 0 && w.input.mode != driver.WindowPointerAuto {
+		w.input.stale = true
+		gtkWidgetQueueDraw(w.surface)
+	}
 }
 
 // setPointerEvents makes the window take the pointer as mode says, from its next frame.
@@ -78,16 +94,17 @@ func (w *window) updateInputRegion() {
 	if w.input.set && !w.input.stale && slices.Equal(rects, w.input.rects) {
 		return
 	}
-	region := cairoRegionCreate()
-	for i := range rects {
-		cairoRegionUnionRectangle(region, &rects[i])
+	if w.input.watched != surface {
+		w.input.watched = surface
+		gSignalConnect(surface, "layout", cbWindowPointerLayout, w.handle)
 	}
+	region := cairoRegionFromRectangles(unsafe.SliceData(rects), int32(len(rects)))
 	gdkSurfaceSetInputRegion(surface, region)
 	cairoRegionDestroy(region)
 	w.input.set, w.input.stale, w.input.rects = true, false, rects
 }
 
-// paintedRects returns the bounds, in the surface's coordinates, of the views that take the pointer in a painted window (driver.Painted), by their pointer events, within what the views around them clip.
+// paintedRects returns the bounds, in the surface's coordinates, of the views that take the pointer in a painted window (driver.Painted), or of the opaque parts of a picture that asks for it (HitTestAlpha), by their pointer events, within what the views around them clip.
 func (w *window) paintedRects() []cairoRectInt {
 	root := w.view(w.root)
 	if root == nil {
@@ -95,6 +112,8 @@ func (w *window) paintedRects() []cairoRectInt {
 	}
 	var sx, sy float64
 	gtkNativeGetSurfaceTransform(w.win, &sx, &sy)
+	var at graphenePoint
+	gtkWidgetComputePoint(w.surface, w.win, &graphenePoint{}, &at)
 	var out []cairoRectInt
 	var walk func(v *view, clip grapheneRect, clipped bool)
 	walk = func(v *view, clip grapheneRect, clipped bool) {
@@ -112,7 +131,12 @@ func (w *window) paintedRects() []cairoRectInt {
 		if pe != driver.PointerEventsBoxNone && b.w > 0 && b.h > 0 && driver.Painted(v.kind, v.shownStyle(), v.events, v.viewProps().WindowDrag) {
 			x0, y0 := math.Floor(float64(b.x)+sx), math.Floor(float64(b.y)+sy)
 			x1, y1 := math.Ceil(float64(b.x+b.w)+sx), math.Ceil(float64(b.y+b.h)+sy)
-			out = append(out, cairoRectInt{int32(x0), int32(y0), int32(x1 - x0), int32(y1 - y0)})
+			area := cairoRectInt{int32(x0), int32(y0), int32(x1 - x0), int32(y1 - y0)}
+			if a, ok := v.pictureAlpha(); ok {
+				out = append(out, v.alphaRects(&a, area, float64(at.x)+sx, float64(at.y)+sy)...)
+			} else {
+				out = append(out, area)
+			}
 		}
 		if pe == driver.PointerEventsBoxOnly {
 			return

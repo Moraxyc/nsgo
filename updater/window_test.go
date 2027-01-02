@@ -261,8 +261,14 @@ func TestUpdateWindowSkipRemembersVersion(t *testing.T) {
 			t.Fatalf("a background offer took focus: %+v", win.Window())
 		}
 	}
+	if got := updater.Status(root).Skipped; got != "" {
+		t.Fatalf("Status says %q is skipped before the user skipped a version", got)
+	}
 	win.Press("id:updater.button.skip")
 	app.WaitUntil(5*time.Second, func() bool { return len(app.Surfaces()) == 0 })
+	if got := updater.Status(root).Skipped; got != "1.1" {
+		t.Fatalf("Status says %q is skipped, want 1.1", got)
+	}
 	if len(app.Alerts()) != 0 {
 		t.Fatalf("skip showed alerts: %+v", app.Alerts())
 	}

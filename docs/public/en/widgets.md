@@ -21,7 +21,7 @@ widgets:
 # apple: { app_group: group.dev.example.hello }  # the shared App Group, group.<id> by default
 ```
 
-`build` compiles the Apple widget extension with Xcode's Swift compiler; Android draws the same content as App Widgets. `name` and `description` can be catalog keys, to translate them.
+`build` compiles the Apple widget extension with Xcode's Swift compiler; Android draws the same content as App Widgets. `name` and `description` can be catalog keys, to translate them. An iOS `-embed` build leaves the extension for the host's Xcode project to sign ([embedding](embedding.md#ios-and-tvos)).
 
 A Mac App Store build needs `apple.app_group` and the profiles `sign.macos_profile` and `sign.widgets_profile` ([stores](building/stores.md)).
 
@@ -74,6 +74,27 @@ err := widget.SetOptions("account", "account", options...)
 - Before Android 12 a placed widget cannot be reconfigured: when no parameter has options yet, the widget is not added and the app opens, so set options at launch.
 - On iOS 15-16 and macOS 11-13 a kind with parameters registers under another name. Adding `parameters` to a kind that is already shipping removes the widgets users placed there, and widgets placed there must be added again after the upgrade to iOS 17 or macOS 14.
 
+With many options, publish only the configurations in use. `widget.Placements` asks the system for the widgets the user has placed, each with its kind and configuration:
+
+```go
+go func() {
+	placed, err := widget.Placements(ctx)
+	if err != nil {
+		return // no widgets here, or the system did not answer
+	}
+	for _, p := range placed {
+		if p.Kind == "account" && p.Configuration != nil {
+			widget.UpdateConfigured(p.Kind, p.Configuration, entryForID(p.Configuration["account"]))
+		}
+	}
+}()
+```
+
+- It waits for the system, so call it from a goroutine of its own, as the app starts and as it comes back to the foreground: nothing tells the app when the user places or edits a widget.
+- On Apple platforms a new widget has the first option, and reports it. Keep that option's timeline published too, for widgets added before the app asks again.
+- After an edit, Apple platforms also list the widget's earlier configuration for a while, up to a minute or more.
+- Elsewhere than macOS, iOS and Android it reports `widget.ErrUnsupported`.
+
 ## Views
 
 Widget views lay out as SwiftUI does: `Text`, `Symbol`, `Image`, `Column`, `Row`, `Stack`, `Spacer`, `Divider`, `Rectangle`, `Progress`, `Gauge` and `Date`, whose `Timer` and `Relative` formats count by themselves:
@@ -98,7 +119,7 @@ To fill a bar or ring as time passes, give `Progress` or `Gauge` a `Start` and a
 
 ## Buttons
 
-`widget.Button` runs `widget.OnAction` without opening the app, on iOS 17 and macOS 14 and later. Register the handler in `main`, before `nsgo.Run`, and call `widget.Update` before it returns:
+`widget.Button` runs `widget.OnAction` without opening the app, on Android and on iOS 17 and macOS 14 and later. Register the handler in `main`, before `nsgo.Run`, and call `widget.Update` before it returns:
 
 ```go
 widget.Button{Action: "refresh", Children: []widget.View{
@@ -108,4 +129,4 @@ widget.Button{Action: "refresh", Children: []widget.View{
 
 ## Android
 
-The launcher picks a family from the widget's size. Links open the app through a scheme in `url_schemes`. Future entries may arrive late in the background. Use `Image` for artwork, as only common symbols are drawn. An `-embed` AAR carries the widgets too, so a Gradle host gets them with Play Billing ([embedding](embedding.md#android)).
+The launcher picks a family from the widget's size. Links open the app through a scheme in `url_schemes`. Future entries may arrive late in the background. A `Timer` keeps its font's weight, design and italics, but Android has no rounded design, and before Android 12 weights 200, 600 and 800 show as the nearest one its font has. Apple licenses its symbols for its own platforms alone, so give each `Symbol` an `SVG` to draw here, such as `lucide.Droplet()`: its `currentColor` takes the style's color, and its own colors stay. Without one, a few simple names, such as `plus`, show a character, and any other draws nothing and logs a warning. An `-embed` AAR carries the widgets too, so a Gradle host gets them with Play Billing ([embedding](embedding.md#android)). A button's press starts the app in the background, without its views, when it does not run. Android may end it soon after the handler returns, so keep what the handler changes in a file, such as under `core.AppDirs(id).Data`. Presses can arrive late while the user restricts the app's battery use, and after a force stop buttons do nothing until the app is opened.

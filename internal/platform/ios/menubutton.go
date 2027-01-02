@@ -46,15 +46,17 @@ var (
 
 // registerMenuButton registers the UIButton that says when its menu shows and goes.
 func registerMenuButton() {
-	if onTV() {
-		return
-	}
-	classMenuButton = register("NsgoMenuButton", apple.Class("UIButton"), nil, []objc.MethodDef{
+	methods := []objc.MethodDef{
 		{Cmd: sel("contextMenuInteraction:willDisplayMenuForConfiguration:animator:"), Fn: menuWillShow},
 		{Cmd: sel("contextMenuInteraction:willEndForConfiguration:animator:"), Fn: menuWillEnd},
 		{Cmd: sel("nsgoMenuTouchDown:forEvent:"), Fn: menuTouchDown},
 		{Cmd: sel("nsgoMenuTouchUp:forEvent:"), Fn: menuTouchUp},
-	})
+	}
+	if onTV() {
+		// The view under the button stays the focus engine's item, with its focus and press states; the remote's press on it opens the menu (pressMethods).
+		methods = append(methods, objc.MethodDef{Cmd: sel("canBecomeFocused"), Fn: func(objc.ID, objc.SEL) bool { return false }})
+	}
+	classMenuButton = register("NsgoMenuButton", apple.Class("UIButton"), nil, methods)
 }
 
 func menuTouchDown(self objc.ID, _ objc.SEL, _, event objc.ID) {
@@ -103,7 +105,7 @@ func (v *view) endMenuPress() {
 	v.pressAt = nil
 }
 
-// openMenu opens v's menu button's UIMenu programmatically (as from a hardware keyboard's Space or Return) and reports whether v had an enabled menu button to open.
+// openMenu opens v's menu button's UIMenu programmatically (as from a hardware keyboard's Space or Return, or the select button of an Apple TV's remote) and reports whether v had an enabled menu button to open. UIKit's performPrimaryAction came with iOS and tvOS 17.4, so on tvOS 17.0 to 17.3, where no touch opens the menu either, there is none.
 func (v *view) openMenu() bool {
 	b := v.menuButton
 	if b == 0 {
@@ -255,9 +257,9 @@ func glassConfiguration(kind driver.GlassEffect) objc.SEL {
 	return sel("glassButtonConfiguration")
 }
 
-// menuTakesGlass reports whether v's Liquid Glass is its menu button's, which UIKit morphs into the menu and back with the content in it. UIKit clips that content to the glass, so a view whose content reaches outside it, such as a badge on its corner, keeps its own glass under a clear button.
+// menuTakesGlass reports whether v's Liquid Glass is its menu button's, which UIKit morphs into the menu and back with the content in it. UIKit clips that content to the glass, so a view whose content reaches outside it, such as a badge on its corner, keeps its own glass under a clear button, as does one on a TV, whose button never has the focus the glass would follow.
 func (v *view) menuTakesGlass() bool {
-	return v.menuButton != 0 && v.sc == nil && v.overflow == (driver.Bounds{}) &&
+	return v.menuButton != 0 && !onTV() && v.sc == nil && v.overflow == (driver.Bounds{}) &&
 		objc.Send[bool](objc.ID(apple.Class("UIButtonConfiguration")), sel("respondsToSelector:"), glassConfiguration(v.viewStyle().Glass))
 }
 

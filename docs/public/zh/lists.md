@@ -57,6 +57,9 @@ core.List{
 - `Header`、`Footer`、`Empty` 和 `Separator` 填充行的前后和之间。
 - `NumColumns` 排成网格；`Horizontal` 横向滚动。
 - `StickyHeaderIndices` 固定某些行，比如分组标题。
+- `FollowEnd` 返回 false 时暂停跟随末尾，比如列表正显示较早的一段聊天记录。
+- `Ref.ListItemRange` 给出某一行在内容中的起点和尺寸，尚未测量的行用估算值。
+- `StickySpans` 在单列且未反转的列表里，为每段连续的行叠放一个 `StickyAccessory`，比如一组消息旁的发送者头像。其中设了 `Position: core.Sticky` 的内容在整段行内保持固定。
 - `OnLoadMore` 在接近末尾时运行，用于加载下一页。
 - `Alignment: core.ListAlignEnd` 从末尾开始并跟随新行，就像聊天那样。
 - `Ref.ScrollToIndex` 滚动到某一行；`Ref.RevealIndex` 按最小距离滚动以完整显示该行，行高于列表时对齐到行首。

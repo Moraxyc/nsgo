@@ -1,6 +1,7 @@
 package linux
 
 import (
+	"math"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
@@ -10,6 +11,23 @@ func TestWheelNotchStepFollowsGTK(t *testing.T) {
 	for extent, want := range map[driver.Points]driver.Points{0: 1, 100: 22, 400: 54, 800: 86} {
 		if got := wheelNotchStep(extent); got != want {
 			t.Errorf("wheelNotchStep(%v) = %v, want %v", extent, got, want)
+		}
+	}
+}
+
+func TestTouchpadGlideRateFollowsGTK(t *testing.T) {
+	wantDefault := float32(math.Exp(-touchpadDecelerationFriction / 1000))
+	if touchpadDecelerationRate != wantDefault {
+		t.Fatalf("touchpadDecelerationRate = %v, want %v", touchpadDecelerationRate, wantDefault)
+	}
+	for _, invalid := range []float32{0, -0.5, 1, 1.5} {
+		if got := touchpadGlideRate(invalid); got != touchpadDecelerationRate {
+			t.Errorf("touchpadGlideRate(%v) = %v, want %v", invalid, got, touchpadDecelerationRate)
+		}
+	}
+	for _, explicit := range []float32{driver.DecelerationFast, driver.DecelerationNormal, 0.994} {
+		if got := touchpadGlideRate(explicit); got != explicit {
+			t.Errorf("touchpadGlideRate(%v) = %v, want %v", explicit, got, explicit)
 		}
 	}
 }

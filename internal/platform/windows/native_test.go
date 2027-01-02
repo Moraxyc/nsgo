@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -455,24 +454,12 @@ func TestCanvasCurvesBlend(t *testing.T) {
 // edge makes.
 func testEdgesBlend(t *testing.T, title string, app engine.App) uintptr {
 	t.Helper()
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(app, Options{Title: title, Width: 320, Height: 240})
-	}()
-	hwnd := waitForWindow(t, title, done)
+	rt := startRunThread(t, app, Options{Title: title, Width: 320, Height: 240})
+	hwnd := waitForWindow(t, title, rt.done)
 	if hwnd == 0 {
 		return 0
 	}
-	t.Cleanup(func() {
-		postMessageW.Call(hwnd, wmClose, 0, 0)
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Error("the window did not close")
-		}
-	})
+	rt.setHWND(hwnd)
 	// Wait for the frame that has the shape, since the first may come
 	// before the engine has laid it out.
 	var pix []byte
@@ -551,24 +538,12 @@ func TestTextDecorationsBackgroundsAndAttachments(t *testing.T) {
 			}},
 		}}
 	}
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(app, Options{Title: title, Width: 320, Height: 240})
-	}()
-	hwnd := waitForWindow(t, title, done)
+	rt := startRunThread(t, app, Options{Title: title, Width: 320, Height: 240})
+	hwnd := waitForWindow(t, title, rt.done)
 	if hwnd == 0 {
 		return
 	}
-	t.Cleanup(func() {
-		postMessageW.Call(hwnd, wmClose, 0, 0)
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Error("the window did not close")
-		}
-	})
+	rt.setHWND(hwnd)
 	scale := 1.0
 	if dpi, _, _ := getDpiForSystem.Call(); dpi != 0 {
 		scale = float64(dpi) / 96
@@ -660,24 +635,12 @@ func TestFallbackGlyphsPaintAsTheirFallback(t *testing.T) {
 		return core.View{Style: core.Style{Width: driver.Pt(320), Height: driver.Pt(400), Background: driver.RGB(0xffffff),
 			Padding: driver.All(10)}, Children: rows}
 	}
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(app, Options{Title: title, Width: 320, Height: 400})
-	}()
-	hwnd := waitForWindow(t, title, done)
+	rt := startRunThread(t, app, Options{Title: title, Width: 320, Height: 400})
+	hwnd := waitForWindow(t, title, rt.done)
 	if hwnd == 0 {
 		return
 	}
-	t.Cleanup(func() {
-		postMessageW.Call(hwnd, wmClose, 0, 0)
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Error("the window did not close")
-		}
-	})
+	rt.setHWND(hwnd)
 	scale := 1.0
 	if dpi, _, _ := getDpiForSystem.Call(); dpi != 0 {
 		scale = float64(dpi) / 96
@@ -775,24 +738,12 @@ window.nsgo.postMessage('ready');
 			}},
 		}}
 	}
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(app, Options{Title: title + "|waiting|", Width: 320, Height: 240})
-	}()
-	hwnd := waitForWindow(t, title+"|waiting|", done)
+	rt := startRunThread(t, app, Options{Title: title + "|waiting|", Width: 320, Height: 240})
+	hwnd := waitForWindow(t, title+"|waiting|", rt.done)
 	if hwnd == 0 {
 		return
 	}
-	t.Cleanup(func() {
-		postMessageW.Call(hwnd, wmClose, 0, 0)
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Error("the window did not close")
-		}
-	})
+	rt.setHWND(hwnd)
 	// The first start of the browser process can take a while.
 	want := title + "|loaded:b:nsgo-test|echo:hello"
 	deadline := time.Now().Add(30 * time.Second)
@@ -805,7 +756,7 @@ window.nsgo.postMessage('ready');
 			t.Fatalf("the web view failed: %q", got)
 		}
 		select {
-		case <-done:
+		case <-rt.done:
 			t.Fatalf("the window closed with title %q", got)
 		default:
 		}
@@ -1187,14 +1138,14 @@ func openApp(t *testing.T, app engine.App, opts Options) uintptr {
 		if opts.test != nil {
 			// A test host's window ignores quit requests (finishQuit), so WM_CLOSE cannot end it: destroy it as the test host does (closeTestApp).
 			closeTestApp(w, done)
+			waitUIThread(t, "the test app", done, uiThreadStopTimeout)
 			return
 		}
-		postMessageW.Call(hwnd, wmClose, 0, 0)
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Error("the window did not close")
-		}
+		stopUIThread(t, "the test app", done,
+			func() { postMessageW.Call(hwnd, wmClose, 0, 0) },
+			func() { destroyTestApp(w) },
+			5*time.Second, uiThreadStopTimeout,
+		)
 	})
 	return hwnd
 }
@@ -1282,24 +1233,12 @@ window.nsgo.postMessage('main');
 			core.WebView{Source: core.WebSrc(page.URL + "/"), Style: frame, MessageOrigins: []string{"*"}, OnMessageFrom: heard(anyOrigin)},
 		}}
 	}
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(app, Options{Title: title + "||", Width: 320, Height: 120})
-	}()
-	hwnd := waitForWindow(t, title+"||", done)
+	rt := startRunThread(t, app, Options{Title: title + "||", Width: 320, Height: 120})
+	hwnd := waitForWindow(t, title+"||", rt.done)
 	if hwnd == 0 {
 		return
 	}
-	defer func() {
-		postMessageW.Call(hwnd, wmClose, 0, 0)
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Error("the window did not close")
-		}
-	}()
+	rt.setHWND(hwnd)
 	from, to := page.URL, other.URL
 	// The first start of the browser process can take a while.
 	waitForTitle(t, hwnd, title+"|main@"+from+";relayed@"+from+";loaded|main@"+from+";relayed@"+from+";other@"+to+";", 30*time.Second)
@@ -1493,29 +1432,21 @@ func TestPressesAndTouchesFollowTheMouse(t *testing.T) {
 				Style:       core.Style{Width: driver.Pt(100), Height: driver.Pt(100), Background: driver.RGB(0x123456)},
 				OnPressDown: set("down"), OnLongPress: set("long"), OnPress: set("press")}}}
 	}
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(app, Options{Title: title + "|start", Width: 360, Height: 240})
-	}()
-	hwnd := waitForWindow(t, title+"|none", done)
+	rt := startRunThread(t, app, Options{Title: title + "|start", Width: 360, Height: 240})
+	hwnd := waitForWindow(t, title+"|none", rt.done)
 	if hwnd == 0 {
 		return
 	}
-	t.Cleanup(func() {
-		postMessageW.Call(hwnd, wmClose, 0, 0)
-		<-done
-	})
+	rt.setHWND(hwnd)
 	at := uintptr(uint32(40)<<16 | 40)
 	postMessageW.Call(hwnd, wmLButtonDown, mkLButton, at)
-	waitForText(t, hwnd, title+"|long", done)
+	waitForText(t, hwnd, title+"|long", rt.done)
 	postMessageW.Call(hwnd, wmLButtonUp, 0, at)
 	time.Sleep(100 * time.Millisecond)
-	waitForText(t, hwnd, title+"|long", done)
+	waitForText(t, hwnd, title+"|long", rt.done)
 	postMessageW.Call(hwnd, wmLButtonDown, mkLButton, at)
 	postMessageW.Call(hwnd, wmLButtonUp, 0, at)
-	waitForText(t, hwnd, title+"|press", done)
+	waitForText(t, hwnd, title+"|press", rt.done)
 }
 
 // TestTheResponderFollowsADrag drags on a view that takes the touches as
@@ -1525,31 +1456,23 @@ func TestTheResponderFollowsADrag(t *testing.T) {
 		t.Skip("opens a window")
 	}
 	title := "nsgo-native-responder"
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(responderApp(title), Options{Title: title + "|start", Width: 360, Height: 240})
-	}()
-	hwnd := waitForWindow(t, title+"|", done)
+	rt := startRunThread(t, responderApp(title), Options{Title: title + "|start", Width: 360, Height: 240})
+	hwnd := waitForWindow(t, title+"|", rt.done)
 	if hwnd == 0 {
 		return
 	}
-	t.Cleanup(func() {
-		postMessageW.Call(hwnd, wmClose, 0, 0)
-		<-done
-	})
+	rt.setHWND(hwnd)
 	scale := 1.0
 	if dpi, _, _ := getDpiForSystem.Call(); dpi != 0 {
 		scale = float64(dpi) / 96
 	}
 	px := func(x, y float64) uintptr { return uintptr(uint32(y*scale)<<16 | uint32(x*scale)&0xffff) }
 	postMessageW.Call(hwnd, wmLButtonDown, mkLButton, px(20, 20))
-	waitForText(t, hwnd, title+"|grant 0,0", done)
+	waitForText(t, hwnd, title+"|grant 0,0", rt.done)
 	postMessageW.Call(hwnd, wmMouseMove, mkLButton, px(50, 30))
-	waitForText(t, hwnd, title+"|move 30,10", done)
+	waitForText(t, hwnd, title+"|move 30,10", rt.done)
 	postMessageW.Call(hwnd, wmLButtonUp, 0, px(50, 30))
-	waitForText(t, hwnd, title+"|release 30,10", done)
+	waitForText(t, hwnd, title+"|release 30,10", rt.done)
 }
 
 // TestAReleaseClicksOnlyWhereThePressWentDown releases presses over a view
@@ -1577,20 +1500,12 @@ func TestAReleaseClicksOnlyWhereThePressWentDown(t *testing.T) {
 				core.View{Style: at(230), Responder: &core.Responder{Keep: true, Claims: []core.TouchClaim{{}}}},
 			}}
 	}
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(app, Options{Title: title + "|start", Width: 380, Height: 240})
-	}()
-	hwnd := waitForWindow(t, title+"|", done)
+	rt := startRunThread(t, app, Options{Title: title + "|start", Width: 380, Height: 240})
+	hwnd := waitForWindow(t, title+"|", rt.done)
 	if hwnd == 0 {
 		return
 	}
-	t.Cleanup(func() {
-		postMessageW.Call(hwnd, wmClose, 0, 0)
-		<-done
-	})
+	rt.setHWND(hwnd)
 	lParam := func(x, y float64) uintptr { return uintptr(uint32(px(y))<<16 | uint32(px(x))&0xffff) }
 	a := lParam(60, 40)
 	for _, from := range []uintptr{lParam(170, 40), lParam(280, 40), lParam(60, 150)} {
@@ -1601,7 +1516,7 @@ func TestAReleaseClicksOnlyWhereThePressWentDown(t *testing.T) {
 	}
 	postMessageW.Call(hwnd, wmLButtonDown, mkLButton, a)
 	postMessageW.Call(hwnd, wmLButtonUp, 0, a)
-	waitForText(t, hwnd, title+"| a", done)
+	waitForText(t, hwnd, title+"| a", rt.done)
 }
 
 // responderApp is a view that takes the touches as they start and logs
@@ -1646,20 +1561,12 @@ func TestKeysCaretAndPasteInAField(t *testing.T) {
 				OnPaste:     func(e driver.PasteEvent) { pasted.Set(e.Text) }},
 		}}
 	}
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(app, Options{Title: title + "|start", Width: 360, Height: 240})
-	}()
-	hwnd := waitForWindow(t, title+"|0|0|false|", done)
+	rt := startRunThread(t, app, Options{Title: title + "|start", Width: 360, Height: 240})
+	hwnd := waitForWindow(t, title+"|0|0|false|", rt.done)
 	if hwnd == 0 {
 		return
 	}
-	t.Cleanup(func() {
-		postMessageW.Call(hwnd, wmClose, 0, 0)
-		<-done
-	})
+	rt.setHWND(hwnd)
 	var field *textInput
 	onMain(t, hwnd, func(w *window) {
 		for _, v := range w.views {
@@ -1669,17 +1576,17 @@ func TestKeysCaretAndPasteInAField(t *testing.T) {
 		}
 		w.setFocus(field)
 	})
-	waitForText(t, hwnd, title+"|0|0|true|", done)
+	waitForText(t, hwnd, title+"|0|0|true|", rt.done)
 	const vkX, vkDown, repeat = 0x58, 0x28, 1 << 30
 	postMessageW.Call(hwnd, wmKeyDown, vkX, 1)
 	postMessageW.Call(hwnd, wmKeyDown, vkDown, 1)
 	postMessageW.Call(hwnd, wmKeyDown, vkDown, 1|repeat) // held: once
-	waitForText(t, hwnd, title+"|0|1|true|", done)
+	waitForText(t, hwnd, title+"|0|1|true|", rt.done)
 	onMain(t, hwnd, func(w *window) {
 		w.setClipboard("pasted text")
 		w.paste(field)
 	})
-	waitForText(t, hwnd, title+"|0|1|true|pasted text", done)
+	waitForText(t, hwnd, title+"|0|1|true|pasted text", rt.done)
 	onMain(t, hwnd, func(w *window) {
 		if got := field.model.text; got != "x" {
 			t.Errorf("the field reads %q, want the x typed and the paste kept out", got)
@@ -1695,20 +1602,12 @@ func TestTouchAreasDecideWhatTakesAPress(t *testing.T) {
 		t.Skip("opens a window")
 	}
 	title := "nsgo-native-areas"
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(touchAreasApp(title), Options{Title: title + "|start", Width: 360, Height: 240})
-	}()
-	hwnd := waitForWindow(t, title+"|none", done)
+	rt := startRunThread(t, touchAreasApp(title), Options{Title: title + "|start", Width: 360, Height: 240})
+	hwnd := waitForWindow(t, title+"|none", rt.done)
 	if hwnd == 0 {
 		return
 	}
-	t.Cleanup(func() {
-		postMessageW.Call(hwnd, wmClose, 0, 0)
-		<-done
-	})
+	rt.setHWND(hwnd)
 	scale := 1.0
 	if dpi, _, _ := getDpiForSystem.Call(); dpi != 0 {
 		scale = float64(dpi) / 96
@@ -1720,7 +1619,7 @@ func TestTouchAreasDecideWhatTakesAPress(t *testing.T) {
 		at := uintptr(uint32(c.y*scale)<<16 | uint32(c.x*scale)&0xffff)
 		postMessageW.Call(hwnd, wmLButtonDown, mkLButton, at)
 		postMessageW.Call(hwnd, wmLButtonUp, 0, at)
-		waitForText(t, hwnd, title+"|"+c.want, done)
+		waitForText(t, hwnd, title+"|"+c.want, rt.done)
 	}
 }
 
@@ -1771,28 +1670,20 @@ func TestPointerEventsReportPositions(t *testing.T) {
 				OnMouseMove: hover.Set, OnPress: press.Set},
 		}}
 	}
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(app, Options{Title: title + "|start", Width: 360, Height: 240})
-	}()
-	hwnd := waitForWindow(t, title+"|0,0|0,0|0", done)
+	rt := startRunThread(t, app, Options{Title: title + "|start", Width: 360, Height: 240})
+	hwnd := waitForWindow(t, title+"|0,0|0,0|0", rt.done)
 	if hwnd == 0 {
 		return
 	}
-	t.Cleanup(func() {
-		postMessageW.Call(hwnd, wmClose, 0, 0)
-		<-done
-	})
+	rt.setHWND(hwnd)
 	at := uintptr(uint32(50)<<16 | 60)
 	postMessageW.Call(hwnd, wmMouseMove, 0, at)
-	waitForText(t, hwnd, title+"|10,10|0,0|0", done)
+	waitForText(t, hwnd, title+"|10,10|0,0|0", rt.done)
 	for range 2 {
 		postMessageW.Call(hwnd, wmLButtonDown, mkLButton, at)
 		postMessageW.Call(hwnd, wmLButtonUp, 0, at)
 	}
-	waitForText(t, hwnd, title+"|10,10|10,10|2", done)
+	waitForText(t, hwnd, title+"|10,10|10,10|2", rt.done)
 }
 
 // TestHoverFollowsThePointer moves the mouse onto a view, off it and

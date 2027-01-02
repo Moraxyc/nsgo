@@ -1,0 +1,19 @@
+# The builds of libghostty-vt that base/terminal loads, by lib/'s directory. Their release's files never change: a new build gets a new version.
+version 58deb5fb9250
+url https://github.com/nsgo-dev/nsgo/releases/download/prebuilt-ghostty-58deb5fb9250
+file android-arm64 libghostty-vt-58deb5fb9250-android-arm64.so 2160712 27dfdef6c6df217c229e64c664efd9b0452ef60e90a2b09263efeadac48a671d
+file darwin-amd64 libghostty-vt-58deb5fb9250-darwin-amd64.dylib 2183120 a1a1fa9277e2635bc80daf17f9203a84671bdee6bf95015f2039f0cee7397c64
+file darwin-arm64 libghostty-vt-58deb5fb9250-darwin-arm64.dylib 1950408 fbb5c50e10539111dbab9e498bd1554c6d75196a3bfa262322cc0ad3b9e33e79
+file ios-arm64 libghostty-vt-58deb5fb9250-ios-arm64.dylib 1951536 5bc5d74ffaf4b091e8d39717d8b20d72d804f2e89091df01b65c016b8743d8af
+file ioscatalyst-amd64 libghostty-vt-58deb5fb9250-ioscatalyst-amd64.dylib 2138393 c4220b6b9d9497074728d98c57ab41514db7f02a1e31cd03d8b88d11ed2ba174
+file ioscatalyst-arm64 libghostty-vt-58deb5fb9250-ioscatalyst-arm64.dylib 1915432 f5b0d299ca5f61b0ae53a5ae10685f126b2d783e5869cb5b5c5c55b5f8fee394
+file iossimulator-amd64 libghostty-vt-58deb5fb9250-iossimulator-amd64.dylib 2174880 5c3f6e2dad007a916672d77b1a1e3ae71b83ffd9f73de86765724a2863468325
+file iossimulator-arm64 libghostty-vt-58deb5fb9250-iossimulator-arm64.dylib 1950408 0ddbf4b1c707fbc95c5271e83b448f9cac2074bcdda9732866f6ae30e939c64f
+file js-wasm libghostty-vt-58deb5fb9250-js-wasm.wasm 1140415 ce6688c63743c0d79aa53a7bd24991d14b9cf5f119855db3e8113588964f6975
+file linux-amd64 libghostty-vt-58deb5fb9250-linux-amd64.so 2491040 f4b19714f0b5464cdea5626f9c7572e65d92d47846a573c20ccc61aa913a976c
+file linux-arm64 libghostty-vt-58deb5fb9250-linux-arm64.so 2146928 662ec0ccaa1ca8355ac9eea81e5c52363f9b667ffcfde89cf0d08a28a1a65b7a
+file tvos-arm64 libghostty-vt-58deb5fb9250-tvos-arm64.dylib 1951304 aa72a07f7a5fdca4fee7e3525d30c20f2364d4a6d4cb8b16d9757fab69d35ec1
+file tvossimulator-amd64 libghostty-vt-58deb5fb9250-tvossimulator-amd64.dylib 2174672 2f87bbbb9e644ce4f16a00c92cbcf5ad886db7d3d016ac3f6127a0e6030ef8dd
+file tvossimulator-arm64 libghostty-vt-58deb5fb9250-tvossimulator-arm64.dylib 1950184 cecbaf9d11caa02f4aa2a832ef7ca8a404d920eae1f789e3734d1164f8eca06c
+file windows-amd64 libghostty-vt-58deb5fb9250-windows-amd64.dll 2519040 189f41c71d5b5aec6655d1c1cbcb3998d092fbf61144a1727f13570b546c6f65
+file windows-arm64 libghostty-vt-58deb5fb9250-windows-arm64.dll 1982976 348e94cbfce821c3a37e6b64bf525ba5cfd017b5c094f44f8d98f1624b743703

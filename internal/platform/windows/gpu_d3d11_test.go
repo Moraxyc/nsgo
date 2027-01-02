@@ -367,6 +367,7 @@ type fakeD3D11Ops struct {
 	keyedMutexLog       []string
 	featureLevel        uint32
 	refuse4x            bool // swap targets have 1 sample, whatever cfg asks for
+	refuseHDR           bool // swap targets are sRGB, whatever cfg asks for
 	swapAsked           int  // the last swap targets' cfg.SampleCount
 }
 
@@ -374,10 +375,11 @@ type fakeD3D11Ops struct {
 type fakeSwapTargets struct {
 	*fakeD3DHandle
 	samples int
+	space   driver.GPUColorSpace
 }
 
 func (s *fakeSwapTargets) SurfaceFormat() driver.GPUTextureFormat  { return driver.GPUFormatBGRA8Unorm }
-func (s *fakeSwapTargets) SurfaceColorSpace() driver.GPUColorSpace { return driver.GPUColorSpaceSRGB }
+func (s *fakeSwapTargets) SurfaceColorSpace() driver.GPUColorSpace { return s.space }
 func (s *fakeSwapTargets) SurfaceSamples() int                     { return s.samples }
 
 func (f *fakeD3D11Ops) alloc(kind string) *fakeD3DHandle {
@@ -393,7 +395,10 @@ func (f *fakeD3D11Ops) CreateSwapTargets(w, h uint32, cfg driver.GPUViewConfig) 
 		return nil, hr, errors.New("simulated swap creation failure")
 	}
 	f.swapAsked = cfg.SampleCount
-	swap := &fakeSwapTargets{fakeD3DHandle: f.alloc("swap"), samples: max(cfg.SampleCount, 1)}
+	swap := &fakeSwapTargets{fakeD3DHandle: f.alloc("swap"), samples: max(cfg.SampleCount, 1), space: cfg.ColorSpace}
+	if f.refuseHDR {
+		swap.space = driver.GPUColorSpaceSRGB
+	}
 	if f.refuse4x {
 		swap.samples = 1
 	}

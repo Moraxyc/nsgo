@@ -18,7 +18,16 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/nsgo-dev/nsgo/internal/prebuilt"
 )
+
+// setDownloads keeps the pinned downloads in dir and takes them from their own URLs, whatever mirror the environment names.
+func setDownloads(t *testing.T, dir string) {
+	t.Helper()
+	t.Setenv(downloadsDirEnv, dir)
+	t.Setenv(downloadsURLEnv, "")
+}
 
 func TestPinnedDownload(t *testing.T) {
 	const want = "the pinned release"
@@ -38,7 +47,7 @@ func TestPinnedDownload(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			t.Setenv(downloadsDirEnv, dir)
+			setDownloads(t, dir)
 			var calls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				i := int(calls.Add(1) - 1)
@@ -90,7 +99,7 @@ func TestPinnedDownload(t *testing.T) {
 
 func TestPinnedDownloadRejectsCorruptCache(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv(downloadsDirEnv, dir)
+	setDownloads(t, dir)
 	server := httptest.NewServer(http.NotFoundHandler())
 	defer server.Close()
 	pin := pinned{name: "release", url: server.URL, sha256: fmt.Sprintf("%x", sha256.Sum256([]byte("the pinned release")))}
@@ -103,7 +112,7 @@ func TestPinnedDownloadRejectsCorruptCache(t *testing.T) {
 }
 
 func TestPinnedDownloadCancellation(t *testing.T) {
-	t.Setenv(downloadsDirEnv, t.TempDir())
+	setDownloads(t, t.TempDir())
 	started := make(chan struct{}, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		select {
@@ -155,7 +164,7 @@ func TestPinnedDownloadCancellation(t *testing.T) {
 
 func TestPinnedDownloadHTTPSAndRedirectPolicy(t *testing.T) {
 	t.Run("rejects non-loopback http URL", func(t *testing.T) {
-		t.Setenv(downloadsDirEnv, t.TempDir())
+		setDownloads(t, t.TempDir())
 		pin := pinned{name: "release", url: "http://example.com/release.tar.gz", sha256: strings.Repeat("a", 64)}
 		if _, err := pin.fetch(t.Context()); err == nil || !strings.Contains(err.Error(), "not https") {
 			t.Fatalf("fetch non-loopback http = %v; want not https", err)
@@ -163,7 +172,7 @@ func TestPinnedDownloadHTTPSAndRedirectPolicy(t *testing.T) {
 	})
 
 	t.Run("rejects non-http scheme", func(t *testing.T) {
-		t.Setenv(downloadsDirEnv, t.TempDir())
+		setDownloads(t, t.TempDir())
 		pin := pinned{name: "release", url: "file:///etc/passwd", sha256: strings.Repeat("a", 64)}
 		if _, err := pin.fetch(t.Context()); err == nil || !strings.Contains(err.Error(), "not https") {
 			t.Fatalf("fetch file:// = %v; want not https", err)
@@ -172,7 +181,7 @@ func TestPinnedDownloadHTTPSAndRedirectPolicy(t *testing.T) {
 
 	t.Run("rejects https to http downgrade redirect", func(t *testing.T) {
 		dir := t.TempDir()
-		t.Setenv(downloadsDirEnv, dir)
+		setDownloads(t, dir)
 		const body = "downgraded payload"
 		var httpHits atomic.Int32
 		plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -209,7 +218,7 @@ func TestPinnedDownloadHTTPSAndRedirectPolicy(t *testing.T) {
 
 	t.Run("allows https to https redirect", func(t *testing.T) {
 		dir := t.TempDir()
-		t.Setenv(downloadsDirEnv, dir)
+		setDownloads(t, dir)
 		const body = "verified tls payload"
 		tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/start" {
@@ -235,7 +244,7 @@ func TestPinnedDownloadHTTPSAndRedirectPolicy(t *testing.T) {
 	})
 
 	t.Run("rejects excessive redirects", func(t *testing.T) {
-		t.Setenv(downloadsDirEnv, t.TempDir())
+		setDownloads(t, t.TempDir())
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "/loop", http.StatusFound)
 		}))
@@ -251,7 +260,7 @@ func TestPinnedDownloadHTTPSAndRedirectPolicy(t *testing.T) {
 func TestPinnedDownloadMaxSizeCutoff(t *testing.T) {
 	t.Run("rejects declared Content-Length over cap", func(t *testing.T) {
 		dir := t.TempDir()
-		t.Setenv(downloadsDirEnv, dir)
+		setDownloads(t, dir)
 		var calls atomic.Int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			calls.Add(1)
@@ -275,7 +284,7 @@ func TestPinnedDownloadMaxSizeCutoff(t *testing.T) {
 
 	t.Run("cuts off chunked stream over cap", func(t *testing.T) {
 		dir := t.TempDir()
-		t.Setenv(downloadsDirEnv, dir)
+		setDownloads(t, dir)
 		var calls atomic.Int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			calls.Add(1)
@@ -313,7 +322,7 @@ func TestPinnedDownloadMaxSizeCutoff(t *testing.T) {
 
 	t.Run("replaces oversized cached file", func(t *testing.T) {
 		dir := t.TempDir()
-		t.Setenv(downloadsDirEnv, dir)
+		setDownloads(t, dir)
 		const good = "small good payload"
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			io.WriteString(w, good)
@@ -335,7 +344,7 @@ func TestPinnedDownloadMaxSizeCutoff(t *testing.T) {
 }
 
 func TestPinnedDownloadAttemptTimeout(t *testing.T) {
-	t.Setenv(downloadsDirEnv, t.TempDir())
+	setDownloads(t, t.TempDir())
 	origTimeout := pinnedFetchTimeout
 	pinnedFetchTimeout = 80 * time.Millisecond
 	t.Cleanup(func() { pinnedFetchTimeout = origTimeout })
@@ -401,6 +410,7 @@ func TestPinnedDownloadMultiProcessConcurrency(t *testing.T) {
 			cmd.Env = append(os.Environ(),
 				"NSGO_TEST_HELPER_PINNED_FETCH=1",
 				downloadsDirEnv+"="+dir,
+				downloadsURLEnv+"=",
 				"NSGO_TEST_PIN_NAME=shared.bin",
 				"NSGO_TEST_PIN_URL="+srv.URL,
 				"NSGO_TEST_PIN_SHA="+sum,
@@ -492,7 +502,7 @@ func TestHelperFrameworkUnpack(t *testing.T) {
 func TestUnpackedFrameworkVersioningRecoveryAndMultiProcess(t *testing.T) {
 	t.Run("version bump resolves to new digest-keyed cache directory", func(t *testing.T) {
 		dir := t.TempDir()
-		t.Setenv(downloadsDirEnv, dir)
+		setDownloads(t, dir)
 
 		v1Archive := []byte("kit-archive-v1")
 		v2Archive := []byte("kit-archive-v2")
@@ -568,7 +578,7 @@ func TestUnpackedFrameworkVersioningRecoveryAndMultiProcess(t *testing.T) {
 
 	t.Run("recovers from partial or corrupt unpack directory", func(t *testing.T) {
 		dir := t.TempDir()
-		t.Setenv(downloadsDirEnv, dir)
+		setDownloads(t, dir)
 
 		archive := []byte("kit-archive-recovery")
 		sum := fmt.Sprintf("%x", sha256.Sum256(archive))
@@ -638,6 +648,7 @@ func TestUnpackedFrameworkVersioningRecoveryAndMultiProcess(t *testing.T) {
 				cmd.Env = append(os.Environ(),
 					"NSGO_TEST_HELPER_UNPACK=1",
 					downloadsDirEnv+"="+dir,
+					downloadsURLEnv+"=",
 					"NSGO_TEST_UNPACK_NAME=Kit-test.tar.xz",
 					"NSGO_TEST_UNPACK_URL="+srv.URL,
 					"NSGO_TEST_UNPACK_SHA="+sum,
@@ -674,7 +685,7 @@ func TestUnpackedFrameworkVersioningRecoveryAndMultiProcess(t *testing.T) {
 
 func TestAppImageUsesSeededPinnedRuntime(t *testing.T) {
 	cache := t.TempDir()
-	t.Setenv(downloadsDirEnv, cache)
+	setDownloads(t, cache)
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -716,7 +727,7 @@ var unpackRelease pinned
 
 // unpackFramework returns Kit.framework, unpacked once from unpackRelease in the downloads cache with tar, as a framework's links and signatures must stay whole.
 func unpackFramework(ctx context.Context) (string, error) {
-	downloadsDir, err := pinnedDownloadsDir()
+	downloadsDir, err := prebuilt.Dir()
 	if err != nil {
 		return "", err
 	}

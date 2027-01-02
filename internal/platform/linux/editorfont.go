@@ -3,6 +3,7 @@
 package linux
 
 import (
+	"hash/fnv"
 	"math"
 	"strings"
 	"unsafe"
@@ -21,10 +22,16 @@ var (
 	gskRenderReplayNew           func() uintptr
 	gskRenderReplayFree          func(uintptr)
 	gskRenderReplaySetFontFilter func(uintptr, uintptr, uintptr, uintptr)
+	gskRenderReplaySetNodeFilter func(uintptr, uintptr, uintptr, uintptr)
 	gskRenderReplayFilterNode    func(uintptr, uintptr) uintptr
+	gskRenderReplayDefault       func(replay, node uintptr) uintptr
+	gskRenderNodeGetNodeType     func(node uintptr) int32
+	gskTextNodeGetGlyphs         func(node uintptr, n *uint32) uintptr
+	gskTextNodeGetColor          func(node uintptr) uintptr
 	pangoFontGetFontMap          func(uintptr) uintptr
 	pangoFontMapReloadFont       func(uintptr, uintptr, float64, uintptr, uintptr) uintptr
 	cbEditorFont                 = newCallback(editorFont)
+	cbEditorNode                 = newCallback(editorNode)
 
 	pangoCairoContextGetFontOptions func(context uintptr) uintptr
 	cairoFontOptionsCopy            func(options uintptr) uintptr
@@ -49,7 +56,12 @@ func bindEditorFont() {
 	}
 	bindSyscall(&gskRenderReplayFree, gtkLib, "gsk_render_replay_free")
 	purego.RegisterLibFunc(&gskRenderReplaySetFontFilter, gtkLib, "gsk_render_replay_set_font_filter")
+	purego.RegisterLibFunc(&gskRenderReplaySetNodeFilter, gtkLib, "gsk_render_replay_set_node_filter")
 	bindSyscall(&gskRenderReplayFilterNode, gtkLib, "gsk_render_replay_filter_node")
+	bindSyscall(&gskRenderReplayDefault, gtkLib, "gsk_render_replay_default")
+	bindSyscall(&gskRenderNodeGetNodeType, gtkLib, "gsk_render_node_get_node_type")
+	purego.RegisterLibFunc(&gskTextNodeGetGlyphs, gtkLib, "gsk_text_node_get_glyphs")
+	bindSyscall(&gskTextNodeGetColor, gtkLib, "gsk_text_node_get_color")
 	bindSyscall(&pangoFontGetFontMap, pangoLib, "pango_font_get_font_map")
 	if sym, err := purego.Dlsym(pangoLib, "pango_font_map_reload_font"); err == nil {
 		purego.RegisterFunc(&pangoFontMapReloadFont, sym)
@@ -113,6 +125,31 @@ func editorFont(_, font, ctx uintptr) uintptr {
 	return gObjectRef(font)
 }
 
+// editorNode replays a node of an editor, a text's with a box reaching as far as its ink (boundInk), at the display scale whose bits are scale. An editor is drawn again as its caret blinks, so a text keeps its box until its glyphs or their color change.
+func editorNode(replay, node, scale uintptr) uintptr {
+	const textNode = 22 // GSK_TEXT_NODE
+	result := gskRenderReplayDefault(replay, node)
+	if result == 0 || gskRenderNodeGetNodeType(node) != textNode {
+		return result
+	}
+	var n uint32
+	h := fnv.New32a()
+	if glyphs := gskTextNodeGetGlyphs(node, &n); n > 0 {
+		h.Write(unsafe.Slice((*byte)(cPointer(glyphs)), uintptr(n)*unsafe.Sizeof(pangoGlyphInfo{})))
+	}
+	h.Write(unsafe.Slice((*byte)(cPointer(gskTextNodeGetColor(node))), unsafe.Sizeof(gdkRGBA{})))
+	return boundInk(result, math.Float32frombits(uint32(scale)), h.Sum32())
+}
+
+// replayEditor returns node, an editor's, with a Text's fonts from ctx (editorFont) and room for their ink (editorNode), or 0.
+func replayEditor(node, ctx uintptr, scale float32) uintptr {
+	replay := gskRenderReplayNew()
+	defer gskRenderReplayFree(replay)
+	gskRenderReplaySetFontFilter(replay, cbEditorFont, ctx, 0)
+	gskRenderReplaySetNodeFilter(replay, cbEditorNode, uintptr(math.Float32bits(scale)), 0)
+	return gskRenderReplayFilterNode(replay, node)
+}
+
 // Replay only the native editor child, including GTK's caret and selection.
 func (w *window) snapshotEditor(parent, c, snap uintptr) {
 	sub := gtkSnapshotNew()
@@ -122,10 +159,7 @@ func (w *window) snapshotEditor(parent, c, snap uintptr) {
 		return
 	}
 	defer gskRenderNodeUnref(node)
-	replay := gskRenderReplayNew()
-	defer gskRenderReplayFree(replay)
-	gskRenderReplaySetFontFilter(replay, cbEditorFont, w.measureContext(false), 0)
-	result := gskRenderReplayFilterNode(replay, node)
+	result := replayEditor(node, w.measureContext(false), max(w.displayScale(), 1))
 	if result == 0 {
 		gtkSnapshotAppendNode(snap, node)
 		return

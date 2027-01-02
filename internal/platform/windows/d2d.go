@@ -195,6 +195,7 @@ const (
 	formatSetParagraphAlignment = 4
 	formatSetWordWrapping       = 5
 	formatSetReadingDirection   = 6
+	formatSetFlowDirection      = 7
 	formatSetIncrementalTabStop = 8
 	formatSetTrimming           = 9
 	formatSetLineSpacing        = 10
@@ -290,6 +291,8 @@ const (
 	dwEmergencyBreak     = 2 // DWRITE_WORD_WRAPPING_EMERGENCY_BREAK
 	dwCharacterWrap      = 4 // DWRITE_WORD_WRAPPING_CHARACTER
 	dwReadingRTL         = 1 // DWRITE_READING_DIRECTION_RIGHT_TO_LEFT
+	dwReadingTopToBottom = 2 // DWRITE_READING_DIRECTION_TOP_TO_BOTTOM
+	dwFlowRightToLeft    = 3 // DWRITE_FLOW_DIRECTION_RIGHT_TO_LEFT
 	dwLineSpacingUniform = 1
 	dwTrimmingNone       = 0
 	dwTrimmingCharacter  = 1

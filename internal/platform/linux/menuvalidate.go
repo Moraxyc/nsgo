@@ -44,6 +44,9 @@ func focusWidgetCallback(_, _, data uintptr) {
 	default:
 		if f != 0 && w.menuFocusPending {
 			w.dropMenuFocus()
+			if w.controlFocus != nil && (w.controlFocus.deleted || w.controlFocus.widget != f) {
+				w.setControlFocus(nil)
+			}
 			if w.menuBar != 0 && !w.barMenuOpen() {
 				w.setBarFocus(false)
 			}
@@ -251,10 +254,24 @@ func (w *window) editorWith(widget uintptr) *view {
 	return nil
 }
 
+// menuControlFocus returns the non-input focused control view, or the one that
+// owned focus before a native menu took GTK's window focus.
+func (w *window) menuControlFocus() *view {
+	if w.controlFocus != nil && !w.controlFocus.deleted {
+		return w.controlFocus
+	}
+	if w.menuFocusPending && w.menuFocus != 0 {
+		if r, ok := lookupWidget(w.menuFocus); ok && r.w == w && r.v != nil && !r.v.deleted {
+			return r.v
+		}
+	}
+	return nil
+}
+
 // editBinding is the app's key binding for an editing role's shortcut that takes it where the focus is, outside editors.
 func (w *window) editBinding(role driver.MenuRole) (uint32, bool) {
 	var focus driver.KeyUse
-	if v := w.controlFocus; v != nil && !v.deleted {
+	if v := w.menuControlFocus(); v != nil {
 		focus = driver.FocusKeyUse(v.kind, v.viewProps().Role, v.events.Pressable())
 	}
 	return menutext.MatchEditBinding(w.keys, role, focus, false, false)

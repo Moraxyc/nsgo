@@ -18,7 +18,8 @@ type ViewProps struct {
 	// ColorSpace requests the swapchain's color space and transfer function.
 	// ColorSpaceDefault selects standard SDR sRGB. Backends that cannot honor
 	// an HDR color space fall back to SDR and report the negotiated color space
-	// via Device.SurfaceColorSpace.
+	// via Device.SurfaceColorSpace. Device.SurfaceSDRWhiteScale is the value
+	// of SDR white in ColorSpaceExtendedLinearSRGB.
 	ColorSpace ColorSpace
 	// DepthFormat enables an automatic swapchain depth/stencil buffer resized
 	// with the view (e.g. FormatDepth24Plus). FormatUndefined disables it.
@@ -33,14 +34,16 @@ type ViewProps struct {
 	// OnReady runs on the engine goroutine when the GPU device and surface are
 	// ready, and again after recovery from device loss.
 	OnReady func(dev *Device)
-	// OnFrame, when set, runs on every display frame via RequestAnimationFrame once the device is ready and not suspended, submitting commands off-commit with zero UI view-tree commits per frame. While the device presents with PresentMailbox or PresentImmediate (Device.SetPresentMode), it runs as soon as the GPU frees a frame slot instead, uncapped by the display. When OnDemand is true, OnFrame runs only once on ready, resize, resume, and each coalesced Device.Waker().Wake() call instead of every display refresh.
+	// OnFrame, when set, runs on every display frame via RequestAnimationFrame once the device is ready and not suspended, submitting commands off-commit with zero UI view-tree commits per frame. While the device presents with PresentMailbox or PresentImmediate (Device.SetPresentMode), it runs as soon as the GPU frees a frame slot instead, uncapped by the display. When OnDemand is true, OnFrame runs only once on ready, resize, resume, a new SDR white scale, and each coalesced Device.Waker().Wake() call instead of every display refresh.
 	OnFrame func(frame *Frame)
 	// OnDemand, when true, pauses the continuous display-refresh loop for
-	// OnFrame and renders frames only when ready, resized, resumed, or woken
-	// from any goroutine via Device.Waker().Wake().
+	// OnFrame and renders frames only when ready, resized, resumed, given a new
+	// SDR white scale, or woken from any goroutine via Device.Waker().Wake().
 	OnDemand bool
 	// OnResize runs when the drawable size in physical pixels changes.
 	OnResize func(width, height int)
+	// OnSDRWhiteScaleChange runs when Device.SurfaceSDRWhiteScale changes, with the new value, so an app that draws without OnFrame draws again.
+	OnSDRWhiteScaleChange func(scale float32)
 	// OnDeviceLost runs if the underlying GPU context or device is lost; all
 	// non-retained handles from the previous Device are invalidated.
 	OnDeviceLost func(DeviceLostEvent)
@@ -302,6 +305,7 @@ func View(cx *core.Scope, props ViewProps) core.Node {
 					adapterFromDriver(ev.Adapter),
 				)
 				dev.formatUsages = ev.Features.FormatUsages
+				dev.setSDRWhiteScale(ev.SDRWhiteScale)
 				dev.retainResources = props.RetainResources
 				if props.SampleCount == 4 && dev.features.MSAA4x && ev.SurfaceSamples != 1 {
 					dev.surfaceSamples = 4
@@ -346,6 +350,17 @@ func View(cx *core.Scope, props ViewProps) core.Node {
 					props.OnResize(ev.Width, ev.Height)
 				}
 				if props.OnDemand && activeDev != nil && !suspended && activeDev.alive() {
+					requestDemandFrame(activeDev)
+				}
+
+			case driver.GPUEventSDRWhiteScale:
+				if activeDev == nil || activeDev.generation != ev.Generation || !activeDev.setSDRWhiteScale(ev.SDRWhiteScale) {
+					return
+				}
+				if props.OnSDRWhiteScaleChange != nil {
+					props.OnSDRWhiteScaleChange(activeDev.sdrWhiteScale)
+				}
+				if props.OnDemand {
 					requestDemandFrame(activeDev)
 				}
 

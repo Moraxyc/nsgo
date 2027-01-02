@@ -9,7 +9,12 @@ func TestInstallerArgumentsKeepTheLastDirectory(t *testing.T) {
 			t.Errorf("arguments(%q) = %+v, %v", raw, got, err)
 		}
 	}
-	for _, args := range [][]string{{"/D="}, {"/LANG=unknown"}, {"/LANG=0"}, {"/unexpected"}} {
+	// winget's manifest names its package before the directory, which takes the rest of the line.
+	got, err := arguments([]string{"/S", "/WINGET=Example.Hello", `/D=C:\Apps\Hello`}, `setup.exe /S /WINGET=Example.Hello /D=C:\Apps\Hello`)
+	if err != nil || !got.silent || got.winget != "Example.Hello" || got.directory != `C:\Apps\Hello` {
+		t.Errorf("winget's arguments = %+v, %v", got, err)
+	}
+	for _, args := range [][]string{{"/D="}, {"/WINGET="}, {"/LANG=unknown"}, {"/LANG=0"}, {"/unexpected"}} {
 		if _, err := arguments(args, ""); err == nil {
 			t.Errorf("accepted %v", args)
 		}

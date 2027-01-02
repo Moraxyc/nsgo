@@ -189,7 +189,7 @@ func runScrollFixture(tb testing.TB, rowCount int, grouped bool) (mountDur time.
 			obs.allocs, obs.snaps, obs.contentAllocs, obs.contentSnaps = 0, 0, 0, 0
 			obs.allocDur, obs.snapDur = 0, 0
 			prevSnaps = obs.snaps
-			w.wheel(driver.Point{X: 24, Y: 24}, 0, 12, false)
+			w.wheel(driver.Point{X: 24, Y: 24}, 0, 12/touchpadScrollFactor, false)
 		})
 		waitScrollSnapshot(tb, w, obs, prevSnaps)
 		expectedY += 12

@@ -417,7 +417,10 @@ func cachedTextFormat(key formatKey, axes map[string]float32) *comObject {
 		align = dwAlignJustified
 	}
 	format.call(formatSetTextAlignment, align)
-	if key.rtl {
+	if key.vertical {
+		format.call(formatSetReadingDirection, dwReadingTopToBottom)
+		format.call(formatSetFlowDirection, dwFlowRightToLeft)
+	} else if key.rtl {
 		// Leading and trailing alignments follow it.
 		format.call(formatSetReadingDirection, dwReadingRTL)
 	}
@@ -637,15 +640,17 @@ func (*window) NextWord(text string, offset int, dir int) int {
 
 // Prepare implements core.TextEngine on the engine goroutine.
 func (w *window) Prepare(t *driver.AttributedText) driver.PreparedText {
-	if gp := w.prepareGrown(t); gp != nil {
-		return gp
+	if !t.Style.WritingMode.IsVertical() {
+		if gp := w.prepareGrown(t); gp != nil {
+			return gp
+		}
 	}
 	return w.prepareAlone(t)
 }
 
 func (w *window) prepareAlone(t *driver.AttributedText) *preparedText {
 	pt := &preparedText{w: w, style: t.Style, text: t.Text, maxLines: t.MaxLines, ellipsize: t.Ellipsize, shadow: t.Shadow, hasHidden: t.HasHidden()}
-	if len(t.Spans) == 0 && len(t.Attachments) == 0 && !pt.hasHidden && pt.shadow.Color == 0 && driver.IsEmojiOnly(t.Text) {
+	if !t.Style.WritingMode.IsVertical() && len(t.Spans) == 0 && len(t.Attachments) == 0 && !pt.hasHidden && pt.shadow.Color == 0 && driver.IsEmojiOnly(t.Text) {
 		pt.plain = t.Text
 		pt.emojiOnly = true
 	}
@@ -776,7 +781,8 @@ func (pt *preparedText) build() *comObject {
 		axes:     baseAxesKey,
 		size:     max(float32(base.Size), 0.1),
 		align:    pt.style.Align,
-		rtl:      pt.style.RTL,
+		rtl:      pt.style.RTL && !pt.style.WritingMode.IsVertical(),
+		vertical: pt.style.WritingMode.IsVertical(),
 		wrap:     wrap,
 		step:     pt.step,
 		baseline: pt.baseline,
@@ -1008,7 +1014,84 @@ func spanEdges(layout *comObject, start, end uint32) (left, right float32) {
 	return min(a, b), max(a, b)
 }
 
+// verticalSpanEdges returns where units from start to end begin and end along
+// a vertical column (top to bottom).
+func verticalSpanEdges(layout *comObject, start, end uint32) (top, bottom float32) {
+	if end <= start {
+		return 0, 0
+	}
+	edge := func(pos uint32, trailing uintptr) float32 {
+		var x, y float32
+		var m hitTestMetrics
+		layout.call(layoutHitTestTextPosition, uintptr(pos), trailing, uintptr(unsafe.Pointer(&x)), uintptr(unsafe.Pointer(&y)),
+			uintptr(unsafe.Pointer(&m)))
+		return y
+	}
+	a, b := edge(start, 0), edge(end-1, 1)
+	return min(a, b), max(a, b)
+}
+
+func (pt *preparedText) measureVertical(maxHeight driver.Points) driver.Size {
+	if pt.layout == nil {
+		pt.layout = pt.build()
+		if pt.layout == nil {
+			return driver.Size{}
+		}
+	}
+	limit := float32(unbounded)
+	if !maxHeight.IsAuto() {
+		limit = max(float32(maxHeight), 0)
+	}
+	pt.layout.callF(layoutSetMaxWidth, 1, f32(unbounded))
+	pt.layout.callF(layoutSetMaxHeight, 1, f32(limit))
+	raw := lineMetricsOf(pt.layout)
+	boxes := pt.stack(raw)
+	shown := pt.shown(len(boxes))
+	var width, height float32
+	for _, b := range boxes[:shown] {
+		width += b.height
+	}
+	if shown < len(boxes) {
+		var preHeight, dwWidth float32
+		for _, b := range boxes[:shown] {
+			t0, t1 := verticalSpanEdges(pt.layout, b.start, pt.shownEnd(b))
+			preHeight = max(preHeight, t1-t0)
+			dwWidth += b.dwHeight
+		}
+		var trimmedHeight float32
+		var trimmedLines uint32
+		if pt.ellipsize != driver.EllipsizeClip {
+			pt.layout.callF(layoutSetMaxWidth, 1, f32(dwWidth+0.01))
+			var m textMetrics
+			pt.layout.call(layoutGetMetrics, uintptr(unsafe.Pointer(&m)))
+			pt.layout.callF(layoutSetMaxWidth, 1, f32(unbounded))
+			trimmedHeight, trimmedLines = m.height, m.lineCount
+		}
+		softWrap := shown > 0 && boxes[shown-1].newline == 0
+		height = limitedMeasureWidth(limitedMeasureInput{
+			preWidth:     preHeight,
+			trimmedWidth: trimmedHeight,
+			trimmedLines: int(trimmedLines),
+			shown:        shown,
+			limit:        limit,
+			bounded:      limit < unbounded,
+			softWrap:     softWrap,
+			ellipsize:    pt.ellipsize,
+			useCut:       pt.cut != nil,
+		})
+	} else {
+		var m textMetrics
+		pt.layout.call(layoutGetMetrics, uintptr(unsafe.Pointer(&m)))
+		firstTrimmed := len(raw) > 0 && raw[0].trimmed != 0
+		height = singlePassMeasureWidth(m.height, limit, limit < unbounded, pt.cut != nil, firstTrimmed)
+	}
+	return driver.Size{Width: driver.Points(width), Height: driver.Points(height)}
+}
+
 func (pt *preparedText) Measure(maxWidth driver.Points) driver.Size {
+	if pt.style.WritingMode.IsVertical() {
+		return pt.measureVertical(maxWidth)
+	}
 	if pt.layout == nil {
 		pt.layout = pt.build()
 		if pt.layout == nil {
@@ -1140,12 +1223,21 @@ func (pt *preparedText) layoutPiece(width driver.Points) (*textLayout, float32, 
 // Layout lays the text out at size in a layout of its own, which the
 // main thread draws and releases.
 func (pt *preparedText) Layout(size driver.Size) driver.TextLayout {
+	vertical := pt.style.WritingMode.IsVertical()
+	inlineLimit := size.Width
+	if vertical {
+		inlineLimit = size.Height
+	}
 	// The most characters that fit around the ellipsis, as a text of
 	// their own.
 	fits := func(c *driver.AttributedText) bool {
 		p := pt.w.prepareAlone(c)
 		defer p.Release()
-		return p.Measure(driver.Auto).Width <= size.Width+0.01
+		s := p.Measure(driver.Auto)
+		if vertical {
+			return s.Height <= inlineLimit+0.01
+		}
+		return s.Width <= inlineLimit+0.01
 	}
 	var cut driver.AttributedText
 	switch {
@@ -1162,8 +1254,15 @@ func (pt *preparedText) Layout(size driver.Size) driver.TextLayout {
 		if len(lines) > pt.cut.MaxLines {
 			cut = pt.cut.CutRest(lines[pt.cut.MaxLines-1].Start, fits)
 		}
-	case pt.Measure(driver.Auto).Width > size.Width:
-		cut = pt.cut.CutToFit(fits)
+	default:
+		autoSize := pt.Measure(driver.Auto)
+		exceeds := autoSize.Width > size.Width
+		if vertical {
+			exceeds = autoSize.Height > size.Height
+		}
+		if exceeds {
+			cut = pt.cut.CutToFit(fits)
+		}
 	}
 	if cut.Text != "" {
 		p := pt.w.prepareAlone(&cut)
@@ -1185,8 +1284,10 @@ func (pt *preparedText) Layout(size driver.Size) driver.TextLayout {
 }
 
 func (pt *preparedText) layoutFinal(size driver.Size, trimTrailingEmpty bool) *textLayout {
+	vertical := pt.style.WritingMode.IsVertical()
 	l := &textLayout{w: pt.w, color: pt.style.Color, offsets: pt.offsets, origUTF16: pt.origUTF16, attachments: make([]attachmentBox, len(pt.attachments)),
-		shadow: pt.shadow, hasHidden: pt.hasHidden, runs: pt.runs, style: pt.style}
+		shadow: pt.shadow, hasHidden: pt.hasHidden, runs: pt.runs, style: pt.style, vertical: vertical,
+		boxWidth: float32(size.Width), boxHeight: float32(size.Height)}
 	layout := pt.layout
 	if layout != nil {
 		pt.layout = nil
@@ -1199,6 +1300,43 @@ func (pt *preparedText) layoutFinal(size driver.Size, trimTrailingEmpty bool) *t
 	}
 	l.layout = layout
 	l.carets.Set(l.caretLines)
+	if vertical {
+		layout.callF(layoutSetMaxWidth, 1, f32(max(float32(size.Width), 0)+0.01))
+		layout.callF(layoutSetMaxHeight, 1, f32(max(float32(size.Height), 0)+0.01))
+		boxes := pt.stack(lineMetricsOf(layout))
+		shown := pt.shown(len(boxes))
+		if shown < len(boxes) {
+			var w float32
+			for _, b := range boxes[:shown] {
+				w += b.dwHeight
+			}
+			layout.callF(layoutSetMaxWidth, 1, f32(w+0.01))
+			if float32(size.Width) > w {
+				l.drawXOffset = float32(size.Width) - w
+			}
+		}
+		l.lines = boxes[:shown]
+		if pt.maxLines > 0 && pt.ellipsize == driver.EllipsizeClip && len(l.lines) > 0 {
+			last := l.lines[len(l.lines)-1]
+			l.clip = rectF{max(float32(size.Width)-(last.top+last.height), 0), 0, float32(size.Width), float32(size.Height)}
+		}
+		if len(l.lines) > 0 {
+			l.groups = []lineGroup{{from: 0, to: len(l.lines), shift: 0}}
+		}
+		for _, r := range pt.runs {
+			if r.hidden {
+				l.hidden = append(l.hidden, textRange{r.start, r.end - r.start})
+				continue
+			}
+			if r.style.BaselineShift != 0 || visible(r.style.Color) && r.style.Color != l.color {
+				l.colors = append(l.colors, colorRange{r.start, r.end - r.start, r.style.Color, float32(r.style.BaselineShift)})
+			}
+		}
+		for _, h := range l.hidden {
+			layout.callRange(layoutSetDrawingEffect, 0, h.start, h.length, hiddenEffectObj.ptr())
+		}
+		return l
+	}
 	// A little over the width, so that rounding does not wrap what fit.
 	pt.setMaxWidth(layout, max(float32(size.Width), 0)+0.01)
 	l.forced, pt.forced = pt.forced, nil
@@ -1508,6 +1646,12 @@ type textLayout struct {
 	// lineLeft is the leftmost glyph x for single-line layouts, used to snap
 	// horizontal line origins to whole device pixels under grayscale rendering.
 	lineLeft float32
+	// vertical text metadata: physical box size and right-flush draw X offset
+	// when MaxLines trims maxWidth below boxWidth.
+	vertical    bool
+	boxWidth    float32
+	boxHeight   float32
+	drawXOffset float32
 }
 
 // HitTest implements driver.TextHitTester.
@@ -1707,12 +1851,17 @@ func (l *textLayout) inkBounds(box driver.Bounds) rectF {
 		r = union(r, rectF{x + bg.r.left, y + bg.r.top, x + bg.r.right, y + bg.r.bottom})
 	}
 	drawn := noArea
+	textRight := x + float32(box.Size.Width)
 	textBottom := y + float32(box.Size.Height)
 	if len(l.lines) > 0 {
 		last := l.lines[len(l.lines)-1]
-		textBottom = max(textBottom, y+last.top+last.height)
+		if l.vertical {
+			textRight = max(textRight, x+last.top+last.height)
+		} else {
+			textBottom = max(textBottom, y+last.top+last.height)
+		}
 	}
-	textBox := rectF{x, y, x + float32(box.Size.Width), textBottom}
+	textBox := rectF{x, y, textRight, textBottom}
 	if !textBox.empty() {
 		drawn = union(drawn, textBox)
 	}
@@ -1786,12 +1935,13 @@ func (l *textLayout) draw(p *painter, x, y float32) {
 	if l.shadow.Color != 0 {
 		l.drawShadow(p, x, y)
 	}
+	drawX := x + l.drawXOffset
 	// Under axis-aligned transforms, snap the layout's horizontal line origin
 	// and vertical baseline onto whole device pixels by adjusting the world
 	// transform directly so fractional layout offsets and non-power-of-two DPIs
 	// (such as 1.5x) do not introduce float32 cancellation jitter or split
 	// 1 px stems across two gray columns.
-	lineLeft := x + l.lineLeft
+	lineLeft := drawX + l.lineLeft
 	saved := p.m
 	for _, g := range l.groups {
 		clip := len(l.groups) > 1
@@ -1800,7 +1950,7 @@ func (l *textLayout) draw(p *painter, x, y float32) {
 			p.pushClipRect(rectF{-unbounded, y + first.top, unbounded, y + last.top + last.height})
 		}
 		refY := y + g.shift
-		if g.from < len(l.lines) {
+		if !l.vertical && g.from < len(l.lines) {
 			refY = y + l.lines[g.from].baseline
 		}
 		snappedM, snapped := p.snapTextMatrix(lineLeft, refY)
@@ -1809,12 +1959,12 @@ func (l *textLayout) draw(p *painter, x, y float32) {
 		}
 		if l.hasHidden || len(l.shifts) != 0 {
 			ctx := textDrawContext{shifts: l.shifts, dc: p.dc, defaultBrush: p.solid(l.color), scale: float32(p.scale), colorFont: true}
-			l.layout.callF(layoutDraw, 0b1100, uintptr(unsafe.Pointer(&ctx)), textRendererObj.ptr(), f32(x), f32(y+g.shift))
+			l.layout.callF(layoutDraw, 0b1100, uintptr(unsafe.Pointer(&ctx)), textRendererObj.ptr(), f32(drawX), f32(y+g.shift))
 			runtime.KeepAlive(&ctx)
-		} else if len(l.groups) == 1 && l.drawEmojiAtlas(p, x, y+g.shift) {
+		} else if !l.vertical && len(l.groups) == 1 && l.drawEmojiAtlas(p, drawX, y+g.shift) {
 			// Drawn from the GPU color emoji atlas (or fast COLRv0 while deferred).
 		} else {
-			p.dc.callPoint(rtDrawTextLayout, x, y+g.shift, l.layout.ptr(), p.solid(l.color).ptr(), d2dDrawTextEnableColorFont)
+			p.dc.callPoint(rtDrawTextLayout, drawX, y+g.shift, l.layout.ptr(), p.solid(l.color).ptr(), d2dDrawTextEnableColorFont)
 		}
 		if snapped {
 			p.setTransform(saved)
@@ -1943,12 +2093,27 @@ func (l *textLayout) TextLines() []driver.TextLine {
 	out := make([]driver.TextLine, 0, len(l.lines))
 	end := len(l.offsets) - 1
 	for i, b := range l.lines {
+		m, size := l.fonts(b.start)
+		if l.vertical {
+			top, bottom := float32(0), float32(0)
+			if l.layout != nil {
+				top, bottom = verticalSpanEdges(l.layout, b.start, b.end-b.trailing-b.newline)
+			}
+			colLeft := l.boxWidth - (b.top + b.height)
+			out = append(out, driver.TextLine{
+				Start: l.offsets[min(int(b.start), end)], End: l.offsets[min(int(b.end), end)],
+				Bounds: driver.Bounds{Origin: driver.Point{X: driver.Points(colLeft), Y: driver.Points(top)},
+					Size: driver.Size{Width: driver.Points(b.height), Height: driver.Points(bottom - top)}},
+				Ascender: driver.Points(b.baseline - b.top), Descender: driver.Points(b.top + b.height - b.baseline),
+				CapHeight: driver.Points(m.capHeight * size), XHeight: driver.Points(m.xHeight * size),
+			})
+			continue
+		}
 		left, right := float32(0), float32(0)
 		if l.layout != nil {
 			left, right = spanEdges(l.layout, b.start, b.end-b.trailing-b.newline)
 			left, right = l.unindentRange(i, b.start, left, right)
 		}
-		m, size := l.fonts(b.start)
 		out = append(out, driver.TextLine{
 			Start: l.offsets[min(int(b.start), end)], End: l.offsets[min(int(b.end), end)],
 			Bounds: driver.Bounds{Origin: driver.Point{X: driver.Points(left), Y: driver.Points(b.top)},
@@ -1967,6 +2132,16 @@ func (l *textLayout) indexAt(x, y float32) int {
 	defer l.nativeMu.Unlock()
 	if l.layout == nil {
 		return -1
+	}
+	if l.vertical {
+		var trailing, inside int32
+		var m hitTestMetrics
+		l.layout.callF(layoutHitTestPoint, 0b11, f32(x-l.drawXOffset), f32(y), uintptr(unsafe.Pointer(&trailing)),
+			uintptr(unsafe.Pointer(&inside)), uintptr(unsafe.Pointer(&m)))
+		if inside == 0 || int(m.position) >= len(l.offsets) {
+			return -1
+		}
+		return l.offsets[m.position]
 	}
 	for i, b := range l.lines {
 		if y < b.top || y >= b.top+b.height {

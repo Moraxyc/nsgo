@@ -1,6 +1,5 @@
 package dev.oneo.nsgo;
 
-import android.app.Activity;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -59,21 +58,6 @@ final class VoiceSession {
 
     private static final Object LOCK = new Object();
     private static Duplex activeSession;
-    private static final ArrayList<PendingOpen> pendingOpens = new ArrayList<>();
-    private static boolean askingPermission;
-
-    private static final class PendingOpen {
-        final Context context;
-        final NsgoEngine owner;
-        final JSONObject cmd;
-
-        PendingOpen(Context context, NsgoEngine owner, JSONObject cmd) {
-            this.context = context;
-            this.owner = owner;
-            this.cmd = cmd;
-        }
-    }
-
     static boolean active(NsgoEngine owner) {
         synchronized (LOCK) {
             return activeSession != null && activeSession.owner == owner && activeSession.running;
@@ -132,28 +116,10 @@ final class VoiceSession {
         }
     }
 
-    /** Called by NsgoView when the RECORD_AUDIO prompt for PERMISSION_REQUEST finishes. */
-    static void permissionResult(boolean granted) {
-        ArrayList<PendingOpen> waiting;
-        synchronized (LOCK) {
-            askingPermission = false;
-            waiting = new ArrayList<>(pendingOpens);
-            pendingOpens.clear();
-        }
-        for (PendingOpen p : waiting) {
-            if (!granted) {
-                sendControl(p.owner, controlJson("opened", p.cmd.optLong("id")).put("error", "denied"));
-            } else {
-                openWithPermission(p.context, p.owner, p.cmd);
-            }
-        }
-    }
-
     /** Releases any voice session owned by an ending Go process. */
     static void ownerEnded(NsgoEngine owner) {
         Duplex toClose = null;
         synchronized (LOCK) {
-            pendingOpens.removeIf(p -> p.owner == owner);
             if (activeSession != null && activeSession.owner == owner) {
                 toClose = activeSession;
                 activeSession = null;
@@ -171,23 +137,21 @@ final class VoiceSession {
             return;
         }
         new Handler(Looper.getMainLooper()).post(() -> {
-            Activity act = owner.currentActivityFor(0);
-            if (act == null || act.isFinishing() || act.isDestroyed()) {
+            boolean asking = owner.services.ask(PERMISSION_REQUEST, new String[]{RecordingService.PERMISSION}, answered -> {
+                if (RecordingService.granted(appContext)) {
+                    openWithPermission(appContext, owner, cmd);
+                } else if (answered) {
+                    sendControl(owner, controlJson("opened", id).put("error", "denied"));
+                } else {
+                    sendControl(owner, controlJson("opened", id)
+                            .put("error", "unavailable")
+                            .put("detail", "the activity went before the user answered"));
+                }
+            });
+            if (!asking) {
                 sendControl(owner, controlJson("opened", id)
                         .put("error", "unavailable")
                         .put("detail", "no visible activity to request microphone permission"));
-                return;
-            }
-            boolean shouldAsk = false;
-            synchronized (LOCK) {
-                pendingOpens.add(new PendingOpen(appContext, owner, cmd));
-                if (!askingPermission) {
-                    askingPermission = true;
-                    shouldAsk = true;
-                }
-            }
-            if (shouldAsk) {
-                act.requestPermissions(new String[]{RecordingService.PERMISSION}, PERMISSION_REQUEST);
             }
         });
     }

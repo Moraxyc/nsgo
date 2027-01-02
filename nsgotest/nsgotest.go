@@ -566,6 +566,9 @@ type App struct {
 	AppleSignIns          []AppleSignInRequest
 	AppleSignIn           func(r AppleSignInRequest) (core.AppleCredential, error)
 	AppleCredentialStates map[string]core.AppleCredentialState
+	// GoogleSignIns are the Sign in with Google requests the app made where the environment says SignInWithGoogle, oldest first, their nonces hashed as the system receives them. GoogleSignIn answers each with the credential the user signs in with, or an error (such as core.GoogleSignInCancelled, core.GoogleSignInNoCredentials, core.GoogleSignInUnavailable, or core.GoogleSignInFailed); without it the user cancels.
+	GoogleSignIns []GoogleSignInRequest
+	GoogleSignIn  func(r GoogleSignInRequest) (core.GoogleCredential, error)
 	// Products are what the store sells where the environment says Purchases. PurchaseRequests are the in-app purchase requests the app made, oldest first. PurchaseAnswer answers each purchase with the transaction the user buys, or an error, core.PurchaseCancelled for a user who closes the sheet and core.PurchasePending for one waiting for approval; without it a product among Products is bought and any other fails. A transaction bought joins Unfinished, and Entitlements unless consumable; FinishTransaction takes it out of Unfinished into Finished, by ID, and CurrentEntitlements answers Entitlements. When a synthesized transaction has an empty Signed string, a placeholder signature is filled in and Verified is set to true; set Signed explicitly with Verified false (or use the Entitlements / UnfinishedTransactions options) to test unverified transactions. SubscriptionStatuses answers SubscriptionStatus by group ID unless SubscriptionStatusError is set. SyncAnswer is what SyncPurchases answers, nil by default; ManageSubscriptionsError answers ManageSubscriptions, nil by default; RefundError fails RequestRefund and otherwise RefundStatus answers it, core.RefundSuccess by default. UpdatePurchase delivers a transaction as the store does one made outside the app, and UnfinishedTransactions those the store hands the app as it starts.
 	Products                 []core.Product
 	PurchaseRequests         []PurchaseRequest
@@ -860,6 +863,8 @@ type App struct {
 	// lastInput is when the user last made an input, which SetIdleTime sets; idleTimeSet says it did.
 	lastInput   time.Time
 	idleTimeSet bool
+	// idleWatches are the idle watches the app keeps under an environment whose CanWatchIdle a test set.
+	idleWatches map[uint32]*idleWatch
 	// watchingPointer is whether the app currently has ItemWatchPointer active.
 	watchingPointer bool
 	// textEngine measures text; core.ApproxTextEngine when nil.
@@ -881,6 +886,8 @@ type App struct {
 	// gpuFeatures and gpuLimits are the GPU views' (resolveGPU).
 	gpuFeatures driver.GPUFeatures
 	gpuLimits   driver.GPULimits
+	// gpuSDRWhite is the SDR white scale of the GPU views' display (GPUSDRWhiteScale).
+	gpuSDRWhite float32
 	gpuViews    map[driver.NodeID]*gpuViewState
 	gpuFrames   []GPUFrameRecord
 	// presenting holds modals currently playing their entrance animation before EventModalShown is dispatched.
@@ -2687,9 +2694,6 @@ func (a *App) AnswerInput(text string, index int) {
 	if a.alerts[0].Input == nil {
 		a.t.Fatalf("nsgotest: the alert %q has no text field", a.alerts[0].Title)
 	}
-	if a.target == nil && !a.showsAlertFields() {
-		a.t.Fatalf("nsgotest: the alert %q shows no text field in this environment", a.alerts[0].Title)
-	}
 	a.stepName = fmt.Sprintf("answerInput(%d)", index) // without the text, which may be a secret, as Type's
 	a.answerTextAt(0, index, &text)
 	a.done()
@@ -2754,13 +2758,8 @@ func (a *App) answerTextAt(i, index int, text *string) {
 	case alert.Input != nil:
 		left = alert.Input.Value
 	}
-	shown := alert.Input != nil && a.showsAlertFields()
+	shown := alert.Input != nil
 	a.dispatchOn(tree, driver.Event{Kind: driver.EventAlert, Count: alert.ID, Index: index, Text: left, Finished: shown})
-}
-
-// showsAlertFields reports whether the headless environment's platform shows an alert's text field, as every one but watchOS does.
-func (a *App) showsAlertFields() bool {
-	return a.env == nil || a.env.Idiom != driver.IdiomWatch
 }
 
 // PictureInPictureSupport configures the headless system's PiP support

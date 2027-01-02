@@ -1263,6 +1263,10 @@ const (
 	textTextLinesBreakBetweenCharactersNever
 	textTextChineseParagraph
 	textTextJapaneseKanaKanjiAndLatin
+	textTextVertical
+	textTextVerticalDescription
+	textTextVerticalHeading
+	textTextVerticalColumns
 	textTextRightToLeft
 	textTextArabicAndHebrewMixedWith
 	textTextArabicParagraph
@@ -3525,6 +3529,10 @@ var keyOfText = [numTexts]string{
 	"textLinesBreakBetweenCharactersNever",
 	"textChineseParagraph",
 	"textJapaneseKanaKanjiAndLatin",
+	"textVertical",
+	"textVerticalDescription",
+	"textVerticalHeading",
+	"textVerticalColumns",
 	"textRightToLeft",
 	"textArabicAndHebrewMixedWith",
 	"textArabicParagraph",
@@ -5785,6 +5793,10 @@ Chinese and Japanese
 Lines break between characters, never before closing punctuation
 Chinese paragraph
 Japanese: kana, kanji and Latin
+Vertical text
+Top-to-bottom lines stacking right to left for Chinese and Japanese headings
+Heading and mixed punctuation
+Wrapped columns and truncation
 Right to left
 Arabic and Hebrew, mixed with Latin text and numbers
 Arabic paragraph
@@ -8045,6 +8057,10 @@ MaxLines 和 EllipsizeMode
 在字符之间断行，不会在闭合标点前断行
 中文段落
 日文：假名、汉字和拉丁字母
+竖排文本
+行自上而下、列自右向左排布的中日文标题
+标题与标点混排
+定高换列与截断
 从右到左
 阿拉伯文和希伯来文，混排拉丁文字和数字
 阿拉伯文段落
@@ -17908,6 +17924,34 @@ func TextJapaneseKanaKanjiAndLatin(cx *core.Scope) string {
 func (msgs Messages) TextJapaneseKanaKanjiAndLatin() string {
 	return msgs.text(textTextJapaneseKanaKanjiAndLatin)
 }
+
+// TextVertical says "Vertical text"
+// in the language the app shows under cx.
+func TextVertical(cx *core.Scope) string { return textFor(cx, textTextVertical) }
+
+// TextVertical is the package's TextVertical in the language of msgs.
+func (msgs Messages) TextVertical() string { return msgs.text(textTextVertical) }
+
+// TextVerticalDescription says "Top-to-bottom lines stacking right to left for Chinese and Japanese headings"
+// in the language the app shows under cx.
+func TextVerticalDescription(cx *core.Scope) string { return textFor(cx, textTextVerticalDescription) }
+
+// TextVerticalDescription is the package's TextVerticalDescription in the language of msgs.
+func (msgs Messages) TextVerticalDescription() string { return msgs.text(textTextVerticalDescription) }
+
+// TextVerticalHeading says "Heading and mixed punctuation"
+// in the language the app shows under cx.
+func TextVerticalHeading(cx *core.Scope) string { return textFor(cx, textTextVerticalHeading) }
+
+// TextVerticalHeading is the package's TextVerticalHeading in the language of msgs.
+func (msgs Messages) TextVerticalHeading() string { return msgs.text(textTextVerticalHeading) }
+
+// TextVerticalColumns says "Wrapped columns and truncation"
+// in the language the app shows under cx.
+func TextVerticalColumns(cx *core.Scope) string { return textFor(cx, textTextVerticalColumns) }
+
+// TextVerticalColumns is the package's TextVerticalColumns in the language of msgs.
+func (msgs Messages) TextVerticalColumns() string { return msgs.text(textTextVerticalColumns) }
 
 // TextRightToLeft says "Right to left"
 // in the language the app shows under cx.

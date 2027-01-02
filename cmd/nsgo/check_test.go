@@ -499,7 +499,7 @@ rm '` + running + `'/$$
 func TestCheckTargetsJobs(t *testing.T) {
 	p := checkFixture(t)
 	const targetCount = 5
-	defaultSlots := min(max(1, runtime.NumCPU()/2), targetCount)
+	defaultSlots := min(max(1, runtime.GOMAXPROCS(0)/2), targetCount)
 	for _, tc := range []struct {
 		jobs, most, wantP int
 	}{

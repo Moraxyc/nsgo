@@ -278,7 +278,7 @@ func TestWingetManifestMultiArch(t *testing.T) {
 		inst.ManifestType != "installer" || inst.ManifestVersion != "1.9.0" {
 		t.Fatalf("installer manifest = %+v", inst)
 	}
-	if inst.InstallerSwitches == nil || inst.InstallerSwitches.Silent != "/S" || inst.InstallerSwitches.SilentWithProgress != "/S" || inst.InstallerSwitches.InstallLocation != "/D=<INSTALLPATH>" {
+	if inst.InstallerSwitches == nil || inst.InstallerSwitches.Silent != "/S" || inst.InstallerSwitches.SilentWithProgress != "/S" || inst.InstallerSwitches.InstallLocation != "/D=<INSTALLPATH>" || inst.InstallerSwitches.Custom != "/WINGET="+inst.PackageIdentifier {
 		t.Fatalf("installer switches = %+v", inst.InstallerSwitches)
 	}
 	if len(inst.AppsAndFeaturesEntries) != 1 || inst.AppsAndFeaturesEntries[0].DisplayName != "My App" ||

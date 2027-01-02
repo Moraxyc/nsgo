@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
+	"github.com/nsgo-dev/nsgo/internal/platform/viewtree"
 )
 
 // Focus stays in the newest modal and what is above it. Every active Tab stop keeps GTK focusable
@@ -297,8 +298,19 @@ func controlFocusCallback(widget, pspec, data uintptr) {
 		return
 	}
 	w, v := r.w, r.v
-	if top := w.toplevel(); top != 0 && gtkWindowGetFocus(top) == widget {
+	top := w.toplevel()
+	var cur uintptr
+	if top != 0 {
+		cur = gtkWindowGetFocus(top)
+	}
+	if top != 0 && cur == widget {
 		w.setControlFocus(v)
+	} else if w.controlFocus == v && (w.inMenu(cur) || cur == 0 && (w.menuFocusPending || w.barMenuOpen() || w.popover != 0)) {
+		// Opening a native menu moves GTK's window focus into the menu popover
+		// until restoreMenuFocus gives it back (GTK clears the old widget's
+		// has-focus before updating the window's focus-widget); keep
+		// controlFocus intact so a focused view does not blur and drop its key
+		// bindings.
 	} else if w.controlFocus == v && v.nativeFocuser() != nil {
 		// A component that took the focus into its own widget keeps it:
 		// GTK names the window's new focus widget after this.
@@ -384,28 +396,16 @@ func (w *window) tabFrom(cur *view, back bool, dir driver.NativeFocusDirection) 
 			scope = modalScope // around the modal, or none
 		}
 	}
-	var stops []tabStop
-	from := -1 // the stops before start's place
+	var raw []*view
 	var walk func(*view)
 	walk = func(v *view) {
-		if v.deleted || v.viewStyle().Hidden || v.viewProps().Disabled || (v != scope && v.kind == driver.KindModal) {
+		if v.deleted || v.viewStyle().Hidden || (v != scope && v.kind == driver.KindModal) {
 			if v == start {
-				from = len(stops)
+				raw = append(raw, v)
 			}
 			return
 		}
-		if w.focusableIn(v, modalScope) {
-			stops = append(stops, tabStop{view: v})
-		}
-		// Canvas parts have GTK widgets but are not children in the view tree.
-		for i := range v.parts {
-			if v.parts[i].node.EffectiveActions() != 0 {
-				stops = append(stops, tabStop{v, &v.parts[i]})
-			}
-		}
-		if v == start {
-			from = len(stops)
-		}
+		raw = append(raw, v)
 		for _, c := range v.treeChildren() {
 			walk(c)
 		}
@@ -419,6 +419,34 @@ func (w *window) tabFrom(cur *view, back bool, dir driver.NativeFocusDirection) 
 			if above(c, modalScope) {
 				walk(c)
 			}
+		}
+	}
+	ordered := viewtree.TabOrder(raw,
+		func(v *view) driver.NodeID { return v.id },
+		func(v *view) *view { return v.parent },
+		func(v *view) driver.NodeID {
+			if v.deleted || v.viewStyle().Hidden {
+				return 0
+			}
+			return v.viewProps().TabAfter
+		},
+	)
+	var stops []tabStop
+	from := -1 // the stops before start's place
+	for _, v := range ordered {
+		if w.focusableIn(v, modalScope) {
+			stops = append(stops, tabStop{view: v})
+		}
+		// Canvas parts have GTK widgets but are not children in the view tree.
+		if len(v.parts) > 0 && w.reachableIn(v, modalScope) {
+			for i := range v.parts {
+				if v.parts[i].node.EffectiveActions() != 0 {
+					stops = append(stops, tabStop{v, &v.parts[i]})
+				}
+			}
+		}
+		if v == start {
+			from = len(stops)
 		}
 	}
 	if len(stops) == 0 {
@@ -469,11 +497,16 @@ func (w *window) controlKey(keyval, state uint32, repeat bool) bool {
 		return false
 	}
 	if !repeat {
-		for _, kind := range []driver.EventKind{driver.EventPressDown, driver.EventPressUp, driver.EventPress} {
-			if v.events.Has(kind) {
-				w.engine.Dispatch(driver.Event{Kind: kind, ID: v.id, Index: -1, Count: 1, Modifiers: modifiers(state)})
-			}
-		}
+		w.reportPress(v, modifiers(state))
 	}
 	return true
+}
+
+// reportPress reports a press of v made without a pointer.
+func (w *window) reportPress(v *view, mods driver.Modifiers) {
+	for _, kind := range []driver.EventKind{driver.EventPressDown, driver.EventPressUp, driver.EventPress} {
+		if v.events.Has(kind) {
+			w.engine.Dispatch(driver.Event{Kind: kind, ID: v.id, Index: -1, Count: 1, Modifiers: mods})
+		}
+	}
 }

@@ -626,6 +626,9 @@ type TextStyle struct {
 	// LineBreak is where lines may break, 0 for LineBreakAuto. It is the
 	// paragraph's: engines read the text's own Style's, not its spans'.
 	LineBreak LineBreak
+	// WritingMode sets how lines run and stack, 0 for WritingModeHorizontal.
+	// It is the text's own: engines read the text's own Style's, not its spans'.
+	WritingMode WritingMode
 	// RTL makes the paragraphs' base direction right to left, for the
 	// order of mixed-direction runs and where lines start.
 	RTL        bool

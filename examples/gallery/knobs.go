@@ -33,6 +33,9 @@ type Knob struct {
 
 // Render implements core.Node.
 func (k Knob) Render(cx *core.Scope) core.Node {
+	if cx.Env().Idiom() == core.IdiomPhone {
+		return ui.FormRow{Title: k.Name, Control: k.Control, MinHeight: 48, TestID: "control-" + k.Name}
+	}
 	align := core.AlignStretch
 	if k.Tight {
 		align = core.AlignEnd
@@ -47,7 +50,7 @@ func (k Knob) Render(cx *core.Scope) core.Node {
 
 // boolKnob sets a boolean prop.
 func boolKnob(name string, s *core.Signal[bool]) core.Node {
-	return Knob{Name: name, Tight: true, Control: ui.Switch{Checked: s.Get, OnChange: s.Set, Label: name, Size: ui.SizeSmall}}
+	return Knob{Name: name, Tight: true, Control: ui.Switch{Checked: s.Get, OnChange: s.Set, Label: name, TestID: "switch-" + name, Size: ui.SizeSmall}}
 }
 
 // choiceKnob sets a prop to one of options: small tabs at the row's end
@@ -56,7 +59,7 @@ func choiceKnob[T comparable](name string, s *core.Signal[T], options ...ui.Opti
 	if len(options) > 4 {
 		return Knob{Name: name, Control: ui.Select[T]{Label: name, TestID: "knob-" + name, Options: options, Value: s.Get, OnChange: s.Set, Style: core.Style{Width: core.Pct(100)}}}
 	}
-	return Knob{Name: name, Tight: true, Control: ui.Tabs[T]{Size: ui.SizeSmall, Label: name, Options: options, Value: s.Get, OnChange: s.Set,
+	return Knob{Name: name, Tight: true, Control: ui.Tabs[T]{Size: ui.SizeSmall, Label: name, TestID: "knob-" + name, Options: options, Value: s.Get, OnChange: s.Set,
 		Style: core.Style{AlignSelf: core.AlignEnd}}}
 }
 
@@ -172,7 +175,8 @@ func (p *Playground) adapt(cx *core.Scope) {
 	if p.Adapt == 0 {
 		return
 	}
-	touch, compact, system := core.NewSignal(cx, ui.TouchOff), core.NewSignal(cx, ui.CompactOff), core.NewSignal(cx, ui.SystemOff)
+	defaults := ui.AdaptOf(cx)
+	touch, compact, system := core.NewSignal(cx, defaults.Touch), core.NewSignal(cx, defaults.Compact), core.NewSignal(cx, defaults.System)
 	knobs := slices.Clone(p.Knobs)
 	if p.Adapt&adaptTouch != 0 {
 		knobs = append(knobs, choiceKnob("Touch", touch, adaptModes[ui.TouchMode]()...))
@@ -203,6 +207,10 @@ func (p *Playground) adapt(cx *core.Scope) {
 
 // Render implements core.Node.
 func (p Playground) Render(cx *core.Scope) core.Node {
+	phone := cx.Env().Idiom() == core.IdiomPhone
+	if phone {
+		ui.SetAdapt(cx, ui.Adapt{Touch: ui.TouchAuto, Compact: ui.CompactAuto, System: ui.SystemAuto})
+	}
 	p.adapt(cx)
 	hairline := core.View{Style: core.Style{Height: core.Pt(1), Background: ui.ColorLine}}
 	form := Form{Name: p.Title, Fill: p.Fill, Start: p.Start, Stage: p.Stage, Sizes: p.Sizes}
@@ -227,15 +235,18 @@ func (p Playground) Render(cx *core.Scope) core.Node {
 		stages = append(stages, hairline, eventLine(cx, p.Event))
 	}
 	knobs := slices.Clone(p.BaseKnobs)
+	card := Card{Title: p.Title, Description: p.Note, UIOnly: p.UIOnly, Actions: actions, Flush: true, Children: stages}
+	if phone && len(knobs)+len(p.Knobs) > 0 {
+		return core.VStack(core.Style{Gap: 10}, card, ui.FormSection{TestID: "controls-" + p.Title, Children: append(knobs, p.Knobs...)})
+	}
 	if len(knobs) > 0 && len(p.Knobs) > 0 {
 		knobs = append(knobs, core.View{Style: core.Style{Height: core.Pt(1), Margin: core.Symmetric(4, 0), Background: ui.ColorLine}})
 	}
 	knobs = append(knobs, p.Knobs...)
-	var footer []core.Node
 	if len(knobs) > 0 {
-		footer = []core.Node{core.VStack(core.Style{Gap: 2}, knobs...)}
+		card.Footer = []core.Node{core.VStack(core.Style{Gap: 2}, knobs...)}
 	}
-	return Card{Title: p.Title, Description: p.Note, UIOnly: p.UIOnly, Actions: actions, Flush: true, Children: stages, Footer: footer}
+	return card
 }
 
 // stage is the form on the pixel grid, with caption in its corner when it

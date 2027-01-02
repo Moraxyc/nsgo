@@ -126,7 +126,8 @@ build:
 # apple: { orientations: [portrait, landscape_left] }  # the orientations a full-screen app takes on an iPad
 # apple: { multiple_scenes: true }  # let an iPad open more than one window of the app, each showing the main view with its own state
 # apple: { info: { UIBackgroundModes: [audio] } }  # background playback for iOS Picture in Picture
-# android: { permissions: [REQUEST_INSTALL_PACKAGES] }  # manifest permissions beyond the runtime's
+# android: { permissions: [CAMERA] }  # manifest permissions beyond the runtime's
+# android: { direct_permissions: [REQUEST_INSTALL_PACKAGES] }  # permissions that a store's build (-channel store) leaves out
 # android: { recording: true }  # the microphone service microphone.RecordWAV records in, with RECORD_AUDIO, the foreground-service permissions and POST_NOTIFICATIONS, which RecordWAV asks for so its notification shows from Android 13; a refusal still records
 # android: { uses_cleartext_traffic: true }  # allow plain HTTP to any host in the APK and App Bundle
 # android: { background_downloads: true }  # dataSync foreground service for cx.Download

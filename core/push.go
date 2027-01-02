@@ -10,14 +10,14 @@ import (
 )
 
 // ErrPushUnavailable is mobile.ErrPushUnavailable.
-var ErrPushUnavailable = fmt.Errorf("nsgo: push needs Android with android.push in nsgo.yaml, and a started app: %w", errors.ErrUnsupported)
+var ErrPushUnavailable = fmt.Errorf("nsgo: push needs android.push on Android or apple.push on iOS in nsgo.yaml, and a started app: %w", errors.ErrUnsupported)
 
 // ErrNoPushHandler is mobile.ErrNoPushHandler.
 var ErrNoPushHandler = errors.New("nsgo: push needs a handler: call mobile.OnPush in main, before nsgo.Run")
 
 // PushDistributor is mobile.PushDistributor.
 type PushDistributor struct {
-	// ID is the app's package name.
+	// ID is the app's package name, or PushDistributorAPNs.
 	ID string
 	// Name is what the system calls the app.
 	Name string
@@ -26,11 +26,14 @@ type PushDistributor struct {
 // PushDistributorGMS is mobile.PushDistributorGMS.
 const PushDistributorGMS = "com.google.android.gms"
 
+// PushDistributorAPNs is mobile.PushDistributorAPNs.
+const PushDistributorAPNs = driver.PushDistributorAPNs
+
 // PushRegistration is mobile.PushRegistration.
 type PushRegistration struct {
 	// Instance is the registration's app-chosen identifier.
 	Instance string
-	// Distributor is the distributor's package name.
+	// Distributor is the distributor's ID.
 	Distributor string
 	// Active reports whether the distributor answered with an endpoint.
 	Active bool

@@ -18,7 +18,7 @@ type returnEvents struct{ bound, submits, blurs atomic.Int32 }
 
 func startReturnControl(t *testing.T, multiline bool, when core.KeyWhen) (*nsgotest.App, *returnEvents) {
 	t.Helper()
-	if onTV() {
+	if OnTVForTest() {
 		t.Skip("the iPhone and iPad software keyboard")
 	}
 	e := new(returnEvents)

@@ -138,7 +138,7 @@ func sidebarCard(cx *core.Scope) core.Node {
 		return core.VStack(
 			core.Style{Width: core.Pt(220), Height: core.Pt(230)},
 			buttons,
-			ui.Sidebar{Selected: selected.Get, OnSelect: selected.Set,
+			ui.Sidebar{Label: tr.ControlsApps(), Selected: selected.Get, OnSelect: selected.Set,
 				Sections: []ui.SidebarSection{{Title: tr.ControlsApps(), Collapsible: true, Items: items,
 					Trailing: core.Text{Content: fmt.Sprint(len(items)), Style: core.Style{FontSize: 11, Color: core.ColorTextMuted}}}}},
 		)

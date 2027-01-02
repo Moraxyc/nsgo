@@ -95,10 +95,20 @@ func (p *preparedText) measureCharacters() {
 	}
 	m := p.hold()
 	p.s.measureCSS.set1("max-width", "none")
+	p.s.measureCSS.set1("max-height", "none")
+	if p.vertical {
+		p.s.measureCSS.set1("height", "max-content")
+	} else {
+		p.s.measureCSS.set1("height", "auto")
+	}
 	p.advances = make([]driver.Points, len(p.text))
 	r := p.s.doc.Call("createRange")
 	at := 0 // the byte offset of the node walked
 	tabbed := false
+	dim := "width"
+	if p.vertical {
+		dim = "height"
+	}
 	var walk func(n js.Value)
 	walk = func(n js.Value) {
 		switch n.Get("nodeType").Int() {
@@ -108,7 +118,7 @@ func (p *preparedText) measureCharacters() {
 			width := func(from, to int) driver.Points {
 				r.Call("setStart", n, from)
 				r.Call("setEnd", n, to)
-				return driver.Points(r.Call("getBoundingClientRect").Get("width").Float())
+				return driver.Points(r.Call("getBoundingClientRect").Get(dim).Float())
 			}
 			// Each box is rounded out to 1/64 of a point, so a run's
 			// characters add up to more than the run: share its width.

@@ -14,7 +14,8 @@ Sebelum menulis kode platform, periksa [layanan platform](services.md) NSGo dan 
 | Linux | purego | `.so` di `nsgo-natives.yaml` | `GtkWidget` |
 | Android | Lewat kelas Java | Java di [`android.classes`](building/configuration.md#kelas-native-android) | Kelas `View` |
 | Web | `syscall/js`; modul host halaman | JavaScript yang diimpor modul host | Elemen DOM |
-| HarmonyOS, watchOS, mini program, terminal | Hanya Go murni | — | — |
+| Terminal | Go murni | — | `core.TerminalRenderer` |
+| HarmonyOS, watchOS, mini program | Hanya Go murni | — | — |
 
 Untuk hal yang tidak bisa dilakukan semua cara di atas, seperti entri manifest yang tidak biasa, taruh aplikasi di [proyek native milik Anda](#proyek-native-di-sekitar-aplikasi).
 
@@ -38,7 +39,7 @@ core.Native{
 }
 ```
 
-Komponen yang kontrolnya sendiri mengambil fokus keyboard, seperti kolom teks, mengimplementasikan `core.NativeFocuser`. Dengan `Focusable`, Tab mencapai elemen, dan `Focus` menerima `core.NativeFocusForward`, `NativeFocusBackward`, atau `NativeFocusProgrammatic` serta melaporkan apakah ia memfokuskan kontrolnya sendiri. Elemen tetap memegang `OnFocus` sampai fokus meninggalkan view komponen, saat `Blur` berjalan; kontrol pertama dan terakhirnya meneruskan fokus dengan `NativeContext.FocusNext` dan `FocusPrevious`. Sejauh ini macOS, Windows, Linux, iOS, Android, dan web yang merutekannya.
+Komponen yang kontrolnya sendiri mengambil fokus keyboard, seperti kolom teks, mengimplementasikan `core.NativeFocuser`. Dengan `Focusable`, Tab mencapai elemen, dan `Focus` menerima `core.NativeFocusForward`, `NativeFocusBackward`, atau `NativeFocusProgrammatic` serta melaporkan apakah ia memfokuskan kontrolnya sendiri. Elemen tetap memegang `OnFocus` sampai fokus meninggalkan view komponen, saat `Blur` berjalan; kontrol pertama dan terakhirnya meneruskan fokus dengan `NativeContext.FocusNext` dan `FocusPrevious`. macOS, Windows, Linux, iOS, Android, web, dan terminal merutekannya. tvOS menyerahkan perpindahan fokus ke mesin fokus remote UIKit (`UIFocusSystem`) alih-alih urutan Tab, sehingga `NativeFocuser` dan `FocusNext`/`FocusPrevious` tidak berjalan di sana: setel `Focusable` agar remote memfokuskan elemen itu sendiri, atau biarkan tidak disetel bila subview UIKit milik komponen harus menerima fokus remote secara langsung. HarmonyOS, watchOS, dan mini program tidak menghosting komponen native kustom dan tidak merutekan `NativeFocuser`.
 
 ### Handle jendela
 
@@ -173,9 +174,13 @@ Lihat [contoh native Android](https://github.com/nsgo-dev/nsgo/tree/main/example
 el := js.Global().Get("document").Call("createElement", "input")
 ```
 
-### HarmonyOS, watchOS, mini program, dan terminal
+### Terminal
 
-Hanya Go murni: target ini tidak menerima komponen atau pustaka native.
+Daftarkan komponen terminal dengan `nsgo.Component` di bawah build tag `nsgotui`. Implementasikan `core.TerminalRenderer` pada komponen (atau kembalikan dari `View`) untuk menggambar sel ke `*core.TerminalGrid` dengan `Set` dan `Write`; nama di bawah `nsgo/` dicadangkan. Implementasikan `core.NativeFocuser` dan setel `Focusable` untuk ikut dalam fokus Tab dan meneruskan fokus dengan `NativeContext.FocusNext` dan `FocusPrevious`.
+
+### HarmonyOS, watchOS, dan mini program
+
+Hanya Go murni: target ini tidak menerima komponen native kustom atau pustaka, sehingga `core.NativeFocuser` dan `NativeContext.FocusNext`/`FocusPrevious` tidak berlaku (mini program melaporkan `errors.ErrUnsupported` lewat `Native.OnError`, dan host ArkTS bawaan HarmonyOS hanya merender `core.TabBar` bawaan).
 
 ## Proyek native di sekitar aplikasi
 

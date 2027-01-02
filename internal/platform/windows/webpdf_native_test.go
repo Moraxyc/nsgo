@@ -3,7 +3,6 @@
 package windows
 
 import (
-	"runtime"
 	"testing"
 	"time"
 
@@ -33,24 +32,12 @@ func TestWebPDFIsOnePage(t *testing.T) {
 			}}
 	}
 	const title = "Web PDF"
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(app, Options{Title: title, Width: 200, Height: 150})
-	}()
-	hwnd := waitForWindow(t, title, done)
+	rt := startRunThread(t, app, Options{Title: title, Width: 200, Height: 150})
+	hwnd := waitForWindow(t, title, rt.done)
 	if hwnd == 0 {
 		return
 	}
-	t.Cleanup(func() {
-		postMessageW.Call(hwnd, wmClose, 0, 0)
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Error("the window did not close")
-		}
-	})
+	rt.setHWND(hwnd)
 	var got answer
 	select {
 	case got = <-answers:

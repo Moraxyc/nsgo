@@ -4,8 +4,10 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
 )
 
 // sharedBackend keeps entries another tab changes too: elsewhere changes them
@@ -255,5 +257,122 @@ func TestStorageUnwatchableBackendPausesAndResumes(t *testing.T) {
 		if b.unwatches != 2 {
 			t.Fatalf("after second dispose unwatches=%d, want 2", b.unwatches)
 		}
+	})
+}
+
+type blockingUnwatchBackend struct {
+	unwatchableSharedBackend
+	inLoad        chan struct{}
+	releaseLoad   chan struct{}
+	unwatched     atomic.Bool
+	loadAfterStop atomic.Bool
+	readAfterStop atomic.Bool
+	blockNextLoad atomic.Bool
+	notifyOnWrite atomic.Bool
+}
+
+func (b *blockingUnwatchBackend) Load() (map[string]string, error) {
+	if b.unwatched.Load() {
+		b.loadAfterStop.Store(true)
+	}
+	if b.blockNextLoad.Swap(false) {
+		close(b.inLoad)
+		<-b.releaseLoad
+	}
+	return b.unwatchableSharedBackend.Load()
+}
+
+func (b *blockingUnwatchBackend) Read(key string) (string, bool, error) {
+	if b.unwatched.Load() {
+		b.readAfterStop.Store(true)
+	}
+	return b.unwatchableSharedBackend.Read(key)
+}
+
+func (b *blockingUnwatchBackend) WriteErr(c StorageChange) error {
+	b.Write(c)
+	if b.notifyOnWrite.Load() && b.changed != nil {
+		b.changed()
+	}
+	return nil
+}
+
+func (b *blockingUnwatchBackend) Unwatch() {
+	b.unwatchableSharedBackend.Unwatch()
+	b.unwatched.Store(true)
+}
+
+func TestStorageUnwatchStopsPendingRefresh(t *testing.T) {
+	t.Run("queued_refresh_during_in_flight_load", func(t *testing.T) {
+		b := &blockingUnwatchBackend{
+			kept:        map[string]string{"k": "1"},
+			inLoad:      make(chan struct{}),
+			releaseLoad: make(chan struct{}),
+		}
+		store := NewStore(b)
+		g := newGraph(store)
+		s := g.root.Storage()
+		s.Keys()
+
+		disposing := make(chan struct{})
+		g.root.addCleanup(func() { close(disposing) })
+
+		// Start an async refresh and hold it inside Load so a second change
+		// queues in stale while Dispose waits for mu on the graph goroutine.
+		b.blockNextLoad.Store(true)
+		b.changed()
+		<-b.inLoad
+		b.changed()
+
+		go func() {
+			<-disposing
+			time.Sleep(5 * time.Millisecond)
+			close(b.releaseLoad)
+		}()
+		g.root.Dispose()
+
+		// Confirm the refresh goroutine has already exited before Dispose returned.
+		store.stale.Lock()
+		running := store.stale.running
+		store.stale.Unlock()
+		if running {
+			t.Fatal("refresh goroutine still running after Dispose")
+		}
+		if b.loadAfterStop.Load() || b.readAfterStop.Load() {
+			t.Fatalf("refresh touched backend after Unwatch (load=%v read=%v)", b.loadAfterStop.Load(), b.readAfterStop.Load())
+		}
+	})
+
+	t.Run("write_triggered_refresh_does_not_outlive_dispose", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			b := &blockingUnwatchBackend{
+				kept:        map[string]string{"k": "1"},
+				inLoad:      make(chan struct{}),
+				releaseLoad: make(chan struct{}),
+			}
+			b.notifyOnWrite.Store(true)
+			store := NewStore(b)
+			g := newGraph(store)
+			s := g.root.Storage()
+			s.Keys()
+
+			// WriteErr reports a change while Store.mu is held, spawning refresh
+			// right before the caller disposes the root.
+			if err := s.SetItem("k", "2"); err != nil {
+				t.Fatal(err)
+			}
+			g.root.Dispose()
+			store.stale.Lock()
+			running := store.stale.running
+			store.stale.Unlock()
+			if running {
+				t.Fatal("refresh goroutine still running after Dispose")
+			}
+			synctest.Wait()
+
+			if b.loadAfterStop.Load() || b.readAfterStop.Load() {
+				t.Fatalf("refresh touched backend after Unwatch (load=%v read=%v)", b.loadAfterStop.Load(), b.readAfterStop.Load())
+			}
+		})
 	})
 }

@@ -96,6 +96,7 @@ func (w *window) showDockedPanel() {
 		w.dockFailed(w.dockIssue)
 		return
 	}
+	w.finishPanelSize()
 	w.applyFit()
 	if !w.placeDockedPanel() {
 		return

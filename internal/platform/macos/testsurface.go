@@ -896,9 +896,13 @@ func (t *testSurface) modifier(code uint16, flags uint) {
 			// What it did closed the window, as a key or a press on Close does: its next event has nowhere to go.
 			return
 		}
-		ev := apple.KeyEvent(evFlagsChanged, flags, uptime(), objc.Send[int](t.s.window, sel("windowNumber")), "", "", false, code)
+		w := t.s.focusWindow()
+		if w == 0 {
+			w = t.s.window
+		}
+		ev := apple.KeyEvent(evFlagsChanged, flags, uptime(), objc.Send[int](w, sel("windowNumber")), "", "", false, code)
 		rememberTestInput(ev)
-		if objc.Send[bool](t.s.window, sel("isKeyWindow")) {
+		if objc.Send[bool](t.s.window, sel("isKeyWindow")) || overlayPanelKey(t.s) {
 			nsApp().Send(sel("postEvent:atStart:"), ev, false)
 		} else if ev = t.s.filter(ev); ev != 0 {
 			if r := t.s.firstResponder(); r != 0 {
@@ -918,9 +922,13 @@ func (t *testSurface) key(kind uint, code uint16, flags uint, chars, ignoring st
 			// What it did closed the window, as a key or a press on Close does: its next event has nowhere to go.
 			return
 		}
-		ev := apple.KeyEvent(kind, flags, uptime(), objc.Send[int](t.s.window, sel("windowNumber")), chars, ignoring, repeat, code)
+		w := t.s.focusWindow()
+		if w == 0 {
+			w = t.s.window
+		}
+		ev := apple.KeyEvent(kind, flags, uptime(), objc.Send[int](w, sel("windowNumber")), chars, ignoring, repeat, code)
 		rememberTestInput(ev)
-		if objc.Send[bool](t.s.window, sel("isKeyWindow")) {
+		if objc.Send[bool](t.s.window, sel("isKeyWindow")) || overlayPanelKey(t.s) {
 			if cg := apple.Msg(ev, sel("CGEvent")); kind == evKeyDown && code == 36 && flags == flagControl && cg != 0 {
 				// AppKit asks for a context menu only for an event of the window server's.
 				ev = objc.ID(apple.Class("NSEvent")).Send(sel("eventWithCGEvent:"), cg)
@@ -1008,7 +1016,7 @@ func (t *testSurface) keyboard() error {
 		return t.PrepareKeyboard()
 	}
 	onMainSync(func() {
-		if w := t.s.window; w != 0 && !objc.Send[bool](w, sel("isKeyWindow")) {
+		if w := t.s.window; w != 0 && !objc.Send[bool](w, sel("isKeyWindow")) && !overlayPanelKey(t.s) {
 			w.Send(sel("makeKeyWindow"))
 		}
 	})
@@ -1030,10 +1038,10 @@ func (t *testSurface) PrepareKeyboard() error {
 				activateApp()
 			}
 			w := t.s.window
-			if !objc.Send[bool](w, sel("isKeyWindow")) {
+			if !objc.Send[bool](w, sel("isKeyWindow")) && !overlayPanelKey(t.s) {
 				w.Send(sel("makeKeyWindow"))
 			}
-			key = objc.Send[bool](w, sel("isKeyWindow"))
+			key = objc.Send[bool](w, sel("isKeyWindow")) || overlayPanelKey(t.s)
 		})
 		if active && key {
 			return nil

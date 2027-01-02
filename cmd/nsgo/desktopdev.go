@@ -162,21 +162,12 @@ func desktopNativeInputs(ctx context.Context, p *project, system, arch string) (
 			}
 		}
 	}
-	ghosttyName := "libghostty-vt.so"
-	if system == "windows" {
-		ghosttyName = "ghostty-vt.dll"
-	}
 	target := system + "_" + goArchName(arch)
 	var b strings.Builder
 	for _, entry := range list {
 		imp, dir := entry.imp, entry.dir
 		if imp == ghosttyPackage {
-			lib := filepath.Join(dir, "lib", system+"-"+arch, ghosttyName)
-			if fi, err := os.Stat(lib); err == nil {
-				fmt.Fprintf(&b, "ghostty %q %d %d\n", lib, fi.Size(), fi.ModTime().UnixNano())
-			} else {
-				fmt.Fprintf(&b, "ghostty %q missing\n", lib)
-			}
+			b.WriteString(ghosttyInput(dir, system+"-"+arch))
 		}
 		manifest := filepath.Join(dir, nativeManifestName)
 		if data, err := os.ReadFile(manifest); err == nil {

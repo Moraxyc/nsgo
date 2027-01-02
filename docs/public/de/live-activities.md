@@ -39,7 +39,7 @@ a.End(nil, widget.DismissAt(time.Now().Add(2*time.Hour)))
 
 ## Was sie zeigt
 
-Beide Plattformen zeigen Titel, Text, Status oder Timer, Fortschritt, bis zu drei Aktionen und eine Tönung. Auf iOS können Views von `widget` Teile des Sperrbildschirms und der Dynamic Island ersetzen:
+Beide Plattformen zeigen Titel, Text, Status oder Timer, Fortschritt, bis zu drei Aktionen und eine Tönung. Android zeigt statt `Symbol` das App-Icon und an Aktionen keine Icons. Auf iOS können Views von `widget` Teile des Sperrbildschirms und der Dynamic Island ersetzen:
 
 ```go
 widget.ActivityContent{

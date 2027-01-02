@@ -68,3 +68,24 @@ func TestMouseSyncReselectsAnAlreadyEnabledFormat(t *testing.T) {
 		t.Fatalf("reselected SGR=%q", got)
 	}
 }
+
+// XTSHIFTESCAPE is unset until the program sends it, keeps its state through a parameter it does not know and is unset again by a full reset.
+func TestMouseShiftCapture(t *testing.T) {
+	loadLib(t)
+	term, err := NewTerminal(20, 3, Effects{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Free()
+	for _, tc := range []struct {
+		output       string
+		capture, set bool
+	}{{"", false, false}, {"\x1b[>1s", true, true}, {"\x1b[>2s", true, true}, {"\x1b[>s", false, true}, {"\x1b[>1s", true, true}, {"\x1b[>0s", false, true}, {"\x1bc", false, false}} {
+		if tc.output != "" {
+			term.Write([]byte(tc.output))
+		}
+		if capture, set := term.MouseShiftCapture(); capture != tc.capture || set != tc.set {
+			t.Errorf("after %q: capture %v, set %v; want %v, %v", tc.output, capture, set, tc.capture, tc.set)
+		}
+	}
+}

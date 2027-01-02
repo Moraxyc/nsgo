@@ -71,7 +71,7 @@ nsgo.Run(App, nsgo.WindowTitleBar(core.TitleBarHidden, 40))
 desktop.OpenPanel(cx, desktop.PanelOptions{Width: 600, Height: 400, PointerEvents: desktop.WindowPointerPainted}, Pet)
 ```
 
-`Image.HitTestAlpha` deixa o ponteiro passar pelos pixels transparentes de uma imagem no macOS e Windows. Uma janela que não recebe o ponteiro precisa de outro caminho de volta, como um atalho ou ícone de bandeja.
+`HitTestAlpha` de uma `Image` ou de um `Video` sem controles deixa o ponteiro passar pelos pixels transparentes e pelo espaço em volta da imagem ajustada no macOS, Windows e Linux. Uma janela que não recebe o ponteiro precisa de outro caminho de volta, como um atalho ou ícone de bandeja.
 
 ## Ficar fora de capturas de tela
 
@@ -149,7 +149,7 @@ warning := core.Text{ContentFunc: func() string {
 - `desktop.CursorPoint` lê a posição do ponteiro, mesmo fora do app.
 - `desktop.IdleTime` diz há quanto tempo o usuário não toca no teclado ou mouse; `desktop.WatchIdle` avisa quando ele fica ocioso e volta, como o status ausente de um app de chat.
 
-Nenhum dos dois funciona na maioria dos compositores Wayland, em celulares ou na web.
+Nenhum dos dois funciona em celulares ou na web. Na maioria dos compositores Wayland só `desktop.WatchIdle` funciona: verifique `desktop.CanWatchIdle` e `desktop.CanReadIdleTime`.
 
 ## Tela cheia
 
@@ -158,3 +158,15 @@ Nenhum dos dois funciona na maioria dos compositores Wayland, em celulares ou na
 ## Telas
 
 `cx.Env().Display()` descreve a tela da janela e `cx.Env().Displays()` lista todas, com taxa de atualização e suporte a HDR.
+
+Uma view de GPU pode pedir uma superfície HDR com `gpu.ViewProps.ColorSpace`. Em `gpu.ColorSpaceExtendedLinearSRGB`, 1.0 é o branco SDR nas plataformas da Apple, mas 80 nits em uma tela do Windows no modo HDR. Por isso, multiplique por `SurfaceSDRWhiteScale` as cores lineares cujo 1.0 é o branco SDR, como as de uma interface:
+
+```go
+OnFrame: func(f *gpu.Frame) {
+	// The fragment shader multiplies its linear output by this uniform.
+	uniforms.SDRWhite = f.Device().SurfaceSDRWhiteScale()
+	draw(f, uniforms)
+},
+```
+
+O valor acompanha o ajuste de brilho SDR, a ativação do HDR e a mudança da janela para outra tela. Uma view com `OnDemand` desenha então um quadro; uma que desenha sem `OnFrame` redesenha em `OnSDRWhiteScaleChange`. Ele é 1 em qualquer outro espaço de cor, inclusive no sRGB usado quando o HDR não está disponível (`Device.SurfaceColorSpace`).

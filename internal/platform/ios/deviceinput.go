@@ -17,16 +17,6 @@ import (
 // and event dispatch. This file contains the platform-independent decision and
 // state logic so host unit tests can verify it directly.
 
-// isSimulatorEnv reports whether the process environment belongs to Xcode's
-// iOS or tvOS simulator (CoreSimulator sets SIMULATOR_MODEL_IDENTIFIER and
-// SIMULATOR_UDID).
-func isSimulatorEnv(getenv func(string) string) bool {
-	if getenv == nil {
-		return false
-	}
-	return getenv("SIMULATOR_MODEL_IDENTIFIER") != "" || getenv("SIMULATOR_UDID") != ""
-}
-
 // shouldUseSimulatorHID reports whether testSurface should use the simulator's
 // private HID event injection. On physical devices it returns false without
 // ever invoking loadHID; on simulators it falls back cleanly if loadHID fails.

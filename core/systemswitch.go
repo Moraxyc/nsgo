@@ -19,7 +19,7 @@ type SystemSwitch struct {
 	Invalid    func() bool
 	Checked    func() bool
 	Disabled   func() bool
-	// OnChange receives the value the user chose, which the native component reports as its "change" event with a bool: a test reports one with nsgotest's Emit(selector, "change", value), or flips the switch with Press.
+	// OnChange receives the value the user chose. When Checked stays another, the switch goes back to it. The native component reports the choice as its "change" event with a bool: a test reports one with nsgotest's Emit(selector, "change", value), or flips the switch with Press.
 	OnChange func(checked bool)
 	// Size is macOS's control size, "small" or "large", else the regular
 	// one; UISwitch has one size.
@@ -50,7 +50,7 @@ func (s SystemSwitch) native(cx *Scope) Node {
 		style.AlignSelf = AlignCenter
 	}
 	return Native{Component: driver.SwitchComponent, Style: style, Label: s.Label, LabelFunc: s.LabelFunc, TestID: s.TestID,
-		Ref: s.Ref, LabelledBy: s.LabelledBy, Invalid: s.Invalid,
+		Ref: s.Ref, LabelledBy: s.LabelledBy, Invalid: s.Invalid, chosen: "checked",
 		PropsFunc: func() map[string]any {
 			props := map[string]any{"checked": s.Checked != nil && s.Checked(), "disabled": s.Disabled != nil && s.Disabled()}
 			if s.Size != "" {

@@ -42,9 +42,13 @@ The web build includes precompressed `.wasm.br` and `.wasm.gz`; see [Publishing 
 
 ## Pinned packaging downloads
 
-`nsgo fetch -target linux_x64,macos_arm64,windows_x64` lists the files `build` downloads to package, with their URLs and checksums. For offline CI, put them in a folder and point `NSGO_DOWNLOADS_DIR` at it. This does not cover Go modules or [libraries' native files](../libraries.md#libraries-from-go-packages).
+The tool downloads some prebuilt files when a build first needs them, such as the library of NSGo's terminal, the Android runtime and AppImage's runtime, checks them against the checksums NSGo pins and keeps them in the user's cache.
+
+`nsgo fetch -target linux_x64,macos_arm64,windows_x64` lists the files those targets may need, with their URLs and checksums, the terminal's library included even if the app does not use it; `-embed` lists those of `build -embed`. For offline CI, add `-download` with `NSGO_DOWNLOADS_DIR` set to a folder, and set it to the same folder when building. To download from a mirror, set `NSGO_DOWNLOADS_URL` to its `https` address, which serves each file under its listed name; the checksums still apply. This does not cover Go modules or [libraries' native files](../libraries.md#libraries-from-go-packages).
 
 In GitHub Actions, [setup-nsgo](https://github.com/nsgo-dev/setup-nsgo) with `fetch: linux_x64,macos_arm64,windows_x64` downloads them into `NSGO_DOWNLOADS_DIR`, checks their pins and caches them.
+
+The go command downloads none of them. An app that uses `base/terminal` or `ui/terminal` still compiles with plain `go build` and `go run`; on macOS, Windows and Linux its terminal then needs the library beside the executable or in the folder `nsgo fetch -download` fills, and on Linux the system's `libghostty-vt.so.1` also does.
 
 ## Terminal
 

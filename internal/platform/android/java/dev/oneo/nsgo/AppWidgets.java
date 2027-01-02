@@ -16,6 +16,7 @@ import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.RectF;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.FileObserver;
 import android.os.Handler;
@@ -23,7 +24,6 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 import android.util.TypedValue;
-import android.view.Gravity;
 import android.widget.RemoteViews;
 
 import org.json.JSONArray;
@@ -32,6 +32,7 @@ import org.json.JSONObject;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -51,6 +52,8 @@ public class AppWidgets extends AppWidgetProvider {
     /** What the user picked for each widget, by "config." and its ID, as JSON objects of option IDs by parameter. */
     private static final String CONFIGURATIONS = "nsgo_widgets";
     private static final String HOST_ACTIVITY = "dev.oneo.nsgo.widget.activity";
+    /** The extra of the broadcast a press of a widget.Button sends LiveUpdateReceiver: the button's Action. */
+    static final String EXTRA_ACTION = "dev.oneo.nsgo.widget.action";
     private static final String ADVANCE = "dev.oneo.nsgo.widget.ADVANCE";
     private static final ExecutorService worker = Executors.newSingleThreadExecutor();
     private static final Map<String, FileObserver> observers = new LinkedHashMap<>();
@@ -92,6 +95,32 @@ public class AppWidgets extends AppWidgetProvider {
         builder.environment().put("NSGO_WIDGETS_DIR", root.getAbsolutePath());
         builder.environment().put("NSGO_WIDGET_KINDS", String.join(",", ready));
         builder.environment().put("NSGO_WIDGET_PARAMETERS", String.join(";", parameters));
+        if (writePlacements(app)) builder.environment().put("NSGO_WIDGET_PLACEMENTS", placements(app).getAbsolutePath());
+    }
+
+    /** The list of placed widgets, which no kind's directory can be named as: kinds start with a letter or digit. */
+    private static File placements(Context context) { return new File(new File(context.getFilesDir(), "NSGoWidgets"), ".placements.json"); }
+
+    /** Lists the app's placed widgets, each its kind and what the user picked, for package widget's Placements: before Go starts and as the user adds, configures or removes one. False when the system does not say, which leaves no list rather than an old one. */
+    private static synchronized boolean writePlacements(Context context) {
+        File file = placements(context);
+        try {
+            JSONArray list = new JSONArray();
+            AppWidgetManager manager = AppWidgetManager.getInstance(context);
+            for (Map.Entry<String, ComponentName> item : providers(context).entrySet()) {
+                for (int id : manager.getAppWidgetIds(item.getValue())) {
+                    list.put(new JSONObject().put("kind", item.getKey()).put("configuration", configuration(context, id)));
+                }
+            }
+            File next = new File(file.getPath() + ".tmp");
+            Files.write(next.toPath(), list.toString().getBytes(StandardCharsets.UTF_8));
+            Files.move(next.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            return true;
+        } catch (Exception error) {
+            Log.w(TAG, "widgets: list the placed widgets", error);
+            file.delete();
+            return false;
+        }
     }
 
     /** The names of a kind's parameters, as its receiver's PARAMETERS lists them. */
@@ -150,7 +179,10 @@ public class AppWidgets extends AppWidgetProvider {
         Context app = context.getApplicationContext();
         app.getSharedPreferences(CONFIGURATIONS, Context.MODE_PRIVATE).edit().putString("config." + id, configuration.toString()).commit();
         AppWidgetProviderInfo info = AppWidgetManager.getInstance(app).getAppWidgetInfo(id);
-        if (info != null) worker.execute(() -> refresh(app, info.provider));
+        worker.execute(() -> {
+            writePlacements(app);
+            if (info != null) refresh(app, info.provider);
+        });
     }
 
     /** The directory of a configuration's timeline in its kind's, "" for none (WidgetConfigurations). */
@@ -192,7 +224,13 @@ public class AppWidgets extends AppWidgetProvider {
             edit.commit();
         }
         PendingResult result = goAsync();
-        worker.execute(() -> { try { refresh(app, component); } finally { result.finish(); } });
+        worker.execute(() -> {
+            try {
+                // An advance changes no widget, and a provider that runs before the app ever did has no directory to list in.
+                if (!ADVANCE.equals(action) && placements(app).getParentFile().isDirectory()) writePlacements(app);
+                refresh(app, component);
+            } finally { result.finish(); }
+        });
     }
 
     /** Reads a complete atomic timeline, renders all current instances, and keeps one future alarm per kind. */
@@ -304,6 +342,14 @@ public class AppWidgets extends AppWidgetProvider {
         if (when > 0) alarm.set(AlarmManager.RTC, Math.max(when, System.currentTimeMillis() + 1000), pending);
     }
 
+    /** What a press of a widget.Button sends. The action is in the data too, as intents that differ by extras alone share one PendingIntent; the same action in two widgets is the same press. */
+    private static PendingIntent press(Context context, String action) {
+        Intent intent = new Intent(context, LiveUpdateReceiver.class).putExtra(EXTRA_ACTION, action)
+                .setData(new Uri.Builder().scheme("nsgo-widget-action").authority("press").appendPath(action).build())
+                .addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
+        return PendingIntent.getBroadcast(context, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
+
     private static PendingIntent open(Context context, int widgetID, String url, int index) {
         Intent launch = new Intent(context, NsgoActivity.class);
         // Intent.resolveActivity returns an explicit component unchecked; PackageManager.resolveActivity checks that it is declared.
@@ -349,30 +395,41 @@ public class AppWidgets extends AppWidgetProvider {
         String url = entry == null ? "" : entry.optString("url", "");
         remote.setOnClickPendingIntent(android.R.id.content, open(context, id, url, 0));
         float density = context.getResources().getDisplayMetrics().density;
-        int index = 1;
+        int index = 1, overlays = 0;
         for (WidgetRenderer.Link link : rendered.links) {
             RemoteViews overlay = new RemoteViews(context.getPackageName(), layout);
             RectF r = link.bounds;
             overlay.setViewPadding(android.R.id.content, Math.round(r.left * density), Math.round(r.top * density),
                     Math.max(0, Math.round((width - r.right) * density)), Math.max(0, Math.round((height - r.bottom) * density)));
             overlay.setContentDescription(android.R.id.icon, link.label);
-            overlay.setOnClickPendingIntent(android.R.id.icon, open(context, id, link.url, index++));
-            remote.addView(android.R.id.empty, overlay);
+            overlay.setOnClickPendingIntent(android.R.id.icon, link.action.isEmpty() ? open(context, id, link.url, index++) : press(context, link.action));
+            add(remote, overlay, ++overlays);
         }
         for (WidgetRenderer.Timer timer : rendered.timers) {
-            int timerLayout = context.getResources().getIdentifier("nsgo_widget_timer", "layout", context.getPackageName());
+            // The launcher keeps a timer of the same font and inflates one of another, as their layouts differ, and every update sets the rest below, so none shows an earlier style.
+            int timerLayout = context.getResources().getIdentifier(timer.layout, "layout", context.getPackageName());
             RemoteViews overlay = new RemoteViews(context.getPackageName(), timerLayout);
             RectF r = timer.bounds;
             overlay.setViewPadding(android.R.id.content, Math.round(r.left * density), Math.round(r.top * density),
                     Math.max(0, Math.round((width - r.right) * density)), 0);
             overlay.setTextViewTextSize(android.R.id.text1, TypedValue.COMPLEX_UNIT_PX, timer.size * density);
             overlay.setTextColor(android.R.id.text1, timer.color);
-            overlay.setInt(android.R.id.text1, "setGravity", timer.gravity | Gravity.CENTER_VERTICAL);
+            overlay.setString(android.R.id.text1, "setFontFeatureSettings", timer.features == null ? "" : timer.features);
+            // The container places the text: before Android 12 a launcher rejects the whole widget for a TextView's setGravity.
+            overlay.setInt(android.R.id.content, "setGravity", timer.gravity);
             long base = SystemClock.elapsedRealtime() + timer.date - System.currentTimeMillis();
             overlay.setChronometer(android.R.id.text1, base, null, true);
             overlay.setChronometerCountDown(android.R.id.text1, timer.date > System.currentTimeMillis());
-            remote.addView(android.R.id.empty, overlay);
+            add(remote, overlay, ++overlays);
         }
         return remote;
+    }
+
+    /**
+     * Adds an overlay the launcher keeps, with its bounds, when an update has one at the same place. A new one has none until the launcher's next layout: a tap before it, such as a quick second press of a button whose handler updates the widget, falls through to the background and opens the app, as it still may before Android 12.
+     */
+    private static void add(RemoteViews remote, RemoteViews overlay, int id) {
+        if (Build.VERSION.SDK_INT >= 31) remote.addStableView(android.R.id.empty, overlay, id);
+        else remote.addView(android.R.id.empty, overlay);
     }
 }

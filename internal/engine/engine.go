@@ -1020,10 +1020,8 @@ func (e *Engine) run(p Platform, app App, opts Options, tokens Tokens) {
 	attach := func(t *core.Tree, p Platform) *surface {
 		s := &surface{id: t.ID(), tree: t, p: p, commit: t.Commit}
 		t.SetPlatform(p)
-		if driver.DevToolsAvailable {
-			if source := platformGeometrySource(p); source != nil {
-				t.SetDevGeometrySource(source.ObserveGeometry)
-			}
+		if source := platformGeometrySource(p); source != nil {
+			t.SetDevGeometrySource(source.ObserveGeometry)
 		}
 		if _, ok := p.(SharedMounter); ok && opts.Observe == nil {
 			s.commit = t.CommitShared

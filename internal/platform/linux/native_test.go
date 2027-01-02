@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1723,6 +1724,32 @@ func TestVideoChangesPlaybackRateWithoutReloading(t *testing.T) {
 	}
 }
 
+// TestVideoOpenedPausedShowsItsFirstFrame opens a clip paused, which has only its preroll frame to load and show.
+func TestVideoOpenedPausedShowsItsFirstFrame(t *testing.T) {
+	if testing.Short() {
+		t.Skip("opens a window")
+	}
+	if !bindVideoGST() {
+		t.Skip("GstPlay is unavailable")
+	}
+	path := filepath.Join(t.TempDir(), "video.webm")
+	if err := os.WriteFile(path, videoRateClip, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	shown, errs := make(chan struct{}, 1), make(chan error, 1)
+	startTestWindow(t, func(*core.Scope) core.Node {
+		return core.Video{Source: path, Paused: true, Muted: true, Style: core.Style{Width: driver.Pt(200), Height: driver.Pt(100)},
+			OnFirstFrame: func() { shown <- struct{}{} }, OnError: func(err error) { errs <- err }}
+	}, Options{Title: "nsgo-native-video-paused", Width: 360, Height: 240})
+	select {
+	case <-shown:
+	case err := <-errs:
+		t.Fatal(err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the paused clip never showed a frame")
+	}
+}
+
 // TestVideoReportsWhatGStreamerCannotPlay opens bytes that are no media.
 func TestVideoReportsWhatGStreamerCannotPlay(t *testing.T) {
 	if testing.Short() {
@@ -1966,7 +1993,7 @@ func TestWheelScrollsContentAndClipsIt(t *testing.T) {
 	w := startTestWindow(t, app, Options{Title: title, Width: 360, Height: 240})
 	waitForTitle(t, w, title+"|0")
 	waitPixels(t, w, "red content at the top", func(p pixels) bool { return p.at(20, 10)[2] == 0xff })
-	w.onLoop(t, func() { w.wheel(driver.Point{X: 20, Y: 20}, 0, 60, false) })
+	w.onLoop(t, func() { w.wheel(driver.Point{X: 20, Y: 20}, 0, 24, false) })
 	waitForTitle(t, w, title+"|60")
 	waitPixels(t, w, "blue content scrolled up, white below the scroll view", func(p pixels) bool {
 		in, below := p.at(20, 10), p.at(20, 52)
@@ -2010,11 +2037,11 @@ func TestTouchpadGlides(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	var at float64
-	if _, err := fmt.Sscanf(strings.TrimPrefix(w.titleOf(t), title+"|1|"), "%g", &at); err != nil || at < 200 {
-		t.Fatalf("glided to %v (%v), want well past the turn's 10", at, err)
+	if _, err := fmt.Sscanf(strings.TrimPrefix(w.titleOf(t), title+"|1|"), "%g", &at); err != nil || math.Abs(at-1272.5) > 15 {
+		t.Fatalf("glided to %v (%v), want ~1272.5 (25pt turn + GtkScrolledWindow glide)", at, err)
 	}
 	glide(true)
-	waitForTitle(t, w, fmt.Sprintf("%s|2|%v", title, at+10))
+	waitForTitle(t, w, fmt.Sprintf("%s|2|%v", title, at+25))
 	// At the end of the content it stops, with no bounce past it.
 	var end driver.Points
 	w.onLoop(t, func() {
@@ -2069,10 +2096,10 @@ func TestShieldedTouchpadGlides(t *testing.T) {
 	}
 	var at float64
 	if _, err := fmt.Sscanf(strings.TrimPrefix(w.titleOf(t), title+"|1|"), "%g", &at); err != nil || at < 200 {
-		t.Fatalf("shielded glide reached %v (%v), want well past the deltas' 48", at, err)
+		t.Fatalf("shielded glide reached %v (%v), want well past the deltas' 120", at, err)
 	}
 	flick(2000, true)
-	waitForTitle(t, w, fmt.Sprintf("%s|2|%v", title, at+48))
+	waitForTitle(t, w, fmt.Sprintf("%s|2|%v", title, at+120))
 }
 
 // TestWheelSettlesOnPagesWithinInsets turns the wheel over a paging
@@ -2392,7 +2419,7 @@ func TestStickyListRowsStayPinned(t *testing.T) {
 	}
 	w := startTestWindow(t, app, Options{Title: title, Width: 360, Height: 240})
 	waitForTitle(t, w, title+"|0")
-	w.onLoop(t, func() { w.wheel(driver.Point{X: 20, Y: 20}, 0, 60, false) })
+	w.onLoop(t, func() { w.wheel(driver.Point{X: 20, Y: 20}, 0, 24, false) })
 	waitForTitle(t, w, title+"|60")
 	waitPixels(t, w, "the sticky row at the top over blue rows", func(p pixels) bool {
 		top, below := p.at(20, 12), p.at(20, 40)

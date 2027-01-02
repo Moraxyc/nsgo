@@ -4,7 +4,8 @@
 // of the app group they share (NSGoAppGroup in the Info.plist), or on
 // macOS in a directory of the user's home (NSGoWidgetsPath), which the
 // extension's sandbox lets it read. It runs none of the app's code.
-// Kinds.swift, which nsgo build writes, declares the kinds of nsgo.yaml.
+// Kinds.swift, which nsgo build writes, declares the kinds of nsgo.yaml,
+// and KindIntents.swift what the user picks for their parameters.
 
 import AppIntents
 import CryptoKit
@@ -144,22 +145,6 @@ struct WTimeline: Decodable {
 /// The version of timelines this extension reads.
 let timelineVersion = 1
 
-/// The directory of a kind's timeline.
-func kindDirectory(_ kind: String) -> URL? {
-    let info = Bundle.main.infoDictionary ?? [:]
-    var dir: URL
-    if let group = info["NSGoAppGroup"] as? String {
-        guard let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) else { return nil }
-        dir = container.appendingPathComponent("NSGoWidgets", isDirectory: true)
-    } else if let path = info["NSGoWidgetsPath"] as? String, let pw = getpwuid(getuid()) {
-        // The user's home, not the sandbox's, which is the container.
-        dir = URL(fileURLWithPath: String(cString: pw.pointee.pw_dir), isDirectory: true).appendingPathComponent(path, isDirectory: true)
-    } else {
-        return nil
-    }
-    return dir.appendingPathComponent(kind, isDirectory: true)
-}
-
 // MARK: Configurations
 
 /// configurationDirectory names the directory of a configuration's timeline in its kind's, as package widget does: "" for no parameter picked, else c- and the first half of the SHA-256 of each picked parameter by name, in byte order, as its name and ID, each its length in UTF-8 bytes, ':' and its bytes.
@@ -174,35 +159,6 @@ func configurationDirectory(_ values: [String: String]) -> String {
         }
     }
     return "c-" + SHA256.hash(data: data).prefix(16).map { String(format: "%02x", $0) }.joined()
-}
-
-struct WOption: Decodable {
-    let id: String
-    let title: String
-}
-
-struct WOptions: Decodable {
-    let v: Int
-    let options: [WOption]
-}
-
-/// The version of options files this extension reads.
-let optionsVersion = 1
-
-/// widgetOptions are the options the app set for a parameter of a kind (widget.SetOptions), in its order.
-func widgetOptions(kind: String, parameter: String) -> [WOption] {
-    guard let dir = kindDirectory(kind),
-          let data = try? Data(contentsOf: dir.appendingPathComponent("options-\(parameter).json")),
-          let options = try? JSONDecoder().decode(WOptions.self, from: data),
-          options.v <= optionsVersion
-    else { return [] }
-    return options.options
-}
-
-/// NSGoConfigurationIntent is the intent of a kind with parameters, which Kinds.swift declares: values are the IDs the user picked by parameter.
-@available(iOS 17.0, macOS 14.0, *)
-protocol NSGoConfigurationIntent: WidgetConfigurationIntent {
-    var values: [String: String] { get }
 }
 
 /// NSGoIntentProvider gives the widgets of a kind with parameters the timeline of their configuration.

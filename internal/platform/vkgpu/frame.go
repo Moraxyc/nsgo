@@ -400,8 +400,13 @@ func (h *Headless) execComputePass(fc *frameCtx, p *driver.GPUPass) {
 				return
 			}
 			if curPipe != pipe {
+				handle := pipe.handle()
+				if handle == 0 {
+					h.fail(driver.GPUErrorInvalidDescriptor, "a compute pass sets compute pipeline %d, which did not compile", c.ID)
+					return
+				}
 				curPipe = pipe
-				vkCall(h.fn.cmdBindPipeline, cmd, vkPipelineBindCompute, uintptr(pipe.pipeline))
+				vkCall(h.fn.cmdBindPipeline, cmd, vkPipelineBindCompute, uintptr(handle))
 				dirtyBind = true
 			}
 

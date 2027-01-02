@@ -799,7 +799,7 @@ func TestFetchSteamCMDDownloadsAndUnpacks(t *testing.T) {
 		steamCMDPins["windows"] = origWin
 	})
 
-	t.Setenv(downloadsDirEnv, t.TempDir())
+	setDownloads(t, t.TempDir())
 
 	// Tar.gz fetch & cache hit.
 	macPath, err := fetchSteamCMDFor(t.Context(), "darwin", "arm64")
@@ -967,7 +967,7 @@ func TestFetchSteamCMDForVersionBumpAndCorruptRecovery(t *testing.T) {
 	t.Cleanup(func() { steamCMDPins["darwin"] = origDarwin })
 
 	cacheDir := t.TempDir()
-	t.Setenv(downloadsDirEnv, cacheDir)
+	setDownloads(t, cacheDir)
 
 	// Fetch v1.
 	steamCMDPins["darwin"] = pinned{name: "steamcmd_osx.tar.gz", url: srv.URL + "/v1", sha256: v1SHA, maxBytes: 1 << 20}
@@ -1068,6 +1068,7 @@ func TestFetchSteamCMDForMultiProcessConcurrency(t *testing.T) {
 			cmd.Env = append(os.Environ(),
 				"NSGO_TEST_HELPER_STEAMCMD=1",
 				downloadsDirEnv+"="+cacheDir,
+				downloadsURLEnv+"=",
 				"NSGO_TEST_STEAM_URL="+srv.URL,
 				"NSGO_TEST_STEAM_SHA="+sum,
 			)

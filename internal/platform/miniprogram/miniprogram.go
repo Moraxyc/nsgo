@@ -362,7 +362,12 @@ func (s *surface) event(args []js.Value) {
 		}
 		s.engine.SetEnvironment(s.env)
 	case "alert":
-		s.m.answerAlert(uint32(arg(2).Int()), arg(3).Int())
+		var text string
+		var shown bool
+		if len(args) > 4 && arg(4).Type() == js.TypeString {
+			text, shown = arg(4).String(), true
+		}
+		s.m.answerAlert(uint32(arg(2).Int()), arg(3).Int(), text, shown)
 	}
 }
 

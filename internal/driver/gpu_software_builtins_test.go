@@ -159,3 +159,50 @@ func TestSoftwareDeviceConvertsBoolToNumericScalarsAndVectors(t *testing.T) {
 		t.Errorf("vec2<f32>(true) = (%v, %v), want (1, 1)", got.f[0], got.f[1])
 	}
 }
+
+// A sum or difference of matrices has every entry, not only the first.
+func TestSoftwareDeviceAddsWholeMatrices(t *testing.T) {
+	for _, typ := range []shaderir.BasicType{shaderir.Mat2, shaderir.Mat3x2, shaderir.Mat4} {
+		a, b := irVal{typ: shaderir.Type{Main: typ}}, irVal{typ: shaderir.Type{Main: typ}}
+		n := a.typ.MatrixCols() * a.typ.MatrixRows()
+		for k := range n {
+			a.f[k], b.f[k] = float32(k+1), float32(10*k)
+		}
+		sum, diff := (&irVM{}).evalBinary(shaderir.Add, a, b), (&irVM{}).evalBinary(shaderir.Sub, a, b)
+		if !sum.typ.Equal(&a.typ) || !diff.typ.Equal(&a.typ) {
+			t.Fatalf("%v: got %v and %v", a.typ, sum.typ, diff.typ)
+		}
+		for k := range n {
+			if sum.f[k] != float32(11*k+1) || diff.f[k] != float32(1-9*k) {
+				t.Errorf("%v entry %d: got %v and %v", a.typ, k, sum.f[k], diff.f[k])
+			}
+		}
+	}
+}
+
+// Shifts take a u32 amount whatever they shift, and abs and sign take integers.
+func TestSoftwareDeviceShiftsAndMeasuresIntegers(t *testing.T) {
+	num := func(v int64, unsigned bool) shaderir.Expr {
+		return shaderir.Expr{Type: shaderir.NumberExpr, Const: shaderir.MakeInt64(v), Unsigned: unsigned}
+	}
+	shift := func(op shaderir.Op, a, b shaderir.Expr) shaderir.Expr {
+		return shaderir.Expr{Type: shaderir.Binary, Op: op, Exprs: []shaderir.Expr{a, b}}
+	}
+	for name, c := range map[string]struct {
+		expr shaderir.Expr
+		want float32
+	}{
+		"i32 << u32":      {shift(shaderir.LeftShift, num(-3, false), num(2, true)), -12},
+		"i32 >> u32":      {shift(shaderir.RightShift, num(-12, false), num(2, true)), -3},
+		"u32 << i32":      {shift(shaderir.LeftShift, num(3, true), num(2, false)), 12},
+		"u32 >> u32":      {shift(shaderir.RightShift, num(12, true), num(2, true)), 3},
+		"abs(i32)":        {callExpr(shaderir.Abs, num(-7, false)), 7},
+		"abs(u32)":        {callExpr(shaderir.Abs, num(7, true)), 7},
+		"sign(i32)":       {callExpr(shaderir.Sign, num(-7, false)), -1},
+		"abs(lowest i32)": {callExpr(shaderir.Abs, num(math.MinInt32, false)), math.MinInt32},
+	} {
+		if got := (&irVM{}).evalExpr(callExpr(shaderir.FloatF, c.expr)).f[0]; got != c.want {
+			t.Errorf("%s = %v, want %v", name, got, c.want)
+		}
+	}
+}

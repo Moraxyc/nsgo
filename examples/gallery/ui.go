@@ -120,7 +120,7 @@ type pageProps struct {
 func demoPage(cx *core.Scope, p pageProps, cards ...cardFunc) core.Node {
 	build := func(i int, c cardFunc) core.Node {
 		node := core.Func(func(cx *core.Scope) core.Node { return c(cx) })
-		if p.still {
+		if p.still || cx.Env().Idiom() == core.IdiomPhone {
 			return node
 		}
 		return Appear{Index: i, Children: []core.Node{node}}
@@ -146,7 +146,11 @@ func demoPage(cx *core.Scope, p pageProps, cards ...cardFunc) core.Node {
 		for i, c := range cards {
 			nodes = append(nodes, build(i, c))
 		}
-		body = core.VStack(core.Style{Padding: core.Edges{Top: 12, Right: 12, Bottom: bottom, Left: 12}, Gap: 20}, nodes...)
+		inset, gap := core.Points(12), core.Points(20)
+		if cx.Env().Idiom() == core.IdiomPhone {
+			inset, gap = 16, 26
+		}
+		body = core.VStack(core.Style{Padding: core.Edges{Top: 12, Right: inset, Bottom: bottom, Left: inset}, Gap: gap}, nodes...)
 	default:
 		// The cards are built once and move between the columns, which
 		// are built again when their number changes.

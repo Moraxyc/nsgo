@@ -186,6 +186,12 @@ const (
 	msgSystemProxyReply = 60
 	// msgRemovableStorage reports attached removable storage volumes and USB mass-storage devices after extRemovableStorage starts watching (removablestorage.go, RemovableStorage.java).
 	msgRemovableStorage = 61
+	// msgDragFile names a drag of files out of the app as it begins, and asks for a file of one that another app opens, answered by extDragFileReply (filedrag.go, FileDrag.java).
+	msgDragFile = 62
+	// msgNetwork is the default network's bits of the environment's second flag byte, which every surface's environment takes: once the handshake is done and as they change, where the runtime negotiated featProcessServices.
+	msgNetwork = 63
+	// msgGoogleSignInReply answers extGoogleSignIn with JSON carrying a Google ID credential or error (GoogleSignIn.java, googlesignin.go).
+	msgGoogleSignInReply = 64
 )
 
 // Extended Go-to-Java message kinds, the sub-kind byte of a msgExtended message, kept in sync with Protocol.java's EXT_* constants (TestJavaExtendedKindsMatchGo). Each is extName = n, with n from 1 up: 0 is never a kind, so a msgExtended message whose sub-kind was left out is refused rather than read as one.
@@ -252,8 +258,16 @@ const (
 	extRemovableStorage = 34
 	// extViewDragReply answers an EventViewDrag carrying a nonzero request Count with the tree's drop proposal: surface, request and proposal byte (viewdrag.go, ViewDrag.java).
 	extViewDragReply = 35
+	// extDragFileReply answers msgDragFile's load: its request, then what failed, "" once the file is there (filedrag.go, FileDrag.java).
+	extDragFileReply = 36
+	// extNotificationCommand asks for the notification permission, closes a notification or sets the badge (notifications.go, ProcessServices.java), where the runtime negotiated featProcessServices.
+	extNotificationCommand = 37
+	// extServiceItem sends a process-level service or one-time request item (surface ID, wire item kind, item payload without node ID) directly to ProcessServices.java, where the runtime negotiated featProcessRequests.
+	extServiceItem = 38
+	// extGoogleSignIn sends a Google ID sign-in request as JSON to Credential Manager or an embedded host's NsgoGoogleSignInBridge (googlesignin.go, GoogleSignIn.java), answered by msgGoogleSignInReply.
+	extGoogleSignIn = 39
 	// extImageCacheLimit sets ImageCache's decoded static-bitmap byte budget (int64 bytes, featImageCache in handshake.go).
-	extImageCacheLimit = 36
+	extImageCacheLimit = 40
 	// extDownload carries a process-wide background download command as JSON, which NsgoEngine hands to BackgroundDownloadService.
 	extDownload = 5
 	// extGPUFrame submits an off-commit 3D GPU frame to GpuView.java, gpu.go's encoding.
@@ -304,6 +318,8 @@ type surface struct {
 	fence *surfaceFence
 	// shown is what the runtime's fields showed as they last told.
 	shown shownTexts
+	// fileDrags are the files the app writes once another app reads them.
+	fileDrags fileDrags
 	// Handshake state negotiated from msgEngineHandshake (or degraded v1).
 	handshakeMu         sync.Mutex
 	engineID            string
@@ -381,6 +397,7 @@ type surface struct {
 	accessibilityCurrentCap atomic.Bool
 	treeOrderCap            atomic.Bool
 	canvasTextLanguageCap   atomic.Bool
+	googleSignInCap         atomic.Bool
 	deviceCredentialCap     atomic.Bool
 	headerSearchCap         atomic.Bool
 	purchasesCap            atomic.Bool
@@ -721,6 +738,12 @@ func (s *surface) serve(app engine.App, opts Options, test *testOpen) {
 			if reply.NegotiatedFeatures&featAppShortcuts != 0 {
 				s.connectAppShortcuts()
 			}
+			if reply.NegotiatedFeatures&featProcessRequests != 0 {
+				s.extendedSensors.Store(true)
+				s.authSessions.Store(true)
+				s.deviceCredentialCap.Store(true)
+				s.audioEvents.Store(true)
+			}
 		case msgStart:
 			size, folds := readSize(&r)
 			g := foldGeometry(size, folds)
@@ -751,6 +774,7 @@ func (s *surface) serve(app engine.App, opts Options, test *testOpen) {
 				s.accessibilityCurrentCap.Store(eighth&capAccessibilityCurrent != 0)
 				s.treeOrderCap.Store(env.TreeOrder)
 				s.canvasTextLanguageCap.Store(eighth&capCanvasTextLanguage != 0)
+				s.googleSignInCap.Store(env.SignInWithGoogle)
 				env.Battery = readBattery()
 				fillDeviceHints(env)
 			}
@@ -805,6 +829,8 @@ func (s *surface) serve(app engine.App, opts Options, test *testOpen) {
 			switch ev.Kind {
 			case driver.EventOpenLinks:
 				ev.Data, ev.Text = []string{ev.Text}, ""
+			case driver.EventOpenFiles:
+				ev.Data, ev.Text = readOpened(ev.Text, s.pickCacheDir()), ""
 			case driver.EventShared:
 				if items, ok := parseSharedItemsJSON(ev.Text); ok {
 					ev.Data = items
@@ -819,7 +845,7 @@ func (s *surface) serve(app engine.App, opts Options, test *testOpen) {
 			case driver.EventFileDrop:
 				ev.URIs, ev.Text = readDropped(ev.Text, s.pickCacheDir()), ""
 			case driver.EventPick:
-				ev.Data, ev.Index = readPicked(data, s.pickCacheDir(), ev.Index), 0
+				ev.Data = readPicked(data, s.pickCacheDir(), ev.Index)
 			case driver.EventSpeak:
 				if fn, ok := andSpeaks.Get(); ok {
 					ev.Data, ev.Text, ev.Index = fn(ev, data), "", 0
@@ -836,7 +862,7 @@ func (s *surface) serve(app engine.App, opts Options, test *testOpen) {
 				} else if strings.HasPrefix(data, "content://") {
 					ev.Data = data
 				} else {
-					ev.Data, ev.Index = readFiles(data, s.pickCacheDir(), ev.Index), 0
+					ev.Data = readFiles(data, s.pickCacheDir(), ev.Index)
 				}
 				s.unstage(answerKey(from, ev.Count))
 			case driver.EventDownload:
@@ -898,10 +924,12 @@ func (s *surface) serve(app engine.App, opts Options, test *testOpen) {
 			eighth := readEighthCapabilities(&r)
 			env.ClipboardWriteResult = clipboardWriteResultSupported(third, eighth)
 			env.TreeOrder = eighth&capTreeOrder != 0
+			env.SignInWithGoogle = googleSignInSupported(third, eighth)
 			s.clipboardWriteResultCap.Store(env.ClipboardWriteResult)
 			s.accessibilityCurrentCap.Store(eighth&capAccessibilityCurrent != 0)
 			s.treeOrderCap.Store(env.TreeOrder)
 			s.canvasTextLanguageCap.Store(eighth&capCanvasTextLanguage != 0)
+			s.googleSignInCap.Store(env.SignInWithGoogle)
 			s.webSubresources.Store(fifth&capWebSubresources != 0)
 			env.WebViewCapabilities.RestrictSubresources = fifth&capWebSubresources != 0
 			s.webSnapshots.Store(fifth&capWebSnapshot != 0)
@@ -1048,6 +1076,10 @@ func (s *surface) serve(app engine.App, opts Options, test *testOpen) {
 			deliverSystemProxy(payload)
 		case msgRemovableStorage:
 			deliverRemovableStorage(payload)
+		case msgDragFile:
+			s.fileDrags.receive(&r, s.sendDragFileReply)
+		case msgNetwork:
+			s.networkChanged(r.byte())
 		case msgAssetPacks:
 			playPacks.report(payload)
 		case msgGPUEvent:
@@ -1086,10 +1118,12 @@ func (s *surface) serve(app engine.App, opts Options, test *testOpen) {
 			}
 		case msgPurchaseReply:
 			s.receivePurchaseReply(payload)
-		case msgMemoryPressure:
-			if level, ok := readMemoryPressure(&r); ok {
-				s.dispatchTo(0, driver.Event{Kind: driver.EventMemoryPressure, Index: int(level)})
+		case msgGoogleSignInReply:
+			if fn, ok := andGoogleSignInReply.Get(); ok {
+				fn(s, payload)
 			}
+		case msgMemoryPressure:
+			s.receiveMemoryPressure(&r)
 		case msgDNS:
 			servers := make([]string, r.u32())
 			for i := range servers {
@@ -1304,22 +1338,27 @@ func (s *surface) stageAsyncSave(id, count uint32, r driver.SaveRequest) {
 	s.smu.Unlock()
 	r.Path = path
 	r.Opener = nil
-	batch := &driver.MountBatch{
-		Items: []driver.MountItem{{
-			Kind:    driver.ItemSaveFile,
-			Count:   count,
-			Payload: &r,
-		}},
+	item := driver.MountItem{
+		Kind:    driver.ItemSaveFile,
+		Count:   count,
+		Payload: &r,
 	}
-	if err := s.sendBatch(nil, func(w *writer) {
-		w.u32(id)
-		feats := s.protocolFeatures.Load()
-		w.audioMicros = feats&featAudioMicros != 0
-		w.popupAnchor = feats&featPopupAnchor != 0
-		encodeBatchWithCanvasTextLanguage(w, batch, false, s.scrollTargetCap.Load(), s.panScrollHandoffCap.Load(), s.activeDescendantCap.Load(), s.documentCap.Load(), s.scrollFadingAndPinCap.Load(), s.nativeCheckpointCap.Load(), s.imageStillCap.Load(), s.deviceCredentialCap.Load(), s.headerSearchCap.Load(), feats&featSelectionHighlight != 0, feats&featKeyframeFrameRate != 0, feats&featWheelActivation != 0, feats&featMaskImage != 0, feats&featModalBackPreview != 0, feats&featKeyframeFill != 0, feats&featSoundRegion != 0, feats&featStyleShadow != 0, feats&featClipPath != 0, s.accessibilityCurrentCap.Load(), s.canvasTextLanguageCap.Load(), s.eventIDs.Load(), "", nil, nil, nil, nil)
-	}); err != nil {
+	var sendErr error
+	if s.protocolFeatures.Load()&featProcessRequests != 0 {
+		sendErr = s.sendServiceItem(id, &item)
+	} else {
+		batch := &driver.MountBatch{Items: []driver.MountItem{item}}
+		sendErr = s.sendBatch(nil, func(w *writer) {
+			w.u32(id)
+			feats := s.protocolFeatures.Load()
+			w.audioMicros = feats&featAudioMicros != 0
+			w.popupAnchor = feats&featPopupAnchor != 0
+			encodeBatchWithCanvasTextLanguage(w, batch, false, s.scrollTargetCap.Load(), s.panScrollHandoffCap.Load(), s.activeDescendantCap.Load(), s.documentCap.Load(), s.scrollFadingAndPinCap.Load(), s.nativeCheckpointCap.Load(), s.imageStillCap.Load(), s.deviceCredentialCap.Load(), s.headerSearchCap.Load(), feats&featSelectionHighlight != 0, feats&featKeyframeFrameRate != 0, feats&featWheelActivation != 0, feats&featMaskImage != 0, feats&featModalBackPreview != 0, feats&featKeyframeFill != 0, feats&featSoundRegion != 0, feats&featStyleShadow != 0, feats&featClipPath != 0, s.accessibilityCurrentCap.Load(), s.canvasTextLanguageCap.Load(), s.eventIDs.Load(), "", nil, nil, nil, nil)
+		})
+	}
+	if sendErr != nil {
 		s.unstage(key)
-		s.dispatchTo(id, driver.Event{Kind: driver.EventFiles, Count: count, Text: err.Error()})
+		s.dispatchTo(id, driver.Event{Kind: driver.EventFiles, Count: count, Text: sendErr.Error()})
 	}
 }
 
@@ -1492,8 +1531,12 @@ func (s *surface) prepare(owner uint32, t *driver.AttributedText) preparedText {
 		p.text.Style.LineBreak = 0
 		t = &p.text
 	}
-	// StaticLayout ellipsizes a head or a middle on one line only.
-	p.cut = (t.Ellipsize == driver.EllipsizeHead || t.Ellipsize == driver.EllipsizeMiddle) && t.MaxLines > 1
+	if t.Style.WritingMode != 0 && s.protocolFeatures.Load()&featVerticalText == 0 {
+		p.text.Style.WritingMode = 0
+		t = &p.text
+	}
+	// StaticLayout ellipsizes a head or a middle on one line only; VerticalText handles all modes natively.
+	p.cut = !t.Style.WritingMode.IsVertical() && (t.Ellipsize == driver.EllipsizeHead || t.Ellipsize == driver.EllipsizeMiddle) && t.MaxLines > 1
 	for _, a := range t.Attachments {
 		p.attachments = append(p.attachments, a.Size)
 	}
@@ -1520,7 +1563,7 @@ func (s *surface) prepare(owner uint32, t *driver.AttributedText) preparedText {
 	}
 
 	p.id = s.ids.Add(1)
-	noJustify := t.Style.Align != driver.TextAlignJustify
+	noJustify := t.Style.Align != driver.TextAlignJustify && !t.Style.WritingMode.IsVertical()
 
 	// When the runtime supports TEXT_BATCH, defer TEXT_PREPARE so the first
 	// Measure or Layout fuses Prepare+Measure or Prepare+Layout into one round-trip.
@@ -1841,21 +1884,25 @@ func (p preparedText) Layout(size driver.Size) driver.TextLayout {
 		return l
 	}
 	l.id = p.s.ids.Add(1)
+	layoutExtent := size.Width
+	if p.text.Style.WritingMode.IsVertical() {
+		layoutExtent = size.Height
+	}
 	if p.entry != nil && p.s.textCache != nil && p.entryNeedsPrepare() {
-		p.prepareAndLayoutBatch(l, size.Width)
+		p.prepareAndLayoutBatch(l, layoutExtent)
 		return l
 	}
 	id := p.entryID()
 	reply, err := p.s.requestTextReplyErr(textLayoutOp, func(w *writer) {
 		w.u32(id)
 		w.u32(l.id)
-		w.points(size.Width)
+		w.points(layoutExtent)
 		w.u32(p.owner)
 	})
 	if isUnknownPreparedTextError(err) && p.entry != nil && p.s.textCache != nil {
 		newID := p.resetStaleEntryForReprepare()
 		if p.s.textBatchCap.Load() {
-			p.prepareAndLayoutBatch(l, size.Width)
+			p.prepareAndLayoutBatch(l, layoutExtent)
 			return l
 		}
 		e := p.entry
@@ -1875,7 +1922,7 @@ func (p preparedText) Layout(size driver.Size) driver.TextLayout {
 		reply, err = p.s.requestTextReplyErr(textLayoutOp, func(w *writer) {
 			w.u32(newID)
 			w.u32(l.id)
-			w.points(size.Width)
+			w.points(layoutExtent)
 			w.u32(p.owner)
 		})
 	}
@@ -2209,6 +2256,14 @@ func (s *surface) MountCommit(seq uint64, b *driver.MountBatch) {
 	}
 }
 
+// sendDragFileReply writes extDragFileReply, for FileDrag.reply.
+func (s *surface) sendDragFileReply(request uint32, failure string) {
+	_ = s.sendExtended(extDragFileReply, func(w *writer) {
+		w.u32(request)
+		w.str(failure)
+	})
+}
+
 // mount sends the batch of v's tree to Java, which names its surface, and loads the image sources it changed.
 func (s *surface) mount(v *treeView, b *driver.MountBatch) error {
 	if v.detached.Load() {
@@ -2265,10 +2320,22 @@ func (s *surface) mount(v *treeView, b *driver.MountBatch) error {
 			clipboardAfter = []driver.MountItem{}
 		}
 	}
+	// Stage saves/shares and register folder picks before splitting out extServiceItem so the staged paths travel in the extended messages too.
+	s.stage(v.id, b)
+	for i := range b.Items {
+		if b.Items[i].Kind == driver.ItemPickDirectories {
+			if fn, ok := andPickFolders.Get(); ok {
+				fn(s, answerKey(v.id, b.Items[i].Count))
+			}
+		}
+	}
 	// Disk space and discovery use messages of their own, disk space on a worker. Android has no file manager an app can reveal in or trash through, and keeps no local network from an app at the runtime's target SDK, so Go answers that permission. Go also loads images itself, so image size queries and encoded-byte cache limits stay in Go instead of reaching Java. A test's observer may hold the batch, so filter these items from a copy.
 	allItems := b.Items
 	notifyImgFn, notifyImgEnabled := andNotificationImage.Get()
-	notifyImgExt := notifyImgEnabled && s.notificationImageCap.Load()
+	// Notifications and process service requests in messages of their own need no view, which a batch does.
+	notifyExt := s.protocolFeatures.Load()&featProcessServices != 0
+	serviceExt := s.protocolFeatures.Load()&featProcessRequests != 0
+	notifyImgExt := notifyImgEnabled && (notifyExt || s.notificationImageCap.Load())
 	insertTextCap := s.protocolFeatures.Load()&featInsertText != 0
 	editCommandCap := s.protocolFeatures.Load()&featEditCommand != 0
 	popupMenuCap := s.protocolFeatures.Load()&featPopupMenu != 0
@@ -2282,7 +2349,7 @@ func (s *surface) mount(v *treeView, b *driver.MountBatch) error {
 			it.Kind == driver.ItemRenderDrawing ||
 			it.Kind == driver.ItemDiskSpace || it.Kind == driver.ItemDiscovery ||
 			it.Kind == driver.ItemNowPlaying || it.Kind == driver.ItemAgeRange ||
-			it.Kind == driver.ItemPurchase || it.Kind == driver.ItemTrimMemory ||
+			it.Kind == driver.ItemPurchase || it.Kind == driver.ItemSignInWithGoogle || it.Kind == driver.ItemTrimMemory ||
 			it.Kind == driver.ItemHoldBackgroundTime || it.Kind == driver.ItemReleaseBackgroundTime ||
 			it.Kind == driver.ItemClearTextSelection && !clearTextSelectionCap ||
 			it.Kind == driver.ItemTextLoupe && !textLoupeCap ||
@@ -2293,8 +2360,10 @@ func (s *surface) mount(v *treeView, b *driver.MountBatch) error {
 			it.Kind == driver.ItemTreeOrder && !treeOrderCap ||
 			it.Kind == driver.ItemImageInfo || it.Kind == driver.ItemImageCacheLimit ||
 			it.Kind == driver.ItemClearClipboard || it.Kind == driver.ItemSetClipboard && clipboardExt ||
-			it.Kind == driver.ItemShowNotification && notifyImgExt && hasNotificationImages(it.Notification()) ||
-			it.Kind == driver.ItemPermission && it.Permission().Name == driver.PermissionLocalNetwork
+			it.Kind == driver.ItemShowNotification && (notifyExt || notifyImgExt && hasNotificationImages(it.Notification())) ||
+			notifyExt && (it.Kind == driver.ItemNotificationPermission || it.Kind == driver.ItemCloseNotification || it.Kind == driver.ItemBadge) ||
+			it.Kind == driver.ItemPermission && it.Permission().Name == driver.PermissionLocalNetwork ||
+			serviceExt && isServiceItem(it.Kind)
 	}
 	if slices.ContainsFunc(b.Items, outsideBatch) {
 		for _, it := range b.Items {
@@ -2332,6 +2401,12 @@ func (s *surface) mount(v *treeView, b *driver.MountBatch) error {
 				if notifyImgExt && hasNotificationImages(it.Notification()) {
 					n := *it.Notification()
 					go notifyImgFn(s, v.id, it.Count, n)
+				} else if notifyExt {
+					s.showNotification(v.id, it.Count, *it.Notification(), nil, nil)
+				}
+			case driver.ItemNotificationPermission, driver.ItemCloseNotification, driver.ItemBadge:
+				if notifyExt {
+					s.sendNotificationCommand(v.id, &it)
 				}
 			case driver.ItemAgeRange:
 				if fn, ok := andAgeSignals.Get(); ok {
@@ -2347,6 +2422,16 @@ func (s *surface) mount(v *treeView, b *driver.MountBatch) error {
 						Data:  &driver.PurchaseAnswer{Error: driver.PurchasesUnavailable},
 					})
 				}
+			case driver.ItemSignInWithGoogle:
+				if fn, ok := andGoogleSignIn.Get(); ok {
+					fn(s, v.id, it.Count, it.GoogleSignIn())
+				} else {
+					s.dispatchTo(v.id, driver.Event{
+						Kind:  driver.EventSignInWithGoogle,
+						Count: it.Count,
+						Data:  &driver.GoogleSignInAnswer{Error: driver.GoogleSignInUnavailable},
+					})
+				}
 			case driver.ItemSetClipboard, driver.ItemClearClipboard:
 				// Without extClipboard a text write stays in the batch, unmarked, and a clear is dropped.
 				if clipboardAfter != nil {
@@ -2360,7 +2445,15 @@ func (s *surface) mount(v *treeView, b *driver.MountBatch) error {
 					_ = s.sendExtended(extTrimMemory, func(*writer) {})
 				}
 			case driver.ItemPermission:
-				driver.AnswerPermission(it.Count, *it.Permission(), func(string) int { return driver.PermissionNotGated }, func(ev driver.Event) { s.dispatchTo(v.id, ev) })
+				if it.Permission().Name == driver.PermissionLocalNetwork {
+					driver.AnswerPermission(it.Count, *it.Permission(), func(string) int { return driver.PermissionNotGated }, func(ev driver.Event) { s.dispatchTo(v.id, ev) })
+				} else if serviceExt {
+					_ = s.sendServiceItem(v.id, &it)
+				}
+			default:
+				if serviceExt && isServiceItem(it.Kind) {
+					_ = s.sendServiceItem(v.id, &it)
+				}
 			}
 		}
 		out := *b
@@ -2381,15 +2474,9 @@ func (s *surface) mount(v *treeView, b *driver.MountBatch) error {
 	if ch := canvases.Load(); ch != nil {
 		canvasesMap = ch.trackPixels(v, b, &frames)
 	}
-	s.stage(v.id, b)
 	for i := range b.Items {
 		it := &b.Items[i]
-		switch it.Kind {
-		case driver.ItemPickDirectories:
-			if fn, ok := andPickFolders.Get(); ok {
-				fn(s, answerKey(v.id, it.Count))
-			}
-		case driver.ItemText:
+		if it.Kind == driver.ItemText {
 			if l, ok := it.Text.Layout.(*textLayout); ok && !l.native {
 				// A timed-out layout may have reached Java. Release its ID
 				// before the batch, which sends an empty layout instead.
@@ -2409,6 +2496,7 @@ func (s *surface) mount(v *treeView, b *driver.MountBatch) error {
 			s.shown.forget(v.id, b.Items[i].ID)
 		}
 	}
+	s.fileDrags.track(v.id, b)
 	first := !v.defaultsSent
 	v.defaultsSent = true
 	var sendErr error
@@ -2427,6 +2515,7 @@ func (s *surface) mount(v *treeView, b *driver.MountBatch) error {
 			w.layoutContinue = feats&featLayoutContinue != 0
 			w.itemMotion = feats&featItemMotion != 0
 			w.selectionActions = feats&featSelectionActions != 0
+			w.dragFiles = feats&featDragFiles != 0
 			if feats&featMenuIcons != 0 {
 				w.menuIcon = s.menuIcon
 			}
@@ -2456,7 +2545,7 @@ func (s *surface) mount(v *treeView, b *driver.MountBatch) error {
 	}
 	s.releasePrograms()
 	if fn, ok := andAudioStage.Get(); ok {
-		fn(s, v.id, b)
+		fn(s, v.id, &driver.MountBatch{Items: allItems})
 	}
 	if loadFn, ok := andImageLoad.Get(); ok {
 		for _, l := range loads {
@@ -2532,6 +2621,19 @@ func (s *surface) dispatchTo(id uint32, ev driver.Event) {
 	<-s.started
 	if e := s.target(id); e != nil {
 		e.Dispatch(ev)
+	}
+}
+
+// receiveMemoryPressure reports memory pressure to the first surface's engine, on the reader goroutine. An engine started for a background run has none yet: waiting for it here would keep the reader from the message that starts it, and from every run, so the pressure is dropped.
+func (s *surface) receiveMemoryPressure(r *reader) {
+	level, ok := readMemoryPressure(r)
+	if !ok {
+		return
+	}
+	select {
+	case <-s.started:
+		s.dispatchTo(0, driver.Event{Kind: driver.EventMemoryPressure, Index: int(level)})
+	default:
 	}
 }
 
@@ -2982,8 +3084,8 @@ func readMessageInto(r *bufio.Reader, scratch *[]byte) (byte, []byte, error) {
 }
 
 var (
-	defaultsOnce [4096]sync.Once
-	defaultsVal  [4096][]byte
+	defaultsOnce [8192]sync.Once
+	defaultsVal  [8192][]byte
 )
 
 // defaults are a new view's style and props as writeViewStyle and
@@ -3007,10 +3109,10 @@ func defaultsWithAllFeatures(sendScrollTarget, sendPanScrollHandoff, sendActiveD
 }
 
 func defaultsWithClipPath(sendScrollTarget, sendPanScrollHandoff, sendActiveDescendant, sendDocument, sendKeyframeFrameRate, sendWheelActivation, sendMaskImage, sendKeyframeFill, sendStyleShadow, sendClipPath bool) []byte {
-	return defaultsWithCurrent(sendScrollTarget, sendPanScrollHandoff, sendActiveDescendant, sendDocument, sendKeyframeFrameRate, sendWheelActivation, sendMaskImage, sendKeyframeFill, sendStyleShadow, sendClipPath, false, false)
+	return defaultsWithCurrent(sendScrollTarget, sendPanScrollHandoff, sendActiveDescendant, sendDocument, sendKeyframeFrameRate, sendWheelActivation, sendMaskImage, sendKeyframeFill, sendStyleShadow, sendClipPath, false, false, false)
 }
 
-func defaultsWithCurrent(sendScrollTarget, sendPanScrollHandoff, sendActiveDescendant, sendDocument, sendKeyframeFrameRate, sendWheelActivation, sendMaskImage, sendKeyframeFill, sendStyleShadow, sendClipPath, sendAccessibilityCurrent, sendSelectionActions bool) []byte {
+func defaultsWithCurrent(sendScrollTarget, sendPanScrollHandoff, sendActiveDescendant, sendDocument, sendKeyframeFrameRate, sendWheelActivation, sendMaskImage, sendKeyframeFill, sendStyleShadow, sendClipPath, sendAccessibilityCurrent, sendSelectionActions, sendDragFiles bool) []byte {
 	idx := 0
 	if sendScrollTarget {
 		idx |= 1
@@ -3048,10 +3150,13 @@ func defaultsWithCurrent(sendScrollTarget, sendPanScrollHandoff, sendActiveDesce
 	if sendSelectionActions {
 		idx |= 2048
 	}
+	if sendDragFiles {
+		idx |= 4096
+	}
 	defaultsOnce[idx].Do(func() {
 		style, props := driver.DefaultViewStyle, driver.ViewProps{}
 		var sw writer
-		pw := writer{selectionActions: sendSelectionActions}
+		pw := writer{selectionActions: sendSelectionActions, dragFiles: sendDragFiles}
 		writeViewStyleWithClipPath(&sw, &style, sendKeyframeFrameRate, sendMaskImage, sendKeyframeFill, sendStyleShadow, sendClipPath)
 		writeViewPropsWithCurrent(&pw, &props, sendScrollTarget, sendPanScrollHandoff, sendActiveDescendant, sendDocument, sendWheelActivation, sendAccessibilityCurrent)
 		var w writer
@@ -3101,6 +3206,171 @@ func encodeBatchWithCurrent(w *writer, b *driver.MountBatch, first, sendScrollTa
 	encodeBatchWithCanvasTextLanguage(w, b, first, sendScrollTarget, sendPanScrollHandoff, sendActiveDescendant, sendDocument, sendScrollFadingAndPin, sendCheckpoint, sendImageStill, sendDeviceCredential, sendHeaderSearch, sendSelectionHighlight, sendKeyframeFrameRate, sendWheelActivation, sendMaskImage, sendModalBackPreview, sendKeyframeFill, sendSoundRegion, sendStyleShadow, sendClipPath, sendAccessibilityCurrent, false, ids, lang, requests, nativeItems, shaderItems, canvasesMap)
 }
 
+func wireServiceItemKind(it *driver.MountItem) driver.ItemKind {
+	kind := it.Kind
+	if kind == driver.ItemSaveFile && it.Save().Preflight {
+		kind = driver.ItemSaveFilePreflight
+	}
+	if kind == driver.ItemSaveFile && it.Save().Photo {
+		kind = driver.ItemSavePhoto
+	}
+	if kind == driver.ItemSaveFile && it.Save().Video {
+		kind = driver.ItemSaveVideo
+	}
+	if kind == driver.ItemPickMedia {
+		kind = driver.ItemPickFiles
+	}
+	return kind
+}
+
+// isServiceItem reports whether kind travels in extServiceItem (rather than inside a mount batch) when the runtime negotiated featProcessRequests.
+func isServiceItem(kind driver.ItemKind) bool {
+	switch kind {
+	case driver.ItemAudio, driver.ItemSensor, driver.ItemSpeech, driver.ItemSpeak,
+		driver.ItemPermission, driver.ItemBiometricAvailability, driver.ItemBiometricAuthenticate,
+		driver.ItemOverlayPermission, driver.ItemOpenURL,
+		driver.ItemPickImages, driver.ItemTakePhoto, driver.ItemPickFiles, driver.ItemPickMedia, driver.ItemPickDirectories,
+		driver.ItemSaveFile, driver.ItemSavePreflightAnswer,
+		driver.ItemShare, driver.ItemOpenFile, driver.ItemInstallPackage, driver.ItemCanInstallPackages, driver.ItemInstallSettings,
+		driver.ItemAuthSession:
+		return true
+	default:
+		return false
+	}
+}
+
+// writeServiceItemPayload encodes the payload of an item covered by isServiceItem, shared by extServiceItem and mount batches.
+func writeServiceItemPayload(w *writer, it *driver.MountItem, sendSoundRegion, sendDeviceCredential bool) {
+	switch it.Kind {
+	case driver.ItemOpenURL:
+		w.u32(it.Count)
+		w.str(it.Value)
+	case driver.ItemSpeech:
+		writeSpeechRequest(w, it.Count, *it.Speech())
+	case driver.ItemSpeak:
+		r := it.Speak()
+		w.u32(it.Count)
+		w.byte(byte(r.Command))
+		w.str(r.Text)
+		w.str(r.Lang)
+		w.str(r.Voice)
+		w.float(r.Rate)
+		w.float(r.Pitch)
+	case driver.ItemAudio:
+		writeAudioWith(w, it.Count, it.Audio(), sendSoundRegion)
+	case driver.ItemAuthSession:
+		writeAuthRequest(w, it.Count, it.Auth())
+	case driver.ItemBiometricAvailability:
+		writeBiometricAvailability(w, it.Count, it.On, sendDeviceCredential)
+	case driver.ItemBiometricAuthenticate:
+		writeBiometricAuthenticate(w, it.Count, it.Value, it.On, sendDeviceCredential)
+	case driver.ItemSensor:
+		if fn, ok := andSensorWrite.Get(); ok {
+			fn(w, it.Count, *it.Sensor())
+		}
+	case driver.ItemOverlayPermission:
+		w.u32(it.Count)
+		w.flags(it.On)
+	case driver.ItemPermission:
+		writePermission(w, it.Count, it.Permission())
+	case driver.ItemPickImages, driver.ItemTakePhoto:
+		// The request, as NsgoView reads it: the limit, the longest
+		// side (0: any), the JPEG quality (0: the default, keeping
+		// a pick's JPEGs) and whether the stored format stays.
+		r := it.Pick()
+		w.u32(it.Count)
+		w.u32(pickerLimit(r.Limit))
+		w.u32(uint32(r.MaxDimension))
+		w.float(r.Quality)
+		w.flags(r.Format == driver.PickCurrent)
+	case driver.ItemPickFiles:
+		// The limit and the media types offered, each followed by its extensions, which FileTypes.java looks up in the device's own table; none for every file.
+		types, _ := it.Files().MIMETypesWithExtensions()
+		w.u32(it.Count)
+		w.u32(pickerLimit(it.Files().Limit))
+		w.u32(uint32(len(types)))
+		for _, t := range types {
+			w.str(t)
+		}
+	case driver.ItemPickMedia:
+		f := it.Media().FilesRequest()
+		types, _ := f.MIMETypesWithExtensions()
+		w.u32(it.Count)
+		w.u32(pickerLimit(f.Limit))
+		w.u32(uint32(len(types)))
+		for _, t := range types {
+			w.str(t)
+		}
+	case driver.ItemPickDirectories:
+		w.u32(it.Count)
+		flags := uint32(1) // the documents UI picks one folder, whatever the limit
+		if it.Directories().Persist {
+			flags |= pickDirPersist
+		}
+		if it.Directories().Write {
+			flags |= pickDirWrite
+		}
+		w.u32(flags)
+	case driver.ItemSaveFile:
+		// The file path or content:// URI Java copies to where the user chose
+		// or the media library, "" for a save that failed or stages
+		// asynchronously, then the name and type suggested.
+		w.u32(it.Count)
+		from := it.Save().Path
+		if it.Save().SourceURI != "" {
+			from = it.Save().SourceURI
+		}
+		w.str(from)
+		w.str(it.Save().Name)
+		w.str(it.Save().MIME)
+	case driver.ItemSavePreflightAnswer:
+		w.u32(it.Count)
+		w.flags(it.On)
+		w.str(it.Value)
+	case driver.ItemOpenFile:
+		// The file, the name the app opening it sees and its type.
+		w.u32(it.Count)
+		path := it.Open().Path
+		if it.Open().URI != "" {
+			path = it.Open().URI
+		}
+		w.str(path)
+		w.str(it.Open().Name)
+		w.str(it.Open().MIME)
+	case driver.ItemInstallPackage:
+		// The APK, under its name.
+		w.u32(it.Count)
+		w.str(it.Open().Path)
+		w.str(it.Open().Name)
+	case driver.ItemCanInstallPackages, driver.ItemInstallSettings:
+		w.u32(it.Count)
+	case driver.ItemShare:
+		// The text, then each file as ItemOpenFile's.
+		w.u32(it.Count)
+		w.str(it.Share().Text)
+		w.u32(uint32(len(it.Share().Files)))
+		for _, f := range it.Share().Files {
+			path := f.Path
+			if f.URI != "" {
+				path = f.URI
+			}
+			w.str(path)
+			w.str(f.Name)
+			w.str(f.MIME)
+		}
+	}
+}
+
+func (s *surface) sendServiceItem(surfaceID uint32, it *driver.MountItem) error {
+	feats := s.protocolFeatures.Load()
+	return s.sendExtended(extServiceItem, func(w *writer) {
+		w.audioMicros = feats&featAudioMicros != 0
+		w.u32(surfaceID)
+		w.byte(byte(wireServiceItemKind(it)))
+		writeServiceItemPayload(w, it, feats&featSoundRegion != 0, s.deviceCredentialCap.Load() || feats&featProcessRequests != 0)
+	})
+}
+
 func encodeBatchWithCanvasTextLanguage(w *writer, b *driver.MountBatch, first, sendScrollTarget, sendPanScrollHandoff, sendActiveDescendant, sendDocument, sendScrollFadingAndPin, sendCheckpoint, sendImageStill, sendDeviceCredential, sendHeaderSearch, sendSelectionHighlight, sendKeyframeFrameRate, sendWheelActivation, sendMaskImage, sendModalBackPreview, sendKeyframeFill, sendSoundRegion, sendStyleShadow, sendClipPath, sendAccessibilityCurrent, sendCanvasTextLanguage bool, ids *eventIDs, lang string, requests []uint32, nativeItems []nativeItem, shaderItems []shaderItem, canvasesMap map[int][]string) {
 	encodeBatchWithImageCache(w, b, first, sendScrollTarget, sendPanScrollHandoff, sendActiveDescendant, sendDocument, sendScrollFadingAndPin, sendCheckpoint, sendImageStill, sendDeviceCredential, sendHeaderSearch, sendSelectionHighlight, sendKeyframeFrameRate, sendWheelActivation, sendMaskImage, sendModalBackPreview, sendKeyframeFill, sendSoundRegion, sendStyleShadow, sendClipPath, sendAccessibilityCurrent, sendCanvasTextLanguage, false, ids, lang, requests, nativeItems, shaderItems, canvasesMap)
 }
@@ -3114,27 +3384,15 @@ func encodeBatchWithImageCache(w *writer, b *driver.MountBatch, first, sendScrol
 	}
 	w.flags(first)
 	if first {
-		w.buf = append(w.buf, defaultsWithCurrent(sendScrollTarget, sendPanScrollHandoff, sendActiveDescendant, sendDocument, sendKeyframeFrameRate, sendWheelActivation, sendMaskImage, sendKeyframeFill, sendStyleShadow, sendClipPath, sendAccessibilityCurrent, w.selectionActions)...)
+		w.buf = append(w.buf, defaultsWithCurrent(sendScrollTarget, sendPanScrollHandoff, sendActiveDescendant, sendDocument, sendKeyframeFrameRate, sendWheelActivation, sendMaskImage, sendKeyframeFill, sendStyleShadow, sendClipPath, sendAccessibilityCurrent, w.selectionActions, w.dragFiles)...)
 	}
 	w.u32(uint32(len(b.Items)))
 	for i := range b.Items {
 		it := &b.Items[i]
-		kind := it.Kind
-		if kind == driver.ItemSaveFile && it.Save().Preflight {
-			kind = driver.ItemSaveFilePreflight
-		}
-		if kind == driver.ItemSaveFile && it.Save().Photo {
-			kind = driver.ItemSavePhoto
-		}
-		if kind == driver.ItemSaveFile && it.Save().Video {
-			kind = driver.ItemSaveVideo
-		}
+		kind := wireServiceItemKind(it)
 		if kind == driver.ItemPictureInPictureCommand {
 			// Existing runtimes safely consume and ignore this native command.
 			kind = driver.ItemNativeCommand
-		}
-		if kind == driver.ItemPickMedia {
-			kind = driver.ItemPickFiles
 		}
 		w.byte(byte(kind))
 		w.u32(uint32(it.ID))
@@ -3336,9 +3594,14 @@ func encodeBatchWithImageCache(w *writer, b *driver.MountBatch, first, sendScrol
 		case driver.ItemSetClipboardImage:
 			data, _ := it.Data().([]byte)
 			w.str(string(data))
-		case driver.ItemOpenURL:
-			w.u32(it.Count)
-			w.str(it.Value)
+		case driver.ItemOpenURL, driver.ItemSpeech, driver.ItemSpeak, driver.ItemAudio,
+			driver.ItemAuthSession, driver.ItemBiometricAvailability, driver.ItemBiometricAuthenticate,
+			driver.ItemSensor, driver.ItemOverlayPermission, driver.ItemPermission,
+			driver.ItemPickImages, driver.ItemTakePhoto, driver.ItemPickFiles, driver.ItemPickMedia, driver.ItemPickDirectories,
+			driver.ItemSaveFile, driver.ItemSavePreflightAnswer,
+			driver.ItemOpenFile, driver.ItemInstallPackage, driver.ItemCanInstallPackages, driver.ItemInstallSettings,
+			driver.ItemShare:
+			writeServiceItemPayload(w, it, sendSoundRegion, sendDeviceCredential)
 		case driver.ItemSystemGestures:
 			w.u32(uint32(len(it.SystemGestures().AndroidRects)))
 			for _, rect := range it.SystemGestures().AndroidRects {
@@ -3361,34 +3624,9 @@ func encodeBatchWithImageCache(w *writer, b *driver.MountBatch, first, sendScrol
 				w.u64(uint64(segment.Milliseconds))
 				w.byte(segment.Amplitude)
 			}
-		case driver.ItemSpeech:
-			writeSpeechRequest(w, it.Count, *it.Speech())
-		case driver.ItemSpeak:
-			r := it.Speak()
-			w.u32(it.Count)
-			w.byte(byte(r.Command))
-			w.str(r.Text)
-			w.str(r.Lang)
-			w.str(r.Voice)
-			w.float(r.Rate)
-			w.float(r.Pitch)
-		case driver.ItemAudio:
-			writeAudioWith(w, it.Count, it.Audio(), sendSoundRegion)
-		case driver.ItemAuthSession:
-			writeAuthRequest(w, it.Count, it.Auth())
-		case driver.ItemBiometricAvailability:
-			writeBiometricAvailability(w, it.Count, it.On, sendDeviceCredential)
-		case driver.ItemBiometricAuthenticate:
-			writeBiometricAuthenticate(w, it.Count, it.Value, it.On, sendDeviceCredential)
-		case driver.ItemSensor:
-			if fn, ok := andSensorWrite.Get(); ok {
-				fn(w, it.Count, *it.Sensor())
-			}
-		case driver.ItemNotificationPermission, driver.ItemOverlayPermission:
+		case driver.ItemNotificationPermission:
 			w.u32(it.Count)
 			w.flags(it.On)
-		case driver.ItemPermission:
-			writePermission(w, it.Count, it.Permission())
 		case driver.ItemOpenSurface:
 			writeSurface(w, it.Surface())
 		case driver.ItemWindow:
@@ -3407,99 +3645,14 @@ func encodeBatchWithImageCache(w *writer, b *driver.MountBatch, first, sendScrol
 			}
 			w.u64(uint64(at))
 			w.byte(byte(n.Repeat))
-			w.str(notificationActionsJSON(n.Actions))
+			w.str(notificationOptionsJSON(n))
 			// The sound's file in the APK's assets, "" for the default.
 			w.str(n.Sound.File)
 		case driver.ItemCloseNotification:
 			w.str(it.Value)
-		case driver.ItemPickImages, driver.ItemTakePhoto:
-			// The request, as NsgoView reads it: the limit, the longest
-			// side (0: any), the JPEG quality (0: the default, keeping
-			// a pick's JPEGs) and whether the stored format stays.
-			r := it.Pick()
-			w.u32(it.Count)
-			w.u32(uint32(r.Limit))
-			w.u32(uint32(r.MaxDimension))
-			w.float(r.Quality)
-			w.flags(r.Format == driver.PickCurrent)
-		case driver.ItemPickFiles:
-			// The limit and the media types offered, each followed by its extensions, which FileTypes.java looks up in the device's own table; none for every file.
-			types, _ := it.Files().MIMETypesWithExtensions()
-			w.u32(it.Count)
-			w.u32(uint32(it.Files().Limit))
-			w.u32(uint32(len(types)))
-			for _, t := range types {
-				w.str(t)
-			}
-		case driver.ItemPickMedia:
-			f := it.Media().FilesRequest()
-			types, _ := f.MIMETypesWithExtensions()
-			w.u32(it.Count)
-			w.u32(uint32(f.Limit))
-			w.u32(uint32(len(types)))
-			for _, t := range types {
-				w.str(t)
-			}
-		case driver.ItemPickDirectories:
-			w.u32(it.Count)
-			flags := uint32(it.Directories().Limit)
-			if it.Directories().Persist {
-				flags |= pickDirPersist
-			}
-			if it.Directories().Write {
-				flags |= pickDirWrite
-			}
-			w.u32(flags)
-		case driver.ItemSaveFile:
-			// The file path or content:// URI Java copies to where the user chose
-			// or the media library, "" for a save that failed or stages
-			// asynchronously, then the name and type suggested.
-			w.u32(it.Count)
-			from := it.Save().Path
-			if it.Save().SourceURI != "" {
-				from = it.Save().SourceURI
-			}
-			w.str(from)
-			w.str(it.Save().Name)
-			w.str(it.Save().MIME)
-		case driver.ItemSavePreflightAnswer:
-			w.u32(it.Count)
-			w.flags(it.On)
-			w.str(it.Value)
-		case driver.ItemOpenFile:
-			// The file, the name the app opening it sees and its type.
-			w.u32(it.Count)
-			path := it.Open().Path
-			if it.Open().URI != "" {
-				path = it.Open().URI
-			}
-			w.str(path)
-			w.str(it.Open().Name)
-			w.str(it.Open().MIME)
-		case driver.ItemInstallPackage:
-			// The APK, under its name.
-			w.u32(it.Count)
-			w.str(it.Open().Path)
-			w.str(it.Open().Name)
-		case driver.ItemCanInstallPackages, driver.ItemInstallSettings:
-			w.u32(it.Count)
 		case driver.ItemCapture:
 			w.u32(it.Count)
 			w.flags(it.ID == 0)
-		case driver.ItemShare:
-			// The text, then each file as ItemOpenFile's.
-			w.u32(it.Count)
-			w.str(it.Share().Text)
-			w.u32(uint32(len(it.Share().Files)))
-			for _, f := range it.Share().Files {
-				path := f.Path
-				if f.URI != "" {
-					path = f.URI
-				}
-				w.str(path)
-				w.str(f.Name)
-				w.str(f.MIME)
-			}
 		case driver.ItemAppearance:
 			w.byte(byte(it.Appearance))
 		case driver.ItemDirection:
@@ -3947,15 +4100,15 @@ func (s *surface) supportsCompressedCanvas(format driver.CompressedFormat) bool 
 	return supportsCompressedCanvasFormat(format, s.compressedETC2.Load(), s.compressedASTC.Load())
 }
 
-// connectBackgroundRefresh connects the refresh, processing and push hosts where the runtime says the manifest declares them.
+// connectBackgroundRefresh connects the refresh, processing and push hosts, and takes presses of widgets' buttons, where the runtime says the manifest declares them.
 func (s *surface) connectBackgroundRefresh() {
 	wantRefresh := os.Getenv(backgroundRefreshEnv) == "1"
 	wantProcessing := os.Getenv(backgroundProcessingEnv) == "1"
 	wantPush := os.Getenv(pushEnv) == "1"
-	if !wantRefresh && !wantProcessing && !wantPush {
+	if !wantRefresh && !wantProcessing && !wantPush && os.Getenv(widgetActionsEnv) != "1" {
 		return
 	}
-	// A runtime that sets NSGO_BACKGROUND_REFRESH or NSGO_BACKGROUND_PROCESSING reads msgExtended; a headless run started by BackgroundRefreshService sends msgBackgroundRefresh without a surface's msgEnvironment or msgEngineHandshake.
+	// A runtime that sets any of them reads msgExtended; a headless run started by BackgroundRefreshService sends msgBackgroundRefresh without a surface's msgEnvironment or msgEngineHandshake.
 	s.extendedMessages.Store(true)
 	dataDir := func() string {
 		dir := os.Getenv("NSGO_DATA_DIR")
@@ -4008,10 +4161,23 @@ func (s *surface) showNotificationWithImage(surfaceID, count uint32, n driver.No
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	icon, image := encodeNotificationImage(ctx, n.Icon), encodeNotificationImage(ctx, n.Image)
 	cancel()
+	s.showNotification(surfaceID, count, n, icon, image)
+}
+
+// showNotification sends n, with its encoded icon and image if any, as extNotification, and answers that it does not show where the runtime cannot be told.
+func (s *surface) showNotification(surfaceID, count uint32, n driver.Notification, icon, image []byte) {
 	err := s.sendExtended(extNotification, func(w *writer) {
 		writeNotificationExtended(w, surfaceID, count, n, icon, image)
 	})
 	if err != nil {
 		s.dispatchTo(surfaceID, driver.Event{Kind: driver.EventNotification, Count: count, Finished: false})
+	}
+}
+
+// sendNotificationCommand sends an ItemNotificationPermission, ItemCloseNotification or ItemBadge as extNotificationCommand.
+func (s *surface) sendNotificationCommand(surfaceID uint32, it *driver.MountItem) {
+	err := s.sendExtended(extNotificationCommand, func(w *writer) { writeNotificationCommand(w, surfaceID, it) })
+	if err != nil && it.Kind == driver.ItemNotificationPermission {
+		s.dispatchTo(surfaceID, driver.NoNotification(it))
 	}
 }

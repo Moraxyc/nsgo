@@ -375,6 +375,7 @@ func (ln *listNode) moveCells(d *indexedDiff, newN int, key func(int) any) {
 	clear(cells)
 	ln.nextByIndex = cells
 	ln.byIndex = next
+	ln.activeSpans = [2]int{-1, -1}
 	ln.reordered = true
 	ln.loadAt = -1
 }

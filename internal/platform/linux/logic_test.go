@@ -2140,8 +2140,8 @@ func TestShieldedTouchpadScrollGlidesAndInterrupts(t *testing.T) {
 	w.shieldScrollEvent(0, at, 0, 16, true, true, false, 1008, now.Add(8*time.Millisecond))
 	w.shieldScrollEvent(0, at, 0, 16, true, true, false, 1016, now.Add(16*time.Millisecond))
 	w.shieldScrollEvent(0, at, 0, 0, true, true, true, 1016, now.Add(16*time.Millisecond))
-	if scroll.offset.Y != 48 {
-		t.Fatalf("offset after deltas = %v, want 48", scroll.offset.Y)
+	if scroll.offset.Y != 120 {
+		t.Fatalf("offset after deltas = %v, want 120", scroll.offset.Y)
 	}
 	if scroll.glide == nil || w.wheelMotion == nil {
 		t.Fatal("shielded touchpad stop did not start wheel glide")
@@ -2239,8 +2239,8 @@ func TestShieldedTouchpadScrollGlidesAndInterrupts(t *testing.T) {
 	w.shieldScrollEvent(gdkShift, at, 0, 16, true, true, false, 5000, now)
 	w.shieldScrollEvent(gdkShift, at, 0, 16, true, true, false, 5008, now.Add(8*time.Millisecond))
 	w.shieldScrollEvent(gdkShift, at, 0, 0, true, true, true, 5008, now.Add(8*time.Millisecond))
-	if scroll.offset.X != 32 || scroll.glide == nil {
-		t.Fatalf("Shift horizontal scroll: offset.X=%v glide=%v, want 32 and non-nil", scroll.offset.X, scroll.glide != nil)
+	if scroll.offset.X != 80 || scroll.glide == nil {
+		t.Fatalf("Shift horizontal scroll: offset.X=%v glide=%v, want 80 and non-nil", scroll.offset.X, scroll.glide != nil)
 	}
 	w.stopWheelGlide()
 
@@ -2670,7 +2670,7 @@ func TestScrollByCarriesAGlide(t *testing.T) {
 		{name: "down", offset: 2500, velocity: 1, insert: 960},
 		{name: "down to the new end", offset: 5300, velocity: 1.5, insert: 960, want: 6560},
 		{name: "up to the top", offset: 300, velocity: -1.5, insert: 100, want: -1},
-		{name: "touchpad up to the top", offset: 300, velocity: -1.5, insert: 100, touchpad: true, want: -1},
+		{name: "touchpad up to the top", offset: 300, velocity: -0.8, insert: 100, touchpad: true, want: -1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			w, scroll := scrollByWindow(eng)
@@ -2771,8 +2771,8 @@ func TestWheelMovesNotchesAtOnce(t *testing.T) {
 		t.Fatalf("a reversed notch moved to %v, want %v", got, 1000+step)
 	}
 	w.wheel(at, 0, 10, false)
-	if got := scroll.offset.Y; got != 1010+step {
-		t.Fatalf("touchpad scroll moved to %v, want %v", got, 1010+step)
+	if got := scroll.offset.Y; got != 1025+step {
+		t.Fatalf("touchpad scroll moved to %v, want %v", got, 1025+step)
 	}
 }
 
@@ -2872,8 +2872,8 @@ func TestWheelStaysOnItsViewAsAnotherComesUnder(t *testing.T) {
 	w.wheelLast = time.Time{}
 	from := page.offset.Y
 	w.wheel(at, 0, 10, false)
-	if block.offset.Y != 0 || page.offset.Y != from+10 {
-		t.Fatalf("block at %v, page at %v; want the page moved 10 from %v", block.offset.Y, page.offset.Y, from)
+	if block.offset.Y != 0 || page.offset.Y != from+25 {
+		t.Fatalf("block at %v, page at %v; want the page moved 25 from %v", block.offset.Y, page.offset.Y, from)
 	}
 
 	// Fingers landing again begin a scroll the block takes, the page back
@@ -2881,8 +2881,8 @@ func TestWheelStaysOnItsViewAsAnotherComesUnder(t *testing.T) {
 	page.offset.Y = 0
 	w.wheelBegin()
 	w.wheel(at, 0, 10, false)
-	if block.offset.Y != 10 {
-		t.Fatalf("block at %v after a new scroll, want 10", block.offset.Y)
+	if block.offset.Y != 25 {
+		t.Fatalf("block at %v after a new scroll, want 25", block.offset.Y)
 	}
 }
 
@@ -3391,13 +3391,13 @@ func TestWheelLatchLifecycle(t *testing.T) {
 	// instead of staying stuck on left.
 	w.wheelBegin()
 	w.wheel(atLeft, 0, 20, false)
-	if left.offset.Y != 20 {
-		t.Fatalf("left offset = %v, want 20", left.offset.Y)
+	if left.offset.Y != 50 {
+		t.Fatalf("left offset = %v, want 50", left.offset.Y)
 	}
 	w.wheelEnd()
 	w.wheel(atRight, 0, 15, false)
-	if right.offset.Y != 15 || left.offset.Y != 20 {
-		t.Fatalf("after wheelEnd: left=%v right=%v, want 20/15", left.offset.Y, right.offset.Y)
+	if right.offset.Y != 37.5 || left.offset.Y != 50 {
+		t.Fatalf("after wheelEnd: left=%v right=%v, want 50/37.5", left.offset.Y, right.offset.Y)
 	}
 
 	// 2. Pointer leave breaks both gesture and notch latches, while leaving
@@ -3431,8 +3431,8 @@ func TestWheelLatchLifecycle(t *testing.T) {
 		t.Fatalf("delete left wheeled=%v last=%v, want nil/zero", w.wheeled, w.wheelLast)
 	}
 	w.wheel(atRight, 0, 10, false)
-	if right.offset.Y != 25 {
-		t.Fatalf("after deleting left, right offset = %v, want 25", right.offset.Y)
+	if right.offset.Y != 62.5 {
+		t.Fatalf("after deleting left, right offset = %v, want 62.5", right.offset.Y)
 	}
 
 	// 4. An OnWheel child sliding under the pointer does not steal an active
@@ -3862,5 +3862,115 @@ func TestAccessDescriptionIncludesCurrentState(t *testing.T) {
 	}
 	if got := roleNick(driver.KindView, &driver.ViewProps{Current: driver.AccessibilityCurrentStep}, false); got != "group" {
 		t.Errorf("roleNick for bare current view = %q, want group", got)
+	}
+}
+
+// TestAReleaseAfterAFocusLossIsNotHeardAgain holds a button as the window loses the focus, which reports it up: the release that comes later is not a second one, and the next press is heard whole (#7751).
+func TestAReleaseAfterAFocusLossIsNotHeardAgain(t *testing.T) {
+	prevSettings := gtkSettingsGetDefault
+	gtkSettingsGetDefault = func() uintptr { return 0 }
+	t.Cleanup(func() { gtkSettingsGetDefault = prevSettings })
+	var heard []driver.EventKind
+	eng := engine.Start(noopPlatform{}, func(*core.Scope) core.Node { return core.View{} }, engine.Options{
+		Event: func(_ uint32, ev driver.Event) {
+			if ev.Kind == driver.EventMouseDown || ev.Kind == driver.EventMouseUp {
+				heard = append(heard, ev.Kind)
+			}
+		},
+	})
+	t.Cleanup(eng.Close)
+	root := &view{id: 1, kind: driver.KindView, style: &driver.ViewStyle{Opacity: 1}, events: 1 << driver.EventMouseDown,
+		frame: driver.Bounds{Size: driver.Size{Width: 300, Height: 200}}}
+	w := &window{engine: eng, root: root.id, views: []*view{nil, root}, animator: driver.NewAnimator(func(driver.Event) {}), ticking: true}
+	at := driver.Point{X: 60, Y: 50}
+	for _, b := range []driver.MouseButton{driver.MouseButtonLeft, driver.MouseButtonMiddle, driver.MouseButtonForward} {
+		heard = nil
+		w.mouseButtonDown(b, at, driver.Modifiers{})
+		w.releaseMouseButtons()
+		w.mouseButtonUp(b, at, driver.Modifiers{})
+		w.mouseButtonDown(b, at, driver.Modifiers{})
+		w.mouseButtonUp(b, at, driver.Modifiers{})
+		if want := []driver.EventKind{driver.EventMouseDown, driver.EventMouseUp, driver.EventMouseDown, driver.EventMouseUp}; !slices.Equal(heard, want) {
+			t.Errorf("%s across a focus loss: heard %v, want %v", b, heard, want)
+		}
+	}
+}
+
+// TestMenuEditRoutesToFocusedControlBindings verifies that Linux menuEdit routes
+// Undo/Redo (mod+shift+z and ctrl+y) and Cut/Copy/Paste/Select All to a focused
+// non-input view's key bindings when no text input or web view handles them,
+// while honoring FocusKeyUse and MenuItem.OnSelect fallback (#5484).
+func TestMenuEditRoutesToFocusedControlBindings(t *testing.T) {
+	var events []driver.Event
+	eng := engine.Start(noopPlatform{}, func(*core.Scope) core.Node { return core.View{} }, engine.Options{
+		Event: func(_ uint32, ev driver.Event) {
+			if ev.Kind == driver.EventKey || ev.Kind == driver.EventMenu {
+				events = append(events, ev)
+			}
+		},
+	})
+	t.Cleanup(eng.Close)
+
+	canvas := &view{id: 2, kind: driver.KindView, style: &driver.ViewStyle{Opacity: 1}, props: &driver.ViewProps{}}
+	w := &window{
+		engine:       eng,
+		controlFocus: canvas,
+		keys: []driver.KeyBinding{
+			{ID: 11, Key: "mod+z"},
+			{ID: 12, Key: "mod+shift+z"},
+			{ID: 13, Key: "mod+x"},
+			{ID: 14, Key: "mod+c"},
+			{ID: 15, Key: "mod+v"},
+			{ID: 16, Key: "mod+a"},
+		},
+	}
+
+	for _, tc := range []struct {
+		role   driver.MenuRole
+		wantID uint32
+	}{
+		{driver.MenuUndo, 11},
+		{driver.MenuRedo, 12},
+		{driver.MenuCut, 13},
+		{driver.MenuCopy, 14},
+		{driver.MenuPaste, 15},
+		{driver.MenuSelectAll, 16},
+	} {
+		events = nil
+		if !w.menuChosen(menuRef{role: tc.role}) {
+			t.Fatalf("menuChosen(%v) = false, want true", tc.role)
+		}
+		if len(events) != 1 || events[0].Kind != driver.EventKey || events[0].Count != tc.wantID {
+			t.Errorf("menuChosen(%v): events = %+v, want EventKey Count=%d", tc.role, events, tc.wantID)
+		}
+	}
+
+	// ctrl+y also matches MenuRedo.
+	w.keys = []driver.KeyBinding{{ID: 22, Key: "ctrl+y"}}
+	events = nil
+	if !w.menuChosen(menuRef{role: driver.MenuRedo}) {
+		t.Fatal("menuChosen(MenuRedo) with ctrl+y = false, want true")
+	}
+	if len(events) != 1 || events[0].Kind != driver.EventKey || events[0].Count != 22 {
+		t.Errorf("menuChosen(MenuRedo) with ctrl+y: events = %+v, want EventKey Count=22", events)
+	}
+
+	// A binding that yields to the focused control's KeyUse does not fire.
+	w.controlFocus = &view{id: 3, kind: driver.KindView, style: &driver.ViewStyle{Opacity: 1}, events: 1 << driver.EventPress, props: &driver.ViewProps{Role: driver.RoleButton}}
+	w.keys = []driver.KeyBinding{{ID: 31, Key: "mod+z", Yields: driver.KeyUsePress}}
+	events = nil
+	if w.menuEdit(driver.MenuUndo, false) {
+		t.Errorf("menuEdit(MenuUndo) fired binding yielding to focused button: events=%+v", events)
+	}
+
+	// An item with OnSelect (id != 0) runs its own handler instead of the key binding.
+	w.controlFocus = canvas
+	w.keys = []driver.KeyBinding{{ID: 11, Key: "mod+z"}}
+	events = nil
+	if !w.menuChosen(menuRef{id: 99, role: driver.MenuUndo}) {
+		t.Fatal("menuChosen(MenuUndo with OnSelect) = false, want true")
+	}
+	if len(events) != 1 || events[0].Kind != driver.EventMenu || events[0].Count != 99 {
+		t.Errorf("menuChosen(MenuUndo with OnSelect): events = %+v, want EventMenu Count=99", events)
 	}
 }

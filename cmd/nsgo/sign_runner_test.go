@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	projectcfg "github.com/nsgo-dev/nsgo/project"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -642,6 +643,55 @@ func TestSignForStoreDropsWildcardKeychainAccessGroupsAndMatchesXcode(t *testing
 	}
 }
 
+// A store build of an app with apple.push takes the push environment from its profile, and a profile without one refuses it.
+func TestSignForStoreNeedsPush(t *testing.T) {
+	for _, tc := range []struct{ environment, want string }{{"production", ""}, {"", "Push Notifications capability"}} {
+		dir := t.TempDir()
+		p := &project{Dir: dir, Name: "Hello", ID: "dev.example.hello", Version: "1.0.0"}
+		p.Apple.Push = true
+		p.Sign.Identity = "Apple Distribution: Example (TEAM)"
+		p.Sign.Profile = filepath.Join(dir, "AppStore.mobileprovision")
+		granted := map[string]any{"application-identifier": "TEAM.dev.example.hello", keychainAccessGroupsEntitlement: []any{"TEAM.*"}}
+		if tc.environment != "" {
+			granted[pushEntitlement] = tc.environment
+		}
+		if err := os.WriteFile(p.Sign.Profile, encodePlist(map[string]any{"Name": "AppStore", "Entitlements": granted}), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		app := filepath.Join(dir, "Hello.app")
+		if err := os.MkdirAll(app, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		var signed any
+		ctx := withProcessRunner(t, func(_ context.Context, cmd processCommand) ([]byte, error) {
+			if i := slices.Index(cmd.args, "--entitlements"); i >= 0 {
+				data, err := os.ReadFile(cmd.args[i+1])
+				if err != nil {
+					t.Fatal(err)
+				}
+				signed, err = decodePlist(data)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			return nil, nil
+		})
+		err := signForStore(ctx, p, iOS, app)
+		if tc.want != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("profile without push: %v", err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ents, _ := signed.(map[string]any); ents[pushEntitlement] != tc.environment {
+			t.Errorf("signed with %v", signed)
+		}
+	}
+}
+
 func TestIOSExtensionsDropWildcardKeychainAccessGroups(t *testing.T) {
 	const (
 		team     = "LXCL4Z68GU"
@@ -649,12 +699,13 @@ func TestIOSExtensionsDropWildcardKeychainAccessGroups(t *testing.T) {
 	)
 	dir := t.TempDir()
 	p := &project{
-		Dir:     dir,
-		Name:    "Kando",
-		ID:      bundleID,
-		Version: "1.0.0",
-		Widgets: []widgetKind{{Kind: "status"}},
-		AppClip: &appClip{Name: "Kando Clip", ID: bundleID + ".Clip"},
+		Dir:      dir,
+		Name:     "Kando",
+		ID:       bundleID,
+		Version:  "1.0.0",
+		Widgets:  []widgetKind{{Kind: "status"}},
+		Keyboard: &projectcfg.Keyboard{ID: bundleID + ".keyboard", Name: "Kando Keyboard", Main: "./keyboard"},
+		AppClip:  &appClip{Name: "Kando Clip", ID: bundleID + ".Clip"},
 	}
 	p.Apple.ShareTypes = []string{"public.url"}
 	p.Sign.Identity = "Apple Distribution: Example (" + team + ")"
@@ -678,17 +729,22 @@ func TestIOSExtensionsDropWildcardKeychainAccessGroups(t *testing.T) {
 	})
 	p.Sign.WidgetsProfile = writeProf("widgets", team+"."+bundleID+".widgets", nil)
 	p.Sign.ShareProfile = writeProf("share", team+"."+bundleID+".share", nil)
+	p.Sign.KeyboardProfile = writeProf("keyboard", team+"."+p.Keyboard.ID, nil)
 	p.Sign.ClipProfile = writeProf("clip", team+"."+p.AppClip.ID, map[string]any{
 		"com.apple.developer.parent-application-identifiers": []any{team + "." + bundleID},
 	})
 	p.Sign.AssetPacksProfile = writeProf("assets", team+"."+bundleID+".assetdownloader", nil)
+	p.Keyboard = &projectcfg.Keyboard{ID: bundleID + ".keyboard"}
+	p.Sign.KeyboardProfile = writeProf("keyboard", team+"."+p.Keyboard.ID, nil)
 
 	app := filepath.Join(dir, "Kando.app")
 	for _, sub := range []string{
 		iosWidgetsAppex(app),
 		iosSharePath(app),
+		iosKeyboardPath(app),
 		iosClipApp(p, app),
 		assetDownloaderAppex(app),
+		iosKeyboardPath(app),
 	} {
 		if err := os.MkdirAll(sub, 0o755); err != nil {
 			t.Fatal(err)
@@ -723,12 +779,127 @@ func TestIOSExtensionsDropWildcardKeychainAccessGroups(t *testing.T) {
 		app:                       {team + "." + bundleID},
 		iosWidgetsAppex(app):      {team + "." + bundleID + ".widgets"},
 		iosSharePath(app):         {team + "." + bundleID + ".share"},
+		iosKeyboardPath(app):      {team + "." + p.Keyboard.ID},
 		iosClipApp(p, app):        {team + "." + p.AppClip.ID},
 		assetDownloaderAppex(app): {team + "." + bundleID + ".assetdownloader"},
+		iosKeyboardPath(app):      {team + "." + p.Keyboard.ID},
 	} {
 		if !reflect.DeepEqual(gotByTarget[target], want) {
 			t.Errorf("%s keychain-access-groups = %#v, want %#v", filepath.Base(target), gotByTarget[target], want)
 		}
+	}
+
+	// A group the keyboard's profile does not grant fails the build.
+	p.Apple.KeychainAccessGroups = []string{"$(AppIdentifierPrefix)shared"}
+	p.Sign.KeyboardProfile = writeProf("narrow", team+"."+p.Keyboard.ID, map[string]any{keychainAccessGroupsEntitlement: []any{team + "." + p.Keyboard.ID}})
+	if err := signIOSKeyboard(ctx, p, app, p.Sign.Identity); err == nil || !strings.Contains(err.Error(), "sign.keyboard_profile does not grant keychain access group "+team+".shared") {
+		t.Errorf("signIOSKeyboard = %v, want the group its profile lacks", err)
+	}
+}
+
+func TestSignIOSKeyboardKeychainAccessGroups(t *testing.T) {
+	const (
+		team       = "LXCL4Z68GU"
+		bundleID   = "ai.yldm.kando.mobile"
+		keyboardID = bundleID + ".keyboard"
+	)
+	for _, tc := range []struct {
+		name     string
+		declared []string
+		profile  []any
+		want     []any
+		wantErr  string
+	}{
+		{
+			name:    "default replaces profile wildcard and com.apple.token with keyboard identifier",
+			profile: []any{team + ".*", "com.apple.token"},
+			want:    []any{team + "." + keyboardID},
+		},
+		{
+			name:     "declared groups follow keyboard identifier",
+			declared: []string{"ai.yldm.shared"},
+			profile:  []any{team + ".*", "com.apple.token"},
+			want:     []any{team + "." + keyboardID, team + ".ai.yldm.shared"},
+		},
+		{
+			name:     "ungranted declared group fails and names sign.keyboard_profile",
+			declared: []string{"OTHER12345.ai.yldm.shared"},
+			profile:  []any{team + ".*", "com.apple.token"},
+			wantErr:  "sign.keyboard_profile does not grant keychain access group OTHER12345.ai.yldm.shared",
+		},
+		{
+			name:    "profile not granting keyboard identifier fails and names sign.keyboard_profile",
+			profile: []any{"OTHER12345.*"},
+			wantErr: "sign.keyboard_profile does not grant keychain access group " + team + "." + keyboardID,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			p := &project{
+				Dir:      dir,
+				Name:     "Kando",
+				ID:       bundleID,
+				Version:  "1.0.0",
+				Keyboard: &projectcfg.Keyboard{ID: keyboardID, Name: "Kando Keyboard", Main: "./keyboard"},
+			}
+			p.Apple.KeychainAccessGroups = tc.declared
+			p.Sign.KeyboardProfile = filepath.Join(dir, "Keyboard.mobileprovision")
+			profileData := encodePlist(map[string]any{
+				"Name": "Keyboard",
+				"Entitlements": map[string]any{
+					"application-identifier":              team + "." + keyboardID,
+					"com.apple.developer.team-identifier": team,
+					keychainAccessGroupsEntitlement:       tc.profile,
+				},
+			})
+			if err := os.WriteFile(p.Sign.KeyboardProfile, profileData, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			app := filepath.Join(dir, "Kando.app")
+			if err := os.MkdirAll(iosKeyboardPath(app), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			var gotGroups []any
+			signed := false
+			ctx := withProcessRunner(t, func(_ context.Context, cmd processCommand) ([]byte, error) {
+				if cmd.name != "codesign" {
+					t.Fatalf("unexpected command %s %q", cmd.name, cmd.args)
+				}
+				signed = true
+				if i := slices.Index(cmd.args, "--entitlements"); i >= 0 {
+					data, err := os.ReadFile(cmd.args[i+1])
+					if err != nil {
+						t.Fatal(err)
+					}
+					v, err := decodePlist(data)
+					if err != nil {
+						t.Fatal(err)
+					}
+					ents, _ := v.(map[string]any)
+					gotGroups, _ = ents[keychainAccessGroupsEntitlement].([]any)
+				}
+				return nil, nil
+			})
+			err := signIOSKeyboard(ctx, p, app, "Apple Distribution: Example ("+team+")")
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("signIOSKeyboard error = %v, want %q", err, tc.wantErr)
+				}
+				if signed {
+					t.Fatal("codesign ran despite ungranted keychain access group")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("signIOSKeyboard: %v", err)
+			}
+			if !signed {
+				t.Fatal("codesign did not run")
+			}
+			if !reflect.DeepEqual(gotGroups, tc.want) {
+				t.Fatalf("keyboard keychain-access-groups = %#v, want %#v", gotGroups, tc.want)
+			}
+		})
 	}
 }
 

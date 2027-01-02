@@ -32,10 +32,12 @@ import (
 // (eventLocation turns one of a panel into it), and fromWindow takes it
 // into a view in either. AppKit gives no first responder to a view of
 // another window, so a view of the overlay that takes the keyboard focus
-// is its panel's first responder: the window keeps the keyboard, and the
-// surface hands that view the keys it has (focusWindow); a text field
-// there makes the panel the key window while it edits. A panel lets the
-// pointer through where it shows only the overlay's shadow, and a press
+// is its panel's first responder and makes the panel key (sharing its
+// owner's key appearance via _sharesParentKeyState), so AppKit and
+// VoiceOver report its focused element and focus changes natively; when
+// the panel is not key (such as in a background test), the surface hands
+// that view the keys it has (focusWindow). A panel lets the pointer
+// through where it shows only the overlay's shadow, and a press
 // elsewhere than the window's root view or its panels (another window,
 // another app) is a press outside each overlay of the surface.
 
@@ -68,8 +70,32 @@ type overlayPanel struct {
 	// detached says the panel shows over every app's windows while its own
 	// app is inactive (detach), rather than as owner's child window.
 	detached bool
+	// axHidden mirrors whether panel is hidden from assistive technology.
+	axHidden bool
 	// menuPress is the surface's menuPress as the panel opened.
 	menuPress uint
+}
+
+// accessHidden reports whether p's overlay is hidden from assistive technology,
+// as a tooltip's is: its panel stays out of the accessibility tree and does not
+// post AXWindowCreated as an empty AXSystemDialog window.
+func (p *overlayPanel) accessHidden() bool {
+	return p != nil && p.v != nil && (p.v.viewProps().ElementsHidden || p.v.axCovered)
+}
+
+// syncAccessibility keeps p's panel hidden from assistive technology while its
+// overlay is hidden. Calling it before attach/detach suppresses AXWindowCreated
+// and keeps isAccessibilityElement false through close's orderOut:.
+func (p *overlayPanel) syncAccessibility() {
+	if p.panel == 0 {
+		return
+	}
+	hidden := p.accessHidden()
+	if hidden == p.axHidden {
+		return
+	}
+	p.axHidden = hidden
+	apple.Msg(p.panel, selSetAccessibilityElement, boolArg(!hidden))
 }
 
 // registerOverlayPanels registers the panel's and its host's classes.
@@ -105,7 +131,57 @@ func registerOverlayPanels() {
 			}
 			return apple.SendSuper[bool](self, cmd, responder)
 		}},
-		{Cmd: selAccessibilityChildrenInNavigationOrder, Fn: windowNavigationChildren},
+		{Cmd: sel("isAccessibilityElement"), Fn: func(self objc.ID, cmd objc.SEL) bool {
+			return accessOnMain(func() bool {
+				if overlayPanelOfWindow(self).accessHidden() {
+					return false
+				}
+				return apple.SendSuper[bool](self, cmd)
+			})
+		}},
+		{Cmd: sel("accessibilityIsIgnored"), Fn: func(self objc.ID, cmd objc.SEL) bool {
+			return accessOnMain(func() bool {
+				if overlayPanelOfWindow(self).accessHidden() {
+					return true
+				}
+				return !apple.SendSuper[bool](self, sel("isAccessibilityElement"))
+			})
+		}},
+		{Cmd: selAccessibilityChildren, Fn: func(self objc.ID, cmd objc.SEL) objc.ID {
+			return accessOnMainID(func() objc.ID {
+				if overlayPanelOfWindow(self).accessHidden() {
+					return nsArray(nil)
+				}
+				return apple.SendSuper[objc.ID](self, cmd)
+			})
+		}},
+		{Cmd: selAccessibilityChildrenInNavigationOrder, Fn: func(self objc.ID, cmd objc.SEL) objc.ID {
+			return accessOnMainID(func() objc.ID {
+				if overlayPanelOfWindow(self).accessHidden() {
+					return nsArray(nil)
+				}
+				return windowNavigationChildren(self, cmd)
+			})
+		}},
+		{Cmd: selAccessibilityAttributeValue, Fn: func(self objc.ID, cmd objc.SEL, name objc.ID) objc.ID {
+			return accessOnMainID(func() objc.ID {
+				if overlayPanelOfWindow(self).accessHidden() {
+					switch apple.GoString(name) {
+					case axAttrChildren, axAttrChildrenInNavigationOrder:
+						return nsArray(nil)
+					}
+				}
+				return apple.SendSuper[objc.ID](self, cmd, name)
+			})
+		}},
+		{Cmd: sel("accessibilityHitTest:"), Fn: func(self objc.ID, cmd objc.SEL, pt apple.CGPoint) objc.ID {
+			return accessOnMainID(func() objc.ID {
+				if overlayPanelOfWindow(self).accessHidden() {
+					return 0
+				}
+				return apple.SendSuperPoint(self, cmd, pt)
+			})
+		}},
 		{Cmd: sel("forwardInvocation:"), Fn: unconstrainedFrameForward},
 	})
 	installUnconstrainedFrame(classOverlayPanel, panelSuper)
@@ -324,6 +400,7 @@ func (s *surface) openOverlayPanel(root, v *view) {
 		savedSel, hasSavedSel = fv.input.selection()
 	}
 	overlayPanels = append(overlayPanels, p)
+	p.syncAccessibility()
 	p.place()
 	v.reblendSubtree()
 	if active {
@@ -367,6 +444,7 @@ func (p *overlayPanel) close() {
 	if panel == 0 {
 		return
 	}
+	p.syncAccessibility()
 	p.panel = 0
 	s := p.s
 	focused := p.focused
@@ -693,8 +771,9 @@ func (s *surface) holds(n objc.ID) bool {
 // makeFirstResponder gives the keyboard focus to responder n, a view in
 // the surface's window or in a panel of its overlayPanels, else 0 for none: the
 // window the focus leaves gives its first responder up first, so the view
-// that had it hears its blur, and a panel takes the keyboard only while a
-// text field edits in it.
+// that had it hears its blur, and a panel holding focus becomes key while
+// sharing its owner's key appearance so AppKit and assistive technology
+// follow its focused element.
 func (s *surface) makeFirstResponder(n objc.ID) bool {
 	if len(overlayPanels) == 0 || s.window == 0 {
 		return s.window != 0 && objc.Send[bool](s.window, selMakeFirstResponer, n)
@@ -710,24 +789,46 @@ func (s *surface) makeFirstResponder(n objc.ID) bool {
 	if from != into {
 		from.Send(selMakeFirstResponer, objc.ID(0))
 	}
+	ok := objc.Send[bool](into, selMakeFirstResponer, n)
+	first := into.Send(selFirstResponder)
+	panelFocused := into != s.window && first != 0 && first != into
 	for _, p := range overlayPanels {
 		if p.s == s {
-			p.focused = p.panel == into
+			p.focused = panelFocused && p.panel == into
 		}
 	}
-	ok := objc.Send[bool](into, selMakeFirstResponer, n)
 	key := objc.Send[bool](s.window, sel("isKeyWindow")) || overlayPanelKey(s)
 	switch {
 	case !key || !s.canOrderOverlay():
-	case into != s.window && windowEditingIn(into):
-		into.Send(sel("makeKeyWindow"))
-	case into != s.window || !objc.Send[bool](s.window, sel("isKeyWindow")):
-		prev := s.suppressImplicitFocus
-		s.suppressImplicitFocus = true
-		s.window.Send(sel("makeKeyWindow"))
-		s.suppressImplicitFocus = prev
+	case panelFocused:
+		if !objc.Send[bool](into, sel("isKeyWindow")) {
+			s.makeOverlayPanelKey(into)
+		}
+	default:
+		s.restoreOwnerKey()
 	}
 	return ok
+}
+
+// makeOverlayPanelKey makes an overlay panel key while telling owner resign-key
+// observers that keyboard focus stayed within the surface.
+func (s *surface) makeOverlayPanelKey(panel objc.ID) {
+	prev := s.keyingPanel
+	s.keyingPanel = true
+	panel.Send(sel("makeKeyWindow"))
+	s.keyingPanel = prev
+}
+
+// restoreOwnerKey returns key status from an overlay panel to the surface's
+// owner window without triggering AppKit's implicit initial key-view focus.
+func (s *surface) restoreOwnerKey() {
+	if s.closed || s.window == 0 || !s.canOrderOverlay() || objc.Send[bool](s.window, sel("isKeyWindow")) {
+		return
+	}
+	prev := s.suppressImplicitFocus
+	s.suppressImplicitFocus = true
+	s.window.Send(sel("makeKeyWindow"))
+	s.suppressImplicitFocus = prev
 }
 
 // overlayPanelKey reports whether a panel of the surface's overlayPanels is the key
@@ -748,7 +849,7 @@ func (s *surface) keyToPanel() bool {
 	if len(overlayPanels) == 0 {
 		return false
 	}
-	if overlayPanelKey(s) {
+	if s.keyingPanel || overlayPanelKey(s) {
 		return true
 	}
 	e := nsApp().Send(sel("currentEvent"))

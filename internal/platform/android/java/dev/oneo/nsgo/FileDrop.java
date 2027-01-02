@@ -35,8 +35,11 @@ final class FileDrop {
         /** Asks to read the URIs of the drop e, null where its app grants none. */
         DragAndDropPermissions permissions(DragEvent e);
 
-        /** Copies the URIs that can be read, on a thread of the drop's, and returns the copies' paths. */
-        List<String> copy(List<Uri> uris);
+        /** Whether the drag e is of comes from a view of the same surface (FileDrag), whose URIs are the app's own. */
+        boolean own(DragEvent e);
+
+        /** Copies the URIs that can be read, on a thread of the drop's, and returns the copies' paths; own says that the app dragged them itself. */
+        List<String> copy(List<Uri> uris, boolean own);
 
         /** Deletes copies no view was told of. */
         void discard(List<String> copies);
@@ -127,9 +130,10 @@ final class FileDrop {
         if (to == null) return false;
         // The drag's end, which comes before the copies are ready, leaves the view to the drop.
         over = null;
-        DragAndDropPermissions permissions = host.permissions(e);
+        boolean own = host.own(e);
+        DragAndDropPermissions permissions = own ? null : host.permissions(e);
         new Thread(() -> {
-            List<String> copies = host.copy(uris);
+            List<String> copies = host.copy(uris, own);
             host.post(() -> {
                 if (permissions != null) permissions.release();
                 StringBuilder data = new StringBuilder();

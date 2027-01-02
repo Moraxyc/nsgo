@@ -337,6 +337,8 @@ var (
 	pangoLayoutSetAutoDir              func(uintptr, bool)
 	pangoLayoutGetContext              func(uintptr) uintptr
 	pangoContextSetBaseDir             func(uintptr, int32)
+	pangoContextSetBaseGravity         func(uintptr, int32)
+	pangoContextSetGravityHint         func(uintptr, int32)
 	pangoContextSetRoundGlyphPositions func(uintptr, bool)
 	pangoLayoutSetText                 func(uintptr, *byte, int32)
 	pangoLayoutGetText                 func(uintptr) uintptr
@@ -839,6 +841,8 @@ func bindCanvasLibs() {
 	bindSyscall(&pangoLayoutSetAutoDir, pangoLib, "pango_layout_set_auto_dir")
 	bindSyscall(&pangoLayoutGetContext, pangoLib, "pango_layout_get_context")
 	bindSyscall(&pangoContextSetBaseDir, pangoLib, "pango_context_set_base_dir")
+	bindSyscall(&pangoContextSetBaseGravity, pangoLib, "pango_context_set_base_gravity")
+	bindSyscall(&pangoContextSetGravityHint, pangoLib, "pango_context_set_gravity_hint")
 	bindSyscall(&pangoContextSetRoundGlyphPositions, pangoLib, "pango_context_set_round_glyph_positions")
 	bindSyscall(&pangoLayoutSetText, pangoLib, "pango_layout_set_text")
 	bindSyscall(&pangoLayoutGetText, pangoLib, "pango_layout_get_text")

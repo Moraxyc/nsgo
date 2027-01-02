@@ -78,7 +78,7 @@ Confirm with the user before choosing an answer to any open question below.
 - **Implicit presentations in `ui`.** Control `ui.Dialog`, `ui.NumberInput` and `ui/commitgraph.View` presentation explicitly ([device differences](docs/architecture/device-differences.md#presentation))?
 - **Single-layer text batching on Apple.** Drawing changing cells into one layer reaches 135+ fps vs ~90 fps at +30 MB without per-view transforms (#51). Offer it, and when?
 - **Sizes on a TV.** Adopt larger `ui` sizes on TVs or leave scaling to apps ([#5564](https://github.com/nsgo-dev/nsgo/issues/5564), [#5565](https://github.com/nsgo-dev/nsgo/issues/5565))?
-- **Remote push.** API shape, background execution, data capability split and press metadata remain open ([remote push](docs/architecture/remote-push.md#open-decisions), [#5787](https://github.com/nsgo-dev/nsgo/issues/5787)).
+- **Remote push.** Running code for a message on iOS, and macOS, remain open ([remote push](docs/architecture/remote-push.md#open-decisions), [#5787](https://github.com/nsgo-dev/nsgo/issues/5787)).
 - **App-opened iOS scenes.** Extend `desktop.OpenWindow` or add a `mobile` scene API for iPad multi-window creation and restoration ([application](docs/architecture/application.md#ios))?
 - **Contacts and calendar.** Write scope, capability split, recurrence fields, change notifications and ID lifetimes remain open ([contacts and calendar](docs/architecture/contacts-calendar.md#open-decisions), [#5562](https://github.com/nsgo-dev/nsgo/issues/5562)).
 
@@ -107,7 +107,7 @@ Unit suites cover `core`, `internal/driver` and `internal/engine`; `nsgotest` ru
 | [Services](docs/architecture/services.md) | Services, menus and lifecycle |
 | [Linux compositors](docs/architecture/linux-compositors.md) | Wayland/X11 capability probing |
 | [Cloud](docs/architecture/cloud.md) | `cloud` KV and snapshot files |
-| [Remote push](docs/architecture/remote-push.md) | Planned remote push design |
+| [Remote push](docs/architecture/remote-push.md) | Decisions about push messages and what is not built yet |
 | [Contacts/calendar](docs/architecture/contacts-calendar.md) | Planned contacts/calendar design |
 | [Location/motion](docs/architecture/location-motion.md) | Location fixes and motion streams |
 | [PiP](docs/architecture/picture-in-picture.md) | Video and custom PiP |

@@ -100,6 +100,7 @@ fn main() {
 	// A device without the support compiles other SPIR-V for the same cache key, so its blob must not take this one's place.
 	h.preservesNaNInf = false
 	h.createComputePipeline(5, pipeline)
+	h.pipelines[5].handle()
 	if len(errs) > 0 {
 		t.Fatalf("Vulkan errors without the support: %+v", errs[0])
 	}

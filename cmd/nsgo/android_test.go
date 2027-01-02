@@ -150,7 +150,7 @@ func TestAndroidGhosttyLibrary(t *testing.T) {
 		t.Fatal(err)
 	}
 	// linkedDir is deliberately bypassed here: this test exercises the APK path, ABI naming and binary validation after dependency discovery has selected the package.
-	file, err := androidGhosttyFile(dir, "arm64", "arm64-v8a")
+	file, err := androidGhosttyFile(t.Context(), dir, "arm64", "arm64-v8a")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,10 +160,10 @@ func TestAndroidGhosttyLibrary(t *testing.T) {
 	if err := os.WriteFile(path, nativeELF(false), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := androidGhosttyFile(dir, "arm64", "arm64-v8a"); err == nil {
+	if _, err := androidGhosttyFile(t.Context(), dir, "arm64", "arm64-v8a"); err == nil {
 		t.Fatal("androidGhosttyFile accepted an x86_64 ELF for android_arm64")
 	}
-	if _, err := androidGhosttyFile(t.TempDir(), "arm64", "arm64-v8a"); err == nil {
+	if _, err := androidGhosttyFile(t.Context(), t.TempDir(), "arm64", "arm64-v8a"); err == nil {
 		t.Fatal("androidGhosttyFile succeeded when android-arm64/libghostty-vt.so is missing")
 	}
 	// x64 has no prebuild and cannot be listed without cgo, so it must not reach go list at all.
@@ -175,10 +175,7 @@ func TestAndroidGhosttyLibrary(t *testing.T) {
 // TestAndroidTerminalPackagingAndBionicELF verifies that android_arm64 APK, AAB and AAR builds package libghostty-vt.so only when base/terminal is imported, and that the cgo-free arm64 executable links bionic's linker64, libdl.so and libc.so (with __errno rather than glibc's __errno_location).
 func TestAndroidTerminalPackagingAndBionicELF(t *testing.T) {
 	fullmatrix.Needs(t, "android/arm64")
-	wantGhostty, err := os.ReadFile(filepath.Join("..", "..", "base", "terminal", "internal", "library", "lib", "android-arm64", "libghostty-vt.so"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	wantGhostty := repoGhostty(t, "android-arm64")
 	readZipEntry := func(t *testing.T, archivePath, entry string) ([]byte, bool) {
 		t.Helper()
 		r, err := zip.OpenReader(archivePath)
@@ -483,14 +480,18 @@ func TestAndroidAutomationStartArgs(t *testing.T) {
 	}
 }
 
-// TestAndroidRuntimeIncludesAutomationExtra verifies classes.dex and classes.jar were rebuilt after adding automation support.
+// TestAndroidRuntimeIncludesAutomationExtra verifies that the pinned classes.dex and classes.jar were built after adding automation support.
 func TestAndroidRuntimeIncludesAutomationExtra(t *testing.T) {
+	rt, err := loadAndroidRuntime(t.Context(), ".")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, needle := range []string{androidAutomationExtra, "setAutomation"} {
-		if !bytes.Contains(androidruntime.ClassesDex, []byte(needle)) {
+		if !bytes.Contains(rt.dex, []byte(needle)) {
 			t.Errorf("classes.dex does not contain %q; rebuild with internal/platform/android/runtime/build.sh", needle)
 		}
 	}
-	zr, err := zip.NewReader(bytes.NewReader(androidruntime.ClassesJar), int64(len(androidruntime.ClassesJar)))
+	zr, err := zip.NewReader(bytes.NewReader(rt.jar), int64(len(rt.jar)))
 	if err != nil {
 		t.Fatalf("classes.jar: %v", err)
 	}

@@ -74,6 +74,7 @@ func (p *Player) sheetOf(op *driver.DrawOp, src driver.ImageSource, sprites []dr
 	src.ColorSpace = p.Drawing.ImageColorSpace(op)
 	img, density, ok := p.Image(src, hasTint)
 	if !ok {
+		p.blank()
 		return sheet{}, false
 	}
 	s := sheet{src: src, img: img, kx: density, ky: density}

@@ -65,10 +65,10 @@ func (s *surface) pickFiles(r driver.FilesRequest, id uint32) {
 		if len(r.Types) > 0 {
 			input.Set("accept", strings.Join(r.Types, ","))
 		}
-		input.Set("multiple", r.Limit > 1)
+		input.Set("multiple", driver.PicksSeveral(r.Limit))
 	}, func(list js.Value) {
 		var files []driver.File
-		for i := range min(list.Length(), max(r.Limit, 1)) {
+		for i := range list.Length() {
 			blob := list.Index(i)
 			size := int64(blob.Get("size").Float())
 			files = append(files, driver.File{Name: blob.Get("name").String(), MIME: blob.Get("type").String(), Size: size,

@@ -1477,6 +1477,10 @@ func (a *App) Emit(selector, name string, data any) {
 	if len(vs) != 1 {
 		a.t.Fatalf("nsgotest: %d views match %q\n%s", len(vs), selector, a.Dump())
 	}
+	if name == "change" {
+		a.changeNative(vs[0], data)
+		return
+	}
 	a.dispatch(driver.Event{Kind: driver.EventNative, ID: vs[0].ID, Text: name, Data: data})
 }
 

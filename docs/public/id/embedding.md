@@ -56,6 +56,45 @@ view.register(component: "host.badge") { context in Badge(context) }
 - Manifest privasi host mendeklarasikan API yang dipakai NSGo: `CA92.1`, `C617.1`, dan `35F9.1` (framework `-dynamic` membawa miliknya sendiri).
 - Aplikasi yang memakai `base/terminal` juga butuh `GhosttyVT.xcframework`, dengan **Embed & Sign**.
 
+### Widget
+
+Untuk aplikasi dengan `widgets` atau Aktivitas Langsung, build iOS juga menulis `<Name>Widgets`. Target milik Anda menandatangani ekstensi di dalamnya, dengan bundle ID, tim, dan App Group Anda:
+
+1. Tambahkan target **Widget Extension** dan hapus berkas yang ditaruh Xcode di dalamnya.
+2. Beri satu fase **Run Script** saja, `"$SRCROOT/EmbeddedWidgets/copy-extension.sh"`.
+3. Atur build setting ini:
+
+   ```
+   // The project
+   NSGO_APP_GROUP = group.com.example.host
+   NSGO_APP_GROUP[sdk=macosx*] = $(DEVELOPMENT_TEAM).com.example.host  // Mac Catalyst
+
+   // The widget extension target
+   INFOPLIST_FILE = EmbeddedWidgets/Widgets-Info.plist
+   CODE_SIGN_ENTITLEMENTS = EmbeddedWidgets/Widgets.entitlements
+   ENABLE_APP_SANDBOX = YES
+   ENTITLEMENTS_DESTINATION = Signature
+   CODE_SIGN_INJECT_BASE_ENTITLEMENTS[sdk=iphonesimulator*] = NO
+   ENABLE_USER_SCRIPT_SANDBOXING = NO
+   ```
+
+4. Beri App Group itu juga pada target aplikasi, dan masukkan entri `App-Info.plist` ke Info.plist-nya.
+5. Tambahkan `NSGoWidgetKit.xcframework` ke target aplikasi, dengan **Embed & Sign**.
+6. Untuk tombol di widget dan Aktivitas Langsung, sertakan intent-nya dalam aplikasi; jika sudah ada `AppIntentsPackage`, tambahkan di sana:
+
+   ```swift
+   import AppIntents
+   import NSGoWidgetKit
+
+   @available(iOS 17.0, *)
+   struct HostIntents: AppIntentsPackage {
+   	static var includedPackages: [any AppIntentsPackage.Type] { [NSGoWidgetIntents.self] }
+   }
+   ```
+
+- Ketukan membuka aplikasi Anda dengan tautan entri, dalam skema URL milik Anda; teruskan dengan `view.send`.
+- Untuk Mac Catalyst, aktifkan **Mac Catalyst** dan **App Sandbox** (`ENABLE_APP_SANDBOX = YES`) pada target aplikasi dan ekstensi widget, lalu atur `NSGO_APP_GROUP[sdk=macosx*]` ke App Group berawalan tim seperti `$(DEVELOPMENT_TEAM).com.example.host` (jangan gunakan `$(TeamIdentifierPrefix)`, karena Xcode membiarkannya kosong di `Info.plist`). Live Activities hanya untuk iOS.
+
 ## Android
 
 Tambahkan AAR dan biarkan pustaka native tetap terekstrak:
@@ -106,10 +145,13 @@ app.attachToEngine(engine);
 engine.destroy();
 ```
 
+- Agar aplikasi tetap berjalan saat activity-nya dibuat ulang, simpan engine di layanan latar depan. View baru melanjutkan dari tempat view lama dilepas; view yang dipasang di samping view lain membuka permukaannya sendiri, yang diakhiri `destroySurface()`. Simpan `surfaceId()` setiap view bersama `engineId()` milik engine: activity yang dibuat ulang mengembalikan permukaan tiap view dengan `attachToEngine(engine, surfaceId)`. Saat pembuatan ulang, lepaskan view lama dengan `detachFromEngine()`. Semua view berbagi signal yang dibuat fungsi aplikasi sebelum `nsgo.SetMainView` ([contoh](https://github.com/nsgo-dev/nsgo/tree/main/examples/embed-android)).
+- Saat tidak ada view yang terpasang, notifikasi, Now Playing, keluaran PCM, frame video, perubahan jaringan, serta kamera dan mikrofon yang sudah diizinkan tetap berfungsi. Hal yang hanya bisa dilakukan activity, seperti meminta izin atau memulai `microphone.RecordWAV`, langsung gagal.
 - `setBackgroundVideoPlaybackEnabled(true)` menjaga `core.Video` tetap diputar di latar belakang, dengan layanan `mediaPlayback` milik Anda.
 - Untuk pemeriksaan pembaruan Google Play, tambahkan `com.google.android.play:app-update:2.1.0` dan pertahankan kelasnya ([aturan](https://github.com/nsgo-dev/nsgo/blob/main/internal/platform/android/runtime/play-review.pro)).
 - Untuk `mobile.asset_packs`, sertakan setiap modul yang ditulis build di `asset-packs/` dalam settings Gradle, daftarkan di `assetPacks` aplikasi, dan tambahkan `com.google.android.play:asset-delivery` agar pack `fast-follow` terbaca begitu Play selesai mengunduhnya ([asset pack toko](building/stores.md#asset-pack-toko)).
 - Untuk sesi masuk, deklarasikan skema callback di activity dan teruskan tautannya ke `view.openLink`.
+- AAR tidak mendaftarkan `file_types`: deklarasikan filter `VIEW` sendiri pada activity dan buka dokumennya di host.
 - `widgets` aplikasi ikut di AAR, yang digabungkan oleh build host: host tidak menulis provider. Ketukan pada widget membuka activity peluncur host dengan tautan entri sebagai data intent; teruskan ke `view.openLink` di `onCreate` dan `onNewIntent`. Untuk membuka activity lain, sebutkan nama lengkapnya di `<meta-data android:name="dev.oneo.nsgo.widget.activity" android:value="…" />` milik aplikasi; ketukan membawanya ke atas task-nya dan menutup activity di atasnya. NSGo yang runtime Android bawaannya lebih lama dari widget di host tersemat meninggalkannya dari AAR dengan peringatan.
 
 ## Desktop

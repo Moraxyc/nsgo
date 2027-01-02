@@ -12,13 +12,13 @@ import (
 	"github.com/nsgo-dev/nsgo/internal/testhost"
 )
 
-// javaMethod is the source of the method of Audio.java that starts with signature, through its closing brace.
+// javaMethod is the source of the method in source that starts with signature, through its closing brace.
 func javaMethod(t *testing.T, source, signature string) string {
 	t.Helper()
 	_, rest, ok := strings.Cut(source, "\n    "+signature)
 	body, _, found := strings.Cut(rest, "\n    }\n")
 	if !ok || !found {
-		t.Fatalf("Audio.java has no %q", signature)
+		t.Fatalf("the source has no %q", signature)
 	}
 	return signature + body + "\n    }\n"
 }

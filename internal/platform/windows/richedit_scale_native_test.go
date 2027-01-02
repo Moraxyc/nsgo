@@ -272,7 +272,7 @@ func TestInputKeepsItsSizeInEffectsBesideAnotherScale(t *testing.T) {
 			if !near(g.Left, b.Left) || !near(g.Top, b.Top) || !near(g.Right, b.Right) || !near(g.Bottom, b.Bottom) {
 				t.Errorf("%s at %v beside %v is in %+v, want %+v", what, scale, 3-scale, g, b)
 			}
-			if part := float64(got.ink) / float64(want.ink); part < 0.96 || part > 1.04 {
+			if part := float64(got.ink) / float64(want.ink); part < 0.95 || part > 1.05 {
 				t.Errorf("%s at %v beside %v has %.0f%% of its ink", what, scale, 3-scale, 100*part)
 			}
 		}

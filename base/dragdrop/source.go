@@ -97,19 +97,32 @@ func (p Source) Render(cx *core.Scope) core.Node {
 	}
 	var origin core.Point
 	var stopHold func() bool
+	var stopPresentation func()
 	stop := func() {
 		if stopHold != nil {
 			stopHold()
 			stopHold = nil
 		}
 	}
-	cx.Cleanup(stop)
+	stopWatch := func() {
+		if stopPresentation != nil {
+			stopPresentation()
+			stopPresentation = nil
+		}
+	}
+	cx.Cleanup(func() {
+		stop()
+		stopWatch()
+	})
 	oldTouch := view.OnTouchCapture
 	view.OnTouchCapture = func(e core.TouchEvent) {
 		switch e.Phase {
 		case core.TouchStart:
 			stop()
 			s.armed = false
+			if !s.disabled() && stopPresentation == nil {
+				stopPresentation = cx.WatchPresentation(nil)
+			}
 			if p.Activation == AfterLongPress && len(e.Touches) == 1 && !s.disabled() {
 				origin = e.Touches[0].PagePosition
 				stopHold = cx.AfterFunc(delay, func() { stopHold = nil; s.armed = !s.disabled() })
@@ -128,6 +141,7 @@ func (p Source) Render(cx *core.Scope) core.Node {
 			}
 		case core.TouchEnd, core.TouchCancel:
 			stop()
+			stopWatch()
 		}
 		if oldTouch != nil {
 			oldTouch(e)

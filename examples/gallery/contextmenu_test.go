@@ -14,12 +14,17 @@ func TestSystemContextMenu(t *testing.T) {
 	app := startPhone(t)
 	openPhone(app, "Menu")
 	const trigger = "text:Long-press here >> nth=0"
+	const system = "id:controls-ContextMenu >> id:knob-System"
+	if got := app.FindMounted(system).NativeProps["selectedIndex"]; got != 1 {
+		t.Fatalf("System selection = %v, want Auto", got)
+	}
+	app.SelectTab(system, 0)
 	app.LongPress(trigger)
 	if len(app.PopupMenu) > 0 || !app.Exists("role:menuitem Copy") {
 		t.Fatalf("with System off the hold opened %+v", app.PopupMenu)
 	}
 	app.Press("role:menuitem Copy")
-	app.Press("role:tablist System >> nth=1 >> role:tab Auto")
+	app.SelectTab(system, 1)
 	app.LongPress(trigger)
 	if len(app.PopupMenu) != 6 || app.Exists("role:menuitem Copy") {
 		t.Fatalf("with System on the hold opened %+v", app.PopupMenu)

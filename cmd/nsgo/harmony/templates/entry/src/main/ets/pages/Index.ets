@@ -15,6 +15,8 @@ import { common, ConfigurationConstant, abilityAccessCtrl, bundleManager } from 
 import type { Permissions, PermissionRequestResult } from '@kit.AbilityKit';
 import { userAuth } from '@kit.UserAuthenticationKit';
 import MeasureText, { MeasureOptions } from '@ohos.measure';
+import { PopupMenuView } from './PopupMenu';
+import { OpenedFiles, openedName } from './OpenedFiles';
 import { SandboxFiles } from './SandboxFiles';
 import {
   FolderItem,
@@ -1179,6 +1181,8 @@ class Bridge {
     // The module is up, so what was measured before it started can be sent.
     if (this.host !== undefined) {
       this.host.readEnv();
+      this.host.running = true;
+      this.host.openFiles();
     }
   }
 
@@ -1257,6 +1261,12 @@ class Bridge {
   alert(json: string): void {
     if (this.host !== undefined) {
       this.host.alert(json);
+    }
+  }
+
+  popupmenu(json: string): void {
+    if (this.host !== undefined) {
+      this.host.popupMenu = json;
     }
   }
 
@@ -1488,6 +1498,8 @@ struct Index {
   private dark: boolean = false;
   // The performance monitor's readings, shown when --nsgo-fps asks.
   @State private perfText: string = '';
+  // popupMenu is the menu PopupMenuView shows, as marshalPopupMenu wrote it, empty to close the one showing.
+  @State popupMenu: string = '';
   // picking is set while a system picker shows: its back closes it rather
   // than the app's back gesture, which would leave the app.
   private picking: boolean = false;
@@ -1495,10 +1507,55 @@ struct Index {
   // this; the watcher asks the engine to read its environment again.
   @StorageLink('nsgoLaunchVer') @Watch('onLaunchChange') launchVer: number = 0;
 
+  // running is set once the engine hears events.
+  running: boolean = false;
+  private openSerial: number = 0;
+  private openedFiles: OpenedFiles = new OpenedFiles((uri: string) => this.importFile(uri),
+    (path: string) => this.send('openedfiles', 0, 0, 0, JSON.stringify([path])),
+    (e: Error) => console.error('NSGO harmony: open file: ' + e));
+
   onLaunchChange(): void {
     this.readEnv();
+    this.openFiles();
   }
 
+  // openFiles imports the documents Wants opened since the last call.
+  openFiles(): void {
+    const uris = AppStorage.get<string[]>('nsgoFiles') ?? [];
+    if (!this.running || uris.length === 0) {
+      return;
+    }
+    AppStorage.setOrCreate<string[]>('nsgoFiles', []);
+    this.openedFiles.open(uris);
+  }
+
+  // importFile copies a document another app granted into a directory of its
+  // own among the app's temporary files, under its name, as iOS does.
+  private async importFile(uri: string): Promise<string> {
+    const ctx = this.hostCtx;
+    if (ctx === undefined) {
+      throw new Error('no ability');
+    }
+    const source = fs.openSync(uri, fs.OpenMode.READ_ONLY);
+    try {
+      if (!fs.statSync(source.fd).isFile()) {
+        throw new Error('not a regular file');
+      }
+      this.openSerial++;
+      const dir = ctx.tempDir + '/nsgo-open-file-' + Date.now() + '-' + this.openSerial;
+      fs.mkdirSync(dir, true);
+      try {
+        const path = dir + '/' + openedName(new fileUri.FileUri(uri).name);
+        await fs.copyFile(source.fd, path);
+        return path;
+      } catch (e) {
+        fs.rmdirSync(dir);
+        throw new Error('cannot copy the document: ' + e);
+      }
+    } finally {
+      fs.closeSync(source);
+    }
+  }
 
   // clipread answers ItemReadClipboard: the clipboard's text, or whether it
   // holds text at all without reading it.
@@ -2797,7 +2854,7 @@ struct Index {
         .javaScriptProxy({
           object: this.bridge,
           name: 'nsgoHarmony',
-          methodList: ['ready', 'submit', 'tick', 'idle', 'device', 'measure', 'perf', 'snapshot', 'scrollBy', 'typeInput', 'launch', 'sandbox', 'alert', 'backunhandled', 'clipread', 'clipset', 'clipimage', 'dismisskeyboard', 'announce', 'title', 'updatewidget', 'listdir', 'readfile', 'pickdirectories', 'imageinfo', 'openurl', 'pickimages', 'pickfiles', 'savefile', 'saved', 'openfile', 'takephoto', 'keepawake', 'releaseawake', 'bioavail', 'bioauth', 'permission', 'webcookies'],
+          methodList: ['ready', 'submit', 'tick', 'idle', 'device', 'measure', 'perf', 'snapshot', 'scrollBy', 'typeInput', 'launch', 'sandbox', 'alert', 'popupmenu', 'backunhandled', 'clipread', 'clipset', 'clipimage', 'dismisskeyboard', 'announce', 'title', 'updatewidget', 'listdir', 'readfile', 'pickdirectories', 'imageinfo', 'openurl', 'pickimages', 'pickfiles', 'savefile', 'saved', 'openfile', 'takephoto', 'keepawake', 'releaseawake', 'bioavail', 'bioauth', 'permission', 'webcookies'],
           controller: this.controller
         })
         .onInterceptRequest((event) => {
@@ -2810,6 +2867,12 @@ struct Index {
         .width(1)
         .height(1)
         .position({ x: 0, y: 0 })
+
+      PopupMenuView({
+        json: this.popupMenu,
+        chosen: (id: number): void => { this.send('menu', id, 0, 0, ''); },
+        closed: (id: number): void => { this.send('menuclosed', id, 0, 0, ''); }
+      })
 
       if (this.perfText !== '') {
         Text(this.perfText)

@@ -300,7 +300,11 @@ func (s *surface) applyEnvChange(env driver.Environment) {
 	repaint := env.PixelRatio != s.env.PixelRatio
 	darkChanged := env.Dark != s.env.Dark
 	wasReduced := s.motionReduced()
+	lifecycleChanged := env.Lifecycle != s.env.Lifecycle
 	s.env = env
+	if follow, ok := webCursorFollows.Get(); ok && (repaint || lifecycleChanged) {
+		follow(s, nil)
+	}
 	motionChanged := s.motionReduced() != wasReduced
 	for _, v := range s.views {
 		if motionChanged && v != nil {

@@ -445,7 +445,7 @@ func (w *window) trashFile(f driver.SharedFile, id uint32) {
 func (w *window) pickImages(r driver.PickRequest, id uint32) {
 	if t := w.opts.test; t != nil && t.options.PickImages != nil {
 		t.options.PickImages(r, func(files []driver.PickedFile) {
-			w.engine.Dispatch(driver.Event{Kind: driver.EventPick, Count: id, Data: driver.FinishPick(r, files, nil)})
+			w.engine.Dispatch(driver.ImagesResult(id, r, files, len(files)))
 		})
 		return
 	}
@@ -470,7 +470,7 @@ func (w *window) showPickImages(r driver.PickRequest, id uint32) {
 	w.openDialog(dialog, r.Limit > 1, false, func(paths []string, _ error) {
 		go func() {
 			files := picked.ReadFiles(r, paths)
-			w.engine.Dispatch(driver.Event{Kind: driver.EventPick, Count: id, Data: files})
+			w.engine.Dispatch(driver.Event{Kind: driver.EventPick, Count: id, Data: files, Index: len(paths)})
 		}()
 	})
 }
@@ -512,7 +512,7 @@ func (w *window) showPickFiles(r driver.FilesRequest, id uint32) {
 		gtkFileDialogSetDefaultFilter(dialog, filter)
 		gObjectUnref(filter)
 	}
-	w.openDialog(dialog, r.Limit > 1, false, func(paths []string, err error) {
+	w.openDialog(dialog, driver.PicksSeveral(r.Limit), false, func(paths []string, err error) {
 		ev := driver.Event{Kind: driver.EventFiles, Count: id}
 		if err != nil {
 			ev.Text = err.Error()
@@ -547,7 +547,7 @@ func (w *window) showPickDirectories(r driver.DirectoriesRequest, id uint32) {
 		return
 	}
 	configureFileDialog(dialog, r.Title, r.Button, r.Start)
-	w.openDialog(dialog, r.Limit > 1, true, func(paths []string, err error) {
+	w.openDialog(dialog, driver.PicksSeveral(r.Limit), true, func(paths []string, err error) {
 		ev := driver.Event{Kind: driver.EventFiles, Count: id}
 		if err != nil {
 			ev.Text = err.Error()
@@ -641,22 +641,20 @@ func gtkSaveFilter(f driver.SaveFilter) uintptr {
 	return filter
 }
 
-// showSaveFile shows GtkFileDialog's save dialog suggesting r's name, then
-// writes the file where the user chose off the main thread.
-func (w *window) showSaveFile(r driver.SaveRequest, id uint32) {
-	w.withFileChooser(func(why string) {
-		w.engine.Dispatch(driver.Event{Kind: driver.EventFiles, Count: id, Text: why})
-	}, func() { w.showSaveDialog(r, id) }, func() { w.portalSaveFile(r, id) })
+// showSaveFile shows GtkFileDialog's save dialog for s, suggesting its
+// name, then writes the file where the user chose off the main thread.
+func (w *window) showSaveFile(s *oneShotSave) {
+	w.withFileChooser(func(why string) { w.answerSave(s, why) },
+		func() { w.showSaveDialog(s) }, func() { w.portalSaveFile(s) })
 }
 
-func (w *window) showSaveDialog(r driver.SaveRequest, id uint32) {
-	ev := driver.Event{Kind: driver.EventFiles, Count: id}
+func (w *window) showSaveDialog(s *oneShotSave) {
 	dialog := gtkFileDialogNew()
 	if dialog == 0 {
-		ev.Text = "no file dialog"
-		w.engine.Dispatch(ev)
+		w.answerSave(s, "no file dialog")
 		return
 	}
+	r := s.shown
 	gtkFileDialogSetModal(dialog, 1)
 	configureFileDialog(dialog, r.Title, r.Button, r.Start)
 	if filters := r.SaveFilters(); len(filters) > 0 {
@@ -678,20 +676,20 @@ func (w *window) showSaveDialog(r driver.SaveRequest, id uint32) {
 		file := gtkFileDialogSaveFinish(source, result, uintptr(unsafe.Pointer(&gerr)))
 		gObjectUnref(dialog)
 		if file == 0 {
+			why := ""
 			if err := dialogError(gerr); err != nil {
-				ev.Text = err.Error()
+				why = err.Error()
 			}
-			w.engine.Dispatch(ev)
+			w.answerSave(s, why)
 			return
 		}
 		path := filePath(file)
 		gObjectUnref(file)
 		if path == "" {
-			ev.Text = "the chosen file has no path"
-			w.engine.Dispatch(ev)
+			w.answerSave(s, "the chosen file has no path")
 			return
 		}
-		go w.saves.Save(r, id, path, w.engine.Dispatch)
+		w.chosenSave(s, path)
 	}))
 }
 
@@ -1047,6 +1045,10 @@ func (w *window) setFrame(f driver.WindowFrame) {
 		w.frameState.resize = &frameResize{position: position, size: driver.Size{Width: driver.Points(wantWidth), Height: driver.Points(wantHeight)}}
 	}
 	gtkWindowSetDefaultSize(w.win, width, height)
+	if w.fitWidth > 0 && w.fitHeight > 0 {
+		// The size a fitted panel reports and next shows at.
+		w.fitWidth, w.fitHeight = width, height
+	}
 	if f.Move {
 		if w.kind == driver.SurfacePanel {
 			w.panelFramed = true
@@ -1095,6 +1097,7 @@ func (w *window) setConstraints(c driver.WindowConstraints) {
 	if w.win == 0 {
 		return
 	}
+	w.finishPanelSize()
 	size := c.Clamp(w.restoredContent())
 	w.chrome.constraints = c
 	w.updateWindowLimits()

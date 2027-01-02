@@ -169,13 +169,14 @@ type Style struct {
 	// TintColor recolors an image's opaque pixels.
 	TintColor Color
 	// Cursor is the pointer's look over the view; Auto inherits the
-	// nearest ancestor's, and a pressable view's is a pointer on the web.
+	// nearest ancestor's.
 	Cursor Cursor
 	// CursorImage sets an image-based custom cursor over the view on
 	// desktops and the web (Env.SupportsCustomCursor). When set, it takes
 	// precedence over Cursor on the same view; if its images are empty or
 	// cannot be loaded, Fallback (or Cursor, else the platform default) is
-	// shown. Ignored on touch platforms.
+	// shown. An animated image plays while the pointer rests on the view.
+	// Ignored on touch platforms.
 	CursorImage *CustomCursor
 	// ObjectPosition places an image in its view once ResizeMode has
 	// sized it; centered when unset.

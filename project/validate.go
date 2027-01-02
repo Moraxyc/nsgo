@@ -926,22 +926,39 @@ func (c *Config) validateWindowsUninstall() error {
 }
 
 func (c *Config) validateAppLinks() error {
-	seen := map[string]bool{}
+	seen, whole, parts := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for i, raw := range c.AppLinks {
-		domain := strings.ToLower(raw)
+		host, path, hasPath := strings.Cut(raw, "/")
+		domain := strings.ToLower(host)
 		if strings.HasPrefix(domain, "*.") || !domainPattern.MatchString(domain) || len(domain) > 253 || net.ParseIP(domain) != nil {
-			return fmt.Errorf("app_links[%d] %q is not an explicit DNS host; write example.com without a scheme, path, port or wildcard", i, raw)
+			return fmt.Errorf("app_links[%d] %q is not an explicit DNS host; write example.com or example.com/orders/* without a scheme, port or wildcard host", i, raw)
 		}
 		for label := range strings.SplitSeq(domain, ".") {
 			if len(label) > 63 {
 				return fmt.Errorf("app_links[%d] %q has a DNS label longer than 63 bytes", i, raw)
 			}
 		}
-		if seen[domain] {
-			return fmt.Errorf("app_links[%d]: the host %q is listed twice", i, domain)
+		link := domain
+		if hasPath {
+			if strings.ContainsAny(path, "?#%\\") || strings.ContainsFunc(path, unicode.IsSpace) {
+				return fmt.Errorf("app_links[%d] %q: write the path alone, such as example.com/orders/*, without a query, a fragment, spaces or percent escapes", i, raw)
+			}
+			if strings.Contains(strings.TrimSuffix(path, "*"), "*") {
+				return fmt.Errorf("app_links[%d] %q: a path may have * only at its end, such as example.com/orders/*", i, raw)
+			}
+			link += "/" + path
+			parts[domain] = true
+		} else {
+			whole[domain] = true
 		}
-		seen[domain] = true
-		c.AppLinks[i] = domain
+		if seen[link] {
+			return fmt.Errorf("app_links[%d]: %q is listed twice", i, link)
+		}
+		if whole[domain] && parts[domain] {
+			return fmt.Errorf("app_links[%d]: %q is listed both with and without a path; alone it takes every path, so leave out one of them", i, domain)
+		}
+		seen[link] = true
+		c.AppLinks[i] = link
 	}
 	return nil
 }

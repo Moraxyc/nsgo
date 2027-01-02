@@ -32,12 +32,12 @@ func chordNames(name string, mods driver.Modifiers) []string {
 	return names
 }
 
-func (t *tree) tab(back bool) {
+func (t *tree) tabScope(cur *view) (modalHost, scope *view) {
 	root := t.views[t.root]
 	if root == nil {
-		return
+		return nil, nil
 	}
-	modalHost := root
+	modalHost = root
 	var findModal func(*view)
 	findModal = func(v *view) {
 		if !visible(v) {
@@ -52,11 +52,10 @@ func (t *tree) tab(back bool) {
 	}
 	findModal(root)
 
-	scope := modalHost
-	// Without a focus, Tab goes on from where a view that had it was.
-	in, start := t.focus, (*view)(nil)
+	scope = modalHost
+	in := cur
 	if in == nil {
-		in, start = t.views[t.focusStartIn], t.views[t.focusStart]
+		in = t.views[t.focusStartIn]
 	}
 	if in != nil {
 		var found *view
@@ -75,6 +74,19 @@ func (t *tree) tab(back bool) {
 				break
 			}
 		}
+	}
+	return modalHost, scope
+}
+
+func (t *tree) tab(back bool) {
+	_, scope := t.tabScope(t.focus)
+	if scope == nil {
+		return
+	}
+	// Without a focus, Tab goes on from where a view that had it was.
+	var start *view
+	if t.focus == nil {
+		start = t.views[t.focusStart]
 	}
 
 	var stops []*view
@@ -113,7 +125,11 @@ func (t *tree) tab(back bool) {
 	} else {
 		i = (i + 1) % len(stops)
 	}
-	t.setFocus(stops[i])
+	dir := driver.NativeFocusForward
+	if back {
+		dir = driver.NativeFocusBackward
+	}
+	t.setFocusDir(stops[i], dir)
 }
 
 func isBareCtrlC(name string, mods driver.Modifiers) bool {

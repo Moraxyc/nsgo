@@ -1057,6 +1057,38 @@ store:
 	return root
 }
 
+func TestPublishReleasePrepareReview(t *testing.T) {
+	root := writeDualStoreReleaseFixture(t, 10400, "")
+	if err := os.Rename(filepath.Join(root, "store"), filepath.Join(root, "elsewhere")); err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, root, map[string]string{"nsgo.yaml": "name: Orbit Notes\nid: dev.example.orbit\nversion: 1.4.0\nbuild_number: 10400\n"})
+	server := newFakeReleaseAppStoreServer(t, "app-42", "dev.example.orbit")
+	opts := releasePublishOptions{store: "appstore", platform: "ios", prepareReview: true, appStoreClient: server.client(), out: io.Discard}
+	if err := runPublishRelease(t.Context(), opts, root); err == nil || server.writeCount != 0 {
+		t.Fatal("attempted to upload a missing build")
+	}
+	id := server.addBuild("IOS", "1.4.0", "10400", "VALID")
+	opts.plan = true
+	if err := runPublishRelease(t.Context(), opts, root); err != nil || server.writeCount != 0 {
+		t.Fatalf("plan %v writes %d", err, server.writeCount)
+	}
+	opts.plan = false
+	for range 2 {
+		if err := runPublishRelease(t.Context(), opts, root); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if server.writeCount != 2 || len(server.versions) != 1 || server.submitCount != 0 {
+		t.Fatalf("writes %d versions %d submissions %d", server.writeCount, len(server.versions), server.submitCount)
+	}
+	for _, v := range server.versions {
+		if v.BuildID != id {
+			t.Fatalf("attached %s", v.BuildID)
+		}
+	}
+}
+
 func TestPublishReleasePlanApplyAndIdempotentRerun(t *testing.T) {
 	root := writeDualStoreReleaseFixture(t, 10400, "")
 	asc := newFakeReleaseAppStoreServer(t, "app-42", "dev.example.orbit")

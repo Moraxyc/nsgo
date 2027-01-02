@@ -179,27 +179,44 @@ func (p *prompt) layout(cx *core.Scope) core.Node {
 	}
 }
 
-// iconTile stands for the app's icon: an accent tile with the app name's
-// first letter, as NSGo has no API that reads the packaged app icon.
+// promptIcon says what stands at the window's start.
+type promptIcon uint8
+
+const (
+	// iconPending leaves its place empty until the app's icon is read, so that the letter does not flash before it.
+	iconPending promptIcon = iota
+	iconPackaged
+	// iconLetter is for an app without an icon, or with one that does not decode.
+	iconLetter
+)
+
+const iconSize = 64
+
+// iconTile is the app's packaged icon, or an accent tile with the first letter of the app's name.
 func (p *prompt) iconTile() core.Node {
-	return core.View{
-		TestID: "updater.icon",
-		Style: core.Style{
-			Width:          core.Pt(64),
-			Height:         core.Pt(64),
-			FlexShrink:     core.NoShrink,
-			CornerRadius:   14,
-			Background:     core.ColorAccent,
-			AlignItems:     core.AlignCenter,
-			JustifyContent: core.JustifyCenter,
-		},
-		Children: []core.Node{
-			core.Text{
+	return core.Dynamic(func(*core.Scope) core.Node {
+		tile := core.View{
+			TestID: "updater.icon",
+			Style: core.Style{
+				Width:          core.Pt(iconSize),
+				Height:         core.Pt(iconSize),
+				FlexShrink:     core.NoShrink,
+				AlignItems:     core.AlignCenter,
+				JustifyContent: core.JustifyCenter,
+			},
+		}
+		switch p.icon.Get() {
+		case iconPackaged:
+			tile.Children = []core.Node{p.iconImage()}
+		case iconLetter:
+			tile.Style.CornerRadius, tile.Style.Background = 14, core.ColorAccent
+			tile.Children = []core.Node{core.Text{
 				Content: appInitial(),
 				Style:   core.Style{FontSize: 30, LineHeight: 34, FontWeight: core.FontWeightSemibold, Color: core.ColorAccentText},
-			},
-		},
-	}
+			}}
+		}
+		return tile
+	})
 }
 
 // appInitial is the first character of the app's name, upper-cased.

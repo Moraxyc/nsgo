@@ -11,7 +11,7 @@ order: 55
 nsgo dev
 ```
 
-`dev` build và mở ứng dụng, rồi build lại và khởi động lại mỗi lần bạn lưu. Trong một phiên, cửa sổ giữ nguyên vị trí và ngăn xếp điều hướng giữ các trang; `core.DevKeep` giữ trạng thái khác qua các lần khởi động lại.
+`dev` build và mở ứng dụng, rồi build lại và khởi động lại mỗi lần bạn lưu. Trong một phiên, cửa sổ giữ nguyên kích thước, chế độ toàn màn hình và, trừ trên Wayland, vị trí, còn ngăn xếp điều hướng giữ các trang; `core.DevKeep` giữ trạng thái khác qua các lần khởi động lại.
 
 Chạy ở nơi khác bằng `-target`, và chọn thiết bị bằng `-device`:
 

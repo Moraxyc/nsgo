@@ -382,6 +382,16 @@ func TestTrayPixelsAreStraightARGB(t *testing.T) {
 	}
 }
 
+// awaitSubscriptions returns once the message bus knows the signals bus subscribed to. GLib only sends a subscription, so a signal another connection emits right after it could reach the message bus first and go to nobody.
+func awaitSubscriptions(t *testing.T, bus uintptr) {
+	t.Helper()
+	reply := dbusCall(bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetId")
+	if reply == 0 {
+		t.Fatal("the message bus does not answer")
+	}
+	gVariantUnref(reply)
+}
+
 // TestTrayDrawsItsView reads the pixmaps a tray with only a view publishes, as a StatusNotifierItem host does, and their update after a signal the view reads changes.
 func TestTrayDrawsItsView(t *testing.T) {
 	if testing.Short() {
@@ -485,6 +495,7 @@ func TestTrayDrawsItsView(t *testing.T) {
 		subscription = gDBusConnectionSignalSubscribe(bus, cstr(name), cstr(trayItemInterface), cstr("NewIcon"), cstr(trayItemPath), nil, 0, callback, 0, 0)
 	})
 	defer w.onLoop(t, func() { gDBusConnectionSignalUnsubscribe(bus, subscription) })
+	awaitSubscriptions(t, bus)
 	ctl.cx.Post(ctl.change)
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 		if newIcons.Load() > 0 {
@@ -639,6 +650,7 @@ func TestTrayDrawsSVGIcon(t *testing.T) {
 		subscription = gDBusConnectionSignalSubscribe(bus, cstr(names[1]), cstr(trayItemInterface), cstr("NewIcon"), cstr(trayItemPath), nil, 0, callback, 0, 0)
 	})
 	defer w.onLoop(t, func() { gDBusConnectionSignalUnsubscribe(bus, subscription) })
+	awaitSubscriptions(t, bus)
 
 	ctl.cx.Post(ctl.recolor)
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {

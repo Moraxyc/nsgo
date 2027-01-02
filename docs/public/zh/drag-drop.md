@@ -48,7 +48,7 @@ dragdrop.Area{Children: []core.Node{
 
 ## 把文件拖出应用
 
-在桌面上，`Desktop.DragFiles` 让视图把文件拖到访达、资源管理器、邮件或任何接受文件的应用：
+`Desktop.DragFiles` 让视图把文件拖到访达、资源管理器、邮件或任何接受文件的应用：
 
 ```go
 core.View{
@@ -63,8 +63,10 @@ core.View{
 
 - 对方应用复制文件；`DragFilesMove` 允许它移动文件。
 - `OnDragFilesEnd` 报告 `core.DragCopied`、`DragMoved`、`DragLinked` 或 `DragCancelled`。
-- 在 iOS 上，按住视图再移动时开始拖动，对方应用总是复制；`IOS.LoadDragFile` 在对方索取文件时才写入它。
-- Android 和 Web 忽略它。
+- 在 iOS 和 Android 上，按住视图后开始拖动，对方应用总是复制。
+- 在 macOS、Windows、Linux、iOS 和 Android 上，`Desktop.LoadDragFile` 会在对方索取文件时按需写入（在 Linux 上，因 X11/Wayland 缺乏通用的多文件延迟承诺协议，它会在目标请求 `text/uri-list` 时运行；悬停预加载 URI 的文件管理器如 GNOME 文件可能会在放下前触发）。
+- 在 Android 上，文件夹和应用自身存储之外的文件会被略去。
+- 在 Web 上，`DragFiles` 返回 URL；只有 Windows 和 macOS 上的 Chromium 浏览器会保存拖到页面外的文件，且只保存第一个。
 
 用 `app.DragFilesOut("id:recording", core.DragCopied)` 测试。
 

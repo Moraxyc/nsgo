@@ -12,7 +12,7 @@ import (
 	"github.com/nsgo-dev/nsgo/internal/driver"
 )
 
-// The session's idle time comes from the first of these the session offers: GNOME's Mutter IdleMonitor, on X11 and Wayland alike; the X server's XScreenSaver extension in an X11 session, whose count under Xwayland would hear only X clients' input; and org.freedesktop.ScreenSaver's GetSessionIdleTime, which KDE Plasma serves and GNOME's proxy for the interface refuses. Other Wayland compositors offer only ext-idle-notify-v1, which says when a fixed timeout passes rather than how long the session has been idle, and report none.
+// The session's idle time comes from the first of these the session offers: GNOME's Mutter IdleMonitor, on X11 and Wayland alike; the X server's XScreenSaver extension in an X11 session, whose count under Xwayland would hear only X clients' input; and org.freedesktop.ScreenSaver's GetSessionIdleTime, which KDE Plasma serves and GNOME's proxy for the interface refuses. Other Wayland compositors offer only ext-idle-notify-v1, which says when a fixed timeout passes rather than how long the session has been idle, and report none: there WatchIdle alone works, through the compositor's own notices (idle_wayland.go).
 
 const (
 	mutterIdleName  = "org.gnome.Mutter.IdleMonitor"

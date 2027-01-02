@@ -2,16 +2,14 @@ package ios
 
 import "github.com/nsgo-dev/nsgo/internal/driver"
 
-// inputConfigContentOnly reports whether next differs from prev only in Content
-// (the layout rect inside the input view), so an already-configured native
-// editor only needs its frame laid out again without re-applying text
-// attributes or keyboard traits that could disturb an active IME or dictation
-// session.
+// Changing only the content rect or the available history steps must
+// leave text attributes and keyboard traits alone during IME or dictation.
 func inputConfigContentOnly(configured bool, prev, next driver.InputConfig) bool {
 	if !configured {
 		return false
 	}
 	prev.Content = next.Content
+	prev.HistoryActions = next.HistoryActions
 	return prev.Equal(next)
 }
 

@@ -56,7 +56,7 @@ view := terminal.View{
 
 ## Mouse dan menu
 
-- Program yang meminta mouse menerima klik dan seret; Shift tetap memilih. `MouseReporting` yang mengembalikan false menyimpan mouse untuk seleksi.
+- Program yang meminta mouse menerima klik dan seret; Shift tetap memilih kecuali program memintanya; `MouseShiftCapture` mengubah perilaku ini. `MouseReporting` yang mengembalikan false menyimpan mouse untuk seleksi.
 - `ReadOnly: true` menampilkan keluaran program tanpa mengirim tombol, tempelan, mouse, atau fokus kepadanya; memilih, menyalin, mencari, dan menggulir tetap berfungsi.
 - Klik kanan membuka Salin, Tempel, Pilih Semua, dan Bersihkan. `RightClickAction` mengubahnya.
 - Program bisa menampilkan gambar dengan protokol Kitty; `Options.ImageLimit` membatasi memorinya.

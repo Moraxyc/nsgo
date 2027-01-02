@@ -45,7 +45,7 @@ func (s *surface) setDocumentProps(v *view, p *driver.ViewProps) {
 	}
 	setAttr(v.el, "href", href)
 	if href != "" {
-		v.el.Set("draggable", v.events.Has(driver.EventViewDrag))
+		v.el.Set("draggable", v.draggable())
 	}
 }
 

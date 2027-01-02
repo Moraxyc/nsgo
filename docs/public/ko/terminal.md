@@ -56,7 +56,7 @@ view := terminal.View{
 
 ## 마우스와 메뉴
 
-- 마우스를 요청하는 프로그램은 클릭과 드래그를 받으며, Shift를 누르면 선택할 수 있습니다. `MouseReporting`이 false를 반환하면 마우스는 선택에 쓰입니다.
+- 마우스를 요청하는 프로그램은 클릭과 드래그를 받으며, 프로그램이 Shift를 요청하지 않는 한 Shift를 누르면 선택할 수 있습니다. 이 동작은 `MouseShiftCapture`로 바꿉니다. `MouseReporting`이 false를 반환하면 마우스는 선택에 쓰입니다.
 - `ReadOnly: true`는 프로그램의 출력을 보여 주되 키, 붙여넣기, 마우스, 포커스를 보내지 않습니다. 선택, 복사, 검색, 스크롤은 그대로 됩니다.
 - 오른쪽 클릭으로 복사, 붙여넣기, 모두 선택, 지우기를 엽니다. `RightClickAction`으로 바꿉니다.
 - 프로그램은 Kitty 프로토콜로 이미지를 보여 줄 수 있고, `Options.ImageLimit`이 메모리를 제한합니다.

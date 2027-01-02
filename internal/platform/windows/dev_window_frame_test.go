@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"runtime"
-	"sync"
 	"testing"
 	"time"
 
@@ -18,42 +16,59 @@ func TestDevWindowFrameRestoresPlacementAndFullScreen(t *testing.T) {
 	if testing.Short() {
 		t.Skip("opens a window")
 	}
+	t.Run("root view", func(t *testing.T) { testDevWindowFrame(t, false) })
+	t.Run("app root", func(t *testing.T) { testDevWindowFrame(t, true) })
+}
+
+func testDevWindowFrame(t *testing.T, appRoot bool) {
 	path := filepath.Join(t.TempDir(), "frame")
 	const title = "nsgo-dev-window-frame"
-	type initial struct {
-		scope *core.Scope
-		state devWindowState
-	}
 	start := func() (uintptr, devWindowState, func()) {
 		t.Helper()
 		t.Setenv(devWindowFrameEnv, path)
-		ready := make(chan initial, 1)
-		done := make(chan struct{})
-		go func() {
-			runtime.LockOSThread()
-			defer close(done)
-			Run(func(cx *core.Scope) core.Node {
-				env := cx.Env()
-				ready <- initial{cx, devWindowState{Frame: env.WindowFrame(), FullScreen: env.FullScreen()}}
-				return core.View{}
-			}, Options{Title: title, Width: 350, Height: 220})
-		}()
-		hwnd := waitForWindow(t, title, done)
+		opened := make(chan *core.Scope, 1)
+		view := func(cx *core.Scope) core.Node {
+			opened <- cx
+			return core.View{}
+		}
+		opts := Options{Title: title, Width: 350, Height: 220}
+		app := view
+		if appRoot {
+			opts.Hidden = true
+			app = core.AppRoot(func(cx *core.Scope) { cx.SetMainView(view) })
+		}
+		rt := startRunThread(t, app, opts)
+		waitForWindow(t, title, rt.done)
+		var scope *core.Scope
 		select {
-		case opened := <-ready:
-			stop := sync.OnceFunc(func() {
-				opened.scope.Post(opened.scope.Quit)
-				select {
-				case <-done:
-				case <-time.After(5 * time.Second):
-					t.Error("Quit did not close the test window")
-				}
-			})
-			t.Cleanup(stop)
-			return hwnd, opened.state, stop
+		case scope = <-opened:
 		case <-time.After(5 * time.Second):
 			t.Fatal("the app did not render")
-			return 0, devWindowState{}, func() {}
+		}
+		rt.setCloser(func() { scope.Post(scope.Quit) })
+		stop := rt.Close
+		// An app function's main view renders before its window opens: the first state is the one the window comes with.
+		type initial struct {
+			hwnd  uintptr
+			state devWindowState
+		}
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+			first := make(chan initial, 1)
+			scope.Post(func() {
+				env := scope.Env()
+				native, _ := env.NativeWindow()
+				first <- initial{native.Handle, devWindowState{Frame: env.WindowFrame(), FullScreen: env.FullScreen()}}
+			})
+			select {
+			case got := <-first:
+				if got.hwnd != 0 {
+					return got.hwnd, got.state, stop
+				}
+			case <-time.After(time.Until(deadline)):
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("the app opened no window")
+			}
 		}
 	}
 	waitForState := func(want devWindowState) {
@@ -99,7 +114,7 @@ func TestDevWindowFrameRestoresPlacementAndFullScreen(t *testing.T) {
 
 	hwnd, third, stop := start()
 	if !third.FullScreen {
-		t.Fatal("the first render after reopening was not full screen")
+		t.Fatal("the window did not open again in full screen")
 	}
 	onMain(t, hwnd, func(w *window) { w.toggleFullScreen() })
 	waitForState(moved)

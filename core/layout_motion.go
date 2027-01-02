@@ -305,6 +305,7 @@ func (t *Tree) resolveLayoutMotion() {
 		}
 	}
 	var replaced []NodeID // by a match, so hidden already
+	hasTransition := false
 	leaving := t.leaving
 	for i := range t.items {
 		it := &t.items[i]
@@ -367,6 +368,24 @@ func (t *Tree) resolveLayoutMotion() {
 		it.Payload = nil
 		if tr != nil {
 			it.Payload = tr
+			hasTransition = true
+		}
+	}
+	if hasTransition && t.devSource == nil && t.devDrawn == nil {
+		if d := t.ensureDevDrawn(); d != nil {
+			for id := range created {
+				delete(d.views, id)
+			}
+			restored := make(map[NodeID]bool, len(t.reframed))
+			for _, r := range t.reframed {
+				if r.n != nil && !restored[r.n.id] {
+					restored[r.n.id] = true
+					if v := d.views[r.n.id]; v != nil {
+						v.laid = r.was
+					}
+				}
+			}
+			d.synced = 0
 		}
 	}
 	for i := range t.layoutCalls {

@@ -2,10 +2,12 @@ package nsgotest_test
 
 import (
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 	"github.com/nsgo-dev/nsgo/widget"
 )
@@ -14,6 +16,7 @@ func TestWidgetTimelines(t *testing.T) {
 	wall := time.Date(2026, time.November, 21, 10, 0, 0, 0, time.UTC)
 	text := &widget.Text{Content: "Continue reading"}
 	image := widget.Image{Data: []byte{1, 2, 3}, DarkData: []byte{4, 5, 6}, AccentedRendering: widget.FullColor}
+	symbol := widget.Symbol{Name: "book.fill", SVG: lucide.Book()}
 	families := map[widget.Family]widget.View{widget.Small: text}
 	familyBG := widget.Image{Data: []byte{7, 8, 9}, DarkData: []byte{10, 11, 12}, Cover: true}
 	familyBGs := map[widget.Family]widget.View{widget.Medium: familyBG}
@@ -22,7 +25,7 @@ func TestWidgetTimelines(t *testing.T) {
 			t.Error("widget.Available is false")
 		}
 		err := widget.Update("continue", widget.Entry{
-			View:              widget.Row{Children: []widget.View{text, image}},
+			View:              widget.Row{Children: []widget.View{text, image, symbol}},
 			Families:          families,
 			FamilyBackgrounds: familyBGs,
 		}, widget.Entry{Date: wall.Add(time.Hour), View: widget.Text{Content: "New chapter"}})
@@ -45,6 +48,9 @@ func TestWidgetTimelines(t *testing.T) {
 	}
 	familyText := got[0].Families[widget.Small].(*widget.Text)
 	children := got[0].View.(widget.Row).Children
+	if children[2] != symbol {
+		t.Errorf("published symbol = %+v, want %+v, its SVG included", children[2], symbol)
+	}
 	gotImg := children[1].(widget.Image)
 	gotMedBG := got[0].FamilyBackgrounds[widget.Medium].(widget.Image)
 	if familyText.Content != "Continue reading" ||
@@ -120,6 +126,41 @@ func TestConfiguredWidgets(t *testing.T) {
 	}
 	if err := widget.UpdateConfigured("cluster", widget.Configuration{"bad-name": "x"}, widget.Entry{}); err == nil {
 		t.Error("UpdateConfigured took a parameter named with a dash")
+	}
+}
+
+func TestPlacedWidgets(t *testing.T) {
+	prod := widget.Placement{Kind: "cluster", Configuration: widget.Configuration{"cluster": "prod", "view": ""}}
+	app := nsgotest.Start(t, func(*core.Scope) core.Node { return core.View{} }, nsgotest.PlacedWidgets(prod))
+	prod.Configuration["cluster"] = "changed"
+	placed := func() []widget.Placement {
+		t.Helper()
+		got, err := widget.Placements(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	picked := widget.Placement{Kind: "cluster", Configuration: widget.Configuration{"cluster": "prod"}}
+	got := placed()
+	if want := []widget.Placement{picked}; !reflect.DeepEqual(got, want) {
+		t.Errorf("at the start: %v, want %v", got, want)
+	}
+	got[0].Configuration["cluster"] = "changed"
+	app.SetPlacedWidgets(picked, picked, widget.Placement{Kind: "counter"})
+	if got, want := placed(), []widget.Placement{picked, picked, {Kind: "counter"}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("after adding widgets: %v, want %v", got, want)
+	}
+	app.SetPlacedWidgets()
+	if got := placed(); len(got) != 0 {
+		t.Errorf("after removing every widget: %v", got)
+	}
+}
+
+func TestPlacedWidgetsUnavailable(t *testing.T) {
+	nsgotest.Start(t, func(*core.Scope) core.Node { return core.View{} }, nsgotest.Widgets(false))
+	if got, err := widget.Placements(t.Context()); got != nil || !errors.Is(err, widget.ErrNoWidgets) {
+		t.Errorf("Placements = %v, %v, want ErrNoWidgets", got, err)
 	}
 }
 

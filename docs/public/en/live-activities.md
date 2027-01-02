@@ -39,7 +39,7 @@ a.End(nil, widget.DismissAt(time.Now().Add(2*time.Hour)))
 
 ## What it shows
 
-Both platforms show the title, body, status or timer, progress, up to three actions and a tint. On iOS, views of `widget`'s can replace parts of the Lock Screen and the Dynamic Island:
+Both platforms show the title, body, status or timer, progress, up to three actions and a tint. Android shows the app's icon instead of `Symbol`, and no icons on actions. On iOS, views of `widget`'s can replace parts of the Lock Screen and the Dynamic Island:
 
 ```go
 widget.ActivityContent{

@@ -56,6 +56,45 @@ view.register(component: "host.badge") { context in Badge(context) }
 - ホストのプライバシーマニフェストに NSGo が使う API `CA92.1`、`C617.1`、`35F9.1` を宣言します（`-dynamic` のフレームワークは自分で持ちます）。
 - `base/terminal` を使うアプリには `GhosttyVT.xcframework` も **Embed & Sign** で必要です。
 
+### ウィジェット
+
+アプリに `widgets` かライブアクティビティがあると、iOS のビルドは `<Name>Widgets` も書き出します。中の拡張は、あなたのターゲットがあなたのバンドル ID、チーム、App Group で署名します。
+
+1. **Widget Extension** ターゲットを加え、Xcode が入れたファイルを削除します。
+2. **Run Script** フェーズを一つだけ加えます：`"$SRCROOT/EmbeddedWidgets/copy-extension.sh"`。
+3. 次のビルド設定を入れます。
+
+   ```
+   // The project
+   NSGO_APP_GROUP = group.com.example.host
+   NSGO_APP_GROUP[sdk=macosx*] = $(DEVELOPMENT_TEAM).com.example.host  // Mac Catalyst
+
+   // The widget extension target
+   INFOPLIST_FILE = EmbeddedWidgets/Widgets-Info.plist
+   CODE_SIGN_ENTITLEMENTS = EmbeddedWidgets/Widgets.entitlements
+   ENABLE_APP_SANDBOX = YES
+   ENTITLEMENTS_DESTINATION = Signature
+   CODE_SIGN_INJECT_BASE_ENTITLEMENTS[sdk=iphonesimulator*] = NO
+   ENABLE_USER_SCRIPT_SANDBOXING = NO
+   ```
+
+4. アプリのターゲットにも同じ App Group を加え、`App-Info.plist` の項目をその Info.plist に入れます。
+5. `NSGoWidgetKit.xcframework` をアプリのターゲットに **Embed & Sign** で加えます。
+6. ウィジェットやライブアクティビティにボタンがある場合は、そのインテントをアプリに含めます。`AppIntentsPackage` がすでにあれば、そこに加えます。
+
+   ```swift
+   import AppIntents
+   import NSGoWidgetKit
+
+   @available(iOS 17.0, *)
+   struct HostIntents: AppIntentsPackage {
+   	static var includedPackages: [any AppIntentsPackage.Type] { [NSGoWidgetIntents.self] }
+   }
+   ```
+
+- タップすると、エントリーのリンクでアプリが開きます。リンクにはあなたの URL スキームを使い、`view.send` でビューに渡します。
+- Mac Catalyst では、アプリとウィジェット拡張ターゲットで **Mac Catalyst** と **App Sandbox**（`ENABLE_APP_SANDBOX = YES`）を有効にし、`NSGO_APP_GROUP[sdk=macosx*]` に `$(DEVELOPMENT_TEAM).com.example.host` のようなチームプレフィックス付きの App Group を設定します（`$(TeamIdentifierPrefix)` は Xcode が `Info.plist` で展開しないため使わないでください）。ライブアクティビティは iOS 専用です。
+
 ## Android
 
 AAR を加え、ネイティブライブラリを展開したままにします。
@@ -106,10 +145,13 @@ app.attachToEngine(engine);
 engine.destroy();
 ```
 
+- アクティビティが再作成される間もアプリを動かし続けるには、エンジンをフォアグラウンドサービスに持たせます。新しいビューは、前のビューが切り離された状態を引き継ぎます。別のビューと同時につないだビューは自分のサーフェスを開き、`destroySurface()` で終わります。各ビューの `surfaceId()` をエンジンの `engineId()` とともに保存しておけば、再作成されたアクティビティは `attachToEngine(engine, surfaceId)` で各ビューに元のサーフェスを引き継がせられます。再作成の際、古いビューは `detachFromEngine()` で切り離します。ビューは、アプリの関数が `nsgo.SetMainView` の前に作るシグナルを共有します（[例](https://github.com/nsgo-dev/nsgo/tree/main/examples/embed-android)）。
+- ビューが 1 つもつながっていない間も、通知、Now Playing、PCM 出力、動画のフレーム取得、ネットワークの変化、許可済みのカメラとマイクは使えます。権限の要求や `microphone.RecordWAV` の開始など、アクティビティが必要なものはすぐに失敗します。
 - `setBackgroundVideoPlaybackEnabled(true)` は、自分の `mediaPlayback` サービスと組み合わせて `core.Video` をバックグラウンドで再生し続けます。
 - Google Play の更新確認には `com.google.android.play:app-update:2.1.0` を加え、そのクラスを残します（[ルール](https://github.com/nsgo-dev/nsgo/blob/main/internal/platform/android/runtime/play-review.pro)）。
 - `mobile.asset_packs` を使うときは、ビルドが `asset-packs/` に書く各モジュールを Gradle の settings で include し、アプリの `assetPacks` に並べ、`com.google.android.play:asset-delivery` を加えます。これで Play がダウンロードし終えた `fast-follow` パックを読めます（[ストアのアセットパック](building/stores.md#ストアのアセットパック)）。
 - サインインのセッションには、アクティビティにコールバックのスキームを宣言し、そのリンクを `view.openLink` に転送します。
+- AAR は `file_types` を登録しません。Activity に独自の `VIEW` フィルターを宣言し、書類はホスト側で開いてください。
 - アプリの `widgets` は AAR に入り、ホストのビルドがマージするので、プロバイダーは書きません。ウィジェットをタップするとホストのランチャーアクティビティが開き、エントリーのリンクがインテントのデータに入ります。`onCreate` と `onNewIntent` でそれを `view.openLink` に渡します。別のアクティビティを開くには、application の `<meta-data android:name="dev.oneo.nsgo.widget.activity" android:value="…" />` に完全修飾名で指定します。タップでそのアクティビティがタスクの最前面に来て、上にあるアクティビティは閉じます。同梱の Android ランタイムが埋め込みホストのウィジェットより古い NSGo は、警告を出してウィジェットを AAR から外します。
 
 ## デスクトップ

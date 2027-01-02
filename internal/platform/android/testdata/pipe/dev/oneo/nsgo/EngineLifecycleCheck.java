@@ -25,10 +25,15 @@ public final class EngineLifecycleCheck {
         concurrentDestroyWaitsUntilExit();
         startExclusiveReplacesAndWaitsOnSameDataDir();
         startExclusiveAllowsDifferentDataDirs();
+        followsNetworkWithoutViews();
         System.out.println("ok");
     }
 
     private static void child(String mode, String lockPath) throws Exception {
+        if ("record".equals(mode)) {
+            Files.copy(System.in, new File(lockPath).toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            return;
+        }
         RandomAccessFile raf = new RandomAccessFile(lockPath, "rw");
         FileChannel ch = raf.getChannel();
         FileLock lock = ch.tryLock();
@@ -64,6 +69,46 @@ public final class EngineLifecycleCheck {
         try {
             Thread.sleep(60_000);
         } catch (InterruptedException ignored) {
+        }
+    }
+
+    /** The engine, not the view that started it, follows the network: attached views hear of a change, the process hears of new DNS servers with none attached, and the end stops it (https://github.com/nsgo-dev/nsgo/issues/5561). */
+    private static void followsNetworkWithoutViews() throws Exception {
+        File dir = Files.createTempDirectory("nsgo-network").toFile();
+        File sent = new File(dir, "sent");
+        NsgoEngine engine = new NsgoEngine(new Context());
+        int[] changes = new int[1];
+        NsgoEngine.Listener view = new NsgoEngine.Listener() {
+            public void onMessage(int kind, byte[] payload) {}
+            public void onProcessEnded(IOException error) {}
+            public void onLog(String line) {}
+            public void onNetworkChanged() { changes[0]++; }
+        };
+        try {
+            check(engine.networkFlags() == 0, "network flags before the process");
+            engine.start(childBuilder("record", dir, sent));
+            NetworkWatch network = NetworkWatch.last;
+            engine.attachSurface(0, view);
+            network.flags = 24;
+            network.changed.run();
+            check(changes[0] == 1 && engine.networkFlags() == 24, "the attached view did not hear of the network");
+            engine.detachSurface(0, view);
+            network.changed.run();
+            check(changes[0] == 1, "a detached view heard of the network");
+            network.dns.accept(java.util.Arrays.asList("192.0.2.53"));
+            boolean told = false;
+            for (int i = 0; i < 200 && !told; i++) {
+                Thread.sleep(50);
+                told = sent.exists() && new String(Files.readAllBytes(sent.toPath()), "ISO-8859-1").contains("192.0.2.53");
+            }
+            check(told, "the process did not hear of the DNS servers with no view attached");
+            check(network.stops == 0, "the engine stopped following the network while its process ran");
+            engine.destroy();
+            check(network.stops == 1, "destroy stopped following the network " + network.stops + " times, want once");
+        } finally {
+            engine.destroy();
+            sent.delete();
+            dir.delete();
         }
     }
 

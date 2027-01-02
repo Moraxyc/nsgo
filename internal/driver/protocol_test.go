@@ -186,6 +186,7 @@ func TestItemSpecsExhaustive(t *testing.T) {
 		"Auth":             {NewAuthSessionItem(1, &AuthRequest{}), func(m MountItem) bool { return m.Auth() != nil }},
 		"Cookies":          {NewWebCookiesItem(1, &WebCookiesRequest{}), func(m MountItem) bool { return m.Cookies() != nil }},
 		"AppleSignIn":      {NewSignInWithAppleItem(1, &AppleSignInRequest{}), func(m MountItem) bool { return m.AppleSignIn() != nil }},
+		"GoogleSignIn":     {NewSignInWithGoogleItem(1, &GoogleSignInRequest{}), func(m MountItem) bool { return m.GoogleSignIn() != nil }},
 		"Speak":            {NewSpeakItem(1, &SpeakRequest{}), func(m MountItem) bool { return m.Speak() != nil }},
 		"Purchase":         {NewPurchaseItem(1, &PurchaseRequest{}), func(m MountItem) bool { return m.Purchase() != nil }},
 		"AgeRange":         {NewAgeRangeItem(1, &AgeRangeRequest{Gates: []int{13}}), func(m MountItem) bool { return m.AgeRange() != nil }},
@@ -362,6 +363,8 @@ func validSampleFor(k ItemKind) MountItem {
 		return NewWebCookiesItem(1, &WebCookiesRequest{})
 	case payloadAppleSignInRequest:
 		return NewSignInWithAppleItem(1, &AppleSignInRequest{})
+	case payloadGoogleSignInRequest:
+		return NewSignInWithGoogleItem(1, &GoogleSignInRequest{})
 	case payloadSpeakRequest:
 		return NewSpeakItem(1, &SpeakRequest{})
 	case payloadPurchaseRequest:

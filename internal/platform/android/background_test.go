@@ -188,6 +188,11 @@ func TestPushRuntime(t *testing.T) {
 	runBackgroundCheck(t, "PushCheck")
 }
 
+// TestWidgetPressRuntime runs the real BackgroundRefreshService against the same stubs for presses of widgets' buttons: each reaches the app once, in its running process or one started for it.
+func TestWidgetPressRuntime(t *testing.T) {
+	runBackgroundCheck(t, "WidgetPressCheck")
+}
+
 func runBackgroundCheck(t *testing.T, check string) {
 	t.Helper()
 	testhost.RequireSource(t)

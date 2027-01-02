@@ -1,6 +1,8 @@
 package miniprogram
 
 import (
+	"math"
+
 	"github.com/nsgo-dev/nsgo/internal/driver"
 	"github.com/nsgo-dev/nsgo/internal/platform/textselect"
 	"github.com/nsgo-dev/nsgo/internal/platform/webstyle"
@@ -50,16 +52,34 @@ func (m *mounter) selectionAreaAt(v *view, p driver.Point) *view {
 	return area
 }
 
+// selectionPlane returns the plane view v draws its texts in.
+func (m *mounter) selectionPlane(v *view) *textselect.Plane {
+	inf := driver.Points(math.Inf(1))
+	return &textselect.Plane{
+		Origin: m.origin(v),
+		Into: func(p driver.Point) driver.Point {
+			if q, ok := m.surfacePoint(v, p); ok {
+				return q
+			}
+			return driver.Point{X: inf, Y: inf}
+		},
+		Out: func(p driver.Point) driver.Point {
+			return m.outOfView(v, p)
+		},
+	}
+}
+
 // listSelection populates sl.Texts with the selectable text views inside its
-// area in document order, with their content boxes in page coordinates.
+// area in document order, with their content boxes where layout puts them on
+// the page and the planes they are drawn in.
 func (m *mounter) listSelection(sl *textselect.Selection) {
 	area := m.view(sl.Area)
 	sl.Texts = sl.Texts[:0]
 	if area == nil {
 		return
 	}
-	var walk func(v *view)
-	walk = func(v *view) {
+	var walk func(v *view, plane *textselect.Plane)
+	walk = func(v *view, plane *textselect.Plane) {
 		if v == nil || v.viewStyle().Hidden {
 			return
 		}
@@ -83,6 +103,7 @@ func (m *mounter) listSelection(sl *textselect.Selection) {
 					Box:       box,
 					Layout:    v.layout,
 					Continues: v.viewProps().ContinuesText,
+					Plane:     plane,
 				})
 			}
 			return
@@ -91,10 +112,24 @@ func (m *mounter) listSelection(sl *textselect.Selection) {
 			if c.kind == driver.KindModal {
 				continue
 			}
-			walk(c)
+			in := plane
+			if m.drawnAway(c) {
+				in = m.selectionPlane(c)
+			}
+			walk(c, in)
 		}
 	}
-	walk(area)
+	var plane *textselect.Plane
+	for v := area; v != nil; v = v.parent {
+		if m.drawnAway(v) {
+			plane = m.selectionPlane(area)
+			break
+		}
+		if v.kind == driver.KindModal {
+			break
+		}
+	}
+	walk(area, plane)
 }
 
 // selectLongPress begins word selection at page point p inside an enclosing
@@ -113,7 +148,7 @@ func (m *mounter) selectLongPress(v *view, p driver.Point) bool {
 	}
 	sl := m.selecting
 	m.listSelection(sl)
-	if !sl.Model.SelectWordAt(sl, p) {
+	if !sl.SelectWordAt(p) {
 		m.clearSelection()
 		return true
 	}
@@ -130,7 +165,7 @@ func (m *mounter) selectDrag(p driver.Point) {
 		return
 	}
 	m.listSelection(sl)
-	sl.Model.Drag(sl, p)
+	sl.Follow(p)
 	m.showSelection()
 	m.flush()
 }
@@ -149,13 +184,16 @@ func (m *mounter) selectionHandle(areaID driver.NodeID, handle int, phase driver
 	switch phase {
 	case driver.GestureBegan:
 		m.listSelection(sl)
-		cx, top, height, ok := m.selectionCaret(sl, h)
+		caret, ok := m.selectionCaretBounds(sl, h)
 		if !ok {
 			return
 		}
 		m.selHandle = h
 		m.selHandleActive = true
-		m.selGrab = driver.Point{X: page.X - cx, Y: page.Y - (top + height/2)}
+		m.selGrab = driver.Point{
+			X: page.X - (caret.Origin.X + caret.Size.Width/2),
+			Y: page.Y - (caret.Origin.Y + caret.Size.Height/2),
+		}
 	case driver.GestureChanged:
 		if !m.selHandleActive {
 			return
@@ -163,7 +201,7 @@ func (m *mounter) selectionHandle(areaID driver.NodeID, handle int, phase driver
 		m.listSelection(sl)
 		s0, e0, _ := sl.Model.Bounds()
 		target := driver.Point{X: page.X - m.selGrab.X, Y: page.Y - m.selGrab.Y}
-		sl.Model.MoveHandle(sl, m.selHandle, target)
+		sl.MoveHandle(m.selHandle, target)
 		if s1, e1, ok := sl.Model.Bounds(); ok {
 			swapped := m.selHandle == driver.HandleStart && s1 == e0 && e1 != e0 ||
 				m.selHandle == driver.HandleEnd && e1 == s0 && s1 != s0
@@ -178,23 +216,59 @@ func (m *mounter) selectionHandle(areaID driver.NodeID, handle int, phase driver
 	}
 }
 
-// selectionCaret returns the caret position (x, top, height) in page
-// coordinates for the start or end of sl's selection.
-func (m *mounter) selectionCaret(sl *textselect.Selection, h driver.SelectionHandle) (x, top, height driver.Points, ok bool) {
+// selectionCaretLocal returns the text and content-box caret rectangle for the
+// start or end of sl's selection.
+func selectionCaretLocal(sl *textselect.Selection, h driver.SelectionHandle) (textselect.Text, driver.Bounds, bool) {
 	start, end, ok := sl.Model.Bounds()
-	if !ok || start.Text >= len(sl.Texts) || end.Text >= len(sl.Texts) {
-		return 0, 0, 0, false
+	if !ok || start.Text < 0 || start.Text >= len(sl.Texts) || end.Text < 0 || end.Text >= len(sl.Texts) {
+		return textselect.Text{}, driver.Bounds{}, false
 	}
 	pos := start
 	if h == driver.HandleEnd {
 		pos = end
 	}
 	t := sl.Texts[pos.Text]
+	if t.Layout == nil {
+		return textselect.Text{}, driver.Bounds{}, false
+	}
 	r, ok := t.Layout.CaretRect(driver.Caret{Offset: pos.Offset, Affinity: driver.Upstream * driver.Affinity(h)})
 	if !ok {
-		return 0, 0, 0, false
+		return textselect.Text{}, driver.Bounds{}, false
 	}
-	return t.Box.Origin.X + r.Origin.X, t.Box.Origin.Y + r.Origin.Y, r.Size.Height, true
+	return t, r, true
+}
+
+// selectionCaretSegment maps the top and bottom of handle h's caret into
+// stop's viewport, or into page coordinates when stop is nil.
+func (m *mounter) selectionCaretSegment(sl *textselect.Selection, stop *view, h driver.SelectionHandle) (top, bot driver.Point, ok bool) {
+	t, r, ok := selectionCaretLocal(sl, h)
+	if !ok {
+		return driver.Point{}, driver.Point{}, false
+	}
+	v := m.view(t.ID)
+	if v == nil || v.text == nil {
+		return driver.Point{}, driver.Point{}, false
+	}
+	ox, oy := v.text.Content.Origin.X, v.text.Content.Origin.Y
+	top, ok0 := m.outOfViewTo(v, stop, driver.Point{X: ox + r.Origin.X, Y: oy + r.Origin.Y})
+	bot, ok1 := m.outOfViewTo(v, stop, driver.Point{X: ox + r.Origin.X, Y: oy + r.Origin.Y + r.Size.Height})
+	if !ok0 || !ok1 {
+		return driver.Point{}, driver.Point{}, false
+	}
+	if r.Size.Height > 0 && math.Hypot(float64(bot.X-top.X), float64(bot.Y-top.Y)) <= 1e-6 {
+		return driver.Point{}, driver.Point{}, false
+	}
+	return top, bot, true
+}
+
+// selectionCaretBounds returns the page-coordinate bounding box of handle h's
+// caret as drawn.
+func (m *mounter) selectionCaretBounds(sl *textselect.Selection, h driver.SelectionHandle) (driver.Bounds, bool) {
+	top, bot, ok := m.selectionCaretSegment(sl, nil, h)
+	if !ok {
+		return driver.Bounds{}, false
+	}
+	return driver.PointBounds([4]driver.Point{top, top, bot, bot})
 }
 
 // selectionContains reports whether page point p lies inside any highlighted
@@ -207,7 +281,15 @@ func (m *mounter) selectionContains(p driver.Point) bool {
 	m.listSelection(sl)
 	for _, r := range sl.Model.Ranges(sl) {
 		t := sl.Texts[r.Text]
-		local := driver.Point{X: p.X - t.Box.Origin.X, Y: p.Y - t.Box.Origin.Y}
+		v := m.view(t.ID)
+		if v == nil || v.text == nil {
+			continue
+		}
+		vp, ok := m.surfacePoint(v, p)
+		if !ok {
+			continue
+		}
+		local := driver.Point{X: vp.X - v.text.Content.Origin.X, Y: vp.Y - v.text.Content.Origin.Y}
 		for _, box := range t.Layout.RangeRects(r.Start, r.End, nil) {
 			if local.X >= box.Origin.X && local.X <= box.Origin.X+box.Size.Width &&
 				local.Y >= box.Origin.Y && local.Y <= box.Origin.Y+box.Size.Height {
@@ -315,8 +397,8 @@ func (m *mounter) sendHandles() {
 	if area == nil {
 		return
 	}
-	sx, sy, sh, ok0 := m.selectionCaret(sl, driver.HandleStart)
-	ex, ey, eh, ok1 := m.selectionCaret(sl, driver.HandleEnd)
+	sTop, sBot, ok0 := m.selectionCaretSegment(sl, area, driver.HandleStart)
+	eTop, eBot, ok1 := m.selectionCaretSegment(sl, area, driver.HandleEnd)
 	if !ok0 || !ok1 {
 		if area.selSH != "" {
 			area.selSH = ""
@@ -324,23 +406,31 @@ func (m *mounter) sendHandles() {
 		}
 		return
 	}
-	ao := m.origin(area)
 	ab := area.border()
-	ox, oy := ao.X+ab.Left, ao.Y+ab.Top
 	handleColor := m.selectionHandleColor(sl)
 	var obj object
 	obj.str("c", webstyle.Color(handleColor))
-	tuple := func(x, y, h driver.Points) []byte {
+	tuple := func(top, bot driver.Point) []byte {
+		dx := float64(bot.X - top.X)
+		dy := float64(bot.Y - top.Y)
+		h := math.Hypot(dx, dy)
+		x := float64(top.X+bot.X)/2 - float64(ab.Left)
+		y := float64(top.Y+bot.Y)/2 - h/2 - float64(ab.Top)
+		deg := math.Atan2(-dx, dy) * 180 / math.Pi
 		b := []byte{'['}
-		b = appendNum(b, float64(x-ox))
+		b = appendNum(b, x)
 		b = append(b, ',')
-		b = appendNum(b, float64(y-oy))
+		b = appendNum(b, y)
 		b = append(b, ',')
-		b = appendNum(b, float64(h))
+		b = appendNum(b, h)
+		if math.Abs(deg) >= 0.005 {
+			b = append(b, ',')
+			b = appendNum(b, deg)
+		}
 		return append(b, ']')
 	}
-	obj.raw("s", tuple(sx, sy, sh))
-	obj.raw("e", tuple(ex, ey, eh))
+	obj.raw("s", tuple(sTop, sBot))
+	obj.raw("e", tuple(eTop, eBot))
 	raw := obj.bytes()
 	m.selArea = area
 	if s := string(raw); s != area.selSH {

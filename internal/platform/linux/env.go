@@ -350,6 +350,7 @@ func (w *window) buildEnvironment(lazy bool) driver.Environment {
 		// Frontmost app tracking requires EWMH _NET_ACTIVE_WINDOW on native X11 or zwlr_foreign_toplevel_manager_v1 v2+ on Wayland.
 		CanReadFrontmostApp: followed,
 		CanReadIdleTime:     canReadIdleTime(),
+		CanWatchIdle:        canWatchIdle(),
 		CanWatchPointer:     canWatchPointer(),
 		CanStartDrag:        w.surface != 0,
 		CustomCursor:        true,
@@ -775,7 +776,7 @@ func activityCallback(object, pspec, data uintptr) {
 			if !rootActive {
 				w.releaseKeys()
 				w.aux.Cancel()
-				if !hasActiveValueDrag() {
+				if !w.draggingOut() {
 					w.releaseMouseButtons()
 					w.cancelPan()
 				}
@@ -787,16 +788,22 @@ func activityCallback(object, pspec, data uintptr) {
 				w.selectingActive = true
 			}
 			if w.kind == driver.SurfacePanel && w.hideOnBlur && w.visible && w.focused && !active {
-				w.visible = false
-				gtkWidgetSetVisible(w.win, 0)
-				if w.engine != nil {
-					w.engine.Dispatch(driver.Event{Kind: driver.EventWindowHidden})
-				}
+				w.hideBlurredPanel()
 			}
 			w.updateEnvironment()
 		}
 		return true
 	})
+}
+
+// hideBlurredPanel hides a HideOnBlur panel that lost the focus and tells the app.
+func (w *window) hideBlurredPanel() {
+	w.cancelPanelFrame()
+	w.visible = false
+	gtkWidgetSetVisible(w.win, 0)
+	if w.engine != nil {
+		w.engine.Dispatch(driver.Event{Kind: driver.EventWindowHidden})
+	}
 }
 
 // updateEnvironment reads the environment again and reports it when it
@@ -815,8 +822,12 @@ func (w *window) updateEnvironment() {
 	selectionLookChanged := env.AccentColor != w.env.AccentColor || env.Dark != w.env.Dark
 	darkChanged := env.Dark != w.env.Dark
 	pixelRatioChanged := env.PixelRatio != w.env.PixelRatio
+	lifecycleChanged := env.Lifecycle != w.env.Lifecycle
 	wasReduced := w.motionReduced()
 	w.env = env
+	if lifecycleChanged {
+		w.followCursorPlay()
+	}
 	if pixelRatioChanged {
 		w.invalidateBlurCacheForScale()
 	}
@@ -943,6 +954,7 @@ func windowStateCallback(window, pspec, data uintptr) {
 		w.chrome.fullScreenRequest = nil
 		w.syncMenuBar()
 	}
+	w.placePending()
 	if w.win != 0 && gtkWidgetGetVisible(w.win) == 0 {
 		if w.visible && w.parentVisible() {
 			w.visible = false

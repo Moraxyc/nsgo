@@ -25,7 +25,7 @@ func TestWorkflowRunPatternsMatchTestsTheyBuild(t *testing.T) {
 	t.Parallel()
 	tests := map[string][]string{}
 	checked := 0
-	for _, workflowFile := range []string{"test.yml", "cache.yml"} {
+	for _, workflowFile := range []string{"test.yml", "apple-tests.yml", "cache.yml"} {
 		data, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", workflowFile))
 		if err != nil {
 			t.Fatal(err)
@@ -86,7 +86,7 @@ func TestWorkflowRunPatternsMatchTestsTheyBuild(t *testing.T) {
 		}
 	}
 	if checked == 0 {
-		t.Fatal("found no host nsgo test -run step in test.yml or cache.yml")
+		t.Fatal("found no host nsgo test -run step in test.yml, apple-tests.yml or cache.yml")
 	}
 }
 

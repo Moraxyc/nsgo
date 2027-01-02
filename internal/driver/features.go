@@ -233,6 +233,11 @@ type AppleSignInEnabler interface {
 	EnableAppleSignIn()
 }
 
+// GoogleSignInEnabler is implemented by backends whose Google ID sign-in handling (ItemSignInWithGoogle) links on demand.
+type GoogleSignInEnabler interface {
+	EnableGoogleSignIn()
+}
+
 // CaptureEnabler is implemented by backends whose view/window screenshot capture (ItemCapture) links on demand.
 type CaptureEnabler interface {
 	EnableCapture()

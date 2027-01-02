@@ -597,7 +597,14 @@ class CanvasNode extends View {
 
     /** Replays a static drawing, also used by the tab bar's SVG icons. */
     static void play(Canvas canvas, float width, float height, byte[] ops) {
-        new Player(null).play(canvas, width, height, 1f, 1f, null, Collections.emptyMap(), ByteBuffer.wrap(ops));
+        play(canvas, width, height, ops, 0);
+    }
+
+    /** Replays a static drawing whose zero colors stand for color, as a widget's symbols do. */
+    static void play(Canvas canvas, float width, float height, byte[] ops, int color) {
+        Player player = new Player(null);
+        player.current = color;
+        player.play(canvas, width, height, 1f, 1f, null, Collections.emptyMap(), ByteBuffer.wrap(ops));
     }
 
     // Assistive technology sees the parts as virtual views.
@@ -990,6 +997,8 @@ class CanvasNode extends View {
             Path path;
         }
 
+        /** What a zero color stands for: none, but in a drawing played in a color. */
+        int current;
         private Canvas canvas;
         private float width, height;
         private float scaleX = 1f, scaleY = 1f;
@@ -1250,11 +1259,11 @@ class CanvasNode extends View {
                         canvas.clipPath(path);
                         break;
                     case Protocol.DRAW_FILL_COLOR:
-                        state.fill = Text.argb(b.getInt());
+                        state.fill = color(b.getInt());
                         state.fillGradient = null;
                         break;
                     case Protocol.DRAW_STROKE_COLOR:
-                        state.stroke = Text.argb(b.getInt());
+                        state.stroke = color(b.getInt());
                         state.strokeGradient = null;
                         break;
                     case Protocol.DRAW_FILL_GRADIENT: {
@@ -1339,6 +1348,8 @@ class CanvasNode extends View {
                 }
             }
         }
+
+        private int color(int rgba) { return rgba == 0 ? current : Text.argb(rgba); }
 
         private static Matrix matrix(ByteBuffer b) {
             float a = b.getFloat(), bb = b.getFloat(), c = b.getFloat(), d = b.getFloat();

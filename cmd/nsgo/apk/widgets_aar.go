@@ -35,7 +35,7 @@ func AARWidgets(widgets []Widget) LibraryWidgets {
 		return out
 	}
 	var receivers strings.Builder
-	symbols := map[string][]string{"layout": {"nsgo_widget", "nsgo_widget_timer"}}
+	symbols := map[string][]string{"layout": {"nsgo_widget"}}
 	for i, w := range widgets {
 		name := widgetResourceName(i)
 		component := widgetComponent(w.Kind)
@@ -80,8 +80,11 @@ func AARWidgets(widgets []Widget) LibraryWidgets {
 	// The runtime finds the layouts by name, which a host's resource shrinker does not see as a use, so a keep file names them.
 	out.Resources = append(out.Resources,
 		File{Name: "res/layout/nsgo_widget.xml", Data: []byte(widgetLayoutSource)},
-		File{Name: "res/layout/nsgo_widget_timer.xml", Data: []byte(widgetTimerLayoutSource)},
 		File{Name: "res/raw/nsgo_widgets_keep.xml", Data: []byte(widgetKeepSource)})
+	for _, t := range widgetTimers() {
+		out.Resources = append(out.Resources, File{Name: "res/layout/" + t.name + ".xml", Data: []byte(t.layoutSource())})
+		symbols["layout"] = append(symbols["layout"], t.name)
+	}
 	symbols["raw"] = []string{"nsgo_widgets_keep"}
 	// Strings go in values/ and a b+ qualified directory per language, as aapt2 names the configurations an APK's table holds.
 	files := map[string]*strings.Builder{}
@@ -118,11 +121,11 @@ func AARWidgets(widgets []Widget) LibraryWidgets {
 	return out
 }
 
-// The source forms of widgetLayout and widgetTimerLayout, and the shrinker's keep file for both.
+// The source form of widgetLayout, and the shrinker's keep file for it and the timers'.
 const (
 	widgetKeepSource = `<?xml version="1.0" encoding="utf-8"?>
 <resources xmlns:tools="http://schemas.android.com/tools"
-    tools:keep="@layout/nsgo_widget,@layout/nsgo_widget_timer" />
+    tools:keep="@layout/nsgo_widget,@layout/nsgo_widget_timer*" />
 `
 	widgetLayoutSource = `<?xml version="1.0" encoding="utf-8"?>
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
@@ -140,23 +143,29 @@ const (
         android:layout_height="match_parent" />
 </FrameLayout>
 `
-	widgetTimerLayoutSource = `<?xml version="1.0" encoding="utf-8"?>
-<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+)
+
+// layoutSource is the source form of layout.
+func (t widgetTimer) layoutSource() string {
+	style := ""
+	if t.italic {
+		style = "\n        android:textStyle=\"italic\""
+	}
+	return fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@android:id/content"
     android:layout_width="match_parent"
     android:layout_height="match_parent">
     <Chronometer
         android:id="@android:id/text1"
-        android:layout_width="match_parent"
+        android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:includeFontPadding="false" />
-    <FrameLayout
-        android:id="@android:id/empty"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent" />
-</FrameLayout>
-`
-)
+        android:includeFontPadding="false"
+        android:fontFamily="%s"
+        android:textFontWeight="%d"%s />
+</LinearLayout>
+`, t.family, t.weight, style)
+}
 
 var xmlAttr = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;", "'", "&apos;")
 
