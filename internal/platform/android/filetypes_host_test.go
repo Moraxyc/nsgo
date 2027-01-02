@@ -40,8 +40,8 @@ func TestPickersSendLimits(t *testing.T) {
 		if !bytes.Contains(sent(driver.NewPickFilesItem(7, &driver.FilesRequest{Limit: limit})), word(want)) {
 			t.Errorf("a file pick of %d does not send %d", limit, want)
 		}
-		if !bytes.Contains(sent(driver.NewPickMediaItem(7, &driver.MediaRequest{Limit: limit})), word(want)) {
-			t.Errorf("a media pick of %d does not send %d", limit, want)
+		if !bytes.Contains(sent(driver.NewPickMediaItem(7, &driver.MediaRequest{Limit: limit})), word(want|pickFilesMedia)) {
+			t.Errorf("a media pick of %d does not send %#x", limit, want|pickFilesMedia)
 		}
 		if !bytes.Contains(sent(driver.MountItem{Kind: driver.ItemPickDirectories, Count: 7, Payload: &driver.DirectoriesRequest{Limit: limit}}), word(1)) {
 			t.Errorf("a folder pick of %d sends flags it did not ask for", limit)

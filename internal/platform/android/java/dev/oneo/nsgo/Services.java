@@ -566,8 +566,9 @@ final class Services {
     static boolean startMedia(Activity activity, int limit, String[] types) {
         if (!hasPhotoPicker()) return startFiles(activity, limit, types);
         Intent intent = new Intent(MediaStore.ACTION_PICK_IMAGES);
-        // It takes one type, and offers photos and videos without any.
-        if (types.length == 1) intent.setType(types[0]);
+        // It takes one type. An explicit wildcard keeps both photos and
+        // videos available when the request asks for both.
+        intent.setType(types.length == 1 ? types[0] : "*/*");
         if (limit > 1) {
             intent.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, Math.min(limit, MediaStore.getPickImagesMaxLimit()));
             intent.putExtra(MediaStore.EXTRA_PICK_IMAGES_IN_ORDER, true);
