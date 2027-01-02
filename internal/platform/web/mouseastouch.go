@@ -55,10 +55,11 @@ func (s *surface) listenMouseTouch(ls *listeners) {
 
 // mouseTouch follows pointer event e of the mouse's touch.
 func (s *surface) mouseTouch(e js.Value) {
-	if !isMouseTouch(e) {
+	id := e.Get("pointerId").Int()
+	// A drag begun as a touch ends as one, though the mouse became a mouse again meanwhile.
+	if held := s.mouseDrag != nil && s.mouseDrag.pointer == id; !held && !isMouseTouch(e) {
 		return
 	}
-	id := e.Get("pointerId").Int()
 	x, y := e.Get("clientX").Float(), e.Get("clientY").Float()
 	switch e.Get("type").String() {
 	case "pointerdown":

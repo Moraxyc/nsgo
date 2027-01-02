@@ -2116,6 +2116,7 @@ func (w *window) apply(b *driver.MountBatch) {
 			continue
 		case driver.ItemMouseAsTouch:
 			setMouseAsTouch(it.On)
+			continue
 		case driver.ItemWatchIdle:
 			w.setIdleWatch(it.Count, it.On, it.Time)
 			continue
