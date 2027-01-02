@@ -39,7 +39,7 @@ var unsupportedItems = map[string]string{
 		ItemSetLaunchAtLogin ItemOpenSurface ItemQuit ItemTray ItemTrayMenu
 		ItemWindow ItemHotKeys ItemQuitResponse ItemDockMenu ItemRecentFile
 		ItemQuickLook ItemCursorPoint ItemIdleTime ItemWatchIdle ItemPointerLock ItemWatchPointer
-		ItemStartDrag ItemCancelDrag`,
+		ItemStartDrag ItemCancelDrag ItemMouseAsTouch`,
 	"Apple only":         `ItemAppleCredentialState ItemSignInWithApple ItemAppClipOverlay ItemViewMenu`,
 	"Android wire only":  `ItemSaveFilePreflight ItemSavePhoto ItemSaveVideo`,
 	"mini programs only": `ItemMiniProgramSignIn`,
