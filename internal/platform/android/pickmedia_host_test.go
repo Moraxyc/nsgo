@@ -25,7 +25,9 @@ func TestEncodePickMediaAsksForThePhotoPicker(t *testing.T) {
 		{"photos and videos", media(driver.MediaAll), 20 | pickFilesMedia, []string{"image/*", "video/*"}},
 		{"photos", media(driver.MediaImages), 20 | pickFilesMedia, []string{"image/*"}},
 		{"videos", media(driver.MediaVideos), 20 | pickFilesMedia, []string{"video/*"}},
+		{"unlimited media", driver.NewPickMediaItem(9, &driver.MediaRequest{Kind: driver.MediaAll}), (pickFilesMedia - 1) | pickFilesMedia, []string{"image/*", "video/*"}},
 		{"files", driver.NewPickFilesItem(9, &driver.FilesRequest{Limit: 20, Types: []string{"image/*"}}), 20, []string{"image/*"}},
+		{"unlimited files", driver.NewPickFilesItem(9, &driver.FilesRequest{Types: []string{"application/pdf"}}), pickFilesMedia - 1, []string{"application/pdf", ".pdf"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var w writer
