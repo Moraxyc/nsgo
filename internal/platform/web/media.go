@@ -639,7 +639,7 @@ func (s *surface) configureNative(v *view, c *driver.NativeConfig) {
 
 func (s *surface) listenFiles(ls *listeners) {
 	over := func(e js.Value) {
-		if !hasFiles(e) {
+		if !s.carriesFiles(e) {
 			return
 		}
 		v := s.dropView(e.Get("target"))
@@ -662,12 +662,15 @@ func (s *surface) listenFiles(ls *listeners) {
 	ls.on(s.host, "drop", func(e js.Value) {
 		v := s.dropView(e.Get("target"))
 		s.drag = nil
-		if v == nil || !hasFiles(e) {
+		if v == nil || !s.carriesFiles(e) {
 			return
 		}
 		e.Call("preventDefault")
 		files := e.Get("dataTransfer").Get("files")
 		var uris []string
+		if s.fileDrag != nil {
+			uris = append(uris, s.fileDrag.blobs...)
+		}
 		for i := range files.Length() {
 			uris = append(uris, droppedURL(files.Index(i)))
 		}
@@ -687,7 +690,11 @@ func (s *surface) listenViewDrags(ls *listeners) {
 	ls.on(s.host, "dragstart", func(e js.Value) {
 		for el := e.Get("target"); el.Truthy() && !el.Equal(s.host); el = el.Get("parentElement") {
 			v := s.viewOf(el)
-			if v == nil || !v.events.Has(driver.EventViewDrag) || v.disabled {
+			if v == nil || v.disabled {
+				continue
+			}
+			value, files := v.events.Has(driver.EventViewDrag), v.dragsFiles()
+			if !value && !files {
 				continue
 			}
 			dt := e.Get("dataTransfer")
@@ -695,8 +702,15 @@ func (s *surface) listenViewDrags(ls *listeners) {
 				return
 			}
 			dt.Call("clearData")
+			if files {
+				s.beginFileDrag(v, dt)
+				dt.Set("effectAllowed", "copy")
+			}
+			if !value {
+				return
+			}
 			dt.Call("setData", "application/x-nsgo-view", "1")
-			dt.Set("effectAllowed", "move")
+			dt.Set("effectAllowed", map[bool]string{false: "move", true: "copyMove"}[files])
 			blank := s.doc.Call("createElement", "canvas")
 			blank.Set("width", 1)
 			blank.Set("height", 1)
@@ -705,7 +719,8 @@ func (s *surface) listenViewDrags(ls *listeners) {
 			report(e, driver.GestureBegan)
 			return
 		}
-		if s.followsDrag(e.Get("target")) {
+		// A disabled view's element stays draggable.
+		if v := s.viewOf(e.Get("target")); v != nil && v.draggable() || s.followsDrag(e.Get("target")) {
 			e.Call("preventDefault")
 		}
 	})
@@ -734,6 +749,9 @@ func (s *surface) listenViewDrags(ls *listeners) {
 		source = nil
 	})
 	ls.on(s.host, "dragend", func(e js.Value) {
+		if s.fileDrag != nil {
+			s.endFileDrag(e.Get("dataTransfer").Get("dropEffect").String())
+		}
 		if source != nil {
 			report(e, driver.GestureCancelled)
 			source = nil

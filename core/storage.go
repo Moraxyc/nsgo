@@ -141,9 +141,11 @@ type Store struct {
 	// backend works, as mu is.
 	stale struct {
 		sync.Mutex
+		active  bool
 		all     bool
 		keys    []string
 		running bool
+		done    chan struct{}
 	}
 }
 
@@ -190,12 +192,14 @@ func (s *Store) load() {
 		_, unwatchable := s.backend.(interface{ Unwatch() })
 		if !unwatchable || len(s.watchers) > 0 {
 			s.watching = true
+			s.startRefresh()
 			b.Watch(s.changedElsewhere)
 		}
 	}
 	entries, err := s.backend.Load()
 	if err != nil {
 		s.loadErr = err
+		s.stopRefresh()
 		if s.watching {
 			if u, ok := s.backend.(interface{ Unwatch() }); ok {
 				s.watching = false
@@ -212,26 +216,55 @@ func (s *Store) load() {
 	}
 }
 
+// startRefresh allows changedElsewhere reports to schedule refresh work.
+// The caller holds mu.
+func (s *Store) startRefresh() {
+	s.stale.Lock()
+	s.stale.active = true
+	s.stale.Unlock()
+}
+
+// stopRefresh suppresses further changedElsewhere reports, drops any queued
+// refresh work, and returns a channel closed when an already-running refresh
+// goroutine exits (or nil if none is running). The caller holds mu and must
+// release it before waiting on the returned channel.
+func (s *Store) stopRefresh() chan struct{} {
+	s.stale.Lock()
+	s.stale.active = false
+	s.stale.all = false
+	s.stale.keys = nil
+	done := s.stale.done
+	s.stale.Unlock()
+	return done
+}
+
 // changedElsewhere notes keys, or every key when there are none, for refresh.
 func (s *Store) changedElsewhere(keys ...string) {
 	s.stale.Lock()
 	defer s.stale.Unlock()
+	if !s.stale.active {
+		return
+	}
 	s.stale.all = s.stale.all || len(keys) == 0
 	s.stale.keys = append(s.stale.keys, keys...)
 	if !s.stale.running {
+		done := make(chan struct{})
 		s.stale.running = true
-		go s.refresh()
+		s.stale.done = done
+		go s.refresh(done)
 	}
 }
 
 // refresh reads again what changedElsewhere noted until nothing is left.
-func (s *Store) refresh() {
+func (s *Store) refresh(done chan struct{}) {
+	defer close(done)
 	for {
 		s.stale.Lock()
 		all, keys := s.stale.all, s.stale.keys
 		s.stale.all, s.stale.keys = false, nil
-		if !all && len(keys) == 0 {
+		if !s.stale.active || (!all && len(keys) == 0) {
 			s.stale.running = false
+			s.stale.done = nil
 			s.stale.Unlock()
 			return
 		}
@@ -248,7 +281,7 @@ func (s *Store) refresh() {
 func (s *Store) reread(all bool, keys []string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.loadErr != nil {
+	if s.loadErr != nil || !s.watching {
 		return nil
 	}
 	b := s.backend.(StorageBackendWithChanges)
@@ -481,6 +514,7 @@ func (s *Store) watch(w *storageWatch) {
 	if len(s.watchers) == 1 && s.entries != nil && s.loadErr == nil && !s.watching {
 		if b, ok := s.backend.(StorageBackendWithChanges); ok {
 			s.watching = true
+			s.startRefresh()
 			b.Watch(s.changedElsewhere)
 			s.changedElsewhere()
 		}
@@ -489,13 +523,23 @@ func (s *Store) watch(w *storageWatch) {
 
 func (s *Store) unwatch(w *storageWatch) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.watchers = slices.DeleteFunc(s.watchers, func(x *storageWatch) bool { return x == w })
-	if len(s.watchers) == 0 && s.watching {
-		if u, ok := s.backend.(interface{ Unwatch() }); ok {
-			s.watching = false
-			u.Unwatch()
+	var wait chan struct{}
+	if len(s.watchers) == 0 {
+		if s.watching {
+			if u, ok := s.backend.(interface{ Unwatch() }); ok {
+				s.watching = false
+				wait = s.stopRefresh()
+				u.Unwatch()
+			}
 		}
+		if wait == nil && (!s.watching || s.loadErr != nil) {
+			wait = s.stopRefresh()
+		}
+	}
+	s.mu.Unlock()
+	if wait != nil {
+		<-wait
 	}
 }
 

@@ -89,7 +89,7 @@ func testOnly() {
 	}
 	want := []string{
 		"main.go:core.WebView (webview): unsupported on tvos, watchos; partial on web",
-		"main.go:base.MenuButton (desktop_windows_and_menus): unsupported on tvos, watchos",
+		"main.go:base.MenuButton (desktop_windows_and_menus): unsupported on watchos; partial on tvos",
 		"main.go:ui.ShortcutInput (gestures_and_input): unsupported on watchos; partial on tvos",
 		"main.go:desktop.OpenWindow (desktop_windows_and_menus): unsupported on tvos, watchos, web",
 		"main.go:mobile.SavePhoto (files_clipboard_and_drag): unsupported on macos, tvos, watchos, web",

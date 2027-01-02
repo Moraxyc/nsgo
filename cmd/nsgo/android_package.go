@@ -43,7 +43,7 @@ func packageAndroid(ctx context.Context, p *project, from, arch, exe, out string
 		return "", err
 	}
 	warnAndroidRuntimeDrift(ctx, p)
-	files, err := androidRuntimeFiles(p)
+	files, err := androidRuntimeFiles(ctx, p)
 	if err != nil {
 		return "", err
 	}

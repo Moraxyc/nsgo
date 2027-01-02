@@ -11,7 +11,7 @@ order: 55
 nsgo dev
 ```
 
-`dev` compile et ouvre l'application, puis la recompile et la relance à chaque enregistrement. Pendant une session, la fenêtre garde sa place et les piles de navigation gardent leurs pages ; `core.DevKeep` garde d'autres états entre les relances.
+`dev` compile et ouvre l'application, puis la recompile et la relance à chaque enregistrement. Pendant une session, la fenêtre garde sa taille, son plein écran et, sauf sous Wayland, sa place, et les piles de navigation gardent leurs pages ; `core.DevKeep` garde d'autres états entre les relances.
 
 Lancez-la ailleurs avec `-target`, et choisissez un appareil avec `-device` :
 

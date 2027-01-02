@@ -699,8 +699,8 @@ const (
 	PickCurrent    = driver.PickCurrent
 )
 
-// MaxPicked is the most images, files or folders one PickImages,
-// PickFiles or PickDirectories answers with.
+// MaxPicked is the most images PickImages answers with when
+// PickOptions.Limit is 0. The other pickers have no limit of their own.
 const MaxPicked = driver.MaxPicked
 
 // MaxClipboardImage is the most bytes of a PNG ReadClipboardImage gives.

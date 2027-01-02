@@ -105,7 +105,11 @@ type Sidebar struct {
 	SectionsFunc func() []SidebarSection
 	Selected     func() string
 	OnSelect     func(id string)
-	TestID       string
+	// Label names the sidebar for assistive technology; LabelFunc replaces
+	// Label and follows the signals it reads.
+	Label     string
+	LabelFunc func() string
+	TestID    string
 	// RowStyle merges over each item's row, as List's does. Its Selected restyles the chosen row, whose text takes a FontWeight or a Color set there, and its Hover gives rows a look under the pointer, which they have none of by default. Hover merges over Selected and AriaSelected over both, so a fill the chosen row keeps under the pointer goes in AriaSelected.
 	RowStyle core.Style
 }
@@ -476,9 +480,10 @@ func (s Sidebar) Render(cx *core.Scope) core.Node {
 		})
 		return nil
 	}}
+	label, labelFunc := textPair(s.Label, s.LabelFunc)
 	return core.Scroll{Ref: scroll, TestID: s.TestID, Style: FillRest, OnScroll: func(e core.ScrollEvent) { offset = e.Offset.Y },
 		// The press that takes the keys makes the list pressable, which platforms would expose as one button holding every row: it is a group of the rows' buttons.
-		Children: []core.Node{core.View{Ref: content, Role: core.RoleGroup, OnPress: func(core.PressEvent) { take() },
+		Children: []core.Node{core.View{Ref: content, Role: core.RoleGroup, Label: label, LabelFunc: labelFunc, OnPress: func(core.PressEvent) { take() },
 			OnFocus: func() { focused.Set(true); take() }, OnBlur: func() { focused.Set(false); taking.Set(0) },
 			Style: core.Style{Padding: core.Edges{Right: 10, Bottom: 12, Left: 10}, Gap: 10}, Children: []core.Node{body, bindings}}}}
 }

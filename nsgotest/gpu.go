@@ -27,6 +27,11 @@ func NoGPUCompute() Option {
 	return func(a *App) { a.noGPUCompute = true }
 }
 
+// GPUSDRWhiteScale sets what gpu.Device.SurfaceSDRWhiteScale returns on GPU views in gpu.ColorSpaceExtendedLinearSRGB in headless tests, such as 2.5 for a Windows display whose SDR white is 200 nits; it is 1 otherwise. SetGPUSDRWhiteScale changes one view's later. Under nsgo test -target the display's value stays.
+func GPUSDRWhiteScale(scale float32) Option {
+	return func(a *App) { a.gpuSDRWhite = scale }
+}
+
 // GPUFeatures are the features of a headless GPU view's device, which EditGPUFeatures changes. They are gpu.Features, field for field, so either converts to the other. This package never imports gpu, which would tell the nsgo tool that every tested app needs shaders.
 type GPUFeatures struct {
 	ComputeOnly            bool
@@ -143,6 +148,7 @@ type gpuViewState struct {
 	lost       bool
 	overrideW  int
 	overrideH  int
+	sdrWhite   float32 // SetGPUSDRWhiteScale's, 0 for the app's
 	soft       *driver.GPUSoftwareDevice
 	frames     []GPUFrameRecord
 }
@@ -215,6 +221,7 @@ func (a *App) syncGPUViews(configured []*View, resized []*View) {
 					Height:            h,
 					SurfaceFormat:     surfFmt,
 					SurfaceColorSpace: surfCS,
+					SDRWhiteScale:     a.sdrWhiteScale(st),
 					FramesInFlight:    driver.NormalizeFramesInFlight(st.cfg.FramesInFlight),
 					Limits:            a.gpuLimits,
 					Features:          a.gpuFeatures,
@@ -501,6 +508,7 @@ func (a *App) RestoreGPUDevice(selector string) {
 			Height:            h,
 			SurfaceFormat:     surfFmt,
 			SurfaceColorSpace: surfCS,
+			SDRWhiteScale:     a.sdrWhiteScale(st),
 			FramesInFlight:    driver.NormalizeFramesInFlight(st.cfg.FramesInFlight),
 			Limits:            a.gpuLimits,
 			Features:          a.gpuFeatures,
@@ -508,6 +516,33 @@ func (a *App) RestoreGPUDevice(selector string) {
 		},
 	})
 	a.Settle()
+}
+
+// SetGPUSDRWhiteScale simulates a new SDR white on the display of the KindGPU view matching selector, as when the user moves the SDR brightness slider, switches HDR or moves the window to another display, and settles the app. Only views in gpu.ColorSpaceExtendedLinearSRGB have a scale (GPUSDRWhiteScale).
+func (a *App) SetGPUSDRWhiteScale(selector string, scale float32) {
+	a.t.Helper()
+	v := a.Find(selector)
+	st := a.gpuViews[v.ID]
+	if st == nil {
+		a.t.Fatalf("nsgotest: view %q is not an active GPU view", selector)
+	}
+	st.sdrWhite = scale
+	if st.ready && !st.lost {
+		a.post(driver.Event{
+			Kind: driver.EventGPU,
+			ID:   v.ID,
+			Data: &driver.GPUEvent{Kind: driver.GPUEventSDRWhiteScale, Generation: st.generation, SDRWhiteScale: a.sdrWhiteScale(st)},
+		})
+	}
+	a.Settle()
+}
+
+// sdrWhiteScale is the SDR white scale of st's display.
+func (a *App) sdrWhiteScale(st *gpuViewState) float32 {
+	if st.sdrWhite > 0 {
+		return st.sdrWhite
+	}
+	return a.gpuSDRWhite
 }
 
 func resolveTestSurface(cfg driver.GPUViewConfig) (driver.GPUTextureFormat, driver.GPUColorSpace) {

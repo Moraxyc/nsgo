@@ -251,7 +251,7 @@ func Load() error {
 	return load.err
 }
 
-// LibraryPath returns the embedded module identity in a browser, or the libghostty-vt the native terminal loads, the first of: the file $NSGO_GHOSTTY_VT names; the one beside the executable, or in its iOS or Catalyst GhosttyVT.framework or macOS Frameworks; the build the package embeds for the platform, written once into the user's cache (<cache>/nsgo/libghostty-vt/<sha256>/). On Linux this may error (no beside or embedded library) while Load still succeeds through the system libghostty-vt.so.1.
+// LibraryPath returns the embedded module identity in a browser, or the libghostty-vt the native terminal loads, the first of: the file $NSGO_GHOSTTY_VT names; the one beside the executable, or in its iOS or Catalyst GhosttyVT.framework or macOS Frameworks; the build the package embeds for the platform, written once into the user's cache (<cache>/nsgo/libghostty-vt/<sha256>/); or, for a build by the plain go command that embeds none, the one nsgo fetch -download put in $NSGO_DOWNLOADS_DIR or <cache>/nsgo/downloads. On Linux this may error (no beside or embedded library) while Load still succeeds through the system libghostty-vt.so.1.
 func LibraryPath() (string, error) { return library.Find() }
 
 // New makes a terminal running opts.Command, or connected to opts.Conn.

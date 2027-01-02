@@ -13,7 +13,7 @@ import (
 
 // Exercise the software keyboard, rather than delivering EventKey directly: neither UIKit delegate may submit, blur or edit a Return a binding takes.
 func TestSoftwareReturnReachesTheKeymapBeforeEditing(t *testing.T) {
-	if onTV() {
+	if OnTVForTest() {
 		t.Skip("the iPhone and iPad software keyboard")
 	}
 	checkReturnBinding(t, false, core.SubmitBehaviorDefault)
@@ -29,7 +29,7 @@ func TestSoftwareReturnSubmitBinding(t *testing.T) {
 
 func checkReturnBinding(t *testing.T, multiline bool, submit core.SubmitBehavior) {
 	t.Helper()
-	if onTV() {
+	if OnTVForTest() {
 		t.Skip("the iPhone and iPad software keyboard")
 	}
 

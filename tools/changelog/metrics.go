@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nsgo-dev/nsgo/tools/internal/prebuiltrelease"
 )
 
 // Release-quality metrics estimate how many of a release's fixes repaired code written in the same release, so regressions are measured per release rather than guessed: for each fix commit on the first-parent history of base..tip, git blame attributes the pre-existing source lines the fix changed or deleted, at the fix's parent, to the commits that wrote them.
@@ -255,7 +257,7 @@ func metrics(root, base, tip string, w io.Writer) error {
 // ghRegressions counts through gh the issues labeled regression opened in [since, until].
 func ghRegressions(since, until time.Time) (int, error) {
 	const layout = "2006-01-02T15:04:05Z"
-	out, err := ghCLI{}.gh("issue", "list", "-R", runtimeRepo, "--state", "all", "--label", regressionLabel, "--limit", "1000", "--json", "number",
+	out, err := prebuiltrelease.Run("issue", "list", "-R", prebuiltrelease.Repo, "--state", "all", "--label", regressionLabel, "--limit", "1000", "--json", "number",
 		"--search", "created:"+since.UTC().Format(layout)+".."+until.UTC().Format(layout))
 	if err != nil {
 		return 0, err

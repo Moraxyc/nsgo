@@ -505,6 +505,7 @@ final class Scrolling {
         private Runnable clear;
 
         void configure(Config c) {
+            float x = offsetX(), y = offsetY();
             config = c;
             pad();
             view.setClipToPadding(false);
@@ -513,6 +514,8 @@ final class Scrolling {
             view.setHorizontalScrollBarEnabled(!c.hideIndicator && horizontal);
             setRefreshing(c.refreshing && !horizontal);
             placeSpinner();
+            // The view keeps its place as its leading inset changes, so the platform reports no scroll, but the offset counts from below the inset: a view at its start rests at minus it.
+            if (offsetX() != x || offsetY() != y) host.scrolled(offsetX(), offsetY(), 1);
         }
 
         void detach() {
@@ -2020,7 +2023,8 @@ final class Scrolling {
 
         @Override
         public void configure(Config c) {
-            float old = config.zoom;
+            float old = config.zoom, x = offsetX(), y = offsetY();
+            int atX = getScrollX(), atY = getScrollY();
             boolean first = !config.zooms();
             config = c;
             setVerticalScrollBarEnabled(!c.hideIndicator);
@@ -2033,6 +2037,8 @@ final class Scrolling {
             }
             place();
             moveTo(getScrollX(), getScrollY());
+            // As in Driver.configure.
+            if (getScrollX() == atX && getScrollY() == atY && (offsetX() != x || offsetY() != y)) host.scrolled(offsetX(), offsetY(), zoom);
         }
 
         @Override

@@ -993,7 +993,11 @@ func (p *webPage) do(op webOp, data *any) error {
 		_, err := p.call("Runtime.evaluate", map[string]any{"expression": `window.dispatchEvent(new Event("blur"))`})
 		return err
 	case "hover":
-		return p.mouse("mouseMoved", op.X, op.Y, "none", 0, 0)
+		p.heldMu.Lock()
+		held := p.held
+		p.heldMu.Unlock()
+		_, err := p.call("Input.dispatchMouseEvent", map[string]any{"type": "mouseMoved", "x": op.X, "y": op.Y, "button": "none", "modifiers": held})
+		return err
 	case "drag":
 		if len(op.Path) == 0 {
 			return fmt.Errorf("an empty drag")

@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -20,10 +19,6 @@ const (
 	// canonical SHA-256 hash of internal/platform/android/java it was built from.
 	JarSourceHashEntry = "META-INF/nsgo-runtime.sha256"
 
-	// SourceHashFile is the file written beside classes.dex and classes.jar by
-	// build.sh holding the same canonical Java source SHA-256 hash.
-	SourceHashFile = "source.sha256"
-
 	// RebuildCommand is the command developers run to rebuild the Android
 	// runtime locally from internal/platform/android/java.
 	RebuildCommand = "sh internal/platform/android/runtime/build.sh"
@@ -37,7 +32,7 @@ const (
 	// DriftNone means the prebuilt runtime matches the current Java sources.
 	DriftNone DriftStatus = "match"
 	// DriftMismatch means the prebuilt runtime records a hash that differs from
-	// the current Java sources (or source.sha256 disagrees with them).
+	// the current Java sources.
 	DriftMismatch DriftStatus = "mismatch"
 	// DriftUntagged means the prebuilt runtime carries no embedded source hash
 	// metadata (a legacy build predating META-INF/nsgo-runtime.sha256).
@@ -49,8 +44,7 @@ const (
 type Drift struct {
 	Status      DriftStatus
 	SourceHash  string // canonical SHA-256 of internal/platform/android/java
-	RuntimeHash string // embedded SHA-256 from classes.jar (or source.sha256 if no jar was supplied)
-	FileHash    string // SHA-256 from runtime/source.sha256 on disk, if present
+	RuntimeHash string // embedded SHA-256 from classes.jar
 	DexHash     string // SHA-256 of classes.dex, if provided
 }
 
@@ -77,10 +71,6 @@ func (d Drift) Summary() string {
 		if d.RuntimeHash != "" && d.RuntimeHash != d.SourceHash {
 			return fmt.Sprintf("Android runtime drift: Java sources (%s) differ from prebuilt runtime (%s); run %q to rebuild locally",
 				ShortHash(d.SourceHash), ShortHash(d.RuntimeHash), RebuildCommand)
-		}
-		if d.FileHash != "" && d.FileHash != d.SourceHash {
-			return fmt.Sprintf("Android runtime drift: Java sources (%s) differ from runtime/%s (%s); run %q to rebuild locally",
-				ShortHash(d.SourceHash), SourceHashFile, ShortHash(d.FileHash), RebuildCommand)
 		}
 		return fmt.Sprintf("Android runtime drift: Java sources (%s) differ from prebuilt runtime; run %q to rebuild locally",
 			ShortHash(d.SourceHash), RebuildCommand)
@@ -190,19 +180,6 @@ func JarSourceHash(classesJar []byte) (string, error) {
 	return "", nil
 }
 
-// ReadSourceHashFile reads a source.sha256 file from disk. It returns ("", nil)
-// if the file does not exist.
-func ReadSourceHashFile(path string) (string, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return "", nil
-		}
-		return "", err
-	}
-	return ParseSHA256(string(data))
-}
-
 // DexHash returns the SHA-256 hex digest of classesDex, or "" if empty.
 func DexHash(classesDex []byte) string {
 	if len(classesDex) == 0 {
@@ -212,48 +189,25 @@ func DexHash(classesDex []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// CheckDrift compares the Java sources in javaDir against the prebuilt runtime
-// artifacts (embedded classesJar/classesDex and optional runtimeDir/source.sha256).
-func CheckDrift(javaDir, runtimeDir string, classesJar, classesDex []byte) (Drift, error) {
+// CheckDrift compares the Java sources in javaDir against the runtime's classesJar and classesDex.
+func CheckDrift(javaDir string, classesJar, classesDex []byte) (Drift, error) {
 	sourceHash, err := SourceHash(javaDir)
 	if err != nil {
 		return Drift{}, err
 	}
-	d := Drift{
-		SourceHash: sourceHash,
-		DexHash:    DexHash(classesDex),
-	}
+	d := Drift{SourceHash: sourceHash, DexHash: DexHash(classesDex)}
 	if len(classesJar) > 0 {
-		jarHash, err := JarSourceHash(classesJar)
-		if err != nil {
+		if d.RuntimeHash, err = JarSourceHash(classesJar); err != nil {
 			return Drift{}, err
 		}
-		d.RuntimeHash = jarHash
 	}
-	if runtimeDir != "" {
-		fileHash, err := ReadSourceHashFile(filepath.Join(runtimeDir, SourceHashFile))
-		if err != nil {
-			return Drift{}, err
-		}
-		d.FileHash = fileHash
-	}
-
-	switch {
-	case d.RuntimeHash != "":
-		if d.RuntimeHash != d.SourceHash || (d.FileHash != "" && d.FileHash != d.SourceHash) {
-			d.Status = DriftMismatch
-		} else {
-			d.Status = DriftNone
-		}
-	case len(classesJar) == 0 && d.FileHash != "":
-		d.RuntimeHash = d.FileHash
-		if d.FileHash != d.SourceHash {
-			d.Status = DriftMismatch
-		} else {
-			d.Status = DriftNone
-		}
-	default:
+	switch d.RuntimeHash {
+	case "":
 		d.Status = DriftUntagged
+	case d.SourceHash:
+		d.Status = DriftNone
+	default:
+		d.Status = DriftMismatch
 	}
 	return d, nil
 }

@@ -70,6 +70,9 @@ public final class NsgoEngine {
         /** The app ended by itself, not through destroy, and draws no more, with why when that is known. Its process may still run; before onProcessEnded once that ends. */
         default void onAppStopped(String reason) {}
 
+        /** networkFlags changed; called on the system's connectivity thread. */
+        default void onNetworkChanged() {}
+
         void onLog(String line);
 
         /** A recording's sender has sent its reports. */
@@ -81,11 +84,23 @@ public final class NsgoEngine {
         /** A mediaPlayback foreground service session ended. */
         default void onMediaPlaybackEnded() {}
 
+        /** The last background sensor stream ended. */
+        default void onSensorBackgroundEnded() {}
+
+        /** Returns whether audio.Player playback is allowed on this attached surface right now. */
+        default boolean isAudioPlaybackAllowed() { return true; }
+
+        /** Handles an activity-scoped one-time request on the UI thread, returning false if this view cannot host it. */
+        default boolean handleViewRequest(int surfaceId, int itemKind, byte[] itemBody) { return false; }
+
         /** Returns the Activity currently hosting this surface, or null if none. */
         default Activity currentActivity() { return null; }
 
         /** Called when the engine's billing bridge is installed or removed. */
         default void onBillingBridgeChanged() {}
+
+        /** Called when the engine's Google Sign-In bridge is installed or removed. */
+        default void onGoogleSignInBridgeChanged() {}
     }
 
     /**
@@ -102,6 +117,8 @@ public final class NsgoEngine {
     }
 
     private final Context application;
+    /** What the process uses of the system with a view or without one. */
+    final ProcessServices services;
     final TextCache text;
     final NativeStateStore stateStore = new NativeStateStore();
     private final ConcurrentHashMap<Integer, Listener> surfaces = new ConcurrentHashMap<>();
@@ -109,6 +126,7 @@ public final class NsgoEngine {
     private final AtomicInteger nextClientSurface = new AtomicInteger(Protocol.SURFACE_CLIENT_BASE);
     private volatile ProcessHandler processHandler;
     private volatile NsgoBillingBridge billingBridge;
+    private volatile NsgoGoogleSignInBridge googleSignInBridge;
     private final ArrayList<byte[]> pendingPurchaseUpdates = new ArrayList<>();
     /** Active log sink while a view is attached or draining stderr at process exit; cleared immediately on detach. */
     private volatile Listener logRecipient;
@@ -131,6 +149,8 @@ public final class NsgoEngine {
     private String stopReason;
     /** Tells the process of the device's time zone changes while it runs. */
     private BroadcastReceiver zones;
+    /** Tells the process of the default network's DNS servers, and the views of its state, while it runs. */
+    private volatile NetworkWatch network;
     /** Forwards ComponentCallbacks2 memory warnings while the process runs. */
     private ComponentCallbacks2 memoryCallbacks;
     /** The app's data directory, which its process was started with. */
@@ -153,6 +173,7 @@ public final class NsgoEngine {
         if (context == null) throw new NullPointerException("context");
         application = context.getApplicationContext();
         text = new TextCache(application.getResources().getDisplayMetrics().density);
+        services = new ProcessServices(this);
     }
 
     /** Returns the application context held by this engine (never an Activity). */
@@ -218,6 +239,38 @@ public final class NsgoEngine {
         return billingBridge != null;
     }
 
+    /**
+     * Installs or removes an optional custom Google Sign-In bridge for embedded hosts.
+     * Safe to call before or after the engine starts. While a bridge is installed (or
+     * while androidx.credentials + googleid are on the classpath), attached views
+     * advertise Env.CanSignInWithGoogle() = true. Pass null to remove.
+     */
+    public void setGoogleSignInBridge(NsgoGoogleSignInBridge bridge) {
+        List<Listener> listeners = null;
+        synchronized (this) {
+            if (closed || googleSignInBridge == bridge) return;
+            googleSignInBridge = bridge;
+            if (!surfaces.isEmpty()) {
+                listeners = snapshotListeners();
+            }
+        }
+        if (listeners != null) {
+            for (Listener l : listeners) {
+                l.onGoogleSignInBridgeChanged();
+            }
+        }
+    }
+
+    /** Returns the currently registered custom Google Sign-In bridge, or null when none is installed. */
+    public NsgoGoogleSignInBridge getGoogleSignInBridge() {
+        return googleSignInBridge;
+    }
+
+    /** Reports whether a custom Google Sign-In bridge is currently installed on this engine. */
+    boolean hasGoogleSignInBridge() {
+        return googleSignInBridge != null;
+    }
+
     /** Returns the live Activity for surfaceId (or any attached surface), without retaining it. */
     Activity currentActivityFor(int surfaceId) {
         Listener target = surfaceListener(surfaceId);
@@ -227,6 +280,17 @@ public final class NsgoEngine {
         }
         Listener fallback = anyAttachedListener();
         return fallback != null ? fallback.currentActivity() : null;
+    }
+
+    /** The activities of the attached surfaces, the first surface's first. */
+    List<Activity> activities() {
+        List<Activity> activities = new ArrayList<>();
+        Listener primary = surfaces.get(0);
+        for (Listener l : snapshotListeners()) {
+            Activity a = l.currentActivity();
+            if (a != null && !activities.contains(a)) activities.add(l == primary ? 0 : activities.size(), a);
+        }
+        return activities;
     }
 
     private void emitPurchaseUpdate(NsgoBillingBridge source, NsgoBillingBridge.Transaction tx) {
@@ -362,7 +426,9 @@ public final class NsgoEngine {
         sendHandshake();
         watchTimeZone();
         watchMemory();
+        watchNetwork();
         flushPendingPurchaseUpdates();
+        services.start();
         liveActions.put(liveActionToken, this);
     }
 
@@ -381,7 +447,9 @@ public final class NsgoEngine {
         sendHandshake();
         watchTimeZone();
         watchMemory();
+        watchNetwork();
         flushPendingPurchaseUpdates();
+        services.start();
     }
 
     private void sendHandshake() {
@@ -423,6 +491,46 @@ public final class NsgoEngine {
         if (zones == null) return;
         application.unregisterReceiver(zones);
         zones = null;
+    }
+
+    private void watchNetwork() {
+        network = NetworkWatch.start(application, this::networkChanged, this::dns);
+    }
+
+    /** Tells the process of the network, as views do in their environments only while attached. They send theirs again too, as one they wrote with the network before may follow. */
+    private void networkChanged() {
+        // The flags are read under the lock that orders the messages, so the last one has the last state.
+        synchronized (this) {
+            if (network != null && hasFeature(Protocol.FEAT_PROCESS_SERVICES)) {
+                write(Protocol.NETWORK, new byte[] {(byte) network.flags()});
+            }
+        }
+        for (Listener l : snapshotListeners()) l.onNetworkChanged();
+    }
+
+    /** The environment's bits for the default network, 0 while they are not known. */
+    int networkFlags() {
+        NetworkWatch watch = network;
+        return watch == null ? 0 : watch.flags();
+    }
+
+    private void dns(List<String> servers) {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        DataOutputStream d = new DataOutputStream(bytes);
+        try {
+            d.writeInt(servers.size());
+            for (String server : servers) Protocol.writeString(d, server);
+        } catch (IOException impossible) {
+            throw new AssertionError(impossible);
+        }
+        write(Protocol.DNS, bytes.toByteArray());
+    }
+
+    /** Stops following the network, as the process ends; it is safe to call twice. */
+    private synchronized void unwatchNetwork() {
+        if (network == null) return;
+        network.stop();
+        network = null;
     }
 
     private void watchMemory() {
@@ -478,6 +586,24 @@ public final class NsgoEngine {
     /** Tells attached views to check whether an ended mediaPlayback session was their last keeper. */
     void mediaPlaybackEnded() {
         for (Listener l : snapshotListeners()) l.onMediaPlaybackEnded();
+    }
+
+    /** Tells attached views to check whether the last background sensor stream was their last keeper. */
+    void sensorBackgroundEnded() {
+        for (Listener l : snapshotListeners()) l.onSensorBackgroundEnded();
+    }
+
+    /** Whether audio.Player playback is allowed for surfaceId: true when no view is attached, else the attached view's policy. */
+    boolean isAudioPlaybackAllowed(int surfaceId) {
+        Listener target = surfaceListener(surfaceId);
+        return target == null || target.isAudioPlaybackAllowed();
+    }
+
+    /** Hands an activity-scoped one-time request to an attached view with a usable Activity on the UI thread; returns false when none is attached. */
+    boolean dispatchViewRequest(int surfaceId, int itemKind, byte[] itemBody) {
+        Listener target = surfaceListener(surfaceId);
+        if (target == null || !PermissionPrompts.usable(target.currentActivity())) return false;
+        return target.handleViewRequest(surfaceId, itemKind, itemBody);
     }
 
     private List<Listener> snapshotListeners() {
@@ -542,6 +668,7 @@ public final class NsgoEngine {
             text.removeSurface(surfaceId);
         }
         stateStore.clearSurface(surfaceId);
+        services.closeSurface(surfaceId);
     }
 
     /** Reads the process's messages without a surface, as BackgroundRefreshService's engine does, whose app shows no view. */
@@ -709,6 +836,8 @@ public final class NsgoEngine {
         VoiceSession.ownerEnded(this);
         BackgroundDownloadService.ownerEnded(this);
         DataSyncService.ownerEnded(this);
+        FileDrag.ownerEnded(this);
+        services.close();
         MediaPlaybackService.ownerEnded(this);
         BackgroundRefreshService.ownerEnded(this);
         Process ending;
@@ -720,6 +849,7 @@ public final class NsgoEngine {
                 closed = true;
                 detachedBridge = billingBridge;
                 billingBridge = null;
+                googleSignInBridge = null;
                 pendingPurchaseUpdates.clear();
                 liveActions.remove(liveActionToken, this);
                 if (socket != null) AndroidHostDev.closeSocket(socket);
@@ -736,6 +866,7 @@ public final class NsgoEngine {
                 if (process != null) process.destroy();
                 unwatchTimeZone();
                 unwatchMemory();
+                unwatchNetwork();
                 // Without a reader, nothing else tells the views or process handler.
                 if (!readerStarted) {
                     idle = snapshotListeners();
@@ -814,6 +945,8 @@ public final class NsgoEngine {
         if ((negotiatedFeatures & Protocol.FEAT_BULK_TRANSFER) != 0) {
             bulkReady = true;
         }
+        // An engine without a view sends no environment.
+        if (hasFeature(Protocol.FEAT_PROCESS_SERVICES)) networkChanged();
     }
 
     private void read(InputStream source) {
@@ -883,45 +1016,7 @@ public final class NsgoEngine {
                     pendingPixels.add(message.payload);
                     continue;
                 }
-                if (message.kind == Protocol.BATCH) {
-                    int targetId = Protocol.surfaceIdOfMessage(Protocol.BATCH, message.payload);
-                    Listener target = targetId >= 0 ? surfaceListener(targetId) : anyAttachedListener();
-                    if (target != null) {
-                        for (int i = 0; i < pendingPixels.size(); i++) {
-                            target.onMessage(Protocol.PIXEL_FRAME, pendingPixels.get(i));
-                        }
-                        target.onMessage(message.kind, message.payload);
-                    } else if (targetId == 0 && Protocol.isControlBatch(message.payload)) {
-                        // Detach and reattach exchange the primary under this lock; never send its holds to another attached surface or replay pixels.
-                        synchronized (this) {
-                            target = surfaces.get(0);
-                            if (target == null) target = detachedPrimaryListener();
-                        }
-                        if (target != null) target.onMessage(message.kind, message.payload);
-                    }
-                    pendingPixels.clear();
-                    continue;
-                }
-                int targetId = Protocol.surfaceIdOfMessage(message.kind, message.payload);
-                if (targetId >= 0) {
-                    Listener target = surfaceListener(targetId);
-                    if (target != null) {
-                        target.onMessage(message.kind, message.payload);
-                    } else {
-                        handleUnroutedMessage(message.kind, message.payload, true);
-                    }
-                    continue;
-                }
-                ProcessHandler handler = processHandler;
-                if (handler != null && handler.onProcessMessage(message.kind, message.payload)) {
-                    continue;
-                }
-                Listener fallback = anyListener();
-                if (fallback != null) {
-                    fallback.onMessage(message.kind, message.payload);
-                } else {
-                    handleUnroutedMessage(message.kind, message.payload, false);
-                }
+                route(message, pendingPixels);
             }
             bulk.end();
         } catch (IOException e) {
@@ -935,6 +1030,8 @@ public final class NsgoEngine {
         VoiceSession.ownerEnded(this);
         BackgroundDownloadService.ownerEnded(this);
         DataSyncService.ownerEnded(this);
+        FileDrag.ownerEnded(this);
+        services.close();
         MediaPlaybackService.ownerEnded(this);
         BackgroundRefreshService.ownerEnded(this);
         List<Listener> attached;
@@ -957,6 +1054,7 @@ public final class NsgoEngine {
             liveActions.remove(liveActionToken, this);
             unwatchTimeZone();
             unwatchMemory();
+            unwatchNetwork();
         }
         if (detachedBridge != null) detachedBridge.setTransactionUpdateListener(null);
         if (handler != null) handler.onEngineClosed();
@@ -971,6 +1069,52 @@ public final class NsgoEngine {
         for (Listener l : attached) {
             if (!destroyed) l.onAppStopped(failure != null ? failure.getMessage() : null);
             l.onProcessEnded(failure);
+        }
+    }
+
+    /**
+     * Hands a message to the view of its surface, the process handler or any view. It is a method of its own so that the reader, which waits for the next message for as long as the app is idle, holds no view in its frame: Android keeps what a frame's variables last held, whether they are used again or not.
+     */
+    private void route(Protocol.Message message, ArrayList<byte[]> pendingPixels) throws IOException {
+        if (message.kind == Protocol.BATCH) {
+            int targetId = Protocol.surfaceIdOfMessage(Protocol.BATCH, message.payload);
+            Listener target = targetId >= 0 ? surfaceListener(targetId) : anyAttachedListener();
+            if (target != null) {
+                for (int i = 0; i < pendingPixels.size(); i++) {
+                    target.onMessage(Protocol.PIXEL_FRAME, pendingPixels.get(i));
+                }
+                target.onMessage(message.kind, message.payload);
+            } else if (targetId == 0 && Protocol.isControlBatch(message.payload)) {
+                // Detach and reattach exchange the primary under this lock; never send its holds to another attached surface or replay pixels.
+                synchronized (this) {
+                    target = surfaces.get(0);
+                    if (target == null) target = detachedPrimaryListener();
+                }
+                if (target != null) target.onMessage(message.kind, message.payload);
+            }
+            pendingPixels.clear();
+            return;
+        }
+        int targetId = Protocol.surfaceIdOfMessage(message.kind, message.payload);
+        if (targetId >= 0) {
+            Listener target = surfaceListener(targetId);
+            if (target != null) {
+                target.onMessage(message.kind, message.payload);
+            } else {
+                handleUnroutedMessage(message.kind, message.payload, true);
+            }
+            return;
+        }
+        ProcessHandler handler = processHandler;
+        if (handler != null && handler.onProcessMessage(message.kind, message.payload)) {
+            return;
+        }
+        if (services.message(message.kind, message.payload)) return;
+        Listener fallback = anyListener();
+        if (fallback != null) {
+            fallback.onMessage(message.kind, message.payload);
+        } else {
+            handleUnroutedMessage(message.kind, message.payload, false);
         }
     }
 

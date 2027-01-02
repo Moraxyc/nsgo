@@ -44,6 +44,7 @@ func publishAppleResult(ctx context.Context, target string, args []string) (out 
 	usesNonExempt := flags.Bool("uses-non-exempt-encryption", false, "answer App Store Connect export compliance when Info.plist omits ITSAppUsesNonExemptEncryption")
 	submit := flags.Bool("submit", true, "submit for Beta App Review when distributing to external groups")
 	notify := flags.Bool("notify", true, "notify TestFlight testers automatically when the build is ready")
+	flags.BoolVar(&o.uploaded, "uploaded", false, "apply the TestFlight settings to the package's build that App Store Connect already has, without uploading it again")
 	flags.BoolVar(&o.dryRun, "dry-run", false, "validate the package, TestFlight configuration and App Store Connect state without uploading or making changes")
 	ext := ".ipa"
 	if target == "macos" {
@@ -69,7 +70,7 @@ func publishAppleResult(ctx context.Context, target string, args []string) (out 
 	if file := flags.Arg(0); !strings.EqualFold(filepath.Ext(file), ext) {
 		return nil, jsonOutput, false, usageError(fmt.Errorf("%s: give the signed %s file from a store build", flags.Name(), ext))
 	}
-	if (!o.dryRun || target == "macos") && runtime.GOOS != "darwin" {
+	if (!o.dryRun && !o.uploaded || target == "macos") && runtime.GOOS != "darwin" {
 		return nil, jsonOutput, false, fmt.Errorf("%s runs on macOS with Xcode", flags.Name())
 	}
 	file, err := filepath.Abs(flags.Arg(0))
@@ -128,8 +129,11 @@ func publishAppleResult(ctx context.Context, target string, args []string) (out 
 		return nil, jsonOutput, false, err
 	}
 	action := "upload"
-	if plan.dryRun {
+	switch {
+	case plan.dryRun:
 		action = "validate"
+	case plan.uploaded:
+		action = "distribute"
 	}
 	return &publishOutput{
 		SchemaVersion: publishJSONSchemaVersion,

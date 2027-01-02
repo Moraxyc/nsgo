@@ -7,25 +7,13 @@ import (
 	"unsafe"
 
 	"github.com/ebitengine/purego"
-	"github.com/nsgo-dev/nsgo/internal/driver"
 )
 
-// Wayland wp_color_management_v1 (version 1) client for querying per-output
-// HDR state/luminance and configuring HDR surface color spaces.
+// Transfer functions of color-management-v1.xml, whose version 1 tells each output's HDR state and luminances.
 const (
-	wpCMFeatureParametric   uint32 = 5
-	wpCMFeatureWindowsSCRGB uint32 = 9
-
-	wpCMPrimariesSRGB      uint32 = 1
-	wpCMPrimariesBT2020    uint32 = 5
-	wpCMPrimariesDisplayP3 uint32 = 7
-
-	wpCMTFSRGB      uint32 = 4
-	wpCMTFST2084PQ  uint32 = 9
-	wpCMTFHLG       uint32 = 10
-	wpCMTFExtLinear uint32 = 11
-
-	wpCMRenderIntentPerceptual uint32 = 0
+	wpCMTFExtLinear uint32 = 5
+	wpCMTFST2084PQ  uint32 = 11
+	wpCMTFHLG       uint32 = 13
 )
 
 type displayHDRInfo struct {
@@ -39,8 +27,6 @@ type displayHDRInfo struct {
 var wlColorMgmt struct {
 	manager        *wlInterface
 	output         *wlInterface
-	surface        *wlInterface
-	paramsCreator  *wlInterface
 	imageDesc      *wlInterface
 	imageDescInfo  *wlInterface
 	registryEvents [2]uintptr
@@ -51,8 +37,6 @@ var wlColorMgmt struct {
 
 	getMonitorType func() uintptr
 	getWLOutput    func(uintptr) uintptr
-	getSurfaceType func() uintptr
-	getWLSurface   func(uintptr) uintptr
 }
 
 var waylandColorMgmtOnce sync.Once
@@ -68,10 +52,8 @@ func loadWaylandColorMgmt() bool {
 		return false
 	}
 	for name, fn := range map[string]any{
-		"gdk_wayland_monitor_get_type":       &wlColorMgmt.getMonitorType,
-		"gdk_wayland_monitor_get_wl_output":  &wlColorMgmt.getWLOutput,
-		"gdk_wayland_surface_get_type":       &wlColorMgmt.getSurfaceType,
-		"gdk_wayland_surface_get_wl_surface": &wlColorMgmt.getWLSurface,
+		"gdk_wayland_monitor_get_type":      &wlColorMgmt.getMonitorType,
+		"gdk_wayland_monitor_get_wl_output": &wlColorMgmt.getWLOutput,
 	} {
 		sym, err := purego.Dlsym(gtkLib, name)
 		if err != nil {
@@ -83,12 +65,7 @@ func loadWaylandColorMgmt() bool {
 	if err != nil {
 		return false
 	}
-	surfaceAddr, err := purego.Dlsym(wlClient.lib, "wl_surface_interface")
-	if err != nil {
-		return false
-	}
 	wlOutput := (*wlInterface)(cPointer(outputAddr))
-	wlSurface := (*wlInterface)(cPointer(surfaceAddr))
 
 	wlColorMgmt.imageDescInfo = newWLInterface("wp_image_description_info_v1", 1,
 		nil,
@@ -114,19 +91,6 @@ func loadWaylandColorMgmt() bool {
 			newWLMessage("failed", "us", nil, nil),
 			newWLMessage("ready", "u", nil),
 		})
-	wlColorMgmt.paramsCreator = newWLInterface("wp_image_description_creator_params_v1", 1,
-		[]wlMessage{
-			newWLMessage("create", "n", wlColorMgmt.imageDesc),
-			newWLMessage("set_tf_named", "u", nil),
-			newWLMessage("set_tf_power", "u", nil),
-			newWLMessage("set_primaries_named", "u", nil),
-			newWLMessage("set_primaries", "iiiiiiii", nil, nil, nil, nil, nil, nil, nil, nil),
-			newWLMessage("set_luminances", "uuu", nil, nil, nil),
-			newWLMessage("set_mastering_display_primaries", "iiiiiiii", nil, nil, nil, nil, nil, nil, nil, nil),
-			newWLMessage("set_mastering_luminance", "uu", nil, nil),
-			newWLMessage("set_max_cll", "u", nil),
-			newWLMessage("set_max_fall", "u", nil),
-		}, nil)
 	wlColorMgmt.output = newWLInterface("wp_color_management_output_v1", 1,
 		[]wlMessage{
 			newWLMessage("destroy", ""),
@@ -135,26 +99,11 @@ func loadWaylandColorMgmt() bool {
 		[]wlMessage{
 			newWLMessage("image_description_changed", ""),
 		})
-	wlColorMgmt.surface = newWLInterface("wp_color_management_surface_v1", 1,
-		[]wlMessage{
-			newWLMessage("destroy", ""),
-			newWLMessage("set_image_description", "ou", wlColorMgmt.imageDesc, nil),
-			newWLMessage("unset_image_description", ""),
-		}, nil)
-	// Feedback interface placeholder for manager method signature alignment.
-	feedback := newWLInterface("wp_color_management_surface_feedback_v1", 1,
-		[]wlMessage{newWLMessage("destroy", "")}, nil)
-	iccCreator := newWLInterface("wp_image_description_creator_icc_v1", 1,
-		[]wlMessage{newWLMessage("create", "n", wlColorMgmt.imageDesc)}, nil)
+	// The manager has more requests, for surfaces and for descriptions of a client's own, which NSGo does not call.
 	wlColorMgmt.manager = newWLInterface("wp_color_manager_v1", 1,
 		[]wlMessage{
 			newWLMessage("destroy", ""),
 			newWLMessage("get_output", "no", wlColorMgmt.output, wlOutput),
-			newWLMessage("get_surface", "no", wlColorMgmt.surface, wlSurface),
-			newWLMessage("get_surface_feedback", "no", feedback, wlSurface),
-			newWLMessage("create_icc_creator", "n", iccCreator),
-			newWLMessage("create_parametric_creator", "n", wlColorMgmt.paramsCreator),
-			newWLMessage("create_windows_scrgb", "n", wlColorMgmt.imageDesc),
 		},
 		[]wlMessage{
 			newWLMessage("supported_intent", "u", nil),
@@ -167,9 +116,9 @@ func loadWaylandColorMgmt() bool {
 	wlColorMgmt.registryEvents = [2]uintptr{newCallback(wlCMGlobal), newCallback(wlCMGlobalRemoved)}
 	wlColorMgmt.managerEvents = [5]uintptr{
 		newCallback(wlCMIgnoredU),
-		newCallback(wlCMFeature),
-		newCallback(wlCMTFNamed),
-		newCallback(wlCMPrimariesNamed),
+		newCallback(wlCMIgnoredU),
+		newCallback(wlCMIgnoredU),
+		newCallback(wlCMIgnoredU),
 		newCallback(wlCMManagerDone),
 	}
 	wlColorMgmt.outputEvents = [1]uintptr{newCallback(wlCMOutputChanged)}
@@ -193,9 +142,6 @@ func loadWaylandColorMgmt() bool {
 type wlColorServer struct {
 	display, queue, registry, manager uintptr
 	global                            uint32
-	features                          map[uint32]bool
-	tfs                               map[uint32]bool
-	primaries                         map[uint32]bool
 	done                              bool
 	outputs                           map[uintptr]uintptr // wl_output -> wp_color_management_output_v1
 }
@@ -237,11 +183,8 @@ func ensureWaylandColorServer() *wlColorServer {
 		return nil
 	}
 	s := &wlColorServer{
-		display:   wlClient.getDisplay(gdk),
-		features:  map[uint32]bool{},
-		tfs:       map[uint32]bool{},
-		primaries: map[uint32]bool{},
-		outputs:   map[uintptr]uintptr{},
+		display: wlClient.getDisplay(gdk),
+		outputs: map[uintptr]uintptr{},
 	}
 	s.queue = wlClient.createQueue(s.display)
 	if s.queue == 0 {
@@ -293,24 +236,6 @@ func wlCMGlobalRemoved(_, registry uintptr, name uint32) {
 }
 
 func wlCMIgnoredU(_, _ uintptr, _ uint32) {}
-
-func wlCMFeature(_, manager uintptr, f uint32) {
-	if s := wlCMManagers[manager]; s != nil {
-		s.features[f] = true
-	}
-}
-
-func wlCMTFNamed(_, manager uintptr, tf uint32) {
-	if s := wlCMManagers[manager]; s != nil {
-		s.tfs[tf] = true
-	}
-}
-
-func wlCMPrimariesNamed(_, manager uintptr, p uint32) {
-	if s := wlCMManagers[manager]; s != nil {
-		s.primaries[p] = true
-	}
-}
 
 func wlCMManagerDone(_, manager uintptr) {
 	if s := wlCMManagers[manager]; s != nil {
@@ -458,90 +383,4 @@ func interpretWaylandHDRInfo(tfNamed, refLum, maxLum, targetMaxLum uint32) displ
 		out.headroom = 1.0
 	}
 	return out
-}
-
-// setWaylandSurfaceColorSpace configures a GdkSurface's underlying wl_surface
-// with a wp_color_management_v1 image description matching cs. Returns the
-// negotiated color space and an optional cleanup callback.
-func setWaylandSurfaceColorSpace(gdkSurface uintptr, cs driver.GPUColorSpace) (driver.GPUColorSpace, func()) {
-	if cs == driver.GPUColorSpaceDefault || cs == driver.GPUColorSpaceSRGB {
-		return driver.GPUColorSpaceSRGB, nil
-	}
-	s := ensureWaylandColorServer()
-	if s == nil || s.manager == 0 || gdkSurface == 0 || gTypeIsA(gdkSurface, wlColorMgmt.getSurfaceType()) == 0 {
-		return driver.GPUColorSpaceSRGB, nil
-	}
-	wlSurf := wlColorMgmt.getWLSurface(gdkSurface)
-	if wlSurf == 0 {
-		return driver.GPUColorSpaceSRGB, nil
-	}
-	desc := s.createImageDescription(cs)
-	if desc == 0 {
-		return driver.GPUColorSpaceSRGB, nil
-	}
-	defer wlClient.marshal(desc, 0, nil, 1, 1, nil)
-
-	cmSurf := wlClient.marshal(s.manager, 2, wlColorMgmt.surface, 1, 0, unsafe.SliceData([]uintptr{0, wlSurf}))
-	if cmSurf == 0 {
-		return driver.GPUColorSpaceSRGB, nil
-	}
-	wlClient.setQueue(cmSurf, s.queue)
-	setArgs := []uintptr{desc, uintptr(wpCMRenderIntentPerceptual)}
-	wlClient.marshal(cmSurf, 1, nil, 1, 0, unsafe.SliceData(setArgs))
-	wlClient.flush(s.display)
-	cleanup := func() {
-		wlClient.marshal(cmSurf, 2, nil, 1, 0, nil) // unset_image_description
-		wlClient.marshal(cmSurf, 0, nil, 1, 1, nil) // destroy
-		wlClient.flush(s.display)
-	}
-	return cs, cleanup
-}
-
-func (s *wlColorServer) createImageDescription(cs driver.GPUColorSpace) uintptr {
-	var desc uintptr
-	switch cs {
-	case driver.GPUColorSpaceExtendedLinearSRGB:
-		if s.features[wpCMFeatureWindowsSCRGB] {
-			desc = wlClient.marshal(s.manager, 6, wlColorMgmt.imageDesc, 1, 0, unsafe.SliceData([]uintptr{0}))
-		} else if s.features[wpCMFeatureParametric] && s.primaries[wpCMPrimariesSRGB] && s.tfs[wpCMTFExtLinear] {
-			desc = s.createParametricDescription(wpCMPrimariesSRGB, wpCMTFExtLinear)
-		}
-	case driver.GPUColorSpaceHDR10PQ:
-		if s.features[wpCMFeatureParametric] && s.primaries[wpCMPrimariesBT2020] && s.tfs[wpCMTFST2084PQ] {
-			desc = s.createParametricDescription(wpCMPrimariesBT2020, wpCMTFST2084PQ)
-		}
-	case driver.GPUColorSpaceHDR10HLG:
-		if s.features[wpCMFeatureParametric] && s.primaries[wpCMPrimariesBT2020] && s.tfs[wpCMTFHLG] {
-			desc = s.createParametricDescription(wpCMPrimariesBT2020, wpCMTFHLG)
-		}
-	case driver.GPUColorSpaceDisplayP3:
-		if s.features[wpCMFeatureParametric] && s.primaries[wpCMPrimariesDisplayP3] && s.tfs[wpCMTFSRGB] {
-			desc = s.createParametricDescription(wpCMPrimariesDisplayP3, wpCMTFSRGB)
-		}
-	}
-	if desc == 0 {
-		return 0
-	}
-	wlClient.setQueue(desc, s.queue)
-	dw := &wlDescWait{}
-	wlCMDescs[desc] = dw
-	defer delete(wlCMDescs, desc)
-	if wlClient.addListener(desc, &wlColorMgmt.descEvents[0], 0) != 0 ||
-		wlClient.roundtrip(s.display, s.queue) < 0 || !dw.ready || dw.failed {
-		wlClient.marshal(desc, 0, nil, 1, 1, nil)
-		return 0
-	}
-	return desc
-}
-
-func (s *wlColorServer) createParametricDescription(primaries, tf uint32) uintptr {
-	creator := wlClient.marshal(s.manager, 5, wlColorMgmt.paramsCreator, 1, 0, unsafe.SliceData([]uintptr{0}))
-	if creator == 0 {
-		return 0
-	}
-	wlClient.setQueue(creator, s.queue)
-	wlClient.marshal(creator, 3, nil, 1, 0, unsafe.SliceData([]uintptr{uintptr(primaries)}))
-	wlClient.marshal(creator, 1, nil, 1, 0, unsafe.SliceData([]uintptr{uintptr(tf)}))
-	// create consumes and destroys creator on the server (flags = WL_MARSHAL_FLAG_DESTROY = 1).
-	return wlClient.marshal(creator, 0, wlColorMgmt.imageDesc, 1, 1, unsafe.SliceData([]uintptr{0}))
 }

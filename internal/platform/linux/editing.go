@@ -110,7 +110,7 @@ var (
 	gtkStyleContextRemoveDisplay    func(uintptr, uintptr)
 
 	cbEntryInsert, cbEntryDelete, cbEntrySelection, cbPreedit                               uintptr
-	cbBackspace, cbBufferBegin, cbBufferEnd                                                 uintptr
+	cbBackspace, cbMoveCursor, cbDeleteFromCursor, cbSelectAll, cbBufferBegin, cbBufferEnd  uintptr
 	cbBufferChanged, cbBufferInsert, cbBufferDelete, cbBufferMark, cbAreaKey, cbInputScroll uintptr
 	editorProviders                                                                         atomic.Int64
 )
@@ -215,6 +215,9 @@ func init() {
 	cbBufferBegin = newCallback(bufferBeginCallback)
 	cbBufferEnd = newCallback(bufferEndCallback)
 	cbBackspace = newCallback(backspaceCallback)
+	cbMoveCursor = newCallback(moveCursorCallback)
+	cbDeleteFromCursor = newCallback(deleteFromCursorCallback)
+	cbSelectAll = newCallback(selectAllCallback)
 	cbAreaKey = newCallback(areaKeyCallback)
 	cbInputScroll = newCallback(inputScrollCallback)
 }
@@ -318,6 +321,7 @@ func (w *window) configure(v *view, in *driver.InputConfig) {
 		// Commit any active preedit while the old config still allows edits,
 		// before turning disabled/read-only or rebuilding the editor.
 		w.finishPreedit(v)
+		w.endKeyWait(v)
 	}
 	v.input = in
 	v.fs.Config = *in
@@ -525,8 +529,12 @@ func (w *window) makeEditor(v *view, multiline bool) {
 		gSignalConnect(v.buffer, "begin-user-action", cbBufferBegin, w.handle)
 		gSignalConnect(v.buffer, "end-user-action", cbBufferEnd, w.handle)
 		gSignalConnect(v.textView, "backspace", cbBackspace, w.handle)
+		gSignalConnect(v.textView, "move-cursor", cbMoveCursor, w.handle)
+		gSignalConnect(v.textView, "delete-from-cursor", cbDeleteFromCursor, w.handle)
+		gSignalConnect(v.textView, "select-all", cbSelectAll, w.handle)
 		gSignalConnect(v.textView, "preedit-changed", cbPreedit, w.handle)
 		gSignalConnect(v.textView, "paste-clipboard", cbPasteClipboard, w.handle)
+		w.watchEditorKeys(v, v.textView)
 		w.setupPrimaryPaste(v, v.textView)
 		// Added after GtkTextView's own focus controller so GTK's focus-out
 		// tells the GtkIMContext to leave before our leave callback runs.
@@ -567,8 +575,11 @@ func (w *window) makeEditor(v *view, multiline bool) {
 			gSignalConnect(text, "insert-text", cbEntryInsert, w.handle)
 			gSignalConnect(text, "delete-text", cbEntryDelete, w.handle)
 			gSignalConnect(text, "backspace", cbBackspace, w.handle)
+			gSignalConnect(text, "move-cursor", cbMoveCursor, w.handle)
+			gSignalConnect(text, "delete-from-cursor", cbDeleteFromCursor, w.handle)
 			gSignalConnect(text, "preedit-changed", cbPreedit, w.handle)
 			gSignalConnect(text, "paste-clipboard", cbPasteClipboard, w.handle)
+			w.watchEditorKeys(v, text)
 			w.setupPrimaryPaste(v, text)
 			w.entries[text] = v
 			trackAccessText(v, v.entry, text)
@@ -607,6 +618,7 @@ func (w *window) dropEditor(v *view) {
 		w.awake = nil
 	}
 	delete(w.resting, v)
+	w.cancelKeyWait(v)
 	v.preedit.Reset()
 	w.setNativeTarget(v, false)
 	for k, e := range w.entries {
@@ -910,11 +922,35 @@ func (v *view) showHint(text string) {
 }
 
 // setValue sets an input's text unless the user edited it after edit
-// number count; during a preedit it waits for its end.
+// number count; during a preedit it waits for its end, and while an input
+// method has a key in flight, for what the key does.
 func (w *window) setValue(v *view, value string, count uint32) {
-	if v.entry != 0 && v.fs.Value(value, count) {
+	if v.entry == 0 || count < v.fs.Count {
+		return
+	}
+	if w.holdKeyWaitValue(v, value, count) {
+		return
+	}
+	if v.fs.Value(value, count) {
 		w.setText(v, value)
 	}
+}
+
+// setSelection is ItemSelection: it waits for an in-flight key or active
+// composition as setValue does, reporting whether the selection was applied
+// or held.
+func (w *window) setSelection(v *view, r driver.TextRange, count uint32) bool {
+	if v.entry == 0 || count != 0 && count <= v.fs.Count {
+		return false
+	}
+	if w.holdKeyWaitSelection(v, r, count) {
+		return true
+	}
+	if !v.fs.Select(r, count) {
+		return false
+	}
+	w.selectRange(v, r)
+	return true
 }
 
 // selection is the editor's selection in characters.
@@ -987,6 +1023,7 @@ func (w *window) revealInputCaret(v *view) {
 // commitComposition is ItemCommitComposition: GTK resets the editor's input method, as it does when the focus leaves, and what it composed is committed as on a blur. A value the app set during the composition replaces what was composed instead, as GTK keeps the preedit out of the text: what an input method commits on the reset anyway, as IBus engines in commit mode, Hangul and GtkIMContextSimple's tentative match do, is not the user's edit.
 func (w *window) commitComposition(v *view) {
 	if v.entry == 0 || !v.preedit.Active() {
+		w.endKeyWait(v)
 		return
 	}
 	value, ok := v.fs.Replace(func() {
@@ -1069,6 +1106,7 @@ func (w *window) insertText(v *view, text string) {
 	if v.entry == 0 || v.inputConfig().Readonly || v.inputConfig().Disabled {
 		return
 	}
+	w.endKeyWait(v)
 	if v.preedit.Active() {
 		w.finishPreedit(v)
 	}
@@ -1181,6 +1219,7 @@ func (w *window) reportEdit(v *view, text string) {
 	if v.fs.Edited(text) {
 		v.preedit.Edited()
 	}
+	w.endKeyWait(v)
 	w.blinkCaret(v)
 	w.reportSelection(v)
 }
@@ -1232,6 +1271,7 @@ func entryChangedCallback(entry uintptr, data uintptr) {
 // entryActivateCallback is Return in a field.
 func entryActivateCallback(entry uintptr, data uintptr) {
 	if w, v := editorOf(entry, data); v != nil {
+		w.endKeyWait(v)
 		if _, blur := v.fs.Return(w.editorText(v), false); blur {
 			w.focusEntry(nil)
 		}
@@ -1259,6 +1299,8 @@ func (w *window) insertion(v *view, text string, insert func(kept string)) bool 
 		v.clipping = true
 		insert(kept)
 		v.clipping = false
+	} else {
+		w.endKeyWait(v)
 	}
 	return false
 }
@@ -1375,12 +1417,14 @@ func preeditCallback(widget uintptr, preedit uintptr, data uintptr) {
 		if value, apply := v.fs.Compose(true, text, sel, clauses, w.editorText(v)); apply {
 			w.setText(v, value)
 		}
+		w.endKeyWait(v)
 		w.updateHint(v)
 		if w.focus == v {
 			w.scheduleIMCursor(true)
 		}
 	case preeditEnd:
 		w.endComposition(v)
+		w.endKeyWait(v)
 		if w.focus == v {
 			w.scheduleIMCursor(true)
 		}
@@ -1459,14 +1503,59 @@ func (w *window) endDeletion(v *view) {
 	}
 }
 
-// backspaceCallback reports a Backspace with nothing before the caret to delete, which an input of tags takes its last tag away by; one that deletes is reported as it does.
+// backspaceCallback reports deleteBackward: via EventTextCommand for inputs
+// with ReportTextCommands (stopping GTK's own deletion), or otherwise reports
+// a Backspace with nothing before the caret to delete, which an input of tags
+// takes its last tag away by; one that deletes is reported as it does.
 func backspaceCallback(editor uintptr, data uintptr) {
 	w, v := editorOf(editor, data)
-	if v == nil || v.setting || v.inputConfig().Readonly || v.inputConfig().Disabled {
+	if v == nil || v.setting || v.inputConfig().Disabled {
 		return
 	}
+	if shouldReportTextCommand(*v.inputConfig(), v.setting, v.preedit.Active()) {
+		gSignalStopEmissionByName(editor, cstr("backspace"))
+		w.engine.Dispatch(driver.Event{Kind: driver.EventTextCommand, ID: v.id, Text: "deleteBackward:"})
+		return
+	}
+	if v.inputConfig().Readonly {
+		return
+	}
+	w.endKeyWait(v)
 	if _, end := w.selection(v); end == 0 {
 		v.fs.Key("Backspace")
+	}
+}
+
+func moveCursorCallback(editor uintptr, step, count, extend int32, data uintptr) {
+	w, v := editorOf(editor, data)
+	if v == nil || !shouldReportTextCommand(*v.inputConfig(), v.setting, v.preedit.Active()) {
+		return
+	}
+	if cmd := gtkMoveCursorCommand(step, count, extend); cmd != "" {
+		gSignalStopEmissionByName(editor, cstr("move-cursor"))
+		w.engine.Dispatch(driver.Event{Kind: driver.EventTextCommand, ID: v.id, Text: cmd})
+	}
+}
+
+func deleteFromCursorCallback(editor uintptr, kind, count int32, data uintptr) {
+	w, v := editorOf(editor, data)
+	if v == nil || !shouldReportTextCommand(*v.inputConfig(), v.setting, v.preedit.Active()) {
+		return
+	}
+	if cmd := gtkDeleteFromCursorCommand(kind, count); cmd != "" {
+		gSignalStopEmissionByName(editor, cstr("delete-from-cursor"))
+		w.engine.Dispatch(driver.Event{Kind: driver.EventTextCommand, ID: v.id, Text: cmd})
+	}
+}
+
+func selectAllCallback(editor uintptr, selectAll int32, data uintptr) {
+	w, v := editorOf(editor, data)
+	if v == nil || !shouldReportTextCommand(*v.inputConfig(), v.setting, v.preedit.Active()) {
+		return
+	}
+	if cmd := gtkSelectAllCommand(selectAll); cmd != "" {
+		gSignalStopEmissionByName(editor, cstr("select-all"))
+		w.engine.Dispatch(driver.Event{Kind: driver.EventTextCommand, ID: v.id, Text: cmd})
 	}
 }
 
@@ -1491,6 +1580,7 @@ func areaKeyCallback(controller uintptr, keyval, keycode, state uint32, data uin
 
 // areaReturn answers Return in text view v with the modifiers in state, and reports whether the view still has to break the line.
 func (w *window) areaReturn(v *view, state uint32) (insert bool) {
+	w.endKeyWait(v)
 	w.endDeletion(v)
 	insert, blur := v.fs.Return(w.editorText(v), state&(gdkShift|gdkAlt) != 0)
 	if !insert && blur {
@@ -1531,6 +1621,7 @@ func entryFocusLeaveCallback(controller, data uintptr) {
 	w.resetIMCursor()
 	w.endDeletion(v)
 	w.finishPreedit(v)
+	w.endKeyWait(v)
 	if v.events.Has(driver.EventBlur) {
 		w.engine.Dispatch(driver.Event{Kind: driver.EventBlur, ID: v.id})
 	}

@@ -61,7 +61,7 @@ func presentWith(cx *core.Scope, background bool, u Update, p *prompt) {
 		if !background && !showWindow(cx, p, msgs, readyView(msgs, u), u, true) {
 			offerWith(cx, u, background, p)
 		}
-	case background && u.Version != "" && u.Version == skippedVersion(cx):
+	case background && u.Version != "" && u.Version == Status(cx).Skipped:
 		// The user skipped this version; checks they ask for still offer it.
 	case background && u.Size > 0 && Status(cx).AutomaticDownloads:
 		// Downloaded without asking: Linux, Windows and macOS install it as the app quits, and Android, whose installer the user confirms, offers it once it is here.

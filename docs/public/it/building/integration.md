@@ -16,9 +16,18 @@ apps:
     autostart: app.desktop
 ```
 
+Per impostazione predefinita un Flatpak non può leggere l'impostazione: `desktop.LaunchAtLogin` restituisce l'ultima risposta del portale in questa esecuzione e, dopo un riavvio, false finché l'app non la imposta di nuovo. Per leggere lo stato del sistema, anche dopo una modifica fuori dall'app, aggiungi la cartella di avvio automatico a `finish-args` nella tua copia di `flatpak/<id>.yml`, perché ogni build riscrive quel file:
+
+```yaml
+finish-args:
+  - --filesystem=xdg-config/autostart:ro
+```
+
+Il `.flatpak` scritto da `nsgo build` non ha questo permesso. Il suo utente può concederlo con `flatpak override --user --filesystem=xdg-config/autostart:ro <id>`.
+
 ## Tipi di file
 
-`file_types` registra i documenti che l'app apre, su macOS, Windows, Linux e iOS:
+`file_types` registra i documenti che l'app apre, su macOS, Windows, Linux, iOS, Android e HarmonyOS:
 
 ```yaml
 file_types:
@@ -38,7 +47,8 @@ desktop.OnOpenFiles(cx, func(paths []string) { open(paths[0]) })
 ```
 
 - Su Windows e Linux si aprono i percorsi di file tra gli argomenti di avvio; `nsgo.LaunchFiles(parse)` lascia a un'app da riga di comando decidere quali argomenti sono file.
-- iOS copia i documenti in file temporanei; spostali in `cx.DataDir()` per conservarli.
+- iOS, Android e HarmonyOS copiano i documenti in file temporanei; spostali in `cx.DataDir()` per conservarli.
+- Android sceglie le app per tipo di contenuto, non per estensione: con un'estensione propria, l'app viene proposta per ogni file di tipo sconosciuto. Indica `platforms` senza `android` per evitarlo.
 - `desktop.AddRecentFile` aggiunge a Apri recenti e alla Jump List.
 - `desktop.SetDockMenu` imposta azioni sull'icona dell'app nel Dock o nella barra delle applicazioni.
 - `desktop.SetAppIcon` cambia l'icona dell'app in esecuzione nel Dock o sui pulsanti della barra delle applicazioni delle sue finestre, e `nil` ripristina quella del pacchetto; dura fino alla chiusura, quindi reimpostala all'avvio, e su Linux `desktop.CanSetAppIcon` è false.
@@ -69,6 +79,8 @@ Lo stesso `app_links` apre i link HTTPS nell'app Android:
 ```yaml
 app_links: [example.com, shop.example.com]
 ```
+
+Una voce con un percorso prende solo quel percorso o, con `*` alla fine, tutti quelli che iniziano così: `example.com/invite`, `example.com/orders/*`. Su iOS il file `apple-app-site-association` dell'host sceglie i percorsi.
 
 Ogni host serve `/.well-known/assetlinks.json` con l'ID dell'app e l'impronta del certificato ([guida di Android](https://developer.android.com/training/app-links/verify-applinks)).
 

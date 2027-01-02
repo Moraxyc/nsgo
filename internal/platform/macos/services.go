@@ -247,7 +247,7 @@ func (s *surface) share(r driver.ShareRequest, id uint32) {
 func (s *surface) pickImages(r driver.PickRequest, id uint32) {
 	if s.test != nil && s.test.options.PickImages != nil {
 		s.test.options.PickImages(r, func(files []driver.PickedFile) {
-			s.engine.Dispatch(driver.Event{Kind: driver.EventPick, Count: id, Data: driver.FinishPick(r, files, nil)})
+			s.engine.Dispatch(driver.ImagesResult(id, r, files, len(files)))
 		})
 		return
 	}
@@ -288,7 +288,7 @@ func (s *surface) pickImages(r driver.PickRequest, id uint32) {
 					files = append(files, f)
 				}
 			}
-			s.engine.Dispatch(driver.Event{Kind: driver.EventPick, Count: id, Data: driver.FinishPick(r, files, nil)})
+			s.engine.Dispatch(driver.ImagesResult(id, r, files, len(paths)))
 		}()
 	})
 }
@@ -316,7 +316,7 @@ func (s *surface) pickFiles(r driver.FilesRequest, id uint32) {
 	panel := objc.ID(apple.Class("NSOpenPanel")).Send(sel("openPanel"))
 	panel.Send(sel("setCanChooseFiles:"), true)
 	panel.Send(sel("setCanChooseDirectories:"), false)
-	panel.Send(sel("setAllowsMultipleSelection:"), r.Limit > 1)
+	panel.Send(sel("setAllowsMultipleSelection:"), driver.PicksSeveral(r.Limit))
 	panel.Send(sel("setAllowedContentTypes:"), apple.ContentTypes(r, true))
 	configureFilePanel(panel, r.Title, r.Button, r.Start)
 	panel.Send(sel("retain"))
@@ -344,7 +344,7 @@ func (s *surface) pickDirectories(r driver.DirectoriesRequest, id uint32) {
 	panel.Send(sel("setCanChooseFiles:"), false)
 	panel.Send(sel("setCanChooseDirectories:"), true)
 	panel.Send(sel("setCanCreateDirectories:"), true)
-	panel.Send(sel("setAllowsMultipleSelection:"), r.Limit > 1)
+	panel.Send(sel("setAllowsMultipleSelection:"), driver.PicksSeveral(r.Limit))
 	configureFilePanel(panel, r.Title, r.Button, r.Start)
 	panel.Send(sel("retain"))
 	s.beginFilePanel(panel, func(response int) {

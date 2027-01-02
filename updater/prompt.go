@@ -27,6 +27,9 @@ type prompt struct {
 	u       Update
 	view    *core.Signal[promptView]
 	checked *core.Signal[bool]
+	icon    *core.Signal[promptIcon]
+	// iconPNG is the app's icon while icon is iconPackaged.
+	iconPNG []byte
 	width   core.Points
 	height  core.Points
 	// chromeW and chromeH are the window's title bar and borders around
@@ -95,6 +98,17 @@ func openPrompt(cx *core.Scope, msgs locales.Messages, v promptView, u Update) *
 	p := &prompt{cx: cx, msgs: msgs, u: u, os: cx.Env().OS(), scope: scope}
 	p.view = core.NewSignal(scope, v)
 	p.checked = core.NewSignal(scope, Status(cx).AutomaticDownloads)
+	p.icon = core.NewSignal(scope, iconPending)
+	core.LoadUpdaterIcon(cx, func(png []byte) {
+		if p.disposed {
+			return
+		}
+		if p.iconPNG = png; len(png) == 0 {
+			p.icon.Set(iconLetter)
+			return
+		}
+		p.icon.Set(iconPackaged)
+	})
 	scope.Cleanup(func() { forgetPrompt(p) })
 	p.width, p.height = promptSize(v)
 

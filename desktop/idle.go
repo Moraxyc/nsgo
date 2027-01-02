@@ -15,16 +15,24 @@ func IdleTime(cx *core.Scope, done func(idle time.Duration, available bool)) { c
 // CanReadIdleTime reports whether IdleTime answers, tracked, as IdleTime describes.
 func CanReadIdleTime(cx *core.Scope) bool { return cx.CanReadIdleTime() }
 
+// CanWatchIdle reports whether WatchIdle calls back, tracked: where CanReadIdleTime does, and on Wayland compositors that say when a user goes idle but not since when, such as sway and Hyprland.
+func CanWatchIdle(cx *core.Scope) bool { return cx.CanWatchIdle() }
+
 // idlePoll is how often WatchIdle samples while the user is away, and at least how long it waits while they are present.
 const idlePoll = time.Second
 
 // idleRetry is how long WatchIdle waits to sample again where IdleTime gave no answer.
 const idleRetry = time.Minute
 
-// WatchIdle calls changed(true) once the user has made no input in any app for threshold, and changed(false) as soon as they make one, once per crossing. It starts from the user being present, so a user already away at the first sample reports true then. It samples IdleTime on a timer: while the user is present when the threshold can next be reached, and while they are away every second, so it notices their return within a second. Where IdleTime gives no answer it never calls changed. stop, which may be called on any goroutine, or the current owner's disposal ends it.
+// WatchIdle calls changed(true) once the user has made no input in any app for threshold, and changed(false) as soon as they make one, once per crossing. It starts from the user being present, so a user already away at the first sample reports true then. It samples IdleTime on a timer: while the user is present when the threshold can next be reached, and while they are away every second, so it notices their return within a second. Where CanWatchIdle is false it never calls changed. stop, which may be called on any goroutine, or the current owner's disposal ends it.
+//
+// Where only the compositor can tell, through ext-idle-notify-v1, it counts threshold from the call at the earliest, as the compositor does not say how long the user was away before. One with the protocol's first version also counts a video or another app that keeps the screen on as use.
 //
 //	desktop.WatchIdle(cx, 5*time.Minute, func(idle bool) { away.Set(idle) })
 func WatchIdle(cx *core.Scope, threshold time.Duration, changed func(idle bool)) (stop func()) {
+	if stop, ok := cx.WatchIdle(threshold, changed); ok {
+		return stop
+	}
 	var (
 		mu        sync.Mutex
 		stopped   bool

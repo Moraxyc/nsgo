@@ -808,6 +808,17 @@ func (t *Tree) historyDepth() int {
 	return depth
 }
 
+func hoistAffectsBack(n *node) bool {
+	if n.hoist == nil {
+		return false
+	}
+	if n.kind == driver.KindModal || n.hoist.modal != nil || n.hoist.overlay == nil {
+		return true
+	}
+	ov := n.hoist.overlay
+	return ov.OnCancel != nil || ov.Topmost
+}
+
 // invalidateBackPlacesFor drops the back handlers' places when n, coming,
 // going or moving, may be what shows one of them, including through a
 // region whose visibility follows its children (keyPlacesOf).
@@ -815,7 +826,7 @@ func (t *Tree) invalidateBackPlacesFor(n *node) {
 	if t.backPlaces == nil {
 		return
 	}
-	if n == nil || n.hoist != nil || (n.owner != nil && n.owner.keyMark == t.backPlacesRound) {
+	if n == nil || hoistAffectsBack(n) || (n.owner != nil && n.owner.keyMark == t.backPlacesRound) {
 		t.backPlaces = nil
 		return
 	}

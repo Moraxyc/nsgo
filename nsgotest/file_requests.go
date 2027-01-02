@@ -10,6 +10,7 @@ import (
 
 // ImagePick records the app's photo picker or camera options.
 type ImagePick struct {
+	// Limit is the most images the user picks: 1 for a single pick.
 	Limit        int
 	MaxDimension int
 	Quality      float32
@@ -37,6 +38,7 @@ func codeScan(r driver.ScanRequest) CodeScan {
 
 // FilePick records the app's options for picking files.
 type FilePick struct {
+	// Limit is the most files the user picks: 1 for a single pick, 0 for no limit.
 	Limit     int
 	Title     string
 	Button    string
@@ -55,6 +57,7 @@ func filePick(r driver.FilesRequest) FilePick {
 // MediaPick records the app's options for picking media from the photo library
 // or system file dialog.
 type MediaPick struct {
+	// Limit is the most items the user picks: 1 for a single pick, 0 for no limit.
 	Limit  int
 	Kind   core.MediaKind
 	Title  string
@@ -70,6 +73,7 @@ func mediaPick(r driver.MediaRequest) MediaPick {
 
 // DirectoryPick records the app's options for picking directories.
 type DirectoryPick struct {
+	// Limit is the most folders the user picks: 1 for a single pick, 0 for no limit.
 	Limit   int
 	Title   string
 	Button  string

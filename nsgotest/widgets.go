@@ -15,11 +15,22 @@ import (
 
 // Widgets records widget.Update calls in App.Widgets, widget.UpdateConfigured
 // calls in App.WidgetTimeline and widget.SetOptions calls in App.WidgetOptions,
-// and sets widget.Available. When available is false, they return
-// widget.ErrNoWidgets. The widget service is process-wide, so tests using it
+// and sets widget.Available. When available is false, they and
+// widget.Placements return widget.ErrNoWidgets. The widget service is process-wide, so tests using it
 // must run one at a time.
 func Widgets(available bool) Option {
 	return func(a *App) { a.widgetRecorder().available = &available }
+}
+
+// PlacedWidgets sets the widgets widget.Placements reports from the app's start, as App.SetPlacedWidgets does while it runs. It implies Widgets(true).
+func PlacedWidgets(placed ...widget.Placement) Option {
+	return func(a *App) {
+		w := a.widgetRecorder()
+		if w.available == nil {
+			w.available = new(true)
+		}
+		w.placed = clonePlacements(placed)
+	}
 }
 
 // LiveActivities records activity starts, updates and ends in
@@ -62,7 +73,9 @@ type widgetServices struct {
 	// configured holds the timelines of configurations by kind, then by configurationKey.
 	configured map[string]map[string][]widget.Entry
 	// options holds the options by kind, then by parameter.
-	options    map[string]map[string][]widget.Option
+	options map[string]map[string][]widget.Option
+	// placed holds the widgets the user placed.
+	placed     []driver.WidgetPlacement
 	activities []ActivityRecord
 }
 
@@ -83,6 +96,7 @@ func (w *widgetServices) connect(a *App) {
 	if w.available != nil {
 		host.Update = w.updateWidget
 		host.SetOptions = w.setOptions
+		host.Placements = w.placements
 		host.Available = func() bool { return *w.available }
 		w.timelines = make(map[string][]widget.Entry)
 		w.configured = make(map[string]map[string][]widget.Entry)
@@ -143,6 +157,35 @@ func (w *widgetServices) setOptions(kind, parameter string, options []widget.Opt
 	}
 	w.options[kind][parameter] = slices.Clone(options)
 	return nil
+}
+
+func (w *widgetServices) placements() ([]driver.WidgetPlacement, error) {
+	if !*w.available {
+		return nil, widget.ErrNoWidgets
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Clone(w.placed), nil
+}
+
+// SetPlacedWidgets replaces the widgets widget.Placements reports, as when the user adds, edits or removes some. The app needs Widgets or PlacedWidgets.
+func (a *App) SetPlacedWidgets(placed ...widget.Placement) {
+	a.t.Helper()
+	if a.widgets == nil || a.widgets.available == nil {
+		a.t.Fatal("nsgotest: SetPlacedWidgets needs the Widgets or PlacedWidgets option")
+		return
+	}
+	a.widgets.mu.Lock()
+	defer a.widgets.mu.Unlock()
+	a.widgets.placed = clonePlacements(placed)
+}
+
+func clonePlacements(placed []widget.Placement) []driver.WidgetPlacement {
+	var out []driver.WidgetPlacement
+	for _, p := range placed {
+		out = append(out, driver.WidgetPlacement{Kind: p.Kind, Configuration: maps.Clone(p.Configuration)})
+	}
+	return out
 }
 
 // configurationKey identifies a configuration whatever its order: each picked parameter by name, length-prefixed as name and ID.

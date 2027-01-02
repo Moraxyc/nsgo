@@ -11,7 +11,7 @@ order: 55
 nsgo dev
 ```
 
-`dev` builds and opens the app, and rebuilds and restarts it each time you save. Within a session, the window keeps its place and navigation stacks keep their pages; `core.DevKeep` keeps other state across restarts.
+`dev` builds and opens the app, and rebuilds and restarts it each time you save. Within a session, the window keeps its size, full screen and, except on Wayland, its place, and navigation stacks keep their pages; `core.DevKeep` keeps other state across restarts.
 
 Run it elsewhere with `-target`, and pick a device with `-device`:
 

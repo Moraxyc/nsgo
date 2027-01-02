@@ -149,7 +149,7 @@ return core.VStack(core.Style{Gap: 8},
 
 在 `ui/richeditor.View` 上设置 `BlockHandle: richeditor.BlockHandle`，选区所在的块旁边就会在页边显示一个手柄。拖动它可以把这个块，或选区覆盖的所有块，移到指示线所在的位置，只占一步撤销；按 Escape，或在没有指示线的地方松开，文档保持不变。触摸屏的页边很窄，不便抓取，因此在 `cx.Env().Desktop()` 为 true 时设置。`Styles.BlockHandle`、`DragPreview`、`DragSource` 和 `DropCursor` 设置各部分的样式。应用使用自己的手柄时，在它的 `Responder` 里调用 session 的 `DragBlock`、`DragTo`、`EndDrag` 和 `CancelDrag`。
 
-自定义文本控件可以用 `Ref.OpenEditMenu` 在聚焦的 `core.Input` 上打开系统编辑菜单，拖动选区手柄时用 `Ref.ShowTextLoupe` 和 `Ref.HideTextLoupe` 显示和隐藏系统的文本放大镜（iOS 17+ 的 `UITextLoupeSession`、Android 的 `Magnifier`）。
+自定义文本控件可以用 `Ref.OpenEditMenu` 在聚焦的 `core.Input` 上打开系统编辑菜单，拖动选区手柄时用 `Ref.ShowTextLoupe` 和 `Ref.HideTextLoupe` 显示和隐藏系统的文本放大镜（iOS 17+ 的 `UITextLoupeSession`、Android 的 `Magnifier`），并用 `Input.OnTextCommand` 接收各 Tier 1 平台输入框的编辑命令（macOS 按键绑定与 `~/Library/KeyBindings`、iOS 硬件键盘 Emacs 快捷键、Linux GTK 4 `GtkText`/`GtkTextView` 动作信号、Windows 标准 Win32/RichEdit 输入框按键、Android 硬件键盘 `EditText` 按键，以及 Web 输入框按键与可取消的 `beforeinput` 删除命令；输入法合成期间不上报）。
 
 ## 代码编辑
 

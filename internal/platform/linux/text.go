@@ -2058,7 +2058,7 @@ func (l *textLayout) maskNode(x, y driver.Points) uintptr {
 	ml := &textLayout{textSource: src, width: l.width, height: l.height}
 	snap := gtkSnapshotNew()
 	ml.appendGlyphs(snap, x, y)
-	node := gtkSnapshotFreeToNode(snap)
+	node := boundInk(gtkSnapshotFreeToNode(snap), 1, inkNodes.Add(1))
 	gObjectUnref(ml.layout)
 	l.mask, l.maskX, l.maskY, l.maskReady = node, x, y, true
 	return node
@@ -2089,6 +2089,30 @@ func (l *textLayout) snapshotClippedBackground(snap uintptr, x, y driver.Points,
 	gtkSnapshotPop(snap)
 }
 
+// inkReach is how far, in device pixels, glyphs may be drawn past the bounds GTK gives their text node: FreeType's light hinting stretches a glyph by up to two pixels, and GSK moves a hinted font's baseline to the nearest whole one.
+const inkReach = 3
+
+// inkNodes counts the text layouts' nodes, each of which takes a box of its own (boundInk).
+var inkNodes atomic.Uint32
+
+// boundInk returns node, a text's glyphs, which it takes, over a clear box reaching as far as their ink may at display scale. Texts that look different need a different id.
+//
+// gsk_text_node_new bounds a text by its unhinted ink (GTK before 4.20 adds a pixel), while GSK draws hinted glyphs. It repaints what changed between two frames by the nodes' bounds, and sizes the image it draws a shadowed or tinted text into by them: the row past them of a text that changed stayed on screen (#7744), or was cut off. GSK repaints a color node whole when its color changed, so the box's color holds id, as the old and the new text may have the same bounds.
+func boundInk(node uintptr, scale float32, id uint32) uintptr {
+	if node == 0 {
+		return 0
+	}
+	var box grapheneRect
+	gskRenderNodeGetBounds(node, &box)
+	reach := inkReach / scale
+	box.x, box.y, box.w, box.h = box.x-reach, box.y-reach, box.w+2*reach, box.h+2*reach
+	snap := gtkSnapshotNew()
+	gtkSnapshotAppendColor(snap, &gdkRGBA{r: float32(id&0xffff) / 0xffff, g: float32(id>>16) / 0xffff}, &box)
+	gtkSnapshotAppendNode(snap, node)
+	gskRenderNodeUnref(node)
+	return gtkSnapshotFreeToNode(snap)
+}
+
 // snapshot appends the glyphs with their top-left at x, y to snap from l's
 // cached GskRenderNode: direct GskTextNodes built from the engine thread's
 // shaped runs on the common path (avoiding main-thread Pango re-shaping), or a
@@ -2107,6 +2131,7 @@ func (l *textLayout) snapshot(snap uintptr, x, y driver.Points, scale float32) {
 		if !ok {
 			node = l.buildLayoutNode(x, y)
 		}
+		node = boundInk(node, scale, inkNodes.Add(1))
 		l.node, l.nodeReady, l.nodeX, l.nodeY, l.nodeScale = node, true, x, y, scale
 	}
 	if l.node != 0 {

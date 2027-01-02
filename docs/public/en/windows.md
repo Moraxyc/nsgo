@@ -80,7 +80,7 @@ On iPadOS 26 and later, a window that does not fill the screen has its close, mi
 desktop.OpenPanel(cx, desktop.PanelOptions{Width: 600, Height: 400, PointerEvents: desktop.WindowPointerPainted}, Pet)
 ```
 
-`Image.HitTestAlpha` lets the pointer through transparent pixels of an image on macOS and Windows. A window that takes no pointer needs another way back, such as a shortcut or tray icon.
+`HitTestAlpha` of an `Image` or a `Video` without controls lets the pointer through its transparent pixels and the space around its fitted picture on macOS, Windows and Linux. A window that takes no pointer needs another way back, such as a shortcut or tray icon.
 
 ## Keeping out of screen captures
 
@@ -172,7 +172,7 @@ warning := core.Text{ContentFunc: func() string {
 - `desktop.WatchPointer` observes pointer moves, drags, clicks and scrolls across other apps with monotonic event timestamps and desktop coordinates; check `desktop.CanWatchPointer`, and call the returned `stop` function to remove the hook.
 - `desktop.IdleTime` says how long since the user last touched the keyboard or mouse; `desktop.WatchIdle` calls back when they go idle and return, as a chat app's away status does.
 
-None of these work on most Wayland compositors, phones or the web.
+None of these work on phones or the web. On most Wayland compositors only `desktop.WatchIdle` does: check `desktop.CanWatchIdle` and `desktop.CanReadIdleTime`.
 
 ## Full screen
 
@@ -181,6 +181,18 @@ None of these work on most Wayland compositors, phones or the web.
 ## Displays
 
 `cx.Env().Display()` describes the window's display and `cx.Env().Displays()` lists them all, with their refresh rate and HDR support. Each display's `ID` is the platform's identifier: the decimal `CGDirectDisplayID` on macOS, the GDI monitor device name (`\\.\DISPLAY1`) on Windows, and the GDK connector name (`DP-1`) on Linux.
+
+A GPU view can ask for an HDR surface with `gpu.ViewProps.ColorSpace`. In `gpu.ColorSpaceExtendedLinearSRGB`, 1.0 is SDR white on Apple platforms but 80 nits on a Windows display in HDR mode, so multiply linear colors whose 1.0 is SDR white, such as an interface's, by `SurfaceSDRWhiteScale`:
+
+```go
+OnFrame: func(f *gpu.Frame) {
+	// The fragment shader multiplies its linear output by this uniform.
+	uniforms.SDRWhite = f.Device().SurfaceSDRWhiteScale()
+	draw(f, uniforms)
+},
+```
+
+The value follows the SDR brightness setting, HDR being switched and the window moving between displays. A view with `OnDemand` then draws a frame; one that draws without `OnFrame` draws again in `OnSDRWhiteScaleChange`. It is 1 in every other color space, including the sRGB a view falls back to where HDR is unavailable (`Device.SurfaceColorSpace`).
 
 ## Screen capture
 

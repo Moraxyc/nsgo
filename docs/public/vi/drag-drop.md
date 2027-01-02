@@ -46,7 +46,7 @@ Tệp thả vào từ ứng dụng khác đến qua `OnFileDrop`. `core.FileFrom
 
 ## Tệp ra khỏi ứng dụng
 
-Trên máy tính, `Desktop.DragFiles` cho một view kéo tệp sang Finder, Explorer, ứng dụng mail hoặc bất kỳ ứng dụng nào nhận tệp:
+`Desktop.DragFiles` cho một view kéo tệp sang Finder, Explorer, ứng dụng mail hoặc bất kỳ ứng dụng nào nhận tệp:
 
 ```go
 core.View{
@@ -61,7 +61,8 @@ core.View{
 
 - Ứng dụng kia sao chép tệp; `DragFilesMove` cho phép nó di chuyển tệp.
 - `OnDragFilesEnd` báo `core.DragCopied`, `DragMoved`, `DragLinked` hoặc `DragCancelled`.
-- Trên iOS, thao tác kéo bắt đầu khi giữ view rồi di chuyển; ứng dụng kia luôn sao chép, và `IOS.LoadDragFile` chỉ ghi tệp khi ứng dụng đó yêu cầu.
-- Android và web bỏ qua nó.
+- Trên iOS và Android, thao tác kéo bắt đầu khi giữ view và ứng dụng kia luôn sao chép; `Desktop.LoadDragFile` chỉ ghi tệp khi ứng dụng đó yêu cầu.
+- Trên Android, thư mục và tệp nằm ngoài bộ nhớ riêng của ứng dụng bị bỏ qua.
+- Trên web, `DragFiles` trả về URL; chỉ trình duyệt Chromium trên Windows và macOS lưu tệp được thả ra ngoài trang, và chỉ tệp đầu tiên.
 
 Kiểm thử bằng `app.DragFilesOut("id:recording", core.DragCopied)`.

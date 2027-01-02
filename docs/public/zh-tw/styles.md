@@ -111,4 +111,4 @@ core.HStack(row,
 
 ## 指標
 
-不要改可按元素的指標：它們保持平台的箭頭。`Style.Cursor` 用於箭頭表達不了的情況，比如 `core.CursorText` 或 `core.CursorColResize`。`Style.CursorImage` 在桌面和 Web 上使用自定義圖片。
+不要改可按元素的指標：它們保持平台的箭頭。`Style.Cursor` 用於箭頭表達不了的情況，比如 `core.CursorText` 或 `core.CursorColResize`。`Style.CursorImage` 在桌面和 Web 上使用自定義圖片，高密度螢幕另用 `Image2x` 和 `Image3x`。動態 PNG、GIF 或 WebP 會在應用處於作用中且指標停在該視圖上時播放。

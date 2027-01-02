@@ -613,6 +613,10 @@ func (t *Tree) placeHoisted(host *node) {
 		if n.deleted {
 			continue
 		}
+		hidden := hiddenIn(n) || n.hoist.dismissed
+		if hidden && n.hidden && len(n.hosted) == 0 && n.frame == (Bounds{}) {
+			continue
+		}
 		size := host.frame.Size
 		if n.hoist.modal != nil {
 			env := t.root.Env()
@@ -637,7 +641,9 @@ func (t *Tree) placeHoisted(host *node) {
 		// hides it only through the core; so does a sheet swiped away.
 		if hidden := hiddenIn(n) || n.hoist.dismissed; hidden != n.hidden {
 			n.hidden = hidden
-			t.backPlaces = nil
+			if hoistAffectsBack(n) {
+				t.backPlaces = nil
+			}
 			if n.kind == driver.KindModal {
 				t.keysChanged = true
 				if !hidden {
@@ -1049,6 +1055,7 @@ func (t *Tree) syncPosition(n *node) {
 	}
 	host := n.parent != nil && n.parent.scroll != nil && n.parent.scroll.barHost == n
 	if sticky := n.style.Position == Sticky || host; sticky != t.sticky[n] {
+		t.stickyDirty = true
 		if sticky {
 			if t.sticky == nil {
 				t.sticky = map[*node]bool{}
@@ -1057,6 +1064,8 @@ func (t *Tree) syncPosition(n *node) {
 		} else {
 			delete(t.sticky, n)
 		}
+	} else if sticky {
+		t.stickyDirty = true
 	}
 	fixed := n.style.Position == Fixed
 	switch {

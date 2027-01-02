@@ -93,6 +93,7 @@ if err := core.CheckLinkURL(url); err == nil {
 }
 ```
 
+- An address of the app's own `app_links` opens in the browser, so `OnOpenLinks` can pass on a page the app does not have.
 - `cx.OpenFile` opens a file in its default app.
 - `cx.Share` shows the share sheet for files or text:
 
@@ -127,7 +128,7 @@ if desktop.CanLookUp(cx) {
 
 ## Native menu icons
 
-`desktop.MenuItem.Icon` shows an icon in application, Dock, tray and popup menus, and in the menus phones open from a view, such as `base.MenuButton`'s, on iOS and Android 10 and later. A one-color SVG follows the menu's text color. `desktop.MenuItem.Symbol` names an SF Symbol on macOS and iOS (falling back to `Icon` if the symbol name is unavailable or on other targets).
+`desktop.MenuItem.Icon` shows an icon in application, Dock, tray and popup menus, and in the menus phones open from a view, such as `base.MenuButton`'s, on iOS, tvOS and Android 10 and later. A one-color SVG follows the menu's text color. `desktop.MenuItem.Symbol` names an SF Symbol on macOS and iOS (falling back to `Icon` if the symbol name is unavailable or on other targets).
 
 ```go
 desktop.SetApplicationMenu(cx, []desktop.MenuItem{{
@@ -153,7 +154,7 @@ On Windows and Linux each window shows only the menu set in it, but a shortcut i
 cx.OnQuit(func(ctx context.Context) { saveDraft(ctx) })
 ```
 
-- `desktop.OnQuitRequest` can cancel or delay a quit, such as to ask about unsaved changes. `Forced()` is true at logout and when a Windows setup or uninstaller closes the app, when it cannot wait. `Restart()` is true when the app restarts afterwards, as `desktop.RequestRestart` and an update do.
+- `desktop.OnQuitRequest` can cancel or delay a quit, such as to ask about unsaved changes. `Forced()` is true at logout, when Linux ends the app with SIGTERM and when a Windows setup or uninstaller closes the app, when it cannot wait. `Restart()` is true when the app restarts afterwards, as `desktop.RequestRestart` and an update do.
 - `cx.OnKey` binds a keyboard shortcut; `core.KeyOptions` sets where it works.
 - `cx.OnOpenFiles` receives documents opened with the app.
 - `desktop.FrontmostApp` says which app is in front, for desktop pets and time trackers.
@@ -261,7 +262,7 @@ if cx.Env().CanIndexItems() {
 }
 ```
 
-Opening an indexed item from Spotlight on macOS or iOS delivers its `Link` through `cx.OnOpenLinks` (and updates `mobile.OpenedURL` on iOS). Targets without system search indexing report `Env.CanIndexItems()` false and return `core.ErrSearchIndexUnavailable` (wrapping `errors.ErrUnsupported`).
+Opening an indexed item from Spotlight on macOS or iOS delivers its `Link` through `cx.OnOpenLinks` (and updates `mobile.OpenedURL` on iOS). Targets without system search indexing report `Env.CanIndexItems()` false and return `core.ErrSearchIndexUnavailable` (wrapping `errors.ErrUnsupported`). Android is one of them: its AppSearch can store an app's items, but the system does not promise to show them in any search screen or to open them.
 
 Declare static home-screen and desktop launcher shortcuts in `nsgo.yaml` under `shortcuts:` (`id`, `title`, `subtitle`, `icon`, `link`) — emitted into iOS `UIApplicationShortcutItems`, Android `res/xml/shortcuts.xml`, macOS Dock menus, Windows Jump Lists, and Linux `.desktop` `Actions=` — and update dynamic shortcuts at runtime with `core.SetShortcuts` where `cx.Env().CanSetShortcuts()` is true (iOS home-screen quick actions, Android `ShortcutManager`, macOS Dock menus, Windows Jump Lists, and Linux Unity launcher quicklists when an app ID and session D-Bus are present):
 

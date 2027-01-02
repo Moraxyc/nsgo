@@ -46,7 +46,7 @@ dragdrop.Area{Children: []core.Node{
 
 ## アプリの外へファイルを
 
-デスクトップでは、`Desktop.DragFiles` でビューから Finder、エクスプローラー、メール、ファイルを受け取る任意のアプリへファイルをドラッグできます。
+`Desktop.DragFiles` でビューから Finder、エクスプローラー、メール、ファイルを受け取る任意のアプリへファイルをドラッグできます。
 
 ```go
 core.View{
@@ -61,7 +61,8 @@ core.View{
 
 - 相手のアプリはファイルをコピーし、`DragFilesMove` を付けると移動も許可します。
 - `OnDragFilesEnd` は `core.DragCopied`、`DragMoved`、`DragLinked`、`DragCancelled` を報告します。
-- iOS ではビューを長押ししてから動かすとドラッグが始まり、相手のアプリは常にコピーします。`IOS.LoadDragFile` は相手がファイルを求めたときに初めてそれを書き込みます。
-- Android と Web では無視されます。
+- iOS と Android ではビューを長押しするとドラッグが始まり、相手のアプリは常にコピーします。`Desktop.LoadDragFile` は相手がファイルを求めたときに初めてそれを書き込みます。
+- Android では、フォルダーとアプリ自身のストレージ外のファイルは除かれます。
+- Web では `DragFiles` は URL を返します。ページの外へドロップしたファイルを保存するのは Windows と macOS の Chromium 系ブラウザーだけで、最初の 1 つに限られます。
 
 `app.DragFilesOut("id:recording", core.DragCopied)` でテストします。

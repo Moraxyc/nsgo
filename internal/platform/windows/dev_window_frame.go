@@ -72,7 +72,7 @@ func (d *devWindowFrame) changed(w *window) {
 }
 
 func (d *devWindowFrame) record(w *window) {
-	if w.hwnd == 0 || isIconicWindow(w.hwnd) {
+	if d.pending == nil || w.hwnd == 0 || isIconicWindow(w.hwnd) {
 		return
 	}
 	next := d.last

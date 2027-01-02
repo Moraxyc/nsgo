@@ -254,3 +254,229 @@ func TestTabGoesOnInAPopoverPanel(t *testing.T) {
 		}
 	})
 }
+
+// The first Tab after launch focuses the first control instead of being
+// swallowed by NsgoSurface, and after Return blurs a text field the first Tab
+// continues from that field to the next control (issue #7849).
+func TestFirstTabAfterLaunchAndAfterReturnInField(t *testing.T) {
+	if os.Getenv("NSGO_TEST_FOCUS_PROCESS") != t.Name() {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v")
+		cmd.Env = append(os.Environ(), "NSGO_TEST_FOCUS_PROCESS="+t.Name(), "HOME="+t.TempDir())
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		return
+	}
+	const title = "nsgo-first-tab-7849"
+	app := func(cx *core.Scope) core.Node {
+		text := core.NewSignal(cx, "")
+		plain := core.NewSignal(cx, "")
+		cx.OnKeyWith("mod+q", core.KeyOptions{When: core.KeyAlways}, cx.Quit)
+		btn := func(id string) core.Node {
+			return core.View{TestID: id, Role: core.RoleButton, OnPress: func(core.PressEvent) {}, Style: core.Style{Width: core.Pt(100), Height: core.Pt(24)}}
+		}
+		return core.VStack(core.Style{Width: core.Pct(100), Height: core.Pct(100), Padding: core.All(20), Gap: 8},
+			btn("one"),
+			core.Input{TestID: "field", Value: text.Get, OnChange: text.Set, OnSubmit: func(string) {}, Style: core.Style{Width: core.Pt(200), Height: core.Pt(28)}},
+			btn("two"),
+			core.Input{TestID: "plain-field", Value: plain.Get, OnChange: plain.Set, Style: core.Style{Width: core.Pt(200), Height: core.Pt(28)}},
+			btn("three"),
+			core.View{FocusScope: true, Children: []core.Node{
+				btn("scope-first"),
+				core.Input{TestID: "scope-field", Style: core.Style{Width: core.Pt(180), Height: core.Pt(28)}},
+			}},
+		)
+	}
+	done := make(chan error, 1)
+	go func() {
+		var live *surface
+		main := func(fn func()) {
+			barrier := make(chan struct{})
+			apple.OnMain(func() { defer close(barrier); fn() })
+			<-barrier
+		}
+		until := func(ok func() bool) bool {
+			for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+				var got bool
+				if main(func() { got = ok() }); got {
+					return true
+				}
+			}
+			return false
+		}
+		find := func(id string) *view {
+			for _, v := range live.views {
+				if v != nil && v.viewProps().TestID == id {
+					return v
+				}
+			}
+			return nil
+		}
+		focused := func() string {
+			r := live.firstResponder()
+			if objc.Send[bool](r, sel("isKindOfClass:"), apple.Class("NSTextView")) {
+				r = r.Send(sel("delegate"))
+			}
+			if v := views[r]; v != nil {
+				return v.viewProps().TestID
+			}
+			return ""
+		}
+		sendKey := func(code uint16, flags uint, chars string) objc.ID {
+			var out objc.ID
+			main(func() {
+				ev := apple.KeyEvent(evKeyDown, flags, uptime(), objc.Send[int](live.window, sel("windowNumber")), chars, chars, false, code)
+				out = live.filter(ev)
+				if out != 0 {
+					live.window.Send(sel("sendEvent:"), out)
+				}
+			})
+			return out
+		}
+		check := func() error {
+			if !until(func() bool {
+				for s := range surfaces {
+					if s.window != 0 && strings.HasPrefix(apple.GoString(s.window.Send(sel("title"))), title) {
+						live = s
+					}
+				}
+				return live != nil && find("scope-field") != nil
+			}) {
+				return fmt.Errorf("the window never came")
+			}
+			main(func() {
+				nsApp().Send(sel("activateIgnoringOtherApps:"), true)
+				live.window.Send(sel("makeKeyAndOrderFront:"), objc.ID(0))
+			})
+			if !until(func() bool { return focused() == "" }) {
+				return fmt.Errorf("launch focused %q unexpectedly", focused())
+			}
+
+			// 1. Modified Tab (Cmd/Ctrl/Opt+Tab) while unfocused is not consumed.
+			for _, mod := range []uint{flagCommand, flagControl, flagOption} {
+				var out objc.ID
+				main(func() {
+					ev := apple.KeyEvent(evKeyDown, mod, uptime(), objc.Send[int](live.window, sel("windowNumber")), "\t", "\t", false, 48)
+					out = live.filter(ev)
+				})
+				if out == 0 {
+					return fmt.Errorf("modified Tab (flags=%#x) was unexpectedly consumed", mod)
+				}
+			}
+
+			// 2. First Tab after launch focuses "one" immediately.
+			sendKey(48, 0, "\t")
+			if !until(func() bool { return focused() == "one" }) {
+				var got string
+				main(func() { got = focused() })
+				return fmt.Errorf("first Tab after launch focused %q, want one", got)
+			}
+
+			// 3. After clearing focus, first Shift+Tab focuses the last stop.
+			main(func() { live.window.Send(selMakeFirstResponer, objc.ID(0)) })
+			if !until(func() bool { return focused() == "" }) {
+				return fmt.Errorf("focus did not clear")
+			}
+			sendKey(48, flagShift, "\x19")
+			if !until(func() bool { return focused() == "scope-field" }) {
+				var got string
+				main(func() { got = focused() })
+				return fmt.Errorf("first Shift+Tab while unfocused focused %q, want scope-field", got)
+			}
+
+			// 4. After Return in "field" (with OnSubmit), first Tab goes to "two".
+			main(func() { find("field").focus() })
+			if !until(func() bool { return focused() == "field" }) {
+				return fmt.Errorf("field did not take focus")
+			}
+			sendKey(36, 0, "\r")
+			if !until(func() bool { return focused() == "" }) {
+				var got string
+				main(func() { got = focused() })
+				return fmt.Errorf("Return in field did not blur (still %q)", got)
+			}
+			sendKey(48, 0, "\t")
+			if !until(func() bool { return focused() == "two" }) {
+				var got string
+				main(func() { got = focused() })
+				return fmt.Errorf("first Tab after Return in field focused %q, want two", got)
+			}
+
+			// 5. After Return in "plain-field" (without OnSubmit), first Tab goes to "three".
+			main(func() { find("plain-field").focus() })
+			if !until(func() bool { return focused() == "plain-field" }) {
+				return fmt.Errorf("plain-field did not take focus")
+			}
+			sendKey(36, 0, "\r")
+			if !until(func() bool { return focused() == "" }) {
+				return fmt.Errorf("Return in plain-field did not blur")
+			}
+			sendKey(48, 0, "\t")
+			if !until(func() bool { return focused() == "three" }) {
+				var got string
+				main(func() { got = focused() })
+				return fmt.Errorf("first Tab after Return in plain-field focused %q, want three", got)
+			}
+
+			// 6. After Return in a FocusScope's last field, first Tab wraps inside the scope.
+			main(func() { find("scope-field").focus() })
+			if !until(func() bool { return focused() == "scope-field" }) {
+				return fmt.Errorf("scope-field did not take focus")
+			}
+			sendKey(36, 0, "\r")
+			if !until(func() bool { return focused() == "" }) {
+				return fmt.Errorf("Return in scope-field did not blur")
+			}
+			sendKey(48, 0, "\t")
+			if !until(func() bool { return focused() == "scope-first" }) {
+				var got string
+				main(func() { got = focused() })
+				return fmt.Errorf("first Tab after Return in scope-field focused %q, want scope-first", got)
+			}
+
+			// 7. Pointer press after Return ends the starting point so first Tab goes to "one".
+			main(func() { find("field").focus() })
+			if !until(func() bool { return focused() == "field" }) {
+				return fmt.Errorf("field did not take focus for pointer reset")
+			}
+			sendKey(36, 0, "\r")
+			if !until(func() bool { return focused() == "" }) {
+				return fmt.Errorf("Return did not blur field for pointer reset")
+			}
+			main(func() {
+				live.focusStart, live.focusStartIn = 0, 0
+				live.engine.InputModality(driver.ModalityPointer)
+			})
+			if !until(func() bool { return live.focusStart == 0 }) {
+				return fmt.Errorf("pointer modality did not clear focusStart")
+			}
+			sendKey(48, 0, "\t")
+			if !until(func() bool { return focused() == "one" }) {
+				var got string
+				main(func() { got = focused() })
+				return fmt.Errorf("first Tab after pointer reset focused %q, want one", got)
+			}
+			return nil
+		}
+		done <- check()
+		apple.OnMain(func() {
+			if live != nil {
+				for _, b := range live.keys {
+					if b.Key == "mod+q" {
+						live.engine.Dispatch(driver.Event{Kind: driver.EventKey, Count: b.ID})
+					}
+				}
+			} else {
+				finish()
+			}
+		})
+	}()
+	onMain(func() {
+		Run(core.AppRoot(func(cx *core.Scope) { cx.SetMainView(app) }), Options{Title: title, Width: 480, Height: 360})
+	})
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}

@@ -21,10 +21,13 @@ const backgroundProcessingEnv = "NSGO_BACKGROUND_PROCESSING"
 // pushEnv is set to "1" by the runtime where its manifest declares android.push.
 const pushEnv = "NSGO_PUSH"
 
+// widgetActionsEnv is set to "1" by the runtime where its manifest declares widgets, whose buttons' presses BackgroundRefreshService runs.
+const widgetActionsEnv = "NSGO_WIDGET_ACTIONS"
+
 // pushListWait bounds the wait for the runtime's list of push distributors.
 const pushListWait = 10 * time.Second
 
-// backgroundCommand is what Go sends BackgroundRefreshService as extBackgroundRefresh's JSON: a schedule or its cancel, a notification to show without a view, or the end of a run.
+// backgroundCommand is what Go sends BackgroundRefreshService as extBackgroundRefresh's JSON: a schedule or its cancel, a notification to show without a view, or the end of a run, before which a widget button's run says it took the press.
 type backgroundCommand struct {
 	Op string `json:"op"`
 	// Interval is a schedule's period in milliseconds.
@@ -64,6 +67,8 @@ type backgroundReport struct {
 	Shown bool   `json:"shown"`
 	// Events are what a push run is for.
 	Events []driver.PushEvent `json:"events"`
+	// Action is the widget button a widget run is for.
+	Action string `json:"action"`
 	// Distributors answers a push_distributors.
 	Distributors []driver.PushDistributor `json:"distributors"`
 	// Registrations answers a push_registrations.
@@ -212,7 +217,7 @@ func (b *backgroundRefresh) scheduleProcessing(opts driver.BackgroundProcessingO
 
 func (b *backgroundRefresh) notify(ctx context.Context, n driver.Notification) (bool, error) {
 	c := backgroundCommand{Op: "notify", ID: n.ID, Title: n.Title, Body: n.Body, Silent: n.Silent,
-		Repeat: int(n.Repeat), Actions: notificationActionsJSON(n.Actions), Sound: n.Sound.File}
+		Repeat: int(n.Repeat), Actions: notificationOptionsJSON(&n), Sound: n.Sound.File}
 	if !n.At.IsZero() {
 		c.At = n.At.UnixMilli()
 	}
@@ -269,7 +274,7 @@ func (b *backgroundRefresh) report(payload []byte) {
 		b.mu.Lock()
 		b.runs[r.Run] = cancel
 		b.mu.Unlock()
-		go b.run(ctx, r.Run, r.Kind, r.Events)
+		go b.run(ctx, r)
 	case "stop":
 		b.mu.Lock()
 		cancel := b.runs[r.Run]
@@ -288,7 +293,8 @@ func (b *backgroundRefresh) report(payload []byte) {
 	}
 }
 
-func (b *backgroundRefresh) run(ctx context.Context, id int64, kind string, events []driver.PushEvent) {
+func (b *backgroundRefresh) run(ctx context.Context, r backgroundReport) {
+	id, kind := r.Run, r.Kind
 	var err error
 	var noHandler bool
 	cancelOp := "cancel"
@@ -298,9 +304,13 @@ func (b *backgroundRefresh) run(ctx context.Context, id int64, kind string, even
 		noHandler = errors.Is(err, driver.ErrNoBackgroundProcessingHandler)
 		cancelOp = "cancel_processing"
 	case "push":
-		err = driver.RunPush(ctx, events)
+		err = driver.RunPush(ctx, r.Events)
 		noHandler = errors.Is(err, driver.ErrNoPushHandler)
 		// Its job ends with its events.
+		cancelOp = ""
+	case "widget":
+		err = driver.RunWidgetAction(ctx, r.Action, func() error { return b.command(backgroundCommand{Op: "took", Run: id}) })
+		noHandler = errors.Is(err, driver.ErrNoWidgetActionHandler)
 		cancelOp = ""
 	default:
 		err = driver.RunBackgroundRefresh(ctx)
@@ -328,7 +338,7 @@ func (b *backgroundRefresh) run(ctx context.Context, id int64, kind string, even
 }
 
 func kindOrRefresh(kind string) string {
-	if kind == "processing" || kind == "push" {
+	if kind == "processing" || kind == "push" || kind == "widget" {
 		return kind
 	}
 	return "refresh"

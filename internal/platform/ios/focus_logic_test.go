@@ -43,16 +43,19 @@ func TestIsTopmostCaptureProps(t *testing.T) {
 }
 
 func TestTVMenuGoesBack(t *testing.T) {
-	if tvMenuGoesBack(0, false, false) {
+	if tvMenuGoesBack(0, false, false, false) {
 		t.Error("Menu went back with no history, modal, or capture overlay")
 	}
-	if !tvMenuGoesBack(1, false, false) {
+	if !tvMenuGoesBack(1, false, false, false) {
 		t.Error("Menu did not go back with stack history")
 	}
-	if !tvMenuGoesBack(0, true, false) {
+	if !tvMenuGoesBack(0, true, false, false) {
 		t.Error("Menu did not go back with a modal open")
 	}
-	if !tvMenuGoesBack(0, false, true) {
+	if tvMenuGoesBack(1, true, true, true) {
+		t.Error("Menu with a system menu open goes back, want UIKit to close the menu")
+	}
+	if !tvMenuGoesBack(0, false, true, false) {
 		t.Error("Menu did not go back with a topmost capture overlay active")
 	}
 }

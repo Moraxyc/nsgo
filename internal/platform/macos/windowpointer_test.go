@@ -45,3 +45,35 @@ func TestPaintedHitLeavesTheSurfaceOut(t *testing.T) {
 		}
 	})
 }
+
+// TestDragsWindowSkipsContentContainer checks that a window-drag container
+// holding its children in a clip/effect content holder remains draggable when
+// dragging on a non-interactive descendant inside that holder.
+func TestDragsWindowSkipsContentContainer(t *testing.T) {
+	onMain(func() {
+		loadAppKit()
+		s := &surface{native: objc.ID(classView).Send(selNew)}
+		views[s.native] = &view{surface: s}
+		barNative := objc.ID(classView).Send(selNew)
+		barContent := objc.ID(classView).Send(selNew)
+		childNative := objc.ID(classView).Send(selNew)
+		bar := &view{kind: driver.KindView, native: barNative, content: barContent, surface: s, windowDrag: driver.WindowDragOn}
+		child := &view{kind: driver.KindView, native: childNative, content: childNative, surface: s, up: bar}
+		views[barNative] = bar
+		views[barContent] = bar
+		views[childNative] = child
+		s.native.Send(selAddSubview, barNative)
+		barNative.Send(selAddSubview, barContent)
+		barContent.Send(selAddSubview, childNative)
+		defer func() {
+			for _, n := range []objc.ID{childNative, barContent, barNative, s.native} {
+				apple.Msg(n, selRemoveFromSuperview)
+				delete(views, n)
+				n.Send(selRelease)
+			}
+		}()
+		if !dragsWindow(childNative, s.native) {
+			t.Fatal("dragsWindow returned false for non-interactive child inside a WindowDragOn view's content holder")
+		}
+	})
+}

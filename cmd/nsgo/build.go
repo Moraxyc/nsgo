@@ -233,21 +233,23 @@ func buildPackages(ctx context.Context, p *project, targets []string, jobs int) 
 // buildJobs is how many targets nsgo build builds at once: build.jobs, or
 // half the CPUs by default, and no more than there are targets. Each target's
 // Go compile workers are reduced to keep the total near the CPU count.
+// The CPUs are those the caller leaves to the tool: GOMAXPROCS, which is every
+// CPU unless the variable or a container's quota says less.
 func (p *project) buildJobs(targets int) (int, error) {
 	jobs := p.Build.Jobs
 	switch {
 	case jobs < 0:
 		return 0, fmt.Errorf("build.jobs is %d; use 1 or more, or 0 for half the CPUs", jobs)
 	case jobs == 0:
-		jobs = max(1, runtime.NumCPU()/2)
+		jobs = max(1, runtime.GOMAXPROCS(0)/2)
 	}
-	jobs = min(jobs, max(1, runtime.NumCPU()))
+	jobs = min(jobs, max(1, runtime.GOMAXPROCS(0)))
 	return max(1, min(jobs, targets)), nil
 }
 
 // compileWorkers is the -p of each go build while jobs targets build at once, so that their compilers together stay within the CPU count; a lone target keeps every CPU.
 func compileWorkers(jobs int) int {
-	return max(1, runtime.NumCPU()/max(1, jobs))
+	return max(1, runtime.GOMAXPROCS(0)/max(1, jobs))
 }
 
 // buildSummary closes a build of several targets with their number, time
@@ -905,9 +907,11 @@ func goBuildCommand(ctx context.Context, p *project, out string, env []string, e
 	needsSmallJSON := p.Release && !strings.Contains(curExp, "jsonv2")
 	needsLicenses := p.packageLicenses && !p.testBinary
 	needsNatives := nativeTarget(extra.target) != ""
+	// The builds that may embed libghostty-vt beside the desktop targets': the browser's and the host of nsgo dev -android-host.
+	embedsGhostty := slices.Contains(env, "GOOS=js") && !slices.Contains(tags, "nsgominiprogram") && !slices.Contains(tags, "nsgoharmony") || slices.Contains(tags, "nsgoandroidhost")
 
 	var listed []licensePackage
-	if needsAndroidDNS || needsSmallJSON || needsLicenses || needsNatives {
+	if needsAndroidDNS || needsSmallJSON || needsLicenses || needsNatives || embedsGhostty {
 		listKey := buildListKey(p.Dir, env, tags, extra.flags, baseOverlay, p.testBinary)
 		if p.devListedPackages != nil && p.devListedKey == listKey {
 			listed = p.devListedPackages
@@ -990,6 +994,19 @@ func goBuildCommand(ctx context.Context, p *project, out string, env []string, e
 		// The tool stages libghostty-vt beside the executable, which the
 		// terminal finds first; embedding it too would carry it twice.
 		tags = append(tags, ghosttyFileTag)
+	} else if i := slices.IndexFunc(listed, func(pkg licensePackage) bool { return pkg.ImportPath == ghosttyPackage }); i >= 0 {
+		library, err := ghosttyOverlay(ctx, listed[i].Dir, listed[i].EmbedFiles)
+		if err != nil {
+			done()
+			return nil, nil, err
+		}
+		if len(library) > 0 {
+			maps.Copy(files, library)
+			if baseOverlay, err = p.overlay(files); err != nil {
+				done()
+				return nil, nil, err
+			}
+		}
 	}
 	tags = uniqueTags(tags)
 	args = append(args, tagsArgs(tags)...)
@@ -1286,6 +1303,9 @@ func listedPackagesCoreFeatures(pkgs []licensePackage, overlayFiles map[string]s
 	}
 	imageFramesNeedles := [][]byte{
 		[]byte("DecodeImageFrames"),
+		// An animated cursor decodes its frames the same way.
+		[]byte("CursorImage"),
+		[]byte("CustomCursor"),
 	}
 	downloadNeedles := [][]byte{
 		[]byte(".Download"),
@@ -1979,6 +1999,7 @@ func buildHarmonyHAP(ctx context.Context, p *project, dir, site string, code int
 		Permissions: p.Harmonyos.Permissions,
 		MinSDK:      p.Harmonyos.MinSDK,
 		Orientation: p.Harmonyos.Orientation,
+		FileTypes:   p.harmonyFileTypes(),
 	}
 	exact := func(output string) (string, error) {
 		hostDir, err := harmony.CompileHost(ctx, p.ID, opts)

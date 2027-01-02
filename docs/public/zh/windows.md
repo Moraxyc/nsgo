@@ -74,7 +74,7 @@ nsgo.Run(App, nsgo.WindowTitleBar(core.TitleBarHidden, 40))
 desktop.OpenPanel(cx, desktop.PanelOptions{Width: 600, Height: 400, PointerEvents: desktop.WindowPointerPainted}, Pet)
 ```
 
-`Image.HitTestAlpha` 在 macOS 和 Windows 上让指针穿过图片的透明像素。不接收指针的窗口需要别的返回方式，比如快捷键或托盘图标。
+`Image` 和不带控制条的 `Video` 设置 `HitTestAlpha` 后，在 macOS、Windows 和 Linux 上让指针穿过画面的透明像素和画面四周的空白。不接收指针的窗口需要别的返回方式，比如快捷键或托盘图标。
 
 ## 不出现在屏幕录制中
 
@@ -155,7 +155,7 @@ warning := core.Text{ContentFunc: func() string {
 - `desktop.WatchPointer` 监听其他应用中的指针移动、拖拽、点击与滚轮事件，附带单调时间戳和桌面坐标；先检查 `desktop.CanWatchPointer`，调用返回的 `stop` 移除监听。
 - `desktop.IdleTime` 说明用户多久没碰键盘和鼠标；`desktop.WatchIdle` 在用户离开和回来时回调，就像聊天应用的"离开"状态。
 
-大多数 Wayland 合成器、手机和 Web 都不支持。
+手机和 Web 都不支持。大多数 Wayland 合成器只支持 `desktop.WatchIdle`，请检查 `desktop.CanWatchIdle` 和 `desktop.CanReadIdleTime`。
 
 ## 全屏
 
@@ -164,3 +164,15 @@ warning := core.Text{ContentFunc: func() string {
 ## 显示器
 
 `cx.Env().Display()` 描述窗口所在的显示器，`cx.Env().Displays()` 列出所有显示器，包括刷新率和 HDR 支持。
+
+GPU 视图可以用 `gpu.ViewProps.ColorSpace` 请求 HDR 表面。在 `gpu.ColorSpaceExtendedLinearSRGB` 中，1.0 在 Apple 平台上是 SDR 白，在处于 HDR 模式的 Windows 显示器上却是 80 尼特，所以请把以 1.0 为 SDR 白的线性颜色（例如界面的颜色）乘以 `SurfaceSDRWhiteScale`：
+
+```go
+OnFrame: func(f *gpu.Frame) {
+	// The fragment shader multiplies its linear output by this uniform.
+	uniforms.SDRWhite = f.Device().SurfaceSDRWhiteScale()
+	draw(f, uniforms)
+},
+```
+
+这个值会跟随 SDR 亮度设置、HDR 开关和窗口所在的显示器变化。此时设置了 `OnDemand` 的视图会绘制一帧；不用 `OnFrame` 绘制的视图请在 `OnSDRWhiteScaleChange` 中重新绘制。在其他颜色空间中它都是 1，包括 HDR 不可用时视图回退到的 sRGB（`Device.SurfaceColorSpace`）。

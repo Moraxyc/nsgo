@@ -1723,6 +1723,32 @@ func TestVideoChangesPlaybackRateWithoutReloading(t *testing.T) {
 	}
 }
 
+// TestVideoOpenedPausedShowsItsFirstFrame opens a clip paused, which has only its preroll frame to load and show.
+func TestVideoOpenedPausedShowsItsFirstFrame(t *testing.T) {
+	if testing.Short() {
+		t.Skip("opens a window")
+	}
+	if !bindVideoGST() {
+		t.Skip("GstPlay is unavailable")
+	}
+	path := filepath.Join(t.TempDir(), "video.webm")
+	if err := os.WriteFile(path, videoRateClip, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	shown, errs := make(chan struct{}, 1), make(chan error, 1)
+	startTestWindow(t, func(*core.Scope) core.Node {
+		return core.Video{Source: path, Paused: true, Muted: true, Style: core.Style{Width: driver.Pt(200), Height: driver.Pt(100)},
+			OnFirstFrame: func() { shown <- struct{}{} }, OnError: func(err error) { errs <- err }}
+	}, Options{Title: "nsgo-native-video-paused", Width: 360, Height: 240})
+	select {
+	case <-shown:
+	case err := <-errs:
+		t.Fatal(err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the paused clip never showed a frame")
+	}
+}
+
 // TestVideoReportsWhatGStreamerCannotPlay opens bytes that are no media.
 func TestVideoReportsWhatGStreamerCannotPlay(t *testing.T) {
 	if testing.Short() {

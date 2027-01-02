@@ -81,7 +81,7 @@ func (s *androidHostDev) build(ctx context.Context, p *project) error {
 	}
 	var path string
 	if inputs != s.installed || s.packageID != p.ID {
-		files, err := androidRuntimeFiles(p)
+		files, err := androidRuntimeFiles(ctx, p)
 		if err != nil {
 			return err
 		}

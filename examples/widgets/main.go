@@ -1,7 +1,9 @@
-// Command widgets is a counter whose widgets show its count: on the Mac's desktop and in Notification Center, and on the Home Screen and the Lock Screen of an iPhone or an iPad. Each change writes the widgets' timeline with package widget, and the medium widget counts down to the next hour, which the system shows without the app. Its Live Activity shows the count on the Lock Screen and in the Dynamic Island, or as a Live Update on Android, with buttons that change it without opening the app on iOS and while the posting engine runs on Android.
+// Command widgets is a counter whose widgets show its count: on the Mac's desktop and in Notification Center, and on the Home Screen and the Lock Screen of an iPhone or an iPad. Each change writes the widgets' timeline with package widget, and the medium widget counts down to the next hour, which the system shows without the app. Its Live Activity shows the count on the Lock Screen and in the Dynamic Island, or as a Live Update on Android, with buttons that change it without opening the app on iOS and while the posting engine runs on Android. The widgets' own button does so on each of them, whether the app runs or not.
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -9,13 +11,14 @@ import (
 
 	"github.com/nsgo-dev/nsgo"
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
 	"github.com/nsgo-dev/nsgo/widget"
 )
 
 func main() {
-	// Before nsgo.Run: iOS starts the app in the background for a press,
-	// without its views.
+	// Before nsgo.Run: the system starts the app in the background for a
+	// press, without its views.
 	widget.OnAction(pressed)
 	nsgo.Run(Root, nsgo.WindowSize(420, 360))
 }
@@ -26,12 +29,17 @@ const countKey = "count"
 // activityKind is the counter's Live Activity.
 const activityKind = "counter"
 
-// presses hands the counts the Live Activity's buttons set to the views,
-// which keep the last while they do not run.
+// presses hands the counts the buttons of widgets and the Live Activity set
+// to the views.
 var presses struct {
 	sync.Mutex
-	set     func(n int)
-	pending *int
+	set func(n int)
+}
+
+// pressedFile keeps the last of them while the views do not run, as the
+// system may end the app before it shows any.
+func pressedFile() string {
+	return filepath.Join(core.AppDirs("dev.oneo.nsgo.widgets").Data, "pressed")
 }
 
 // pressed sets the count a widget or activity button names, "set:<n>", so a press needs nothing of the app's views: it updates the widget or activity, as the system holds it until the handler returns.
@@ -48,7 +56,7 @@ func pressed(p widget.ActivityPress) {
 	presses.Lock()
 	set := presses.set
 	if set == nil {
-		presses.pending = &n
+		os.WriteFile(pressedFile(), []byte(strconv.Itoa(n)), 0o600)
 	}
 	presses.Unlock()
 	if set != nil {
@@ -62,8 +70,11 @@ func Root(cx *core.Scope) core.Node {
 	n, _ := strconv.Atoi(saved)
 	count := core.NewSignal(cx, n)
 	presses.Lock()
-	if presses.pending != nil {
-		count.Set(*presses.pending)
+	if data, err := os.ReadFile(pressedFile()); err == nil {
+		if n, err := strconv.Atoi(string(data)); err == nil {
+			count.Set(n)
+		}
+		os.Remove(pressedFile())
 	}
 	presses.set = func(n int) { cx.Post(func() { count.Set(n) }) }
 	presses.Unlock()
@@ -155,7 +166,7 @@ func entry(n int, now time.Time) widget.Entry {
 				widget.Text{Content: count, Style: widget.Style{TextStyle: widget.Title, FontVariant: core.FontTabularNums}},
 			}},
 			widget.Inline: widget.Row{Style: widget.Style{Gap: 4}, Children: []widget.View{
-				widget.Symbol{Name: "number"}, widget.Text{Content: "Count " + count},
+				widget.Symbol{Name: "number", SVG: lucide.Hash()}, widget.Text{Content: "Count " + count},
 			}},
 		},
 	}

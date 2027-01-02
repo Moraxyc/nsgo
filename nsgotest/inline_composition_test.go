@@ -2,6 +2,7 @@ package nsgotest_test
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -217,5 +218,48 @@ func TestInlineCompositionInAWindow(t *testing.T) {
 	app.Surface("title:Search").Compose("field", "ni")
 	if !slices.Equal(changes, []string{"ni"}) {
 		t.Errorf("the window's field reported %q, want %q", changes, []string{"ni"})
+	}
+}
+
+// TestInlineCompositionCancelledInRewritingField checks that cancelling an inline
+// composition in a field whose OnChange rewrites the value drops the composed
+// letters, while committing unchanged applies the rewritten value and an
+// external Value update mid-composition still wins on cancel (#7065).
+func TestInlineCompositionCancelledInRewritingField(t *testing.T) {
+	var value *core.Signal[string]
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		value = core.NewSignal(cx, "")
+		return core.Input{
+			TestID:   "field",
+			Value:    value.Get,
+			OnChange: func(s string) { value.Set(strings.ToUpper(s)) },
+		}
+	}, nsgotest.InlineComposition())
+	app.Press("field")
+	app.Type("field", "ab")
+	if got := app.Find("field").Text; got != "AB" {
+		t.Fatalf("after typing ab, field holds %q, want AB", got)
+	}
+	app.Compose("field", "n")
+	app.Compose("field", "ni")
+	app.Key("escape")
+	if got := app.Find("field").Text; got != "AB" {
+		t.Fatalf("after Escape, field holds %q, want AB", got)
+	}
+	app.Type("field", "c")
+	if got := app.Find("field").Text; got != "ABC" {
+		t.Fatalf("after typing c, field holds %q, want ABC", got)
+	}
+	app.Compose("field", "de")
+	app.Commit("field", "de")
+	if got := app.Find("field").Text; got != "ABCDE" {
+		t.Fatalf("after unchanged commit, field holds %q, want ABCDE", got)
+	}
+	app.Compose("field", "fg")
+	app.Post(func() { value.Set("RESET") })
+	app.Settle()
+	app.Compose("field", "")
+	if got := app.Find("field").Text; got != "RESET" {
+		t.Fatalf("after external value override and cancel, field holds %q, want RESET", got)
 	}
 }

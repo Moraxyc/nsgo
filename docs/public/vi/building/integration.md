@@ -16,9 +16,18 @@ apps:
     autostart: app.desktop
 ```
 
+Mặc định Flatpak không đọc được cài đặt này: `desktop.LaunchAtLogin` trả về câu trả lời cuối cùng của portal trong lần chạy này, và false sau khi khởi động lại cho đến khi ứng dụng đặt lại. Để đọc trạng thái của hệ thống, kể cả sau thay đổi bên ngoài ứng dụng, hãy thêm thư mục tự khởi động vào `finish-args` trong bản sao `flatpak/<id>.yml` của bạn, vì mỗi lần build đều ghi lại tệp đó:
+
+```yaml
+finish-args:
+  - --filesystem=xdg-config/autostart:ro
+```
+
+Tệp `.flatpak` do `nsgo build` ghi ra không có quyền này. Người dùng có thể cấp bằng `flatpak override --user --filesystem=xdg-config/autostart:ro <id>`.
+
 ## Loại tệp
 
-`file_types` đăng ký các tài liệu mà ứng dụng mở, trên macOS, Windows, Linux và iOS:
+`file_types` đăng ký các tài liệu mà ứng dụng mở, trên macOS, Windows, Linux, iOS, Android và HarmonyOS:
 
 ```yaml
 file_types:
@@ -38,7 +47,8 @@ desktop.OnOpenFiles(cx, func(paths []string) { open(paths[0]) })
 ```
 
 - Trên Windows và Linux, đường dẫn tệp trong đối số khởi động sẽ được mở; `nsgo.LaunchFiles(parse)` cho ứng dụng dòng lệnh quyết định đối số nào là tệp.
-- iOS sao chép tài liệu vào tệp tạm; chuyển chúng vào `cx.DataDir()` để giữ lại.
+- iOS, Android và HarmonyOS sao chép tài liệu vào tệp tạm; chuyển chúng vào `cx.DataDir()` để giữ lại.
+- Android chọn ứng dụng theo loại nội dung, không theo phần mở rộng: với phần mở rộng riêng, ứng dụng được gợi ý cho mọi tệp không rõ loại. Hãy ghi `platforms` không có `android` để tránh điều này.
 - `desktop.AddRecentFile` thêm vào Mở gần đây và Jump List.
 - `desktop.SetDockMenu` đặt hành động trên icon ứng dụng ở Dock hoặc thanh tác vụ.
 - `desktop.SetAppIcon` đổi icon của ứng dụng đang chạy trên Dock hoặc trên nút thanh tác vụ của các cửa sổ, và `nil` khôi phục icon trong gói; thay đổi chỉ kéo dài đến khi ứng dụng thoát, nên hãy đặt lại khi khởi động, và trên Linux `desktop.CanSetAppIcon` là false.
@@ -69,6 +79,8 @@ Cùng `app_links` đó mở liên kết HTTPS trong ứng dụng Android:
 ```yaml
 app_links: [example.com, shop.example.com]
 ```
+
+Mục có đường dẫn chỉ nhận đường dẫn đó, hoặc với `*` ở cuối thì nhận mọi đường dẫn bắt đầu như vậy: `example.com/invite`, `example.com/orders/*`. Trên iOS, tệp `apple-app-site-association` của host quyết định các đường dẫn.
 
 Mỗi host phục vụ `/.well-known/assetlinks.json` với ID ứng dụng và vân tay chứng chỉ ([hướng dẫn của Android](https://developer.android.com/training/app-links/verify-applinks)).
 

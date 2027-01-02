@@ -133,7 +133,7 @@ func activityEntry(tr locales.Messages, s widgetState, date, written time.Time) 
 	// Small: a ring with the share inside, over the steps.
 	small := widget.Column{Style: widget.Style{AlignItems: widget.AlignStart, Gap: 6, FillWidth: true, FillHeight: true}, Children: []widget.View{
 		widget.Row{Style: widget.Style{Gap: 4, Color: accent}, Children: []widget.View{
-			widget.Symbol{Name: "figure.walk"}, widget.Text{Content: tr.WidgetsActivity(), Style: widget.Style{TextStyle: widget.Headline}},
+			widget.Symbol{Name: "figure.walk", SVG: lucide.Footprints()}, widget.Text{Content: tr.WidgetsActivity(), Style: widget.Style{TextStyle: widget.Headline}},
 		}},
 		widget.Spacer{},
 		widget.Stack{Children: []widget.View{
@@ -160,7 +160,7 @@ func activityEntry(tr locales.Messages, s widgetState, date, written time.Time) 
 	}
 	medium := widget.Row{Style: widget.Style{Gap: 16, FillWidth: true, FillHeight: true}, Children: []widget.View{
 		widget.Column{Style: widget.Style{AlignItems: widget.AlignStart, Gap: 4, FillHeight: true}, Children: []widget.View{
-			widget.Symbol{Name: "figure.walk", Style: widget.Style{TextStyle: widget.Title2, Color: accent}},
+			widget.Symbol{Name: "figure.walk", SVG: lucide.Footprints(), Style: widget.Style{TextStyle: widget.Title2, Color: accent}},
 			widget.Spacer{},
 			label(tr.WidgetsNextHourIn()),
 			widget.Date{Time: hour, Format: widget.Timer, Style: widget.Style{TextStyle: widget.Title3, FontWeight: core.FontWeightSemibold, FontVariant: core.FontTabularNums}},
@@ -171,10 +171,10 @@ func activityEntry(tr locales.Messages, s widgetState, date, written time.Time) 
 	}}
 
 	// Large: a header, a list of the day's parts and when it was written.
-	row := func(symbol, title, detail, value string) widget.View {
+	row := func(symbol string, svg *core.SVG, title, detail, value string) widget.View {
 		return widget.Row{Style: widget.Style{Gap: 10, FillWidth: true}, Children: []widget.View{
 			widget.Stack{Style: widget.Style{Width: 32, Height: 32, Background: accent, CornerRadius: 8}, Children: []widget.View{
-				widget.Symbol{Name: symbol, Style: widget.Style{FontSize: 15, Color: widget.RGB(0xffffff)}},
+				widget.Symbol{Name: symbol, SVG: svg, Style: widget.Style{FontSize: 15, Color: widget.RGB(0xffffff)}},
 			}},
 			widget.Column{Style: widget.Style{AlignItems: widget.AlignStart, Gap: 1}, Children: []widget.View{
 				widget.Text{Content: title, Style: widget.Style{TextStyle: widget.Subheadline, FontWeight: core.FontWeightSemibold}},
@@ -185,11 +185,11 @@ func activityEntry(tr locales.Messages, s widgetState, date, written time.Time) 
 		}}
 	}
 	list := widget.Column{Style: widget.Style{Gap: 10, FillWidth: true}, Children: []widget.View{
-		row("flame.fill", tr.WidgetsMove(), tr.WidgetsOfGoal(s.goal), tr.WidgetsPercent(int(math.Round(move*100)))),
+		row("flame.fill", lucide.Flame(), tr.WidgetsMove(), tr.WidgetsOfGoal(s.goal), tr.WidgetsPercent(int(math.Round(move*100)))),
 		widget.Divider{},
-		row("figure.run", tr.WidgetsExercise(), tr.WidgetsExerciseDetail(), tr.WidgetsMinutes(s.minutes())),
+		row("figure.run", lucide.Dumbbell(), tr.WidgetsExercise(), tr.WidgetsExerciseDetail(), tr.WidgetsMinutes(s.minutes())),
 		widget.Divider{},
-		row("figure.stand", tr.WidgetsStand(), tr.WidgetsStandDetail(), tr.WidgetsHours(s.hours())),
+		row("figure.stand", lucide.PersonStanding(), tr.WidgetsStand(), tr.WidgetsStandDetail(), tr.WidgetsHours(s.hours())),
 	}}
 	header := widget.Row{Style: widget.Style{Gap: 8, FillWidth: true}, Children: []widget.View{
 		ring(move, 36),
@@ -201,7 +201,7 @@ func activityEntry(tr locales.Messages, s widgetState, date, written time.Time) 
 		widget.Text{Content: tr.WidgetsSteps(s.steps), Style: widget.Style{TextStyle: widget.Title3, FontWeight: core.FontWeightBold, FontVariant: core.FontTabularNums, Color: accent}},
 	}}
 	updated := widget.Row{Style: widget.Style{Gap: 4, Color: widget.Secondary, TextStyle: widget.Caption2}, Children: []widget.View{
-		widget.Symbol{Name: "clock.arrow.circlepath"}, widget.Text{Content: tr.WidgetsWritten()}, widget.Date{Time: written, Format: widget.Relative},
+		widget.Symbol{Name: "clock.arrow.circlepath", SVG: lucide.RotateCcwClock()}, widget.Text{Content: tr.WidgetsWritten()}, widget.Date{Time: written, Format: widget.Relative},
 	}}
 	large := widget.Column{Style: widget.Style{Gap: 12, FillWidth: true, FillHeight: true, Justify: widget.AlignStart}, Children: []widget.View{
 		header, widget.Progress{Value: move, Style: widget.Style{Height: 8, Color: accent}}, list, widget.Spacer{}, updated,
@@ -248,19 +248,19 @@ func activityEntry(tr locales.Messages, s widgetState, date, written time.Time) 
 			widget.Circular: widget.Stack{Children: []widget.View{
 				widget.Gauge{Value: move, Style: widget.Style{FillWidth: true, FillHeight: true, Accented: true}},
 				widget.Column{Children: []widget.View{
-					widget.Symbol{Name: "figure.walk", Style: widget.Style{FontSize: 12}},
+					widget.Symbol{Name: "figure.walk", SVG: lucide.Footprints(), Style: widget.Style{FontSize: 12}},
 					widget.Text{Content: tr.WidgetsPercent(int(math.Round(move * 100))), Style: widget.Style{FontSize: 12, FontWeight: core.FontWeightBold, MinScale: 0.6}},
 				}},
 			}},
 			widget.Rectangular: widget.Column{Style: widget.Style{AlignItems: widget.AlignStart, Gap: 2, FillWidth: true}, Children: []widget.View{
 				widget.Row{Style: widget.Style{Gap: 4}, Children: []widget.View{
-					widget.Symbol{Name: "figure.walk"}, widget.Text{Content: tr.WidgetsActivity(), Style: widget.Style{TextStyle: widget.Headline, Accented: true}},
+					widget.Symbol{Name: "figure.walk", SVG: lucide.Footprints()}, widget.Text{Content: tr.WidgetsActivity(), Style: widget.Style{TextStyle: widget.Headline, Accented: true}},
 				}},
 				steps,
 				widget.Progress{Value: move, Style: widget.Style{Height: 5, Accented: true}},
 			}},
 			widget.Inline: widget.Row{Style: widget.Style{Gap: 4}, Children: []widget.View{
-				widget.Symbol{Name: "figure.walk"}, steps,
+				widget.Symbol{Name: "figure.walk", SVG: lucide.Footprints()}, steps,
 			}},
 		},
 	}

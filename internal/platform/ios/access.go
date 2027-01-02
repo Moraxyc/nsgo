@@ -73,18 +73,18 @@ func accessMethods() []objc.MethodDef {
 	standard := func(name string) func(objc.ID, objc.SEL) bool {
 		return func(self objc.ID, _ objc.SEL) bool {
 			v := views[self]
-			return v != nil && v.action(name)
+			return v != nil && v.native == self && v.action(name)
 		}
 	}
 	return []objc.MethodDef{
 		{Cmd: sel("accessibilityActivate"), Fn: accessibilityActivate},
 		{Cmd: sel("accessibilityIncrement"), Fn: func(self objc.ID, _ objc.SEL) {
-			if v := views[self]; v != nil {
+			if v := views[self]; v != nil && v.native == self {
 				v.action(driver.ActionIncrement)
 			}
 		}},
 		{Cmd: sel("accessibilityDecrement"), Fn: func(self objc.ID, _ objc.SEL) {
-			if v := views[self]; v != nil {
+			if v := views[self]; v != nil && v.native == self {
 				v.action(driver.ActionDecrement)
 			}
 		}},
@@ -261,7 +261,7 @@ func accessibilityElements(self objc.ID, cmd objc.SEL) objc.ID {
 // accessibilityLabel answers VoiceOver with spokenLabel, read when asked
 // so that it follows the texts inside.
 func accessibilityLabel(self objc.ID, cmd objc.SEL) objc.ID {
-	if v := views[self]; v != nil && v.id != 0 {
+	if v := views[self]; v != nil && v.native == self && v.id != 0 {
 		return nsOrNil(v.spokenLabel())
 	}
 	return apple.SendSuper[objc.ID](self, cmd)
@@ -269,7 +269,7 @@ func accessibilityLabel(self objc.ID, cmd objc.SEL) objc.ID {
 
 // accessibilityAttributedLabel attaches UIAccessibilityTextAttributeHeadingLevel to a levelled heading's label so VoiceOver announces its level and includes it in the heading-level rotor.
 func accessibilityAttributedLabel(self objc.ID, cmd objc.SEL) objc.ID {
-	if v := views[self]; v != nil && v.id != 0 && headingLevelKey != 0 {
+	if v := views[self]; v != nil && v.native == self && v.id != 0 && headingLevelKey != 0 {
 		if level := headingLevel(v.viewProps()); level > 0 {
 			if label := v.spokenLabel(); label != "" {
 				n := objc.ID(apple.Class("NSNumber")).Send(sel("numberWithInt:"), level)
@@ -337,6 +337,9 @@ func (v *view) announceActiveDescendant(prevActive driver.NodeID) {
 	}
 	id := v.viewProps().ActiveDescendant
 	if id == 0 || int(id) >= len(v.surface.views) {
+		return
+	}
+	if v.surface.batchFocused[id] {
 		return
 	}
 	target := v.surface.views[id]
@@ -669,7 +672,7 @@ func (v *view) action(name string) bool {
 // Escape and the back button do, closing popups and popping screens.
 func accessibilityEscape(self objc.ID, _ objc.SEL) bool {
 	v := views[self]
-	if v == nil {
+	if v == nil || v.container == self {
 		return false
 	}
 	if v.action(driver.ActionEscape) {
@@ -685,11 +688,11 @@ func accessibilityEscape(self objc.ID, _ objc.SEL) bool {
 func accessibilityActivate(self objc.ID, _ objc.SEL) bool {
 	v := views[self]
 	switch {
-	case v == nil:
+	case v == nil || v.native != self:
 		return false
 	case v.menuButton != 0:
-		// UIKit taps the activation point in its place, which the menu button takes and opens its menu.
-		return false
+		// UIKit taps the activation point in its place, which the menu button takes and opens its menu. A TV has no taps.
+		return onTV() && v.openMenu()
 	case v.action(driver.ActionActivate):
 		return true
 	case !v.events.Has(driver.EventPress):
@@ -703,7 +706,7 @@ func accessibilityActivate(self objc.ID, _ objc.SEL) bool {
 // nsgo:allow-duplicate The callback resolves a backend-owned view; action lookup lives in apple.CustomAccessibilityAction.
 func accessibilityCustom(self objc.ID, _ objc.SEL, action objc.ID) bool {
 	v := views[self]
-	if v == nil {
+	if v == nil || v.native != self {
 		return false
 	}
 	return apple.CustomAccessibilityAction(action, v.viewProps().ActionList(), v.action)

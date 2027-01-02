@@ -168,7 +168,7 @@ Linux、Windows、macOS、Android は `nsgo-update.yaml` とそのパッケー�
 | `steam` | Steam | Steam が更新（[デポ](stores.md#steam-デポ)） |
 | `none` | Linux ディストリビューションと再パッケージ化する人 | 何もしない |
 
-直接配布のビルドをストアにアップロードしないでください。直接配布のリリースは `dist/releases` に Homebrew の cask と winget のマニフェストも書きます。ストア、Flatpak、Nix、TestFlight がインストールしたアプリは、更新をそれらに任せます。
+直接配布のビルドをストアにアップロードしないでください。直接配布のリリースは `dist/releases` に Homebrew の cask と winget のマニフェストも書きます。ストア、Flatpak、Nix、Scoop、TestFlight がインストールしたアプリは、更新をそれらに任せます。
 
 ### Linux のコピー
 
@@ -200,11 +200,12 @@ Windows では、セットアップがインストールしたフォルダーに
 
 | コピー | 既定の動作 |
 | --- | --- |
-| セットアップでインストールしたもの | 次のセットアップを実行します |
+| ユーザーまたは winget が実行したセットアップでインストールしたもの | 次のセットアップを実行します |
 | ユーザーが書き込めるフォルダーのポータブル実行ファイル | 自身を置き換え、古いものを次の起動まで `<name>.exe.old` として残します |
 | いずれかが、ユーザーが書き込めないフォルダーにあるもの | リリースのページを案内します |
+| Scoop や MSIX パッケージでインストールしたもの、winget がポータブルパッケージとしてインストールしたもの | 更新をそれらに任せます |
 
-ポータブル実行ファイルはライセンス表示を内部に持つので、そのパッケージには他に何も含められません。リソース、ライブラリ、コマンド、`windows.command_line` は使えません。`updater.Origin` はセットアップを `Manager: "setup"`、ポータブル版を `OriginPortable` として報告し、同じ `Policy` で決めます。
+ポータブル実行ファイルはライセンス表示を内部に持つので、そのパッケージには他に何も含められません。リソース、ライブラリ、コマンド、`windows.command_line` は使えません。`updater.Origin` はセットアップを `Manager: "setup"`、ポータブル版を `OriginPortable` として報告し、同じ `Policy` で決めます。NSGo が書くマニフェストからセットアップが実行された場合と、winget がポータブルパッケージをインストールした場合、`Manager` は `"winget"` です。Scoop と MSIX では `"Scoop"` と `"MSIX"` になります。macOS では、Homebrew の cask がインストールしたアプリは `Manager: "Homebrew"` の `OriginBundle` で、cask が `auto_updates true` を宣言しているため、ほかのアプリと同じく自身を置き換えます。
 
 ### アプリから確認する
 
@@ -238,7 +239,7 @@ updater.Find(cx, false, func(u updater.Update) {
 })
 ```
 
-- `Find` に `true` を渡すと、段階的配信も含め自動確認と同じように確認します。
+- `Find` に `true` を渡すと、段階的配信も含め自動確認と同じように確認します。ユーザーが NSGo のウィンドウでスキップしたバージョンも見つかるので、`updater.Status(cx).Skipped` は知らせないでください。
 - 各リリースの `Notes` は、アプリが表示している言語の Markdown で、なければ既定のノートです。マニフェストの隣のファイルにあるノートは、`updater.LoadNotes(cx, r.Notes, func(markdown string, err error) {…})` が読むまで `Markdown` が空です。`ui.TextView{Markdown: markdown}` で表示できます。
 - `updater.Status(cx)` は更新の準備ができる（`PhaseReady`）までダウンロード（`Phase`、`Loaded`、`Total`）を追います。
 - `Install` はすぐにインストールして再起動します。`InstallOnQuit` は Linux、Windows、macOS でアプリの終了時にインストールします。Android ではインストーラがユーザーに確認するため `Install` を使います。

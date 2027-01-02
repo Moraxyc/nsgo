@@ -64,6 +64,7 @@ func (p *project) clipProject() *project {
 	c.AppLinks, c.Intents = nil, nil
 	// A clip, kept small, sells nothing: its app does.
 	c.Apple.Purchases = false
+	c.Apple.Push = false
 	c.IOS.DeclaredAgeRange = false
 	return &c
 }

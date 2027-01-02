@@ -7,9 +7,12 @@ import (
 	"errors"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 
+	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gpu"
 	"github.com/nsgo-dev/nsgo/internal/driver"
 	"github.com/nsgo-dev/nsgo/internal/shader/wgsl"
@@ -296,4 +299,359 @@ func TestWGLRunnerReportsTheSamplesItGot(t *testing.T) {
 	r.work <- func() { r.api.renderbufferStorageMultisample = storage }
 	r.Resize(48, 28)
 	draw(48, 4, driver.GPUEventResize)
+}
+
+// TestGPUViewWGLOutOfMemoryRecoversInWindow verifies end-to-end inside a real
+// Win32 window and core engine that a WGL gpu.View reporting LostOutOfMemory
+// tears down the lost context, triggers OnDeviceLost, recreates a new device
+// (either a fresh WGL runner or a Direct3D 11 fallback), invokes OnReady and
+// OnDeviceRestored again with a bumped generation, and resumes rendering (#5507).
+func TestGPUViewWGLOutOfMemoryRecoversInWindow(t *testing.T) {
+	if testing.Short() {
+		t.Skip("opens a window")
+	}
+
+	t.Run("recreate_wgl", func(t *testing.T) {
+		origNew := newWGLViewRunnerFn
+		t.Cleanup(func() { newWGLViewRunnerFn = origNew })
+
+		var (
+			mu       sync.Mutex
+			gls      []*fakeWGLGL
+			readyCh  = make(chan *gpu.Device, 4)
+			restored = make(chan *gpu.Device, 4)
+			lostCh   = make(chan gpu.DeviceLostEvent, 4)
+			gen2Draw = make(chan struct{}, 1)
+			oomSent  atomic.Bool
+			frames1  atomic.Int32
+		)
+		newWGLViewRunnerFn = func(cfg driver.GPUViewConfig, gen uint32, w, h int, emit func(*driver.GPUEvent), onPresent func(wglSurfaceFrame), onLost func(*wglRunner)) (*wglRunner, error) {
+			gl := &fakeWGLGL{}
+			mu.Lock()
+			gls = append(gls, gl)
+			mu.Unlock()
+			return newFakeWGLRunner(cfg, gen, w, h, gl, emit, onPresent, onLost), nil
+		}
+
+		app := func(cx *core.Scope) core.Node {
+			return gpu.View(cx, gpu.ViewProps{
+				Style: core.Style{Width: driver.Pt(96), Height: driver.Pt(64)},
+				OnReady: func(dev *gpu.Device) {
+					select {
+					case readyCh <- dev:
+					default:
+					}
+				},
+				OnDeviceRestored: func(dev *gpu.Device) {
+					select {
+					case restored <- dev:
+					default:
+					}
+				},
+				OnDeviceLost: func(ev gpu.DeviceLostEvent) {
+					select {
+					case lostCh <- ev:
+					default:
+					}
+				},
+				OnFrame: func(f *gpu.Frame) {
+					pass := f.BeginRenderPass(gpu.RenderPassDesc{})
+					pass.ClearColor(core.RGB(0x20a040))
+					pass.End()
+					f.Submit()
+					if f.Device().Generation() == 1 {
+						frames1.Add(1)
+						if oomSent.CompareAndSwap(false, true) {
+							mu.Lock()
+							if len(gls) > 0 {
+								gls[0].oom.Store(true)
+							}
+							mu.Unlock()
+						}
+					} else if f.Device().Generation() >= 2 {
+						select {
+						case gen2Draw <- struct{}{}:
+						default:
+						}
+					}
+				},
+			})
+		}
+
+		hwnd := startAppWith(t, app, Options{Title: "nsgo-wgl-oom-recreate", Width: 160, Height: 120})
+
+		var dev1 *gpu.Device
+		select {
+		case dev1 = <-readyCh:
+		case <-time.After(10 * time.Second):
+			t.Fatal("timed out waiting for initial OnReady")
+		}
+		if dev1.Generation() != 1 || dev1.Adapter().API != gpu.APIOpenGL {
+			t.Fatalf("initial device = gen %d API %v, want gen 1 opengl", dev1.Generation(), dev1.Adapter().API)
+		}
+
+		select {
+		case lost := <-lostCh:
+			if lost.Reason != gpu.LostOutOfMemory {
+				t.Fatalf("OnDeviceLost reason = %v, want LostOutOfMemory", lost.Reason)
+			}
+		case <-time.After(10 * time.Second):
+			var clears int
+			var life driver.Lifecycle
+			var wglLost bool
+			mu.Lock()
+			if len(gls) > 0 {
+				gls[0].mu.Lock()
+				clears = gls[0].clearCount
+				gls[0].mu.Unlock()
+			}
+			mu.Unlock()
+			onMain(t, hwnd, func(w *window) {
+				life = w.env.Lifecycle
+				for _, v := range w.gpuViews {
+					if v != nil && v.gpuView != nil {
+						wglLost = v.gpuView.wglLost
+					}
+				}
+			})
+			t.Fatalf("timed out waiting for OnDeviceLost (frames1=%d oomSent=%v clears=%d life=%v wglLost=%v)", frames1.Load(), oomSent.Load(), clears, life, wglLost)
+		}
+
+		var dev2 *gpu.Device
+		select {
+		case dev2 = <-readyCh:
+		case <-time.After(10 * time.Second):
+			t.Fatal("timed out waiting for recovered OnReady")
+		}
+		if dev2.Generation() != 2 || dev2.Adapter().API != gpu.APIOpenGL {
+			t.Fatalf("recovered device = gen %d API %v, want gen 2 opengl", dev2.Generation(), dev2.Adapter().API)
+		}
+
+		select {
+		case rdev := <-restored:
+			if rdev.Generation() != 2 {
+				t.Fatalf("OnDeviceRestored gen = %d, want 2", rdev.Generation())
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("timed out waiting for OnDeviceRestored")
+		}
+
+		select {
+		case <-gen2Draw:
+		case <-time.After(10 * time.Second):
+			t.Fatal("timed out waiting for gen-2 OnFrame after recovery")
+		}
+	})
+
+	t.Run("fallback_d3d11", func(t *testing.T) {
+		if !gpuAvailable() {
+			t.Skip("Direct3D 11 unavailable")
+		}
+		origNew := newWGLViewRunnerFn
+		t.Cleanup(func() { newWGLViewRunnerFn = origNew })
+
+		var (
+			mu       sync.Mutex
+			gl1      *fakeWGLGL
+			calls    int
+			readyCh  = make(chan *gpu.Device, 4)
+			lostCh   = make(chan gpu.DeviceLostEvent, 4)
+			pixelsCh = make(chan []byte, 1)
+			oomSent  atomic.Bool
+			readSent atomic.Bool
+		)
+		newWGLViewRunnerFn = func(cfg driver.GPUViewConfig, gen uint32, w, h int, emit func(*driver.GPUEvent), onPresent func(wglSurfaceFrame), onLost func(*wglRunner)) (*wglRunner, error) {
+			mu.Lock()
+			calls++
+			c := calls
+			mu.Unlock()
+			if c == 1 {
+				gl := &fakeWGLGL{}
+				mu.Lock()
+				gl1 = gl
+				mu.Unlock()
+				return newFakeWGLRunner(cfg, gen, w, h, gl, emit, onPresent, onLost), nil
+			}
+			return nil, errors.New("simulated WGL unavailable after OOM")
+		}
+
+		app := func(cx *core.Scope) core.Node {
+			return gpu.View(cx, gpu.ViewProps{
+				Style: core.Style{Width: driver.Pt(64), Height: driver.Pt(48)},
+				OnReady: func(dev *gpu.Device) {
+					select {
+					case readyCh <- dev:
+					default:
+					}
+				},
+				OnDeviceLost: func(ev gpu.DeviceLostEvent) {
+					select {
+					case lostCh <- ev:
+					default:
+					}
+				},
+				OnFrame: func(f *gpu.Frame) {
+					pass := f.BeginRenderPass(gpu.RenderPassDesc{})
+					pass.ClearColor(core.RGB(0x00FF00))
+					pass.End()
+					f.Submit()
+					if f.Device().Generation() == 1 && oomSent.CompareAndSwap(false, true) {
+						mu.Lock()
+						if gl1 != nil {
+							gl1.oom.Store(true)
+						}
+						mu.Unlock()
+					} else if f.Device().Generation() >= 2 && readSent.CompareAndSwap(false, true) {
+						f.Device().ReadSurface(func(rgba []byte, err error) {
+							if err != nil {
+								return
+							}
+							select {
+							case pixelsCh <- append([]byte(nil), rgba...):
+							default:
+							}
+						})
+					}
+				},
+			})
+		}
+
+		_ = startAppWith(t, app, Options{Title: "nsgo-wgl-oom-d3d11-fallback", Width: 160, Height: 120})
+
+		select {
+		case dev1 := <-readyCh:
+			if dev1.Generation() != 1 || dev1.Adapter().API != gpu.APIOpenGL {
+				t.Fatalf("initial device = gen %d API %v, want gen 1 opengl", dev1.Generation(), dev1.Adapter().API)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("timed out waiting for initial OnReady")
+		}
+
+		select {
+		case lost := <-lostCh:
+			if lost.Reason != gpu.LostOutOfMemory {
+				t.Fatalf("OnDeviceLost reason = %v, want LostOutOfMemory", lost.Reason)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("timed out waiting for OnDeviceLost")
+		}
+
+		select {
+		case dev2 := <-readyCh:
+			if dev2.Generation() != 2 || dev2.Adapter().API != gpu.APIDirect3D11 {
+				t.Fatalf("fallback device = gen %d API %v, want gen 2 direct3d11", dev2.Generation(), dev2.Adapter().API)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("timed out waiting for D3D11 fallback OnReady")
+		}
+
+		select {
+		case px := <-pixelsCh:
+			if len(px) < 4 || px[0] != 0 || px[1] != 255 || px[2] != 0 || px[3] != 255 {
+				t.Fatalf("fallback D3D11 ReadSurface pixel[0] = %v, want [0 255 0 255]", px[:min(4, len(px))])
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("timed out waiting for D3D11 fallback ReadSurface")
+		}
+	})
+
+	t.Run("hardware_wgl", func(t *testing.T) {
+		var (
+			readyCh  = make(chan *gpu.Device, 4)
+			lostCh   = make(chan gpu.DeviceLostEvent, 4)
+			pixelsCh = make(chan []byte, 1)
+			readSent atomic.Bool
+		)
+		app := func(cx *core.Scope) core.Node {
+			return gpu.View(cx, gpu.ViewProps{
+				Style: core.Style{Width: driver.Pt(64), Height: driver.Pt(48)},
+				OnReady: func(dev *gpu.Device) {
+					select {
+					case readyCh <- dev:
+					default:
+					}
+				},
+				OnDeviceLost: func(ev gpu.DeviceLostEvent) {
+					select {
+					case lostCh <- ev:
+					default:
+					}
+				},
+				OnFrame: func(f *gpu.Frame) {
+					pass := f.BeginRenderPass(gpu.RenderPassDesc{})
+					pass.ClearColor(core.RGB(0x00FF00))
+					pass.End()
+					f.Submit()
+					if f.Device().Generation() >= 2 && readSent.CompareAndSwap(false, true) {
+						f.Device().ReadSurface(func(rgba []byte, err error) {
+							if err != nil {
+								return
+							}
+							select {
+							case pixelsCh <- append([]byte(nil), rgba...):
+							default:
+							}
+						})
+					}
+				},
+			})
+		}
+
+		hwnd := startAppWith(t, app, Options{Title: "nsgo-wgl-oom-hardware", Width: 160, Height: 120})
+
+		var dev1 *gpu.Device
+		select {
+		case dev1 = <-readyCh:
+		case <-time.After(10 * time.Second):
+			t.Skip("GPU view never became ready")
+		}
+		if dev1.Adapter().API != gpu.APIOpenGL {
+			t.Skipf("host selected %v instead of hardware WGL OpenGL 4.3+", dev1.Adapter().API)
+		}
+
+		// Inject GL_OUT_OF_MEMORY (0x0505) on the live hardware WGL runner's render thread.
+		var injected bool
+		onMain(t, hwnd, func(w *window) {
+			for _, v := range w.gpuViews {
+				if v != nil && v.gpuView != nil && v.gpuView.wgl != nil {
+					r := v.gpuView.wgl
+					r.work <- func() {
+						r.api.getError = syscall.NewCallback(func() uintptr { return 0x0505 })
+					}
+					injected = true
+					break
+				}
+			}
+		})
+		if !injected {
+			t.Fatal("could not locate live WGL runner to inject GL_OUT_OF_MEMORY")
+		}
+
+		select {
+		case lost := <-lostCh:
+			if lost.Reason != gpu.LostOutOfMemory {
+				t.Fatalf("OnDeviceLost reason = %v, want LostOutOfMemory", lost.Reason)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("timed out waiting for hardware WGL OnDeviceLost")
+		}
+
+		select {
+		case dev2 := <-readyCh:
+			if dev2.Generation() <= dev1.Generation() {
+				t.Fatalf("recovered gen = %d, want > %d", dev2.Generation(), dev1.Generation())
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("timed out waiting for hardware WGL recovered OnReady")
+		}
+
+		select {
+		case px := <-pixelsCh:
+			if len(px) < 4 || px[0] != 0 || px[1] != 255 || px[2] != 0 || px[3] != 255 {
+				t.Fatalf("recovered hardware WGL ReadSurface pixel[0] = %v, want [0 255 0 255]", px[:min(4, len(px))])
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("timed out waiting for recovered hardware WGL ReadSurface")
+		}
+	})
 }

@@ -3,85 +3,70 @@
 package linux
 
 import (
-	"container/list"
 	"context"
 	"fmt"
+	"image"
 	"strings"
-	"unsafe"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
+	"github.com/nsgo-dev/nsgo/internal/platform/customcursor"
 	"github.com/nsgo-dev/nsgo/internal/platform/imagedecode"
 	"github.com/nsgo-dev/nsgo/internal/platform/imageload"
 )
 
-const maxCustomCursors = 64
-
-type customCursorEntry struct {
-	key    string
-	cursor uintptr // owned GdkCursor*, or 0 on failure
-}
-
-type customCursorCache struct {
-	order   *list.List
-	entries map[string]*list.Element
-	loading map[string]bool
-}
-
-func (w *window) cursorCache() *customCursorCache {
+// cursorCache is the window's custom cursors, as GdkCursors it owns, and the animated one playing.
+func (w *window) cursorCache() *customcursor.Cursors[uintptr] {
 	if w.customCursors == nil {
-		w.customCursors = &customCursorCache{
-			order:   list.New(),
-			entries: map[string]*list.Element{},
-			loading: map[string]bool{},
+		w.customCursors = &customcursor.Cursors[uintptr]{
+			Free: func(cursor uintptr) { gObjectUnref(cursor) },
+			Post: func(fn func()) { w.post(fn) },
+			Step: func(cursor, _ uintptr) bool {
+				if w.closing.Load() || w.surface == 0 {
+					return false
+				}
+				w.setSurfaceCursor(cursor)
+				return true
+			},
 		}
 	}
 	return w.customCursors
 }
 
-func (c *customCursorCache) get(key string) (uintptr, bool) {
-	if el, ok := c.entries[key]; ok {
-		c.order.MoveToFront(el)
-		return el.Value.(*customCursorEntry).cursor, true
+// setSurfaceCursor shows cursor on the surface, and on the view holding the pointer's grab.
+func (w *window) setSurfaceCursor(cursor uintptr) {
+	gtkWidgetSetCursor(w.surface, cursor)
+	if w.grabCursorWidget != 0 {
+		gtkWidgetSetCursor(w.grabCursorWidget, cursor)
 	}
-	return 0, false
 }
 
-func (c *customCursorCache) put(key string, cur uintptr) {
-	if el, ok := c.entries[key]; ok {
-		ent := el.Value.(*customCursorEntry)
-		if ent.cursor != 0 && ent.cursor != cur {
-			gObjectUnref(ent.cursor)
-		}
-		ent.cursor = cur
-		c.order.MoveToFront(el)
-		return
+// leaveCustomCursor stops an animated cursor as the pointer shows another than a view's custom one, or leaves.
+func (w *window) leaveCustomCursor() {
+	if w.customCursors != nil {
+		w.customCursors.Stop()
 	}
-	el := c.order.PushFront(&customCursorEntry{key: key, cursor: cur})
-	c.entries[key] = el
-	for c.order.Len() > maxCustomCursors {
-		back := c.order.Back()
-		ent := back.Value.(*customCursorEntry)
-		c.order.Remove(back)
-		delete(c.entries, ent.key)
-		if ent.cursor != 0 {
-			gObjectUnref(ent.cursor)
-		}
+}
+
+// playsCursors reports whether an animated cursor plays under the pointer: in the active app, unless a lock hides the pointer.
+func (w *window) playsCursors() bool {
+	return w.pointerIn && w.env.Lifecycle == driver.LifecycleActive && lockedPointer.owner == nil
+}
+
+// followCursorPlay stops the animated cursor showing as the app is no longer active or a lock hides the pointer, and plays it again under a still pointer after.
+func (w *window) followCursorPlay() {
+	switch {
+	case w.customCursors == nil || w.closing.Load():
+	case w.playsCursors():
+		w.updatePointerCursor()
+	default:
+		w.customCursors.Stop()
 	}
 }
 
 func (w *window) closeCustomCursors() {
-	c := w.customCursors
-	if c == nil {
-		return
+	if w.customCursors != nil {
+		w.customCursors.Close()
 	}
-	for el := c.order.Front(); el != nil; el = el.Next() {
-		if cur := el.Value.(*customCursorEntry).cursor; cur != 0 {
-			gObjectUnref(cur)
-		}
-	}
-	c.order.Init()
-	clear(c.entries)
-	clear(c.loading)
 }
 
 func isRemoteCursorURI(uri string) bool {
@@ -95,78 +80,120 @@ func (w *window) displayScale() float32 {
 	return 1
 }
 
-// customGdkCursor returns a cached GdkCursor for cc at the window's HiDPI
-// scale (selecting Image2x when scale >= 1.5), together with its cache key.
+// customGdkCursor returns the GdkCursor to show for cc at the window's HiDPI
+// scale, an animated one's frame, which it plays, together with its key.
 // Returns 0 while loading or if cc is empty/invalid.
 func (w *window) customGdkCursor(cc *driver.CustomCursor, named driver.Cursor) (uintptr, string) {
 	if cc.Empty() {
 		return 0, ""
 	}
 	scale := w.displayScale()
-	src, is2x := cc.SelectSource(scale)
+	src, images := cc.SelectSource(scale)
 	if src.Empty() {
 		return 0, ""
 	}
-	density := float32(1)
-	if is2x {
-		density = 2
-	} else if d := src.Density(); d > 0 {
-		density = d
+	density := float32(images)
+	if images == 1 {
+		if d := src.Density(); d > 0 {
+			density = d
+		}
 	}
 	fb := cc.EffectiveFallback(named)
-	key := fmt.Sprintf("%s|2x:%v|d:%g|hot:%g,%g|fb:%d", src.Key(), is2x, density, cc.Hotspot.X, cc.Hotspot.Y, fb)
+	key := fmt.Sprintf("%s|%dx|d:%g|s:%g|hot:%g,%g|fb:%d", src.Key(), images, density, scale, cc.Hotspot.X, cc.Hotspot.Y, fb)
 	cache := w.cursorCache()
-	if cur, ok := cache.get(key); ok {
-		return cur, key
-	}
-	if isRemoteCursorURI(src.URI) {
-		if !cache.loading[key] {
-			cache.loading[key] = true
-			specHotspot := cc.Hotspot
-			go func() {
-				img := decodeLinuxCursorSource(src, scale)
-				w.post(func() {
-					if w.closing.Load() || w.surface == 0 {
-						return
-					}
-					delete(w.cursorCache().loading, key)
-					cur := createGdkCursor(img, specHotspot, density, fb)
-					w.cursorCache().put(key, cur)
-					// Invalidate surface cursor tracking so the newly loaded cursor applies.
-					w.surfaceCursorSet = false
-					w.updatePointerCursor()
-				})
-			}()
+	cursor, ok := cache.Get(key)
+	if !ok {
+		hotspot := cc.Hotspot
+		if isRemoteCursorURI(src.URI) {
+			if !cache.Loading(key) {
+				go func() {
+					img, frames := loadLinuxCursor(src, scale)
+					w.post(func() {
+						if w.closing.Load() || w.surface == 0 {
+							return
+						}
+						cache.Put(key, makeGdkCursor(img, frames, hotspot, density, scale, fb))
+						// Invalidate surface cursor tracking so the newly loaded cursor applies.
+						w.surfaceCursorSet = false
+						w.updatePointerCursor()
+					})
+				}()
+			}
+			return 0, ""
 		}
-		return 0, ""
+		img, frames := loadLinuxCursor(src, scale)
+		cursor = makeGdkCursor(img, frames, hotspot, density, scale, fb)
+		cache.Put(key, cursor)
 	}
-	img := decodeLinuxCursorSource(src, scale)
-	cur := createGdkCursor(img, cc.Hotspot, density, fb)
-	cache.put(key, cur)
-	return cur, key
+	shown, began := cache.Show(cursor, w.playsCursors())
+	if began {
+		// The surface may still show the frame an earlier play stopped at.
+		w.surfaceCursorSet = false
+	}
+	return shown, key
 }
 
+// decodeLinuxCursorSource decodes src, an animation's first frame. What is no cursor, such as a drag's image, uses it, which links no reader of animations.
 func decodeLinuxCursorSource(src driver.ImageSource, scale float32) *imagedecode.Image {
+	img, data := readLinuxCursorSource(src)
+	if data == nil {
+		return img
+	}
+	return decodeLinuxCursorData(data, scale)
+}
+
+// loadLinuxCursor loads src: an animation's frames, not decoded yet, or a still image.
+func loadLinuxCursor(src driver.ImageSource, scale float32) (*imagedecode.Image, *customcursor.Frames) {
+	img, data := readLinuxCursorSource(src)
+	if data == nil {
+		return img, nil
+	}
+	if frames := customcursor.Open(data); frames != nil {
+		return nil, frames
+	}
+	return decodeLinuxCursorData(data, scale), nil
+}
+
+// readLinuxCursorSource returns src's pixels as an image, or its file's data.
+func readLinuxCursorSource(src driver.ImageSource) (*imagedecode.Image, []byte) {
 	if src.Empty() {
-		return nil
+		return nil, nil
 	}
 	if src.Pixels != nil && !src.Pixels.Rect.Empty() {
-		return imagedecode.FromPixels(src.Pixels, imagedecode.BGRA)
+		return imagedecode.FromPixels(src.Pixels, imagedecode.BGRA), nil
 	}
 	data, err := imageload.Load(context.Background(), src, nil)
 	if err != nil || len(data) == 0 {
-		return nil
+		return nil, nil
 	}
-	img, err := imagedecode.Decode(data, imagedecode.Options{Layout: imagedecode.BGRA, Scale: scale})
+	return nil, data
+}
+
+func decodeLinuxCursorData(data []byte, scale float32) *imagedecode.Image {
+	img, err := imagedecode.Decode(data, imagedecode.Options{Layout: imagedecode.BGRA, Scale: scale, Still: true})
 	if err != nil || img == nil || len(img.Frames) == 0 || img.Width <= 0 || img.Height <= 0 {
 		return nil
 	}
 	return img
 }
 
-// createGdkCursor builds a GdkCursor from premultiplied BGRA pixels via
-// gdk_memory_texture_new + gdk_cursor_new_from_texture with clamped hotspot.
-func createGdkCursor(img *imagedecode.Image, hotspot driver.Point, density float32, fallback driver.Cursor) uintptr {
+func makeGdkCursor(img *imagedecode.Image, frames *customcursor.Frames, hotspot driver.Point, density, scale float32, fallback driver.Cursor) *customcursor.Cursor[uintptr] {
+	if frames == nil {
+		return customcursor.Still(createGdkCursor(img, hotspot, density, scale, fallback))
+	}
+	return customcursor.Animated(frames, func(pix []byte) uintptr {
+		frame := &image.RGBA{Pix: pix, Stride: frames.Width * 4, Rect: image.Rect(0, 0, frames.Width, frames.Height)}
+		return createGdkCursor(imagedecode.FromPixels(frame, imagedecode.BGRA), hotspot, density, scale, fallback)
+	})
+}
+
+// cursorDisplayServer is displayServer, which tests replace.
+var cursorDisplayServer = displayServer
+
+// createGdkCursor builds a GdkCursor with a clamped hotspot from img, of
+// density pixels a point, which on Wayland too shows at its size in points
+// (scaledGdkCursor).
+func createGdkCursor(img *imagedecode.Image, hotspot driver.Point, density, scale float32, fallback driver.Cursor) uintptr {
 	if img == nil || len(img.Frames) == 0 || img.Width <= 0 || img.Height <= 0 {
 		return 0
 	}
@@ -174,18 +201,6 @@ func createGdkCursor(img *imagedecode.Image, hotspot driver.Point, density float
 	if len(pix) < img.Width*img.Height*4 {
 		return 0
 	}
-	bytes := gBytesNew(unsafe.Pointer(&pix[0]), uintptr(img.Width*img.Height*4))
-	if bytes == 0 {
-		return 0
-	}
-	const bgraPremultiplied = 0
-	tex := gdkMemoryTextureNew(int32(img.Width), int32(img.Height), bgraPremultiplied, bytes, uintptr(img.Width*4))
-	gBytesUnref(bytes)
-	if tex == 0 {
-		return 0
-	}
-	defer gObjectUnref(tex)
-
 	var fb uintptr
 	if fallback != driver.CursorAuto {
 		fb = gdkCursorNewFromName(cstr(fallback.Name()), 0)
@@ -193,6 +208,34 @@ func createGdkCursor(img *imagedecode.Image, hotspot driver.Point, density float
 			defer gObjectUnref(fb)
 		}
 	}
-	hx, hy := driver.ClampHotspotPixels(hotspot, img.Width, img.Height, density)
+	if cursorDisplayServer() == "wayland" {
+		if img.Format == imagedecode.SVG && img.Size.Width > 0 {
+			// An SVG is drawn for the display's scale, whichever image it is.
+			density = float32(img.Width) / float32(img.Size.Width)
+		}
+		if density > 1 {
+			return scaledGdkCursor(img, hotspot, density, fb)
+		}
+	}
+	w, h := img.Width, img.Height
+	if cursorDisplayServer() != "wayland" {
+		if img.Format == imagedecode.SVG {
+			if img.Size.Width > 0 {
+				if eff := float32(w) / float32(img.Size.Width); eff > 0 {
+					density = eff
+				}
+			} else if scale > 0 {
+				density = scale
+			}
+		} else {
+			pix, w, h, density = customcursor.ScalePixels(pix, w, h, density, scale)
+		}
+	}
+	tex := memoryTexture(pix, w, h)
+	if tex == 0 {
+		return 0
+	}
+	defer gObjectUnref(tex)
+	hx, hy := driver.ClampHotspotPixels(hotspot, w, h, density)
 	return gdkCursorNewFromTexture(tex, int32(hx), int32(hy), fb)
 }

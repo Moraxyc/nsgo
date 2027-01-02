@@ -39,6 +39,11 @@ func TestRefreshSpinnerFollowsTopInset(t *testing.T) {
 	runScrollCheck(t, "RefreshSpinnerCheck")
 }
 
+// A scroll view that a new inset moves no content of rests at another offset, which core and the test model hear only from it (#7802).
+func TestScrollReportsOffsetOfNewInset(t *testing.T) {
+	runScrollCheck(t, "ScrollInsetCheck")
+}
+
 // TestNsgoViewScrollPerfAndContentLayoutFastPaths verifies that NsgoView.java
 // avoids redundant setLayoutParams allocations on unchanged ITEM_SCROLL_CONTENT
 // dimensions and records scroll-driven frame work in perfWork/perfDirty.

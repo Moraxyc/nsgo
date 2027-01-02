@@ -137,6 +137,10 @@ func (x *mirrored) same(label string) {
 	if ta.MouseShape() != tb.MouseShape() {
 		fail("pointer shape %d, mirrored %d", ta.MouseShape(), tb.MouseShape())
 	}
+	shiftA, setA := ta.MouseShiftCapture()
+	if shiftB, setB := tb.MouseShiftCapture(); shiftA != shiftB || setA != setB {
+		fail("Shift with the mouse %v (set %v), mirrored %v (set %v)", shiftA, setA, shiftB, setB)
+	}
 }
 
 // cellData is one cell's visible state: text, style, width and link.
@@ -914,6 +918,17 @@ func TestMirrorMouseTrackingCursorParity(t *testing.T) {
 			app.CursorAt("id:dst-screen").Cursor == core.CursorDefault
 	})
 	step("final disable restores text", "\x1b[?1000l", vt.MouseShapeText, core.CursorText)
+}
+
+// A mirror passes on what the program says of Shift with the mouse, and a full reset that takes it back with the rest of the screen.
+func TestMirrorPassesShiftCapture(t *testing.T) {
+	x := newMirrored(t, 20, 4, Options{})
+	x.feed("unset", "\x1b[?1000h")
+	x.feed("asked", "\x1b[>1s")
+	x.feed("declined", "\x1b[>0s")
+	x.feed("scrolled", "\x1b]2;title\x1b\\\x1b[31ma\r\nb\r\nc\r\nd\r\ne")
+	x.feed("reset", "\x1bc\x1b]2;after\x1b\\new")
+	x.feed("asked again", "\x1b[>1s")
 }
 
 // pipe is a Conn that reads nothing until closed and keeps what it is sent.

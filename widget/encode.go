@@ -50,6 +50,7 @@ type node struct {
 	Symbol            string      `json:"symbol,omitempty"`
 	Image             string      `json:"image,omitempty"`
 	DarkImage         string      `json:"darkImage,omitempty"`
+	Drawing           string      `json:"drawing,omitempty"` // a symbol's SVG, in a file as an image is
 	Cover             bool        `json:"cover,omitempty"`
 	AccentedRendering string      `json:"accentedRendering,omitempty"`
 	Date              *float64    `json:"date,omitempty"`
@@ -149,6 +150,8 @@ func ptr[T any](v T) *T { return new(v) }
 type encoder struct {
 	images     map[string][]byte // by file name
 	skipImages bool
+	// drawings are the files of the SVGs encoded so far, as entries repeat them.
+	drawings map[*core.SVG]string
 }
 
 // isNilView reports whether v is nil or a typed nil pointer implementing View.
@@ -198,7 +201,14 @@ func (v Text) encode(e *encoder, parent *font) (*node, error) {
 }
 
 func (v Symbol) encode(e *encoder, parent *font) (*node, error) {
-	return e.finish(&node{T: "symbol", Symbol: v.Name, Effect: pick(symbolEffects[:], v.Effect)}, v.Style, nil, parent)
+	n := &node{T: "symbol", Symbol: v.Name, Effect: pick(symbolEffects[:], v.Effect)}
+	if encodeSVG != nil && !e.skipImages {
+		var err error
+		if n.Drawing, err = e.drawing(v); err != nil {
+			return nil, err
+		}
+	}
+	return e.finish(n, v.Style, nil, parent)
 }
 
 func (e *encoder) image(data []byte, file string) (string, error) {

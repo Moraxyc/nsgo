@@ -3,7 +3,6 @@
 package windows
 
 import (
-	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -54,18 +53,6 @@ func TestTrayDataHandlesNUL(t *testing.T) {
 }
 
 func TestDialogFiltersHandleNUL(t *testing.T) {
-	raw := openDialogFilter("Images\x00Hidden", []string{"png\x00exe", "\x00bad", "jpg"})
-	if len(raw) < 3 || raw[len(raw)-1] != 0 || raw[len(raw)-2] != 0 {
-		t.Fatalf("openDialogFilter not double-NUL terminated: %v", raw)
-	}
-	sep := slices.Index(raw, 0)
-	if got := syscall.UTF16ToString(raw[:sep]); got != "Images" {
-		t.Fatalf("filter label = %q, want %q", got, "Images")
-	}
-	if got := syscall.UTF16ToString(raw[sep+1 : len(raw)-1]); got != "*.png;*.jpg" {
-		t.Fatalf("filter pattern = %q, want %q", got, "*.png;*.jpg")
-	}
-
 	name, pattern := fileFilter(driver.FilesRequest{
 		TypesName: "Docs\x00Hidden",
 		Types:     []string{".txt\x00exe", ".\x00", ".md"},

@@ -56,7 +56,7 @@ view := terminal.View{
 
 ## Mouse e menu
 
-- I programmi che richiedono il mouse ricevono clic e trascinamenti; Maiusc seleziona comunque. Un `MouseReporting` che restituisce false lascia il mouse alla selezione.
+- I programmi che richiedono il mouse ricevono clic e trascinamenti; Maiusc seleziona comunque, a meno che il programma non lo richieda; `MouseShiftCapture` cambia questo comportamento. Un `MouseReporting` che restituisce false lascia il mouse alla selezione.
 - `ReadOnly: true` mostra l'output del programma senza inviargli tasti, incollature, il mouse o il focus; selezione, copia, ricerca e scorrimento funzionano ancora.
 - Il clic destro apre Copia, Incolla, Seleziona tutto e Cancella. `RightClickAction` lo cambia.
 - I programmi possono mostrare immagini con il protocollo Kitty; `Options.ImageLimit` ne limita la memoria.

@@ -168,7 +168,7 @@ Linux, Windows, macOS, Android는 `nsgo-update.yaml`과 그 패키지를 먼저 
 | `steam` | Steam | Steam이 업데이트([디포](stores.md#steam-디포)) |
 | `none` | Linux 배포판과 다시 패키징하는 사람 | 아무것도 안 함 |
 
-직접 배포 빌드를 스토어에 올리지 마세요. 직접 배포 릴리스는 `dist/releases`에 Homebrew cask와 winget 매니페스트도 씁니다. 스토어, Flatpak, Nix, TestFlight가 설치한 앱은 업데이트를 그쪽에 맡깁니다.
+직접 배포 빌드를 스토어에 올리지 마세요. 직접 배포 릴리스는 `dist/releases`에 Homebrew cask와 winget 매니페스트도 씁니다. 스토어, Flatpak, Nix, Scoop, TestFlight가 설치한 앱은 업데이트를 그쪽에 맡깁니다.
 
 ### Linux의 사본
 
@@ -200,11 +200,12 @@ Windows에서는 설치 프로그램이 설치한 폴더에 있는 사본이 다
 
 | 사본 | 기본 동작 |
 | --- | --- |
-| 설치 프로그램이 설치한 것 | 다음 설치 프로그램을 실행합니다 |
+| 사용자나 winget이 실행한 설치 프로그램이 설치한 것 | 다음 설치 프로그램을 실행합니다 |
 | 사용자가 쓸 수 있는 폴더의 포터블 실행 파일 | 자신을 교체하고, 이전 파일은 다음 실행까지 `<name>.exe.old`로 남깁니다 |
 | 둘 중 사용자가 쓸 수 없는 폴더에 있는 것 | 릴리스 페이지를 안내합니다 |
+| Scoop이나 MSIX 패키지로 설치했거나 winget이 포터블 패키지로 설치한 것 | 업데이트를 그쪽에 맡깁니다 |
 
-포터블 실행 파일은 라이선스 고지를 안에 담고 있으므로 그 패키지에는 다른 것이 없어야 합니다. 리소스, 라이브러리, 명령, `windows.command_line`은 쓸 수 없습니다. `updater.Origin`은 설치 프로그램을 `Manager: "setup"`으로, 포터블 사본을 `OriginPortable`로 알려 주며, 같은 `Policy`가 결정합니다.
+포터블 실행 파일은 라이선스 고지를 안에 담고 있으므로 그 패키지에는 다른 것이 없어야 합니다. 리소스, 라이브러리, 명령, `windows.command_line`은 쓸 수 없습니다. `updater.Origin`은 설치 프로그램을 `Manager: "setup"`으로, 포터블 사본을 `OriginPortable`로 알려 주며, 같은 `Policy`가 결정합니다. NSGo가 쓴 매니페스트로 설치 프로그램이 실행되었거나 winget이 포터블 패키지를 설치했다면 `Manager`는 `"winget"`이고, Scoop과 MSIX의 사본은 `"Scoop"`과 `"MSIX"`입니다. macOS에서 Homebrew cask가 설치한 앱은 `Manager: "Homebrew"`인 `OriginBundle`이며, cask가 `auto_updates true`를 선언하므로 다른 앱처럼 자신을 교체합니다.
 
 ### 앱에서 확인
 
@@ -238,7 +239,7 @@ updater.Find(cx, false, func(u updater.Update) {
 })
 ```
 
-- `Find`에 `true`를 넘기면 단계적 배포를 포함해 자동 확인처럼 확인합니다.
+- `Find`에 `true`를 넘기면 단계적 배포를 포함해 자동 확인처럼 확인합니다. 사용자가 NSGo 창에서 건너뛴 버전도 찾으므로 `updater.Status(cx).Skipped`는 알리지 마세요.
 - 각 릴리스의 `Notes`는 앱이 표시하는 언어의 Markdown이며, 없으면 기본 노트입니다. 매니페스트 옆 파일에 있는 노트는 `updater.LoadNotes(cx, r.Notes, func(markdown string, err error) {…})`가 읽기 전까지 `Markdown`이 비어 있습니다. `ui.TextView{Markdown: markdown}`로 표시하세요.
 - `updater.Status(cx)`는 업데이트가 준비될 때(`PhaseReady`)까지 다운로드(`Phase`, `Loaded`, `Total`)를 따라갑니다.
 - `Install`은 바로 설치하고 다시 시작합니다. `InstallOnQuit`은 Linux, Windows, macOS에서 앱이 종료될 때 설치합니다. Android는 설치 프로그램이 사용자에게 묻기 때문에 `Install`을 사용하세요.

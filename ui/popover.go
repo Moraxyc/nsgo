@@ -31,7 +31,11 @@ type Popover struct {
 	// Label names the trigger, Trigger's label when empty.
 	Label     string
 	LabelFunc func() string
-	TestID    string
+	// PopupLabel names the popup for assistive technology; PopupLabelFunc
+	// replaces PopupLabel and follows the signals it reads.
+	PopupLabel     string
+	PopupLabelFunc func() string
+	TestID         string
 	// Style merges over the surface's.
 	Style core.Style
 }
@@ -40,6 +44,7 @@ type Popover struct {
 func (p Popover) Render(cx *core.Scope) core.Node {
 	style, focus, face := p.Trigger.parts(cx)
 	label, labelFunc := triggerLabel(p.Label, p.LabelFunc, p.Trigger)
+	popupLabel, popupLabelFunc := textPair(p.PopupLabel, p.PopupLabelFunc)
 	hasStyle := !p.Style.IsZero()
 	popupStyleFunc := func() core.Style {
 		s := FinOf(cx).Menu().Over(core.Style{CornerRadius: RadiusCard, BorderWidth: 1, Color: core.ColorText})
@@ -54,7 +59,7 @@ func (p Popover) Render(cx *core.Scope) core.Node {
 		PopupStyle:     core.Style{Padding: core.All(12), Gap: 8, MinWidth: core.Pt(200), MaxWidth: core.Pt(360), Transition: popupPop},
 		PopupStyleFunc: popupStyleFunc,
 		StartingStyle:  popoverStarting, EndingStyle: popupFaded,
-		Children: p.Children, Label: label, LabelFunc: labelFunc, TestID: p.TestID}
+		Children: p.Children, Label: label, LabelFunc: labelFunc, PopupLabel: popupLabel, PopupLabelFunc: popupLabelFunc, TestID: p.TestID}
 }
 
 // triggerLabel is a popup trigger's name: label, else its button's.

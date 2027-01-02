@@ -39,7 +39,7 @@ a.End(nil, widget.DismissAt(time.Now().Add(2*time.Hour)))
 
 ## Ce qu'elle affiche
 
-Les deux plateformes affichent le titre, le corps, le statut ou le minuteur, la progression, jusqu'à trois actions et une teinte. Sur iOS, les vues de `widget` peuvent remplacer des parties de l'écran verrouillé et de la Dynamic Island :
+Les deux plateformes affichent le titre, le corps, le statut ou le minuteur, la progression, jusqu'à trois actions et une teinte. Android affiche l'icône de l'application au lieu de `Symbol`, et aucune icône sur les actions. Sur iOS, les vues de `widget` peuvent remplacer des parties de l'écran verrouillé et de la Dynamic Island :
 
 ```go
 widget.ActivityContent{

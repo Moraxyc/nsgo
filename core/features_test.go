@@ -1,6 +1,7 @@
 package core
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
@@ -160,4 +161,55 @@ func TestFeatureEnablersCalledOnDemand(t *testing.T) {
 			t.Fatalf("enabled = %+v, want native only", spy)
 		}
 	})
+}
+
+// surfaceFeatures is a surface that keeps its own text, and records what it prepares.
+type surfaceFeatures struct {
+	spyFeatures
+	prepared []string
+}
+
+func (s *surfaceFeatures) Prepare(t *driver.AttributedText) driver.PreparedText {
+	s.prepared = append(s.prepared, t.Text)
+	return s.ApproxTextEngine.Prepare(t)
+}
+
+func (s *surfaceFeatures) PreparesForSurface() {}
+
+// TestOpenedSurfacePreparesItsOwnText attaches a tree that mounted with the first surface's text engine to a surface that keeps its own text, as an Android overlay's.
+func TestOpenedSurfacePreparesItsOwnText(t *testing.T) {
+	shared, own := &surfaceFeatures{}, &surfaceFeatures{}
+	root := testRoot(RootOptions{})
+	defer root.Dispose()
+	tree := NewTree(root, wrappedFeatures{shared})
+	tree.Resize(Size{Width: 100, Height: 100}, Geometry{})
+	label := NewSignal(root, "before")
+	tree.Mount(func(*Scope) Node {
+		return View{Children: []Node{
+			Text{ContentFunc: label.Get},
+			Canvas{Style: Style{Width: Pt(10), Height: Pt(10)}, Draw: func(d *Drawing, _ Size) { d.MeasureText("drawn", Font{Size: 12}) }},
+		}}
+	})
+	tree.Commit()
+	shared.prepared = nil
+	tree.SetPlatform(wrappedFeatures{own})
+	tree.Commit()
+	for _, want := range []string{"before", "drawn"} {
+		if !slices.Contains(own.prepared, want) {
+			t.Errorf("the surface never prepared %q: %q", want, own.prepared)
+		}
+	}
+	label.Set("after")
+	tree.Commit()
+	if !slices.Contains(own.prepared, "after") {
+		t.Errorf("the surface never prepared the text's change: %q", own.prepared)
+	}
+	if len(shared.prepared) != 0 {
+		t.Errorf("the first surface prepared %q once the tree had its own", shared.prepared)
+	}
+	// What an app links and asks for stays the first surface's.
+	tree.enableVideo()
+	if shared.video != 1 || own.video != 0 {
+		t.Errorf("video enabled shared=%d own=%d, want the first surface's", shared.video, own.video)
+	}
 }

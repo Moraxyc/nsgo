@@ -13,6 +13,9 @@ var ErrPushUnavailable = errors.New("push is unavailable")
 // ErrNoPushHandler is what RunPush reports when the app set no handler (mobile.OnPush).
 var ErrNoPushHandler = errors.New("no push handler")
 
+// PushDistributorAPNs is core's PushDistributorAPNs.
+const PushDistributorAPNs = "com.apple.push"
+
 // PushDistributor is core's PushDistributor.
 type PushDistributor struct {
 	ID   string `json:"id"`
@@ -35,11 +38,11 @@ type PushEvent struct {
 	Failure  string `json:"reason"`
 }
 
-// PushHost is how core's push API reaches the platform outside any surface: Android's UnifiedPush distributors or nsgotest's model.
+// PushHost is how core's push API reaches the platform outside any surface: Android's UnifiedPush distributors, Apple's push service or nsgotest's model.
 type PushHost struct {
 	// Run is what the handler reaches the platform through.
 	Run *BackgroundRefreshHost
-	// Distributors lists the apps that can receive the app's messages.
+	// Distributors lists what can receive the app's messages.
 	Distributors func() ([]PushDistributor, error)
 	// Registrations lists the stored push registrations and whether each received an endpoint.
 	Registrations func() ([]PushRegistration, error)

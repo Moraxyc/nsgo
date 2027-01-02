@@ -62,6 +62,7 @@ func TestSheetContentsAreAccessibilityElements(t *testing.T) {
 		{"menu", base.Menu{Label: "More", Presentation: base.PresentSheet, Trigger: core.Text{Content: "More"},
 			Children: []core.Node{base.MenuItem{Label: "Copy", Children: []core.Node{core.Text{Content: "Copy"}}}}},
 			"label:More", []string{"label:Copy"}, core.RoleMenu, ""},
+		{"popover", base.Popover{DefaultOpen: true, Label: "More", PopupLabel: "Settings", Trigger: core.Text{Content: "More"}, Children: panel}, "", []string{"text:Choose one", "label:Save"}, core.RoleDialog, "Settings"},
 		{"sheet", base.Sheet{DefaultOpen: true, Label: "Settings", Children: panel}, "", []string{"text:Choose one", "label:Save"}, core.RoleDialog, "Settings"},
 		{"dialog", base.Dialog{DefaultOpen: true, Label: "Settings", Children: panel}, "", []string{"text:Choose one", "label:Save"}, core.RoleDialog, "Settings"},
 	} {

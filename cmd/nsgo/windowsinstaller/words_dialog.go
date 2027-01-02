@@ -6,6 +6,34 @@ import "fmt"
 type dialogWords struct {
 	words
 	Cancel, Close string
+	// Denied names a folder and why the account may not write to it; Elevate gets the folder from an administrator.
+	Denied, Elevate string
+}
+
+// deniedTranslations are Denied and Elevate in the languages words.go translates, by primary language.
+var deniedTranslations = map[uint16][2]string{
+	0x04: {"您的账户无法写入 %s：%s\n\n请以管理员身份为您的账户准备此文件夹，或选择其他文件夹。", "以管理员身份继续"},
+	0x07: {"Ihr Konto darf nicht in %s schreiben: %s\n\nRichten Sie den Ordner als Administrator für Ihr Konto ein oder wählen Sie einen anderen.", "Als Administrator fortfahren"},
+	0x0a: {"Su cuenta no puede escribir en %s: %s\n\nPrepare la carpeta para su cuenta como administrador o elija otra.", "Continuar como administrador"},
+	0x0c: {"Votre compte ne peut pas écrire dans %s : %s\n\nPréparez ce dossier pour votre compte en tant qu’administrateur ou choisissez-en un autre.", "Continuer en tant qu’administrateur"},
+	0x10: {"Il tuo account non può scrivere in %s: %s\n\nPrepara la cartella per il tuo account come amministratore o scegline un’altra.", "Continua come amministratore"},
+	0x11: {"お使いのアカウントは %s に書き込めません: %s\n\n管理者としてこのフォルダーをアカウント用に準備するか、別のフォルダーを選択してください。", "管理者として続行"},
+	0x12: {"사용자 계정으로 %s에 쓸 수 없습니다: %s\n\n관리자 권한으로 이 폴더를 준비하거나 다른 폴더를 선택하세요.", "관리자 권한으로 계속"},
+	0x16: {"A sua conta não pode escrever em %s: %s\n\nPrepare a pasta para a sua conta como administrador ou escolha outra.", "Continuar como administrador"},
+	0x19: {"Ваша учётная запись не может записывать в %s: %s\n\nПодготовьте папку от имени администратора или выберите другую.", "Продолжить от имени администратора"},
+}
+
+// deniedWords are Denied and Elevate in the installer's language where words.go translates it, else in English.
+func deniedWords(text words, language uint16) [2]string {
+	if text != english {
+		if language == 0x0404 || language == 0x0c04 || language == 0x1404 {
+			return [2]string{"您的帳戶無法寫入 %s：%s\n\n請以系統管理員身分為您的帳戶準備此資料夾，或選擇其他資料夾。", "以系統管理員身分繼續"}
+		}
+		if denied, ok := deniedTranslations[language&0x3ff]; ok {
+			return denied
+		}
+	}
+	return [2]string{"Your account may not write to %s: %s\n\nSet the folder up for your account as administrator, or choose another folder.", "Continue as administrator"}
 }
 
 var buttonTranslations = map[uint16][2]string{
@@ -34,7 +62,8 @@ func installerWords(m Manifest, language uint16) dialogWords {
 			buttons = [2]string{"Cancel", "Close"}
 		}
 	}
-	return dialogWords{text, buttons[0], buttons[1]}
+	denied := deniedWords(text, language)
+	return dialogWords{text, buttons[0], buttons[1], denied[0], denied[1]}
 }
 func displayName(m Manifest, language uint16) string {
 	for _, name := range m.Names {

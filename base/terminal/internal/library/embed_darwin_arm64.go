@@ -2,10 +2,13 @@
 
 package library
 
-import _ "embed"
+import "embed"
 
 // name is the library's file name on the platform.
 const name = "libghostty-vt.dylib"
 
-//go:embed lib/darwin-arm64/libghostty-vt.dylib
-var embedded []byte
+// prefetched has Find look in the folder nsgo fetches into.
+const prefetched = true
+
+//go:embed lib/darwin-arm64/*
+var embedded embed.FS

@@ -170,6 +170,7 @@ type tree struct {
 	treeOrders              map[*view][]driver.NodeID
 	root                    driver.NodeID
 	focus, pressed, hovered *view
+	nativeFocus             *view
 	keys                    []driver.KeyBinding
 	keyMatcher              driver.KeyMatcher
 	typing                  driver.NodeID // the field that takes typed text while nothing has the focus (driver.MountItem.Field)
@@ -523,6 +524,8 @@ func (t *tree) close() {
 		t.closeNative(v)
 		v.drawing.Release()
 	}
+	t.focus = nil
+	t.nativeFocus = nil
 	clear(t.views)
 }
 
@@ -546,16 +549,23 @@ func focusable(v *view) bool {
 }
 
 func (t *tree) setFocus(v *view) {
+	t.setFocusDir(v, driver.NativeFocusProgrammatic)
+}
+
+func (t *tree) setFocusDir(v *view, dir driver.NativeFocusDirection) {
 	if v == t.focus || v != nil && !enabled(v) {
 		return
 	}
 	t.keyMatcher.Reset()
-	if t.focus != nil {
-		t.emit(driver.Event{Kind: driver.EventBlur, ID: t.focus.id})
-	}
+	old := t.focus
 	t.focus = v
+	if old != nil {
+		t.blurNative(old)
+		t.emit(driver.Event{Kind: driver.EventBlur, ID: old.id})
+	}
 	if v != nil {
 		t.emit(driver.Event{Kind: driver.EventFocus, ID: v.id})
+		t.focusNative(v, dir)
 	}
 }
 

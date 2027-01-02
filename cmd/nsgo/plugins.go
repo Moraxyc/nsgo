@@ -315,11 +315,17 @@ type pluginTestFiles struct {
 	tests []string
 }
 
-// testOverlay is the -overlay flag adding the plugins' test files to the package, none without any.
-func (p *project) testOverlay(ctx context.Context) ([]string, error) {
-	files, _, err := p.pluginTests(ctx)
-	if err != nil || len(files) == 0 {
+// testOverlay is the -overlay flag adding the plugins' test files to the package, and the files of more, none without any.
+func (p *project) testOverlay(ctx context.Context, more map[string]string) ([]string, error) {
+	tests, _, err := p.pluginTests(ctx)
+	if err != nil {
 		return nil, err
+	}
+	files := map[string]string{}
+	maps.Copy(files, more)
+	maps.Copy(files, tests)
+	if len(files) == 0 {
+		return nil, nil
 	}
 	ov, err := p.overlay(files)
 	if err != nil {

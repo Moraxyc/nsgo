@@ -1,7 +1,9 @@
 package gpu_test
 
 import (
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gpu"
@@ -163,5 +165,87 @@ func TestDisplayInfoHDRReactive(t *testing.T) {
 	got := observed[1]
 	if !got.HDR || !got.HDRSupported || got.HDRHeadroom != 4.0 || got.SDRWhiteLevel != 200 || got.MaxLuminance != 800 {
 		t.Fatalf("updated display = %+v", got)
+	}
+}
+
+func TestSurfaceSDRWhiteScale(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("simulates the display's SDR white in the headless host")
+	}
+	type want struct{ first, moved float32 }
+	cases := []struct {
+		cs   gpu.ColorSpace
+		want want
+	}{
+		{gpu.ColorSpaceExtendedLinearSRGB, want{2.5, 6}},
+		// The rest have no scale, whatever the display's SDR white.
+		{gpu.ColorSpaceDefault, want{1, 1}},
+		{gpu.ColorSpaceDisplayP3, want{1, 1}},
+		{gpu.ColorSpaceHDR10PQ, want{1, 1}},
+		{gpu.ColorSpaceHDR10HLG, want{1, 1}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.cs.String(), func(t *testing.T) {
+			var dev *gpu.Device
+			var drawn, told []float32
+			app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+				return gpu.View(cx, gpu.ViewProps{
+					TestID:                "v",
+					ColorSpace:            tc.cs,
+					OnDemand:              true,
+					Style:                 core.Style{FlexGrow: 1},
+					OnReady:               func(d *gpu.Device) { dev = d },
+					OnFrame:               func(f *gpu.Frame) { drawn = append(drawn, dev.SurfaceSDRWhiteScale()) },
+					OnSDRWhiteScaleChange: func(s float32) { told = append(told, s) },
+				})
+			}, nsgotest.Size(16, 16), nsgotest.GPUSDRWhiteScale(2.5))
+			if got := dev.SurfaceSDRWhiteScale(); got != tc.want.first {
+				t.Fatalf("SurfaceSDRWhiteScale() = %v as the device is ready, want %v", got, tc.want.first)
+			}
+			app.Advance(time.Second)
+			frames := len(drawn)
+			app.SetGPUSDRWhiteScale("v", 6)
+			app.Advance(time.Second)
+			app.SetGPUSDRWhiteScale("v", 6) // the same again tells and draws nothing
+			app.Advance(time.Second)
+			if got := dev.SurfaceSDRWhiteScale(); got != tc.want.moved {
+				t.Fatalf("SurfaceSDRWhiteScale() = %v after the display's changed, want %v", got, tc.want.moved)
+			}
+			if tc.want.first == tc.want.moved {
+				if len(told) != 0 || len(drawn) != frames {
+					t.Fatalf("a color space without a scale told %v and drew %d frames", told, len(drawn)-frames)
+				}
+				return
+			}
+			if !slices.Equal(told, []float32{6}) {
+				t.Fatalf("OnSDRWhiteScaleChange got %v, want [6]", told)
+			}
+			if !slices.Equal(drawn[frames:], []float32{6}) {
+				t.Fatalf("frames after the change read %v, want one reading 6", drawn[frames:])
+			}
+			app.TriggerGPUDeviceLost("v", nsgotest.GPULostReset, "reset")
+			app.RestoreGPUDevice("v")
+			if got := dev.SurfaceSDRWhiteScale(); got != 6 {
+				t.Fatalf("SurfaceSDRWhiteScale() = %v on the restored device, want 6", got)
+			}
+		})
+	}
+}
+
+func TestSoftwareRendererSDRWhiteScale(t *testing.T) {
+	for _, tc := range []struct {
+		cfg    gpu.SoftwareRendererConfig
+		want   float32
+		format gpu.TextureFormat
+	}{
+		{gpu.SoftwareRendererConfig{ColorSpace: gpu.ColorSpaceExtendedLinearSRGB, SDRWhiteScale: 2.5}, 2.5, gpu.FormatRGBA16Float},
+		{gpu.SoftwareRendererConfig{ColorSpace: gpu.ColorSpaceExtendedLinearSRGB}, 1, gpu.FormatRGBA16Float},
+		{gpu.SoftwareRendererConfig{SDRWhiteScale: 2.5}, 1, gpu.FormatRGBA8Unorm},
+	} {
+		r := gpu.NewSoftwareRendererFromConfig(4, 4, tc.cfg)
+		dev := r.Device()
+		if got := dev.SurfaceSDRWhiteScale(); got != tc.want || dev.SurfaceFormat() != tc.format {
+			t.Errorf("%+v: SurfaceSDRWhiteScale() = %v in %v, want %v in %v", tc.cfg, got, dev.SurfaceFormat(), tc.want, tc.format)
+		}
 	}
 }

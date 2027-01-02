@@ -39,7 +39,7 @@ a.End(nil, widget.DismissAt(time.Now().Add(2*time.Hour)))
 
 ## 显示什么
 
-两个平台都显示标题、正文、状态或计时器、进度、最多三个操作和强调色。在 iOS 上，`widget` 的视图可以替换锁定屏幕和灵动岛的各个部分：
+两个平台都显示标题、正文、状态或计时器、进度、最多三个操作和强调色。Android 显示应用图标而不是 `Symbol`，操作上也没有图标。在 iOS 上，`widget` 的视图可以替换锁定屏幕和灵动岛的各个部分：
 
 ```go
 widget.ActivityContent{

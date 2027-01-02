@@ -36,6 +36,8 @@ cx.ShowNotification(core.Notification{ID: "chat:42", Title: "Ada", Body: "一起
 ```
 
 - `Silent` 不播放声音。
+- `Conversation` 在 Android 上显示聊天消息并为通知分组，其他平台显示 `Title` 和 `Body`。
+- `Channel` 选择一个有名称的 Android 通知渠道，`High` 让通知弹出显示，其他平台忽略它。
 - `Sound` 播放 `resources/` 中的声音文件，或平台提供的声音（在支持的平台上）：
 
 ```go

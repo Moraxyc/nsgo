@@ -99,6 +99,7 @@ var editActions = map[driver.EditAction]string{
 
 // editCommand is ItemEditCommand: v's editor runs act's GTK action.
 func (w *window) editCommand(v *view, act driver.EditAction) {
+	w.endKeyWait(v)
 	widget := editorWidget(v)
 	name := editActions[act]
 	if widget == 0 || name == "" || w.inputEdits(v)&act == 0 {

@@ -14,7 +14,7 @@
 //		}},
 //	})
 //
-// A kind whose parameters nsgo.yaml lists lets the user pick, as they add or edit a widget, one of the options the app sets with SetOptions for each, and shows the timeline UpdateConfigured gives that configuration.
+// A kind whose parameters nsgo.yaml lists lets the user pick, as they add or edit a widget, one of the options the app sets with SetOptions for each, and shows the timeline UpdateConfigured gives that configuration. Placements reports which configurations the user's widgets have.
 //
 // Apple extensions draw the views with SwiftUI and Android providers with the Java runtime, running none of the app's Go code: a widget shows what the app wrote last, until it writes again, and a tap outside its Buttons opens the app. Update can be called from any goroutine, before nsgo.Run too. Elsewhere than macOS, iOS and Android, and in an app not built with its widgets, it reports why it cannot show them. Like microphone, the package reaches the system directly and stands apart from the engine.
 //

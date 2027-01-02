@@ -212,7 +212,7 @@ A `Height` or `FlexGrow` gives it a fixed box that the document scrolls in. Typi
 - **Tables**: `OnTableMenu` receives the table, row or column and box of a grip pressed without a drag, to open a menu there. `TableOptions.FullWidth` keeps a table as wide as the text around it after every column is resized.
 - **Keyboard bar**: `InputAccessoryViewID` names the `core.InputAccessoryView` shown above iOS's keyboard while the editor has the focus.
 
-For a custom text control, `Ref.OpenEditMenu` opens the system's edit menu over a focused `core.Input`, `Ref.ShowTextLoupe` and `Ref.HideTextLoupe` drive the native text selection magnifier (`UITextLoupeSession` on iOS 17+, `Magnifier` on Android) while dragging selection handles, and `Input.OnCaretDrag` receives `core.CaretDrag` offsets from a software keyboard's trackpad gesture (such as iOS's spacebar drag).
+For a custom text control, `Ref.OpenEditMenu` opens the system's edit menu over a focused `core.Input`, `Ref.ShowTextLoupe` and `Ref.HideTextLoupe` drive the native text selection magnifier (`UITextLoupeSession` on iOS 17+, `Magnifier` on Android) while dragging selection handles, `Input.OnTextCommand` intercepts platform field editing commands across all Tier 1 targets (AppKit key bindings and `~/Library/KeyBindings` on macOS, hardware-keyboard Emacs chords on iOS, GTK 4 `GtkText`/`GtkTextView` action signals on Linux, standard Win32/RichEdit field keys on Windows, hardware-keyboard `EditText` keys on Android, and browser field keys plus cancelable `beforeinput` deletions on the web—never while composing), and `Input.OnCaretDrag` receives `core.CaretDrag` offsets from a software keyboard's trackpad gesture (such as iOS's spacebar drag).
 
 ## Code editing
 

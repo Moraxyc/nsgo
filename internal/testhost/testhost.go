@@ -386,8 +386,7 @@ type SessionDiagnosticSurface interface {
 
 var host Host
 
-// ErrNoMenu is a platform's answer to a menu step where it shows no
-// native menus: a phone's, or the web's.
+// ErrNoMenu is a surface's answer to a menu step where its platform has no such native menu, as phones have no application menu, or where no menu shows or the surface cannot choose from the one that does, as on Android.
 var ErrNoMenu = errors.New("the platform shows no native menus")
 
 // ErrNoMouse is a wheel step's answer on a platform without a mouse,

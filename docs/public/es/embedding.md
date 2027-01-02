@@ -56,6 +56,45 @@ view.register(component: "host.badge") { context in Badge(context) }
 - El manifiesto de privacidad del anfitrión declara las APIs que usa NSGo: `CA92.1`, `C617.1` y `35F9.1` (un framework `-dynamic` lleva el suyo).
 - Una app que usa `base/terminal` también necesita `GhosttyVT.xcframework`, con **Embed & Sign**.
 
+### Widgets
+
+Para una app con `widgets` o Actividades en Vivo, una compilación de iOS también escribe `<Name>Widgets`. Un target tuyo firma la extensión que contiene, con tu bundle ID, tu equipo y tu App Group:
+
+1. Añade un target **Widget Extension** y borra los archivos que Xcode pone en él.
+2. Dale una sola fase **Run Script**, `"$SRCROOT/EmbeddedWidgets/copy-extension.sh"`.
+3. Define estos ajustes de compilación:
+
+   ```
+   // The project
+   NSGO_APP_GROUP = group.com.example.host
+   NSGO_APP_GROUP[sdk=macosx*] = $(DEVELOPMENT_TEAM).com.example.host  // Mac Catalyst
+
+   // The widget extension target
+   INFOPLIST_FILE = EmbeddedWidgets/Widgets-Info.plist
+   CODE_SIGN_ENTITLEMENTS = EmbeddedWidgets/Widgets.entitlements
+   ENABLE_APP_SANDBOX = YES
+   ENTITLEMENTS_DESTINATION = Signature
+   CODE_SIGN_INJECT_BASE_ENTITLEMENTS[sdk=iphonesimulator*] = NO
+   ENABLE_USER_SCRIPT_SANDBOXING = NO
+   ```
+
+4. Da también el App Group al target de la app, y a su Info.plist las entradas de `App-Info.plist`.
+5. Añade `NSGoWidgetKit.xcframework` al target de la app, con **Embed & Sign**.
+6. Para los botones de widgets y Actividades en Vivo, incluye sus intents en la app; si ya tiene un `AppIntentsPackage`, añádelos a él:
+
+   ```swift
+   import AppIntents
+   import NSGoWidgetKit
+
+   @available(iOS 17.0, *)
+   struct HostIntents: AppIntentsPackage {
+   	static var includedPackages: [any AppIntentsPackage.Type] { [NSGoWidgetIntents.self] }
+   }
+   ```
+
+- Un toque abre tu app con el enlace de la entrada, en un esquema de URL tuyo; pásalo con `view.send`.
+- Para Mac Catalyst, activa **Mac Catalyst** y **App Sandbox** (`ENABLE_APP_SANDBOX = YES`) en los targets de la app y la extensión de widgets, y define `NSGO_APP_GROUP[sdk=macosx*]` con un App Group prefijado con el equipo como `$(DEVELOPMENT_TEAM).com.example.host` (no uses `$(TeamIdentifierPrefix)`, que Xcode deja vacío en `Info.plist`). Las Actividades en Vivo son solo para iOS.
+
 ## Android
 
 Añade el AAR y mantén las bibliotecas nativas extraídas:
@@ -106,10 +145,13 @@ app.attachToEngine(engine);
 engine.destroy();
 ```
 
+- Para que la app siga en marcha mientras se recrea su actividad, guarda el motor en un servicio en primer plano. Una vista nueva continúa donde se desconectó la anterior; una conectada junto a otra abre su propia superficie, que `destroySurface()` termina. Guarda el `surfaceId()` de cada vista junto con el `engineId()` del motor: una actividad recreada devuelve así a cada vista su superficie con `attachToEngine(engine, surfaceId)`. Al recrearse, desconecta las vistas antiguas con `detachFromEngine()`. Las vistas comparten las señales que la función de la app crea antes de `nsgo.SetMainView` ([ejemplo](https://github.com/nsgo-dev/nsgo/tree/main/examples/embed-android)).
+- Sin ninguna vista conectada siguen funcionando las notificaciones, Now Playing, la salida PCM, los fotogramas de vídeo, los cambios de red y las cámaras y el micrófono que el usuario ya permitió. Lo que solo puede hacer una actividad, como pedir un permiso o iniciar `microphone.RecordWAV`, falla de inmediato.
 - `setBackgroundVideoPlaybackEnabled(true)` mantiene `core.Video` reproduciéndose en segundo plano, con tu propio servicio `mediaPlayback`.
 - Para comprobar actualizaciones de Google Play, añade `com.google.android.play:app-update:2.1.0` y conserva sus clases ([reglas](https://github.com/nsgo-dev/nsgo/blob/main/internal/platform/android/runtime/play-review.pro)).
 - Para `mobile.asset_packs`, incluye en los settings de Gradle cada módulo que la compilación escribe en `asset-packs/`, enuméralos en los `assetPacks` de la app y añade `com.google.android.play:asset-delivery` para que los paquetes `fast-follow` se lean en cuanto Play los descargue ([paquetes de recursos de tienda](building/stores.md#paquetes-de-recursos-de-tienda)).
 - Para sesiones de inicio de sesión, declara el esquema de callback en la actividad y reenvía sus enlaces a `view.openLink`.
+- El AAR no registra `file_types`: declara tu propio filtro `VIEW` en la actividad y abre los documentos en el host.
 - Los `widgets` de la app vienen en el AAR, que el build del anfitrión fusiona: no escribe ningún provider. Un toque en un widget abre la actividad de inicio del anfitrión con el enlace de la entrada como datos del intent; pásalo a `view.openLink` en `onCreate` y `onNewIntent`. Para abrir otra actividad, nómbrala con su nombre completo en `<meta-data android:name="dev.oneo.nsgo.widget.activity" android:value="…" />` de la aplicación; un toque la lleva a la cima de su tarea y cierra las actividades que tiene encima. Un NSGo cuyo runtime de Android incluido es anterior a los widgets en anfitriones embebidos los deja fuera del AAR con un aviso.
 
 ## Escritorio

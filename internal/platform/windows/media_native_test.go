@@ -14,7 +14,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -31,6 +30,16 @@ var (
 	mapWindowPoints = user32.NewProc("MapWindowPoints")
 )
 
+// allowMotion lets the window animate where Windows has its animations off, as Windows Server does by default.
+func allowMotion(t *testing.T, hwnd uintptr) {
+	t.Helper()
+	onMain(t, hwnd, func(w *window) {
+		w.envPin = func(e driver.Environment) driver.Environment { e.ReduceMotion = false; return e }
+		w.env.ReduceMotion = false
+		w.engine.SetEnvironment(w.env)
+	})
+}
+
 // startWith runs app in a window with opts and returns it, closed when
 // the test ends.
 func startWith(t *testing.T, app engine.App, opts Options) uintptr {
@@ -38,12 +47,7 @@ func startWith(t *testing.T, app engine.App, opts Options) uintptr {
 	if testing.Short() {
 		t.Skip("opens a window")
 	}
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(app, opts)
-	}()
+	rt := startRunThread(t, app, opts)
 	// The app may retitle the window at once: find it by its class.
 	var hwnd uintptr
 	deadline := time.Now().Add(5 * time.Second)
@@ -54,7 +58,7 @@ func startWith(t *testing.T, app engine.App, opts Options) uintptr {
 			break
 		}
 		select {
-		case <-done:
+		case <-rt.done:
 			t.Skip("no desktop could create the test window")
 		default:
 		}
@@ -63,14 +67,7 @@ func startWith(t *testing.T, app engine.App, opts Options) uintptr {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Cleanup(func() {
-		postMessageW.Call(hwnd, wmClose, 0, 0)
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Error("the window did not close")
-		}
-	})
+	rt.setHWND(hwnd)
 	return hwnd
 }
 
@@ -498,6 +495,7 @@ func TestLayoutAnimationMovesFadesAndRemoves(t *testing.T) {
 			}}
 	}
 	hwnd := startWith(t, app, Options{Title: title + "|false", Width: 300, Height: 200})
+	allowMotion(t, hwnd)
 	// The rows: the button 0-30, the moving box 40-80, the swapped box
 	// 90-130.
 	rowMove, rowSwap := px(60), px(110)

@@ -668,6 +668,9 @@ func (w *window) tick(at time.Time, fromFrameClock bool) {
 		running = w.animatorWantsFrames()
 	}
 	w.showAnimated()
+	if w.stepPanelFrame(now) {
+		running = true
+	}
 	if w.stepLayout(now, fromFrameClock) {
 		running = true
 	}

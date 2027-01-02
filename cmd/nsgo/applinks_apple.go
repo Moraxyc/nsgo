@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"slices"
+	"strings"
 )
 
 const associatedDomainsEntitlement = "com.apple.developer.associated-domains"
@@ -13,8 +14,20 @@ func (p *project) appLinkDomains() []any {
 		return nil
 	}
 	var domains []any
-	for _, host := range p.AppLinks {
-		domains = append(domains, "applinks:"+host)
+	for _, domain := range p.associatedDomains() {
+		domains = append(domains, domain)
+	}
+	return domains
+}
+
+// associatedDomains are app_links' hosts as Apple's entitlement names them, each once: it has no paths, which the host's association file chooses.
+func (p *project) associatedDomains() []string {
+	var domains []string
+	for _, link := range p.AppLinks {
+		host, _, _ := strings.Cut(link, "/")
+		if domain := "applinks:" + host; !slices.Contains(domains, domain) {
+			domains = append(domains, domain)
+		}
 	}
 	return domains
 }
@@ -25,9 +38,11 @@ func (p *project) claimAppLinks(entitlements, granted map[string]any) error {
 	if len(domains) == 0 {
 		return nil
 	}
+	// App Store profiles grant every domain as the string "*".
+	all := granted[associatedDomainsEntitlement] == any("*")
 	allowed, _ := granted[associatedDomainsEntitlement].([]any)
 	for _, domain := range domains {
-		if !slices.Contains(allowed, any("*")) && !slices.Contains(allowed, domain) {
+		if !all && !slices.Contains(allowed, any("*")) && !slices.Contains(allowed, domain) {
 			return fmt.Errorf("the provisioning profile does not grant Associated Domains for %s; enable the capability for %s and renew the profile", domain, p.ID)
 		}
 	}

@@ -1,4 +1,4 @@
-//go:build ios && nsgotest
+//go:build ios && !tvos && nsgotest
 
 package ios_test
 

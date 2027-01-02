@@ -27,8 +27,10 @@ type Manifest struct {
 	VersionCode int
 	// URLSchemes are the app's own links, registered on the launcher activity.
 	URLSchemes []string
-	// AppLinks are HTTPS hosts registered for Android's verified App Links.
+	// AppLinks are HTTPS hosts registered for Android's verified App Links, each alone or with a path it takes, which a * at its end makes a prefix.
 	AppLinks []string
+	// FileTypes are the MIME types of the documents the launcher activity opens from other apps' content URIs.
+	FileTypes []string
 	// Shortcuts are static launcher shortcuts written to res/xml/shortcuts.xml.
 	Shortcuts []Shortcut
 	// ShareTypes are the MIME types registered for incoming text and files.
@@ -79,7 +81,7 @@ type Manifest struct {
 	MediaPlayback bool
 	// Motion declares the finite shortService for explicit background motion.
 	Motion bool
-	// BackgroundRefresh declares the runtime's BackgroundRefreshService, the JobService core.OnBackgroundRefresh's handler runs in, with RECEIVE_BOOT_COMPLETED, which keeps its job across restarts of the device.
+	// BackgroundRefresh declares the runtime's BackgroundRefreshService, the JobService core.OnBackgroundRefresh's handler runs in, as do presses of Widgets' buttons, with RECEIVE_BOOT_COMPLETED, which keeps its job across restarts of the device.
 	BackgroundRefresh bool
 	// BackgroundProcessing declares the runtime's BackgroundRefreshService for long constrained processing jobs (core.OnBackgroundProcessing) with RECEIVE_BOOT_COMPLETED.
 	BackgroundProcessing bool
@@ -159,6 +161,9 @@ type attrSpec struct {
 // fails the build instead of being dropped.
 var androidAttrs = map[string]attrSpec{
 	"includeFontPadding":  {16843103, typeBool, parseBool},
+	"fontFamily":          {0x010103ac, typeString, nil},
+	"textFontWeight":      {0x01010585, typeInt, parseInt},
+	"textStyle":           {0x01010097, typeInt, parseInt},
 	"appComponentFactory": {16844154, typeString, nil},
 	"description":         {16842784, typeReference, parseResourceID},
 	"id":                  {16842960, typeReference, parseResourceID},
@@ -186,6 +191,8 @@ var androidAttrs = map[string]attrSpec{
 	"mimeType":            {0x01010026, typeString, nil},
 	"scheme":              {0x01010027, typeString, nil},
 	"host":                {0x01010028, typeString, nil},
+	"path":                {0x0101002a, typeString, nil},
+	"pathPrefix":          {0x0101002b, typeString, nil},
 	"autoVerify":          {0x010104ee, typeBool, parseBool},
 	"label":               {0x01010001, typeString, nil},
 	"exported":            {0x01010010, typeBool, parseBool},
@@ -509,19 +516,29 @@ func appManifest(template []byte, m Manifest) (*node, error) {
 	} else if m.ScreenOrientation != "" {
 		return nil, errors.New("manifest: no NsgoActivity for the screen orientation")
 	}
-	if len(m.URLSchemes) > 0 || len(m.AppLinks) > 0 || len(m.ShareTypes) > 0 || len(m.Shortcuts) > 0 {
+	if len(m.URLSchemes) > 0 || len(m.AppLinks) > 0 || len(m.FileTypes) > 0 || len(m.ShareTypes) > 0 || len(m.Shortcuts) > 0 {
 		activity := child(app, "activity")
 		if activity == nil || !slices.Contains(activity.attrs, launcher) {
-			return nil, errors.New("manifest: no NsgoActivity for URL schemes, App Links, shortcuts or incoming shares")
+			return nil, errors.New("manifest: no NsgoActivity for URL schemes, App Links, file types, shortcuts or incoming shares")
 		}
 		for _, scheme := range m.URLSchemes {
 			activity.kids = append(activity.kids, openLinkFilter(scheme))
 		}
-		for _, host := range m.AppLinks {
+		for _, link := range m.AppLinks {
+			host, path, hasPath := strings.Cut(link, "/")
 			filter := openLinkFilter("https")
 			setAttr(filter, androidNS, "autoVerify", "true")
-			setAttr(child(filter, "data"), androidNS, "host", host)
+			data := child(filter, "data")
+			setAttr(data, androidNS, "host", host)
+			if prefix, ok := strings.CutSuffix(path, "*"); ok {
+				setAttr(data, androidNS, "pathPrefix", "/"+prefix)
+			} else if hasPath {
+				setAttr(data, androidNS, "path", "/"+path)
+			}
 			activity.kids = append(activity.kids, filter)
+		}
+		if len(m.FileTypes) > 0 {
+			activity.kids = append(activity.kids, openFileFilter(m.FileTypes))
 		}
 		if len(m.ShareTypes) > 0 {
 			activity.kids = append(activity.kids, shareFilter(m.ShareTypes))
@@ -622,7 +639,7 @@ func appManifest(template []byte, m Manifest) (*node, error) {
 			app.kids = append(app.kids, n)
 		}
 	}
-	if m.BackgroundRefresh || m.BackgroundProcessing || m.UnifiedPush {
+	if m.BackgroundRefresh || m.BackgroundProcessing || m.UnifiedPush || len(m.Widgets) > 0 {
 		job := &node{name: xml.Name{Local: "service"}}
 		setAttr(job, androidNS, "name", BackgroundRefreshService)
 		setAttr(job, androidNS, "exported", "false")
@@ -642,6 +659,12 @@ func appManifest(template []byte, m Manifest) (*node, error) {
 		if m.UnifiedPush {
 			meta := &node{name: xml.Name{Local: "meta-data"}}
 			setAttr(meta, androidNS, "name", "dev.oneo.nsgo.background.push")
+			setAttr(meta, androidNS, "value", "true")
+			job.kids = append(job.kids, meta)
+		}
+		if len(m.Widgets) > 0 {
+			meta := &node{name: xml.Name{Local: "meta-data"}}
+			setAttr(meta, androidNS, "name", "dev.oneo.nsgo.background.widgets")
 			setAttr(meta, androidNS, "value", "true")
 			job.kids = append(job.kids, meta)
 		}
@@ -713,15 +736,28 @@ func openLinkFilter(scheme string) *node {
 }
 
 func shareFilter(types []string) *node {
+	return typeFilter([]string{"android.intent.action.SEND", "android.intent.action.SEND_MULTIPLE"}, "", types)
+}
+
+// openFileFilter takes documents by content URI alone: a file: URI names a path the sender has no way to grant. Links cannot open it, as it is not BROWSABLE.
+func openFileFilter(types []string) *node {
+	return typeFilter([]string{"android.intent.action.VIEW"}, "content", types)
+}
+
+func typeFilter(actions []string, scheme string, types []string) *node {
 	filter := &node{name: xml.Name{Local: "intent-filter"}}
 	add := func(tag, attr, value string) {
 		kid := &node{name: xml.Name{Local: tag}}
 		setAttr(kid, androidNS, attr, value)
 		filter.kids = append(filter.kids, kid)
 	}
-	add("action", "name", "android.intent.action.SEND")
-	add("action", "name", "android.intent.action.SEND_MULTIPLE")
+	for _, action := range actions {
+		add("action", "name", action)
+	}
 	add("category", "name", "android.intent.category.DEFAULT")
+	if scheme != "" {
+		add("data", "scheme", scheme)
+	}
 	for _, media := range types {
 		add("data", "mimeType", media)
 	}

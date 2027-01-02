@@ -3,11 +3,12 @@ package mobile
 import "github.com/nsgo-dev/nsgo/core"
 
 type (
-	// PushDistributor is an app on the device that receives push messages for
-	// other apps through UnifiedPush (https://unifiedpush.org), such as ntfy.
+	// PushDistributor receives the app's push messages: on Android an app on
+	// the device that does so through UnifiedPush (https://unifiedpush.org),
+	// such as ntfy, and on iOS Apple's push service.
 	PushDistributor = core.PushDistributor
 
-	// PushRegistration is a stored UnifiedPush registration for an instance and
+	// PushRegistration is a stored registration for an instance and
 	// whether its distributor has returned an endpoint.
 	PushRegistration = core.PushRegistration
 
@@ -29,6 +30,15 @@ type (
 // microG when nsgo.yaml sets android.fcm. Each instance registered with it
 // gets a Web Push endpoint delivered through FCM, directly or via a gateway.
 const PushDistributorGMS = core.PushDistributorGMS
+
+// PushDistributorAPNs is the ID PushDistributors gives the Apple Push
+// Notification service, the one distributor on iOS. Its endpoint is the URL the
+// app's server posts to with the app's APNs key, in the sandbox for a build
+// signed for development, and the same one for every instance, as Apple's
+// service knows only the app. The system shows the notifications itself, so the
+// handler hears no PushMessage; a press reaches cx.OnNotificationPress with the
+// apns-collapse-id the server sent.
+const PushDistributorAPNs = core.PushDistributorAPNs
 
 const (
 	// PushRegistered gives the instance's endpoint, for the app's server.
@@ -56,7 +66,8 @@ const (
 
 var (
 	// ErrPushUnavailable reports that the app cannot receive push messages: it
-	// does not run on Android, or nsgo.yaml has no android.push.
+	// runs on neither Android nor iOS, or nsgo.yaml has no android.push or
+	// apple.push.
 	ErrPushUnavailable = core.ErrPushUnavailable
 
 	// ErrNoPushHandler reports a registration in an app that set no handler.
@@ -75,14 +86,15 @@ var (
 func OnPush(fn func(r *PushRun) error) { core.OnPush(fn) }
 
 // PushSupported reports whether the app can receive push messages: on Android
-// with android.push in nsgo.yaml, though perhaps with no distributor installed.
+// with android.push in nsgo.yaml, though perhaps with no distributor installed,
+// and on iOS with apple.push.
 func PushSupported() bool { return core.PushSupported() }
 
-// PushDistributors lists the distributors installed on the device. It waits for
+// PushDistributors lists the distributors the device has. It waits for
 // the system's answer, so call it off the engine's goroutine.
 func PushDistributors() ([]PushDistributor, error) { return core.PushDistributors() }
 
-// PushRegistrations lists the app's stored UnifiedPush registrations and
+// PushRegistrations lists the app's stored registrations and
 // whether each has received an endpoint from its distributor. It waits for the
 // system's answer, so call it off the engine's goroutine.
 func PushRegistrations() ([]PushRegistration, error) { return core.PushRegistrations() }
@@ -100,5 +112,6 @@ func RegisterPush(distributor, instance, description string) error {
 }
 
 // UnregisterPush ends the registration of instance, if there is one. No event
-// answers it.
+// answers it. On iOS the endpoint works until the last instance ends, so also
+// tell the server to stop.
 func UnregisterPush(instance string) error { return core.UnregisterPush(instance) }

@@ -69,6 +69,7 @@ type Env struct {
 	webViewCapabilities                            *Signal[WebViewCapabilities]
 	configured                                     bool
 	appleSignIn                                    *Signal[bool]
+	googleSignIn                                   *Signal[bool]
 	miniSignIn                                     *Signal[bool]
 	miniAPIs                                       *Signal[MiniProgramAPI]
 	purchases                                      *Signal[bool]
@@ -119,10 +120,11 @@ type Env struct {
 	dynamic *Signal[*DynamicColors]
 
 	launchedAtLogin *Signal[bool]
-	// frontmost is the application in front, and canReadFrontmost says the platform follows it, which only Scope.FrontmostApp and Scope.CanReadFrontmostApp read, as Access holds them; canReadIdleTime says the platform answers the user's idle time, which only Scope.IdleTime and Scope.CanReadIdleTime read; canWatchPointer says the platform observes global pointer events, which only Scope.WatchPointer and Scope.CanWatchPointer read.
+	// frontmost is the application in front, and canReadFrontmost says the platform follows it, which only Scope.FrontmostApp and Scope.CanReadFrontmostApp read, as Access holds them; canReadIdleTime says the platform answers the user's idle time, which only Scope.IdleTime and Scope.CanReadIdleTime read; canWatchIdle says the platform says itself when the user goes idle, which only Scope.WatchIdle and Scope.CanWatchIdle read; canWatchPointer says the platform observes global pointer events, which only Scope.WatchPointer and Scope.CanWatchPointer read.
 	frontmost         *Signal[FrontmostAppInfo]
 	canReadFrontmost  *Signal[bool]
 	canReadIdleTime   *Signal[bool]
+	canWatchIdle      *Signal[bool]
 	canWatchPointer   *Signal[bool]
 	canStartDrag      *Signal[bool]
 	customCursor      *Signal[bool]
@@ -234,6 +236,7 @@ func newEnv(cx *Scope, app *Env) *Env {
 		isolatedWebDataStore:      f(),
 		webViewCapabilities:       NewSignal(cx, WebViewCapabilities{}),
 		appleSignIn:               f(),
+		googleSignIn:              f(),
 		miniSignIn:                f(),
 		miniAPIs:                  NewSignal(cx, MiniProgramAPI(0)),
 		purchases:                 f(),
@@ -275,6 +278,7 @@ func newEnv(cx *Scope, app *Env) *Env {
 		frontmost:                 NewSignal(cx, FrontmostAppInfo{}),
 		canReadFrontmost:          f(),
 		canReadIdleTime:           f(),
+		canWatchIdle:              f(),
 		canWatchPointer:           f(),
 		canStartDrag:              f(),
 		customCursor:              f(),
@@ -437,6 +441,7 @@ func (e *Env) set(v Environment) {
 	e.isolatedWebDataStore.Set(wvc.IsolatedDataStore)
 	e.webViewCapabilities.Set(wvc)
 	e.appleSignIn.Set(v.SignInWithApple)
+	e.googleSignIn.Set(v.SignInWithGoogle)
 	e.miniSignIn.Set(v.MiniProgramSignIn)
 	e.miniAPIs.Set(v.MiniProgramAPIs)
 	e.transparent.Set(v.CanMakeWindowsTransparent)
@@ -476,6 +481,7 @@ func (e *Env) set(v Environment) {
 	e.launchedAtLogin.Set(v.LaunchedAtLogin)
 	e.canReadFrontmost.Set(v.CanReadFrontmostApp)
 	e.canReadIdleTime.Set(v.CanReadIdleTime && !v.Simulated)
+	e.canWatchIdle.Set(v.CanWatchIdle && !v.Simulated)
 	e.canWatchPointer.Set(v.CanWatchPointer && !v.Simulated)
 	e.canStartDrag.Set(supportsDragSession(v))
 	e.customCursor.Set(supportsCustomCursor(v))
@@ -746,7 +752,7 @@ func (e *Env) CanPlaceWindows() bool { return e.place.Get() }
 // CanDockPanels reports whether desktop.PanelOptions.Dock can attach a panel to a display's usable edge. Wayland needs gtk4-layer-shell and a compositor implementing layer-shell; an explicit display must still be connected.
 func (e *Env) CanDockPanels() bool { return e.canDockPanels.Get() }
 
-// PopupMaterials reports whether a popup shown past its window, such as a menu or a popover, draws a view's Style.BackdropMaterial (with a backdrop blur) as the system's material of what is behind it: on macOS, on Windows 11 or later, and on Linux where the compositor blurs behind popups. Elsewhere such a blur reads only the popup's own pixels, so a translucent popup should stay opaque.
+// PopupMaterials reports whether a popup shown past its window, such as a menu or a popover, draws a view's Style.BackdropMaterial (with a backdrop blur) as the system's material of what is behind it: on macOS, on Windows 11 or later while the system draws transparency effects (not in high contrast, under the battery saver or without a capable GPU), and on Linux where the compositor blurs behind popups. Elsewhere such a blur reads only the popup's own pixels, so a translucent popup should stay opaque.
 func (e *Env) PopupMaterials() bool { return e.popupMaterials.Get() }
 
 // WindowCapabilities reports what desktop windows and panels the app opens can do on this platform and session, known from startup even in the app's own scope or a tray icon's before any window opens: the core's part of desktop.Capabilities, which apps use.
@@ -952,6 +958,9 @@ func (e *Env) WebViewCapabilities() WebViewCapabilities { return e.webViewCapabi
 
 // CanSignInWithApple reports whether Scope.SignInWithApple and Scope.AppleCredentialState reach Sign in with Apple here: macOS, iOS and tvOS.
 func (e *Env) CanSignInWithApple() bool { return e.appleSignIn.Get() }
+
+// CanSignInWithGoogle reports whether Scope.SignInWithGoogle reaches native Google ID sign-in here: embedded Android hosts supplying Credential Manager + googleid (or an NsgoGoogleSignInBridge).
+func (e *Env) CanSignInWithGoogle() bool { return e.googleSignIn.Get() }
 
 // CanSignInMiniProgram reports whether SignInMiniProgram reaches the host login API.
 func (e *Env) CanSignInMiniProgram() bool { return e.miniSignIn.Get() }

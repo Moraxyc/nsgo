@@ -164,7 +164,8 @@ build:
 # apple: { orientations: [portrait, landscape_left] }  # 全屏 App 在 iPad 上支持的方向
 # apple: { multiple_scenes: true }  # 允许在 iPad 上打开 App 的多个窗口，每个窗口显示主视图并有各自的状态
 # apple: { info: { UIBackgroundModes: [audio] } }  # iOS 画中画的后台播放模式
-# android: { permissions: [REQUEST_INSTALL_PACKAGES] }  # 运行时所需之外的清单权限
+# android: { permissions: [CAMERA] }  # 运行时所需之外的清单权限
+# android: { direct_permissions: [REQUEST_INSTALL_PACKAGES] }  # 商店版（-channel store）以外的构建才申请的权限
 # android: { recording: true }  # microphone.RecordWAV 录音所用的麦克风服务，连同 RECORD_AUDIO、前台服务权限和 POST_NOTIFICATIONS；从 Android 13 起 RecordWAV 会一并申请后者以显示录音通知，用户拒绝时照常录音
 # android: { background_downloads: true }  # cx.Download 使用的 dataSync 前台服务
 # android: { data_sync: true }  # mobile.StartDataSync 使用的通用 dataSync 前台服务

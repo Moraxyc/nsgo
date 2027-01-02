@@ -14,7 +14,7 @@ import (
 
 // TestNoAutoCorrectKeepsTextReplacementsOut types "omw", the text replacement every iPhone starts with, through the software keyboard with the traits the fields give it.
 func TestNoAutoCorrectKeepsTextReplacementsOut(t *testing.T) {
-	if onTV() {
+	if OnTVForTest() {
 		t.Skip("the iPhone and iPad software keyboard")
 	}
 	traits := verbatimTraits
@@ -89,7 +89,7 @@ func TestNoAutoCorrectKeepsTextReplacementsOut(t *testing.T) {
 
 // TestNoAutoCorrectKeepsAKeyboardsOwnEdits replaces letters before the caret as the Vietnamese keyboard does, and ends the word with a key of its own.
 func TestNoAutoCorrectKeepsAKeyboardsOwnEdits(t *testing.T) {
-	if onTV() {
+	if OnTVForTest() {
 		t.Skip("the iPhone and iPad software keyboard")
 	}
 	value := ""

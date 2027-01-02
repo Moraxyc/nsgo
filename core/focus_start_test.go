@@ -346,3 +346,146 @@ func TestFocusGoesOnFromTheRemovedRowOfALongList(t *testing.T) {
 		}
 	}
 }
+
+// After Return blurs a text field, Tab and MoveFocus continue from the field
+// rather than starting over at the window's first control, until something else
+// takes focus or a pointer press ends the starting point.
+func TestFocusGoesOnAfterReturnBlursField(t *testing.T) {
+	focusedID := func(app *nsgotest.App, ids ...string) string {
+		for _, id := range ids {
+			if v := app.Query("id:" + id); len(v) > 0 && v[0].Focused {
+				return id
+			}
+		}
+		return ""
+	}
+	for _, withSubmit := range []bool{true, false} {
+		name := "without OnSubmit"
+		if withSubmit {
+			name = "with OnSubmit"
+		}
+		t.Run(name, func(t *testing.T) {
+			var cx *core.Scope
+			app := nsgotest.Start(t, func(s *core.Scope) core.Node {
+				cx = s
+				text := core.NewSignal(s, "")
+				in := core.Input{
+					TestID: "field", Value: text.Get, OnChange: text.Set,
+					Style: core.Style{Width: core.Pt(180), Height: core.Pt(30)},
+				}
+				if withSubmit {
+					in.OnSubmit = func(string) {}
+				}
+				return core.View{Children: []core.Node{
+					stopView("one"),
+					in,
+					stopView("two"),
+					stopView("three"),
+					core.View{TestID: "blank", Style: core.Style{Width: core.Pt(100), Height: core.Pt(40)}, NoFocus: true, OnPress: func(core.PressEvent) {}},
+				}}
+			}, nsgotest.Size(240, 400), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+			ids := []string{"one", "field", "two", "three"}
+
+			// Tab continues from field to two after Return blurs it.
+			app.Focus("id:field")
+			app.Type("id:field", "hello")
+			app.Key("enter")
+			if got := focusedID(app, ids...); got != "" {
+				t.Fatalf("after Return, focus is on %q, want none", got)
+			}
+			app.Key("tab")
+			if got := focusedID(app, ids...); got != "two" {
+				t.Errorf("after Return, Tab reached %q, want two", got)
+			}
+
+			// MoveFocus(FocusDirNext) also continues from field to two.
+			app.Focus("id:field")
+			app.Key("enter")
+			if !core.MoveFocus(cx, core.FocusDirNext, true) {
+				t.Fatal("MoveFocus returned false")
+			}
+			app.Settle()
+			if got := focusedID(app, ids...); got != "two" {
+				t.Errorf("after Return, MoveFocus(Next) reached %q, want two", got)
+			}
+
+			// Pointer press ends the starting point so Tab starts at one again.
+			app.Focus("id:field")
+			app.Key("enter")
+			app.Press("id:blank")
+			app.Key("tab")
+			if got := focusedID(app, ids...); got != "one" {
+				t.Errorf("after Return + pointer press, Tab reached %q, want one", got)
+			}
+		})
+	}
+
+	t.Run("inside FocusScope", func(t *testing.T) {
+		app := nsgotest.Start(t, func(s *core.Scope) core.Node {
+			return core.View{Children: []core.Node{
+				stopView("outer"),
+				core.View{FocusScope: true, Children: []core.Node{
+					stopView("in-first"),
+					core.Input{TestID: "in-field", Style: core.Style{Width: core.Pt(160), Height: core.Pt(30)}},
+				}},
+			}}
+		}, nsgotest.Size(240, 300), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+		app.Focus("id:in-field")
+		app.Key("enter")
+		app.Key("tab")
+		if got := focusedID(app, "outer", "in-first", "in-field"); got != "in-first" {
+			t.Errorf("after Return in last FocusScope field, Tab reached %q, want in-first", got)
+		}
+	})
+
+	t.Run("OnSubmit removes field", func(t *testing.T) {
+		app := nsgotest.Start(t, func(s *core.Scope) core.Node {
+			show := core.NewSignal(s, true)
+			return core.View{Children: []core.Node{
+				stopView("one"),
+				core.Show{When: show.Get, Then: func(*core.Scope) core.Node {
+					return core.Input{
+						TestID:   "field",
+						OnSubmit: func(string) { show.Set(false) },
+						Style:    core.Style{Width: core.Pt(160), Height: core.Pt(30)},
+					}
+				}},
+				stopView("two"),
+			}}
+		}, nsgotest.Size(240, 300), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+		app.Focus("id:field")
+		app.Key("enter")
+		app.Key("tab")
+		if got := focusedID(app, "one", "field", "two"); got != "two" {
+			t.Errorf("after OnSubmit removed field, Tab reached %q, want two", got)
+		}
+	})
+
+	t.Run("SubmitBehaviorSubmit does not set starting point on later DismissKeyboard", func(t *testing.T) {
+		var cx *core.Scope
+		app := nsgotest.Start(t, func(s *core.Scope) core.Node {
+			cx = s
+			return core.View{Children: []core.Node{
+				stopView("one"),
+				core.Input{
+					TestID:         "field",
+					SubmitBehavior: core.SubmitBehaviorSubmit,
+					OnSubmit:       func(string) {},
+					Style:          core.Style{Width: core.Pt(160), Height: core.Pt(30)},
+				},
+				stopView("two"),
+			}}
+		}, nsgotest.Size(240, 300), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+		app.Focus("id:field")
+		app.Key("enter")
+		if got := focusedID(app, "one", "field", "two"); got != "field" {
+			t.Fatalf("SubmitBehaviorSubmit lost focus: %q", got)
+		}
+		cx.DismissKeyboard()
+		app.Settle()
+		app.Key("tab")
+		if got := focusedID(app, "one", "field", "two"); got != "one" {
+			t.Errorf("after DismissKeyboard, Tab reached %q, want one", got)
+		}
+	})
+}

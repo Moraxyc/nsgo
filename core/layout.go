@@ -31,12 +31,19 @@ func ceil(p Points, ratio float32) Points {
 	return Points(up)
 }
 
-// floor rounds a width down to a device pixel of ratio pixels per point. One that is a whole pixel but for float32 stays that pixel, as in ceil.
-func floor(p Points, ratio float32) Points {
+// roundPixel rounds a width to a device pixel of ratio pixels per point using
+// layout.Round's half-up rule so a growing input at a whole-pixel position is
+// measured at its final rounded content width on the first layout pass.
+func roundPixel(p Points, ratio float32) Points {
 	if ratio <= 0 {
 		ratio = 1
 	}
-	return Points(float32(math.Floor(float64(float32(p)*ratio+1e-3))) / ratio)
+	r := float64(ratio)
+	px := float64(p) * r
+	if t := math.Trunc(px); t != px {
+		px = math.Floor(math.Round(px*64)*(1.0/64.0) + 0.5)
+	}
+	return Points(float32(px / r))
 }
 
 // borders returns the border widths layout uses.
@@ -261,8 +268,7 @@ func (t *Tree) boundary(n *node) bool {
 // what it gave before leaves its parent's layout standing and only its
 // subtree's frames change, another marks its parent, as a change of its
 // own would. It reports whether it laid any out.
-func (t *Tree) relayoutBoundaries() bool {
-	relaid := false
+func (t *Tree) relayoutBoundaries() (relaid, cullDirty bool) {
 	// The deepest first, popped from the end: an outer boundary laid out
 	// from its caches leaves an inner one's subtree as it was, and its
 	// frames would clear the inner one's mark unlaid.
@@ -306,8 +312,20 @@ func (t *Tree) relayoutBoundaries() bool {
 		layout.RoundFrom(b, origin, t.ratio)
 		t.syncFrames(b)
 		relaid = true
+		inList := false
+		for q := b; q != nil; q = q.nativeParent() {
+			if q.list != nil {
+				inList = true
+				break
+			}
+		}
+		if inList {
+			t.cullScrolled(b)
+		} else {
+			cullDirty = true
+		}
 	}
-	return relaid
+	return relaid, cullDirty
 }
 
 // layoutOrigin is where the box n's layout is relative to is in n's
@@ -779,11 +797,13 @@ func (j Justify) layout() layout.AlignContent {
 // layout lays the root view out at the surface size, then the overlays
 // and modals it hosts, then those its frames host.
 func (t *Tree) layout() {
-	relaid := t.relayoutBoundaries()
+	relaid, cullDirty := t.relayoutBoundaries()
 	if relaid {
 		t.layoutRuns++
-		t.cull.dirty = true
-		t.cull.clearCols()
+		if cullDirty {
+			t.cull.dirty = true
+			t.cull.clearCols()
+		}
 		if !t.view.layoutDirty {
 			if t.hoistedDirty || anchored(t.view) {
 				t.hoistedDirty = false

@@ -236,9 +236,15 @@ func (s *surface) gestureDown(e js.Value) {
 	p := &pointer{id: id, kind: pointerKindOf(e.Get("pointerType").String()), x: x, y: y, startX: x, startY: y, started: now, now: now,
 		samples: []sample{{now, x, y}}}
 	p.readScreen(e)
-	// A drag in a text field selects; the first pointer alone pans.
+	// A drag in a text field selects; the first pointer alone pans, unless the mouse drags files out.
 	if !editing(target) && len(g.pointers) == 0 {
-		if v := s.gestureView(target, driver.EventPan); v != nil && (s.touch.blocked == 0 || v.id == s.touch.blocked) {
+		v := s.gestureView(target, driver.EventPan)
+		if v != nil && p.kind == driver.PointerMouse {
+			if files := s.gestureView(target, driver.EventDragFilesEnd); files != nil && files.dragsFiles() && v.el.Call("contains", files.el).Bool() {
+				v = nil
+			}
+		}
+		if v != nil && (s.touch.blocked == 0 || v.id == s.touch.blocked) {
 			p.pan = v
 			if p.kind == driver.PointerTouch {
 				p.panScrolls = s.innerScrolls(target, v)

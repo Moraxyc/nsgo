@@ -146,8 +146,8 @@ func TestLoadDragFileReachesProps(t *testing.T) {
 	var asked []string
 	h := newHost(t, Size{Width: 300, Height: 300}, func(*Scope) Node {
 		return Group{
-			View{TestID: "far", Desktop: DesktopViewProps{DragFiles: func() []string { return []string{"/cache/a.mov"} }},
-				IOS: IOSViewProps{LoadDragFile: func(_ context.Context, path string) error { asked = append(asked, path); return nil }}},
+			View{TestID: "far", Desktop: DesktopViewProps{DragFiles: func() []string { return []string{"/cache/a.mov"} },
+				LoadDragFile: func(_ context.Context, path string) error { asked = append(asked, path); return nil }}},
 			View{TestID: "near", Desktop: DesktopViewProps{DragFiles: func() []string { return []string{"/tmp/b.mov"} }}},
 		}
 	})

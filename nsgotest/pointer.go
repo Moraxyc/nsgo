@@ -752,7 +752,7 @@ func (a *App) hoverAt(selector string, local *driver.Point) {
 	btn := a.heldMouseButton()
 	for _, h := range next {
 		ev := a.pressEvent(h, at)
-		ev.Kind, ev.Count, ev.Button, ev.Pointer = driver.EventMouseMove, 0, btn, driver.PointerUnknown
+		ev.Kind, ev.Count, ev.Button, ev.Modifiers, ev.Pointer = driver.EventMouseMove, 0, btn, a.heldModifiers(), driver.PointerUnknown
 		a.send(h, ev)
 	}
 	a.done()
@@ -1322,11 +1322,12 @@ type ActiveCursor struct {
 	// Custom is the active CustomCursor specification, or nil when a named
 	// cursor is shown.
 	Custom *driver.CustomCursor
-	// Source is the ImageSource selected for the surface's pixel ratio
-	// (Image2x when PixelRatio >= 1.5 and Image2x is set, else Image).
+	// Source is the one of Custom's images whose density is closest to the
+	// surface's pixel ratio, an animated one's whole file.
 	Source driver.ImageSource
-	// Is2x reports whether Source is Custom.Image2x.
-	Is2x bool
+	// Density is Source's: 1 for Custom.Image, 2 for Image2x, 3 for Image3x
+	// and 0 when Source is empty.
+	Density int
 	// Hotspot is Custom.Hotspot clamped to the image's logical bounds (or
 	// clamped to >= 0 when the image dimensions are unknown).
 	Hotspot driver.Point
@@ -1361,7 +1362,7 @@ func (a *App) resolveCursor(v *View) ActiveCursor {
 	}
 	for p := v; p != nil; p = p.Parent {
 		if cc := p.Style.CursorImage; cc != nil {
-			src, is2x := cc.SelectSource(scale)
+			src, density := cc.SelectSource(scale)
 			hot := driver.ClampHotspot(cc.Hotspot, cc.LogicalSize())
 			fb := cc.EffectiveFallback(p.Style.Cursor)
 			if src.Empty() {
@@ -1371,7 +1372,7 @@ func (a *App) resolveCursor(v *View) ActiveCursor {
 				Cursor:   p.Style.Cursor,
 				Custom:   cc,
 				Source:   src,
-				Is2x:     is2x,
+				Density:  density,
 				Hotspot:  hot,
 				Fallback: fb,
 			}

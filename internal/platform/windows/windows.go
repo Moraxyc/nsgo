@@ -38,6 +38,7 @@ import (
 	"github.com/nsgo-dev/nsgo/internal/driver"
 	"github.com/nsgo-dev/nsgo/internal/engine"
 	"github.com/nsgo-dev/nsgo/internal/logging"
+	"github.com/nsgo-dev/nsgo/internal/platform/customcursor"
 	"github.com/nsgo-dev/nsgo/internal/platform/finger"
 	"github.com/nsgo-dev/nsgo/internal/platform/hover"
 	"github.com/nsgo-dev/nsgo/internal/platform/imageload"
@@ -583,17 +584,22 @@ type window struct {
 	gpuViews map[driver.NodeID]*view
 	// gpuPresent is the present mode the window's swap chain presents with, the least synchronized one its GPU views' latest presenting frames ask for (updateGPUPresent).
 	gpuPresent driver.GPUPresentMode
-	root       driver.NodeID
+	// watchingSDRWhite is whether sdrWhiteTimer runs (watchSDRWhite).
+	watchingSDRWhite bool
+	root             driver.NodeID
 	// effects are the views with an effect, a transition or a navigation
 	// shader (effect.go).
-	effects         map[*view]bool
-	customCursors   *customCursorCache
-	colorPicker     *winColorPicker
-	memPressureStop func()
-	env             driver.Environment // the last reported
-	envPin          func(driver.Environment) driver.Environment
-	alerts          []driver.AlertConfig
-	alerting        bool
+	effects       map[*view]bool
+	customCursors *customcursor.Cursors[uintptr]
+	// shownCustomCursor is the custom cursor set last, while the pointer shows it.
+	shownCustomCursor uintptr
+	colorPicker       *winColorPicker
+	memPressureStop   func()
+	screenReaderStop  func()
+	env               driver.Environment // the last reported
+	envPin            func(driver.Environment) driver.Environment
+	alerts            []driver.AlertConfig
+	alerting          bool
 	// alertShown is the alert showing, for a test host to answer; alert
 	// is how it is drawn, and alertRestore the field it took the focus
 	// from (alert.go).
@@ -608,7 +614,9 @@ type window struct {
 	dialogThread uint32
 	// folderPick is the folder dialog showing, which wmFolderChange
 	// corrects (system.go).
-	folderPick    *comObject
+	folderPick *comObject
+	// fileDragImage shows the files being dragged out, while SHDoDragDrop runs.
+	fileDragImage *fileDragImage
 	popups        []popupRequest
 	popupTracking bool
 	popupEnding   bool
@@ -772,10 +780,11 @@ type window struct {
 	controlFocus     *view
 	// covered are the fields and stops modals covered while they had the keyboard focus, oldest first (focus.go).
 	covered []*view
-	// nativeFocus is the native view whose component was asked to take the focus, focusDir the direction Tab moves the focus to a view in now, and adoptingFocus set while a component's window took it by itself (nativefocus.go).
+	// nativeFocus is the native view whose component was asked to take the focus, focusDir the direction Tab moves the focus to a view in now, adoptingFocus set while a component's window took it by itself (nativefocus.go), and tabWebVisited the web views already entered during a single Tab bounce-through pass.
 	nativeFocus   *view
 	focusDir      driver.NativeFocusDirection
 	adoptingFocus bool
+	tabWebVisited map[*view]bool
 	// textSelection is the selection of an area, and selected the texts
 	// that highlight a part of it (selection.go).
 	textSelection       *textselect.Selection
@@ -840,6 +849,8 @@ type window struct {
 	// heldMouse is ItemKeymap's ask for every mouse button's down and up (driver.MountItem.HeldMouseButtons); mouseHeld the buttons reported going down and not yet up.
 	heldMouse bool
 	mouseHeld map[driver.MouseButton]heldMouseButton
+	// releasedEarly are the mouse buttons reported up before they came up: a later up of theirs is not a second release.
+	releasedEarly driver.EarlyReleases
 	// aux follows the presses of buttons other than the left one toward an aux click.
 	aux         driver.AuxClicks
 	mouseClicks map[driver.MouseButton]buttonClicks
@@ -1046,10 +1057,7 @@ func startRun(app engine.App, opts Options) (w *window, end func()) {
 		w.placeAt(frameToPlace)
 	}
 	if fullScreen {
-		w.toggleFullScreen()
-		// The restored full-screen window is still hidden. Its saved
-		// regular style is the one it takes after showing.
-		w.chrome.savedStyle |= wsVisible
+		w.enterFullScreenHidden()
 	}
 	// A hidden root is no window the app shows: the main window the app opens takes it.
 	w.maximizeFirst = opts.Maximized && !opts.Hidden && !fullScreen && !opts.Constraints.NoMaximize
@@ -1240,6 +1248,12 @@ func (w *window) placeNew(width, height driver.Points, fit bool) {
 	setWindowPos.Call(w.hwnd, 0, uintptr(x), uintptr(y), uintptr(cx), uintptr(cy), swpNoZOrder|swpNoActivate)
 }
 
+// enterFullScreenHidden has a window that has yet to show open in full screen. The regular style it saves is the one it takes as it leaves, shown by then.
+func (w *window) enterFullScreenHidden() {
+	w.toggleFullScreen()
+	w.chrome.savedStyle |= wsVisible
+}
+
 // placeAt moves the new window to frame f, kept on the monitor nearest it.
 // That monitor's scale may be another one than the window started with.
 func (w *window) placeAt(f driver.WindowFrame) {
@@ -1382,6 +1396,7 @@ func (w *window) startEngine(app engine.App, opts Options, size driver.Size) {
 	w.reportFrameWindow()
 	w.watchPower()
 	w.watchMemoryPressure()
+	w.watchScreenReader()
 }
 
 // panelExStyle is the extended style a SurfacePanel opens with: it floats
@@ -1410,6 +1425,12 @@ func (w *window) openSurface(cfg driver.SurfaceConfig) {
 	if cfg.Height > 0 {
 		opts.Height = cfg.Height
 	}
+	var devFrame devWindowFrame
+	var fullScreen bool
+	if cfg.Main {
+		cfg.Frame, fullScreen = devFrame.restore(cfg.Frame)
+		fullScreen = fullScreen && !cfg.Hidden
+	}
 	opts.Frame, opts.Material, opts.Constraints, opts.Hidden = cfg.Frame, cfg.Material, cfg.Constraints, cfg.Hidden
 	// A window or a panel is transparent of its own choice, a panel drawing its own corners and shadow (applyBare), and only a window is off the taskbar of its own, as a panel never shows there.
 	opts.Transparent, opts.NoShadow, opts.SkipTaskbar = cfg.Transparent && (cfg.Kind == driver.SurfaceWindow || cfg.Kind == driver.SurfacePanel), cfg.NoShadow,
@@ -1424,7 +1445,7 @@ func (w *window) openSurface(cfg driver.SurfaceConfig) {
 		opts.Hidden = true
 	}
 	child := newWindow(opts)
-	child.surfaceID = cfg.ID
+	child.surfaceID, child.devFrame = cfg.ID, devFrame
 	// The engine pins the environment of every surface it attaches, so a window reads its reduced motion as the app does: a test's pin, not the machine's setting.
 	child.envPin = w.envPin
 	if cfg.ParentMain {
@@ -1494,6 +1515,9 @@ func (w *window) openSurface(cfg driver.SurfaceConfig) {
 		if opts.Frame.Move {
 			child.placeAt(opts.Frame)
 		}
+		if fullScreen {
+			child.enterFullScreenHidden()
+		}
 	} else if cfg.Kind == driver.SurfacePanel && opts.Frame.Move && cfg.Dock.Edge == driver.WindowPlaceDefault {
 		if dpi, _, _ := getDpiForWindow.Call(hwnd); dpi != 0 {
 			child.scale = float64(dpi) / 96
@@ -1518,7 +1542,7 @@ func (w *window) openSurface(cfg driver.SurfaceConfig) {
 	if cfg.ExcludeFromCapture && child.canExcludeFromCapture() {
 		child.setExcludedFromCapture(true)
 	}
-	child.maximizeFirst = opts.Maximized && !opts.Constraints.NoMaximize
+	child.maximizeFirst = opts.Maximized && !fullScreen && !opts.Constraints.NoMaximize
 	hearTaskbarButton(hwnd)
 	child.updateIME()
 	child.configureGestures()
@@ -1555,6 +1579,7 @@ func (w *window) openSurface(cfg driver.SurfaceConfig) {
 	child.engine.Resize(driver.Size{Width: size.X, Height: size.Y}, driver.Geometry{})
 	child.engine.SetEnvironment(child.env)
 	child.reportFrameWindow()
+	child.devFrame.start(child)
 	// Shown with its first batch (presentFirst), as on macOS, and only while its owner shows.
 	child.showFirst.arm(opts.Hidden || !child.parentVisible())
 	if opts.TitleBar == driver.TitleBarHidden {
@@ -1901,7 +1926,7 @@ func (w *window) apply(b *driver.MountBatch) {
 		}
 	}()
 	w.batch++
-	var rescroll, loads, gpuConfigured, gpuResized, activeChanged, modals []*view
+	var rescroll, loads, gpuConfigured, gpuResized, activeChanged, selectedChanged, modals []*view
 	var batchAnnounced map[string]bool
 	structure := false  // views came or went, for UI Automation
 	recursor := false   // a text's span cursors changed
@@ -2444,24 +2469,32 @@ func (w *window) apply(b *driver.MountBatch) {
 			w.dropEvents(v)
 		case driver.ItemViewProps:
 			if it.ViewProps != nil {
-				oldSel, oldArea := v.viewProps().Selectable, v.viewProps().SelectionArea
-				oldPE := v.viewProps().PointerEvents
-				oldActive := v.viewProps().ActiveDescendant
+				oldProps := v.viewProps()
+				oldSel, oldArea := oldProps.Selectable, oldProps.SelectionArea
+				oldPE := oldProps.PointerEvents
+				oldActive := oldProps.ActiveDescendant
+				oldSelected := oldProps.Selected || oldProps.Role == driver.RoleRadio && oldProps.Checked
 				held := w.uiaHeld(v)
-				oldDocument := v.viewProps().Document
+				oldDocument := oldProps.Document
 				v.props = it.ViewProps
-				if oldDocument != v.viewProps().Document {
+				p := v.viewProps()
+				if oldDocument != p.Document {
 					w.uiaDocumentChanged(v, oldDocument)
 				}
-				if v.viewProps().PointerEvents != oldPE {
+				if p.PointerEvents != oldPE {
 					hoverDirty = true
 					recursor = true
 				}
-				if v.viewProps().Selectable != oldSel || v.viewProps().SelectionArea != oldArea {
+				if p.Selectable != oldSel || p.SelectionArea != oldArea {
 					recursor = true
 				}
-				if v.viewProps().ActiveDescendant != oldActive && v.viewProps().ActiveDescendant != 0 {
+				if p.ActiveDescendant != oldActive && (p.ActiveDescendant != 0 || oldActive != 0 && v.field == nil && p.Role.HoldsRows()) {
 					activeChanged = append(activeChanged, v)
+				}
+				newSelected := p.Selected || p.Role == driver.RoleRadio && p.Checked
+				newSelectable := p.SelectionItem || p.Role == driver.RoleTab || p.Role == driver.RoleRadio || p.Role == driver.RoleOption || p.Selected
+				if v.born != w.batch && !oldSelected && newSelected && newSelectable {
+					selectedChanged = append(selectedChanged, v)
 				}
 				w.uiaChanged(held)
 				w.valueDropProps(v)
@@ -2640,6 +2673,7 @@ func (w *window) apply(b *driver.MountBatch) {
 		g.sync(w, gpuConfigured, gpuResized)
 	}
 	w.coverFocus()
+	var focusedInBatch *view
 	// Focus once the batch placed the fields.
 	for _, f := range focus {
 		switch {
@@ -2647,9 +2681,14 @@ func (w *window) apply(b *driver.MountBatch) {
 			w.blurAll()
 		case f.v.deleted:
 		case f.focus:
+			if w.heldView() != f.v {
+				focusedInBatch = f.v
+			}
 			w.focusView(f.v)
 		case w.heldView() == f.v:
 			w.setFocus(nil)
+		case f.v.web != nil && f.v.web.focused:
+			f.v.web.focusWindow()
 		}
 	}
 	w.checkFocus()
@@ -2671,7 +2710,18 @@ func (w *window) apply(b *driver.MountBatch) {
 		w.structureChanged()
 	}
 	viewtree.AnnounceCanvasLive(live, w.view, w.canvasLiveChanged)
+	for _, v := range selectedChanged {
+		if !v.deleted && !hidesSubtree(v) {
+			el := w.element(v.id, 0)
+			if s := el.spec(v); s.selectable && s.selected {
+				w.uiaElementSelected(el)
+			}
+		}
+	}
 	for _, v := range activeChanged {
+		if v == focusedInBatch && v == w.focusedView() && v.field == nil && v.viewProps().Role.HoldsRows() {
+			continue
+		}
 		w.uiaAnnounceActiveDescendant(v, batchAnnounced)
 	}
 	w.endBatchRedraw()
@@ -3634,6 +3684,9 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 		w.readdTrays()
 		return 0
 	}
+	if message == shellGetDragImage && shellGetDragImage != 0 && w.answerDragImage(lParam) {
+		return 1
+	}
 	if message == taskbarButtonCreated && taskbarButtonCreated != 0 {
 		w.taskbarButtonReady()
 		return 0
@@ -3798,14 +3851,16 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 	case wmSetCursor:
 		if lParam&0xffff == htClientArea && w.fullscreenVideo == nil && !w.captionButtonUnderCursor() {
 			if w.barDrag != nil {
+				w.leaveCustomCursor()
 				arrow, _, _ := loadCursorW.Call(0, idcArrow)
 				setCursor.Call(arrow)
 				return 1
 			}
-			if w.hostedCursor() || w.fieldCursor() || w.viewCursor() {
+			if w.contentCursor() {
 				return 1
 			}
 		}
+		w.leaveCustomCursor()
 	case wmImeSetContext, wmImeStartComposition, wmImeComposition, wmImeEndComposition, wmImeChar, wmImeNotify, wmImeRequest:
 		if r, ok := w.ime(message, wParam, lParam); ok {
 			return r
@@ -3918,9 +3973,11 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 		}
 		w.updateEnvironment()
 	case wmDisplayChange:
+		w.checkSDRWhite()
 		w.displayChanged()
 		resetDisplayModes()
 		invalidateRenderingParams()
+		fastEffects.known = false
 		for _, other := range windows {
 			if other.engine != nil {
 				other.updateEnvironment()
@@ -4221,7 +4278,7 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 		}
 		return 0
 	case wmCaptureChanged:
-		if w.droppingCapture {
+		if w.droppingCapture || w.inputGate.keepsButton(w.opts.test != nil, lParam) {
 			return 0
 		}
 		if lParam != hwnd && clientCaptionButton(w.chrome.pressed) {
@@ -4350,6 +4407,8 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 			w.onAnimDeadline()
 		case swapRetryTimer:
 			w.onSwapRetryTimer()
+		case sdrWhiteTimer:
+			w.checkSDRWhite()
 		default:
 			w.richEditTimer(wParam)
 		}
@@ -4403,7 +4462,7 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 				fn(w, true)
 			}
 		}
-		w.windowFocus(message == wmSetFocus)
+		w.focusChanged(message == wmSetFocus, message == wmKillFocus && w.inputGate.keepsButton(w.opts.test != nil, wParam))
 		w.followRawKeys()
 	case wmSysKeyDown:
 		if !repeated(lParam) {
@@ -4564,6 +4623,7 @@ func (w *window) onDestroy(hwnd uintptr) {
 	}
 	w.destroyed = true
 	w.destroying = true
+	w.devFrame.close()
 	w.imeSettled()
 	w.followRawKeys()
 	w.clearEmojiPending()
@@ -4599,6 +4659,7 @@ func (w *window) onDestroy(hwnd uintptr) {
 	}
 	w.stopPower()
 	w.stopMemoryPressure()
+	w.stopScreenReader()
 	w.stopPerf()
 	w.ticking = false
 	w.fullRate.Store(false)

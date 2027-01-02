@@ -2,7 +2,7 @@
 
 package windows
 
-// Files dragged out of the app: a mouse drag on a view whose props carry DragFiles becomes an OLE drag, where its pan would activate. The shell makes the data object from the files' item IDs (an IShellItemArray bound to BHID_DataObject), so it carries CF_HDROP, the shell's ID lists and file contents as Explorer's own drags do, and SHDoDragDrop runs the drag with the shell's drop source and drag image. It offers Copy and Link, and Move when DragFilesMove. SHDoDragDrop returns when the drag ends: the effect the destination took, or, for an optimized move, the shell's "Performed DropEffect", goes to the view.
+// Files dragged out of the app: a mouse drag on a view whose props carry DragFiles becomes an OLE drag, where its pan would activate. The shell makes the data object from the files' item IDs (an IShellItemArray bound to BHID_DataObject), so it carries CF_HDROP, the shell's ID lists and file contents as Explorer's own drags do, and SHDoDragDrop runs the drag with the shell's drop source, under the files' thumbnails (filedragimage.go). It offers Copy and Link, and Move when DragFilesMove. SHDoDragDrop returns when the drag ends: the effect the destination took, or, for an optimized move, the shell's "Performed DropEffect", goes to the view.
 
 import (
 	"syscall"
@@ -41,7 +41,8 @@ func (w *window) dragFilesOut(v *view) {
 			w.engine.Dispatch(driver.Event{Kind: driver.EventDragFilesEnd, ID: v.id, Index: op})
 		}
 	}()
-	data := shellDataObject(v.viewProps().DragFileList())
+	files := v.viewProps().DragFileList()
+	data := shellDataObject(files)
 	if data == nil {
 		return
 	}
@@ -54,6 +55,8 @@ func (w *window) dragFilesOut(v *view) {
 	if v.viewProps().DragFilesMove {
 		allowed |= dropEffectMove
 	}
+	w.fileDragImage = readFileDragImage(files, w.scale)
+	defer func() { w.fileDragImage = nil }()
 	var effect uint32
 	hr, _, _ := shDoDragDrop.Call(w.hwnd, data.ptr(), 0, uintptr(allowed), uintptr(unsafe.Pointer(&effect)))
 	if hr != dragdropSDrop {

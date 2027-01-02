@@ -169,3 +169,74 @@ func TestResolveMacAsksThePolicyOnlyForBuildsReadingTheManifest(t *testing.T) {
 		}
 	}
 }
+
+func TestCaskOfFollowsTheLinkHomebrewLeaves(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefixes := []string{filepath.Join(dir, "opt"), filepath.Join(dir, "usr")}
+	// cask has Homebrew's record of the app it put at target: its metadata and a link named as in the disk image.
+	cask := func(prefix, token, name, target string) {
+		t.Helper()
+		room := filepath.Join(prefix, "Caskroom", token)
+		for _, d := range []string{filepath.Join(room, ".metadata", "1.0"), filepath.Join(room, "1.0")} {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Symlink(target, filepath.Join(room, "1.0", name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	applications := filepath.Join(dir, "Applications")
+	custom := filepath.Join(dir, "My Apps") // --appdir
+	linked := filepath.Join(dir, "linked")  // an appdir that is a link
+	var bundles []string
+	for _, folder := range []string{applications, custom, filepath.Join(dir, "real"), filepath.Join(dir, "elsewhere")} {
+		bundles = append(bundles, MacBundle(macApp(t, folder)))
+	}
+	if err := os.Symlink(filepath.Join(dir, "real"), linked); err != nil {
+		t.Fatal(err)
+	}
+	for _, bundle := range bundles {
+		if got := caskOf(bundle, prefixes); got != "" {
+			t.Fatalf("%s with no Homebrew is cask %q", bundle, got)
+		}
+	}
+	cask(prefixes[0], "hello", "Hello.app", bundles[0])
+	cask(prefixes[0], "gone", "Hello.app", filepath.Join(dir, "deleted", "Hello.app"))
+	cask(prefixes[1], "hello-renamed", "Hello Beta.app", bundles[1]) // app "Hello Beta.app", target: "Hello.app"
+	cask(prefixes[1], "hello-linked", "Hello.app", filepath.Join(linked, "Hello.app"))
+	for i, want := range []string{"hello", "hello-renamed", "hello-linked", ""} {
+		if got := caskOf(bundles[i], prefixes); got != want {
+			t.Errorf("caskOf(%s) = %q, want %q", bundles[i], got, want)
+		}
+	}
+
+	defer func(p []string) { homebrewPrefixes = p }(homebrewPrefixes)
+	homebrewPrefixes = prefixes
+	direct := Config{Channel: "direct", Manifest: "https://example.com/nsgo-update.yaml", ManifestKey: "key", Target: "macos_universal"}
+	exe := filepath.Join(bundles[0], "Contents", "MacOS", "Hello")
+	want := driver.UpdateOrigin{Kind: driver.UpdateOriginBundle, Manager: "Homebrew", Package: "hello", Writable: true, Path: bundles[0]}
+	c := ResolveMac(direct, exe, func(driver.UpdateOrigin) driver.UpdateAction { return driver.UpdateActionReplace })
+	if c.Origin != want || c.Action != driver.UpdateActionReplace || c.State(false).Managed != driver.UpdateManagedSelf {
+		t.Errorf("a cask's copy replacing itself: %+v", c)
+	}
+	c = ResolveMac(direct, exe, func(driver.UpdateOrigin) driver.UpdateAction { return driver.UpdateActionNone })
+	if s := c.State(false); s.Managed != driver.UpdateManagedStore || s.Store != "Homebrew" {
+		t.Errorf("a cask's copy left to Homebrew: %+v", s)
+	}
+}
+
+func TestMacOriginNamesHomebrewsCellar(t *testing.T) {
+	for exe, path := range map[string]string{
+		"/opt/homebrew/Cellar/hello/1.0/bin/hello":                   "/opt/homebrew/Cellar/hello/1.0/bin/hello",
+		"/usr/local/Cellar/hello/1.0/Hello.app/Contents/MacOS/Hello": "/usr/local/Cellar/hello/1.0/Hello.app",
+	} {
+		want := driver.UpdateOrigin{Kind: driver.UpdateOriginPackage, Manager: "Homebrew", Package: "hello", Path: path}
+		if got := MacOrigin(exe); got != want {
+			t.Errorf("MacOrigin(%q) = %+v, want %+v", exe, got, want)
+		}
+	}
+}

@@ -46,7 +46,7 @@ dragdrop.Area{Children: []core.Node{
 
 ## 把檔案拖出應用程式
 
-在桌面上，`Desktop.DragFiles` 讓檢視把檔案拖到訪達、資源管理器、郵件或任何接受檔案的應用程式：
+`Desktop.DragFiles` 讓檢視把檔案拖到訪達、資源管理器、郵件或任何接受檔案的應用程式：
 
 ```go
 core.View{
@@ -61,7 +61,8 @@ core.View{
 
 - 對方應用程式複製檔案；`DragFilesMove` 允許它移動檔案。
 - `OnDragFilesEnd` 報告 `core.DragCopied`、`DragMoved`、`DragLinked` 或 `DragCancelled`。
-- 在 iOS 上，按住檢視再移動時開始拖曳，對方應用程式一律複製；`IOS.LoadDragFile` 在對方索取檔案時才寫入它。
-- Android 和 Web 忽略它。
+- 在 iOS 和 Android 上，按住檢視後開始拖曳，對方應用程式一律複製；`Desktop.LoadDragFile` 在對方索取檔案時才寫入它。
+- 在 Android 上，資料夾和應用程式自身儲存空間之外的檔案會被略去。
+- 在 Web 上，`DragFiles` 傳回 URL；只有 Windows 和 macOS 上的 Chromium 瀏覽器會儲存拖到頁面外的檔案，且只儲存第一個。
 
 用 `app.DragFilesOut("id:recording", core.DragCopied)` 測試。

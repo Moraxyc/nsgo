@@ -59,6 +59,9 @@ final class VideoNode extends TextureView implements TextureView.SurfaceTextureL
     private Map<String, String> headers = Collections.emptyMap();
     private boolean prepared, failed;
     private boolean firstFrameReady, firstFrame;
+    /** The timestamp of the texture's picture before the source drew any: 0, or the last source's. */
+    private long staleFrame;
+    private final Runnable checkFrame = this::checkFrame;
     /** A non-repeating end stays stopped until an explicit replay, seek or source change. */
     private boolean completed;
     /** A seek that moved a completed player back has not landed yet: it plays, if paused is false, once it does. */
@@ -215,6 +218,7 @@ final class VideoNode extends TextureView implements TextureView.SurfaceTextureL
     @Override
     public void prepared(int position) {
         prepared = true;
+        staleFrame = frameTimestamp();
         NativeStateStore.VideoCheckpoint cp = pendingCheckpoint;
         pendingCheckpoint = null;
         if (cp != null && cp.matchesSource(source) && cp.rate > 0) rate = cp.rate;
@@ -291,6 +295,19 @@ final class VideoNode extends TextureView implements TextureView.SurfaceTextureL
         firstFrameReady = true;
         emitFirstFrame();
         applyRate();
+    }
+
+    /** The timestamp of the picture the texture holds, 0 before its first. */
+    private long frameTimestamp() {
+        SurfaceTexture texture = getSurfaceTexture();
+        return texture == null ? 0 : texture.getTimestamp();
+    }
+
+    /** Marks the first frame once the texture holds a picture of this source. */
+    private void checkFrame() {
+        if (player != null && prepared && surface != null && hasVideoTrack() && frameTimestamp() != staleFrame) {
+            markFirstFrameReady();
+        }
     }
 
     private void emitFirstFrame() {
@@ -518,6 +535,7 @@ final class VideoNode extends TextureView implements TextureView.SurfaceTextureL
 
     private void release() {
         ui.removeCallbacks(progress);
+        ui.removeCallbacks(checkFrame);
         prepared = false;
         failed = false;
         firstFrameReady = false;
@@ -582,6 +600,7 @@ final class VideoNode extends TextureView implements TextureView.SurfaceTextureL
     public void onSurfaceTextureAvailable(SurfaceTexture st, int width, int height) {
         if (disposed) return;
         surface = new Surface(st);
+        staleFrame = st.getTimestamp();
         if (player != null) {
             player.setSurface(surface);
             // Losing its output can stop a video-only player: play it on, whoever plays it.
@@ -608,9 +627,10 @@ final class VideoNode extends TextureView implements TextureView.SurfaceTextureL
 
     @Override
     public void onSurfaceTextureUpdated(SurfaceTexture st) {
-        if (!disposed && !failed && player != null && prepared && hasVideoTrack()) {
-            markFirstFrameReady();
-        }
+        if (disposed || failed || firstFrame || !prepared) return;
+        // A resize updates the texture too, without a frame, and a frame's timestamp is there only once the render thread has taken it, after this draw.
+        ui.removeCallbacks(checkFrame);
+        ui.post(checkFrame);
     }
 
     // MediaController.MediaPlayerControl: the controller plays and pauses the player directly, which holds until the app changes paused and is reported as the native controls are on Apple platforms.

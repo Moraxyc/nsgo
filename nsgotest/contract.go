@@ -816,12 +816,15 @@ func ContractDeterministicFallbacks(t *testing.T, opts ...Option) {
 		supportsGPU      bool
 		canRender        bool
 		canSignApple     bool
+		canSignGoogle    bool
 		primarySelection bool
 		primaryPaste     bool
 		primaryText      string
 		primaryDone      atomic.Bool
 		appleDone        atomic.Bool
 		appleErr         error
+		googleDone       atomic.Bool
+		googleErr        error
 	)
 
 	startOpts := contractOpts(opts, Size(320, 320))
@@ -835,6 +838,7 @@ func ContractDeterministicFallbacks(t *testing.T, opts ...Option) {
 				HasWebView:        false,
 				CanRenderDrawings: false,
 				SignInWithApple:   false,
+				SignInWithGoogle:  false,
 			}),
 			NoGPU(),
 		)
@@ -847,6 +851,7 @@ func ContractDeterministicFallbacks(t *testing.T, opts ...Option) {
 		supportsGPU = envSnap.SupportsGPU()
 		canRender = envSnap.CanRenderDrawings()
 		canSignApple = envSnap.CanSignInWithApple()
+		canSignGoogle = envSnap.CanSignInWithGoogle()
 		primarySelection = envSnap.PrimarySelection()
 		primaryPaste = envSnap.PrimaryPaste()
 
@@ -856,6 +861,7 @@ func ContractDeterministicFallbacks(t *testing.T, opts ...Option) {
 		_ = envSnap.CanRecognizeSpeech()
 		_ = envSnap.CanLockPointer()
 		_ = cx.CanWatchPointer()
+		_ = cx.CanWatchIdle()
 		_ = envSnap.CanLookUp()
 		_ = envSnap.CanQuickLook()
 		_ = envSnap.CanRequestReview()
@@ -937,6 +943,20 @@ func ContractDeterministicFallbacks(t *testing.T, opts ...Option) {
 		app.WaitUntil(2*time.Second, appleDone.Load)
 		if appleErr == nil {
 			t.Fatal("SignInWithApple succeeded when Env.CanSignInWithApple() is false; want deterministic error")
+		}
+	}
+
+	// SignInWithGoogle when unavailable must complete with a deterministic error instead of hanging.
+	if !canSignGoogle {
+		app.Post(func() {
+			scope.SignInWithGoogle(core.GoogleSignInOptions{ServerClientID: "test-client-id"}, func(_ core.GoogleCredential, err error) {
+				googleErr = err
+				googleDone.Store(true)
+			})
+		})
+		app.WaitUntil(2*time.Second, googleDone.Load)
+		if googleErr == nil {
+			t.Fatal("SignInWithGoogle succeeded when Env.CanSignInWithGoogle() is false; want deterministic error")
 		}
 	}
 

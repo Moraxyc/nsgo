@@ -4,7 +4,10 @@ package windows
 
 import (
 	"fmt"
+	"image"
+	"image/color"
 	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -48,6 +51,13 @@ func livePointerModes(t *testing.T, material core.WindowMaterial) {
 		}
 		return s
 	}
+	half := image.NewRGBA(image.Rect(0, 0, 2, 1))
+	half.SetRGBA(1, 0, color.RGBA{R: 255, A: 255})
+	clip := filepath.Join(t.TempDir(), "opaque.mp4")
+	if err := os.WriteFile(clip, videoControlsClip, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	shown := make(chan struct{}, 1)
 	ready := make(chan *core.Scope, 1)
 	app := core.AppRoot(func(cx *core.Scope) {
 		cx.SetShutdownMode(core.ShutdownOnExplicit)
@@ -66,6 +76,11 @@ func livePointerModes(t *testing.T, material core.WindowMaterial) {
 						Style: at(0, 0, 200, 40, 0), OnPress: func(core.PressEvent) { upper.press.Add(1) }, Children: []core.Node{
 							core.View{Style: at(0, 0, 50, 40, 0), OnPress: func(core.PressEvent) { upper.press.Add(1) }},
 						}}}},
+				// The right half of the picture is opaque, and the video's frame is 80 by 60 in the middle of its view.
+				core.Image{Source: core.ImageSource{Pixels: half}, ResizeMode: core.Stretch, HitTestAlpha: 0.5,
+					Style: at(400, 50, 100, 100, 0), OnPress: func(core.PressEvent) { upper.press.Add(1) }},
+				core.Video{Source: clip, Muted: true, Paused: true, ResizeMode: core.Contain, HitTestAlpha: 0.5,
+					Style: at(400, 200, 160, 60, 0), OnPress: func(core.PressEvent) { upper.press.Add(1) }, OnFirstFrame: func() { signal(shown) }},
 			}}
 		})
 	})
@@ -75,6 +90,14 @@ func livePointerModes(t *testing.T, material core.WindowMaterial) {
 	case cx = <-ready:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the upper window did not render")
+	}
+	withVideo := true
+	select {
+	case <-shown:
+	case <-time.After(5 * time.Second):
+		// Media Foundation ends every clip at once in a session with no presentation clock, such as some virtual machines'.
+		t.Log("the video showed no frame, so its presses are left out")
+		withVideo = false
 	}
 	find := func(title string) uintptr {
 		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
@@ -199,6 +222,12 @@ func livePointerModes(t *testing.T, material core.WindowMaterial) {
 	click(200, 220, &upper.press, &lower.press)
 	hoverAndWheel(200, 220, &upper, &lower)
 	click(500, 350, &lower.press, &upper.press)
+	click(475, 100, &upper.press, &lower.press)
+	click(425, 100, &lower.press, &upper.press)
+	if withVideo {
+		click(480, 230, &upper.press, &lower.press)
+		click(415, 230, &lower.press, &upper.press)
+	}
 	raise()
 	hoverAndWheel(500, 350, &lower, &upper)
 	raise()

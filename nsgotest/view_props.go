@@ -131,7 +131,7 @@ type ViewProps struct {
 	// DragFiles are the paths a drag on the view carries out of the app (core.DesktopViewProps.DragFiles), nil for none. The model owns a copy; read it with DragFileList. DragFilesMove lets the destination move them.
 	DragFiles     *[]string
 	DragFilesMove bool
-	// LoadDragFile writes one of DragFiles once the destination asks for it (core.IOSViewProps.LoadDragFile), nil for none.
+	// LoadDragFile writes one of DragFiles once the destination asks for it (core.DesktopViewProps.LoadDragFile), nil for none.
 	LoadDragFile *func(ctx context.Context, path string) error
 	// AcceptsValueDrop reports whether the view accepts desktop value drops (core.DesktopViewProps.OnValueDrop != nil). DropValueTypes, when non-nil and non-empty, restricts accepted types; read it with DropValueTypeList. DropValueActions restricts accepted DragActions (zero accepts any offered action).
 	AcceptsValueDrop bool

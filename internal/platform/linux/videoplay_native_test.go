@@ -320,6 +320,84 @@ func TestVideoSourceSwapsReleaseGstPlayOffTheGTKThread(t *testing.T) {
 	}
 }
 
+// TestVideoClosesItsPaintableSinkOnTheGTKThread closes a video playing through gtk4paintablesink and keeps the GTK thread out of its main context until the player is gone, as the loop does between two iterations and after its end. The sink's flush must wait for the GTK thread rather than run on GstPlay's, where glib-rs aborts the process, and the sink's last reference must go on the GTK thread too.
+func TestVideoClosesItsPaintableSinkOnTheGTKThread(t *testing.T) {
+	if testing.Short() {
+		t.Skip("opens a window")
+	}
+	if !gstFeature("gtk4paintablesink") {
+		t.Skip("GStreamer has no gtk4paintablesink")
+	}
+	path := filepath.Join(t.TempDir(), "sink.webm")
+	if err := os.WriteFile(path, videoRateClip, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var weakRef func(uintptr, uintptr, uintptr)
+	purego.RegisterLibFunc(&weakRef, gobjectLib, "g_object_weak_ref")
+	var thread atomic.Pointer[chan int]
+	disposed := purego.NewCallback(func(_, _ uintptr) { *thread.Load() <- syscall.Gettid() })
+	for _, paused := range []bool{false, true} {
+		t.Run(map[bool]string{false: "playing", true: "paused"}[paused], func(t *testing.T) {
+			frames := make(chan struct{}, 1)
+			failures := make(chan error, 1)
+			w := startTestWindow(t, func(cx *core.Scope) core.Node {
+				return core.Video{
+					Source:       path,
+					Muted:        true,
+					Repeat:       true,
+					Paused:       paused,
+					Style:        core.Style{Width: core.Pt(240), Height: core.Pt(180)},
+					OnFirstFrame: func() { frames <- struct{}{} },
+					OnError:      func(err error) { failures <- err },
+				}
+			}, Options{Width: 300, Height: 240})
+			select {
+			case <-frames:
+			case err := <-failures:
+				skipWithoutPlayer(t, err)
+				t.Fatal(err)
+			case <-time.After(30 * time.Second):
+				t.Fatal("the video showed no frame")
+			}
+			disposals := make(chan int, 2)
+			thread.Store(&disposals)
+			var gtkThread int
+			w.onLoop(t, func() {
+				gtkThread = syscall.Gettid()
+				var v *view
+				for _, candidate := range w.views {
+					if candidate != nil && candidate.video != nil {
+						v = candidate
+					}
+				}
+				if v == nil || v.video.player == nil || v.video.player.appSink {
+					t.Fatal("the video does not play through gtk4paintablesink")
+				}
+				// The player's ends once its thread has stopped the pipeline.
+				weakRef(v.video.player.play, disposed, 0)
+				weakRef(v.video.player.sink, disposed, 0)
+				w.closeVideo(v)
+				select {
+				case got := <-disposals:
+					if got == gtkThread {
+						t.Error("the player was disposed on the GTK thread")
+					}
+				case <-time.After(8 * time.Second):
+					t.Fatal("the player was not disposed while the GTK thread was busy")
+				}
+			})
+			select {
+			case got := <-disposals:
+				if got != gtkThread {
+					t.Errorf("the sink was disposed on thread %d; the GTK thread is %d", got, gtkThread)
+				}
+			case <-time.After(10 * time.Second):
+				t.Error("the sink was not disposed")
+			}
+		})
+	}
+}
+
 // gstreamerAtLeast reports whether the GStreamer library in use is at least major.minor.micro.
 func gstreamerAtLeast(major, minor, micro uint32) bool {
 	var version func(*uint32, *uint32, *uint32, *uint32)

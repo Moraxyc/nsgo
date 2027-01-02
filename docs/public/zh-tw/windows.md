@@ -71,7 +71,7 @@ nsgo.Run(App, nsgo.WindowTitleBar(core.TitleBarHidden, 40))
 desktop.OpenPanel(cx, desktop.PanelOptions{Width: 600, Height: 400, PointerEvents: desktop.WindowPointerPainted}, Pet)
 ```
 
-`Image.HitTestAlpha` 在 macOS 和 Windows 上讓指標穿過圖片的透明畫素。不接收指標的視窗需要別的返回方式，比如快捷鍵或托盤圖示。
+`Image` 和不帶控制列的 `Video` 設定 `HitTestAlpha` 後，在 macOS、Windows 和 Linux 上讓指標穿過畫面的透明畫素和畫面四周的空白。不接收指標的視窗需要別的返回方式，比如快捷鍵或托盤圖示。
 
 ## 不出現在螢幕錄製中
 
@@ -149,7 +149,7 @@ warning := core.Text{ContentFunc: func() string {
 - `desktop.CursorPoint` 讀取指標位置，即使在應用程式之外。
 - `desktop.IdleTime` 說明使用者多久沒碰鍵盤和滑鼠；`desktop.WatchIdle` 在使用者離開和回來時回呼，就像聊天應用程式的"離開"狀態。
 
-大多數 Wayland 合成器、手機和 Web 都不支援。
+手機和 Web 都不支援。大多數 Wayland 合成器只支援 `desktop.WatchIdle`，請檢查 `desktop.CanWatchIdle` 和 `desktop.CanReadIdleTime`。
 
 ## 全屏
 
@@ -158,3 +158,15 @@ warning := core.Text{ContentFunc: func() string {
 ## 顯示器
 
 `cx.Env().Display()` 描述視窗所在的顯示器，`cx.Env().Displays()` 列出所有顯示器，包括重新整理率和 HDR 支援。
+
+GPU 視圖可以用 `gpu.ViewProps.ColorSpace` 要求 HDR 表面。在 `gpu.ColorSpaceExtendedLinearSRGB` 中，1.0 在 Apple 平台上是 SDR 白，在處於 HDR 模式的 Windows 顯示器上卻是 80 尼特，所以請把以 1.0 為 SDR 白的線性色彩（例如介面的色彩）乘以 `SurfaceSDRWhiteScale`：
+
+```go
+OnFrame: func(f *gpu.Frame) {
+	// The fragment shader multiplies its linear output by this uniform.
+	uniforms.SDRWhite = f.Device().SurfaceSDRWhiteScale()
+	draw(f, uniforms)
+},
+```
+
+這個值會跟隨 SDR 亮度設定、HDR 開關和視窗所在的顯示器變化。此時設定了 `OnDemand` 的視圖會繪製一幀；不用 `OnFrame` 繪製的視圖請在 `OnSDRWhiteScaleChange` 中重新繪製。在其他色彩空間中它都是 1，包括 HDR 無法使用時視圖退回的 sRGB（`Device.SurfaceColorSpace`）。

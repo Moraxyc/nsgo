@@ -578,14 +578,8 @@ func TestPackageNativesMacUniversalE2E(t *testing.T) {
 	for _, key := range []string{"NSGO_NOTARY_KEY", "NSGO_NOTARY_KEY_ID", "NSGO_NOTARY_ISSUER"} {
 		t.Setenv(key, "")
 	}
-	arm, err := os.ReadFile(filepath.Join("..", "..", "base", "terminal", "internal", "library", "lib", "darwin-arm64", "libghostty-vt.dylib"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	intel, err := os.ReadFile(filepath.Join("..", "..", "base", "terminal", "internal", "library", "lib", "darwin-amd64", "libghostty-vt.dylib"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	arm := repoGhostty(t, "darwin-arm64")
+	intel := repoGhostty(t, "darwin-amd64")
 	p := nativeFixture(t, "macos_arm64", "libfixture.dylib", arm)
 	dep := filepath.Join(filepath.Dir(p.Dir), "dep")
 	writeFiles(t, dep, map[string]string{

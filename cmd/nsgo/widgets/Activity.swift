@@ -1,6 +1,6 @@
 // What the widget extension and the app's NSGoWidgetKit share of Live Activities: their attributes, whose content-state is the JSON package widget writes. Actions.swift holds their shared button intent.
 
-#if os(iOS)
+#if os(iOS) && !targetEnvironment(macCatalyst)
 import ActivityKit
 import Foundation
 

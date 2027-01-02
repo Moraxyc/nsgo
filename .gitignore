@@ -10,6 +10,11 @@ desktop.ini
 /examples/*/dist/
 # go build ./cmd/nsgo at the root
 /nsgo
+# What tools/libghostty and the Android runtime's build.sh write, which releases hold (internal/prebuilt)
+/base/terminal/internal/library/lib/*/*
+!/base/terminal/internal/library/lib/*/.gitkeep
+/internal/platform/android/runtime/classes.dex
+/internal/platform/android/runtime/classes.jar
 
 # Signing material never belongs in git: keys, keystores, certificates,
 # profiles and signing requests, wherever they are put. DevEco writes its

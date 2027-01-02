@@ -14,6 +14,8 @@ func enableUpdateHTTP(s *surface) { s.enableImageLoad() }
 func enableUpdateDownload(s *surface) {
 	s.enableImageLoad()
 	updatedownload.PatchBase = androidPatchBase
+	// The runtime runs six downloads at once (Downloads.java), images included.
+	updatedownload.Connections = 4
 	updatedownload.Enable()
 }
 

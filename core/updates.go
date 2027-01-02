@@ -120,6 +120,23 @@ func LoadUpdateNotes(cx *Scope, n UpdateNotes, done func(text string, err error)
 	}()
 }
 
+// LoadUpdaterIcon is part of package updater. It hands done the running app's packaged icon, nil for none, on the graph's goroutine: at once when it is known, as where the platform has none or it was read before, else after reading it on another goroutine.
+func LoadUpdaterIcon(cx *Scope, done func(png []byte)) {
+	rt := cx.rt
+	if driver.PackagedIcon == nil || rt.updateIconRead {
+		done(rt.updateIcon)
+		return
+	}
+	app := rt.root
+	go func() {
+		icon := driver.PackagedIcon()
+		app.Post(func() {
+			rt.updateIcon, rt.updateIconRead = icon, true
+			done(icon)
+		})
+	}()
+}
+
 // readUpdateNotes reads n's file through driver.UpdateDownload into a directory of its own, which it removes.
 func readUpdateNotes(n UpdateNotes) (string, error) {
 	dir, err := os.MkdirTemp("", "nsgo-update-notes-*")

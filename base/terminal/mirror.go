@@ -56,6 +56,8 @@ type Mirror struct {
 	scrollback int
 	// modes, colors, cursor and title are what the last frame set of them.
 	modes, colors, cursor, title []byte
+	// shiftSet tells that the last frame said whether the program takes Shift with the mouse, which only a full reset unsays.
+	shiftSet bool
 	// imgs are the images sent of the main and the alternate screens, and
 	// placement the last id of a placement made.
 	imgs      [2]mirroredImages
@@ -179,6 +181,12 @@ func (m *Mirror) frame(out *bytes.Buffer, rs *vt.RenderState) {
 	cols, rows := term.Size()
 	alt := term.AltScreen()
 	scrollback := term.ScrollbackRows()
+	if _, set := term.MouseShiftCapture(); m.shiftSet && !set {
+		// The program reset the terminal, and no other sequence takes back what it said.
+		out.WriteString("\x1bc")
+		m.started, m.shiftSet = false, false
+		m.modes, m.colors, m.cursor, m.title = m.modes[:0], m.colors[:0], m.cursor[:0], m.title[:0]
+	}
 	if !term.AtBottom() {
 		term.ScrollToBottom()
 	}
@@ -903,6 +911,14 @@ func (m *Mirror) state(out *bytes.Buffer, c vt.Cursor) {
 		modes = append(modes, "\x1b]22;"...)
 		modes = append(modes, shapeNames[shape]...)
 		modes = append(modes, "\x1b\\"...)
+	}
+	if capture, set := term.MouseShiftCapture(); set {
+		m.shiftSet = true
+		if capture {
+			modes = append(modes, "\x1b[>1s"...)
+		} else {
+			modes = append(modes, "\x1b[>0s"...)
+		}
 	}
 	m.modesBuf = modes
 	if !bytes.Equal(modes, m.modes) {

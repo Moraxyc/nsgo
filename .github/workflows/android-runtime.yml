@@ -1,13 +1,14 @@
 name: Android runtime
 
-# Builds the Android runtime's classes.dex, classes.jar and source.sha256 from the Java at the ref it runs on and uploads them as the android-runtime artifact. `go run ./tools/changelog release X.Y.Z` dispatches it on main when the committed runtime is older than its Java and downloads the files into the release's pull request, so a maintainer needs neither a JDK nor the Android SDK; release.yml still refuses a release whose committed runtime differs from its Java.
+# Builds the Android runtime's classes.dex and classes.jar from the Java at the ref it runs on, uploads them as the android-runtime artifact and, on main, publishes them as a prebuilt-android-* prerelease, whose files never change. `go run ./tools/changelog release X.Y.Z` dispatches it on main when the pinned runtime is older than its Java and pins what it published in the release's pull request, so a maintainer needs neither a JDK nor the Android SDK; release.yml still refuses a release whose pinned runtime differs from its Java.
 
 on:
   workflow_dispatch:
 
 concurrency:
   group: android-runtime-${{ github.ref }}
-  cancel-in-progress: true
+  # A run is never stopped halfway through publishing.
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -34,7 +35,40 @@ jobs:
           path: |
             internal/platform/android/runtime/classes.dex
             internal/platform/android/runtime/classes.jar
-            internal/platform/android/runtime/source.sha256
           if-no-files-found: error
           # The release tool downloads it within minutes; a few days covers a release prepared and resumed later.
           retention-days: 3
+
+  publish:
+    name: Publish the Android runtime
+    # A branch's runtime is never published: the run only shows that it builds.
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    permissions:
+      # To create the prerelease and its tag. The job that compiles the Java has no such right.
+      contents: write
+    env:
+      # Blacksmith's GOCACHEPROG serves builds other branches wrote, which a job that may write releases does not run.
+      GOCACHEPROG: ""
+    steps:
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          # Nor does it restore a cache another run wrote.
+          cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android-runtime
+          path: internal/platform/android/runtime
+      - name: Publish the prerelease, unless one holds the same files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          go run ./tools/changelog publish-runtime
+          cat internal/platform/android/runtime/prebuilt.txt >> "$GITHUB_STEP_SUMMARY"

@@ -1,7 +1,24 @@
 # Embedding an NSGo app in an Android app
 
-`src/dev/oneo/nsgo/embedhost/MainActivity.java` is an Android app of its own that shows the
-NSGo app in `examples/embedded` twice, below its own views.
+An Android app of its own that embeds the NSGo app in `examples/embedded`, with two launcher
+activities:
+
+| Activity | Shows |
+| --- | --- |
+| `MainActivity` | The app twice, each `NsgoView` a process of the app of its own, which ends with the activity |
+| `SharedEngineActivity` | The one app whose `NsgoEngine` the foreground service `EngineService` holds, however often the activity is recreated, in one view or several ([sharing an engine](#sharing-an-engine)) |
+
+To run it, build the app as a library and then the host, with Gradle 8.13 or later, a JDK 17 or
+later and `ANDROID_HOME`:
+
+```sh
+go tool nsgo build -embed -target android_arm64 examples/embedded
+mkdir -p examples/embed-android/libs
+cp examples/embedded/dist/Embedded-0.1.0-android_arm64/Embedded.aar examples/embed-android/libs/
+gradle -p examples/embed-android installDebug
+```
+
+In an app of your own:
 
 1. Build the app as a library: `go tool nsgo build -embed -target android_arm64 examples/embedded`
    (`android_x64` for the emulator, which needs an NDK). `Embedded.aar` holds NSGo's Java
@@ -43,3 +60,42 @@ app.registerComponent("host.badge", Badge::new);   // core.Native, an NsgoCompon
 
 Handlers, components and listeners run on the UI thread; a reply may come later from any
 thread. Values cross as JSON: maps, lists, strings, numbers, booleans and null.
+
+## Sharing an engine
+
+`EngineService` makes one `NsgoEngine` with the application's context and destroys it, once, as it is
+stopped. `SharedEngineActivity` handles no configuration change itself, so a rotation recreates
+it:
+
+- Each new activity makes new `NsgoView`s and calls `attachToEngine(engine)`. The first takes the
+  app over where the last activity's left it; one attached while another shows it opens a surface of
+  its own, with the app's shared state and a tree of its own.
+- `onSaveInstanceState` keeps each view's `surfaceId()` and the engine's `engineId()`. A recreated
+  activity's views call `attachToEngine(engine, surfaceId)` and take over the surfaces as they were,
+  second view included. IDs from another engine mean nothing, so the engine's are compared first.
+- `onDestroy` calls `detachFromEngine()` on each view while the system recreates the activity, and
+  `destroySurface()` once it finishes, which ends a further surface and only detaches the first. The
+  engine then holds neither the view nor its activity, and the app runs on.
+- The app keeps what its views share in its own scope: `app.App` makes its signals once and sets the
+  view each surface builds with `nsgo.SetMainView`. Its storage is shared as well: a star set in one
+  view shows in the others, and outlasts the engine.
+
+A foreground service makes it less likely that Android ends the app, not impossible. The app runs in
+a process beside the host's, which ends with it, so what it kept in signals alone is lost: save what
+must last as it changes, such as with `core.NewPersisted`, and expect no last call.
+
+- When the system kills the host for memory, or the user stops it from the list of active apps
+  (Android 13 and later), `onDestroy` does not run. The service returns `START_NOT_STICKY`, so the
+  system does not start it again: one started again would show its notification over an engine
+  without the app's state. The app starts afresh as the user next opens the activity.
+- When the user restricts the app's battery use, Android takes the running service out of the
+  foreground once the app is in the background, which leaves its process among the first to be
+  killed, and lets it start no foreground service from there. Makers add limits of their own.
+  `ActivityManager.isBackgroundRestricted()` tells, for the host to explain it to the user.
+
+`go tool nsgo test` drives it on an emulator, from the repository root, with the SDK's build tools
+and a JDK in place of Gradle:
+
+```sh
+NSGO_FULL_MATRIX=android NSGO_ANDROID_E2E=1 go tool nsgo test -run '^TestAndroidNativePackagedView$/shared_engine' ./cmd/nsgo
+```

@@ -22,6 +22,9 @@ import (
 
 // TestMenuButtonOpensTheSystemMenuInOrder checks that base.MenuButton covers its content with a UIButton whose UIMenu keeps its items' order, and that the menu a tap opens upward, from the bottom of the screen, still lists them top to bottom in that order.
 func TestMenuButtonOpensTheSystemMenuInOrder(t *testing.T) {
+	if ios.OnTVForTest() {
+		t.Skip("a TV has no touch")
+	}
 	item := func(label string) core.MenuItem { return core.MenuItem{Label: label, OnSelect: func() {}} }
 	app := nsgotest.Start(t, func(*core.Scope) core.Node {
 		return core.View{Style: core.Style{FlexGrow: 1, JustifyContent: core.JustifyEnd, Padding: core.All(40)}, Children: []core.Node{
@@ -135,6 +138,9 @@ func glassStyle(change ...func(*core.Style)) core.Style {
 
 // TestMenuButtonGlassHoldsItsContent checks that a glass base.MenuButton's glass is its button's, with the content in it, which UIKit morphs into the menu, that it follows the view's style and size, and that the view has its own glass and its content back once its menu, its glass or the room for its content goes.
 func TestMenuButtonGlassHoldsItsContent(t *testing.T) {
+	if ios.OnTVForTest() {
+		t.Skip("a TV's menu button draws no glass")
+	}
 	var g glassMenuButton
 	app := g.start(t, glassStyle())
 	morphs := ios.MenuGlass{Button: true, Morphs: true, Radius: 14, Fits: true, TapsMenu: true}
@@ -187,6 +193,9 @@ func TestMenuButtonGlassHoldsItsContent(t *testing.T) {
 
 // TestMenuButtonGlassOpensItsMenu checks that a glass base.MenuButton opens its menu on a tap, draws no border where its glass was while the menu shows and draws it again after, and that a view disabled or removed with its menu open leaves none.
 func TestMenuButtonGlassOpensItsMenu(t *testing.T) {
+	if ios.OnTVForTest() {
+		t.Skip("a TV has no touch")
+	}
 	var g glassMenuButton
 	app := g.start(t, glassStyle(func(s *core.Style) { s.BorderWidth, s.BorderColor = 2, core.RGB(0x880000) }))
 	menu := func() bool { return slices.Contains(ios.ShownMenuLabelsForTest(), "Date") }
@@ -305,7 +314,7 @@ func TestMenuButtonOpensFromHardwareKeyboard(t *testing.T) {
 
 	// Return also opens the UIMenu, and choosing an item reports OnSelect before OnClose.
 	app.Post(func() { ref.Focus() })
-	app.Settle()
+	app.WaitUntil(5*time.Second, func() bool { return app.Find("id:sort").Focused }) // a TV hands the focus back as the menu goes
 	app.Key("enter")
 	app.WaitUntil(10*time.Second, menuShown)
 	app.ChoosePopup("Date")
@@ -316,6 +325,9 @@ func TestMenuButtonOpensFromHardwareKeyboard(t *testing.T) {
 
 // TestMenuButtonShowsActiveLookWhilePressed checks that the overlay UIButton forwards touch-down, touch-up, and touch-cancel control events (and real HID touches) to the view's press state so Style.Active renders and clears cleanly.
 func TestMenuButtonShowsActiveLookWhilePressed(t *testing.T) {
+	if ios.OnTVForTest() {
+		t.Skip("a TV has no touch")
+	}
 	rest := core.RGB(0xeeeeee)
 	active := core.RGB(0x112233)
 	restDriver := driver.RGB(0xeeeeee)
@@ -387,6 +399,9 @@ func TestMenuButtonShowsActiveLookWhilePressed(t *testing.T) {
 
 // TestMenuButtonReportsOnClose checks that dismissing a base.MenuButton's UIMenu without choosing, choosing an item, or disabling the button while open each report OnClose once (and after OnSelect when an item is chosen).
 func TestMenuButtonReportsOnClose(t *testing.T) {
+	if ios.OnTVForTest() {
+		t.Skip("a TV has no touch")
+	}
 	var (
 		mu       sync.Mutex
 		log      []string

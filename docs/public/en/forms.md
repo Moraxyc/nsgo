@@ -31,6 +31,7 @@ ui.Input{
 - `OnKeyPress` and `OnPaste` hear keys and pastes; with `PasteBehavior: core.PasteReport`, call `Ref.InsertText` to replace the selection or insert at the caret as one edit obeying single-line, `MaxLength`, `Readonly` and `Disabled` rules without firing another paste.
 - On macOS, Windows, Linux and the web, `Ref.SetSelection` and `Ref.InsertText` reveal the caret while the field has the focus and keep an unfocused field's viewport still. On macOS, a nonempty selection reveals the range's end regardless of selection direction.
 - `OnContextMenu` replaces the platform's edit menu with your own: on a right-click, Control-click or the [context menu key](ui/menu.md#context-menus), and the touch edit menu on iOS 16 and later and Android (`ContextMenuEvent.Anchor` gives the selected lines' or field's vertical band so a menu opens beside the text rather than over it). Selection stays native. `Ref.EditActions` says which of `Cut`, `Copy`, `Paste`, `SelectAll`, `Undo` and `Redo` the field offered, and `Ref` runs them. A field in a `ContextMenu`'s trigger opens that menu instead.
+- On iOS a custom editor can supply `Input.IOS.HistoryActions`, a function returning the available `EditUndo` and `EditRedo` bits, and run them in `OnEditAction`. Return zero for an empty history. Leave the function nil for UIKit's own undo history.
 - `Suggest` with a `ui.SuggestList` offers completions after `@` or another trigger, and with `Several` it stays open for more rows while Command or Control is down.
 
 ## Values set while composing

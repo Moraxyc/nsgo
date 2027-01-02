@@ -47,8 +47,12 @@ func TestWidgetProvidersAndResources(t *testing.T) {
 			// The kind with parameters names them for the configuration activity, which the launcher can start.
 			var params string
 			configures := 0
+			pressJob := false
 			for _, n := range app.kids {
 				switch n.name.Local {
+				case "service":
+					// Presses of the widgets' buttons run in the background refresh service.
+					pressJob = pressJob || attr(n, "name") == BackgroundRefreshService && len(n.kids) == 1 && attr(n.kids[0], "name") == "dev.oneo.nsgo.background.widgets"
 				case "receiver":
 					for _, k := range n.kids {
 						if attr(k, "name") == "dev.oneo.nsgo.widget.parameters" {
@@ -63,6 +67,9 @@ func TestWidgetProvidersAndResources(t *testing.T) {
 						}
 					}
 				}
+			}
+			if !pressJob {
+				t.Error("no service runs the presses of the widgets' buttons")
 			}
 			if params != `[{"name":"city","title":{"":"City","zh":"城市"}}]` || configures != 1 {
 				t.Errorf("parameters %q, %d configuration activities", params, configures)
@@ -160,5 +167,52 @@ func TestWidgetProviderSizes(t *testing.T) {
 		if got["minWidth"] != c.width || got["minHeight"] != c.height || got["targetCellWidth"] != c.columns || got["targetCellHeight"] != c.rows {
 			t.Errorf("%v: %v, want %s×%s in %s×%s cells", c.families, got, c.width, c.height, c.columns, c.rows)
 		}
+	}
+}
+
+// TestWidgetTimerFonts checks that a native timer has a layout of each design, weight and italics, as RemoteViews cannot set a typeface, in an APK and in a library alike, that leaves its alignment to the container: a launcher before Android 12 rejects a widget that sets a TextView's gravity.
+func TestWidgetTimerFonts(t *testing.T) {
+	sources := map[string]string{}
+	for _, f := range AARWidgets([]Widget{{Kind: "timer"}}).Resources {
+		sources[f.Name] = string(f.Data)
+	}
+	fonts := map[string]string{}
+	for _, res := range (Manifest{Widgets: []Widget{{Kind: "timer"}}}).layoutResources() {
+		root := res.node()
+		if encoded, err := encodeXML(root, false); err != nil || len(encoded) == 0 {
+			t.Fatalf("%s: %v", res.name, err)
+		}
+		if res.name == "nsgo_widget" {
+			continue
+		}
+		timer := root.kids[0]
+		if root.name.Local != "LinearLayout" || timer.name.Local != "Chronometer" || attr(timer, "layout_width") != "-2" {
+			t.Errorf("%s: its container cannot align it: %+v", res.name, root)
+		}
+		font := attr(timer, "fontFamily") + " " + attr(timer, "textFontWeight") + " " + attr(timer, "textStyle")
+		if other := fonts[font]; other != "" {
+			t.Errorf("%s and %s are both %s", res.name, other, font)
+		}
+		fonts[font] = res.name
+		source := sources[res.file]
+		for _, want := range []string{`<LinearLayout `, `android:layout_width="wrap_content"`, `android:fontFamily="` + attr(timer, "fontFamily") + `"`, `android:textFontWeight="` + attr(timer, "textFontWeight") + `"`} {
+			if !strings.Contains(source, want) {
+				t.Errorf("the library's %s lacks %s:\n%s", res.file, want, source)
+			}
+		}
+		if italic := strings.Contains(source, `android:textStyle="italic"`); italic != (attr(timer, "textStyle") == "2") {
+			t.Errorf("the library's %s: italic %v", res.file, italic)
+		}
+	}
+	for font, name := range map[string]string{
+		"sans-serif 400 ": "nsgo_widget_timer", "sans-serif 600 ": "nsgo_widget_timer_600", "sans-serif 400 2": "nsgo_widget_timer_italic",
+		"serif 700 2": "nsgo_widget_timer_serif_700_italic", "monospace 400 ": "nsgo_widget_timer_monospaced", "sans-serif-rounded 900 ": "nsgo_widget_timer_rounded_900",
+	} {
+		if fonts[font] != name {
+			t.Errorf("font %s is %q, want %s", font, fonts[font], name)
+		}
+	}
+	if len(fonts) != 4*9*2 {
+		t.Errorf("%d fonts", len(fonts))
 	}
 }

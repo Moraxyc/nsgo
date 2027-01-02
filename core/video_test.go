@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -113,6 +114,10 @@ func TestVideoConfiguresSeeksAndReports(t *testing.T) {
 	h.tree.Dispatch(driver.Event{Kind: driver.EventError, ID: id, Text: "no playbin3", Index: driver.VideoErrorNoPlayer})
 	if me, ok := failed.(*MediaError); !ok || me.Message != "no playbin3" || me.Reason != MediaErrorNoPlayer || me.Reason.String() != "no-player" {
 		t.Fatalf("error %#v, want the no-player reason", failed)
+	}
+	h.tree.Dispatch(driver.Event{Kind: driver.EventError, ID: id, Text: "no video player", Index: driver.VideoErrorNoPlayer, Data: errors.ErrUnsupported})
+	if me, ok := failed.(*MediaError); !ok || me.Reason != MediaErrorNoPlayer || !errors.Is(failed, errors.ErrUnsupported) {
+		t.Fatalf("error %#v, want *MediaError wrapping errors.ErrUnsupported", failed)
 	}
 }
 

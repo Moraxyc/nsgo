@@ -36,6 +36,8 @@ cx.ShowNotification(core.Notification{ID: "chat:42", Title: "Ada", Body: "Lunch?
 ```
 
 - `Silent` skips the sound.
+- `Conversation` shows a chat's messages and groups its notifications on Android. Other platforms show `Title` and `Body`.
+- `Channel` picks a named Android notification channel, `High` for one that pops up. Other platforms ignore it.
 - `Sound` plays a sound file from `resources/`, or a sound the platform names, where supported:
 
 ```go

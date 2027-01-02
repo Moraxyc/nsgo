@@ -39,7 +39,7 @@ a.End(nil, widget.DismissAt(time.Now().Add(2*time.Hour)))
 
 ## Hiển thị gì
 
-Cả hai nền tảng hiện tiêu đề, nội dung, trạng thái hoặc đồng hồ, tiến độ, tối đa ba hành động và một màu nhấn. Trên iOS, view của `widget` có thể thay các phần của Màn hình khóa và Dynamic Island:
+Cả hai nền tảng hiện tiêu đề, nội dung, trạng thái hoặc đồng hồ, tiến độ, tối đa ba hành động và một màu nhấn. Android hiện biểu tượng ứng dụng thay cho `Symbol`, và không có biểu tượng trên các hành động. Trên iOS, view của `widget` có thể thay các phần của Màn hình khóa và Dynamic Island:
 
 ```go
 widget.ActivityContent{

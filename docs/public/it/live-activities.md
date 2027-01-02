@@ -39,7 +39,7 @@ a.End(nil, widget.DismissAt(time.Now().Add(2*time.Hour)))
 
 ## Cosa mostra
 
-Entrambe le piattaforme mostrano titolo, corpo, stato o timer, avanzamento, fino a tre azioni e una tinta. Su iOS, le viste di `widget` possono sostituire parti della schermata di blocco e della Dynamic Island:
+Entrambe le piattaforme mostrano titolo, corpo, stato o timer, avanzamento, fino a tre azioni e una tinta. Android mostra l'icona dell'app al posto di `Symbol` e nessuna icona sulle azioni. Su iOS, le viste di `widget` possono sostituire parti della schermata di blocco e della Dynamic Island:
 
 ```go
 widget.ActivityContent{

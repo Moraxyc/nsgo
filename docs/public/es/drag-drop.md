@@ -46,7 +46,7 @@ Los archivos soltados desde otras apps llegan por `OnFileDrop`. `core.FileFromUR
 
 ## Archivos fuera de la app
 
-En escritorio, `Desktop.DragFiles` permite que una vista arrastre archivos a Finder, al Explorador, al correo o a cualquier app que acepte archivos:
+`Desktop.DragFiles` permite que una vista arrastre archivos a Finder, al Explorador, al correo o a cualquier app que acepte archivos:
 
 ```go
 core.View{
@@ -61,7 +61,8 @@ core.View{
 
 - La otra app copia los archivos; `DragFilesMove` le permite moverlos.
 - `OnDragFilesEnd` informa de `core.DragCopied`, `DragMoved`, `DragLinked` o `DragCancelled`.
-- En iOS el arrastre empieza al mantener la vista pulsada y moverla; la otra app siempre copia, y `IOS.LoadDragFile` escribe un archivo solo cuando ella lo pide.
-- Android y la web lo ignoran.
+- En iOS y Android el arrastre empieza al mantener la vista pulsada y la otra app siempre copia; `Desktop.LoadDragFile` escribe un archivo solo cuando ella lo pide.
+- En Android se omiten las carpetas y los archivos fuera del almacenamiento propio de la app.
+- En la web, `DragFiles` devuelve URL; solo los navegadores Chromium en Windows y macOS guardan un archivo soltado fuera de la página, y solo el primero.
 
 Pruébalo con `app.DragFilesOut("id:recording", core.DragCopied)`.

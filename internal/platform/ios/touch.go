@@ -199,7 +199,7 @@ func (s *surface) brakes(ev *driver.Event) bool {
 		return false
 	}
 	for n := leaf.native; n != 0; n = n.Send(selSuperview) {
-		if v := views[n]; v != nil && v.sc != nil && (objc.Send[bool](n, sel("isDecelerating")) || s.handoffGlide == v.id) {
+		if v := views[n]; v != nil && v.native == n && v.sc != nil && (objc.Send[bool](n, sel("isDecelerating")) || s.handoffGlide == v.id) {
 			return true
 		}
 	}
@@ -280,7 +280,7 @@ func (s *surface) enclosingSheet(v *view) *view {
 		return nil
 	}
 	for n := v.native; n != 0; n = n.Send(selSuperview) {
-		if anc := views[n]; anc != nil && anc.surface == s && anc.sheet != nil && !anc.sheet.gone {
+		if anc := views[n]; anc != nil && anc.native == n && anc.surface == s && anc.sheet != nil && !anc.sheet.gone {
 			return anc
 		}
 	}
@@ -317,7 +317,7 @@ func (s *surface) holdTouches(ev *driver.Event) {
 	}
 	for n := leaf.native; n != 0; n = n.Send(selSuperview) {
 		v := views[n]
-		if v == nil || v.surface != s {
+		if v == nil || v.native != n || v.surface != s {
 			continue
 		}
 		if delay := v.viewProps().HoldDelay(); delay > 0 {
@@ -388,7 +388,7 @@ func (s *surface) block(v *view, from objc.ID) {
 	}
 	for n := from; n != 0 && n != v.native; n = n.Send(selSuperview) {
 		// Not a text view's own, which selects its text.
-		if in := views[n]; in != nil && in.sc != nil {
+		if in := views[n]; in != nil && in.native == n && in.sc != nil {
 			disablePan(n.Send(sel("panGestureRecognizer")))
 		}
 	}
@@ -396,7 +396,7 @@ func (s *surface) block(v *view, from objc.ID) {
 		if objc.Send[bool](n, sel("isKindOfClass:"), apple.Class("UIScrollView")) {
 			disablePan(n.Send(sel("panGestureRecognizer")))
 		}
-		if anc := views[n]; anc != nil && anc.pan != 0 {
+		if anc := views[n]; anc != nil && anc.native == n && anc.pan != 0 {
 			disablePan(anc.pan)
 		}
 	}

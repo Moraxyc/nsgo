@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -104,21 +103,9 @@ func testWebView2Popup(t *testing.T, listen bool) {
 		return w
 	}
 	title := "NSGo popup test " + t.Name()
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(app, Options{Title: title, Width: 240, Height: 160})
-	}()
-	hwnd := waitForWindow(t, title, done)
-	t.Cleanup(func() {
-		postMessageW.Call(hwnd, wmClose, 0, 0)
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Error("the popup test window did not close")
-		}
-	})
+	rt := startRunThread(t, app, Options{Title: title, Width: 240, Height: 160})
+	hwnd := waitForWindow(t, title, rt.done)
+	rt.setHWND(hwnd)
 	expectMessage := func(want string) {
 		t.Helper()
 		select {

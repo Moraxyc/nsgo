@@ -1799,6 +1799,10 @@ func (m *mounter) tick(now time.Duration) {
 	m.now, m.hasNow = now, true
 	m.animator.Step(now)
 	m.applyAnimated()
+	if m.selecting != nil {
+		m.listSelection(m.selecting)
+		m.sendHandles()
+	}
 	m.flush()
 	for id, p := range m.presenting {
 		if !p.started {
@@ -1831,12 +1835,12 @@ func (m *mounter) origin(v *view) driver.Point {
 	for c := v; c != nil; c = c.parent {
 		p.X += c.frame.Origin.X + c.shift.X
 		p.Y += c.frame.Origin.Y + c.shift.Y
+		if c.kind == driver.KindModal {
+			break
+		}
 		if c.parent != nil && c.parent.kind == driver.KindScroll {
 			p.X -= c.parent.offset.X
 			p.Y -= c.parent.offset.Y
-		}
-		if c.kind == driver.KindModal {
-			break
 		}
 	}
 	return p
@@ -1961,6 +1965,10 @@ func (m *mounter) scrolled(id driver.NodeID, offset driver.Point) {
 		}
 	}
 	m.stick(v)
+	if m.selecting != nil {
+		m.listSelection(m.selecting)
+		m.sendHandles()
+	}
 	m.flush()
 	m.send(v, driver.Event{Kind: driver.EventScroll, Point: offset, Count: v.applied})
 }

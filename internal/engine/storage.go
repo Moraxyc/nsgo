@@ -192,9 +192,13 @@ func (a fileStamp) matches(info fs.FileInfo, err error) bool {
 	return os.SameFile(a.info, info) && info.Size() == a.size && info.ModTime().Equal(a.info.ModTime())
 }
 
+// errStorageClosed is returned when a fileStorage operation runs after Close.
+var errStorageClosed = errors.New("engine: file storage is closed")
+
 type fileStorage struct {
-	path string
-	mu   sync.Mutex
+	path    string
+	watchMu sync.Mutex // serializes Watch, Unwatch and Close; never held by onWatchEvent
+	mu      sync.Mutex
 	// log is storage.log as this process last read or wrote it, nil when
 	// unknown, and logLen the bytes of its whole changes then.
 	log    fs.FileInfo
@@ -243,6 +247,9 @@ func (f *fileStorage) logPath() string {
 // Watch starts watching the directory holding storage.json and storage.log
 // for changes made by other processes.
 func (f *fileStorage) Watch(changed func(keys ...string)) {
+	f.watchMu.Lock()
+	defer f.watchMu.Unlock()
+
 	f.mu.Lock()
 	if f.closed {
 		f.mu.Unlock()
@@ -283,6 +290,9 @@ func (f *fileStorage) Watch(changed func(keys ...string)) {
 // Unwatch stops the OS file watcher and waits for its goroutine to exit.
 // A later Watch call resumes watching.
 func (f *fileStorage) Unwatch() {
+	f.watchMu.Lock()
+	defer f.watchMu.Unlock()
+
 	f.mu.Lock()
 	stop := f.stopWatch
 	f.stopWatch = nil
@@ -296,6 +306,9 @@ func (f *fileStorage) Unwatch() {
 // Close permanently stops watching storage files and waits for background
 // resources to exit.
 func (f *fileStorage) Close() {
+	f.watchMu.Lock()
+	defer f.watchMu.Unlock()
+
 	f.mu.Lock()
 	f.closed = true
 	stop := f.stopWatch
@@ -338,6 +351,9 @@ func (f *fileStorage) diskMatchesSyncedLocked() bool {
 func (f *fileStorage) Load() (map[string]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.closed {
+		return nil, errStorageClosed
+	}
 	var (
 		entries             map[string]string
 		jsonStamp, logStamp fileStamp
@@ -361,6 +377,9 @@ func (f *fileStorage) Load() (map[string]string, error) {
 func (f *fileStorage) Read(key string) (string, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.closed {
+		return "", false, errStorageClosed
+	}
 	var entries map[string]string
 	err := filelock.WithLockIfWritable(f.lockPath(), func() error {
 		var rerr error
@@ -433,7 +452,7 @@ func (f *fileStorage) readLocked() (map[string]string, fileStamp, fileStamp, err
 	}
 	end, damaged := replayLog(entries, log)
 	f.log, f.logLen = info, end
-	logStamp = fileStamp{exists: true, info: info, size: end}
+	logStamp = fileStamp{exists: true, info: info, size: info.Size()}
 	if damaged {
 		f.log = nil
 		if err := f.repairLogLocked(log); err != nil {
@@ -595,6 +614,9 @@ func (f *fileStorage) WriteErr(c driver.StorageChange) error {
 }
 
 func (f *fileStorage) writeErrLocked(c driver.StorageChange, notify *func(keys ...string)) error {
+	if f.closed {
+		return errStorageClosed
+	}
 	dir := filepath.Dir(f.path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -786,6 +808,9 @@ func (f *fileStorage) compact() error {
 }
 
 func (f *fileStorage) compactLocked(notify *func(keys ...string)) error {
+	if f.closed {
+		return nil
+	}
 	if _, err := os.Lstat(f.logPath()); err != nil {
 		return nil
 	}

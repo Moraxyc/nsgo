@@ -24,50 +24,33 @@ func testPNG(t *testing.T, w, h int, c color.RGBA) []byte {
 	return buf.Bytes()
 }
 
-func TestCustomCursorSelectSourceHiDPI(t *testing.T) {
-	png1x := testPNG(t, 16, 16, color.RGBA{R: 255, A: 255})
-	png2x := testPNG(t, 32, 32, color.RGBA{G: 255, A: 255})
-
-	both := &CustomCursor{
-		Image:   ImageSource{Data: png1x},
-		Image2x: ImageSource{Data: png2x},
-	}
+func TestCustomCursorSelectSource(t *testing.T) {
+	image := func(name string) ImageSource { return ImageSource{URI: name} }
+	one, two, three := image("1x"), image("2x"), image("3x")
 	for _, tc := range []struct {
-		scale    float32
-		want2x   bool
-		wantData []byte
+		name   string
+		cursor *CustomCursor
+		want   map[float32]int
 	}{
-		{0, false, png1x},
-		{1.0, false, png1x},
-		{1.25, false, png1x},
-		{1.49, false, png1x},
-		{1.5, true, png2x},
-		{2.0, true, png2x},
-		{3.0, true, png2x},
+		{"1x and 2x", &CustomCursor{Image: one, Image2x: two}, map[float32]int{0: 1, 1: 1, 1.25: 1, 1.49: 1, 1.5: 2, 2: 2, 3: 2, 4: 2}},
+		{"1x", &CustomCursor{Image: one}, map[float32]int{1: 1, 2: 1, 3: 1}},
+		{"2x", &CustomCursor{Image2x: two}, map[float32]int{1: 2, 2: 2, 3: 2}},
+		{"all", &CustomCursor{Image: one, Image2x: two, Image3x: three}, map[float32]int{1: 1, 1.5: 2, 2: 2, 2.25: 2, 2.5: 3, 3: 3, 4: 3}},
+		{"1x and 3x", &CustomCursor{Image: one, Image3x: three}, map[float32]int{1: 1, 1.75: 1, 2: 3, 3: 3}},
+		{"3x", &CustomCursor{Image3x: three}, map[float32]int{1: 3, 3: 3}},
+		{"none", &CustomCursor{}, map[float32]int{1: 0, 3: 0}},
+		{"nil", nil, map[float32]int{2: 0}},
 	} {
-		src, is2x := both.SelectSource(tc.scale)
-		if is2x != tc.want2x || !bytes.Equal(src.Data, tc.wantData) {
-			t.Errorf("scale=%v: got is2x=%v len=%d, want is2x=%v len=%d",
-				tc.scale, is2x, len(src.Data), tc.want2x, len(tc.wantData))
+		if empty := tc.cursor.Empty(); empty != (tc.want[3]+tc.want[2] == 0) {
+			t.Errorf("%s: Empty() = %v", tc.name, empty)
 		}
-	}
-
-	only1x := &CustomCursor{Image: ImageSource{Data: png1x}}
-	if src, is2x := only1x.SelectSource(2.0); is2x || !bytes.Equal(src.Data, png1x) {
-		t.Errorf("1x-only on 2x display: got is2x=%v len=%d", is2x, len(src.Data))
-	}
-
-	only2x := &CustomCursor{Image2x: ImageSource{Data: png2x}}
-	if src, is2x := only2x.SelectSource(1.0); !is2x || !bytes.Equal(src.Data, png2x) {
-		t.Errorf("2x-only on 1x display: got is2x=%v len=%d", is2x, len(src.Data))
-	}
-
-	var nilCursor *CustomCursor
-	if !nilCursor.Empty() {
-		t.Error("nil CustomCursor should be Empty")
-	}
-	if src, is2x := nilCursor.SelectSource(2.0); !src.Empty() || is2x {
-		t.Errorf("nil CustomCursor.SelectSource = (%v, %v), want empty", src, is2x)
+		for scale, want := range tc.want {
+			src, density := tc.cursor.SelectSource(scale)
+			uri := map[int]string{1: "1x", 2: "2x", 3: "3x"}[want]
+			if density != want || src.URI != uri {
+				t.Errorf("%s at %v: %q of density %d, want %q of %d", tc.name, scale, src.URI, density, uri, want)
+			}
+		}
 	}
 }
 
@@ -145,6 +128,16 @@ func TestCustomCursorEqualAndLogicalSize(t *testing.T) {
 	}
 	if fromPx.Equal(&CustomCursor{Image: ImageSource{Pixels: px, Version: 2}}) {
 		t.Error("CustomCursors with different pixel Versions must not be Equal")
+	}
+
+	// Image3x tells cursors apart as the other densities do, in their cache keys too.
+	with3x := &CustomCursor{Image: a.Image, Image3x: ImageSource{Data: png2x}, Hotspot: a.Hotspot, Fallback: a.Fallback}
+	if with3x.Equal(a) || with3x.Key() == a.Key() {
+		t.Error("a CustomCursor with Image3x must differ from one without")
+	}
+	px3 := image.NewRGBA(image.Rect(0, 0, 96, 48))
+	if sz := (&CustomCursor{Image3x: ImageSource{Pixels: px3}}).LogicalSize(); sz != (Size{Width: 32, Height: 16}) {
+		t.Errorf("3x-only LogicalSize = %v, want 32x16", sz)
 	}
 }
 

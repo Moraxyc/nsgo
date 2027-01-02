@@ -58,9 +58,10 @@ func TestSampleSoftLevelWrapsTexelReads(t *testing.T) {
 		{"mirror depth u=1", depth, GPUAddressMirrorRepeat, 1, 0.5, 0, 0, 0.75},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := sampleSoftLevel(tc.tex, linear(tc.mode), tc.u, tc.v, tc.offX, tc.offY, false)
-			if d := got.f[0] - tc.want; d > 1e-5 || d < -1e-5 {
-				t.Errorf("sampleSoftLevel(...) = %v, want %v", got.f[0], tc.want)
+			desc := linear(tc.mode)
+			got := sampleSoftLevel(tc.tex, &desc, tc.u, tc.v, tc.offX, tc.offY, false)
+			if d := got[0] - tc.want; d > 1e-5 || d < -1e-5 {
+				t.Errorf("sampleSoftLevel(...) = %v, want %v", got[0], tc.want)
 			}
 		})
 	}

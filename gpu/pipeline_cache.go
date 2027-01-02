@@ -25,7 +25,7 @@ const (
 	// pipelineCacheTranslatorVersion is bumped whenever a shader translator changes
 	// its emitted backend source or metadata so persisted caches never serve stale
 	// pre-fix artifacts across upgrades.
-	pipelineCacheTranslatorVersion = 9
+	pipelineCacheTranslatorVersion = 10
 )
 
 var (

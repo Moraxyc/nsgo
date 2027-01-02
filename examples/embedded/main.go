@@ -9,4 +9,4 @@ import (
 	"github.com/nsgo-dev/nsgo/examples/embedded/app"
 )
 
-func main() { nsgo.Run(app.Root, nsgo.WindowSize(420, 560)) }
+func main() { nsgo.Run(app.App, nsgo.WindowSize(420, 560)) }

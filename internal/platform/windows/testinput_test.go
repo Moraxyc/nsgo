@@ -2,6 +2,27 @@ package windows
 
 import "testing"
 
+func TestScriptedPressOutlivesAnotherProgram(t *testing.T) {
+	var gate testInputGate
+	if gate.keepsButton(true, 0) {
+		t.Error("no button is held")
+	}
+	gate.holdsButton = true
+	if !gate.keepsButton(true, 0) {
+		t.Error("another program ended a scripted press")
+	}
+	if gate.keepsButton(true, 1) {
+		t.Error("a window of the app that took the mouse did not end the press")
+	}
+	if gate.keepsButton(false, 0) {
+		t.Error("an ordinary app kept a press another program ended")
+	}
+	gate.enter()
+	if gate.keepsButton(true, 0) {
+		t.Error("what a scripted step itself ends was kept")
+	}
+}
+
 func TestInputIsolation(t *testing.T) {
 	physical := []struct {
 		name string

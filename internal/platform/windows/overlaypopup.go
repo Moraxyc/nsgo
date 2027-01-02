@@ -436,8 +436,11 @@ func (p *overlayPopup) draw(g *gfx) bool {
 	pt := newPainter(w, g)
 	pt.popup = p.v
 	var materials []backdropPlacement
-	if !p.noBackdrop && hostBackdrops() {
+	if !p.noBackdrop && w.env.PopupMaterials {
 		pt.backdrops = &materials
+	} else if p.backdrop != nil {
+		p.backdrop.release()
+		p.backdrop = nil
 	}
 	pt.targetWidth, pt.targetHeight, pt.targetAlpha = p.swap.width, p.swap.height, true
 	pt.setTransform(identity)

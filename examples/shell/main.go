@@ -43,7 +43,7 @@ func Root(cx *core.Scope) core.Node {
 	}
 	return ui.SidebarShell{TestID: "shell", Variant: ui.SidebarShellInset,
 		Open: open.Get, OnOpenChange: open.Set, ToggleLabel: "Toggle sidebar", ResizeLabel: "Resize sidebar",
-		Sidebar: []core.Node{ui.Sidebar{TestID: "sidebar", Selected: page.Get, OnSelect: page.Set,
+		Sidebar: []core.Node{ui.Sidebar{TestID: "sidebar", Label: "Mail", Selected: page.Get, OnSelect: page.Set,
 			Sections: []ui.SidebarSection{{Title: "Mail", Items: items}}}},
 		Header: []core.Node{core.Text{TestID: "title", ContentFunc: title, Style: core.Style{FontWeight: core.FontWeightSemibold}}},
 		Content: []core.Node{core.VStack(core.Style{FlexGrow: 1, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},

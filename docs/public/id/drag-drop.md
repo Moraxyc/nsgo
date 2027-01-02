@@ -46,7 +46,7 @@ File yang dilepas dari aplikasi lain tiba lewat `OnFileDrop`. `core.FileFromURL`
 
 ## File keluar dari aplikasi
 
-Di desktop, `Desktop.DragFiles` memungkinkan view menyeret file ke Finder, Explorer, email, atau aplikasi apa pun yang menerima file:
+`Desktop.DragFiles` memungkinkan view menyeret file ke Finder, Explorer, email, atau aplikasi apa pun yang menerima file:
 
 ```go
 core.View{
@@ -61,7 +61,8 @@ core.View{
 
 - Aplikasi lain menyalin file; `DragFilesMove` memungkinkannya memindahkan file.
 - `OnDragFilesEnd` melaporkan `core.DragCopied`, `DragMoved`, `DragLinked`, atau `DragCancelled`.
-- Di iOS penyeretan dimulai setelah view ditahan lalu digerakkan; aplikasi lain selalu menyalin, dan `IOS.LoadDragFile` baru menulis file ketika aplikasi itu memintanya.
-- Android dan web mengabaikannya.
+- Di iOS dan Android penyeretan dimulai setelah view ditahan dan aplikasi lain selalu menyalin; `Desktop.LoadDragFile` baru menulis file ketika aplikasi itu memintanya.
+- Di Android, folder dan file di luar penyimpanan aplikasi sendiri dilewatkan.
+- Di web, `DragFiles` mengembalikan URL; hanya browser Chromium di Windows dan macOS yang menyimpan file yang dilepas di luar halaman, dan hanya yang pertama.
 
 Uji dengan `app.DragFilesOut("id:recording", core.DragCopied)`.

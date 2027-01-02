@@ -31,6 +31,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /** Framework providers only: no Play services, implicit prompts or unbounded sample queues. */
@@ -39,8 +40,15 @@ final class Sensors {
     static final int READ = 0, ASK = 1, LOCATE = 2, WATCH_LOCATION = 3, WATCH_MOTION = 4, STOP = 5, WATCH_STEPS = 6, WATCH_ACTIVITY = 7, WATCH_PRESSURE = 8, WATCH_GEOFENCES = 9, PRECISE = 10, BACKGROUND_MOTION = 11;
     static final int NOT_ASKED = 0, GRANTED = 1, DENIED = 2, RESTRICTED = 3, UNAVAILABLE = 4;
     static final int PERMISSION_REQUEST = 0x6e7c;
+
+    @FunctionalInterface
+    interface Prompt {
+        boolean ask(String[] permissions, Consumer<Boolean> answered);
+    }
+
     private final Context context;
     private final Supplier<Activity> activity;
+    private final Prompt prompt;
     private final NsgoEngine engine;
     /** Runs once the last background stream stops, so a view kept off screen for it can end the app's process (NsgoView.keeperEnded). */
     private final Runnable backgroundEnded;
@@ -53,8 +61,8 @@ final class Sensors {
     private boolean writing, closed;
     private final SensorExtras extras;
 
-    Sensors(Context context, Supplier<Activity> activity, NsgoEngine engine, Runnable backgroundEnded) {
-        this.context = context.getApplicationContext(); this.activity = activity; this.engine = engine; this.backgroundEnded = backgroundEnded;
+    Sensors(Context context, Supplier<Activity> activity, Prompt prompt, NsgoEngine engine, Runnable backgroundEnded) {
+        this.context = context.getApplicationContext(); this.activity = activity; this.prompt = prompt; this.engine = engine; this.backgroundEnded = backgroundEnded;
         extras=new SensorExtras(this.context,ui,new SensorExtras.Sink(){
             public boolean active(Run r){return !closed&&runs.get(r.id)==r;}
             public void sample(Run r,String field,JSONObject value,String key){if(active(r))send(objectWith(report(r),field,value),r.id+":"+key);}
@@ -161,8 +169,9 @@ final class Sensors {
         if (runs.get(r.id) != r) { finishPrompt(); return; }
         Activity a = activity.get();
         if (a == null || r.kind == BACKGROUND && authorization(LOCATION) != GRANTED) { grant(r); finishPrompt(); return; }
-        context.getSharedPreferences("nsgo.sensors", Context.MODE_PRIVATE).edit().putBoolean("asked." + ((r.kind==STEPS||r.kind==ACTIVITY_PERMISSION)?ACTIVITY_PERMISSION:r.kind), true).apply();
+        int askedKey = (r.kind == STEPS || r.kind == ACTIVITY_PERMISSION) ? ACTIVITY_PERMISSION : r.kind;
         if (r.kind == BACKGROUND && Build.VERSION.SDK_INT >= 30 && declared(Manifest.permission.ACCESS_BACKGROUND_LOCATION)) {
+            context.getSharedPreferences("nsgo.sensors", Context.MODE_PRIVATE).edit().putBoolean("asked." + askedKey, true).apply();
             // Android 11 removed "Allow all the time" from the runtime
             // prompt. Only this explicit API opens the app's settings.
             a.startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + context.getPackageName())));
@@ -170,13 +179,21 @@ final class Sensors {
             return;
         }
         String[] permissions;
-        if(r.kind==STEPS||r.kind==ACTIVITY_PERMISSION){permissions=new String[]{Manifest.permission.ACTIVITY_RECOGNITION};a.requestPermissions(permissions,PERMISSION_REQUEST);return;}
-        if (r.kind == BACKGROUND && Build.VERSION.SDK_INT >= 29 && declared(Manifest.permission.ACCESS_BACKGROUND_LOCATION)) {
+        if (r.kind == STEPS || r.kind == ACTIVITY_PERMISSION) {
+            permissions = new String[]{Manifest.permission.ACTIVITY_RECOGNITION};
+        } else if (r.kind == BACKGROUND && Build.VERSION.SDK_INT >= 29 && declared(Manifest.permission.ACCESS_BACKGROUND_LOCATION)) {
             permissions = new String[]{Manifest.permission.ACCESS_BACKGROUND_LOCATION};
         } else if (declared(Manifest.permission.ACCESS_FINE_LOCATION)) {
             permissions = new String[]{Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION};
-        } else { permissions = new String[]{Manifest.permission.ACCESS_COARSE_LOCATION}; }
-        a.requestPermissions(permissions, PERMISSION_REQUEST);
+        } else {
+            permissions = new String[]{Manifest.permission.ACCESS_COARSE_LOCATION};
+        }
+        if (!prompt.ask(permissions, answered -> permissionResult())) {
+            grant(r);
+            finishPrompt();
+            return;
+        }
+        context.getSharedPreferences("nsgo.sensors", Context.MODE_PRIVATE).edit().putBoolean("asked." + askedKey, true).apply();
     }
 
     private boolean settingsLeft;

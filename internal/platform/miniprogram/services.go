@@ -341,6 +341,17 @@ func (s *surface) readFile(p string) ([]byte, bool) {
 	return data, ok
 }
 
+// maxPickerLimit is the most files chooseMessageFile lets the user choose; chooseMedia stops them at fewer itself.
+const maxPickerLimit = 100
+
+// pickerLimit is the count the platform's pickers take for a pick of at most limit, 0 for no limit.
+func pickerLimit(limit int) int {
+	if limit <= 0 {
+		return maxPickerLimit
+	}
+	return min(limit, maxPickerLimit)
+}
+
 // pickImages shows the platform's media picker for images from source, the
 // album or the camera.
 func (s *surface) pickImages(r driver.PickRequest, count uint32, source string) {
@@ -351,7 +362,7 @@ func (s *surface) pickImages(r driver.PickRequest, count uint32, source string) 
 	if r.MaxDimension > 0 || r.Quality > 0 {
 		sizes = []any{"compressed"}
 	}
-	s.call("chooseMedia", map[string]any{"count": max(r.Limit, 1), "mediaType": []any{"image"},
+	s.call("chooseMedia", map[string]any{"count": pickerLimit(r.Limit), "mediaType": []any{"image"},
 		"sourceType": []any{source}, "sizeType": sizes}, func(res js.Value, ok bool) {
 		if !ok {
 			answer(nil, "")
@@ -389,7 +400,7 @@ func (s *surface) pickMedia(r driver.MediaRequest, count uint32) {
 	case driver.MediaVideos:
 		mediaType = []any{"video"}
 	}
-	s.call("chooseMedia", map[string]any{"count": max(r.Limit, 1), "mediaType": mediaType,
+	s.call("chooseMedia", map[string]any{"count": pickerLimit(r.Limit), "mediaType": mediaType,
 		"sourceType": []any{"album"}}, func(res js.Value, ok bool) {
 		if !ok {
 			answer(nil)
@@ -419,7 +430,7 @@ func (s *surface) pickFiles(r driver.FilesRequest, count uint32) {
 	answer := func(files []driver.File) {
 		s.engine.Dispatch(driver.Event{Kind: driver.EventFiles, Count: count, Data: files})
 	}
-	s.call("chooseMessageFile", map[string]any{"count": max(r.Limit, 1), "type": "all"}, func(res js.Value, ok bool) {
+	s.call("chooseMessageFile", map[string]any{"count": pickerLimit(r.Limit), "type": "all"}, func(res js.Value, ok bool) {
 		if !ok {
 			answer(nil)
 			return

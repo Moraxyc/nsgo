@@ -165,3 +165,67 @@ func TestDynamicUncontrolledInputTextMovesOnlyWhenItemIsCertain(t *testing.T) {
 		})
 	}
 }
+
+func TestDynamicFocusDropsWhenReplacementTakesNoFocus(t *testing.T) {
+	for _, sameID := range []bool{false, true} {
+		name := "no TestID"
+		if sameID {
+			name = "same TestID"
+		}
+		t.Run(name, func(t *testing.T) {
+			var busy *Signal[bool]
+			var btnRef, plainRef Ref
+			blurs := 0
+			h := newHost(t, Size{Width: 300, Height: 300}, func(cx *Scope) Node {
+				busy = NewSignal(cx, false)
+				return View{Children: []Node{
+					View{TestID: "first", Style: Style{Width: Pt(80), Height: Pt(20)}, OnPress: func(PressEvent) {}},
+					Dynamic(func(*Scope) Node {
+						if busy.Get() {
+							v := View{Ref: &plainRef, Style: Style{Width: Pt(80), Height: Pt(20)}, Children: []Node{Text{Content: "Loading"}}}
+							if sameID {
+								v.TestID = "slot"
+							}
+							return v
+						}
+						v := View{
+							Ref:     &btnRef,
+							Style:   Style{Width: Pt(80), Height: Pt(20)},
+							OnPress: func(PressEvent) {},
+							OnBlur:  func() { blurs++ },
+						}
+						if sameID {
+							v.TestID = "slot"
+						}
+						return v
+					}),
+				}}
+			})
+			defer h.root.Dispose()
+			h.commit()
+			oldID := btnRef.n.id
+			h.tree.Dispatch(driver.Event{Kind: driver.EventFocus, ID: oldID})
+			h.commit()
+			h.drain()
+			if h.tree.focus != btnRef.n {
+				t.Fatal("button did not take focus")
+			}
+
+			busy.Set(true)
+			h.commit()
+			h.drain()
+			if plainRef.n.id == oldID {
+				t.Errorf("plain view took focused button's native ID %d", oldID)
+			}
+			if h.tree.focus != nil {
+				t.Errorf("tree focus = %v, want nil", h.tree.focus)
+			}
+			if blurs != 1 {
+				t.Errorf("OnBlur ran %d times, want 1", blurs)
+			}
+			if last, _ := h.tree.focusStart.before(); last != h.find("first") {
+				t.Errorf("focusStart.before() = %v, want first (%v)", last, h.find("first"))
+			}
+		})
+	}
+}

@@ -395,7 +395,12 @@ public final class VideoRateCheck {
         mp4.triggerPrepared();
         node.configure(config("https://example.com/first-frame-surface.mp4", false, 1.0f, 1.5f));
         require(mp4.getParamsCalls == 0, "rate change before the surface frame must wait");
-        node.onSurfaceTextureUpdated(null);
+        node.texture = new SurfaceTexture();
+        node.onSurfaceTextureAvailable(node.texture, 1, 1);
+        node.onSurfaceTextureUpdated(node.texture);
+        require(mp4.getParamsCalls == 0, "a surface update without a frame must not apply the rate");
+        node.texture.timestamp = 1;
+        node.onSurfaceTextureUpdated(node.texture);
         require(mp4.currentSpeed() == 1.5f,
                 "surface update must apply the requested 1.5x rate after the first frame, got " + mp4.currentSpeed());
 

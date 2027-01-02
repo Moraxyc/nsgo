@@ -531,7 +531,7 @@ func listTests(ctx context.Context, p *project, target, run string, extra ...str
 	args := append([]string{"test", "-list", top}, tagsArgs(tags)...)
 	args = append(args, extra...)
 	// The plugins' tests are in files they add.
-	overlay, err := p.testOverlay(ctx)
+	overlay, err := p.testOverlay(ctx, nil)
 	if err != nil {
 		return nil, err
 	}

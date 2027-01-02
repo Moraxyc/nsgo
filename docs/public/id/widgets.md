@@ -21,7 +21,7 @@ widgets:
 # apple: { app_group: group.dev.example.hello }  # the shared App Group, group.<id> by default
 ```
 
-`build` mengompilasi ekstensi widget Apple dengan compiler Swift dari Xcode; Android menggambar konten yang sama sebagai App Widget. `name` dan `description` bisa berupa kunci katalog, untuk diterjemahkan.
+`build` mengompilasi ekstensi widget Apple dengan compiler Swift dari Xcode; Android menggambar konten yang sama sebagai App Widget. `name` dan `description` bisa berupa kunci katalog, untuk diterjemahkan. Pada build `-embed` iOS, proyek Xcode host menandatangani ekstensi ([penyematan](embedding.md#ios-dan-tvos)).
 
 Build Mac App Store butuh `apple.app_group` dan profil `sign.macos_profile` dan `sign.widgets_profile` ([toko](building/stores.md)).
 
@@ -61,7 +61,7 @@ widget.Entry{
 
 ## Tombol
 
-`widget.Button` menjalankan `widget.OnAction` tanpa membuka aplikasi, di iOS 17 dan macOS 14 atau lebih baru. Daftarkan handler di `main`, sebelum `nsgo.Run`, dan panggil `widget.Update` sebelum handler kembali:
+`widget.Button` menjalankan `widget.OnAction` tanpa membuka aplikasi, di Android serta di iOS 17 dan macOS 14 atau lebih baru. Daftarkan handler di `main`, sebelum `nsgo.Run`, dan panggil `widget.Update` sebelum handler kembali:
 
 ```go
 widget.Button{Action: "refresh", Children: []widget.View{
@@ -71,4 +71,4 @@ widget.Button{Action: "refresh", Children: []widget.View{
 
 ## Android
 
-Launcher memilih family dari ukuran widget. Tautan membuka aplikasi lewat skema di `url_schemes`. Entri mendatang bisa tiba terlambat di latar belakang. Gunakan `Image` untuk ilustrasi, karena hanya simbol umum yang digambar. AAR `-embed` juga membawa widget, jadi host Gradle mendapatkannya bersama Play Billing ([penyematan](embedding.md#android)).
+Launcher memilih family dari ukuran widget. Tautan membuka aplikasi lewat skema di `url_schemes`. Entri mendatang bisa tiba terlambat di latar belakang. `Timer` mempertahankan ketebalan, desain, dan gaya miring fontnya, tetapi Android tidak punya desain membulat, dan sebelum Android 12 ketebalan 200, 600, dan 800 tampil sebagai yang terdekat di font sistem. Apple melisensikan simbolnya hanya untuk platformnya sendiri, jadi beri setiap `Symbol` sebuah `SVG` untuk digambar di sini, seperti `lucide.Droplet()`: `currentColor`-nya memakai warna gaya, dan warnanya sendiri tetap. Tanpa itu, beberapa nama sederhana seperti `plus` tampil sebagai karakter, dan nama lain tidak menggambar apa pun serta mencatat peringatan. AAR `-embed` juga membawa widget, jadi host Gradle mendapatkannya bersama Play Billing ([penyematan](embedding.md#android)). Jika aplikasi tidak berjalan, menekan tombol memulainya di latar belakang, tanpa tampilannya. Android dapat mengakhirinya segera setelah handler kembali, jadi simpan perubahan handler di berkas, misalnya di bawah `core.AppDirs(id).Data`. Penekanan bisa tiba terlambat jika pengguna membatasi pemakaian baterai aplikasi, dan setelah dihentikan paksa tombol tidak berfungsi sampai aplikasi dibuka.

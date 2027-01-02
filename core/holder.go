@@ -50,12 +50,15 @@ func (p holderPlace) mount(t *Tree, region *node, _ *Scope) {
 	}
 	region.ownExtra().place = h
 	h.places = append(h.places, region)
+	t.placedCount++
 	h.show()
 }
 
 // unplace forgets place n, which goes, before its children go with it.
 func (h *Holder) unplace(n *node) {
+	before := len(h.places)
 	h.places = slices.DeleteFunc(h.places, func(p *node) bool { return p == n })
+	h.t.placedCount -= before - len(h.places)
 	if h.root != nil && h.root.parent == n {
 		h.show()
 	}

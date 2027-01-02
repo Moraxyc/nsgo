@@ -328,7 +328,7 @@ func (s *surface) pickMedia(r driver.MediaRequest, id uint32) {
 	}
 	config := objc.ID(apple.Class("PHPickerConfiguration")).Send(selAlloc).Send(sel("init"))
 	defer config.Send(selRelease)
-	config.Send(sel("setSelectionLimit:"), max(r.Limit, 1))
+	config.Send(sel("setSelectionLimit:"), r.Limit) // 0 is no limit here too
 	filterClass := objc.ID(apple.Class("PHPickerFilter"))
 	switch r.Kind {
 	case driver.MediaImages:
@@ -363,13 +363,8 @@ func (s *surface) pickMedia(r driver.MediaRequest, id uint32) {
 // representation into a batch directory under os.TempDir() so the files remain
 // readable after the completion handler returns.
 func (s *surface) pickedMedia(req pickRequest, results objc.ID) {
-	limit := max(req.media.Limit, 1)
 	var providers []objc.ID
-	apple.ForEach(results, func(res objc.ID) {
-		if len(providers) < limit {
-			providers = append(providers, res.Send(sel("itemProvider")))
-		}
-	})
+	apple.ForEach(results, func(res objc.ID) { providers = append(providers, res.Send(sel("itemProvider"))) })
 	if len(providers) == 0 {
 		s.engine.Dispatch(driver.Event{Kind: driver.EventFiles, Count: req.id})
 		return
@@ -463,10 +458,11 @@ var (
 
 // documentRequest is a pick or a save a document picker answers.
 type documentRequest struct {
-	id    uint32
-	limit int
-	// folders says the pick is of folders.
+	id uint32
+	// folders says the pick is of folders, and limit how many at most (0:
+	// no limit).
 	folders bool
+	limit   int
 	// persist says a folder pick creates a security-scoped bookmark token.
 	persist bool
 	// staged is the directory of the file a save exports, removed once
@@ -494,13 +490,11 @@ func (s *surface) presentDocuments(picker objc.ID, req documentRequest) {
 				os.RemoveAll(req.staged)
 				ev.Finished = urls != 0 && objc.Send[int](urls, sel("count")) > 0
 			} else if urls != 0 && req.folders {
-				ev.Data = pickedFolders(urls, req.limit, req.persist)
+				ev.Data, ev.Index = pickedFolders(urls, req.limit, req.persist), objc.Send[int](urls, sel("count"))
 			} else if urls != 0 {
 				var files []driver.File
 				apple.ForEach(urls, func(u objc.ID) {
-					if len(files) < max(req.limit, 1) {
-						files = append(files, driver.File{Path: apple.GoString(u.Send(sel("path"))), Temporary: true})
-					}
+					files = append(files, driver.File{Path: apple.GoString(u.Send(sel("path"))), Temporary: true})
 				})
 				ev.Data = files
 			}
@@ -527,9 +521,9 @@ func (s *surface) presentDocuments(picker objc.ID, req documentRequest) {
 func (s *surface) pickFiles(r driver.FilesRequest, id uint32) {
 	picker := objc.ID(apple.Class("UIDocumentPickerViewController")).Send(selAlloc).
 		Send(sel("initForOpeningContentTypes:asCopy:"), apple.ContentTypes(r, false), true)
-	picker.Send(sel("setAllowsMultipleSelection:"), r.Limit > 1)
+	picker.Send(sel("setAllowsMultipleSelection:"), driver.PicksSeveral(r.Limit))
 	setDocumentStart(picker, r.Start)
-	s.presentDocuments(picker, documentRequest{id: id, limit: r.Limit})
+	s.presentDocuments(picker, documentRequest{id: id})
 }
 
 // pickDirectories presents UIDocumentPickerViewController for folders,
@@ -540,7 +534,7 @@ func (s *surface) pickDirectories(r driver.DirectoriesRequest, id uint32) {
 	types := objc.ID(apple.Class("NSArray")).Send(sel("arrayWithObject:"), folder)
 	picker := objc.ID(apple.Class("UIDocumentPickerViewController")).Send(selAlloc).
 		Send(sel("initForOpeningContentTypes:asCopy:"), types, false)
-	picker.Send(sel("setAllowsMultipleSelection:"), r.Limit > 1)
+	picker.Send(sel("setAllowsMultipleSelection:"), driver.PicksSeveral(r.Limit))
 	setDocumentStart(picker, r.Start)
 	s.presentDocuments(picker, documentRequest{id: id, limit: r.Limit, folders: true, persist: r.Persist})
 }
@@ -559,7 +553,8 @@ func setDocumentStart(picker objc.ID, start string) {
 	}
 }
 
-// pickedFolders are the folders a document picker opened, at most limit.
+// pickedFolders are the folders a document picker opened, at most limit
+// (0: no limit).
 // Each stays in its security scope while the app runs, so the app reads
 // it by its path, as on the desktops. When persist is true, each folder
 // also carries a security-scoped bookmark token for OpenDirectory and is
@@ -567,7 +562,7 @@ func setDocumentStart(picker objc.ID, start string) {
 func pickedFolders(urls objc.ID, limit int, persist bool) []driver.Directory {
 	var dirs []driver.Directory
 	apple.ForEach(urls, func(u objc.ID) {
-		if len(dirs) < max(limit, 1) {
+		if limit == 0 || len(dirs) < limit {
 			scoped := objc.Send[bool](u, sel("startAccessingSecurityScopedResource"))
 			d := driver.Directory{Name: apple.GoString(u.Send(sel("lastPathComponent"))), Path: apple.GoString(u.Send(sel("path")))}
 			if persist {

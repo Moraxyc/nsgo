@@ -1544,7 +1544,7 @@ func (w *capWalker) envBoolGuard(method string, wantTrue bool) guardCond {
 	case "CanDockPanels", "CanExcludeWindowsFromCapture", "CanFullScreen",
 		"CanLookUp", "CanMakeWindowsTransparent", "CanPlaceWindows", "CanQuickLook",
 		"CanReadIdleTime", "CanSetAppIcon", "CanSetWindowLevel", "CanSetWindowWorkspaces",
-		"CanSkipTaskbar", "CanStartDrag", "CanWatchPointer":
+		"CanSkipTaskbar", "CanStartDrag", "CanWatchIdle", "CanWatchPointer":
 		guards = append(guards, "desktop."+method)
 	}
 	return guardCond{guards: guards}

@@ -351,6 +351,7 @@ func (w *window) overClient() bool {
 func (w *window) mouseLeft() {
 	w.tracking = false
 	w.pointerIn = false
+	w.leaveCustomCursor()
 	w.hoverViews()
 	if wh := webViews.Load(); wh != nil {
 		wh.mouseLeft(w)
@@ -432,26 +433,20 @@ func (w *window) viewCursor() bool {
 	screenToClient.Call(w.hwnd, uintptr(unsafe.Pointer(&at)))
 	c, custom, ok := w.cursorAt(w.point(at.X, at.Y))
 	if !ok {
-		if w.customCursors != nil {
-			w.customCursors.active = 0
-		}
+		w.leaveCustomCursor()
 		return false
 	}
 	if custom != nil {
-		if getCursor, ok := winCustomCursor.Get(); ok {
-			if h := getCursor(w, custom); h != 0 {
-				if w.customCursors != nil {
-					w.customCursors.active = h
-				}
+		if load, ok := winCustomCursor.Get(); ok {
+			if h := load(w, custom); h != 0 {
+				w.shownCustomCursor = h
 				setCursor.Call(h)
 				return true
 			}
 		}
 		c = custom.EffectiveFallback(c)
 	}
-	if w.customCursors != nil {
-		w.customCursors.active = 0
-	}
+	w.leaveCustomCursor()
 	if c == driver.CursorAuto {
 		return false
 	}
@@ -523,6 +518,7 @@ func (w *window) onBarThumb(root *view, p driver.Point) bool {
 // refreshCursor shows the cursor under a still pointer again, as WM_SETCURSOR would, once a batch changed what is under it; not while a button is held, as a drag keeps its cursor.
 func (w *window) refreshCursor() {
 	if w.barDrag != nil {
+		w.leaveCustomCursor()
 		arrow, _, _ := loadCursorW.Call(0, idcArrow)
 		setCursor.Call(arrow)
 		return
@@ -530,10 +526,20 @@ func (w *window) refreshCursor() {
 	if !w.pointerIn || hover.Pressed(uint32(w.held), mouseButtons) != driver.MouseButtonNone {
 		return
 	}
-	if w.fullscreenVideo != nil || !w.hostedCursor() && !w.fieldCursor() && !w.viewCursor() {
+	if w.fullscreenVideo != nil || !w.contentCursor() {
+		w.leaveCustomCursor()
 		arrow, _, _ := loadCursorW.Call(0, idcArrow)
 		setCursor.Call(arrow)
 	}
+}
+
+// contentCursor shows the cursor of what is under the pointer in the client area: a hosted web view's, a field's or the views'. It reports whether one names a cursor.
+func (w *window) contentCursor() bool {
+	if w.hostedCursor() || w.fieldCursor() {
+		w.leaveCustomCursor()
+		return true
+	}
+	return w.viewCursor()
 }
 
 // systemCursor loads and keeps the Windows cursor of c; 0 hides the

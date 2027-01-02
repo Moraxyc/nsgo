@@ -808,3 +808,53 @@ func TestSidebarKeysPassASectionNeverOpened(t *testing.T) {
 		t.Errorf("down selected %q, want old", got)
 	}
 }
+
+// TestSidebarLabel names the sidebar group for assistive technology and updates in place with LabelFunc without losing focus.
+func TestSidebarLabel(t *testing.T) {
+	t.Run("static", func(t *testing.T) {
+		app, _ := start(t, desktopEnv, func(cx *core.Scope) core.Node {
+			selected := core.NewSignal(cx, "a")
+			return core.View{Style: core.Style{Height: core.Pt(300)}, Children: []core.Node{
+				Sidebar{
+					TestID:   "sidebar",
+					Label:    "Navigation",
+					Selected: selected.Get,
+					OnSelect: selected.Set,
+					Sections: []SidebarSection{{Items: []SidebarItem{{ID: "a", Text: "Alpha"}}}},
+				},
+			}}
+		})
+		group := app.Find("role:group Navigation")
+		if group.ID != app.Find("id:sidebar").Children[0].ID {
+			t.Fatalf("role:group Navigation resolved to %v, want sidebar group %v", group.ID, app.Find("id:sidebar").Children[0].ID)
+		}
+	})
+	t.Run("reactive", func(t *testing.T) {
+		var label *core.Signal[string]
+		app, _ := start(t, desktopEnv, func(cx *core.Scope) core.Node {
+			label = core.NewSignal(cx, "Folders")
+			selected := core.NewSignal(cx, "a")
+			return core.View{Style: core.Style{Height: core.Pt(300)}, Children: []core.Node{
+				Sidebar{
+					TestID:    "sidebar",
+					Label:     "Ignored",
+					LabelFunc: label.Get,
+					Selected:  selected.Get,
+					OnSelect:  selected.Set,
+					Sections:  []SidebarSection{{Items: []SidebarItem{{ID: "a", Text: "Alpha"}}}},
+				},
+			}}
+		})
+		before := app.Find("role:group Folders")
+		app.Key("tab")
+		if !app.Find("id:sidebar").Children[0].Focused {
+			t.Fatal("tab did not focus the sidebar group")
+		}
+		app.Post(func() { label.Set("Dossiers") })
+		app.Settle()
+		after := app.Find("role:group Dossiers")
+		if after.ID != before.ID || !after.Focused {
+			t.Fatalf("LabelFunc update remounted or lost focus: id=%v->%v focused=%v", before.ID, after.ID, after.Focused)
+		}
+	})
+}

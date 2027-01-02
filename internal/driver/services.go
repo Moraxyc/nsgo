@@ -61,6 +61,9 @@ var UpdateDownload func(context.Context, Update, string, func(UpdateDownloadProg
 // ErrUpdateGone is what UpdateDownload fails with once every source of the package answered 404 or 410, as when a later release replaced it.
 var ErrUpdateGone = errors.New("updater: the update's package is gone from every source")
 
+// PackagedIcon, which the desktop backends set, reads the icon that the running app was packaged with, as a PNG of at least 128 pixels where the package has one, for the update window. It returns nil for an app without one. It may take a while, and never runs on the main thread.
+var PackagedIcon func() []byte
+
 // UpdateGet is one GET of an update manifest or package through the app's own HTTP client (updater/updatehttp): it sends header, follows no redirect, writes the body of a 200 or 206 answer to body while reporting progress, and returns the status and headers, a redirect's Location among them.
 type UpdateGet func(ctx context.Context, url string, header map[string][]string, body io.Writer, progress func(loaded, total int64)) (status int, respHeader map[string][]string, err error)
 
@@ -479,8 +482,8 @@ type WindowFrame struct {
 	X, Y          Points
 	Move          bool
 	Width, Height Points
-	// Animated eases frames of visible panels on macOS and Windows, unless
-	// reduced motion is on. Other macOS windows use AppKit's resize animation.
+	// Animated eases frames of visible desktop panels, unless reduced motion is
+	// on; a Wayland toplevel eases its size alone. Other macOS windows use AppKit's resize animation.
 	Animated bool
 }
 

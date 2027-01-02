@@ -467,6 +467,18 @@ func (p *Player) repeat(g *driver.CanvasGradient, x1, y1, x2, y2 float64) (float
 	return x1 - float64(n)*dx, y1 - float64(n)*dy, x2 + float64(n)*dx, y2 + float64(n)*dy, stops
 }
 
+// blank draws an image that has not loaded as a transparent one: the operators that clear the canvas around what is drawn clear all of it within the clip. Skipped instead, destination-in would leave the unmasked drawing below it to show until the image loads.
+func (p *Player) blank() {
+	if !p.st.composite.Unbounded() {
+		return
+	}
+	side := p.Size * p.Ratio
+	p.Ctx.Call("save")
+	p.Ctx.Call("setTransform", 1, 0, 0, 1, 0, 0)
+	p.Ctx.Call("clearRect", 0, 0, side, side)
+	p.Ctx.Call("restore")
+}
+
 // image draws op's image once it has loaded.
 func (p *Player) image(op *driver.DrawOp) {
 	imgSrc := p.Drawing.Image(op)
@@ -478,6 +490,7 @@ func (p *Player) image(op *driver.DrawOp) {
 	tinted := op.Tinted() && op.Color != 0xffffffff
 	img, density, ok := p.Image(effSrc, tinted)
 	if !ok {
+		p.blank()
 		return
 	}
 	f := func(x float32) float64 { return float64(x) }

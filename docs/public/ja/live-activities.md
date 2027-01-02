@@ -39,7 +39,7 @@ a.End(nil, widget.DismissAt(time.Now().Add(2*time.Hour)))
 
 ## 表示されるもの
 
-どちらのプラットフォームも、タイトル、本文、状態かタイマー、進捗、最大 3 つのアクション、色合いを表示します。iOS では `widget` のビューでロック画面と Dynamic Island の各部分を置き換えられます。
+どちらのプラットフォームも、タイトル、本文、状態かタイマー、進捗、最大 3 つのアクション、色合いを表示します。Android は `Symbol` の代わりにアプリのアイコンを表示し、アクションにはアイコンを付けません。iOS では `widget` のビューでロック画面と Dynamic Island の各部分を置き換えられます。
 
 ```go
 widget.ActivityContent{

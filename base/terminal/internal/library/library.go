@@ -3,20 +3,25 @@
 // Package library finds libghostty-vt for the terminal: the file
 // $NSGO_GHOSTTY_VT names, the one the nsgo tool put into the app, or on
 // desktops the build for the platform the package embeds, written once
-// into the user's cache. Android's package places its build beside libnsgo.so.
+// into the user's cache, or else the one nsgo fetched. Android's package places its build beside libnsgo.so.
 // On Linux terminal.Load falls back to the system libghostty-vt.so.1 when
 // Find fails; Find itself never returns that bare SONAME.
 //
-// The builds in lib/ come from Ghostty's sources at the commit the terminal binds, built by `go run ./tools/libghostty`. The nsgo tool signs them into iOS and tvOS apps as GhosttyVT.framework and into macOS apps' Frameworks, stages it beside Windows and Linux executables, and supplies an iOS or tvOS host's companion GhosttyVT.xcframework.
+// The nsgo tool takes a build from lib/, or fetches the one internal/prebuilt pins and, for a build that embeds it, overlays it there. The embedding patterns also match a .gitkeep, so that the plain go command compiles this package without the library.
+//
+// The builds come from Ghostty's sources at the commit the terminal binds, built by `go run ./tools/libghostty`. The nsgo tool signs them into iOS and tvOS apps as GhosttyVT.framework and into macOS apps' Frameworks, stages it beside Windows and Linux executables, and supplies an iOS or tvOS host's companion GhosttyVT.xcframework.
 package library
 
 import (
 	"encoding/hex"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
 
+	"github.com/nsgo-dev/nsgo/internal/prebuilt"
 	"github.com/nsgo-dev/nsgo/internal/sysdigest"
 )
 
@@ -27,7 +32,10 @@ import (
 //     Frameworks, or beside the executable;
 //   - on desktops, the build this package embeds for the platform,
 //     written once into the user's cache
-//     (<cache>/nsgo/libghostty-vt/<sha256>/).
+//     (<cache>/nsgo/libghostty-vt/<sha256>/);
+//   - there, when the build embeds none, as one by the plain go command may
+//     not, the pinned file in $NSGO_DOWNLOADS_DIR or <cache>/nsgo/downloads,
+//     if its SHA-256 matches.
 //
 // On Linux, when this fails, terminal.Load falls back to the system
 // libghostty-vt.so.1; Find itself never returns that bare SONAME.
@@ -50,29 +58,70 @@ func find(exe string) (string, error) {
 			return path, nil
 		}
 	}
-	if embedded == nil {
-		if runtime.GOOS == "ios" {
-			return "", fmt.Errorf("terminal: the app has no GhosttyVT.framework: build it with the nsgo tool")
-		}
-		if name != "" {
-			return "", fmt.Errorf("terminal: the app has no %s beside its executable: build it with the nsgo tool", name)
-		}
+	if f, err := embedded.Open("lib/" + platform + "/" + name); err == nil {
+		defer f.Close()
+		return extract(f)
+	}
+	if prefetched {
+		return findPrefetched()
+	}
+	if runtime.GOOS == "ios" {
+		return "", fmt.Errorf("terminal: the app has no GhosttyVT.framework: build it with the nsgo tool")
+	}
+	if name != "" {
+		return "", fmt.Errorf("terminal: the app has no %s beside its executable: build it with the nsgo tool", name)
+	}
+	return "", fmt.Errorf("terminal: libghostty-vt has no build for %s/%s", runtime.GOOS, runtime.GOARCH)
+}
+
+// platform is the build's directory in lib/ and its key in the manifest.
+const platform = runtime.GOOS + "-" + runtime.GOARCH
+
+// findPrefetched returns the pinned build in the folder nsgo fetches into. Its bytes are checked each time, as anything may have written there.
+func findPrefetched() (string, error) {
+	pin, ok, err := prebuilt.Find(prebuilt.Ghostty, platform)
+	if err != nil {
+		return "", err
+	}
+	if !ok {
 		return "", fmt.Errorf("terminal: libghostty-vt has no build for %s/%s", runtime.GOOS, runtime.GOARCH)
 	}
-	return extract()
+	dir, err := prebuilt.Dir()
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, pin.Name)
+	f, err := os.Open(path)
+	if err != nil {
+		return "", fmt.Errorf("terminal: this build carries no libghostty-vt, and there is none at %s: build with the nsgo tool, or run nsgo fetch -download", path)
+	}
+	defer f.Close()
+	h := sysdigest.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", fmt.Errorf("terminal: reading libghostty-vt: %w", err)
+	}
+	if hex.EncodeToString(h.Sum(nil)) != pin.SHA256 {
+		return "", fmt.Errorf("terminal: %s does not have the SHA-256 NSGo pins: delete it and run nsgo fetch -download", path)
+	}
+	return path, nil
 }
 
 // extract writes the embedded build into the user's cache, through a
 // temporary file beside it so that no process loads a partial one, and
 // returns its path.
-func extract() (string, error) {
+func extract(embedded fs.File) (string, error) {
 	cache, err := os.UserCacheDir()
 	if err != nil {
 		return "", err
 	}
-	sum := sysdigest.Sum256(embedded)
-	path := filepath.Join(cache, "nsgo", "libghostty-vt", hex.EncodeToString(sum[:8]), name)
-	if fi, err := os.Stat(path); err == nil && fi.Size() == int64(len(embedded)) {
+	// The library is read in pieces, as embed.FS's ReadFile copies it whole.
+	h := sysdigest.New()
+	size, err := io.Copy(h, embedded)
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(cache, "nsgo", "libghostty-vt", hex.EncodeToString(h.Sum(nil)[:8]), name)
+	if fi, err := os.Stat(path); err == nil && fi.Size() == size {
 		return path, nil
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -83,7 +132,10 @@ func extract() (string, error) {
 		return "", err
 	}
 	defer os.Remove(tmp.Name())
-	_, err = tmp.Write(embedded)
+	_, err = embedded.(io.Seeker).Seek(0, io.SeekStart)
+	if err == nil {
+		_, err = io.Copy(tmp, embedded)
+	}
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}

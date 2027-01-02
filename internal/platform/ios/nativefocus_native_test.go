@@ -38,7 +38,7 @@ func (b *focusBox) Focus(d driver.NativeFocusDirection) bool {
 // hand it to the fields beside it, and Ref.Blur takes it from the
 // component's field.
 func TestNativeComponentTakesTheFocus(t *testing.T) {
-	if onTV() {
+	if OnTVForTest() {
 		t.Skip("the focus engine moves an Apple TV's focus")
 	}
 	var box *focusBox

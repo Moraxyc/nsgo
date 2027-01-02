@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -53,6 +54,10 @@ func TestWindowsInstallerNative(t *testing.T) {
 	}
 	m := Manifest{ID: meta.ID, Name: meta.Name, Exe: meta.Exe}
 	installed := filepath.Join(root, "installed 日本語  two & ! % space")
+	moved := filepath.Join(root, "moved")
+	// The setups take the Start menu and the desktop from USERPROFILE, so the user's own stay untouched. Neither folder exists here at first (#7764).
+	profile := filepath.Join(root, "profile")
+	environment := append(os.Environ(), "USERPROFILE="+profile)
 	uninstallKey := m.UninstallKey()
 	prog := func(suffix string) string {
 		sum := sha256.Sum256([]byte(meta.ID + suffix))
@@ -89,8 +94,12 @@ func TestWindowsInstallerNative(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		// Best effort only for our isolated registration namespace and install root.
-		if _, err := os.Stat(filepath.Join(installed, "Uninstall.exe")); err == nil {
-			_ = exec.Command(filepath.Join(installed, "Uninstall.exe"), "/S").Run()
+		for _, dir := range []string{moved, installed} {
+			if _, err := os.Stat(filepath.Join(dir, "Uninstall.exe")); err == nil {
+				command := exec.Command(filepath.Join(dir, "Uninstall.exe"), "/S")
+				command.Env = environment
+				_ = command.Run()
+			}
 		}
 		for _, key := range keys {
 			_ = deleteTree(key)
@@ -120,14 +129,16 @@ func TestWindowsInstallerNative(t *testing.T) {
 			time.Sleep(100 * time.Millisecond)
 		}
 	}
-	install := func(version string, override bool) {
+	// install runs a version's setup, which updates in place unless dir names a folder.
+	install := func(version, dir string, switches ...string) {
 		t.Helper()
 		setup := filepath.Join(root, "setup-"+version+".exe")
 		command := exec.CommandContext(t.Context(), setup)
-		line := `"` + setup + `" /S`
-		if override {
-			line += " /D=" + installed
+		line := strings.Join(append([]string{`"` + setup + `" /S`}, switches...), " ")
+		if dir != "" {
+			line += " /D=" + dir
 		}
+		command.Env = environment
 		command.SysProcAttr = &syscall.SysProcAttr{CmdLine: line}
 		out, err := command.CombinedOutput()
 		if err != nil {
@@ -140,7 +151,10 @@ func TestWindowsInstallerNative(t *testing.T) {
 	must(writeString(`Software\Classes\.`+meta.Extension, "", "Other.App"))
 	must(writeString(`Software\Classes\.`+meta.Extension+`\OpenWithProgids`, "Other.App", ""))
 	must(writeString(`Software\Classes\.`+meta.OldExtension, "", "Other.Old"))
-	install("v1", true)
+	install("v1", installed, "/WINGET=Example.NSGoSetup")
+	if got := readString(uninstallKey, "DisplayName"); got != meta.Name {
+		t.Fatalf("native-meta.json's name is %q, but the setup shows %q: give the app's display name, appName in locales/en.yaml", meta.Name, got)
+	}
 	if got := readString(uninstallKey, "InstallLocation"); got != installed {
 		t.Fatalf("custom directory changed: %q", got)
 	}
@@ -150,9 +164,7 @@ func TestWindowsInstallerNative(t *testing.T) {
 	if readString(`Software\Classes\.`+meta.Extension, "") != "Other.App" {
 		t.Fatal("installer changed default handler")
 	}
-	start, err := shellFolder(2)
-	must(err)
-	shortcutFile := filepath.Join(start, meta.Name+".lnk")
+	shortcutFile := filepath.Join(profile, `AppData\Roaming\Microsoft\Windows\Start Menu\Programs`, meta.Name+".lnk")
 	if _, err = os.Stat(shortcutFile); err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +201,7 @@ func TestWindowsInstallerNative(t *testing.T) {
 	defer app.Process.Kill()
 	exited := make(chan error, 1)
 	go func() { exited <- app.Wait() }()
-	install("v2", false)
+	install("v2", "")
 	select {
 	case <-exited:
 	case <-time.After(5 * time.Second):
@@ -202,6 +214,9 @@ func TestWindowsInstallerNative(t *testing.T) {
 	}
 	if readString(uninstallKey, "InstallLocation") != installed {
 		t.Fatal("upgrade moved custom install")
+	}
+	if got := readString(uninstallKey, wingetPackageValue); got != "Example.NSGoSetup" {
+		t.Fatalf("an update of winget's installation records winget package %q", got)
 	}
 	if exists(`Software\Classes\` + meta.OldScheme) {
 		t.Fatal("upgrade kept dropped scheme")
@@ -220,18 +235,18 @@ func TestWindowsInstallerNative(t *testing.T) {
 	foreign()
 	temporary := filepath.Join(root, "uninstall-temp")
 	must(os.MkdirAll(temporary, 0700))
-	uninstall := func() {
+	uninstall := func(dir string) {
 		t.Helper()
-		command := exec.CommandContext(t.Context(), filepath.Join(installed, "Uninstall.exe"), "/S")
-		command.Env = append(os.Environ(), "TMP="+temporary, "TEMP="+temporary)
+		command := exec.CommandContext(t.Context(), filepath.Join(dir, "Uninstall.exe"), "/S")
+		command.Env = append(slices.Clone(environment), "TMP="+temporary, "TEMP="+temporary)
 		out, err := command.CombinedOutput()
 		if err != nil {
 			t.Fatalf("uninstall: %v %s", err, out)
 		}
-		wait("installed uninstaller cleanup", func() bool { _, err := os.Stat(filepath.Join(installed, "Uninstall.exe")); return os.IsNotExist(err) })
+		wait("installed uninstaller cleanup", func() bool { _, err := os.Stat(filepath.Join(dir, "Uninstall.exe")); return os.IsNotExist(err) })
 		wait("temporary uninstaller cleanup", func() bool { entries, err := os.ReadDir(temporary); return err == nil && len(entries) == 0 })
 	}
-	uninstall()
+	uninstall(installed)
 	foreign()
 	if exists(uninstallKey) || exists(`Software\Classes\`+document) || exists(`Software\Classes\`+meta.Scheme) {
 		t.Fatal("uninstall kept owned registry entries")
@@ -242,30 +257,133 @@ func TestWindowsInstallerNative(t *testing.T) {
 	if _, err = os.Stat(shortcutFile); !os.IsNotExist(err) {
 		t.Fatal("uninstall kept shortcut")
 	}
-	pathAfter, kind, err := readValue("Environment", "Path")
-	if pathErr == nil {
+	pathRestored := func() {
+		t.Helper()
+		if pathErr != nil {
+			return
+		}
+		path, kind, err := readValue("Environment", "Path")
 		must(err)
-		if kind != originalKind || !bytes.Equal(pathAfter, originalPath) {
-			t.Fatalf("PATH restoration differs: before=%d bytes after=%d bytes", len(originalPath), len(pathAfter))
+		if kind != originalKind || !bytes.Equal(path, originalPath) {
+			t.Fatalf("PATH restoration differs: before=%d bytes after=%d bytes", len(originalPath), len(path))
 		}
 	}
+	pathRestored()
 	// A preexisting PATH entry belongs to the user, even across upgrades.
 	_, err = updatePath(installed, false)
 	must(err)
 	preseed, preseedKind, err := readValue("Environment", "Path")
 	must(err)
-	install("v2", true)
+	install("v2", installed)
 	if readString(uninstallKey, pathOwnedValue) != "" {
 		t.Fatal("installer claimed preexisting PATH")
 	}
-	uninstall()
+	if got := readString(uninstallKey, wingetPackageValue); got != "" {
+		t.Fatalf("a setup the user ran records winget package %q", got)
+	}
+	// The user may have lost both folders since.
+	must(os.RemoveAll(profile))
+	uninstall(installed)
+	if exists(uninstallKey) {
+		t.Fatal("uninstall without a Start menu or desktop folder kept its registry entry")
+	}
+	if _, err := os.Stat(profile); !os.IsNotExist(err) {
+		t.Fatalf("uninstall created the folders it found missing: %v", err)
+	}
 	after, afterKind, err := readValue("Environment", "Path")
 	must(err)
 	if afterKind != preseedKind || !bytes.Equal(after, preseed) {
 		t.Fatal("uninstaller removed preexisting PATH entry")
 	}
 	restorePath()
-	t.Log("native install, shell delivery, upgrade, process shutdown, guarded registrations, PATH ownership, shortcuts and safe uninstall passed")
+	// winget knows nothing of a copy the user's setup puts in another folder.
+	install("v1", installed, "/WINGET=Example.NSGoSetup")
+	if got := readString(uninstallKey, wingetPackageValue); got != "Example.NSGoSetup" {
+		t.Fatalf("winget's installation records winget package %q", got)
+	}
+	install("v2", moved)
+	if got := readString(uninstallKey, "InstallLocation"); got != moved {
+		t.Fatalf("the setup for another folder installed to %q", got)
+	}
+	if got := readString(uninstallKey, wingetPackageValue); got != "" {
+		t.Fatalf("a setup the user ran for another folder records winget package %q", got)
+	}
+	uninstall(moved)
+	uninstall(installed) // the copy left behind, whose uninstaller removes its files alone
+	if exists(uninstallKey) {
+		t.Fatal("uninstall kept its registry entry")
+	}
+	pathRestored()
+	t.Log("native install, shell delivery, upgrade, process shutdown, guarded registrations, PATH ownership, winget's record, shortcuts in missing folders and safe uninstall passed")
+}
+
+// A profile may have lost its Start menu or desktop folder: installing creates the one a shortcut goes in, and uninstalling finds no shortcut in a missing one (#7764). A process takes both from the USERPROFILE it starts with, so a child runs with one that has neither.
+func TestShortcutsWithoutShellFolders(t *testing.T) {
+	m := Manifest{ID: "dev.nsgo.test.shortcuts", Name: "NSGo Shortcut Fixture", Exe: "missing.exe"}
+	if dir := os.Getenv("NSGO_TEST_SHORTCUTS"); dir != "" {
+		profile := os.Getenv("USERPROFILE")
+		lost := func(when string) {
+			t.Helper()
+			if _, err := os.Stat(profile); !os.IsNotExist(err) {
+				t.Fatalf("%s, the profile's folder: %v", when, err)
+			}
+		}
+		lost("before installing")
+		run := func(desktop, remove bool) {
+			t.Helper()
+			if err := withCOM(func() error { return shortcuts(m, dir, desktop, remove) }); err != nil {
+				t.Fatal(err)
+			}
+		}
+		links := func() (found []string) {
+			for _, id := range []uintptr{2, 0x10} {
+				folder, err := shellFolder(id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if relative, err := filepath.Rel(profile, folder); err != nil || !filepath.IsLocal(relative) {
+					t.Skipf("this user's folder %s does not follow USERPROFILE", folder)
+				}
+				if _, err := os.Stat(filepath.Join(folder, m.Name+".lnk")); err == nil {
+					found = append(found, filepath.Base(folder))
+				}
+			}
+			return found
+		}
+		links() // skips before writing anything where the folders are elsewhere
+		run(false, false)
+		if got := links(); !slices.Equal(got, []string{"Programs"}) {
+			t.Fatalf("installing wrote shortcuts in %v", got)
+		}
+		run(true, false)
+		if got := links(); !slices.Equal(got, []string{"Programs", "Desktop"}) {
+			t.Fatalf("installing with a desktop shortcut wrote them in %v", got)
+		}
+		run(false, true)
+		if got := links(); len(got) != 0 {
+			t.Fatalf("uninstalling left shortcuts in %v", got)
+		}
+		if err := os.RemoveAll(profile); err != nil {
+			t.Fatal(err)
+		}
+		run(false, true)
+		lost("after uninstalling")
+		return
+	}
+	root := t.TempDir()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := exec.CommandContext(t.Context(), self, "-test.run=^TestShortcutsWithoutShellFolders$", "-test.v")
+	child.Env = append(os.Environ(), "NSGO_TEST_SHORTCUTS="+filepath.Join(root, "app"), "USERPROFILE="+filepath.Join(root, "profile"))
+	out, err := child.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if bytes.Contains(out, []byte("--- SKIP")) {
+		t.Skipf("%s", out)
+	}
 }
 
 func nativeShellOpen(t *testing.T, file, class string) {
@@ -377,6 +495,29 @@ func TestUninstallerCleanup(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestUninstallerCleanupPausesWithoutPing waits between the cleanup's tries where ping fails at once, which this binary does under that name for ping's arguments.
+func TestUninstallerCleanupPausesWithoutPing(t *testing.T) {
+	program, err := os.ReadFile(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "ping.exe"), program, 0700); err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command("cmd.exe")
+	command.Dir = dir
+	command.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000, CmdLine: `cmd.exe /D /V:OFF /C for /L %n in (1,1,3) do @` + uninstallCleanupPause}
+	start := time.Now()
+	out, err := command.CombinedOutput()
+	if _, ended := errors.AsType[*exec.ExitError](err); err != nil && !ended {
+		t.Fatal(err)
+	}
+	if took := time.Since(start); took < 2*time.Second {
+		t.Fatalf("three pauses took %v\n%s", took, out)
 	}
 }
 

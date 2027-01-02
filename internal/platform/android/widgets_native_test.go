@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -99,6 +100,19 @@ func TestAndroidLauncherWidgetTimeline(t *testing.T) {
 			t.Fatal("launcher never bound the widget")
 		}
 		time.Sleep(100 * time.Millisecond)
+	}
+	// The runtime lists the widget once its provider hears of it.
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(100 * time.Millisecond) {
+		placed, err := widget.Placements(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.ContainsFunc(placed, func(p widget.Placement) bool { return p.Kind == "acceptance" && p.Configuration == nil }) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("Placements = %v, without the pinned widget", placed)
+		}
 	}
 	ack("red-visible")
 	green := entry(0x208040, "Timeline 29", "nsgo-widget://entry/green")

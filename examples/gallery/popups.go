@@ -59,7 +59,7 @@ func popoverPlayground(cx *core.Scope) core.Node {
 	align := core.NewSignal(cx, core.AlignCenter)
 	return Playground{Title: "Popover", Adapt: adaptTouch, Base: basePopoverForm(cx, placement, align), Stage: func() core.Node {
 		return ui.Popover{Trigger: ui.Button{Text: tr.OverlayShowThePopover(), Variant: ui.ButtonSecondary}, Placement: placement.Get(), Align: align.Get(),
-			Label: tr.OverlayPopover(),
+			PopupLabel: tr.OverlayPopover(),
 			Children: []core.Node{
 				core.Text{Content: tr.OverlayAPressOutsideEscapeOr(), Style: core.Style{FontSize: 13, Color: core.ColorTextMuted}},
 			}}

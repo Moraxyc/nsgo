@@ -1,13 +1,20 @@
 // Command libghostty builds libghostty-vt, Ghostty's terminal emulator as a library, for every target base/terminal runs on, desktops, iOS, tvOS and the browser, from Ghostty's sources at the commit it binds, and writes the themes that Ghostty ships. Run it on a Mac with Xcode, from the repository's root:
 //
 //	go run ./tools/libghostty
+//	go run ./tools/libghostty -publish
 //
 // It clones Ghostty into the user's cache, downloads the Zig its
 // build.zig.zon asks for from ziglang.org and checks it against the
 // index's SHA-256, and writes the libraries into
-// base/terminal/internal/library/lib/<goos>-<goarch>/, which are
-// committed, and base/terminal/ghostty_themes.go. With -themes it writes
-// the themes alone, which needs no Zig.
+// base/terminal/internal/library/lib/<goos>-<goarch>/, which Git ignores
+// and the nsgo tool takes before the pinned ones, to test them, and
+// base/terminal/ghostty_themes.go. With -themes it writes the themes
+// alone, which needs no Zig.
+//
+// With -publish it builds nothing: it publishes the libraries of every
+// target found there as a GitHub prerelease, whose files never change, and
+// pins them in internal/prebuilt/ghostty.txt for the pull request to commit.
+// That needs the gh command logged in with the right to write releases.
 package main
 
 import (
@@ -30,6 +37,8 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+
+	"github.com/nsgo-dev/nsgo/tools/internal/prebuiltrelease"
 )
 
 // commit is the commit of Ghostty base/terminal binds; change it with the
@@ -73,6 +82,7 @@ func main() {
 	log.SetFlags(0)
 	src := flag.String("src", "", "a checkout of Ghostty at the commit (cloned into the user's cache when empty)")
 	themes := flag.Bool("themes", false, "only write the themes")
+	publish := flag.Bool("publish", false, "publish and pin the libraries built before, building none")
 	targetNames := flag.String("target", "all", "comma-separated library targets (goos-goarch), or all")
 	flag.Parse()
 	if _, err := os.Stat("base/terminal"); err != nil {
@@ -80,6 +90,12 @@ func main() {
 	}
 	if *themes {
 		writeThemes(*src)
+		return
+	}
+	if *publish {
+		if err := publishLibraries(".", prebuiltrelease.CLI{}); err != nil {
+			log.Fatal(err)
+		}
 		return
 	}
 	selected, err := selectTargets(*targetNames)

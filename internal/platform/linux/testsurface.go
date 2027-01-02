@@ -198,7 +198,7 @@ func (t *testSurface) MouseUp(at driver.Point, button driver.MouseButton, mods d
 	return nil
 }
 
-// BlurWindow implements testhost.BlurWindowSurface, releasing held keys and mouse buttons as window focus loss does.
+// BlurWindow implements testhost.BlurWindowSurface, releasing held keys and mouse buttons and hiding a HideOnBlur panel as window focus loss does.
 func (t *testSurface) BlurWindow() error {
 	t.onLoop(func() {
 		t.heldButtons = 0
@@ -207,6 +207,10 @@ func (t *testSurface) BlurWindow() error {
 		t.w.aux.Cancel()
 		t.w.releaseMouseButtons()
 		t.w.cancelPan()
+		// Whether or not the display server gave the panel the focus, as a test without a window manager never has it.
+		if t.w.opts.test != nil && t.w.kind == driver.SurfacePanel && t.w.hideOnBlur && !t.w.noActivate && t.w.visible {
+			t.w.hideBlurredPanel()
+		}
 	})
 	return nil
 }

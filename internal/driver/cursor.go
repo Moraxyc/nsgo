@@ -6,26 +6,35 @@ import (
 	"math"
 )
 
-// CustomCursorHiDPIScale is the minimum display pixel ratio at which a
-// CustomCursor selects its Image2x representation.
-const CustomCursorHiDPIScale float32 = 1.5
-
 // CustomCursor describes an image-based pointer cursor on desktops and the web.
-// Image is the 1x bitmap or vector asset; Image2x is an optional 2x HiDPI image
-// selected automatically when the display scale is at least 1.5. Hotspot is the
-// active point in logical points from the top-left corner, clamped to the
-// image's bounds. Fallback is the named cursor shown when the image is empty or
-// cannot be loaded, and the CSS fallback keyword on the web.
+// Image is the 1x bitmap or vector asset; Image2x and Image3x are optional HiDPI
+// images, and the display shows the one whose density is closest to its scale.
+//
+// An animated PNG (APNG), GIF or WebP plays its frames by their own delays, as
+// many times as the file says, while the pointer rests on the view in the active
+// app; the app changes no style and nothing lays out or redraws. Every density
+// of an animated cursor holds the same frames. Other images are still.
+//
+// Hotspot is the active point in logical points from the top-left corner,
+// clamped to the image's bounds. Fallback is the named cursor shown when the
+// image is empty or cannot be loaded, and the CSS fallback keyword on the web.
 type CustomCursor struct {
 	Image    ImageSource
 	Image2x  ImageSource
+	Image3x  ImageSource
 	Hotspot  Point
 	Fallback Cursor
 }
 
-// Empty reports whether c has neither a 1x nor a 2x cursor image.
+// CursorImages returns c's images, the one of density d at index d-1, for what
+// every density goes through.
+func CursorImages(c *CustomCursor) [3]*ImageSource {
+	return [3]*ImageSource{&c.Image, &c.Image2x, &c.Image3x}
+}
+
+// Empty reports whether c has no cursor image at any density.
 func (c *CustomCursor) Empty() bool {
-	return c == nil || (c.Image.Empty() && c.Image2x.Empty())
+	return c == nil || (c.Image.Empty() && c.Image2x.Empty() && c.Image3x.Empty())
 }
 
 // Equal reports whether c and o specify the same custom cursor.
@@ -37,7 +46,8 @@ func (c *CustomCursor) Equal(o *CustomCursor) bool {
 		return false
 	}
 	return c.Hotspot == o.Hotspot && c.Fallback == o.Fallback &&
-		cursorSourceEqual(c.Image, o.Image) && cursorSourceEqual(c.Image2x, o.Image2x)
+		cursorSourceEqual(c.Image, o.Image) && cursorSourceEqual(c.Image2x, o.Image2x) &&
+		cursorSourceEqual(c.Image3x, o.Image3x)
 }
 
 func cursorSourceEqual(a, b ImageSource) bool {
@@ -56,28 +66,29 @@ func (c *CustomCursor) Key() string {
 	if c == nil {
 		return ""
 	}
-	return fmt.Sprintf("1x:%s|2x:%s|hot:%g,%g|fb:%d",
-		c.Image.Key(), c.Image2x.Key(), c.Hotspot.X, c.Hotspot.Y, c.Fallback)
+	return fmt.Sprintf("1x:%s|2x:%s|3x:%s|hot:%g,%g|fb:%d",
+		c.Image.Key(), c.Image2x.Key(), c.Image3x.Key(), c.Hotspot.X, c.Hotspot.Y, c.Fallback)
 }
 
-// SelectSource picks the ImageSource to use for a display with pixel ratio scale,
-// returning the chosen source and whether it is the 2x HiDPI image.
-// When scale >= 1.5 and Image2x is non-empty, Image2x is chosen; otherwise Image
-// is chosen, falling back to Image2x if Image is empty.
-func (c *CustomCursor) SelectSource(scale float32) (src ImageSource, is2x bool) {
+// SelectSource picks the ImageSource to use for a display with pixel ratio scale
+// and returns its density, 1 to 3: the closest to scale of those c has, the
+// larger when two are as close, such as Image2x at 1.5. The density is 0 when c
+// has no image.
+func (c *CustomCursor) SelectSource(scale float32) (src ImageSource, density int) {
 	if c == nil {
-		return ImageSource{}, false
+		return ImageSource{}, 0
 	}
-	if scale >= CustomCursorHiDPIScale && !c.Image2x.Empty() {
-		return c.Image2x, true
+	var closest float32
+	for i, image := range CursorImages(c) {
+		if image.Empty() {
+			continue
+		}
+		off := max(scale-float32(i+1), float32(i+1)-scale)
+		if density == 0 || off <= closest {
+			src, density, closest = *image, i+1, off
+		}
 	}
-	if !c.Image.Empty() {
-		return c.Image, false
-	}
-	if !c.Image2x.Empty() {
-		return c.Image2x, true
-	}
-	return ImageSource{}, false
+	return src, density
 }
 
 // EffectiveFallback returns the named fallback cursor for c: c.Fallback when
@@ -90,17 +101,16 @@ func (c *CustomCursor) EffectiveFallback(named Cursor) Cursor {
 }
 
 // LogicalSize returns the cursor's logical size in points when it can be
-// determined from Image/Image2x metadata, Pixels, or a PNG header without
+// determined from the images' metadata, Pixels, or a PNG header without
 // decoding pixel data; zero when unknown.
 func (c *CustomCursor) LogicalSize() Size {
 	if c == nil {
 		return Size{}
 	}
-	if s := cursorSourceSize(c.Image, 1); s.Width > 0 && s.Height > 0 {
-		return s
-	}
-	if s := cursorSourceSize(c.Image2x, 2); s.Width > 0 && s.Height > 0 {
-		return s
+	for i, image := range CursorImages(c) {
+		if s := cursorSourceSize(*image, float32(i+1)); s.Width > 0 && s.Height > 0 {
+			return s
+		}
 	}
 	return Size{}
 }
@@ -163,7 +173,7 @@ func ClampHotspot(hotspot Point, size Size) Point {
 }
 
 // ClampHotspotPixels converts a logical-point hotspot to pixel coordinates for a
-// bitmap of pixW × pixH pixels at the given image density (1 for 1x, 2 for 2x),
+// bitmap of pixW × pixH pixels at the given image density (1 for 1x, 2 for 2x, 3 for 3x),
 // clamped strictly to [0, pixW-1] × [0, pixH-1].
 func ClampHotspotPixels(hotspot Point, pixW, pixH int, density float32) (int, int) {
 	if pixW <= 0 || pixH <= 0 {

@@ -68,7 +68,7 @@ ui.Dialog{
 
 ## Menus
 
-`ui.Menu` opens items from a button. `ui.ContextMenu` opens them on a right-click or long press. `ui.Popover`, `ui.HoverCard` and `ui.Tooltip` show other content beside a control.
+`ui.Menu` opens items from a button. `ui.ContextMenu` opens them on a right-click or long press. `ui.Popover`, `ui.HoverCard` and `ui.Tooltip` show other content beside a control. On `ui.Popover` and `base.Popover`, `Label`/`LabelFunc` name the trigger and `PopupLabel`/`PopupLabelFunc` name the popup dialog for screen readers.
 
 ```go
 ui.Menu{Trigger: ui.Button{Text: "Actions", Variant: ui.ButtonSecondary}, Children: []core.Node{
@@ -109,7 +109,7 @@ return base.SplitView{
 ## Tabs
 
 - `ui.Tabs` is a segmented control or tab list.
-- `ui.Sidebar` holds the sections of a desktop sidebar. `SidebarItem` supports compact two-line rows (`Subtitle`/`SubtitleFunc`, `SubtitleIcon` aligned under `Icon`, `Trailing`, `SubtitleTrailing` and `Dimmed`), and `SectionsFunc` keeps each item by its `ID` so reorders move rows in place without rebuilding them. `RowStyle` restyles the rows: put the chosen one's fill and text weight in its `Selected`, or in `AriaSelected` to keep them under the pointer when you also set `Hover`.
+- `ui.Sidebar` holds the sections of a desktop sidebar, named for screen readers with `Label`/`LabelFunc`. `SidebarItem` supports compact two-line rows (`Subtitle`/`SubtitleFunc`, `SubtitleIcon` aligned under `Icon`, `Trailing`, `SubtitleTrailing` and `Dimmed`), and `SectionsFunc` keeps each item by its `ID` so reorders move rows in place without rebuilding them. `RowStyle` restyles the rows: put the chosen one's fill and text weight in its `Selected`, or in `AriaSelected` to keep them under the pointer when you also set `Hover`.
 - `ui.TabShell` keeps top-level sections beside a tab bar. When every tab is a section with `SystemIcon` or `Icon`, it uses the system's bar on iOS and Android, and draws its own elsewhere. `BarHidden` hides it on detail pages.
   - Set `ShellTab.TestID` to name the tab or action button in the drawn bar (and the item's identifier on system bars) so tests can press and check selection by ID; use `ShellTab.SectionTestID` for the section's container view.
   - Set `ShellTab.OnPress` (with optional `Variant: ui.ShellTabAccent` and `Label`/`LabelFunc` for icon-only actions) to place an action button such as a compose `+` in the bar: pressing it runs the callback without changing `Selected`, and maps to an accessibility button rather than a tab. A `TabShell` with an action item falls back to the drawn bar on every platform.

@@ -239,6 +239,7 @@ const (
 	messageTryGetString = 5
 
 	// ICoreWebView2MoveFocusRequestedEventArgs
+	moveFocusGetReason  = 3
 	moveFocusPutHandled = 5
 
 	// ICoreWebView2AcceleratorKeyPressedEventArgs
@@ -287,6 +288,13 @@ const (
 	pointerPutTouchContactRaw     = 54
 	pointerPutTouchOrientation    = 56
 	pointerPutTouchPressure       = 58
+)
+
+// COREWEBVIEW2_MOVE_FOCUS_REASON.
+const (
+	webMoveFocusProgrammatic = 0
+	webMoveFocusNext         = 1
+	webMoveFocusPrevious     = 2
 )
 
 // COREWEBVIEW2_PERMISSION_KIND and COREWEBVIEW2_PERMISSION_STATE

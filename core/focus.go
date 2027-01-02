@@ -139,6 +139,9 @@ func ActivateFocused(cx *Scope) bool {
 	if n.kind == driver.KindInput {
 		if n.h.submit != nil {
 			t.Dispatch(driver.Event{Kind: driver.EventSubmitEditing, ID: n.id})
+			if t.submittedBlur == n {
+				t.submittedBlur = nil
+			}
 			return true
 		}
 		return false

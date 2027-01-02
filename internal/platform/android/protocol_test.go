@@ -256,7 +256,7 @@ func TestJavaMessagesMatchTheBackend(t *testing.T) {
 		return string(data)
 	}
 	goSource, java := read("android.go"), read("java", "dev", "oneo", "nsgo", "Protocol.java")
-	for goName, javaName := range map[string]string{"msgBulkReply": "BULK_REPLY", "msgSystemProxyReply": "SYSTEM_PROXY_REPLY", "msgRemovableStorage": "REMOVABLE_STORAGE", "msgGeometryReport": "GEOMETRY_REPORT", "msgRecording": "RECORDING", "msgAssetReply": "ASSET_REPLY", "msgRecordingReport": "RECORDING_REPORT", "msgCookies": "COOKIES", "msgCookiesSet": "COOKIES_SET", "msgCanvasImage": "CANVAS_IMAGE", "msgCanvasRequest": "CANVAS_REQUEST", "msgPixelFrame": "PIXEL_FRAME", "msgDiskSpace": "DISK_SPACE", "msgDiskSpaceReply": "DISK_SPACE_REPLY", "msgPerfPanel": "PERF_PANEL", "msgPerfFrame": "PERF_FRAME", "msgDiscoveryReply": "DISCOVERY_REPLY", "msgPlayUpdateReply": "PLAY_UPDATE_REPLY", "msgShaderRelease": "SHADER_RELEASE", "msgDownloadReport": "DOWNLOAD_REPORT", "msgGPUEvent": "GPU_EVENT", "msgAudioOutputReport": "AUDIO_OUTPUT_REPORT", "msgCloudStorageReport": "CLOUD_STORAGE_REPORT", "msgCaptureReply": "CAPTURE_REPLY", "msgAgeSignalsReply": "AGE_SIGNALS_REPLY", "msgAttestReport": "ATTEST_REPORT", "msgMemoryPressure": "MEMORY_PRESSURE", "msgPurchaseReply": "PURCHASE_REPLY", "msgBackgroundRefresh": "BACKGROUND_REFRESH", "msgAppShortcutsReply": "APP_SHORTCUTS_REPLY", "msgCameraReport": "CAMERA_REPORT", "msgVoiceReport": "VOICE_REPORT", "msgVideoFrameReply": "VIDEO_FRAME_REPLY", "msgAssetPacks": "ASSET_PACKS", "msgGPUFrameDone": "GPU_FRAME_DONE", "msgClipboardReply": "CLIPBOARD_REPLY", "extAssetPacks": "EXT_ASSET_PACKS", "msgImageDecodeReply": "IMAGE_DECODE_REPLY", "msgDecodersReply": "DECODERS_REPLY"} {
+	for goName, javaName := range map[string]string{"msgBulkReply": "BULK_REPLY", "msgSystemProxyReply": "SYSTEM_PROXY_REPLY", "msgRemovableStorage": "REMOVABLE_STORAGE", "msgGeometryReport": "GEOMETRY_REPORT", "msgRecording": "RECORDING", "msgAssetReply": "ASSET_REPLY", "msgRecordingReport": "RECORDING_REPORT", "msgCookies": "COOKIES", "msgCookiesSet": "COOKIES_SET", "msgCanvasImage": "CANVAS_IMAGE", "msgCanvasRequest": "CANVAS_REQUEST", "msgPixelFrame": "PIXEL_FRAME", "msgDiskSpace": "DISK_SPACE", "msgDiskSpaceReply": "DISK_SPACE_REPLY", "msgPerfPanel": "PERF_PANEL", "msgPerfFrame": "PERF_FRAME", "msgDiscoveryReply": "DISCOVERY_REPLY", "msgPlayUpdateReply": "PLAY_UPDATE_REPLY", "msgShaderRelease": "SHADER_RELEASE", "msgDownloadReport": "DOWNLOAD_REPORT", "msgGPUEvent": "GPU_EVENT", "msgAudioOutputReport": "AUDIO_OUTPUT_REPORT", "msgCloudStorageReport": "CLOUD_STORAGE_REPORT", "msgCaptureReply": "CAPTURE_REPLY", "msgAgeSignalsReply": "AGE_SIGNALS_REPLY", "msgAttestReport": "ATTEST_REPORT", "msgMemoryPressure": "MEMORY_PRESSURE", "msgPurchaseReply": "PURCHASE_REPLY", "msgBackgroundRefresh": "BACKGROUND_REFRESH", "msgAppShortcutsReply": "APP_SHORTCUTS_REPLY", "msgCameraReport": "CAMERA_REPORT", "msgVoiceReport": "VOICE_REPORT", "msgVideoFrameReply": "VIDEO_FRAME_REPLY", "msgAssetPacks": "ASSET_PACKS", "msgGPUFrameDone": "GPU_FRAME_DONE", "msgClipboardReply": "CLIPBOARD_REPLY", "extAssetPacks": "EXT_ASSET_PACKS", "msgImageDecodeReply": "IMAGE_DECODE_REPLY", "msgDecodersReply": "DECODERS_REPLY", "msgDragFile": "DRAG_FILE", "extDragFileReply": "EXT_DRAG_FILE_REPLY", "extServiceItem": "EXT_SERVICE_ITEM"} {
 		g := regexp.MustCompile(`\b` + goName + ` += (\d+)`).FindStringSubmatch(goSource)
 		j := regexp.MustCompile(`static final int ` + javaName + ` = (\d+);`).FindStringSubmatch(java)
 		if g == nil || j == nil || g[1] != j[1] {
@@ -876,6 +876,13 @@ func TestWriteEditingEncodesPadding(t *testing.T) {
 	writeEditing(&legacy, in, false)
 	if len(legacy.buf) != len(w.buf)-4 {
 		t.Fatalf("a runtime without featSelectionHighlight got %d bytes, want %d", len(legacy.buf), len(w.buf)-4)
+	}
+	in.ReportTextCommands = true
+	var withCmds writer
+	writeEditing(&withCmds, in, true)
+	// Offset 8 is the editing flags byte (1 byte multiline + 4 bytes maxLength + 3 bytes submit/return/cap).
+	if got := withCmds.buf[8]; got != 1|(1<<3) {
+		t.Fatalf("editing flags with ReportTextCommands = %#x, want %#x", got, 1|(1<<3))
 	}
 }
 

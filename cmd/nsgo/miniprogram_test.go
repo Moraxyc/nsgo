@@ -1026,6 +1026,39 @@ func TestMiniProgramRenderingOpsVideoAndTemplates(t *testing.T) {
 			t.Fatalf("tree payload missing %s in %s", want, first)
 		}
 	}
+	rotatedSH := apply(`[["sh",1,{"c":"rgba(0,122,255,1)","s":[134,4,12,90],"e":[134,24,12,90]}]]`)
+	if want := `"root.sh":{"c":"rgba(0,122,255,1)","s":[134,4,12,90],"e":[134,24,12,90]}`; !strings.Contains(rotatedSH, want) {
+		t.Fatalf("tree rotated sh payload = %s, want %s", rotatedSH, want)
+	}
+
+	// Verify both WeChat index.wxs and Alipay index.sjs selHandle() omit transform
+	// for 3-element tuples and emit transform:rotate(...) for 4-element tuples.
+	for _, tc := range []struct {
+		file    string
+		replace string
+	}{
+		{"miniprogram/wechat/components/nsgo-node/index.wxs", "module.exports = "},
+		{"miniprogram/alipay/components/nsgo-node/index.sjs", "export default "},
+	} {
+		src, err := miniprogramRuntime.ReadFile(tc.file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		svm := jsvm.New()
+		script := strings.Replace(string(src), tc.replace, "var m = ", 1) + `
+var plain = m.selHandle([20, 10, 12])
+if (plain !== 'left:6px;top:-4px;width:28px;height:40px;') {
+  throw new Error('plain selHandle = ' + plain)
+}
+var rot = m.selHandle([134, 4, 12, 90])
+if (rot !== 'left:120px;top:-10px;width:28px;height:40px;transform:rotate(90deg);') {
+  throw new Error('rotated selHandle = ' + rot)
+}
+`
+		if _, err := svm.RunString(script); err != nil {
+			t.Fatalf("%s selHandle check failed: %v", tc.file, err)
+		}
+	}
 
 	// 2. video.js executes queued VideoContext commands in order.
 	vm := jsvm.New()

@@ -193,6 +193,7 @@ func TestLinuxMPRISNowPlayingEndToEnd(t *testing.T) {
 		gDBusConnectionSignalUnsubscribe(client, propSub)
 		gDBusConnectionSignalUnsubscribe(client, seekSub)
 	}()
+	awaitSubscriptions(t, client)
 
 	// 1. Publish a track with pixel artwork and full transport commands.
 	art1 := image.NewRGBA(image.Rect(0, 0, 8, 8))

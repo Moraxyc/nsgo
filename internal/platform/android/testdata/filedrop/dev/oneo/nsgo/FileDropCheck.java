@@ -24,7 +24,7 @@ public final class FileDropCheck implements FileDrop.Host {
     private final BlockingQueue<Runnable> posted = new LinkedBlockingQueue<>();
     private final FileDrop drop = new FileDrop(this);
     private DragAndDropPermissions permissions;
-    private boolean listens = true;
+    private boolean listens = true, own;
     private Thread copier;
 
     @Override public boolean listens() { return listens; }
@@ -41,13 +41,17 @@ public final class FileDropCheck implements FileDrop.Host {
     }
 
     @Override public DragAndDropPermissions permissions(DragEvent e) {
+        check("permissions asked for the app's own files", own, false);
         return permissions = new DragAndDropPermissions();
     }
 
+    @Override public boolean own(DragEvent e) { return own; }
+
     /** Copies every URI but those that hold "unreadable". */
-    @Override public List<String> copy(List<Uri> uris) {
+    @Override public List<String> copy(List<Uri> uris, boolean own) {
         copier = Thread.currentThread();
-        check("the permissions while copying", permissions.released, false);
+        check("whose files are copied", own, this.own);
+        if (!own) check("the permissions while copying", permissions.released, false);
         List<String> copies = new ArrayList<>();
         for (Uri uri : uris) {
             String s = uri.toString();
@@ -68,7 +72,7 @@ public final class FileDropCheck implements FileDrop.Host {
         Runnable r = posted.poll(20, TimeUnit.SECONDS);
         if (r == null) throw new AssertionError("the drop was never delivered");
         r.run();
-        check("the permissions are released", permissions.released, true);
+        if (!own) check("the permissions are released", permissions.released, true);
         check("copies off the UI thread", copier != Thread.currentThread(), true);
     }
 
@@ -170,6 +174,14 @@ public final class FileDropCheck implements FileDrop.Host {
         delivered();
         drag(DragEvent.ACTION_DRAG_ENDED, 0, null, null);
         heard("a drag after a drop", "enter left; enter left; drop left /1.png; leave left;");
+
+        // The app drags its own files, whose URIs need no permission and grant none.
+        own = true;
+        drag(DragEvent.ACTION_DRAG_STARTED, 0, IMAGE, null);
+        check("the app's own files are taken", drag(DragEvent.ACTION_DROP, 10, IMAGE, new ClipData("content://own/1.png")), true);
+        delivered();
+        heard("a drop of the app's own files", "enter left; drop left /1.png; leave left;");
+        own = false;
 
         check("a link's drag", drag(DragEvent.ACTION_DRAG_STARTED, 0, LINK, null), true);
         drag(DragEvent.ACTION_DRAG_LOCATION, 10, LINK, null);

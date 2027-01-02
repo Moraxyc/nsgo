@@ -118,6 +118,7 @@ func verifyLinuxDownloadedPackage(f *os.File, update driver.Update) error {
 // configureUpdates readies the HTTP client the release manifest and packages are read with, unless the app hands the updater its own (updater/updatehttp), and the package downloader, once ResolveUpdates has found out how the copy updates.
 func configureUpdates(c updates.Config) updates.Config {
 	enableHTTP()
+	driver.PackagedIcon = func() []byte { return packagedIcon(c.ID) }
 	// Set once, before any check, as a download running in the background reads them.
 	if c.ManifestKey != "" && !c.PageOnly {
 		updatedownload.VerifyPackage = verifyLinuxDownloadedPackage

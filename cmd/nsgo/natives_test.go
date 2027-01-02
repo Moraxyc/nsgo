@@ -53,11 +53,7 @@ func TestDesktopTerminalLibrariesFollowLinkedPackage(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				want, err := os.ReadFile(filepath.Join("../../base/terminal/internal/library/lib", system+"-"+arch, name))
-				if err != nil {
-					t.Fatal(err)
-				}
-				if !bytes.Equal(got, want) {
+				if !bytes.Equal(got, repoGhostty(t, system+"-"+arch)) {
 					t.Error("packaged library differs from its selected target build")
 				}
 				if err := validateNativeBinary(filepath.Join(out, name), system+"_"+goArchName(arch)); err != nil {
@@ -314,7 +310,7 @@ func TestTerminalAAR(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want, err := os.ReadFile("../../base/terminal/internal/library/lib/android-arm64/libghostty-vt.so")
+			want := repoGhostty(t, "android-arm64")
 			if err != nil || !bytes.Equal(data, want) {
 				t.Fatalf("AAR library differs from the selected prebuild: %v", err)
 			}

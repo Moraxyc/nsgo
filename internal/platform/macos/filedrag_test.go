@@ -124,6 +124,18 @@ func TestFileDragEndReleasesLeftButtonOnce(t *testing.T) {
 				t.Fatalf("%s: after the drag heard %+v, want the right button up", tc.name, heard)
 			}
 
+			// Nor is a mouse-up that comes after the window lost the focus, which reported the button up (#7751).
+			heard = nil
+			s.mouseButtonDownAt(driver.MouseButtonRight, on, driver.Modifiers{}, 1)
+			s.releaseMouseButtons()
+			s.mouseButtonUpAt(driver.MouseButtonRight, on, driver.Modifiers{}, 1)
+			s.mouseButtonDownAt(driver.MouseButtonRight, on, driver.Modifiers{}, 1)
+			s.mouseButtonUpAt(driver.MouseButtonRight, on, driver.Modifiers{}, 1)
+			eng.Sync()
+			if len(heard) != 4 || heard[1].Kind != driver.EventMouseUp || heard[2].Kind != driver.EventMouseDown || heard[3].Kind != driver.EventMouseUp {
+				t.Fatalf("%s: a press across a focus loss and one after heard %+v, want each down and up once", tc.name, heard)
+			}
+
 			s.close()
 			delete(views, s.native)
 			s.native.Send(selRelease)

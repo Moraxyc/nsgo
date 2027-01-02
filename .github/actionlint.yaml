@@ -11,3 +11,9 @@ self-hosted-runner:
     - blacksmith-4vcpu-windows-2025
     - blacksmith-6vcpu-macos-15
     - blacksmith-6vcpu-macos-26
+
+# Background steps (https://docs.github.com/actions) are newer than actionlint 1.7.12, the latest, which does not know their key.
+paths:
+  .github/workflows/test.yml:
+    ignore:
+      - 'unexpected key "background" for step'

@@ -46,7 +46,7 @@ dragdrop.Area{Children: []core.Node{
 
 ## 앱 밖으로 파일 보내기
 
-데스크톱에서 `Desktop.DragFiles`는 뷰에서 Finder, 탐색기, 메일 등 파일을 받는 앱으로 파일을 드래그하게 합니다.
+`Desktop.DragFiles`는 뷰에서 Finder, 탐색기, 메일 등 파일을 받는 앱으로 파일을 드래그하게 합니다.
 
 ```go
 core.View{
@@ -61,7 +61,8 @@ core.View{
 
 - 상대 앱이 파일을 복사하며, `DragFilesMove`로 이동도 허용합니다.
 - `OnDragFilesEnd`는 `core.DragCopied`, `DragMoved`, `DragLinked`, `DragCancelled`를 보고합니다.
-- iOS에서는 뷰를 길게 누른 뒤 움직이면 드래그가 시작되고 상대 앱은 항상 복사하며, `IOS.LoadDragFile`은 상대 앱이 파일을 요청할 때 비로소 파일을 씁니다.
-- Android와 웹에서는 무시됩니다.
+- iOS와 Android에서는 뷰를 길게 누르면 드래그가 시작되고 상대 앱은 항상 복사하며, `Desktop.LoadDragFile`은 상대 앱이 파일을 요청할 때 비로소 파일을 씁니다.
+- Android에서는 폴더와 앱 자체 저장소 밖의 파일이 제외됩니다.
+- 웹에서는 `DragFiles`가 URL을 반환하며, 페이지 밖에 놓은 파일은 Windows와 macOS의 Chromium 브라우저만, 첫 번째 파일만 저장합니다.
 
 `app.DragFilesOut("id:recording", core.DragCopied)`로 테스트합니다.

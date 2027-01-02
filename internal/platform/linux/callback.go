@@ -118,6 +118,7 @@ var (
 	cbCurrentDisplayChanged uintptr
 	cbMenuActivate          uintptr
 	cbAccessMenu            uintptr
+	cbAccessPress           uintptr
 	cbMenuIconVisible       uintptr
 	cbFocusWidget           uintptr
 	cbBarMenuShow           uintptr
@@ -227,6 +228,7 @@ func init() {
 	cbCurrentDisplayChanged = newCallback(currentDisplayChangedCallback)
 	cbMenuActivate = newCallback(menuActivateCallback)
 	cbAccessMenu = newCallback(accessMenuCallback)
+	cbAccessPress = newCallback(accessPressCallback)
 	cbFloatingDrag = newCallback(floatingDragCallback)
 	cbTick = newCallback(tickCallback)
 	cbTickWatch = newCallback(tickWatchCallback)

@@ -742,6 +742,16 @@ func videoFit(mode driver.ResizeMode, nw, nh, w, h float32) (x, y, fw, fh float3
 	return float32(b.Origin.X), float32(b.Origin.Y), float32(b.Size.Width), float32(b.Size.Height)
 }
 
+// pictureHit reports whether the video takes the pointer at p of its view in a painted window by its picture (HitTestAlpha): anywhere in the fitted frame, as the frames are drawn with their alpha ignored and local clips that declare alpha are refused, so there is no alpha to read back from the GPU. A video with controls or without a frame yet takes it in its whole view.
+func (vd *video) pictureHit(style *driver.ViewStyle, size driver.Size, p driver.Point) bool {
+	f := vd.frame
+	if vd.config.Controls || f == nil || !f.filled || driver.Painted(driver.KindView, style, 0, 0) {
+		return true
+	}
+	fit := vd.config.ResizeMode.Fit(driver.Size{Width: driver.Points(f.width), Height: driver.Points(f.height)}, size, driver.ObjectPosition{})
+	return driver.Bounds{Size: size}.Contains(p) && fit.Contains(p)
+}
+
 // drawVideo paints vd's last frame in a view of width by height points,
 // fitted by its resize mode, and its control bar.
 func (p *painter) drawVideo(vd *video, width, height float32) {

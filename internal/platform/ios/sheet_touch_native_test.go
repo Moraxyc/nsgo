@@ -729,3 +729,60 @@ func TestPressReachesASheetsButtons(t *testing.T) {
 		t.Errorf("pressed %v, want %v", got, want)
 	}
 }
+
+// Touching a responder inside a scroll view that owns an NsgoContainer clip
+// holder (such as one with a border) must not send UIScrollView selectors to
+// NsgoContainer.
+func TestTouchInsideScrollWithBorderContainer(t *testing.T) {
+	const wait = 10 * time.Second
+	var starts, moves, releases atomic.Int32
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return core.Scroll{
+			TestID: "bordered-scroll",
+			Style: core.Style{
+				FlexGrow:    1,
+				Overflow:    core.Hidden,
+				Borders:     core.Edges{Top: 1},
+				BorderColor: core.RGB(0xcccccc),
+			},
+			Children: []core.Node{
+				core.View{
+					TestID: "touch-pad",
+					Style:  core.Style{Height: core.Pt(260), Background: core.RGB(0x2266cc)},
+					Responder: &core.Responder{
+						Claims:    []core.TouchClaim{{}},
+						Keep:      true,
+						OnStart:   func(core.ResponderEvent) { starts.Add(1) },
+						OnMove:    func(core.ResponderEvent) { moves.Add(1) },
+						OnRelease: func(core.ResponderEvent) { releases.Add(1) },
+					},
+				},
+				core.View{Style: core.Style{Height: core.Pt(1200)}},
+			},
+		}
+	})
+	app.WaitFor("id:bordered-scroll", wait)
+	app.WaitFor("id:touch-pad", wait)
+	app.Settle()
+
+	scrollNode := app.Find("id:bordered-scroll")
+	if !ios.ViewHasContainerForTest(scrollNode.ID) {
+		t.Fatal("bordered-scroll did not allocate an NsgoContainer clip holder")
+	}
+
+	pad := app.Find("id:touch-pad")
+	pb := pad.Bounds()
+	startWin, ok := ios.WindowPointForTest(pad.ID, driver.Point{X: pb.Size.Width / 2, Y: pb.Size.Height / 2})
+	if !ok {
+		t.Fatal("touch-pad has no window coordinates")
+	}
+	if err := ios.NativeDragWindowForTest([]driver.Point{startWin, {X: startWin.X + 40, Y: startWin.Y + 80}}, 0); err != nil {
+		t.Fatal(err)
+	}
+	app.Settle()
+
+	if starts.Load() == 0 || moves.Load() == 0 || releases.Load() == 0 {
+		t.Fatalf("touch-pad inside bordered scroll missed touch lifecycle: starts=%d moves=%d releases=%d",
+			starts.Load(), moves.Load(), releases.Load())
+	}
+}

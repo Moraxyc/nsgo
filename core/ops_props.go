@@ -2191,6 +2191,9 @@ func (t *Tree) applyElementProp(cx *Scope, n *node, prop ElementProp) elemDirty 
 		val := prop.str
 		in.value = val
 		in.valueFn = func() string { return val }
+		if in.composed != nil && in.value != in.composed.value {
+			in.composed = nil
+		}
 		if in.suggest != nil {
 			in.suggest.sync(in.value)
 		}

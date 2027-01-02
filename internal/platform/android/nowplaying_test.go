@@ -69,9 +69,6 @@ func TestNowPlayingCapabilityAndProtocol(t *testing.T) {
 	if !regexp.MustCompile(`d\.writeByte\([^;]*Protocol\.CAP_WEB_SUBRESOURCES \| Protocol\.CAP_NOW_PLAYING\b[^;]*\);`).Match(view) {
 		t.Fatal("NsgoView.java does not advertise Protocol.CAP_NOW_PLAYING unconditionally")
 	}
-	if !strings.Contains(viewSrc, "Protocol.EXT_NOW_PLAYING") {
-		t.Fatal("NsgoView.java does not handle Protocol.EXT_NOW_PLAYING")
-	}
 	if !strings.Contains(viewSrc, "MediaPlaybackService.publishes(engine)") {
 		t.Fatal("NsgoView.java does not check MediaPlaybackService.publishes(engine) in keeps()")
 	}

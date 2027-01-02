@@ -170,7 +170,7 @@ func TestMainRoot(t *testing.T) {
 	}{
 		{filepath.Join(root, "examples", "hello"), testRoot{expr: "Root"}},
 		{filepath.Join(root, "testdata", "automation"), testRoot{expr: "App", app: true}},
-		{filepath.Join(root, "examples", "embedded"), testRoot{expr: "app.Root", imp: `"github.com/nsgo-dev/nsgo/examples/embedded/app"`}},
+		{filepath.Join(root, "examples", "embedded"), testRoot{expr: "app.App", imp: `"github.com/nsgo-dev/nsgo/examples/embedded/app"`}},
 	} {
 		pkg, err := readMainPackage(c.dir, "")
 		if err != nil || pkg.name != "main" || pkg.root != c.want {

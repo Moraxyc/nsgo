@@ -516,6 +516,9 @@ func signForStore(ctx context.Context, p *project, sys *appleOS, app string) err
 				return fmt.Errorf("sign.profile does not grant %s, which the app shares with its Background Assets downloader", p.appGroup())
 			}
 		}
+		if _, ok := entitlements[pushEntitlement]; p.Apple.Push && !ok {
+			return fmt.Errorf("the provisioning profile does not grant push notifications, which apple.push needs: add the Push Notifications capability to the App ID %s and download the profile again", p.ID)
+		}
 		if _, ok := entitlements["com.apple.developer.associated-appclip-app-identifiers"]; p.AppClip != nil && !ok {
 			return fmt.Errorf("the provisioning profile does not tie %s to its App Clip: add the clip's target to the App ID's App Clip capability", p.ID)
 		}
@@ -599,6 +602,9 @@ func (p *project) claimSignInWithApple(ents, granted map[string]any) error {
 	ents[signInWithAppleEntitlement] = signInWithApple()
 	return nil
 }
+
+// pushEntitlement names the environment of Apple's push service an iOS app gets its tokens for, "development" or "production". A profile that grants it puts it into the signature whether or not apple.push asks, as Live Activities need it too.
+const pushEntitlement = "aps-environment"
 
 // appAttestEntitlement is the Apple App Attest environment entitlement.
 const appAttestEntitlement = "com.apple.developer.devicecheck.appattest-environment"

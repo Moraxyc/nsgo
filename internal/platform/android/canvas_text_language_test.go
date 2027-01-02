@@ -325,7 +325,7 @@ func compileCanvasText(t *testing.T) (java, classes string) {
 	for _, src := range []string{
 		"Protocol", "FontFallback", "Text", "LineBoxes", "LineWrap", "CanvasNode", "CanvasSplit",
 		"CanvasPart", "CanvasShadows", "CanvasDamage", "CanvasImages",
-		"Accessibility", "RasterScale",
+		"Accessibility", "RasterScale", "WidgetSymbol",
 	} {
 		args = append(args, filepath.Join("java", "dev", "oneo", "nsgo", src+".java"))
 	}

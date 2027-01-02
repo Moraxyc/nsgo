@@ -9,8 +9,8 @@ import (
 )
 
 func TestAccessibilityCurrentBatchGating(t *testing.T) {
-	defLegacy := defaultsWithCurrent(true, true, true, true, true, true, true, true, true, true, false, false)
-	defCapable := defaultsWithCurrent(true, true, true, true, true, true, true, true, true, true, true, false)
+	defLegacy := defaultsWithCurrent(true, true, true, true, true, true, true, true, true, true, false, false, false)
+	defCapable := defaultsWithCurrent(true, true, true, true, true, true, true, true, true, true, true, false, false)
 	if len(defCapable) != len(defLegacy)+1 || defCapable[len(defCapable)-1] != byte(driver.AccessibilityCurrentNone) {
 		t.Fatalf("defaultsWithCurrent lengths = (%d, %d), trailing = %d", len(defLegacy), len(defCapable), defCapable[len(defCapable)-1])
 	}
