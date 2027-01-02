@@ -186,20 +186,33 @@ var installPs1 string
 // writeInstallScripts writes install.sh, for macOS and Linux, and
 // install.ps1, for Windows, into the release directory. Uploaded with each
 // release, the latest's are at releases/latest/download/, and install that
-// release's version, or <SLUG>_VERSION's. Builds with no desktop installer
-// write none, nor do store builds, whose packages stores install. Without a
-// GitHub repository it writes none and says how to name one.
+// release's version, or <SLUG>_VERSION's. The release holds packages for the
+// systems this build makes and those of nsgo.yaml's build.targets, which other
+// machines may build with -target: every one of them writes the same scripts.
+// It writes install.sh only when the release has a macOS or Linux package and
+// install.ps1 only when it has a Windows one; each names the systems the
+// release has no package for. Builds with no desktop installer write none, nor
+// do store builds, whose packages stores install. Without a GitHub repository
+// it writes none and says how to name one.
 func (p *project) writeInstallScripts(ctx context.Context, targets []string) error {
 	if p.channel() == channelStore || !slices.ContainsFunc(targets, p.installers) {
 		return nil
 	}
+	released := slices.Concat(targets, p.DeclaredTargets())
+	has := func(system string) bool {
+		return slices.ContainsFunc(released, func(t string) bool {
+			sys, _, _ := strings.Cut(t, "_")
+			return sys == system && p.installers(t)
+		})
+	}
+	hasMacOS, hasLinux, hasWindows := has("macos"), has("linux"), has("windows")
+	writeSh, writePS := hasMacOS || hasLinux, hasWindows
 	repo := p.githubRepository(ctx)
 	if repo == "" {
 		warn("no install scripts: set release.github in nsgo.yaml to the repository whose releases they install from")
 		return nil
 	}
-	if slices.ContainsFunc(targets, func(t string) bool { return strings.HasPrefix(t, "linux_") && p.installers(t) }) &&
-		!p.writesLinuxPackage(linuxPackageDeb) && !p.writesLinuxPackage(linuxPackageArch) {
+	if hasLinux && !p.writesLinuxPackage(linuxPackageDeb) && !p.writesLinuxPackage(linuxPackageArch) {
 		warn("install.sh installs the .deb and Arch packages; linux.packages excludes both, so point Linux users at the AppImage")
 	}
 	name, err := p.displayName()
@@ -207,6 +220,12 @@ func (p *project) writeInstallScripts(ctx context.Context, targets []string) err
 		return err
 	}
 	slug := p.packageSlug()
+	flag := func(on bool) string {
+		if on {
+			return "1"
+		}
+		return "0"
+	}
 	values := map[string][2]string{
 		"REPOSITORY":     {shQuote(repo), psQuote(repo)},
 		"NAME":           {shQuote(name), psQuote(name)},
@@ -217,6 +236,9 @@ func (p *project) writeInstallScripts(ctx context.Context, targets []string) err
 		"URL_TAG_PREFIX": {shQuote(url.PathEscape(p.tagPrefix())), psQuote(url.PathEscape(p.tagPrefix()))},
 		"ENV":            {envName(slug), envName(slug)},
 		"GITHUB":         {repo, repo},
+		"MACOS":          {flag(hasMacOS), ""},
+		"LINUX":          {flag(hasLinux), ""},
+		"WINDOWS":        {flag(hasWindows), ""},
 	}
 	var sh, ps []string
 	for key, v := range values {
@@ -227,20 +249,28 @@ func (p *project) writeInstallScripts(ctx context.Context, targets []string) err
 		return err
 	}
 	shPath := filepath.Join(p.releaseDir(), "install.sh")
-	if err := os.WriteFile(shPath, []byte(strings.NewReplacer(sh...).Replace(installSh)), 0o755); err != nil {
-		return err
+	if writeSh {
+		if err := os.WriteFile(shPath, []byte(strings.NewReplacer(sh...).Replace(installSh)), 0o755); err != nil {
+			return err
+		}
 	}
-	// Windows PowerShell reads a script without a byte order mark as the
-	// system's code page; irm, which downloads it, decodes GitHub's
-	// untyped bytes as Latin-1, so psQuote keeps the script ASCII.
-	psPath := filepath.Join(p.releaseDir(), "install.ps1")
-	script := strings.ReplaceAll(strings.NewReplacer(ps...).Replace(installPs1), "\n", "\r\n")
-	if err := os.WriteFile(psPath, []byte(script), 0o644); err != nil {
-		return err
+	if writePS {
+		// Windows PowerShell reads a script without a byte order mark as the
+		// system's code page; irm, which downloads it, decodes GitHub's
+		// untyped bytes as Latin-1, so psQuote keeps the script ASCII.
+		psPath := filepath.Join(p.releaseDir(), "install.ps1")
+		script := strings.ReplaceAll(strings.NewReplacer(ps...).Replace(installPs1), "\n", "\r\n")
+		if err := os.WriteFile(psPath, []byte(script), 0o644); err != nil {
+			return err
+		}
 	}
 	base := "https://github.com/" + repo + "/releases/latest/download/"
-	detail("→ curl -fsSL %sinstall.sh | sh", base)
-	detail("→ irm %sinstall.ps1 | iex", base)
+	if writeSh {
+		detail("→ curl -fsSL %sinstall.sh | sh", base)
+	}
+	if writePS {
+		detail("→ irm %sinstall.ps1 | iex", base)
+	}
 	return nil
 }
 

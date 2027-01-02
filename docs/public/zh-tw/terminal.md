@@ -56,7 +56,7 @@ view := terminal.View{
 
 ## 滑鼠與選單
 
-- 請求滑鼠的程式能收到點選和拖動；按住 Shift 仍可選擇文字。`MouseReporting` 返回 false 時滑鼠保留給選擇。
+- 請求滑鼠的程式能收到點選和拖動；按住 Shift 仍可選擇文字，除非程式要求接收 Shift；`MouseShiftCapture` 可更改這一行為。`MouseReporting` 返回 false 時滑鼠保留給選擇。
 - `ReadOnly: true` 顯示程式的輸出，但不向它傳送按鍵、貼上、滑鼠或焦點；選擇、複製、搜尋和捲動照常可用。
 - 右鍵開啟復制、貼上、全選和清除。`RightClickAction` 可以修改。
 - 程式可以用 Kitty 協議顯示圖片；`Options.ImageLimit` 限制佔用的記憶體。

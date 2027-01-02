@@ -24,15 +24,38 @@ type Texture struct {
 	BGRA                  bool
 }
 
-// Target is the zeroed premultiplied pixels Draw draws into, with four bytes per pixel in BGRA order when BGRA is set and RGBA order otherwise. Its top left corner is canvas point X, Y, and it has ScaleX and ScaleY pixels per point.
+// Target is the zeroed premultiplied pixels Draw draws into, with four bytes per pixel in BGRA order when BGRA is set and RGBA order otherwise. They are the Width by Height pixels from column Left, row Top of a grid whose top left corner is canvas point X, Y and which has ScaleX and ScaleY pixels per point; a part of a grid holds the pixels the whole of it would.
 type Target struct {
 	Pix                   []byte
 	Width, Height, Stride int
+	Left, Top             int
 	X, Y, ScaleX, ScaleY  float64
 	BGRA                  bool
 }
 
+// Rect is a rectangle of device pixels, from X0, Y0 to X1, Y1. It is empty unless X0 < X1 and Y0 < Y1.
+type Rect struct{ X0, Y0, X1, Y1 float64 }
+
+// Everywhere is the rectangle that leaves nothing out.
+func Everywhere() Rect {
+	return Rect{math.Inf(-1), math.Inf(-1), math.Inf(1), math.Inf(1)}
+}
+
+// Empty reports whether r has no pixels.
+func (r Rect) Empty() bool { return !(r.X0 < r.X1 && r.Y0 < r.Y1) }
+
+// Intersect returns the part of r inside o.
+func (r Rect) Intersect(o Rect) Rect {
+	return Rect{max(r.X0, o.X0), max(r.Y0, o.Y0), min(r.X1, o.X1), min(r.Y1, o.Y1)}
+}
+
+// Grow returns r with every edge moved out by n.
+func (r Rect) Grow(n float64) Rect { return Rect{r.X0 - n, r.Y0 - n, r.X1 + n, r.Y1 + n} }
+
 const maxSide, maxPixels = 4096, 4 << 20
+
+// maxGrid bounds a grid's side, of which a Target may hold a part, so its columns and rows stay exact.
+const maxGrid = 1 << 30
 
 // RGBA uses the pixels of img without copying them.
 func RGBA(img *image.RGBA, size driver.Size) Texture {
@@ -59,26 +82,147 @@ func Bounds(d *driver.Drawing, op *driver.DrawOp, texture Texture, scale float64
 
 // Device returns a Target without pixels whose pixels are the device's, for a context that maps canvas point x, y to device pixel x*sx+tx, y*sy+ty, so compositing it copies pixels rather than resampling them. When that takes more pixels than Bounds allows, it returns Bounds at the larger scale and false.
 func Device(d *driver.Drawing, op *driver.DrawOp, texture Texture, sx, sy, tx, ty float64) (Target, bool) {
-	bounds := Bounds(d, op, texture, max(math.Abs(sx), math.Abs(sy)))
-	if bounds.Width == 0 || sx == 0 || sy == 0 {
-		return bounds, false
+	return Visible(d, op, texture, [6]float64{sx, 0, 0, sy, tx, ty}, Everywhere())
+}
+
+// Visible returns a Target without pixels that holds the part of op's bounds that shows in view, device pixels of a context that maps canvas point x, y to m[0]*x+m[2]*y+m[4], m[1]*x+m[3]*y+m[5]. Its Width is zero when nothing shows.
+//
+// Without rotation or skew its pixels are the device's, as Device's, and it reports true. Otherwise, or when that takes more pixels than Bounds allows, they are those Bounds has at the larger scale, a few more than show for the context to resample from, and drawn finer when only what shows fits.
+func Visible(d *driver.Drawing, op *driver.DrawOp, texture Texture, m [6]float64, view Rect) (Target, bool) {
+	scale := max(math.Hypot(m[0], m[1]), math.Hypot(m[2], m[3]))
+	bounds := Bounds(d, op, texture, scale)
+	if bounds.Width == 0 || view.Empty() {
+		return Target{}, false
 	}
-	// The device pixels the bounds touch, and the canvas point at their top left.
-	span := func(lo, size, s, t float64) (float64, int) {
-		a, b := float64(lo*s)+t, float64((lo+size)*s)+t
-		first, last := math.Floor(min(a, b)), math.Ceil(max(a, b))
-		corner := first
-		if s < 0 {
-			corner = last
+	if m[1] == 0 && m[2] == 0 && m[0] != 0 && m[3] != 0 {
+		x := spanOf(float64(op.X), float64(op.W), m[0], m[4], view.X0, view.X1)
+		y := spanOf(float64(op.Y), float64(op.H), m[3], m[5], view.Y0, view.Y1)
+		if x.size <= 0 || y.size <= 0 {
+			return Target{}, false
 		}
-		return (corner - t) / s, int(last - first)
+		if x.whole <= maxGrid && y.whole <= maxGrid && x.size <= maxSide && y.size <= maxSide && x.size*y.size <= maxPixels {
+			return Target{Width: int(x.size), Height: int(y.size), Left: int(x.from), Top: int(y.from),
+				X: x.origin, Y: y.origin, ScaleX: math.Abs(m[0]), ScaleY: math.Abs(m[3])}, true
+		}
 	}
-	x, w := span(float64(op.X), float64(op.W), sx, tx)
-	y, h := span(float64(op.Y), float64(op.H), sy, ty)
-	if w <= 0 || h <= 0 || w > maxSide || h > maxSide || w*h > maxPixels {
-		return bounds, false
+	whole := Fit(d, op, texture, m, view)
+	if whole.Width == 0 {
+		return Target{}, false
 	}
-	return Target{Width: w, Height: h, X: x, Y: y, ScaleX: math.Abs(sx), ScaleY: math.Abs(sy)}, true
+	return whole.Part(whole.Pixels(m), view), false
+}
+
+// Fit returns a Target without pixels that spans op's bounds as Bounds does at the larger scale of m, a context's transform as Visible takes it, for a context that resamples the whole raster or the Part of it that shows. Where Bounds would have to draw coarser than m but what shows in view fits, it is finer than Bounds allows, for Part to cut. Its Width is zero when nothing of the bounds shows.
+func Fit(d *driver.Drawing, op *driver.DrawOp, texture Texture, m [6]float64, view Rect) Target {
+	scale := max(math.Hypot(m[0], m[1]), math.Hypot(m[2], m[3]))
+	bounds := Bounds(d, op, texture, scale)
+	if bounds.Width == 0 || view.Empty() {
+		return Target{}
+	}
+	shown, ok := unmap(m, view.Grow(resampled))
+	if !ok {
+		return bounds
+	}
+	w, h := float64(op.W), float64(op.H)
+	shown = shown.Intersect(Rect{bounds.X, bounds.Y, bounds.X + w, bounds.Y + h})
+	// Boxes that meet in the canvas's points may still lie apart in the device's.
+	if shown.Empty() || Map(m, shown).Intersect(view.Grow(resampled)).Empty() {
+		return Target{}
+	}
+	if scale <= min(maxSide/max(w, h), math.Sqrt(maxPixels/float64(w*h))) {
+		return bounds
+	}
+	// The bounds pass the cap, so only what shows has to fit: the largest scale at which its sides and area do.
+	sw, sh := shown.X1-shown.X0, shown.Y1-shown.Y0
+	// The margins Part adds, with the pixels the edges cut.
+	const around = 2*resampled + 2
+	b, c := float64(around*(sw+sh)), float64(maxPixels-around*around)
+	area := 2 * c / (b + math.Sqrt(float64(b*b)+float64(4*float64(sw*sh)*c)))
+	scale = min(scale, (maxSide-around)/max(sw, sh), area, maxGrid/max(w, h))
+	if scale <= min(bounds.ScaleX, bounds.ScaleY) {
+		return bounds
+	}
+	gw, gh := math.Ceil(w*scale), math.Ceil(h*scale)
+	return Target{Width: int(gw), Height: int(gh), X: bounds.X, Y: bounds.Y, ScaleX: gw / w, ScaleY: gh / h}
+}
+
+// Capped reports whether t is no larger than Bounds allows, so that a context can take a picture of its size.
+func (t Target) Capped() bool {
+	return t.Width <= maxSide && t.Height <= maxSide && t.Width*t.Height <= maxPixels
+}
+
+// resampled is how many pixels beside one a context reads to resample it.
+const resampled = 2
+
+// Pixels returns the transform that maps t's grid, whose pixels count from its corner, where m maps the canvas's points.
+func (t Target) Pixels(m [6]float64) [6]float64 {
+	return [6]float64{m[0] / t.ScaleX, m[1] / t.ScaleX, m[2] / t.ScaleY, m[3] / t.ScaleY,
+		float64(m[0]*t.X) + float64(m[2]*t.Y) + m[4], float64(m[1]*t.X) + float64(m[3]*t.Y) + m[5]}
+}
+
+// Part returns the part of t, a whole grid, that shows in view when a context maps its pixels by m, with those the context resamples the edges from. It holds at least a pixel, the nearest to the view.
+func (t Target) Part(m [6]float64, view Rect) Target {
+	shown, ok := unmap(m, view.Grow(resampled))
+	if !ok {
+		return t
+	}
+	cut := func(lo, hi float64, size int) (int, int) {
+		first := min(max(math.Floor(lo)-resampled, 0), float64(size-1))
+		last := max(min(math.Ceil(hi)+resampled, float64(size)), first+1)
+		return int(first), int(last - first)
+	}
+	t.Left, t.Width = cut(shown.X0, shown.X1, t.Width)
+	t.Top, t.Height = cut(shown.Y0, shown.Y1, t.Height)
+	return t
+}
+
+// span is a side of the device pixels a side of an op's bounds touches: whole of them from canvas point origin on, of which size from pixel from on show.
+type span struct{ origin, whole, from, size float64 }
+
+// spanOf returns the span of size points from lo in a context that maps point x to pixel x*s+t and shows pixels v0 to v1.
+func spanOf(lo, size, s, t, v0, v1 float64) span {
+	a, b := float64(lo*s)+t, float64((lo+size)*s)+t
+	first, last := math.Floor(min(a, b)), math.Ceil(max(a, b))
+	from, to := max(first, math.Floor(v0)), min(last, math.Ceil(v1))
+	// A flipped side starts at the device's last pixel.
+	corner, skip := first, from-first
+	if s < 0 {
+		corner, skip = last, last-to
+	}
+	return span{(corner - t) / s, last - first, skip, to - from}
+}
+
+// Casting returns r and the pixels whose shadow falls in it, cast x, y away and spread by reach.
+func (r Rect) Casting(x, y, reach float64) Rect {
+	from := Rect{r.X0 - x, r.Y0 - y, r.X1 - x, r.Y1 - y}.Grow(reach)
+	return Rect{min(r.X0, from.X0), min(r.Y0, from.Y0), max(r.X1, from.X1), max(r.Y1, from.Y1)}
+}
+
+// Map returns the device pixels around the canvas points of r under m.
+func Map(m [6]float64, r Rect) Rect {
+	out := Rect{math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)}
+	for _, p := range [4][2]float64{{r.X0, r.Y0}, {r.X1, r.Y0}, {r.X0, r.Y1}, {r.X1, r.Y1}} {
+		x, y := float64(m[0]*p[0])+float64(m[2]*p[1])+m[4], float64(m[1]*p[0])+float64(m[3]*p[1])+m[5]
+		out = Rect{min(out.X0, x), min(out.Y0, y), max(out.X1, x), max(out.Y1, y)}
+	}
+	return out
+}
+
+// unmap returns the canvas points around the device pixels of r under m, and false when m or r has none to give.
+func unmap(m [6]float64, r Rect) (Rect, bool) {
+	det := float64(m[0]*m[3]) - float64(m[1]*m[2])
+	out := Rect{math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)}
+	for _, p := range [4][2]float64{{r.X0, r.Y0}, {r.X1, r.Y0}, {r.X0, r.Y1}, {r.X1, r.Y1}} {
+		dx, dy := p[0]-m[4], p[1]-m[5]
+		x := (float64(m[3]*dx) - float64(m[2]*dy)) / det
+		y := (float64(m[0]*dy) - float64(m[1]*dx)) / det
+		// Infinities, of a view without edges or a context squashed flat, and what comes of them.
+		if math.IsInf(x, 0) || math.IsInf(y, 0) || math.IsNaN(x) || math.IsNaN(y) {
+			return Rect{}, false
+		}
+		out = Rect{min(out.X0, x), min(out.Y0, y), max(out.X1, x), max(out.Y1, y)}
+	}
+	return out, true
 }
 
 // Raster draws op's triangles in its bounds at scale pixels per point.
@@ -95,7 +239,7 @@ func Raster(d *driver.Drawing, op *driver.DrawOp, texture Texture, scale float64
 	return out
 }
 
-// Draw draws op's triangles into dst, which spans op's bounds, as Raster does.
+// Draw draws op's triangles into dst as Raster does.
 func Draw(dst Target, d *driver.Drawing, op *driver.DrawOp, texture Texture) {
 	vertices := d.MeshVertices(op)
 	if len(vertices) == 0 || dst.Width <= 0 || dst.Height <= 0 || !(dst.ScaleX > 0) || !(dst.ScaleY > 0) ||
@@ -124,7 +268,7 @@ func Draw(dst Target, d *driver.Drawing, op *driver.DrawOp, texture Texture) {
 				color: [4]float64{r * a, g * a, b * a, a},
 			}
 		}
-		if t, ok := setup(tri, pw, ph); ok {
+		if t, ok := setup(tri, dst); ok {
 			triangles = append(triangles, t)
 		}
 	}
@@ -135,7 +279,7 @@ func Draw(dst Target, d *driver.Drawing, op *driver.DrawOp, texture Texture) {
 	bands := (ph + band - 1) / band
 	workers := min(runtime.GOMAXPROCS(0), bands, max(1, pw*ph/(64<<10)))
 	if workers == 1 {
-		drawRows(dst, &s, triangles, 0, ph)
+		drawRows(dst, &s, triangles, dst.Top, dst.Top+ph)
 		return
 	}
 	var next atomic.Int32
@@ -145,7 +289,7 @@ func Draw(dst Target, d *driver.Drawing, op *driver.DrawOp, texture Texture) {
 			if i >= bands {
 				return
 			}
-			drawRows(dst, &s, triangles, i*band, min(ph, (i+1)*band))
+			drawRows(dst, &s, triangles, dst.Top+i*band, dst.Top+min(ph, (i+1)*band))
 		}
 	}
 	var wg sync.WaitGroup
@@ -214,7 +358,7 @@ func (e edge) clipRow(y float64, start, end int) (int, int) {
 }
 
 // triangle is a triangle ready to draw: wound clockwise in pixels, with
-// the rows and columns it may cover and its attributes' steps along x.
+// the rows and columns of the target's grid it may cover and its attributes' steps along x.
 type triangle struct {
 	a, b, c    vertex
 	e0, e1, e2 edge
@@ -227,10 +371,10 @@ type triangle struct {
 	wide       bool
 }
 
-func setup(tri [3]vertex, pw, ph int) (triangle, bool) {
+func setup(tri [3]vertex, dst Target) (triangle, bool) {
 	a, b, c := tri[0], tri[1], tri[2]
-	y0 := max(int(math.Floor(min(a.y, b.y, c.y))), 0)
-	y1 := min(int(math.Ceil(max(a.y, b.y, c.y))), ph)
+	y0 := max(int(math.Floor(min(a.y, b.y, c.y))), dst.Top)
+	y1 := min(int(math.Ceil(max(a.y, b.y, c.y))), dst.Top+dst.Height)
 	if y0 >= y1 {
 		return triangle{}, false
 	}
@@ -243,9 +387,9 @@ func setup(tri [3]vertex, pw, ph int) (triangle, bool) {
 		area = -area
 	}
 	t := triangle{a: a, b: b, c: c, e0: edgeOf(b, c), e1: edgeOf(c, a), e2: edgeOf(a, b), invArea: 1 / area, y0: y0, y1: y1,
-		x0: max(int(math.Floor(min(a.x, b.x, c.x))), 0), x1: min(int(math.Ceil(max(a.x, b.x, c.x))), pw)}
-	// A triangle wholly left or right of the target has no columns, and clipRow cannot make an empty interval from crossed bounds.
-	if t.x0 >= t.x1 {
+		x0: max(int(math.Floor(min(a.x, b.x, c.x))), 0), x1: min(int(math.Ceil(max(a.x, b.x, c.x))), dst.Left+dst.Width)}
+	// A triangle wholly left or right of the target has no columns, and clipRow cannot make an empty interval from crossed bounds. Its first column may lie left of the target, as rows step from it whichever part of the grid the target holds.
+	if t.x0 >= t.x1 || t.x1 <= dst.Left {
 		return triangle{}, false
 	}
 	// Texel coordinates inside a triangle lie between its vertices' values, so bounding those keeps every value draw steps along a row within int64 at the fixed scale.
@@ -288,15 +432,44 @@ func (t *triangle) draw(dst Target, s *sampler, y0, y1 int) {
 		start, end := t.e0.clipRow(yf, t.x0, t.x1)
 		start, end = t.e1.clipRow(yf, start, end)
 		start, end = t.e2.clipRow(yf, start, end)
-		if start >= end {
+		skip := max(dst.Left-start, 0)
+		if start+skip >= end {
 			continue
 		}
 		xf := float64(start) + .5
 		p, q, r := t.e0.at(xf, yf)*t.invArea, t.e1.at(xf, yf)*t.invArea, t.e2.at(xf, yf)*t.invArea
 		u := int64(math.Round((float64(p*a.u) + float64(q*b.u) + float64(r*c.u)) * fixed))
 		v := int64(math.Round((float64(p*a.v) + float64(q*b.v) + float64(r*c.v)) * fixed))
-		row := dst.Pix[y*dst.Stride+start*4 : y*dst.Stride+end*4]
+		u, v = u+du*int64(skip), v+dv*int64(skip)
+		at := (y - dst.Top) * dst.Stride
+		row := dst.Pix[at+(start+skip-dst.Left)*4 : at+(end-dst.Left)*4]
 		if !t.tinted {
+			if !s.nearest && !s.swap && len(row) >= 4 {
+				const maxSafeStep = int64(1) << 48
+				n := len(row) / 4
+				if u >= 0 && u < maxU && v >= 0 && v < maxV &&
+					du > -maxSafeStep && du < maxSafeStep && dv > -maxSafeStep && dv < maxSafeStep {
+					uEnd := u + du*int64(n-1)
+					vEnd := v + dv*int64(n-1)
+					if uEnd >= 0 && uEnd < maxU && vEnd >= 0 && vEnd < maxV {
+						pix := s.Pix
+						stride := s.Stride
+						for i := 0; i < len(row); i += 4 {
+							x, y := int(u>>32), int(v>>32)
+							fx, fy := uint32(u>>24)&255, uint32(v>>24)&255
+							off := y*stride + x*4
+							top := pix[off : off+8 : off+8]
+							bot := pix[off+stride : off+stride+8 : off+stride+8]
+							c := mixPixels(
+								mixPixels(binary.LittleEndian.Uint32(top), binary.LittleEndian.Uint32(top[4:]), fx),
+								mixPixels(binary.LittleEndian.Uint32(bot), binary.LittleEndian.Uint32(bot[4:]), fx), fy)
+							blendPixel(row[i:i+4:i+4], c)
+							u, v = u+du, v+dv
+						}
+						continue
+					}
+				}
+			}
 			for i := 0; i < len(row); i += 4 {
 				blendPixel(row[i:i+4:i+4], s.sample(min(max(u, 0), maxU), min(max(v, 0), maxV)))
 				u, v = u+du, v+dv
@@ -307,6 +480,39 @@ func (t *triangle) draw(dst Target, s *sampler, y0, y1 int) {
 		for k := range tint {
 			tint[k] = float64(p*a.color[k]) + float64(q*b.color[k]) + float64(r*c.color[k])
 		}
+		t.skipTint(&tint, skip)
+		if !s.nearest && !s.swap && len(row) >= 4 {
+			const maxSafeStep = int64(1) << 48
+			n := len(row) / 4
+			if u >= 0 && u < maxU && v >= 0 && v < maxV &&
+				du > -maxSafeStep && du < maxSafeStep && dv > -maxSafeStep && dv < maxSafeStep {
+				uEnd := u + du*int64(n-1)
+				vEnd := v + dv*int64(n-1)
+				if uEnd >= 0 && uEnd < maxU && vEnd >= 0 && vEnd < maxV {
+					pix := s.Pix
+					stride := s.Stride
+					dc0, dc1, dc2, dc3 := t.dc[0], t.dc[1], t.dc[2], t.dc[3]
+					for i := 0; i < len(row); i += 4 {
+						x, y := int(u>>32), int(v>>32)
+						fx, fy := uint32(u>>24)&255, uint32(v>>24)&255
+						off := y*stride + x*4
+						top := pix[off : off+8 : off+8]
+						bot := pix[off+stride : off+stride+8 : off+stride+8]
+						col := mixPixels(
+							mixPixels(binary.LittleEndian.Uint32(top), binary.LittleEndian.Uint32(top[4:]), fx),
+							mixPixels(binary.LittleEndian.Uint32(bot), binary.LittleEndian.Uint32(bot[4:]), fx), fy)
+						px := tintPixel(col, tint)
+						blendPixel(row[i:i+4:i+4], px)
+						u, v = u+du, v+dv
+						tint[0] += dc0
+						tint[1] += dc1
+						tint[2] += dc2
+						tint[3] += dc3
+					}
+					continue
+				}
+			}
+		}
 		for i := 0; i < len(row); i += 4 {
 			px := tintPixel(s.sample(min(max(u, 0), maxU), min(max(v, 0), maxV)), tint)
 			blendPixel(row[i:i+4:i+4], px)
@@ -314,6 +520,21 @@ func (t *triangle) draw(dst Target, s *sampler, y0, y1 int) {
 			for k := range tint {
 				tint[k] += t.dc[k]
 			}
+		}
+	}
+}
+
+// skipTint steps tint over n pixels left of the target: one by one, as draw steps those it draws, so a target that holds a part of a grid has the whole one's pixels, or at once over more than a whole one may have.
+func (t *triangle) skipTint(tint *[4]float64, n int) {
+	if n > maxSide {
+		for k := range tint {
+			tint[k] += float64(t.dc[k] * float64(n))
+		}
+		return
+	}
+	for range n {
+		for k := range tint {
+			tint[k] += t.dc[k]
 		}
 	}
 }
@@ -327,7 +548,7 @@ func (t *triangle) drawWide(dst Target, s *sampler, y0, y1 int) {
 		start, end := t.e0.clipRow(yf, t.x0, t.x1)
 		start, end = t.e1.clipRow(yf, start, end)
 		start, end = t.e2.clipRow(yf, start, end)
-		for x := start; x < end; x++ {
+		for x := max(start, dst.Left); x < end; x++ {
 			xf := float64(x) + .5
 			p, q, r := t.e0.at(xf, yf)*t.invArea, t.e1.at(xf, yf)*t.invArea, t.e2.at(xf, yf)*t.invArea
 			u := min(max(float64(p*a.u)+float64(q*b.u)+float64(r*c.u), 0), maxU)
@@ -340,7 +561,7 @@ func (t *triangle) drawWide(dst Target, s *sampler, y0, y1 int) {
 				}
 				px = tintPixel(px, tint)
 			}
-			i := y*dst.Stride + x*4
+			i := (y-dst.Top)*dst.Stride + (x-dst.Left)*4
 			blendPixel(dst.Pix[i:i+4:i+4], px)
 		}
 	}
@@ -363,9 +584,10 @@ func blendPixel(dst []byte, pixel uint32) {
 		binary.LittleEndian.PutUint32(dst, pixel)
 	} else if alpha > 0 {
 		remain := 255 - alpha
-		for k := range 4 {
-			dst[k] = byte(pixel>>(8*k)) + byte((uint32(dst[k])*remain+127)/255)
-		}
+		dst[0] = byte(pixel) + byte((uint32(dst[0])*remain+127)/255)
+		dst[1] = byte(pixel>>8) + byte((uint32(dst[1])*remain+127)/255)
+		dst[2] = byte(pixel>>16) + byte((uint32(dst[2])*remain+127)/255)
+		dst[3] = byte(alpha) + byte((uint32(dst[3])*remain+127)/255)
 	}
 }
 

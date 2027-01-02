@@ -154,8 +154,9 @@ func (v *view) contentNodeInfo() apple.ContentNodeInfo {
 	zooms := v.sc != nil && (v.sc.config.Zooms() || v.sc.zoom != 0)
 	blocksEvict := v.transformBlocksClip() || zooms
 	var at driver.Point
+	var zoom float64
 	if v.sc != nil {
-		at = v.sc.at
+		at, zoom = v.sc.at, v.sc.scale
 	}
 	alive := false
 	root := false
@@ -177,6 +178,7 @@ func (v *view) contentNodeInfo() apple.ContentNodeInfo {
 		Clip:        vs.Clip,
 		Scroll:      v.sc != nil,
 		ScrollAt:    at,
+		Zoom:        zoom,
 		BlocksClip:  blocksEvict,
 		BlocksEvict: blocksEvict,
 	}
@@ -444,7 +446,19 @@ func (v *view) fitBackdrop(vs *driver.ViewStyle, w, h float64) {
 	}
 }
 
-var selSetInteractive = sel("setInteractive:")
+// tellAlpha tells UIKit that v came into sight. UIKit leaves out Liquid Glass made in or below a view whose alpha hides it, and draws it only once a -[UIView setAlpha:] shows that view: NSGo writes the opacity to the layer, which UIKit does not notice, so a toast or a popover that fades in had no glass for its whole life. UIKit ignores the alpha a view already has, hence the way over 0. The layer ends with the opacity it had, and a fade running on it goes on.
+func (v *view) tellAlpha() {
+	alpha := float64(objc.Send[float32](v.layer, sel("opacity")))
+	apple.WithoutAnimation(func() {
+		v.native.Send(selSetAlpha, 0.0)
+		v.native.Send(selSetAlpha, alpha)
+	})
+}
+
+var (
+	selSetAlpha       = sel("setAlpha:")
+	selSetInteractive = sel("setInteractive:")
+)
 
 // tintLayer is the CALayer that draws v's background above its backdrop (UIVisualEffectView's contentView layer for backdropMaterial, or tintView's layer over CABackdropLayer for backdropFiltered), or 0 when v has no tinted backdrop.
 func (v *view) tintLayer() objc.ID {

@@ -1,6 +1,9 @@
 package core
 
-import "strings"
+import (
+	"context"
+	"strings"
+)
 
 // Props only one platform has are grouped in a field named after it, as
 // NSH's ios, android and desktop objects: other platforms ignore them.
@@ -10,9 +13,11 @@ import "strings"
 type IOSViewProps struct {
 	// BackdropMaterial is the system material iOS draws the view's backdrop blur with. macOS draws its closest material for one other than BackdropUltraThin, and blurs by the radius for that; in a transparent window or panel, that material frosts the desktop and the windows behind it, even over the app's own drawing there, within the view's corner radius, every corner rounded by the top-left one.
 	BackdropMaterial BackdropMaterial
-	// Menu is the core's part of base.MenuButton, which apps use: the items of the system's menu a tap on the view opens, a UIMenu from a button that covers the view and takes its taps, listed top to bottom in their order wherever the menu opens. Read tracked, so the menu follows what it reads; none takes the menu away. Other platforms ignore it.
+	// Menu is the core's part of base.MenuButton, which apps use: the items of the system's menu a tap or hardware-keyboard activation on the view opens, a UIMenu from a button that covers the view and takes its taps, listed top to bottom in their order wherever the menu opens. The select button of an Apple TV's remote opens it from tvOS 17.4. Read tracked, so the menu follows what it reads; none takes the menu away. Other platforms ignore it, as does a watch.
 	Menu func() []MenuItem
-	// ContextMenu is the core's part of base/textview.TextView's LinkMenu: the items of the system's context menu (UIContextMenuInteraction) a long press or secondary click on the view opens, listed top to bottom in their order wherever the menu opens. Read tracked, so the menu follows what it reads; none takes the menu away. Other platforms ignore it.
+	// OnMenuClose is the core's part of base.MenuButton.OnClose on iOS and tvOS: runs once the view's Menu closes, after the OnSelect of an item chosen. Other platforms ignore it.
+	OnMenuClose func()
+	// ContextMenu are the items of the system's context menu (UIContextMenuInteraction), which any view may have: a long press or secondary click on the view or what is in it lifts the view, rounded as its CornerRadius, and shows the items beside it, top to bottom in their order wherever the menu opens. That press ends without an OnPress, and a finger that moves first scrolls. A text input in the view keeps its own edit menu. Read tracked, so the menu follows what it reads; none takes the menu away. Nothing reports the menu opening or closing. Other platforms ignore it, as do a watch, a TV and a confined scope (SystemContextMenuAvailable): base.ContextMenu takes it as its IOS and opens a menu of its own there, as ui.ContextMenu does under ui.Adapt.System.
 	ContextMenu func() []MenuItem
 }
 
@@ -35,9 +40,11 @@ type AndroidViewProps struct {
 type DesktopViewProps struct {
 	// WindowDrag makes the view a handle that moves the desktop window.
 	WindowDrag WindowDrag
-	// DragFiles returns the absolute paths of local files a drag on the view carries out of the app, to Finder, Explorer, a file manager or another app that takes files, on macOS, Windows and Linux; the files dropped back on an OnFileDrop view arrive as its file: URLs. The drag starts once the press moves past the platform's drag distance, the view's PanActivation on macOS and Windows and GTK's threshold on Linux, so a press that moves less stays a press, and it takes the pointer from OnPan; mobile platforms and the web ignore it. While it returns none, or the view is Disabled, a drag on the view drags nothing out. Give the view a press, menu or keyboard path to the same action, such as desktop.RevealFile, for those who cannot drag.
+	// DragFiles returns the absolute paths of local files a drag on the view carries out of the app, to Finder, Explorer, the Files app, a file manager or another app that takes files; the files dropped back on an OnFileDrop view arrive there as on any drop. On macOS, Windows and Linux the drag starts where the view's PanActivation would start a pan, so a press that moves less stays a press, and it takes the pointer from OnPan. On iOS and Android it starts as the system's drags do, once the view is held, so a tap stays a press and a swipe scrolls; Android leaves out folders and files outside the app's own storage. On the web they are URLs, absolute, "asset:" or the blob: URLs OnFileDrop gives, the browser's own drag starts them, and only Chromium browsers on macOS and Windows save one outside the page, the first alone. While it returns none, or the view is Disabled, a drag on the view drags nothing out. Give the view a press, menu or keyboard path to the same action, such as desktop.RevealFile or Scope.Share, for those who cannot drag.
 	DragFiles func() []string
-	// DragFilesMove lets the destination move the files rather than copy them, as Finder and Explorer do within one volume; otherwise they are copied.
+	// LoadDragFile writes the file at path, one of those DragFiles names, once the app a drag dropped it on asks for it, so the files need not be on the device when the drag starts, as those of another computer are not. macOS, Windows, Linux, iOS and Android call it; the web drags URLs as they are. On Linux, file managers that preload text/uri-list while hovering may trigger it before the drop. It runs on a goroutine of its own, once for each time a file is asked for, also after the view is gone; ctx ends when the other app no longer wants the file, and an error leaves the file out. It may return at once for a file that is there already. The app may delete the file once the other app has read it, which nothing reports. Nil drags the files as they are on the device. Keep one value for the view's life.
+	LoadDragFile func(ctx context.Context, path string) error
+	// DragFilesMove lets the destination move the files rather than copy them, as Finder and Explorer do within one volume; otherwise they are copied, as they always are on iOS, Android and the web.
 	DragFilesMove bool
 	// OnDragFilesEnd receives what the destination did with the files once a drag DragFiles started ends, DragCancelled when nothing took them.
 	OnDragFilesEnd func(DragOperation)
@@ -249,6 +256,11 @@ func (p WebViewProps) href(owner *Scope) string {
 type IOSInputProps struct {
 	// KeyboardAppearance picks iOS's light or dark keyboard.
 	KeyboardAppearance KeyboardAppearance
+	// HistoryActions lets a custom editor supply the Undo and Redo steps
+	// available to UIKit as EditUndo and EditRedo bits. OnEditAction runs
+	// them. Returning zero offers neither. A nil function keeps the field's
+	// own history.
+	HistoryActions func() EditAction
 }
 
 // IOSModalProps are a Modal's props only iOS has.
@@ -268,7 +280,7 @@ type IOSScreenProps struct {
 	// HeaderRightSymbols shows UIKit's own bar buttons, each on glass of
 	// its own, in place of HeaderRight's views, none while it returns none.
 	// A press on one presses that of HeaderRight's views that take presses,
-	// in order: keep one there for each.
+	// in order: keep one there for each. For a SystemButton with a Menu it opens that menu, and it is disabled with the SystemButton it stands for.
 	HeaderRightSymbols func() []HeaderSymbol
 }
 

@@ -23,7 +23,7 @@ func (n damageTestNode) AnimatedNodeID() uint32 { return uint32(n) }
 // encodedDrawingOps encodes d through writeDrawing and returns only the
 // encoded operation byte stream that CanvasNode holds and patches.
 func encodedDrawingOps(d *driver.Drawing) []byte {
-	var w writer
+	w := writer{imageSize: true}
 	writeDrawing(&w, d, true)
 	n := int(binary.BigEndian.Uint32(w.buf[:4]))
 	out := make([]byte, n)
@@ -96,6 +96,21 @@ func TestAndroidCanvasDamageMatchesDriver(t *testing.T) {
 	{
 		d := driver.NewDrawing(nil).SetFillColor(driver.RGB(0x112233)).FillRect(0, 0, 200, 120)
 		cases = append(cases, damageCase{name: "unchanged", before: d, after: d})
+	}
+
+	// Images that declare a Size, unchanged before an arc that moves, and one whose Size alone changes.
+	{
+		sized := imageSizeDrawing(driver.Size{Width: 64, Height: 24})
+		sized.BeginPath().Arc(100, 50, 10, 0, 2*math.Pi, false)
+		idx := len(sized.Ops) - 1
+		sized.Fill()
+		cases = append(cases, damageCase{name: "sized_images", before: sized, after: applyDrawingChange(sized, idx, driver.ArgX, 140, 0)})
+		part := func(h driver.Points) []byte {
+			src := driver.ImageSource{URI: "asset:a.png", Size: driver.Size{Width: 64, Height: h}}
+			return encodedDrawingOps(driver.NewDrawing(nil).DrawImageFrom(src, 16, 12, 32, 9, 4, 40, 64, 27))
+		}
+		cases = append(cases, damageCase{name: "resized_image", rawA: part(24), rawB: part(48), rawExp: "BOX"},
+			damageCase{name: "same_sized_image", rawA: part(24), rawB: part(24), rawExp: "EMPTY"})
 	}
 
 	// 3. Moving arc over static background.

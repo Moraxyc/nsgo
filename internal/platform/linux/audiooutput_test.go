@@ -6,57 +6,14 @@ import (
 	"context"
 	"errors"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/internal/driver"
 	"github.com/nsgo-dev/nsgo/internal/engine"
+	"github.com/nsgo-dev/nsgo/internal/platform/pcmoutput"
 	"github.com/nsgo-dev/nsgo/internal/syswait"
 )
-
-// lateOutput counts how often it is closed.
-type lateOutput struct {
-	driver.AudioOutput
-	closed int
-}
-
-func (o *lateOutput) Close() { o.closed++ }
-
-func TestAudioOutputThatOpensLateIsClosed(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		slow := &lateOutput{}
-		got, err := openOutputWithin(audioOutputWait, nil, func() (driver.AudioOutput, error) {
-			time.Sleep(audioOutputWait - time.Millisecond)
-			return slow, nil
-		})
-		if got != slow || err != nil {
-			t.Fatalf("an output within the limit = %v, %v", got, err)
-		}
-
-		start := time.Now()
-		late := &lateOutput{}
-		got, err = openOutputWithin(audioOutputWait, nil, func() (driver.AudioOutput, error) {
-			time.Sleep(audioOutputWait + time.Second)
-			return late, nil
-		})
-		if got != nil || !errors.Is(err, syswait.ErrNoAnswer) || time.Since(start) != audioOutputWait {
-			t.Fatalf("an output past the limit = %v, %v after %v", got, err, time.Since(start))
-		}
-		time.Sleep(2 * time.Second)
-		synctest.Wait()
-		if late.closed != 1 || slow.closed != 0 {
-			t.Fatalf("closed the late output %d times and the one returned %d times, want 1 and 0", late.closed, slow.closed)
-		}
-
-		// One that fails late has nothing to close.
-		openOutputWithin(time.Second, nil, func() (driver.AudioOutput, error) {
-			time.Sleep(2 * time.Second)
-			return nil, errors.New("refused")
-		})
-		time.Sleep(2 * time.Second)
-	})
-}
 
 func TestAudioOutputThatHangsHoldsNoOtherCall(t *testing.T) {
 	reached, release := hangingOutput(t)
@@ -71,7 +28,7 @@ func TestAudioOutputThatHangsHoldsNoOtherCall(t *testing.T) {
 	}
 	for call := range 2 {
 		start := time.Now()
-		if _, err := openOutputWithin(300*time.Millisecond, nil, open); !errors.Is(err, syswait.ErrNoAnswer) {
+		if _, err := pcmoutput.Open(300*time.Millisecond, nil, open); !errors.Is(err, syswait.ErrNoAnswer) {
 			t.Fatalf("call %d = %v, want the output not to answer", call+1, err)
 		}
 		if d := time.Since(start); d > 3*time.Second {

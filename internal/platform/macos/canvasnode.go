@@ -35,6 +35,7 @@ func registerCanvasNodes() {
 		{Cmd: sel("accessibilityPerformIncrement"), Fn: canvasNodeIncrement},
 		{Cmd: sel("accessibilityPerformDecrement"), Fn: canvasNodeDecrement},
 		{Cmd: sel("accessibilityPerformCancel"), Fn: canvasNodeCancel},
+		{Cmd: selAccessibilityShowMenu, Fn: canvasNodeShowMenu},
 		{Cmd: selCanvasCustomAction, Fn: canvasNodeCustomAction},
 		{Cmd: sel("isAccessibilitySelectorAllowed:"), Fn: canvasNodeSelectorAllowed},
 		{Cmd: sel("accessibilityAttributeNames"), Fn: canvasNodeAttributeNames},
@@ -135,6 +136,7 @@ func applyCanvasNode(el objc.ID, v *view, n driver.CanvasNode) {
 	el.Send(selSetAccessibilityEnabled, !n.Disabled)
 	el.Send(selSetAccessibilitySelected, n.Selected)
 	el.Send(selSetAccessibilityExpanded, n.Expanded == driver.ExpandedTrue)
+	el.Send(sel("setAccessibilityOrientation:"), axOrientations[n.Orientation])
 	switch {
 	case n.HasRange() || n.Role == driver.RoleAdjustable || n.Role == driver.RoleProgressBar:
 		el.Send(sel("setAccessibilityMinValue:"), nsNumber(float64(n.Min)))
@@ -238,6 +240,18 @@ func canvasNodeCancel(self objc.ID, _ objc.SEL) bool {
 	})
 }
 
+// canvasNodeShowMenu is accessibilityShowMenu for a canvas's node, whose menu opens beside it.
+func canvasNodeShowMenu(self objc.ID, _ objc.SEL) bool {
+	return accessOnMain(func() bool {
+		n, ok := axNodes[self]
+		if !ok || n.node.Disabled || !n.v.menuFromAccess() {
+			return false
+		}
+		n.v.surface.engine.Dispatch(driver.Event{Kind: driver.EventContextMenu, ID: n.v.id, Bounds: n.v.pageBounds(n.node.Bounds), Keyboard: true})
+		return true
+	})
+}
+
 func canvasNodeCustomAction(self objc.ID, _ objc.SEL, action objc.ID) bool {
 	return accessOnMain(func() bool {
 		n, ok := axNodes[self]
@@ -265,6 +279,8 @@ func canvasNodeSelectorAllowed(self objc.ID, cmd objc.SEL, selector objc.SEL) bo
 			return actions.Has(driver.CanvasActionDecrement)
 		case sel("accessibilityPerformCancel"):
 			return actions.Has(driver.CanvasActionDismiss)
+		case selAccessibilityShowMenu:
+			return !n.node.Disabled && n.v.menuFromAccess()
 		case sel("accessibilityPerformPress"):
 			if n.node.Disabled {
 				return false

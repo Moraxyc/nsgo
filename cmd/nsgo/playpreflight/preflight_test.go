@@ -313,7 +313,7 @@ func TestCleanNSGoBundlePassesWithNoErrorsOrWarnings(t *testing.T) {
 		VersionCode: 100,
 	}
 	files := []apk.File{
-		{Name: "classes.dex", Data: androidruntime.ClassesDex},
+		{Name: "classes.dex", Data: []byte("dex\n035\x00")},
 		{Name: "lib/arm64-v8a/libnsgo.so", Data: buildELF(true, true, 65536, 65536)},
 	}
 	if err := apk.WriteBundle(&aab, androidruntime.Manifest, m, files, key); err != nil {

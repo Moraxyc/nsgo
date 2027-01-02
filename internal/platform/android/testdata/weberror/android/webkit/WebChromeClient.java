@@ -11,6 +11,10 @@ public class WebChromeClient {
 
     public void onPermissionRequestCanceled(PermissionRequest request) {}
 
+    public void onReceivedTitle(WebView view, String title) {}
+
+    public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, android.os.Message resultMsg) { return false; }
+
     public void onShowCustomView(View view, CustomViewCallback callback) {}
 
     public void onHideCustomView() {}

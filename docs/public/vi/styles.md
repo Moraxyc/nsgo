@@ -111,4 +111,4 @@ core.HStack(row,
 
 ## Con trỏ
 
-Đừng động vào con trỏ trên các phần tử nhấn được: chúng giữ mũi tên của nền tảng. `Style.Cursor` dành cho những gì mũi tên không diễn tả được, như `core.CursorText` hay `core.CursorColResize`. `Style.CursorImage` nhận ảnh tùy chỉnh trên máy tính và web.
+Đừng động vào con trỏ trên các phần tử nhấn được: chúng giữ mũi tên của nền tảng. `Style.Cursor` dành cho những gì mũi tên không diễn tả được, như `core.CursorText` hay `core.CursorColResize`. `Style.CursorImage` nhận ảnh tùy chỉnh trên máy tính và web, với `Image2x` và `Image3x` cho màn hình mật độ cao. PNG, GIF hoặc WebP động phát khi con trỏ nằm trên view trong ứng dụng đang hoạt động.

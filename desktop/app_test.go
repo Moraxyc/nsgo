@@ -397,6 +397,9 @@ func TestRequestRestartWithHonorsQuitRequestsAndAvailability(t *testing.T) {
 	app := nsgotest.Start(t, func(c *core.Scope) core.Node {
 		cx = c
 		desktop.OnQuitRequest(c, func(q *desktop.QuitRequest) {
+			if !q.Restart() || q.Forced() {
+				t.Errorf("restart request: restart=%v forced=%v", q.Restart(), q.Forced())
+			}
 			if cancel {
 				q.Cancel()
 			}

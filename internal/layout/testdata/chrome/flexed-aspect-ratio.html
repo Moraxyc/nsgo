@@ -1,0 +1,70 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Aspect ratio of a flexed item</title>
+<style>
+  div { box-sizing: border-box; position: relative; }
+  body > div { position: absolute; }
+</style>
+<body>
+<script>
+// Prints each case as a fixture of ../README.md: an item whose main size comes from flexing, with an aspect ratio that gives its cross size.
+const column = "display: flex; flex-direction: column; align-items: center; width: 500px; height: 400px";
+const row = "display: flex; align-items: center; width: 500px; height: 400px";
+const columnBoard = "flex-grow: 1; flex-shrink: 1; min-height: 0px; max-width: 100%; aspect-ratio: 1";
+const rowBoard = "flex-grow: 1; flex-shrink: 1; min-width: 0px; max-height: 100%; aspect-ratio: 1";
+const cases = {
+  column_leaf: [column, `display: flex; ${columnBoard}`],
+  row_leaf: [row, `display: flex; ${rowBoard}`],
+  column_flex: [column, `display: flex; ${columnBoard}`, "display: flex"],
+  row_flex: [row, `display: flex; ${rowBoard}`, "display: flex"],
+  column_block: [column, `display: block; ${columnBoard}`, "display: block"],
+  row_block: [row, `display: block; ${rowBoard}`, "display: block"],
+  column_grid: [column, `display: grid; ${columnBoard}`, "display: grid"],
+  row_grid: [row, `display: grid; ${rowBoard}`, "display: grid"],
+};
+
+function box(style, ...nodes) {
+  const div = document.createElement("div");
+  div.style.cssText = style;
+  div.append(...nodes);
+  return div;
+}
+
+// Each longhand of the inline style is an attribute of the same name.
+function input(e, indent) {
+  let attrs = ` position="${getComputedStyle(e).position}"`;
+  for (const name of e.style) {
+    let value = e.style.getPropertyValue(name);
+    if (name === "aspect-ratio") value = value.split("/").reduce((a, b) => a / b);
+    attrs += ` ${name}="${value}"`;
+  }
+  const inner = [...e.children].map(c => input(c, indent + "  ")).join("");
+  return `${indent}<div${attrs}` + (inner ? `>\n${inner}${indent}</div>\n` : "/>\n");
+}
+
+function output(e, parent, indent) {
+  const r = e.getBoundingClientRect();
+  const attrs = ` x="${r.x - parent.x}" y="${r.y - parent.y}" width="${r.width}" height="${r.height}"`;
+  const inner = [...e.children].map(c => output(c, r, indent + "  ")).join("");
+  return `${indent}<node${attrs}` + (inner ? `>\n${inner}${indent}</node>\n` : "/>\n");
+}
+
+let xml = "";
+for (const [name, [outer, boardStyle, childDisplay]] of Object.entries(cases)) {
+  const board = childDisplay
+    ? box(boardStyle, box("display: block; width: 10px; height: 10px"))
+    : box(boardStyle);
+  const root = box(outer, board);
+  document.body.append(root);
+  xml += `<test name="${name}" use-rounding="false">
+  <viewport width="max-content" height="max-content"/>
+  <input>
+${input(root, "    ")}  </input>
+  <expectations>
+${output(root, root.getBoundingClientRect(), "    ")}  </expectations>
+</test>
+`;
+  root.remove();
+}
+document.body.textContent = xml;
+</script>

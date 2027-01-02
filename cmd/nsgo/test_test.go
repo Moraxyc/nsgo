@@ -985,6 +985,7 @@ func TestTargetTestsNeedTheTestHost(t *testing.T) {
 	if testing.Short() {
 		t.Skip("lists a module's packages")
 	}
+	keyOnNSGo(t, "")
 	root, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)
@@ -1077,6 +1078,7 @@ func TestOffscreenFlags(t *testing.T) {
 func TestOffscreenRequiresTestHost(t *testing.T) {
 	// The backend links AppKit and has a TestMain, but runs m.Run
 	// directly. Never try one of its interactive tests here.
+	keyOnNSGo(t, "", "internal/platform/macos")
 	p, err := loadForTest(filepath.Join("..", "..", "internal", "platform", "macos"), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -1228,6 +1230,7 @@ func TestTargetTestsWarnWhenRunningHeadless(t *testing.T) {
 	if target == "windows" {
 		elsewhere = "linux"
 	}
+	keyOnNSGo(t, "")
 	root, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)
@@ -1296,6 +1299,7 @@ func TestBackendTestsLinkTheirHost(t *testing.T) {
 	if testing.Short() {
 		t.Skip("lists a package's dependencies")
 	}
+	keyOnNSGo(t, "", "internal/platform/android", "base", "internal/testhost/testdata/press")
 	p, err := loadForTest("../../internal/platform/android", nil)
 	if err != nil {
 		t.Fatal(err)

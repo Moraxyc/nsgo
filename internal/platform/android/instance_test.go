@@ -111,6 +111,8 @@ func TestClaimStrictInstanceAcrossProcesses(t *testing.T) {
 		"NSGO_STRICT_LOCK_HELPER=1",
 		"NSGO_STRICT_LOCK_DIR="+dir,
 		"NSGO_STRICT_LOCK_READY="+readyFile,
+		// Without this the helper also starts the device's test host, which ends it with 1 when it finds its standard input closed first.
+		"NSGO_TEST_TARGET=",
 	)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

@@ -13,7 +13,7 @@ import (
 
 // Exercise the software keyboard, rather than delivering EventKey directly: neither UIKit delegate may submit, blur or edit a Return a binding takes.
 func TestSoftwareReturnReachesTheKeymapBeforeEditing(t *testing.T) {
-	if onTV() {
+	if OnTVForTest() {
 		t.Skip("the iPhone and iPad software keyboard")
 	}
 	checkReturnBinding(t, false, core.SubmitBehaviorDefault)
@@ -29,7 +29,7 @@ func TestSoftwareReturnSubmitBinding(t *testing.T) {
 
 func checkReturnBinding(t *testing.T, multiline bool, submit core.SubmitBehavior) {
 	t.Helper()
-	if onTV() {
+	if OnTVForTest() {
 		t.Skip("the iPhone and iPad software keyboard")
 	}
 
@@ -43,11 +43,15 @@ func checkReturnBinding(t *testing.T, multiline bool, submit core.SubmitBehavior
 			TestID: "return", Multiline: multiline, SubmitBehavior: submit, AutoCapitalize: core.AutoCapitalizeNone,
 			Style:    core.Style{Width: core.Pt(240), Height: core.Pt(100)},
 			OnSubmit: func(string) { submitted++ }, OnBlur: func() { blurred++ },
-			OnKeyPress: func(string) { keys++ },
+			// Only Return's: those of the typed text can come late.
+			OnKeyPress: func(key string) {
+				if key == "Enter" {
+					keys++
+				}
+			},
 		}
 	})
 	app.Type("id:return", "draft")
-	keys = 0
 	for want := 1; want <= 2; want++ {
 		app.Key("enter")
 		if bound != want || submitted != 0 || blurred != 0 || keys != 0 {

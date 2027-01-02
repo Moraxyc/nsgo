@@ -20,6 +20,12 @@ func (p *project) cacheFile(prefix, ext, content string) (string, error) {
 	return cacheFileAt(path, content)
 }
 
+// overlayName is the name in the app's package of a file cacheFile wrote, which
+// keeps the hash of its content. go indexes a package's imports under its
+// files' names, sizes and modification times, so files of parallel builds that
+// shared a name could get each other's imports.
+func overlayName(path string) string { return "zz_nsgo_" + filepath.Base(path) }
+
 // cacheFileAt atomically installs content at a path unique to that content.
 func cacheFileAt(path, content string) (string, error) {
 	if _, err := os.Stat(path); err == nil {
@@ -53,8 +59,8 @@ func cacheFileAt(path, content string) (string, error) {
 	return path, nil
 }
 
-// overlay writes go's -overlay file adding files relative to the app
-// directory. go names the package's files by its directory as $PWD spells
+// overlay writes go's -overlay file adding files, whose names are absolute or
+// relative to the app directory. go names the package's files by its directory as $PWD spells
 // it or by its real path (macOS's /tmp is /private/tmp), so the overlay
 // names both.
 func (p *project) overlay(files map[string]string) (string, error) {
@@ -76,6 +82,10 @@ func (p *project) overlayJSON(files map[string]string) ([]byte, error) {
 	}
 	replace := map[string]string{}
 	for name, src := range files {
+		if filepath.IsAbs(name) {
+			replace[name] = src
+			continue
+		}
 		replace[filepath.Join(abs, name)] = src
 		replace[filepath.Join(real, name)] = src
 	}

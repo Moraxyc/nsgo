@@ -31,6 +31,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
@@ -71,6 +72,12 @@ final class CameraStream {
 
     interface Writer {
         void write(int kind, byte[] payload);
+    }
+
+    /** Asks the user for the camera on the UI thread. */
+    interface Prompt {
+        /** Calls answered once, after the user answered or no longer can, and returns true; or returns false, without an activity to ask from. */
+        boolean ask(Consumer<Boolean> answered);
     }
 
     static final class DeviceEntry {
@@ -139,21 +146,22 @@ final class CameraStream {
 
     private final Context context;
     private final Supplier<Activity> activitySupplier;
+    private final Prompt prompt;
     private final Writer out;
     private final Handler mainHandler;
     private final ConcurrentHashMap<Integer, ActiveStream> streams = new ConcurrentHashMap<>();
     private final Object permLock = new Object();
     private final List<PendingPermission> pendingPermissionStarts = new ArrayList<>();
-    private boolean permissionRequested;
     private volatile boolean closed;
 
-    CameraStream(Context context, Supplier<Activity> activitySupplier, Writer out) {
-        this(context, activitySupplier, out, new Handler(Looper.getMainLooper()));
+    CameraStream(Context context, Supplier<Activity> activitySupplier, Prompt prompt, Writer out) {
+        this(context, activitySupplier, prompt, out, new Handler(Looper.getMainLooper()));
     }
 
-    CameraStream(Context context, Supplier<Activity> activitySupplier, Writer out, Handler mainHandler) {
+    CameraStream(Context context, Supplier<Activity> activitySupplier, Prompt prompt, Writer out, Handler mainHandler) {
         this.context = context.getApplicationContext();
         this.activitySupplier = activitySupplier;
+        this.prompt = prompt;
         this.out = out;
         this.mainHandler = mainHandler;
     }
@@ -199,33 +207,12 @@ final class CameraStream {
         }
     }
 
-    /** Called from NsgoView.permissionResult when request == PERMISSION_REQUEST. */
-    void permissionResult(boolean granted) {
-        List<PendingPermission> queued;
-        synchronized (permLock) {
-            permissionRequested = false;
-            queued = new ArrayList<>(pendingPermissionStarts);
-            pendingPermissionStarts.clear();
-        }
-        for (PendingPermission p : queued) {
-            if (closed) {
-                return;
-            }
-            if (!granted) {
-                sendStarted(p.streamID, p.reqID, ERR_DENIED, "camera access denied");
-                continue;
-            }
-            openStream(p.streamID, p.reqID, p.deviceID, p.facing, p.width, p.height, p.fps, p.format);
-        }
-    }
-
     /** Stops and releases all active camera streams when the Go process ends. */
     void closeAll() {
         if (closed) return;
         closed = true;
         synchronized (permLock) {
             pendingPermissionStarts.clear();
-            permissionRequested = false;
         }
         List<ActiveStream> all = new ArrayList<>(streams.values());
         streams.clear();
@@ -321,23 +308,28 @@ final class CameraStream {
             return;
         }
         if (!hasCameraPermission()) {
-            Activity activity = activitySupplier != null ? activitySupplier.get() : null;
-            if (activity == null) {
-                sendStarted(streamID, reqID, ERR_DENIED, "camera permission not granted");
-                return;
-            }
-            boolean shouldPrompt;
+            PendingPermission start = new PendingPermission(streamID, reqID, deviceID, facing, width, height, fps, format);
             synchronized (permLock) {
-                pendingPermissionStarts.add(new PendingPermission(streamID, reqID, deviceID, facing, width, height, fps, format));
-                shouldPrompt = !permissionRequested;
-                permissionRequested = true;
+                pendingPermissionStarts.add(start);
             }
-            if (shouldPrompt) {
-                mainHandler.post(() -> activity.requestPermissions(new String[] {Services.CAMERA_PERMISSION}, PERMISSION_REQUEST));
-            }
+            mainHandler.post(() -> {
+                if (!prompt.ask(answered -> permissionAnswered(start))) permissionAnswered(start);
+            });
             return;
         }
         openStream(streamID, reqID, deviceID, facing, width, height, fps, format);
+    }
+
+    /** Goes on with a start that waited for the camera's permission, unless it was stopped meanwhile. */
+    private void permissionAnswered(PendingPermission p) {
+        synchronized (permLock) {
+            if (!pendingPermissionStarts.remove(p) || closed) return;
+        }
+        if (!hasCameraPermission()) {
+            sendStarted(p.streamID, p.reqID, ERR_DENIED, "camera access denied");
+            return;
+        }
+        openStream(p.streamID, p.reqID, p.deviceID, p.facing, p.width, p.height, p.fps, p.format);
     }
 
     private void handleStop(int streamID) {

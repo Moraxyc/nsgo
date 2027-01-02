@@ -38,8 +38,8 @@ type Config struct {
 	// update policy leaves the copy to (ResolveLinux, ResolveWindows, ResolveMac), TestFlight on
 	// iOS. Store installs read no release manifest; Google Play supports manual native checks.
 	Store string
-	// Origin is what Linux and Windows found out about where the copy came from, and
-	// Action what the app's update policy chose for it (ResolveLinux, ResolveWindows).
+	// Origin is what Linux, Windows and macOS found out about where the copy came from, and
+	// Action what the app's update policy chose for it (ResolveLinux, ResolveWindows, ResolveMac).
 	Origin driver.UpdateOrigin
 	Action driver.UpdateAction
 	// Declined means the update policy left the copy to no known

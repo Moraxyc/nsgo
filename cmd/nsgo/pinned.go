@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo/internal/filelock"
+	"github.com/nsgo-dev/nsgo/internal/prebuilt"
 )
 
 type pinned struct {
@@ -27,7 +28,8 @@ type pinned struct {
 }
 
 const (
-	downloadsDirEnv       = "NSGO_DOWNLOADS_DIR"
+	downloadsDirEnv       = prebuilt.DirEnv
+	downloadsURLEnv       = "NSGO_DOWNLOADS_URL"
 	defaultMaxPinnedBytes = 256 << 20
 	pinnedConnectTimeout  = 30 * time.Second
 	pinnedMaxRedirects    = 10
@@ -57,15 +59,12 @@ func defaultPinnedTransport() *http.Transport {
 	return base
 }
 
-func pinnedDownloadsDir() (string, error) {
-	if dir := os.Getenv(downloadsDirEnv); dir != "" {
-		return dir, nil
+// source is where the file is downloaded from: its own URL, or its name in the mirror $NSGO_DOWNLOADS_URL names. The pin's SHA-256 holds for both.
+func (r pinned) source() string {
+	if mirror := os.Getenv(downloadsURLEnv); mirror != "" {
+		return strings.TrimSuffix(mirror, "/") + "/" + url.PathEscape(r.name)
 	}
-	cache, err := os.UserCacheDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(cache, "nsgo", "downloads"), nil
+	return r.url
 }
 
 func (r pinned) shortDigest() string {
@@ -108,7 +107,7 @@ func (r pinned) fetch(ctx context.Context) (string, error) {
 	if r.name == "" || r.name != filepath.Base(r.name) || r.name == "." || r.name == ".." {
 		return "", fmt.Errorf("invalid pinned download name %q", r.name)
 	}
-	dir, err := pinnedDownloadsDir()
+	dir, err := prebuilt.Dir()
 	if err != nil {
 		return "", err
 	}
@@ -148,6 +147,9 @@ func (r pinned) fetch(ctx context.Context) (string, error) {
 		}
 	})
 	if err != nil {
+		if ctx.Err() == nil {
+			err = fmt.Errorf("%w (offline, put it at %s; nsgo fetch lists what a build downloads)", err, path)
+		}
 		return "", err
 	}
 	return path, nil
@@ -197,7 +199,8 @@ func checkPinnedRedirect(req *http.Request, via []*http.Request) error {
 }
 
 func (r pinned) download(ctx context.Context, path string) (retry bool, err error) {
-	parsedURL, err := url.Parse(r.url)
+	source := r.source()
+	parsedURL, err := url.Parse(source)
 	if err != nil {
 		return false, err
 	}
@@ -206,7 +209,7 @@ func (r pinned) download(ctx context.Context, path string) (retry bool, err erro
 	}
 	attemptCtx, cancel := context.WithTimeout(ctx, pinnedFetchTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(attemptCtx, http.MethodGet, r.url, nil)
+	req, err := http.NewRequestWithContext(attemptCtx, http.MethodGet, source, nil)
 	if err != nil {
 		return false, err
 	}
@@ -229,7 +232,7 @@ func (r pinned) download(ctx context.Context, path string) (retry bool, err erro
 			618: // GitHub's release CDN can return this transiently.
 			retry = true
 		}
-		return retry, fmt.Errorf("%s answered %s", r.url, resp.Status)
+		return retry, fmt.Errorf("%s answered %s", source, resp.Status)
 	}
 	limit := r.byteLimit()
 	if resp.ContentLength > limit {
@@ -281,7 +284,7 @@ func (r pinned) copyVerified(ctx context.Context, dst io.Writer, src io.Reader) 
 		return fmt.Errorf("%s exceeds maximum size of %d bytes: %w", r.name, limit, errPinnedSizeExceeded)
 	}
 	if fmt.Sprintf("%x", h.Sum(nil)) != r.sha256 {
-		return fmt.Errorf("%s does not have the SHA-256 nsgo pins: %w", r.url, errPinnedDigestMismatch)
+		return fmt.Errorf("%s does not have the SHA-256 nsgo pins: %w", r.source(), errPinnedDigestMismatch)
 	}
 	return nil
 }

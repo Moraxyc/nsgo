@@ -11,6 +11,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import dev.oneo.nsgo.NsgoComponent;
 import dev.oneo.nsgo.NsgoView;
+import java.io.File;
 import java.text.DateFormat;
 import java.util.ArrayList;
 import java.util.Date;
@@ -75,6 +76,8 @@ public class MainActivity extends Activity {
             String user = u[0];
             NsgoView app = new NsgoView(this);
             app.setParams(Map.of("user", user));
+            // Each view is a process of its own here, which must not share its storage with another.
+            app.setStorageDirectory(new File(getFilesDir(), user));
             if (u[1] != null) app.setTokens(Map.of("accent", u[1]), null);
             app.handle("time", (data, reply) ->
                     reply.resolve(DateFormat.getTimeInstance(DateFormat.MEDIUM).format(new Date())));

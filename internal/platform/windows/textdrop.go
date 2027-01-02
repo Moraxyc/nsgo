@@ -114,6 +114,9 @@ func (t *dropTarget) textFieldAt(at point) *textInput {
 		return nil
 	}
 	screenToClient.Call(w.hwnd, uintptr(unsafe.Pointer(&at)))
+	if w.alert != nil {
+		return w.fieldAt(w.point(at.X, at.Y))
+	}
 	v := pick(root, w.point(at.X, at.Y))
 	if v == nil || v.field == nil || !v.field.editable() || !isAncestor(w.focusScope(), v) {
 		return nil

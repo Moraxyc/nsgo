@@ -113,7 +113,24 @@ func TestIBusCommitsOnceAsTheFocusLeaves(t *testing.T) {
 	}
 }
 
-// IBus clears its preedit before it commits: the commit is still reported before the composition's end, and replaces a value the app set meanwhile.
+// IBus's caret and its one underlined clause come with what it composes, in an entry and in a text view.
+func TestIBusReportsTheCaretAndClauses(t *testing.T) {
+	needsIBus(t)
+	for _, multiline := range []bool{false, true} {
+		t.Run(fmt.Sprintf("multiline=%t", multiline), func(t *testing.T) {
+			runTextSteps(t, "nsgo-ibus-detail", func(l *eventLog, _ *core.Scope) []core.Node {
+				in := loggedInput(l, "a", core.Input{Multiline: multiline})
+				in.OnSelectionChange, in.OnKeyPress, in.OnFocus = nil, nil, nil
+				in.OnCompositionChange = func(c core.Composition) { l.add("%q %t %v %v", c.Text, c.HasSelection, c.Selection, c.Clauses) }
+				return []core.Node{in}
+			},
+				textStep{"compose", composesCangjie(true), `"日" true {1 1} [{{0 1} 0 false 0 0 0}]`},
+			)
+		})
+	}
+}
+
+// IBus clears its preedit before it commits: the commit is still reported before the composition's end, and joins a value the app set meanwhile.
 func TestIBusReportsTheCommitBeforeTheEnd(t *testing.T) {
 	needsIBus(t)
 	var scope *core.Scope
@@ -132,8 +149,53 @@ func TestIBusReportsTheCommitBeforeTheEnd(t *testing.T) {
 			scope.Post(func() { val.Set("SET") })
 			time.Sleep(300 * time.Millisecond)
 			commit(w, x)
-		}, `a:change("日日") a:comp(false,"")`},
+		}, `a:change("SET日") a:comp(false,"")`},
 	)
+}
+
+// The app sets the selection while IBus composes, alone and with a value: the composition goes on to its commit, which drops both, and a cancelled one leaves them.
+func TestIBusComposesOnAsTheAppSelects(t *testing.T) {
+	needsIBus(t)
+	for _, multiline := range []bool{false, true} {
+		t.Run(fmt.Sprintf("multiline=%t", multiline), func(t *testing.T) {
+			var scope *core.Scope
+			var val *core.Signal[string]
+			ref := new(core.Ref)
+			selects := func(value string) func(*window, *xtest) {
+				return func(*window, *xtest) {
+					scope.Post(func() {
+						if value != "" {
+							val.Set(value)
+						}
+						ref.SetSelection(1, 1)
+					})
+					time.Sleep(300 * time.Millisecond)
+				}
+			}
+			key := func(sym uint) func(*window, *xtest) {
+				return func(_ *window, x *xtest) { x.press(sym); time.Sleep(300 * time.Millisecond) }
+			}
+			runTextSteps(t, "nsgo-ibus-select", func(l *eventLog, cx *core.Scope) []core.Node {
+				scope, val = cx, core.NewSignal(cx, "xy")
+				in := loggedInput(l, "a", core.Input{Ref: ref, Multiline: multiline, Value: val.Get, OnChange: func(s string) { l.add("a:change(%q)", s); val.Set(s) }})
+				in.OnSelectionChange, in.OnKeyPress, in.OnFocus = nil, nil, nil
+				return []core.Node{in}
+			},
+				textStep{"focus at the end", func(*window, *xtest) {
+					scope.Post(func() { ref.Focus(); ref.SetSelection(2, 2) })
+					time.Sleep(300 * time.Millisecond)
+				}, ""},
+				textStep{"compose", composesCangjie(false), `a:comp(true,"日")`},
+				textStep{"the app selects", selects(""), ""},
+				textStep{"compose on", key('b'), `a:comp(true,"明")`},
+				textStep{"commit", key(' '), `a:change("xy明") a:comp(false,"")`},
+				textStep{"compose again", composesCangjie(false), `a:comp(true,"日")`},
+				textStep{"the app sets a value and selects", selects("abc"), ""},
+				textStep{"cancel", key(xkEsc), `a:comp(false,"")`},
+				textStep{"type at the app's caret", func(w *window, x *xtest) { composesCangjie(false)(w, x); key(' ')(w, x) }, `a:comp(true,"日") a:change("a日bc") a:comp(false,"")`},
+			)
+		})
+	}
 }
 
 // A shortcut of the app runs before the keys of a text selection, as on macOS and Windows: Ctrl+C with nothing selected is the app's.
@@ -195,4 +257,65 @@ func TestIBusBesideALayoutWithoutLatinLetters(t *testing.T) {
 		textStep{"commit again", slowly(presses(' ')), `a:change("日ф日") a:comp(false,"")`},
 		textStep{"Ctrl+C", slowly(presses('c', xkControl)), "mod+c"},
 	)
+}
+
+// A Value or Selection set right after a key press — between the key and IBus's
+// first preedit in asynchronous mode (IBUS_ENABLE_SYNC_MODE=0) — must not reset
+// the input method and drop the first letter (#7169).
+func TestIBusValueAndSelectionBeforePreedit(t *testing.T) {
+	needsIBus(t)
+	for _, multiline := range []bool{false, true} {
+		for _, mode := range []string{"value", "selection"} {
+			t.Run(fmt.Sprintf("multiline=%t/%s", multiline, mode), func(t *testing.T) {
+				var scope *core.Scope
+				var val *core.Signal[string]
+				ref := new(core.Ref)
+				key := func(x *xtest, sym uint) {
+					code := uint32(x.keycode(x.dpy, sym))
+					x.key(x.dpy, code, 1, 0)
+					x.key(x.dpy, code, 0, 0)
+					x.sync(x.dpy, 0)
+				}
+				want := `a:comp(true,"日") a:comp(true,"明") a:change("X明") a:comp(false,"")`
+				if mode == "selection" {
+					want = `a:comp(true,"日") a:comp(true,"明") a:change("ab明") a:comp(false,"")`
+				}
+				runTextSteps(t, "nsgo-ibus-gap", func(l *eventLog, cx *core.Scope) []core.Node {
+					scope, val = cx, core.NewSignal(cx, "ab")
+					in := loggedInput(l, "a", core.Input{
+						Ref:       ref,
+						Multiline: multiline,
+						Value:     val.Get,
+						OnChange: func(s string) {
+							l.add("a:change(%q)", s)
+							val.Set(s)
+						},
+					})
+					in.OnSelectionChange, in.OnKeyPress, in.OnFocus = nil, nil, nil
+					return []core.Node{in}
+				},
+					textStep{"focus at the end", func(*window, *xtest) {
+						scope.Post(func() { ref.Focus(); ref.SetSelection(2, 2) })
+						time.Sleep(300 * time.Millisecond)
+					}, ""},
+					textStep{"press a, update in the preedit gap, then b and space", func(_ *window, x *xtest) {
+						key(x, 'a')
+						time.Sleep(2 * time.Millisecond)
+						scope.Post(func() {
+							if mode == "value" {
+								val.Set("X")
+							} else {
+								ref.SetSelection(1, 1)
+							}
+						})
+						time.Sleep(300 * time.Millisecond)
+						key(x, 'b')
+						time.Sleep(300 * time.Millisecond)
+						key(x, ' ')
+						time.Sleep(300 * time.Millisecond)
+					}, want},
+				)
+			})
+		}
+	}
 }

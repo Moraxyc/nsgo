@@ -45,10 +45,15 @@ type Button struct {
 	// Hint says what pressing the button does, for assistive technology.
 	Hint     string
 	HintFunc func() string
+	// KeyShortcuts tells assistive technology which keys press the button, as core.View's; it binds none.
+	KeyShortcuts     string
+	KeyShortcutsFunc func() string
 	// Tooltip shows above the button once the pointer rests over it on
 	// desktops, as core.View's.
 	Tooltip core.Node
 	TestID  string
+	// TestIDFunc replaces TestID and follows the signals it reads.
+	TestIDFunc func() string
 	// HitSlop is how far outside the button presses count.
 	HitSlop core.Edges
 	// NoFocus keeps it out of the Tab stops, for a button of a row the
@@ -67,8 +72,9 @@ type Button struct {
 	Desktop  core.DesktopViewProps
 	Children []core.Node
 
-	// iosMenu is MenuButton's menu, its view's IOS.Menu.
-	iosMenu func() []core.MenuItem
+	// iosMenu and iosMenuClose are MenuButton's menu and dismissal callback, its view's IOS.Menu and IOS.OnMenuClose.
+	iosMenu      func() []core.MenuItem
+	iosMenuClose func()
 }
 
 // Render implements core.Node.
@@ -76,7 +82,7 @@ func (b Button) Render(cx *core.Scope) core.Node {
 	// A button remains a press target and keyboard stop without an action; its look must not decide its behavior.
 	press := b.OnPress
 	if press == nil {
-		press = func(core.PressEvent) {}
+		press = noopPress
 	}
 	role := b.Role
 	if role == core.RoleNone {
@@ -111,15 +117,18 @@ func (b Button) Render(cx *core.Scope) core.Node {
 		Tooltip:                     b.Tooltip,
 		Hint:                        b.Hint,
 		HintFunc:                    b.HintFunc,
+		KeyShortcuts:                b.KeyShortcuts,
+		KeyShortcutsFunc:            b.KeyShortcutsFunc,
 		HitSlop:                     b.HitSlop,
 		NoFocus:                     b.NoFocus,
 		AccessibilityElementsHidden: b.AccessibilityElementsHidden,
-		TestID:                      b.TestID, OnLayout: b.OnLayout, OnFocusIn: b.OnFocusIn, OnFocusOut: b.OnFocusOut,
-		IOS: core.IOSViewProps{Menu: b.iosMenu},
+		TestID:                      b.TestID, TestIDFunc: b.TestIDFunc, OnLayout: b.OnLayout, OnFocusIn: b.OnFocusIn, OnFocusOut: b.OnFocusOut,
+		IOS: core.IOSViewProps{Menu: b.iosMenu, OnMenuClose: b.iosMenuClose},
 	}, nil)
 	if b.AutoFocus && !b.NoFocus && ref != nil {
+		disabled := view.Disabled
 		cx.Post(func() {
-			if view.Disabled == nil || !view.Disabled() {
+			if disabled == nil || !disabled() {
 				ref.Focus()
 			}
 		})

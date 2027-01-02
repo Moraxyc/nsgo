@@ -32,6 +32,8 @@ func TestGraphOwnership(t *testing.T) {
 		"new memo":       func() { NewMemo(cx, func() int { return 1 }) },
 		"run":            func() { cx.Run(func() {}) },
 		"batch":          func() { cx.Batch(func() {}) },
+		"untrack":        func() { cx.Untrack(func() {}) },
+		"untracked":      func() { _ = Untracked(cx, signal.Get) },
 		"dispose":        cx.Dispose,
 		"quiet commit":   func() { tree.Commit() },
 		"shared commit":  func() { tree.CommitShared() },
@@ -186,4 +188,84 @@ func TestCrossGoroutinePostDisposedScopeRace(t *testing.T) {
 	if got := sig.GetUntracked(); got != 0 {
 		t.Fatalf("signal mutated after disposal: got %d, want 0", got)
 	}
+}
+
+func TestUntrackOwnershipRecovery(t *testing.T) {
+	cx := NewRoot(RootOptions{CheckCommits: true, Post: func(func()) {}})
+	t.Cleanup(cx.Dispose)
+	sig := NewSignal(cx, 7)
+
+	// Nested same-goroutine Untrack reads must work without subscribing.
+	var got int
+	cx.Untrack(func() {
+		cx.Untrack(func() {
+			got = sig.Get()
+		})
+	})
+	if got != 7 {
+		t.Fatalf("nested Untrack read = %d, want 7", got)
+	}
+
+	// A panic inside Untrack must decrement rt.untrack so subsequent
+	// cross-goroutine accesses still panic.
+	func() {
+		defer func() { _ = recover() }()
+		cx.Untrack(func() {
+			panic("boom")
+		})
+	}()
+
+	result := make(chan any, 1)
+	go func() {
+		defer func() { result <- recover() }()
+		_ = sig.Get()
+	}()
+	if r := <-result; r == nil || !strings.Contains(fmt.Sprint(r), "Scope.Post") {
+		t.Fatalf("post-panic cross-goroutine access panicked with %v, want Scope.Post diagnostic", r)
+	}
+}
+
+var benchUntrackedSink int
+
+func BenchmarkUntrackedSignalReads(b *testing.B) {
+	b.Run("InsideMemo", func(b *testing.B) {
+		cx := NewRoot(RootOptions{CheckCommits: true, Post: func(func()) {}})
+		defer cx.Dispose()
+		trigger := NewSignal(cx, 0)
+		sig := NewSignal(cx, 1)
+		memo := NewMemo(cx, func() int {
+			base := trigger.Get()
+			return Untracked(cx, func() int {
+				sum := base
+				for range 1000 {
+					sum += sig.Get()
+				}
+				return sum
+			})
+		})
+		_ = memo.Get()
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 1; b.Loop(); i++ {
+			trigger.Set(i)
+			benchUntrackedSink = memo.Get()
+		}
+	})
+
+	b.Run("FromIdle", func(b *testing.B) {
+		cx := NewRoot(RootOptions{CheckCommits: true, Post: func(func()) {}})
+		defer cx.Dispose()
+		sig := NewSignal(cx, 1)
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			benchUntrackedSink = Untracked(cx, func() int {
+				sum := 0
+				for range 1000 {
+					sum += sig.Get()
+				}
+				return sum
+			})
+		}
+	})
 }

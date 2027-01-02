@@ -16,11 +16,13 @@ import (
 // The bar takes the focus only while one of its menus shows (setBarFocus): up to 4.16 GTK focuses the bar's item the pointer enters, which it also does as a menu goes from under the pointer, after the focus was given back.
 
 var (
-	gtkPopoverGetType   func() uintptr
-	gtkWidgetChildFocus func(uintptr, int32) int32
-	bindMenuValidation  = sync.OnceFunc(func() {
+	gtkPopoverGetType            func() uintptr
+	gtkWidgetChildFocus          func(uintptr, int32) int32
+	gtkWindowSetMnemonicsVisible func(window uintptr, visible int32)
+	bindMenuValidation           = sync.OnceFunc(func() {
 		purego.RegisterLibFunc(&gtkPopoverGetType, gtkLib, "gtk_popover_get_type")
 		purego.RegisterLibFunc(&gtkWidgetChildFocus, gtkLib, "gtk_widget_child_focus")
+		purego.RegisterLibFunc(&gtkWindowSetMnemonicsVisible, gtkLib, "gtk_window_set_mnemonics_visible")
 	})
 )
 
@@ -42,6 +44,9 @@ func focusWidgetCallback(_, _, data uintptr) {
 	default:
 		if f != 0 && w.menuFocusPending {
 			w.dropMenuFocus()
+			if w.controlFocus != nil && (w.controlFocus.deleted || w.controlFocus.widget != f) {
+				w.setControlFocus(nil)
+			}
 			if w.menuBar != 0 && !w.barMenuOpen() {
 				w.setBarFocus(false)
 			}
@@ -99,6 +104,7 @@ func (w *window) watchBarMenus() {
 				continue
 			}
 			gObjectSetData(child, key, 1)
+			w.dropTokenOnPress(child)
 			gSignalConnect(child, "show", cbBarMenuShow, w.handle)
 			gSignalConnect(child, "closed", cbBarMenuClosed, w.handle)
 		}
@@ -129,7 +135,7 @@ func barMenuShowCallback(popover, data uintptr) {
 	}
 }
 
-// barMenuClosedCallback gives the focus back once the bar's menu is gone, unless the bar went on to another.
+// barMenuClosedCallback gives the focus back and hides an auto-hiding bar once the bar's menu is gone, unless the bar went on to another.
 func barMenuClosedCallback(_, data uintptr) {
 	w := windowOf(data)
 	if w == nil || w.closing.Load() || w.menuBar == 0 || w.barMenuOpen() {
@@ -142,10 +148,13 @@ func barMenuClosedCallback(_, data uintptr) {
 		}
 		if w.menuBar != 0 {
 			w.holdBarTitles(false)
+			// The open menu had the keyboard, so GTK's window did not hear Alt released and would go on underlining the titles' letters.
+			gtkWindowSetMnemonicsVisible(w.win, 0)
 		}
 		if w.popover == 0 {
 			w.restoreMenuFocus()
 		}
+		w.hideMenuBar()
 	})
 }
 
@@ -198,31 +207,24 @@ func (w *window) editState() *menutext.EditState {
 	case v.kind == driver.KindWeb:
 		st.WebFocused = true
 	default:
-		st.FieldFocused, st.FieldActions = true, w.inputEdits(v)
+		st.FieldFocused, st.FieldActions = true, w.menuEdits(v)
 		c := v.inputConfig()
 		editable := !c.Readonly && !c.Disabled
 		start, end := w.selection(v)
 		st.FieldCanDelete = editable && start != end
-		if editable && v.buffer == 0 {
-			// inputEdits offers a one-line entry's Undo and Redo whatever its history holds.
-			undo, redo := w.entryHistory(v)
-			if !undo {
-				st.FieldActions &^= driver.EditUndo
-			}
-			if !redo {
-				st.FieldActions &^= driver.EditRedo
-			}
-		}
 	}
 	return st
 }
 
-// menuEditor is the input or web view with the keyboard focus, or that had it before a menu took it, nil for none.
+// menuEditor is the input or web view with the keyboard focus, or that had it before a menu took it, nil for none. In an inactive window, where no input has the focus, it is the input the window's focus is in, which gets it back from the menu.
 func (w *window) menuEditor() *view {
 	if w.focus != nil {
 		return w.focus
 	}
 	if !w.menuFocusPending {
+		if v := w.editorWith(w.lastFocus); v != nil {
+			return v
+		}
 		return w.focusedWeb()
 	}
 	if w.menuFocus == 0 {
@@ -252,10 +254,24 @@ func (w *window) editorWith(widget uintptr) *view {
 	return nil
 }
 
+// menuControlFocus returns the non-input focused control view, or the one that
+// owned focus before a native menu took GTK's window focus.
+func (w *window) menuControlFocus() *view {
+	if w.controlFocus != nil && !w.controlFocus.deleted {
+		return w.controlFocus
+	}
+	if w.menuFocusPending && w.menuFocus != 0 {
+		if r, ok := lookupWidget(w.menuFocus); ok && r.w == w && r.v != nil && !r.v.deleted {
+			return r.v
+		}
+	}
+	return nil
+}
+
 // editBinding is the app's key binding for an editing role's shortcut that takes it where the focus is, outside editors.
 func (w *window) editBinding(role driver.MenuRole) (uint32, bool) {
 	var focus driver.KeyUse
-	if v := w.controlFocus; v != nil && !v.deleted {
+	if v := w.menuControlFocus(); v != nil {
 		focus = driver.FocusKeyUse(v.kind, v.viewProps().Role, v.events.Pressable())
 	}
 	return menutext.MatchEditBinding(w.keys, role, focus, false, false)

@@ -75,6 +75,18 @@ func queueStandaloneAlert(show func()) {
 	})
 }
 
+// activateForAlert brings the app to the front once, as the standalone alert about to run starts its modal loop: macOS ignores a request made just before runModal while the app has no window on screen, and leaves the alert behind the app in front. It asks as the loop starts, before any answer can reach the alert, so an answered or canceled alert never pulls the app forward, nor does one the user left for another app. stop, called once the loop has returned, takes back a request never made. A test host leaves the user's app in front unless the run opted in.
+func (s *surface) activateForAlert() (stop func()) {
+	if s.test != nil && !s.test.activate {
+		return func() {}
+	}
+	return apple.OnMainLoopEntry("NSModalPanelRunLoopMode", func() {
+		if !objc.Send[bool](nsApp(), sel("isActive")) {
+			activateApp()
+		}
+	})
+}
+
 // closeDialogs cancels only this surface's dialogs, including a standalone alert's modal loop; queued alerts observe closed before showing.
 func (s *surface) closeDialogs() {
 	for panel := range s.filePanels {

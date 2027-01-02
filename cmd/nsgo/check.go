@@ -21,11 +21,13 @@ import (
 // nsgo-tsx's type-checking. A directory without nsgo.yaml has no plugins; one with nsgo.yaml but no Go,
 // as a package's TSX app that a host runs, has nothing to vet, and runs its plugins' checks alone.
 
-// check checks p: its catalogs, static Tailwind classes, go vet and its plugins' checks. Without targets go vet runs for the host, and in NSGo's repository for the dev client too; with targets it runs for them alone, up to jobs at once (checkTargets), defaulting to half the CPUs when jobs is 0, with each command's compile workers (-p) set by compileWorkers(slots). Checks of one module wait for each other (lockCheck).
-func check(ctx context.Context, p *project, target string, jobs int) error {
+// check checks p: its catalogs, static Tailwind classes, go vet and its plugins' checks. Without targets go vet runs for the host, and in NSGo's repository for the dev client too; with targets it runs for them alone, up to jobs at once (checkTargets), defaulting to half the CPUs when jobs is 0, with each command's compile workers (-p) set by compileWorkers(slots). Checks of one module wait for each other (lockCheck). Without patterns it checks p.Dir's tree; patterns are Go package patterns relative to p.Dir, as checkPaths gives for several paths in one module.
+func check(ctx context.Context, p *project, target string, jobs int, patterns ...string) error {
 	if jobs < 0 {
 		return fmt.Errorf("-jobs is %d; use 1 or more, or 0 for half the CPUs", jobs)
 	}
+	patterns = defaultCheckPatterns(patterns)
+	dirs := checkTreeDirs(p, patterns)
 	col := checkCollectorOf(ctx)
 	col.setRoot(p.Dir)
 	unlock, err := lockCheck(ctx, p.Dir)
@@ -33,15 +35,19 @@ func check(ctx context.Context, p *project, target string, jobs int) error {
 		return err
 	}
 	defer unlock()
-	if err := checkGoFormat(ctx, p, jobs); err != nil {
+	if err := checkGoFormat(ctx, p, jobs, dirs...); err != nil {
 		if col == nil {
 			return err
 		}
-		checkUnknownClasses(ctx, p)
+		checkUnknownClasses(ctx, p, dirs...)
+		checkPlatformCapabilities(ctx, p, target, dirs...)
 		return err
 	}
 	if !p.bare {
 		if err := p.checkWebMeta(); err != nil {
+			return err
+		}
+		if err := p.checkResources(); err != nil {
 			return err
 		}
 	}
@@ -52,7 +58,7 @@ func check(ctx context.Context, p *project, target string, jobs int) error {
 		return err
 	}
 	s := begin("checking catalogs")
-	if err := p.prepareCatalogs(ctx, true, "./..."); err != nil {
+	if err := p.prepareCatalogs(ctx, true, patterns...); err != nil {
 		s.fail()
 		if col != nil {
 			col.add(checkDiagnostic{Code: "nsgo-locale", Severity: severityError, Source: "nsgo", Message: strings.TrimSpace(err.Error())})
@@ -66,15 +72,16 @@ func check(ctx context.Context, p *project, target string, jobs int) error {
 		}
 		return err
 	}
-	checkUnknownClasses(ctx, p)
+	checkUnknownClasses(ctx, p, dirs...)
+	checkPlatformCapabilities(ctx, p, target, dirs...)
 	if !p.bare && !hasGo(p.Dir) {
 		return p.checkPlugins(ctx)
 	}
 	if target == "" {
-		if err := checkHost(ctx, p, jobs); err != nil {
+		if err := checkHost(ctx, p, jobs, patterns...); err != nil {
 			return err
 		}
-	} else if err := checkTargets(ctx, p, target, jobs); err != nil {
+	} else if err := checkTargets(ctx, p, target, jobs, patterns...); err != nil {
 		return err
 	}
 	if p.bare {
@@ -83,8 +90,146 @@ func check(ctx context.Context, p *project, target string, jobs int) error {
 	return p.checkPlugins(ctx)
 }
 
+// defaultCheckPatterns is patterns, or p's whole tree when none were given.
+func defaultCheckPatterns(patterns []string) []string {
+	if len(patterns) == 0 {
+		return []string{"./..."}
+	}
+	return patterns
+}
+
+// checkTreeDirs are the directories whose trees patterns cover, relative to p, as directories for scanning a tree once without its descendants duplicated.
+func checkTreeDirs(p *project, patterns []string) []string {
+	var dirs []string
+	for _, pattern := range patterns {
+		dir := treeOf(pattern)
+		if !filepath.IsAbs(dir) {
+			dir = filepath.Join(p.Dir, dir)
+		}
+		if abs, err := filepath.Abs(dir); err == nil {
+			dir = abs
+		}
+		dir = filepath.Clean(dir)
+		covered := false
+		for _, kept := range dirs {
+			if withinDir(dir, kept) {
+				covered = true
+				break
+			}
+		}
+		if covered {
+			continue
+		}
+		dirs = slices.DeleteFunc(dirs, func(kept string) bool { return withinDir(kept, dir) })
+		dirs = append(dirs, dir)
+	}
+	return dirs
+}
+
+// withinDir reports whether dir is parent or below it.
+func withinDir(dir, parent string) bool {
+	rel, err := filepath.Rel(parent, dir)
+	return err == nil && (rel == "." || rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+// checkPaths checks paths, each a directory whose tree is checked or a dir/... tree. Paths in one module are checked in one pass under its lockCheck with go vet given all their patterns; paths in different modules are checked in turn, each under its own lock. It fails if any path's tree fails.
+func checkPaths(ctx context.Context, paths []string, target string, jobs int) error {
+	if len(paths) == 0 {
+		p, err := loadOrDir("")
+		if err != nil {
+			return err
+		}
+		return check(ctx, p, target, jobs)
+	}
+	if len(paths) == 1 {
+		p, err := loadOrDir(treeOf(paths[0]))
+		if err != nil {
+			return err
+		}
+		return check(ctx, p, target, jobs)
+	}
+	type pathEntry struct{ dir, abs string }
+	type pathGroup struct {
+		root    string
+		entries []pathEntry
+	}
+	var groups []*pathGroup
+	byRoot := map[string]*pathGroup{}
+	seen := map[string]bool{}
+	for _, path := range paths {
+		dir := treeOf(path)
+		if dir == "" {
+			dir = "."
+		}
+		abs, err := filepath.Abs(dir)
+		if err != nil {
+			return err
+		}
+		fi, err := os.Stat(abs)
+		if err != nil || !fi.IsDir() {
+			return fmt.Errorf("no directory %s", dir)
+		}
+		if seen[abs] {
+			continue
+		}
+		seen[abs] = true
+		root := moduleRootOf(abs)
+		g := byRoot[root]
+		if g == nil {
+			g = &pathGroup{root: root}
+			byRoot[root] = g
+			groups = append(groups, g)
+		}
+		g.entries = append(g.entries, pathEntry{dir: dir, abs: abs})
+	}
+	var errs []error
+	for _, g := range groups {
+		if len(g.entries) == 1 {
+			p, err := loadOrDir(g.entries[0].dir)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			if err := check(ctx, p, target, jobs); err != nil {
+				errs = append(errs, err)
+			}
+			continue
+		}
+		p, err := loadOrDir(g.root)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		var patterns []string
+		seenPattern := map[string]bool{}
+		for _, entry := range g.entries {
+			rel, err := filepath.Rel(g.root, entry.abs)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			pattern := "./..."
+			if rel != "." {
+				pattern = "./" + filepath.ToSlash(rel) + "/..."
+			}
+			if !seenPattern[pattern] {
+				seenPattern[pattern] = true
+				patterns = append(patterns, pattern)
+			}
+		}
+		if len(patterns) == 0 {
+			continue
+		}
+		if err := check(ctx, p, target, jobs, patterns...); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // checkHost vets p for the host and, in NSGo's own repository, the dev client.
-func checkHost(ctx context.Context, p *project, jobs int) error {
+func checkHost(ctx context.Context, p *project, jobs int, patterns ...string) error {
+	patterns = defaultCheckPatterns(patterns)
 	s := begin("vetting")
 	var hostEnv []string
 	if target := hostTargetName(); target != "" && !p.bare {
@@ -94,7 +239,7 @@ func checkHost(ctx context.Context, p *project, jobs int) error {
 				hostEnv = env
 			}
 			var warnings []string
-			warnings, err = checkTargetCgo(ctx, p, target, env)
+			warnings, err = checkTargetCgo(ctx, p, target, env, patterns...)
 			for _, w := range warnings {
 				warn("%s", w)
 			}
@@ -104,7 +249,7 @@ func checkHost(ctx context.Context, p *project, jobs int) error {
 			return err
 		}
 	}
-	if err := vetVariants(ctx, p, hostEnv, nil, compileWorkers(1)); err != nil {
+	if err := vetVariants(ctx, p, hostEnv, nil, compileWorkers(1), patterns...); err != nil {
 		s.fail()
 		recordGoToolDiagnostics(checkCollectorOf(ctx), "go-vet", "go", err)
 		return err
@@ -136,7 +281,7 @@ func checkHost(ctx context.Context, p *project, jobs int) error {
 	s = begin("checking go fix")
 	fixTasks := []func(context.Context, int) error{
 		func(ctx context.Context, w int) error {
-			return repo.fix(ctx, nil, nil, w, "./...")
+			return repo.fix(ctx, nil, nil, w, patterns...)
 		},
 		func(ctx context.Context, w int) error {
 			return repo.fix(ctx, nil, []string{"nsgodev"}, w, ".", "./internal/dev")
@@ -265,7 +410,7 @@ func runCheckTasks(ctx context.Context, jobs int, tasks []func(context.Context, 
 	}
 	conc := jobs
 	if conc <= 0 {
-		conc = max(1, runtime.NumCPU()/2)
+		conc = max(1, runtime.GOMAXPROCS(0)/2)
 	}
 	conc = min(conc, len(tasks))
 	workerP := compileWorkers(conc)
@@ -336,8 +481,8 @@ func vetVariants(ctx context.Context, p *project, env, extra []string, jobs int,
 	release.buildReleaseTags = true
 	tagged := goToolWithTags(ctx, &release, env, extra, args...)
 	if ctx.Err() == nil {
-		baseEmpty := base != nil && base.Error() == emptyVetError
-		taggedEmpty := tagged != nil && tagged.Error() == emptyVetError
+		baseEmpty := isEmptyVetError(base)
+		taggedEmpty := isEmptyVetError(tagged)
 		if baseEmpty && taggedEmpty {
 			return base
 		}
@@ -360,7 +505,8 @@ func vetVariants(ctx context.Context, p *project, env, extra []string, jobs int,
 
 // checkTargetCgo uses the same package patterns and tag variants as vet, but
 // still probes both slices of a universal build even when vet runs only once.
-func checkTargetCgo(ctx context.Context, p *project, target string, env []string) ([]string, error) {
+func checkTargetCgo(ctx context.Context, p *project, target string, env []string, patterns ...string) ([]string, error) {
+	patterns = defaultCheckPatterns(patterns)
 	var envs [][]string
 	if target == "macos_universal" {
 		for _, arch := range []string{"arm64", "amd64"} {
@@ -390,7 +536,7 @@ func checkTargetCgo(ctx context.Context, p *project, target string, env []string
 			if err != nil {
 				return warnings, err
 			}
-			ds, err := inspectAppCgo(ctx, p.Dir, e, tags, []string{"-test"}, "", "./...")
+			ds, err := inspectAppCgo(ctx, p.Dir, e, tags, []string{"-test"}, "", patterns...)
 			if err != nil {
 				return warnings, err
 			}
@@ -415,6 +561,40 @@ const emptyVetError = `go vet failed
 go: warning: "./..." matched no packages
 no packages to vet`
 
+// isEmptyVetError reports whether err is go vet's no-packages result, for any checked patterns.
+func isEmptyVetError(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := err.Error()
+	if s == emptyVetError || strings.HasSuffix(s, "\n"+emptyVetError[len("go vet failed\n"):]) {
+		return true
+	}
+	lines := strings.Split(strings.TrimSuffix(s, "\n"), "\n")
+	if len(lines) < 3 || lines[0] != "go vet failed" || lines[len(lines)-1] != "no packages to vet" {
+		return false
+	}
+	for _, line := range lines[1 : len(lines)-1] {
+		if !strings.HasPrefix(line, "go: warning: ") || !strings.HasSuffix(line, " matched no packages") {
+			return false
+		}
+	}
+	return true
+}
+
+// emptyVetReasonFor is the skip reason for patterns matching no packages.
+func emptyVetReasonFor(patterns []string) string {
+	if len(patterns) == 1 && patterns[0] == "./..." {
+		return emptyVetReason
+	}
+	return "no packages match " + strings.Join(patterns, ", ") + " under the build constraints"
+}
+
+// isEmptyVetReason reports whether why is a no-packages skip reason.
+func isEmptyVetReason(why string) bool {
+	return why == emptyVetReason || strings.HasPrefix(why, "no packages match ")
+}
+
 // checkTargetOrder returns indices into names so full base targets dispatch
 // before narrowed sibling targets (vetBaseTarget != ""). Base targets finish
 // sooner to warm shared GOCACHE entries and shorter narrowed siblings fill the
@@ -437,7 +617,8 @@ func checkTargetOrder(names, active []string) []int {
 // compileWorkers(slots). It skips empty package sets and, only for Apple mobile
 // targets included through all, unavailable SDKs. Failures do not stop the
 // other targets, but cancellation stops starting new ones.
-func checkTargets(ctx context.Context, p *project, target string, jobs int) error {
+func checkTargets(ctx context.Context, p *project, target string, jobs int, patterns ...string) error {
+	patterns = defaultCheckPatterns(patterns)
 	requested := strings.Split(target, ",")
 	names, err := expandTargets(requested)
 	if err != nil {
@@ -483,7 +664,7 @@ func checkTargets(ctx context.Context, p *project, target string, jobs int) erro
 	active := len(activeNames)
 	slotCount := jobs
 	if slotCount == 0 {
-		slotCount = max(1, runtime.NumCPU()/2)
+		slotCount = max(1, runtime.GOMAXPROCS(0)/2)
 	}
 	slotCount = max(1, min(slotCount, active))
 	workerP := compileWorkers(slotCount)
@@ -493,29 +674,29 @@ func checkTargets(ctx context.Context, p *project, target string, jobs int) erro
 	fixClaimed := map[string]map[string]bool{}
 	narrowVet := func(name string, env []string) ([]string, bool) {
 		if idx == nil || !atRoot || len(p.Build.ReleaseTags) > 0 || hasCustomRunner(ctx) {
-			return []string{"./..."}, true
+			return patterns, true
 		}
 		baseName := vetBaseTarget(name, activeNames)
 		if baseName == "" {
-			return []string{"./..."}, true
+			return patterns, true
 		}
 		baseEnv, bErr := vetEnvFor(ctx, p, baseName)
 		if bErr != nil || !slices.Equal(baseEnv, env) {
-			return []string{"./..."}, true
+			return patterns, true
 		}
 		effBaseTags, t1Err := goTags(ctx, p, baseEnv, targetTags(baseName)...)
 		effTargetTags, t2Err := goTags(ctx, p, env, targetTags(name)...)
 		if t1Err != nil || t2Err != nil {
-			return []string{"./..."}, true
+			return patterns, true
 		}
 		if !idx.hasActivePackages(baseEnv, effBaseTags) || !idx.hasActivePackages(env, effTargetTags) {
-			return []string{"./..."}, true
+			return patterns, true
 		}
 		baseEval := idx.eval(baseEnv, effBaseTags)
 		targetEval := idx.eval(env, effTargetTags)
-		pats, allActive := idx.narrowPatterns(targetEval, []string{"./..."}, idx.affectedSet(baseEval, targetEval))
+		pats, allActive := idx.narrowPatterns(targetEval, patterns, idx.affectedSet(baseEval, targetEval))
 		if allActive {
-			return []string{"./..."}, true
+			return patterns, true
 		}
 		return pats, len(pats) > 0
 	}
@@ -622,7 +803,7 @@ func checkTargets(ctx context.Context, p *project, target string, jobs int) erro
 			}
 			s := begin("vetting for %s", name)
 			if err == nil {
-				warnings, cgoErr := checkTargetCgo(ctx, p, name, env)
+				warnings, cgoErr := checkTargetCgo(ctx, p, name, env, patterns...)
 				outcomes[i].warnings = warnings
 				if cgoErr != nil {
 					s.fail()
@@ -633,9 +814,9 @@ func checkTargets(ctx context.Context, p *project, target string, jobs int) erro
 			if err == nil {
 				if pats, run := narrowVet(name, env); run {
 					err = vetVariants(ctx, p, env, targetTags(name), workerP, pats...)
-					if err != nil && ctx.Err() == nil && err.Error() == emptyVetError {
+					if isEmptyVetError(err) && ctx.Err() == nil {
 						s.fail()
-						outcomes[i].why = emptyVetReason
+						outcomes[i].why = emptyVetReasonFor(patterns)
 						return
 					}
 				}
@@ -720,7 +901,7 @@ func checkTargets(ctx context.Context, p *project, target string, jobs int) erro
 				fixMu.Unlock()
 				if runFix {
 					// Guard each distinct GOOS, GOARCH, cgo setting and target-tag set with go fix -diff, skipping packages whose active Go files and module-local dependencies' files another target in this run already checked.
-					if pats, run := claimFix(env, targetTags(name), "./..."); run {
+					if pats, run := claimFix(env, targetTags(name), patterns...); run {
 						err = repo.fix(ctx, env, targetTags(name), workerP, pats...)
 					}
 					if err == nil {
@@ -761,7 +942,7 @@ func checkTargets(ctx context.Context, p *project, target string, jobs int) erro
 	for i, o := range outcomes {
 		switch {
 		case o.why != "":
-			if why != "" && (why == emptyVetReason) != (o.why == emptyVetReason) {
+			if why != "" && isEmptyVetReason(why) != isEmptyVetReason(o.why) {
 				warn("skipped %s: %s", strings.Join(skipped, ", "), why)
 				skipped = skipped[:0]
 			}

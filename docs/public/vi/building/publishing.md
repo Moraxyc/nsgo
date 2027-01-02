@@ -23,7 +23,7 @@ curl -fsSL https://github.com/me/hello/releases/latest/download/install.sh | sh 
 irm https://github.com/me/hello/releases/latest/download/install.ps1 | iex         # Windows
 ```
 
-Script kiểm tra checksum, rồi dùng ảnh đĩa, trình quản lý gói Linux hoặc trình cài đặt Windows im lặng. `HELLO_VERSION=1.1.0` (tên ứng dụng của bạn viết hoa) chọn một bản phát hành.
+Script kiểm tra checksum, rồi dùng ảnh đĩa, trình quản lý gói Linux hoặc trình cài đặt Windows im lặng. `HELLO_VERSION=1.1.0` (tên ứng dụng của bạn viết hoa) chọn một bản phát hành. Các script bao gồm mọi hệ máy tính trong `build.targets`, nên khi nhiều máy, mỗi máy build một phần bằng `-target`, chỉ cần tải lên script của một máy bất kỳ.
 
 ## Phát hành trên itch.io
 
@@ -168,7 +168,7 @@ Kênh quyết định ai cập nhật ứng dụng. `-channel` ghi đè `updates
 | `steam` | Steam | Steam lo ([depot](stores.md#depot-steam)) |
 | `none` | Bản phân phối Linux và người đóng gói lại | Không gì |
 
-Đừng bao giờ tải bản build trực tiếp lên cửa hàng. Bản phát hành trực tiếp cũng ghi Homebrew cask và manifest winget vào `dist/releases`. Ứng dụng được cài bởi cửa hàng, Flatpak, Nix hoặc TestFlight để việc cập nhật cho chúng.
+Đừng bao giờ tải bản build trực tiếp lên cửa hàng. Bản phát hành trực tiếp cũng ghi Homebrew cask và manifest winget vào `dist/releases`. Ứng dụng được cài bởi cửa hàng, Flatpak, Nix, Scoop hoặc TestFlight để việc cập nhật cho chúng.
 
 ### Bản trên Linux
 
@@ -200,11 +200,12 @@ Trên Windows, bản nằm trong thư mục mà trình cài đặt đã cài s�
 
 | Bản | Mặc định |
 | --- | --- |
-| Do trình cài đặt cài | Chạy trình cài đặt tiếp theo |
+| Do trình cài đặt cài, dù người dùng hay winget chạy nó | Chạy trình cài đặt tiếp theo |
 | Tệp thực thi di động, trong thư mục người dùng ghi được | Tự thay thế, giữ tệp cũ dưới tên `<name>.exe.old` đến lần mở tiếp theo |
 | Một trong hai, trong thư mục người dùng không ghi được | Đưa ra trang của bản phát hành |
+| Do Scoop hoặc gói MSIX cài, hoặc do winget cài dưới dạng gói di động | Để việc cập nhật cho chúng |
 
-Tệp thực thi di động mang thông báo giấy phép bên trong, nên gói của nó không được chứa gì khác: không tài nguyên, thư viện, lệnh hay `windows.command_line`. `updater.Origin` báo trình cài đặt là `Manager: "setup"` và bản di động là `OriginPortable`, và cùng `Policy` quyết định.
+Tệp thực thi di động mang thông báo giấy phép bên trong, nên gói của nó không được chứa gì khác: không tài nguyên, thư viện, lệnh hay `windows.command_line`. `updater.Origin` báo trình cài đặt là `Manager: "setup"` và bản di động là `OriginPortable`, và cùng `Policy` quyết định. `Manager` là `"winget"` khi manifest do NSGo ghi đã chạy trình cài đặt hoặc winget đã cài một gói di động, và là `"Scoop"` hoặc `"MSIX"` với bản của chúng. Trên macOS, ứng dụng do Homebrew cask cài là `OriginBundle` với `Manager: "Homebrew"`, tự thay thế như mọi ứng dụng khác, vì cask khai báo `auto_updates true`.
 
 ### Kiểm tra từ ứng dụng
 
@@ -238,7 +239,7 @@ updater.Find(cx, false, func(u updater.Update) {
 })
 ```
 
-- `true` cho `Find` kiểm tra như các lần kiểm tra tự động, gồm cả phát hành theo giai đoạn.
+- `true` cho `Find` kiểm tra như các lần kiểm tra tự động, gồm cả phát hành theo giai đoạn. Nó cũng tìm thấy phiên bản người dùng đã bỏ qua trong cửa sổ của NSGo: đừng thông báo về `updater.Status(cx).Skipped`.
 - `Notes` của mỗi bản phát hành là Markdown bằng ngôn ngữ ứng dụng hiển thị, nếu không thì là ghi chú mặc định. Ghi chú lưu trong tệp bên cạnh manifest có `Markdown` rỗng cho đến khi `updater.LoadNotes(cx, r.Notes, func(markdown string, err error) {…})` đọc chúng. Hiển thị bằng `ui.TextView{Markdown: markdown}`.
 - `updater.Status(cx)` theo dõi việc tải (`Phase`, `Loaded`, `Total`) cho đến khi bản cập nhật sẵn sàng (`PhaseReady`).
 - `Install` cài ngay và khởi động lại. `InstallOnQuit` cài khi ứng dụng thoát, trên Linux, Windows và macOS; trình cài đặt của Android hỏi người dùng, nên ở đó hãy dùng `Install`.

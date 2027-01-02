@@ -234,23 +234,32 @@ func TestEffectsWithPaletteConcreteAndDeferred(t *testing.T) {
 			!def6.Stops[0].Color.IsDeferred() || !def6.Stops[5].Color.IsDeferred() {
 			t.Fatal("source gradient Stops slice was mutated")
 		}
-		// Single concrete sRGB gradient: 1 (*driver.Effects) + 1 ([]GradientPaint) + 1 ([]GradientStop) = 3 allocs.
+		// Single concrete sRGB gradient: 1 packed allocation (Effects + [1]GradientPaint) with cached stops.
 		sConcrete := Style{Gradients: []Gradient{concrete}}
 		if allocs := testing.AllocsPerRun(50, func() {
 			if sConcrete.effectsWithPalette(size, textColor, pal) == nil {
 				t.Fatal("expected non-nil")
 			}
-		}); allocs != 3 {
-			t.Fatalf("concrete sRGB gradient allocated %.2f times, want 3", allocs)
+		}); allocs != 1 {
+			t.Fatalf("concrete sRGB gradient allocated %.2f times, want 1", allocs)
 		}
-		// Single deferred 2-stop sRGB gradient: same 3 allocs (no temporary []ColorStop heap alloc).
+		// Single deferred 2-stop sRGB gradient: same 1 packed allocation.
 		sDef2 := Style{Gradients: []Gradient{def2}}
 		if allocs := testing.AllocsPerRun(50, func() {
 			if sDef2.effectsWithPalette(size, textColor, pal) == nil {
 				t.Fatal("expected non-nil")
 			}
-		}); allocs != 3 {
-			t.Fatalf("deferred 2-stop sRGB gradient allocated %.2f times, want 3", allocs)
+		}); allocs != 1 {
+			t.Fatalf("deferred 2-stop sRGB gradient allocated %.2f times, want 1", allocs)
+		}
+		// Reusing unchanged resolved effects allocates nothing.
+		prev := sDef2.effectsWithPalette(size, textColor, pal)
+		if allocs := testing.AllocsPerRun(50, func() {
+			if got := sDef2.effectsWithPaletteOpts(size, textColor, pal, false, prev, nil); got != prev {
+				t.Fatal("expected reused prev effects pointer")
+			}
+		}); allocs != 0 {
+			t.Fatalf("effectsWithPaletteOpts allocated %.2f times, want 0", allocs)
 		}
 	})
 }

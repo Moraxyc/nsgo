@@ -3,6 +3,7 @@ package core
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -56,7 +57,7 @@ type StorageChange struct {
 // StorageBackend keeps a host's entries for NewStore.
 type StorageBackend interface {
 	// Load returns the entries kept, read once when the store is first used.
-	// An error leaves the store unreadable and prevents changes to it.
+	// An error then leaves the store unreadable and prevents changes to it.
 	Load() (map[string]string, error)
 	// Write keeps change. Calls are serialized in change order, on the
 	// goroutine that made each change. Legacy backends may queue writes.
@@ -71,6 +72,54 @@ type StorageBackendWithErrors interface {
 	WriteErr(change StorageChange) error
 }
 
+// StorageBackendWithChanges is optionally implemented by a backend whose
+// entries others change too, as the tabs of a web app do. The store reads
+// again what the backend reports changed, so its entries end up as the
+// backend keeps them whatever order writes and reports came in.
+type StorageBackendWithChanges interface {
+	StorageBackend
+	// Watch is called once, before the first Load. The backend then calls
+	// changed after others changed entries: with their keys, or with none
+	// when any entry may have changed, for which the store calls Load
+	// again. changed only takes note, so it may be called on any goroutine
+	// and from callbacks that must not block.
+	Watch(changed func(keys ...string))
+	// Read returns the value the backend now keeps for key and whether it
+	// has one. Calls are serialized with Load and Write.
+	Read(key string) (value string, ok bool, err error)
+}
+
+// StorageBackendWithDamage optionally reports storage files the backend set
+// aside because they were damaged. Damaged returns nil when none were.
+type StorageBackendWithDamage interface {
+	StorageBackend
+	Damaged() error
+}
+
+// StorageDamagedError reports a storage file that could not be read and was
+// set aside instead of failing the load. Path is the damaged file and Copy is
+// where it was kept. Err is why it could not be read, when known.
+type StorageDamagedError struct {
+	Path string
+	Copy string
+	Err  error
+}
+
+func (e *StorageDamagedError) Error() string {
+	if e.Copy == "" {
+		if e.Err != nil {
+			return fmt.Sprintf("%s is damaged: %v", e.Path, e.Err)
+		}
+		return fmt.Sprintf("%s is damaged", e.Path)
+	}
+	if e.Err != nil {
+		return fmt.Sprintf("%s is damaged (%v); a copy was set aside as %s", e.Path, e.Err, e.Copy)
+	}
+	return fmt.Sprintf("%s is damaged; a copy was set aside as %s", e.Path, e.Copy)
+}
+
+func (e *StorageDamagedError) Unwrap() error { return e.Err }
+
 // Store holds an app's entries in memory, loaded from its backend on first
 // use. Graphs given the same Store share its entries and quota, and each
 // sees the others' changes through its signals. Hosts make one per app
@@ -83,7 +132,21 @@ type Store struct {
 	quota    int
 	loadErr  error
 	writeErr error
+	damaged  error
 	watchers []*storageWatch
+	watching bool
+
+	// stale is what the backend reported changed (StorageBackendWithChanges)
+	// and refresh has not read again yet. Its lock is never held while the
+	// backend works, as mu is.
+	stale struct {
+		sync.Mutex
+		active  bool
+		all     bool
+		keys    []string
+		running bool
+		done    chan struct{}
+	}
 }
 
 // NewStore returns a store kept by backend, or only in memory when backend
@@ -122,16 +185,153 @@ func (s *Store) load() {
 	if s.backend == nil {
 		return
 	}
+	if b, ok := s.backend.(StorageBackendWithChanges); ok {
+		// Before loading, so a change made meanwhile is read again.
+		// Backends that can pause watching only watch while at least one
+		// graph is attached.
+		_, unwatchable := s.backend.(interface{ Unwatch() })
+		if !unwatchable || len(s.watchers) > 0 {
+			s.watching = true
+			s.startRefresh()
+			b.Watch(s.changedElsewhere)
+		}
+	}
 	entries, err := s.backend.Load()
 	if err != nil {
 		s.loadErr = err
+		s.stopRefresh()
+		if s.watching {
+			if u, ok := s.backend.(interface{ Unwatch() }); ok {
+				s.watching = false
+				u.Unwatch()
+			}
+		}
 		logging.Errorf("nsgo: the app's storage could not be read: %v", err)
 		return
 	}
+	s.refreshDamaged()
 	for k, v := range entries {
 		s.entries[k] = v
 		s.bytes += len(k) + len(v)
 	}
+}
+
+// startRefresh allows changedElsewhere reports to schedule refresh work.
+// The caller holds mu.
+func (s *Store) startRefresh() {
+	s.stale.Lock()
+	s.stale.active = true
+	s.stale.Unlock()
+}
+
+// stopRefresh suppresses further changedElsewhere reports, drops any queued
+// refresh work, and returns a channel closed when an already-running refresh
+// goroutine exits (or nil if none is running). The caller holds mu and must
+// release it before waiting on the returned channel.
+func (s *Store) stopRefresh() chan struct{} {
+	s.stale.Lock()
+	s.stale.active = false
+	s.stale.all = false
+	s.stale.keys = nil
+	done := s.stale.done
+	s.stale.Unlock()
+	return done
+}
+
+// changedElsewhere notes keys, or every key when there are none, for refresh.
+func (s *Store) changedElsewhere(keys ...string) {
+	s.stale.Lock()
+	defer s.stale.Unlock()
+	if !s.stale.active {
+		return
+	}
+	s.stale.all = s.stale.all || len(keys) == 0
+	s.stale.keys = append(s.stale.keys, keys...)
+	if !s.stale.running {
+		done := make(chan struct{})
+		s.stale.running = true
+		s.stale.done = done
+		go s.refresh(done)
+	}
+}
+
+// refresh reads again what changedElsewhere noted until nothing is left.
+func (s *Store) refresh(done chan struct{}) {
+	defer close(done)
+	for {
+		s.stale.Lock()
+		all, keys := s.stale.all, s.stale.keys
+		s.stale.all, s.stale.keys = false, nil
+		if !s.stale.active || (!all && len(keys) == 0) {
+			s.stale.running = false
+			s.stale.done = nil
+			s.stale.Unlock()
+			return
+		}
+		s.stale.Unlock()
+		if err := s.reread(all, keys); err != nil {
+			logging.Errorf("nsgo: a change to the app's storage made elsewhere could not be read: %v", err)
+		}
+	}
+}
+
+// reread takes keys, or every entry, as the backend keeps them now, telling
+// the graphs of each that differs. A change of this store's own is in the
+// backend before mu is released, so what is read is never older than it.
+func (s *Store) reread(all bool, keys []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.loadErr != nil || !s.watching {
+		return nil
+	}
+	b := s.backend.(StorageBackendWithChanges)
+	if !all {
+		slices.Sort(keys)
+		var errs []error
+		for _, k := range slices.Compact(keys) {
+			v, ok, err := b.Read(k)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			s.follow(k, v, ok)
+		}
+		return errors.Join(errs...)
+	}
+	kept, err := b.Load()
+	if err != nil {
+		return err
+	}
+	s.refreshDamaged()
+	for _, k := range slices.Sorted(maps.Keys(s.entries)) {
+		if _, ok := kept[k]; !ok {
+			s.follow(k, "", false)
+		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(kept)) {
+		s.follow(k, kept[k], true)
+	}
+	return nil
+}
+
+// follow makes key's entry what the backend keeps, whatever the quota, as
+// loading does. The caller holds mu.
+func (s *Store) follow(key, value string, ok bool) {
+	old, had := s.entries[key]
+	if had == ok && old == value {
+		return
+	}
+	if had {
+		s.bytes -= len(key) + len(old)
+	}
+	if !ok {
+		delete(s.entries, key)
+		s.tell(StorageChange{Op: StorageRemove, Key: key}, nil)
+		return
+	}
+	s.entries[key] = value
+	s.bytes += len(key) + len(value)
+	s.tell(StorageChange{Op: StorageSet, Key: key, Value: value}, nil)
 }
 
 func (s *Store) get(key string) (string, bool) {
@@ -246,12 +446,22 @@ func (s *Store) change(c StorageChange, from *runtime, part partition) (bool, []
 func (s *Store) persist(c StorageChange) error {
 	if backend, ok := s.backend.(StorageBackendWithErrors); ok {
 		s.writeErr = backend.WriteErr(c)
+		s.refreshDamaged()
 		return s.writeErr
 	}
 	if s.backend != nil {
 		s.backend.Write(c)
 	}
+	s.refreshDamaged()
 	return nil
+}
+
+// refreshDamaged takes the backend's damaged files, if it reports any. The
+// caller holds mu.
+func (s *Store) refreshDamaged() {
+	if backend, ok := s.backend.(StorageBackendWithDamage); ok {
+		s.damaged = backend.Damaged()
+	}
 }
 
 // tell reports c to the other graphs watching. The caller holds mu.
@@ -299,14 +509,38 @@ func (s *Store) clearPart(prefix string, from *runtime) ([]string, error) {
 
 func (s *Store) watch(w *storageWatch) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.watchers = append(s.watchers, w)
-	s.mu.Unlock()
+	if len(s.watchers) == 1 && s.entries != nil && s.loadErr == nil && !s.watching {
+		if b, ok := s.backend.(StorageBackendWithChanges); ok {
+			s.watching = true
+			s.startRefresh()
+			b.Watch(s.changedElsewhere)
+			s.changedElsewhere()
+		}
+	}
 }
 
 func (s *Store) unwatch(w *storageWatch) {
 	s.mu.Lock()
 	s.watchers = slices.DeleteFunc(s.watchers, func(x *storageWatch) bool { return x == w })
+	var wait chan struct{}
+	if len(s.watchers) == 0 {
+		if s.watching {
+			if u, ok := s.backend.(interface{ Unwatch() }); ok {
+				s.watching = false
+				wait = s.stopRefresh()
+				u.Unwatch()
+			}
+		}
+		if wait == nil && (!s.watching || s.loadErr != nil) {
+			wait = s.stopRefresh()
+		}
+	}
 	s.mu.Unlock()
+	if wait != nil {
+		<-wait
+	}
 }
 
 // storageWatch is one graph's signals over a store: a version per key read
@@ -380,6 +614,16 @@ func (w *storageWatch) removed(keys []string) {
 // memory after the first use loads the store. Reading in a computation
 // subscribes it to changes. Use Storage where the app's code runs:
 // components, handlers, effects and posted functions.
+//
+// On the web the tabs of an app share its storage, and on native targets
+// processes sharing a data directory do too: each follows what the others
+// write, so a computation that read a changed key runs again. Reports arrive
+// shortly after a write is made, and until then a reader sees the old value.
+// Reading, merging and writing back is not atomic across tabs or processes:
+// it keeps every change observed before the read, and overwrites one still on
+// its way. When two instances write a key at once, the last write is kept and
+// every instance ends up reading it. Keys of their own for what each instance
+// adds apart need no merge.
 type Storage struct {
 	store *Store
 	watch *storageWatch
@@ -532,6 +776,22 @@ func (s Storage) GetItem(key string) (string, bool) {
 // persistence error from the most recent mutation. A load failure lasts
 // for the life of the store and prevents all mutations.
 func (s Storage) Err() error { return s.store.err() }
+
+// Damaged loads storage if necessary and reports files the backend set aside
+// because they were damaged, nil when none were. Each *StorageDamagedError in
+// the result names where its copy is. Unlike Err, damaged files do not fail
+// the load or prevent mutations.
+func (s Storage) Damaged() error { return s.store.Damaged() }
+
+// Damaged reports files the backend set aside because they were damaged, nil
+// when none were, loading the store if necessary. Unlike Err, damaged files
+// do not fail the load or prevent mutations.
+func (s *Store) Damaged() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.load()
+	return s.damaged
+}
 
 // SetItem sets key to value. It fails if key contains NUL, if storage
 // could not be loaded or written, or with a *StorageFullError if it would

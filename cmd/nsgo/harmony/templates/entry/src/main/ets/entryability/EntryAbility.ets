@@ -1,6 +1,7 @@
 import { UIAbility, Want, AbilityConstant, EnvironmentCallback,
   Configuration } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
+import { isFileURI, openedFile } from '../pages/OpenedFiles';
 
 // Launch is what a Want gives the module: the engine's flags as nsgo-
 // parameters, and the link that opened the app, if any.
@@ -29,7 +30,7 @@ function launchOf(want: Want): string {
       }
     }
   }
-  const launch: Launch = { args: args, url: want.uri ?? '' };
+  const launch: Launch = { args: args, url: isFileURI(want.uri) ? '' : want.uri ?? '' };
   return JSON.stringify(launch);
 }
 
@@ -55,13 +56,25 @@ export default class EntryAbility extends UIAbility {
   onCreate(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
     AppStorage.setOrCreate('nsgoLaunch', launchOf(want));
     AppStorage.setOrCreate('nsgoLaunchVer', 0);
+    this.openFile(want);
     AppStorage.setOrCreate('nsgoLifecycle', 0);
     this.context.getApplicationContext().on('environment', new ConfigWatcher(this));
   }
 
   onNewWant(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
     AppStorage.setOrCreate('nsgoLaunch', launchOf(want));
+    this.openFile(want);
     this.bump();
+  }
+
+  // openFile keeps the document a Want opens for the page, which imports it
+  // once the engine runs.
+  private openFile(want: Want): void {
+    const uri = openedFile(want.uri, this.context.abilityInfo.bundleName);
+    if (uri !== '') {
+      const waiting = AppStorage.get<string[]>('nsgoFiles') ?? [];
+      AppStorage.setOrCreate<string[]>('nsgoFiles', waiting.concat([uri]));
+    }
   }
 
   onForeground(): void {

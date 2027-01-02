@@ -235,6 +235,262 @@ func TestConsumedAltChordKeepsMenusClosed(t *testing.T) {
 	}
 }
 
+// TestAutoHidingMenuBarRunsItsItems chooses items of an auto-hiding menu bar through Windows' own menu loop, which queues the choice's WM_COMMAND and sends WM_EXITMENULOOP, which hides the bar, before the queue is read: each runs, also after a render replaced the open menu. A key that opens no menu leaves the bar hidden.
+func TestAutoHidingMenuBarRunsItsItems(t *testing.T) {
+	if testing.Short() {
+		t.Skip("opens a window")
+	}
+	const altDown, inMenuMode = 1 << 29, 0x4
+	threadOf := user32.NewProc("GetWindowThreadProcessId")
+	getState, setState := user32.NewProc("GetKeyboardState"), user32.NewProc("SetKeyboardState")
+	chosen := make(chan string, 4)
+	scopes := make(chan *core.Scope, 1)
+	menu := func(edit ...string) []core.MenuItem {
+		items := func(labels ...string) (items []core.MenuItem) {
+			for _, l := range labels {
+				items = append(items, core.MenuItem{Label: l, OnSelect: func() { chosen <- l }})
+			}
+			return items
+		}
+		return []core.MenuItem{
+			{Label: "File", Items: items("New")},
+			{Label: "Edit", Items: items(edit...)},
+			{Label: "Sub", Items: []core.MenuItem{{Label: "More", Items: items("Deep")}}},
+		}
+	}
+	hwnd := startApp(t, "nsgo-auto-hide-choice", func(cx *core.Scope) core.Node {
+		cx.SetMenuBar(core.MenuBarAutoHide)
+		cx.SetApplicationMenu(menu("Copy", "Paste"))
+		scopes <- cx
+		return core.View{}
+	}, 360, 240)
+	cx := <-scopes
+	thread, _, _ := threadOf.Call(hwnd, 0)
+	menuMode := func() bool {
+		var info guiThreadInfo
+		info.Size = uint32(unsafe.Sizeof(info))
+		getGUIThreadInfo.Call(thread, uintptr(unsafe.Pointer(&info)))
+		return info.Flags&inMenuMode != 0
+	}
+	bar := func() (shown bool) {
+		onMain(t, hwnd, func(w *window) { shown = w.chrome.bar != 0 })
+		return shown
+	}
+	waitFor := func(t *testing.T, what string, cond func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(3 * time.Second); !cond(); time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal(what)
+			}
+		}
+	}
+	mnemonic := func(char uintptr) func() {
+		return func() { postMessageW.Call(hwnd, wmSysChar, char, altDown) }
+	}
+	// alt shows the bar by Alt alone first, then opens the menu of char.
+	alt := func(char uintptr) func() {
+		return func() {
+			postMessageW.Call(hwnd, wmSysKeyDown, vkMenu, altDown|1)
+			postMessageW.Call(hwnd, wmSysKeyUp, vkMenu, altDown|1|1<<30|1<<31)
+			mnemonic(char)()
+		}
+	}
+	f10 := func() {
+		postMessageW.Call(hwnd, wmSysKeyDown, vkF10, 1)
+		postMessageW.Call(hwnd, wmSysKeyUp, vkF10, 1|1<<30|1<<31)
+	}
+	for _, tc := range []struct {
+		name string
+		open func()
+		// render is the Edit menu's items set while the menu is open.
+		render []string
+		keys   []uintptr
+		want   string
+	}{
+		{"mnemonic", mnemonic('e'), nil, []uintptr{vkReturn}, "Copy"},
+		{"F10", f10, nil, []uintptr{vkReturn, vkReturn}, "New"},
+		{"Alt then mnemonic", alt('e'), nil, []uintptr{vkReturn}, "Copy"},
+		{"submenu", alt('s'), nil, []uintptr{vkRight, vkReturn}, "Deep"},
+		{"replaced menu", alt('e'), []string{"Cut", "Copy", "Paste"}, []uintptr{vkReturn}, "Cut"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.open()
+			waitFor(t, "no menu opened", menuMode)
+			if !bar() {
+				t.Error("the bar does not show with its menu open")
+			}
+			if tc.render != nil {
+				cx.Post(func() { cx.SetApplicationMenu(menu(tc.render...)) })
+				waitFor(t, "the open menu was not replaced", func() (ok bool) {
+					onMain(t, hwnd, func(w *window) { ok = len(w.chrome.entries) == 2+len(tc.render) })
+					return ok
+				})
+			}
+			for _, vk := range tc.keys {
+				postMessageW.Call(hwnd, wmKeyDown, vk, 1)
+				time.Sleep(100 * time.Millisecond)
+			}
+			select {
+			case got := <-chosen:
+				if got != tc.want {
+					t.Errorf("chose %s, want %s", got, tc.want)
+				}
+			case <-time.After(3 * time.Second):
+				onMain(t, hwnd, func(*window) { endMenu.Call() })
+				t.Errorf("did not choose %s", tc.want)
+			}
+			waitFor(t, "the bar did not hide once its menu closed", func() bool { return !bar() })
+		})
+	}
+
+	const vkF24 = 0x87
+	onMain(t, hwnd, func(w *window) {
+		var saved [256]byte
+		getState.Call(uintptr(unsafe.Pointer(&saved)))
+		held := saved
+		held[vkMenu] |= 0x80
+		setState.Call(uintptr(unsafe.Pointer(&held)))
+		defer setState.Call(uintptr(unsafe.Pointer(&saved)))
+		for _, vk := range []uintptr{vkF24, vkLeft, 'E'} {
+			sendMessage.Call(hwnd, wmSysKeyDown, vkMenu, altDown)
+			sendMessage.Call(hwnd, wmSysKeyDown, vk, altDown)
+			if w.chrome.bar != 0 {
+				t.Errorf("Alt with key %#x showed the bar before a menu opened", vk)
+			}
+		}
+	})
+}
+
+// TestQueuedMenuCommandKeepsItsItem reads the WM_COMMAND of an item whose menu was replaced after it was queued, in a bar always shown and in one hidden and shown again: it chooses nothing, never the item now in its place, which its own command does.
+func TestQueuedMenuCommandKeepsItsItem(t *testing.T) {
+	if testing.Short() {
+		t.Skip("opens a window")
+	}
+	for _, tc := range []struct {
+		name string
+		mode core.MenuBarMode
+	}{{"shown", core.MenuBarShown}, {"auto-hiding", core.MenuBarAutoHide}} {
+		t.Run(tc.name, func(t *testing.T) {
+			chosen := make(chan string, 4)
+			hwnd := startApp(t, "nsgo-queued-command", func(cx *core.Scope) core.Node {
+				cx.SetMenuBar(tc.mode)
+				cx.SetApplicationMenu([]core.MenuItem{{Label: "File", Items: []core.MenuItem{
+					{Label: "Delete", OnSelect: func() { chosen <- "Delete" }},
+				}}})
+				return core.View{}
+			}, 360, 240)
+			onMain(t, hwnd, func(w *window) {
+				reveal := func(on bool) {
+					if tc.mode == core.MenuBarAutoHide {
+						w.chrome.revealed = on
+						w.showMenuBar()
+					}
+				}
+				queue := func() {
+					postMessageW.Call(hwnd, wmCommand, uintptr(w.chrome.tree[0].children[0].commandID), 0)
+				}
+				// The app's menu takes the place of one with Open where it has Delete.
+				app := w.chrome.menu
+				const openID = 1 << 30 // no item of the app's
+				w.setMenu([]driver.MenuEntry{{Label: "File", Items: []driver.MenuEntry{{ID: openID, Label: "Open"}}}})
+				reveal(true)
+				queue()
+				reveal(false)
+				w.setMenu(app)
+				reveal(true)
+			})
+			onMain(t, hwnd, func(*window) {}) // the queue is read
+			select {
+			case got := <-chosen:
+				t.Fatalf("the command of Open, since replaced, chose %s", got)
+			case <-time.After(200 * time.Millisecond):
+			}
+			onMain(t, hwnd, func(w *window) {
+				postMessageW.Call(hwnd, wmCommand, uintptr(w.chrome.tree[0].children[0].commandID), 0)
+			})
+			select {
+			case <-chosen:
+			case <-time.After(3 * time.Second):
+				t.Error("the command of Delete did not choose it")
+			}
+		})
+	}
+}
+
+// TestMenuCommandIDsStartOver replaces a bar's commands until their ids pass what WM_COMMAND carries: none is ever past it, and unchanged commands keep theirs.
+func TestMenuCommandIDsStartOver(t *testing.T) {
+	var c chrome
+	set := func(id uint32) uint32 {
+		refs := make([]menuRef, 1000)
+		for i := range refs {
+			refs[i].id = id
+		}
+		tree := []winMenuItem{{kind: winMenuSubmenu, children: []winMenuItem{{kind: winMenuCommand, commandID: 1}, {kind: winMenuCommand, commandID: 1000}}}}
+		c.setEntries(refs, tree)
+		if last := tree[0].children[1].commandID; last > maxMenuCommand {
+			t.Fatalf("command id %d", last)
+		}
+		return tree[0].children[0].commandID
+	}
+	last, wrapped := set(1), false
+	for id := range uint32(200) {
+		next := set(id + 2)
+		if next == last || set(id+2) != next {
+			t.Fatalf("changed commands start at %d after %d, and unchanged ones at %d", next, last, set(id+2))
+		}
+		wrapped = wrapped || next < last
+		last = next
+	}
+	if !wrapped {
+		t.Error("the ids never started over")
+	}
+}
+
+// TestMenuBarChangesDuringItsKeyMenu closes the window, takes the menu away and shows the bar for good while a menu a key opened tracks, which its modal loop lets the app do: a destroyed window's bar has gone by the time keyMenu returns, before the window did, and one set to show stays.
+func TestMenuBarChangesDuringItsKeyMenu(t *testing.T) {
+	if testing.Short() {
+		t.Skip("opens a window")
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(w *window)
+		after  func(w *window, bar uintptr) bool
+	}{
+		{"window destroyed", func(w *window) { destroyWindow.Call(w.hwnd) },
+			func(w *window, _ uintptr) bool { return w.destroyed && w.chrome.bar == 0 && !w.chrome.revealed }},
+		{"menu gone", func(w *window) { w.setMenu(nil) },
+			func(w *window, _ uintptr) bool { return w.chrome.bar == 0 && !w.chrome.revealed }},
+		{"bar shown", func(w *window) { w.setMenuBar(driver.MenuBarShown) },
+			func(w *window, bar uintptr) bool { return w.chrome.bar == bar && !w.chrome.revealed }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hwnd := startApp(t, "nsgo-key-menu-changes", func(cx *core.Scope) core.Node {
+				cx.SetMenuBar(core.MenuBarAutoHide)
+				cx.SetApplicationMenu([]core.MenuItem{{Label: "Edit", Items: []core.MenuItem{{Label: "Copy", OnSelect: func() {}}}}})
+				return core.View{}
+			}, 360, 240)
+			w := windows[hwnd]
+			var bar uintptr
+			// The menu's loop runs this once the menu is open.
+			time.AfterFunc(300*time.Millisecond, func() {
+				w.post(func() {
+					bar = w.chrome.bar
+					tc.change(w)
+					endMenu.Call()
+				})
+			})
+			// It returns once keyMenu has.
+			sendMessage.Call(hwnd, wmSysCommand, scKeyMenu, 'e')
+			if bar == 0 {
+				t.Fatal("no bar showed during the menu's loop")
+			}
+			if !tc.after(w, bar) {
+				t.Errorf("the bar is not as the change left it: %#x, was %#x, revealed %v", w.chrome.bar, bar, w.chrome.revealed)
+			}
+		})
+	}
+}
+
 // TestMenuLeavesOutMacRolesAndDrawsRadios builds a menu with the roles only macOS has, which leave no separator at either end of their group nor an empty submenu, the Speech items, which show only where Windows speaks, a Help holder with no items, which is left out, and radio items, which take MFT_RADIOCHECK.
 func TestMenuLeavesOutMacRolesAndDrawsRadios(t *testing.T) {
 	getItem := user32.NewProc("GetMenuItemInfoW")
@@ -679,7 +935,7 @@ setInterval(() => {
 			if i < 0 {
 				t.Fatalf("the menu has no item of role %d", r)
 			}
-			postMessageW.Call(hwnd, wmCommand, uintptr(i+1), 0)
+			postMessageW.Call(hwnd, wmCommand, uintptr(w.chrome.commandBase)+uintptr(i+1), 0)
 		})
 	}
 	clipboard := func(want string) {

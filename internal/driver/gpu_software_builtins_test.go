@@ -1,7 +1,6 @@
 package driver
 
 import (
-	"go/constant"
 	"math"
 	"testing"
 
@@ -14,7 +13,7 @@ func callExpr(f shaderir.BuiltinFunc, args ...shaderir.Expr) shaderir.Expr {
 }
 
 func numberExpr(v float64) shaderir.Expr {
-	return shaderir.Expr{Type: shaderir.NumberExpr, Const: constant.MakeFloat64(v)}
+	return shaderir.Expr{Type: shaderir.NumberExpr, Const: shaderir.MakeFloat64(v)}
 }
 
 func closeEnough(got, want float32) bool {
@@ -115,6 +114,95 @@ func TestUnsupportedBuiltinIsReported(t *testing.T) {
 			Stmts: []shaderir.Stmt{{Type: shaderir.ExprStmt, Exprs: []shaderir.Expr{callExpr(fn)}}},
 		}}}); got != "" {
 			t.Fatalf("unsupportedSoftBuiltin = %q for %s, want none", got, fn)
+		}
+	}
+}
+
+// Converting a runtime bool to u32, i32, f32, or a numeric vector produces 1 for true and 0 for false (#6785).
+func TestSoftwareDeviceConvertsBoolToNumericScalarsAndVectors(t *testing.T) {
+	vm := &irVM{}
+	boolTrue := shaderir.Expr{Type: shaderir.NumberExpr, Const: shaderir.MakeBool(true)}
+	boolFalse := shaderir.Expr{Type: shaderir.NumberExpr, Const: shaderir.MakeBool(false)}
+
+	if got := vm.evalExpr(callExpr(shaderir.UintF, boolTrue)); got.u[0] != 1 {
+		t.Errorf("u32(true) = %d, want 1", got.u[0])
+	}
+	if got := vm.evalExpr(callExpr(shaderir.UintF, boolFalse)); got.u[0] != 0 {
+		t.Errorf("u32(false) = %d, want 0", got.u[0])
+	}
+	if got := vm.evalExpr(callExpr(shaderir.IntF, boolTrue)); got.i[0] != 1 {
+		t.Errorf("i32(true) = %d, want 1", got.i[0])
+	}
+	if got := vm.evalExpr(callExpr(shaderir.IntF, boolFalse)); got.i[0] != 0 {
+		t.Errorf("i32(false) = %d, want 0", got.i[0])
+	}
+	if got := vm.evalExpr(callExpr(shaderir.FloatF, boolTrue)); got.f[0] != 1 {
+		t.Errorf("f32(true) = %v, want 1", got.f[0])
+	}
+	if got := vm.evalExpr(callExpr(shaderir.FloatF, boolFalse)); got.f[0] != 0 {
+		t.Errorf("f32(false) = %v, want 0", got.f[0])
+	}
+
+	if got := vm.evalExpr(callExpr(shaderir.UVec2F, boolTrue, boolFalse)); got.u[0] != 1 || got.u[1] != 0 {
+		t.Errorf("vec2<u32>(true, false) = (%d, %d), want (1, 0)", got.u[0], got.u[1])
+	}
+	if got := vm.evalExpr(callExpr(shaderir.UVec2F, boolTrue)); got.u[0] != 1 || got.u[1] != 1 {
+		t.Errorf("vec2<u32>(true) = (%d, %d), want (1, 1)", got.u[0], got.u[1])
+	}
+	if got := vm.evalExpr(callExpr(shaderir.IVec2F, boolTrue, boolFalse)); got.i[0] != 1 || got.i[1] != 0 {
+		t.Errorf("vec2<i32>(true, false) = (%d, %d), want (1, 0)", got.i[0], got.i[1])
+	}
+	if got := vm.evalExpr(callExpr(shaderir.Vec2F, boolTrue, boolFalse)); got.f[0] != 1 || got.f[1] != 0 {
+		t.Errorf("vec2<f32>(true, false) = (%v, %v), want (1, 0)", got.f[0], got.f[1])
+	}
+	if got := vm.evalExpr(callExpr(shaderir.Vec2F, boolTrue)); got.f[0] != 1 || got.f[1] != 1 {
+		t.Errorf("vec2<f32>(true) = (%v, %v), want (1, 1)", got.f[0], got.f[1])
+	}
+}
+
+// A sum or difference of matrices has every entry, not only the first.
+func TestSoftwareDeviceAddsWholeMatrices(t *testing.T) {
+	for _, typ := range []shaderir.BasicType{shaderir.Mat2, shaderir.Mat3x2, shaderir.Mat4} {
+		a, b := irVal{typ: shaderir.Type{Main: typ}}, irVal{typ: shaderir.Type{Main: typ}}
+		n := a.typ.MatrixCols() * a.typ.MatrixRows()
+		for k := range n {
+			a.f[k], b.f[k] = float32(k+1), float32(10*k)
+		}
+		sum, diff := (&irVM{}).evalBinary(shaderir.Add, a, b), (&irVM{}).evalBinary(shaderir.Sub, a, b)
+		if !sum.typ.Equal(&a.typ) || !diff.typ.Equal(&a.typ) {
+			t.Fatalf("%v: got %v and %v", a.typ, sum.typ, diff.typ)
+		}
+		for k := range n {
+			if sum.f[k] != float32(11*k+1) || diff.f[k] != float32(1-9*k) {
+				t.Errorf("%v entry %d: got %v and %v", a.typ, k, sum.f[k], diff.f[k])
+			}
+		}
+	}
+}
+
+// Shifts take a u32 amount whatever they shift, and abs and sign take integers.
+func TestSoftwareDeviceShiftsAndMeasuresIntegers(t *testing.T) {
+	num := func(v int64, unsigned bool) shaderir.Expr {
+		return shaderir.Expr{Type: shaderir.NumberExpr, Const: shaderir.MakeInt64(v), Unsigned: unsigned}
+	}
+	shift := func(op shaderir.Op, a, b shaderir.Expr) shaderir.Expr {
+		return shaderir.Expr{Type: shaderir.Binary, Op: op, Exprs: []shaderir.Expr{a, b}}
+	}
+	for name, c := range map[string]struct {
+		expr shaderir.Expr
+		want float32
+	}{
+		"i32 << u32":      {shift(shaderir.LeftShift, num(-3, false), num(2, true)), -12},
+		"i32 >> u32":      {shift(shaderir.RightShift, num(-12, false), num(2, true)), -3},
+		"u32 << i32":      {shift(shaderir.LeftShift, num(3, true), num(2, false)), 12},
+		"u32 >> u32":      {shift(shaderir.RightShift, num(12, true), num(2, true)), 3},
+		"abs(i32)":        {callExpr(shaderir.Abs, num(-7, false)), 7},
+		"abs(u32)":        {callExpr(shaderir.Abs, num(7, true)), 7},
+		"sign(i32)":       {callExpr(shaderir.Sign, num(-7, false)), -1},
+		"abs(lowest i32)": {callExpr(shaderir.Abs, num(math.MinInt32, false)), math.MinInt32},
+	} {
+		if got := (&irVM{}).evalExpr(callExpr(shaderir.FloatF, c.expr)).f[0]; got != c.want {
+			t.Errorf("%s = %v, want %v", name, got, c.want)
 		}
 	}
 }

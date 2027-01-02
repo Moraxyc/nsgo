@@ -342,8 +342,11 @@ func (t *Tree) paintsFill(n *node) bool {
 	return false
 }
 
-// restingFill reports whether n's style without its states' paints a background or glass.
+// restingFill reports whether n's style without its states' paints a background or glass, or n is one of the system's buttons that does.
 func (n *node) restingFill() bool {
+	if n.native != nil && n.native.paintsButton() {
+		return true
+	}
 	var background Color
 	var gradients, clipped, glass bool
 	add := func(s *Style) {
@@ -805,6 +808,17 @@ func (t *Tree) historyDepth() int {
 	return depth
 }
 
+func hoistAffectsBack(n *node) bool {
+	if n.hoist == nil {
+		return false
+	}
+	if n.kind == driver.KindModal || n.hoist.modal != nil || n.hoist.overlay == nil {
+		return true
+	}
+	ov := n.hoist.overlay
+	return ov.OnCancel != nil || ov.Topmost
+}
+
 // invalidateBackPlacesFor drops the back handlers' places when n, coming,
 // going or moving, may be what shows one of them, including through a
 // region whose visibility follows its children (keyPlacesOf).
@@ -812,7 +826,7 @@ func (t *Tree) invalidateBackPlacesFor(n *node) {
 	if t.backPlaces == nil {
 		return
 	}
-	if n == nil || n.hoist != nil || (n.owner != nil && n.owner.keyMark == t.backPlacesRound) {
+	if n == nil || hoistAffectsBack(n) || (n.owner != nil && n.owner.keyMark == t.backPlacesRound) {
 		t.backPlaces = nil
 		return
 	}
@@ -1015,10 +1029,12 @@ func (t *Tree) pop(n *node) bool {
 	}
 	top := screens[len(screens)-1]
 	s := top.screen.screen
+	// Decide with the value at the press: OnBackPress may close the level that NoPopOnBackFunc reports.
+	noPop := s.NoPopOnBack
 	if s.OnBackPress != nil {
 		t.within(top.owner, s.OnBackPress)
 	}
-	if s.NoPopOnBack {
+	if noPop {
 		return true
 	}
 	top.screen.popped = true

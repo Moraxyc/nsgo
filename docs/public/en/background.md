@@ -19,7 +19,7 @@ background:
 
 `nsgo build` then permits the app's refresh (`<id>.refresh`) and/or processing (`<id>.processing`) tasks and `fetch` / `processing` background modes in its iOS and tvOS `Info.plist`, and declares the runtime's job service (with its capability meta-data) in its Android manifest. Mac and Apple Watch refreshes need no declaration.
 
-On Android a run that finds the app closed starts it without its views. Opening the app during that run shows the same process, so two copies of the app never write its data at once. An app that embeds NSGo with its own launch, such as `setParams` or `setStorageDirectory`, ends that process before it starts its own, and the system retries the run. The job lives in JobScheduler's `dev.oneo.nsgo` namespace on Android 14 and later; before Android 14 it shares the app's namespace, where an embedding app must not use job ID 1853056882.
+On Android a run that finds the app closed starts it without its views. Opening the app during that run shows the same process, so two copies of the app never write its data at once. An app that embeds NSGo with its own launch, such as `setParams` or `setStorageDirectory`, ends that process before it starts its own, and the system retries the run. The job lives in JobScheduler's `dev.oneo.nsgo` namespace on Android 14 and later; before Android 14 it shares the app's namespace, where an embedding app must not use job ID 1853056882, nor 1853056885 with [push messages](push.md).
 
 ## The handler
 

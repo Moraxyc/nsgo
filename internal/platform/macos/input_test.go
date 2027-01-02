@@ -604,7 +604,7 @@ func TestReadonlyInputSelects(t *testing.T) {
 	})
 }
 
-// TestNoAutoCorrectKeepsWhatIsTyped has a field with NoAutoCorrect replace neither quotes, dashes nor shortcuts, and one without it follow the user's settings, also in the editor the two share.
+// TestNoAutoCorrectKeepsWhatIsTyped has a field with NoAutoCorrect correct no spelling and replace neither quotes, dashes nor shortcuts, and one without it follow the user's settings, also in the editor the two share.
 func TestNoAutoCorrectKeepsWhatIsTyped(t *testing.T) {
 	onMain(func() {
 		loadAppKit()
@@ -629,7 +629,7 @@ func TestNoAutoCorrectKeepsWhatIsTyped(t *testing.T) {
 					t.Fatalf("multiline %v, %s: no editor while focused", multiline, when)
 				}
 				for _, name := range substitutions {
-					want := v == plain && (multiline || name == textReplacement) && objc.Send[bool](checker, sel("isAutomatic"+name+"Enabled"))
+					want := v == plain && (multiline || name == spellingCorrection || name == textReplacement) && objc.Send[bool](checker, sel("isAutomatic"+name+"Enabled"))
 					if got := objc.Send[bool](e, sel("isAutomatic"+name+"Enabled")); got != want {
 						t.Errorf("multiline %v, %s: %s = %v, want %v", multiline, when, name, got, want)
 					}

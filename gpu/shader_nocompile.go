@@ -21,6 +21,9 @@ func (m *ShaderModule) HasVertexEntry(string) bool   { return false }
 func (m *ShaderModule) HasFragmentEntry(string) bool { return false }
 func (m *ShaderModule) HasComputeEntry(string) bool  { return false }
 func (m *ShaderModule) WorkgroupSize() [3]uint32     { return [3]uint32{} }
+func (m *ShaderModule) marshalDefaultIR() ([]byte, error) {
+	return shaderir.MarshalProgram(m.ir)
+}
 
 func CompileShader(ShaderDesc) (*ShaderModule, error) {
 	return nil, Error{Code: ErrUnsupported, Message: "shader compilation is disabled in this build"}

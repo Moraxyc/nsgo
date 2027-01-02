@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"encoding/binary"
 	"fmt"
-	"go/constant"
 	"image"
 	"math"
 	"math/bits"
@@ -131,12 +130,12 @@ type softPipeline struct {
 	combined *shaderir.Program
 	prog     *softProgram
 	attrs    []softAttrBinding
+	attrsFit bool
 }
 
-// softProgram holds what the interpreter would otherwise work out on every evaluation, built once per pipeline: float constants already converted from go/constant, a big.Rat conversion with allocations that otherwise ran for every literal of every fragment, and functions by index.
+// softProgram holds what the interpreter would otherwise work out on every evaluation, built once per pipeline, such as functions by index.
 type softProgram struct {
-	floats map[constant.Value]float32
-	funcs  []*shaderir.Func
+	funcs []*shaderir.Func
 	// writes reports whether the program may write storage buffers or storage textures, whose order across invocations is observable, so its fragments run one at a time.
 	writes bool
 	// hasStorageBindings reports whether the program declares any read or read-write storage buffer binding.
@@ -153,14 +152,20 @@ type softProgram struct {
 	fragDepth int
 	// fragCost estimates how many expressions shading a fragment evaluates (softCost), for beginRasterDraw to weigh a small target by.
 	fragCost float64
+	// sampled reports, for each binding, whether the program may read it through a sampler.
+	sampled []bool
+	// stages are the compiled stages, by softStageKind, and ahead reports that compileAhead has started them, under the device's lock.
+	stages [3]softShared
+	ahead  bool
 }
 
 func newSoftProgram(p *shaderir.Program) *softProgram {
-	sp := &softProgram{floats: map[constant.Value]float32{}, fragDepth: -1}
+	sp := &softProgram{fragDepth: -1}
 	if p == nil {
 		return sp
 	}
 	sp.fragDepth = p.FragDepthOutput()
+	sp.sampled = p.SampledTextures()
 	sp.hasWorkgroups = len(p.Workgroups) > 0
 	maxIdx := -1
 	for i := range p.Funcs {
@@ -183,12 +188,6 @@ func newSoftProgram(p *shaderir.Program) *softProgram {
 	}
 	var visit func(e shaderir.Expr)
 	visit = func(e shaderir.Expr) {
-		if e.Type == shaderir.NumberExpr && e.Const != nil && e.Const.Kind() == constant.Float {
-			if _, ok := sp.floats[e.Const]; !ok {
-				f, _ := constant.Float64Val(e.Const)
-				sp.floats[e.Const] = float32(f)
-			}
-		}
 		if e.Type == shaderir.BuiltinFuncExpr && (e.BuiltinFunc == shaderir.WorkgroupBarrier || e.BuiltinFunc == shaderir.StorageBarrier) {
 			sp.hasBarrier = true
 		}
@@ -288,12 +287,12 @@ func loopPasses(s shaderir.Stmt) float64 {
 	if len(s.Exprs) >= 2 {
 		from, to = s.Exprs[0].Const, s.Exprs[1].Const
 	}
-	if s.IsForeverLoop() || from == nil || to == nil || s.ForDelta == nil {
+	if s.IsForeverLoop() || from.Kind() == shaderir.ConstNone || to.Kind() == shaderir.ConstNone || s.ForDelta.Kind() == shaderir.ConstNone {
 		return softLoopPasses
 	}
-	a, _ := constant.Float64Val(from)
-	b, _ := constant.Float64Val(to)
-	step, _ := constant.Float64Val(s.ForDelta)
+	a := from.Float64()
+	b := to.Float64()
+	step := s.ForDelta.Float64()
 	if step == 0 {
 		return 0
 	}
@@ -321,13 +320,15 @@ type softComputePipeline struct {
 	prog *softProgram
 }
 
-// GPUSoftwareDevice is a pure-Go software 3D GPU rasterizer and shaderir interpreter used by headless nsgotest and unit tests.
+// GPUSoftwareDevice is a pure-Go software 3D GPU that rasterizes and runs shaderir programs, compiled or by walking their tree, used by headless nsgotest and unit tests.
 //
 // Its output is bit-exact for the same inputs on the same GOARCH (and GOAMD64 level) built by the same Go toolchain, but not across architectures. The Go compiler may fuse x*y+z into one fused multiply-add on arm64, on amd64 with GOAMD64=v3 or later, and on other targets with FMA instructions, and only the edge functions round each product with an explicit float32 conversion to forbid it. Vertex transforms, attribute interpolation, depth, blending and shader arithmetic can therefore round differently, which usually changes a few pixels near triangle edges by one level in an 8-bit channel; a depth test that flips can change a pixel by more. Golden images compared across architectures need a small per-channel tolerance or a golden per architecture.
 type GPUSoftwareDevice struct {
 	mu            sync.Mutex
 	width, height int
 	cfg           GPUViewConfig
+	features      GPUFeatures // what Restrict left the device
+	limits        GPULimits
 	swapSamples   int
 	colorBuf      []byte
 	swapColor     []float32
@@ -376,12 +377,17 @@ type GPUSoftwareDevice struct {
 	vertexWorkers int
 	// shadeEveryCorner turns off vertex reuse, so every triangle corner runs the vertex shader, as storage-writing shaders always do. Tests set it to compare reuse with the render that shades every corner.
 	shadeEveryCorner bool
+	// walkTree has the tree walker run every shader, which defines what compiled ones compute. Tests set it to compare the two.
+	walkTree bool
+	// compiling counts the goroutines of compileAhead.
+	compiling sync.WaitGroup
 	// vertexInvocations counts the vertex shader runs of the device's draws, for tests to check vertex reuse.
 	vertexInvocations uint64
 }
 
 // NewGPUSoftwareDevice creates a software GPU device for a surface of width x height pixels.
 func NewGPUSoftwareDevice(width, height int, cfg GPUViewConfig) *GPUSoftwareDevice {
+	ensureSRGBLUT()
 	if width <= 0 {
 		width = 1
 	}
@@ -398,6 +404,8 @@ func NewGPUSoftwareDevice(width, height int, cfg GPUViewConfig) *GPUSoftwareDevi
 	}
 	d := &GPUSoftwareDevice{
 		cfg:              cfg,
+		features:         DefaultSoftwareGPUFeatures(),
+		limits:           DefaultSoftwareGPULimits(),
 		swapSamples:      samples,
 		buffers:          map[GPUID]*softBuffer{},
 		textures:         map[GPUID]*softTexture{},
@@ -412,6 +420,43 @@ func NewGPUSoftwareDevice(width, height int, cfg GPUViewConfig) *GPUSoftwareDevi
 	}
 	d.Resize(width, height)
 	return d
+}
+
+// Restrict has d refuse, as an error of the frame, what a device of features and limits cannot do and package gpu cannot see before the frame runs: reading a texture through a sampler where its format is not filterable, an indirect draw whose arguments start at another instance than the first, and a loaded image that is too large. Package gpu refuses the rest where the app asks for it.
+func (d *GPUSoftwareDevice) Restrict(features GPUFeatures, limits GPULimits) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.features, d.limits = features, limits
+}
+
+// checkSampled refuses a draw or dispatch whose shaders read a bound texture through a sampler where the device cannot filter its format.
+func (d *GPUSoftwareDevice) checkSampled(p *shaderir.Program, sp *softProgram, groups map[uint32]softBoundGroup) error {
+	if d.features.ExtendedFormats {
+		return nil
+	}
+	for i, sampled := range sp.sampled {
+		if !sampled {
+			continue
+		}
+		b := p.Bindings[i]
+		bound := groups[b.Group]
+		if bound.bg == nil {
+			continue
+		}
+		tex := d.textures[bound.bg.entries[b.Binding].Texture]
+		if tex != nil && tex.desc.Format.IsExtended() && d.features.ExtendedFormatUsage(tex.desc.Format)&GPUFormatFilterable == 0 {
+			return fmt.Errorf("gpu: @group(%d) @binding(%d) %s reads a %s texture through a sampler, which this device cannot filter: use textureLoad", b.Group, b.Binding, b.Name, tex.desc.Format)
+		}
+	}
+	return nil
+}
+
+// checkFirstInstance refuses an indirect draw that starts at firstInst where the device cannot.
+func (d *GPUSoftwareDevice) checkFirstInstance(firstInst uint32) error {
+	if firstInst != 0 && !d.features.IndirectFirstInstance {
+		return fmt.Errorf("gpu: indirect draw starts at instance %d, and this device lacks IndirectFirstInstance", firstInst)
+	}
+	return nil
 }
 
 // FramesInFlight returns the normalized frame-in-flight count configured on d.
@@ -802,6 +847,7 @@ func (d *GPUSoftwareDevice) execFrame(frame GPUFrame, pipelined bool) ([]GPUSoft
 		}
 	}
 	if err == nil {
+		d.compileAhead(frame.Passes)
 		for passIdx, pass := range frame.Passes {
 			d.applyEncoderDebugOps(frame.DebugOps, &debugCursor, passIdx)
 			if err = runPendingBeforePass(passIdx); err != nil {
@@ -838,6 +884,7 @@ func (d *GPUSoftwareDevice) execFrame(frame GPUFrame, pipelined bool) ([]GPUSoft
 			d.applyEncoderDebugOps(frame.DebugOps, &debugCursor, len(frame.Passes)+1)
 		}
 	}
+	d.compiling.Wait()
 	publishTimings := frame.Present || frame.FenceID != 0 || len(frame.Passes) > 0 || len(frame.Copies) > 0 || len(frame.AccelOps) > 0
 	var onPassTimings func([]GPUPassTiming)
 	if publishTimings {
@@ -1013,6 +1060,9 @@ func (d *GPUSoftwareDevice) execOp(op GPUResourceOp) (*GPUSoftReadback, error) {
 				copyD = 0
 			}
 		}
+		isByteQuantized := tex.desc.Format == GPUFormatRGBA8Unorm || tex.desc.Format == GPUFormatBGRA8Unorm ||
+			tex.desc.Format == GPUFormatRGBA8UnormSRGB || tex.desc.Format == GPUFormatBGRA8UnormSRGB ||
+			tex.desc.Format == GPUFormatR8Unorm || tex.desc.Format == GPUFormatRG8Unorm
 		for z := range copyD {
 			sliceStart := z * sliceStride
 			for y := range copyH {
@@ -1025,7 +1075,10 @@ func (d *GPUSoftwareDevice) execOp(op GPUResourceOp) (*GPUSoftReadback, error) {
 					if si+bpp > len(src) {
 						break
 					}
-					c := quantizeColorForFormat(tex.desc.Format, decodePixelBytes(src[si:si+bpp], tex.desc.Format))
+					c := decodePixelBytes(src[si:si+bpp], tex.desc.Format)
+					if !isByteQuantized {
+						c = quantizeColorForFormat(tex.desc.Format, c)
+					}
 					pixIdx := ((z+oz)*h+(y+oy))*w + (x + ox)
 					for s := range tex.samples {
 						di := (pixIdx*tex.samples + s) * 4
@@ -1113,6 +1166,7 @@ func (d *GPUSoftwareDevice) execOp(op GPUResourceOp) (*GPUSoftReadback, error) {
 		}
 		var attrMaps []softAttrBinding
 		if comb != nil {
+			comb = comb.WithoutDeadCode()
 			for slotIdx, layout := range op.Pipeline.VertexBuffers {
 				sr := layout.StepRate
 				if layout.StepMode == GPUStepInstance && sr == 0 {
@@ -1145,7 +1199,7 @@ func (d *GPUSoftwareDevice) execOp(op GPUResourceOp) (*GPUSoftReadback, error) {
 				}
 			}
 		}
-		d.pipelines[op.ID] = &softPipeline{desc: *op.Pipeline, combined: comb, prog: newSoftProgram(comb), attrs: attrMaps}
+		d.pipelines[op.ID] = &softPipeline{desc: *op.Pipeline, combined: comb, prog: newSoftProgram(comb), attrs: attrMaps, attrsFit: attrsFit(comb, attrMaps)}
 		d.recordResourceLabel("pipeline", op.ID, op.Pipeline.Label)
 		if op.Pipeline.Vertex.Label != "" {
 			d.recordDebugEvent(GPUDebugEvent{Kind: "shader", Label: op.Pipeline.Vertex.Label, Depth: d.debugDepth})
@@ -1162,7 +1216,9 @@ func (d *GPUSoftwareDevice) execOp(op GPUResourceOp) (*GPUSoftReadback, error) {
 		if b := unsupportedSoftBuiltin(op.ComputePipeline.Compute.IR); b != "" {
 			return nil, fmt.Errorf("gpu: the software device does not implement the %q builtin", b)
 		}
-		d.computePipelines[op.ID] = &softComputePipeline{desc: *op.ComputePipeline, prog: newSoftProgram(op.ComputePipeline.Compute.IR)}
+		desc := *op.ComputePipeline
+		desc.Compute.IR = desc.Compute.IR.WithoutDeadCode()
+		d.computePipelines[op.ID] = &softComputePipeline{desc: desc, prog: newSoftProgram(desc.Compute.IR)}
 	case GPUOpDestroyComputePipeline:
 		delete(d.computePipelines, op.ID)
 	case GPUOpCreateBLAS:
@@ -1275,6 +1331,9 @@ func (d *GPUSoftwareDevice) execOp(op GPUResourceOp) (*GPUSoftReadback, error) {
 				avg[1] *= invSamp
 				avg[2] *= invSamp
 				avg[3] *= invSamp
+				if tex.samples == 1 {
+					avg = [4]float32(tex.color[pixIdx*4:]) // The sum would drop the sign of a negative zero.
+				}
 				di := (y*rw + x) * bpp
 				encodePixelBytes(out[di:di+bpp], tex.desc.Format, avg)
 			}
@@ -1284,12 +1343,12 @@ func (d *GPUSoftwareDevice) execOp(op GPUResourceOp) (*GPUSoftReadback, error) {
 	return nil, nil
 }
 
-// decodeCompressedIntoTexture decodes a block-compressed upload region to RGBA8 and stores it in tex as linear floats (sRGB variants are decoded to linear like uncompressed sRGB textures). BC6H decodes straight to floats, keeping its HDR range.
+// decodeCompressedIntoTexture decodes a block-compressed upload region to RGBA8 and stores it in tex as linear floats (sRGB variants are decoded to linear like uncompressed sRGB textures). Formats 8-bit RGBA cannot hold (DecodesToFloats) decode straight to floats.
 func decodeCompressedIntoTexture(tex *softTexture, originX, originY, regionW, regionH uint32, layout GPUDataLayout, data []byte) error {
 	tw := int(tex.desc.Width)
-	if tex.desc.Format.IsBC6H() {
+	if tex.desc.Format.DecodesToFloats() {
 		texels := make([]float32, tw*int(tex.desc.Height)*4)
-		if err := decodeBC6HToFloats(tex.desc.Format, texels, tex.desc.Width, tex.desc.Height, originX, originY, regionW, regionH, layout, data); err != nil {
+		if err := decodeCompressedToFloats(tex.desc.Format, texels, tex.desc.Width, tex.desc.Height, originX, originY, regionW, regionH, layout, data); err != nil {
 			return err
 		}
 		for y := int(originY); y < int(originY+regionH) && y < int(tex.desc.Height); y++ {
@@ -1308,9 +1367,16 @@ func decodeCompressedIntoTexture(tex *softTexture, originX, originY, regionW, re
 	for y := int(originY); y < int(originY+regionH) && y < int(tex.desc.Height); y++ {
 		for x := int(originX); x < int(originX+regionW) && x < tw; x++ {
 			si := (y*tw + x) * 4
-			c := [4]float32{float32(rgba[si]) / 255, float32(rgba[si+1]) / 255, float32(rgba[si+2]) / 255, float32(rgba[si+3]) / 255}
+			var c [4]float32
 			if srgb {
-				c[0], c[1], c[2] = srgbToLinear(c[0]), srgbToLinear(c[1]), srgbToLinear(c[2])
+				c = [4]float32{
+					srgbByteToLinearLUT[rgba[si]],
+					srgbByteToLinearLUT[rgba[si+1]],
+					srgbByteToLinearLUT[rgba[si+2]],
+					float32(rgba[si+3]) / 255,
+				}
+			} else {
+				c = [4]float32{float32(rgba[si]) / 255, float32(rgba[si+1]) / 255, float32(rgba[si+2]) / 255, float32(rgba[si+3]) / 255}
 			}
 			tex.storeTexel(y*tw+x, c)
 		}
@@ -1386,6 +1452,9 @@ func (d *GPUSoftwareDevice) execCopy(cp GPUCopyOp) error {
 			if t == nil {
 				return fmt.Errorf("gpu: CopyBufferToTexture subresource out of bounds")
 			}
+			isByteQuantized := t.desc.Format == GPUFormatRGBA8Unorm || t.desc.Format == GPUFormatBGRA8Unorm ||
+				t.desc.Format == GPUFormatRGBA8UnormSRGB || t.desc.Format == GPUFormatBGRA8UnormSRGB ||
+				t.desc.Format == GPUFormatR8Unorm || t.desc.Format == GPUFormatRG8Unorm
 			sliceStart := int(l) * sliceStride
 			for y := 0; y < int(cp.Height) && oy+y < dh; y++ {
 				rowStart := sliceStart + y*stride
@@ -1397,7 +1466,11 @@ func (d *GPUSoftwareDevice) execCopy(cp GPUCopyOp) error {
 					if si+bpp > len(src) {
 						break
 					}
-					t.storeTexel((z*dh+(oy+y))*dw+(ox+x), quantizeColorForFormat(t.desc.Format, decodePixelBytes(src[si:si+bpp], t.desc.Format)))
+					c := decodePixelBytes(src[si:si+bpp], t.desc.Format)
+					if !isByteQuantized {
+						c = quantizeColorForFormat(t.desc.Format, c)
+					}
+					t.storeTexel((z*dh+(oy+y))*dw+(ox+x), c)
 				}
 			}
 		}
@@ -1715,6 +1788,9 @@ func (d *GPUSoftwareDevice) execPass(pass GPUPass) error {
 			return nil
 		}
 		prog := pipe.combined
+		if err := d.checkSampled(prog, pipe.prog, bindGroups); err != nil {
+			return err
+		}
 		nb := len(prog.Bindings)
 		if cap(s.bindVal) < nb {
 			s.bindVal = make([]irVal, nb)
@@ -1785,6 +1861,8 @@ func (d *GPUSoftwareDevice) execPass(pass GPUPass) error {
 			localStorage: s.localStorage,
 		}
 		ctx.shadeQuads = ctx.needsQuads()
+		ctx.frag = &s.frag
+		ctx.useStages(d.walkTree)
 		activeWorkers := d.beginRasterDraw(ctx, nb, nv, fLocalN)
 		// Also on an error return, so the triangles before it are drawn as a serial raster would have drawn them, and worker draw references are always cleared.
 		defer d.finishRasterDraw(ctx, activeWorkers)
@@ -1955,6 +2033,9 @@ func (d *GPUSoftwareDevice) execPass(pass GPUPass) error {
 			instCount := binary.LittleEndian.Uint32(b.data[cmd.Offset+4 : cmd.Offset+8])
 			firstVert := binary.LittleEndian.Uint32(b.data[cmd.Offset+8 : cmd.Offset+12])
 			firstInst := binary.LittleEndian.Uint32(b.data[cmd.Offset+12 : cmd.Offset+16])
+			if err := d.checkFirstInstance(firstInst); err != nil {
+				return err
+			}
 			if err := draw(false, vertCount, instCount, firstVert, firstInst, 0); err != nil {
 				return err
 			}
@@ -1974,6 +2055,9 @@ func (d *GPUSoftwareDevice) execPass(pass GPUPass) error {
 			firstIdx := binary.LittleEndian.Uint32(b.data[cmd.Offset+8 : cmd.Offset+12])
 			baseVert := int32(binary.LittleEndian.Uint32(b.data[cmd.Offset+12 : cmd.Offset+16]))
 			firstInst := binary.LittleEndian.Uint32(b.data[cmd.Offset+16 : cmd.Offset+20])
+			if err := d.checkFirstInstance(firstInst); err != nil {
+				return err
+			}
 			if err := draw(true, idxCount, instCount, firstIdx, firstInst, baseVert); err != nil {
 				return err
 			}
@@ -2049,6 +2133,11 @@ func (d *GPUSoftwareDevice) finishRasterDraw(ctx *softDrawCtx, activeWorkers int
 		ctx.batch = nil
 	}
 	ctx.stopQuad()
+	ctx.shadeBatch()
+	ctx.releaseStages()
+	for k := range d.drawScratch.vertex.workers {
+		d.drawScratch.vertex.workers[k].ctx.releaseStages()
+	}
 	d.drawScratch.callStack = ctx.callStack[:0]
 	d.drawScratch.temps = ctx.temps.buf
 	d.drawScratch.localStorage = ctx.localStorage
@@ -2077,6 +2166,7 @@ type softDrawScratch struct {
 	clipA        []shadedVertex
 	clipB        []shadedVertex
 	vertex       vertexChunk
+	frag         fragBatch
 }
 
 func (s *softDrawScratch) resetPass() {
@@ -2098,6 +2188,7 @@ type rasterWorker struct {
 	ctx  softDrawCtx
 	// vertex is the share of a chunk's vertices the worker shades when woken, instead of rasterizing the batch; it is set only while the chunk is shaded.
 	vertex vertexShare
+	frag   fragBatch
 	// endQuad has the worker end its quad's coroutines when woken, instead of rasterizing the batch.
 	endQuad bool
 }
@@ -2141,6 +2232,7 @@ func (w *rasterWorker) prepare(base *softDrawCtx, workers, band, nb, nv, fLocalN
 	w.ctx = *base
 	w.ctx.batch = nil
 	w.ctx.quad = nil
+	w.ctx.frag = &w.frag
 	w.ctx.bands = workers
 	w.ctx.band = band
 	w.ctx.bindingCache = bindingCache
@@ -2171,6 +2263,7 @@ func (w *rasterWorker) clearDrawRefs() {
 	w.ctx.depthPix = nil
 	w.ctx.stencilPix = nil
 	w.ctx.sp = nil
+	w.ctx.releaseStages()
 }
 
 // rasterPool holds a device's persistent rasterization worker goroutines, their reusable fragment-shading contexts, and the shared triangle batch. It holds no pointer back to GPUSoftwareDevice while idle so runtime.AddCleanup can stop its goroutines if a device is dropped without Close.
@@ -2209,6 +2302,7 @@ func (p *rasterPool) workerLoop(w *rasterWorker) {
 			for i := range b.tris {
 				b.raster(&w.ctx, i)
 			}
+			w.ctx.shadeBatch()
 		}
 		p.wg.Done()
 	}
@@ -2233,7 +2327,7 @@ func (p *rasterPool) flush(ctx *softDrawCtx, workers int) {
 	if len(p.batch.tris) == 0 {
 		return
 	}
-	if !p.bindingsReady {
+	if !p.bindingsReady && ctx.fragStage == nil {
 		// Decode uniform buffer bindings once on the draw goroutine before waking workers so each worker does not repeat decodeBytes on the same uniform data.
 		vm := irVM{ctx: ctx}
 		for i, b := range ctx.prog.Bindings {
@@ -2258,6 +2352,7 @@ func (p *rasterPool) flush(ctx *softDrawCtx, workers int) {
 	for i := range p.batch.tris {
 		p.batch.raster(&w0.ctx, i)
 	}
+	w0.ctx.shadeBatch()
 	if workers > 1 {
 		p.wg.Wait()
 	}
@@ -2319,7 +2414,7 @@ type vertexChunk struct {
 	// per is how many corners a primitive of the draw has: three for a triangle, two for a line and one for a point.
 	per      int
 	out      []shadedVertex
-	varyings []irVal
+	varyings []softVarying
 	table    []vertexCacheEntry
 	mask     uint32
 	reuse    bool
@@ -2396,7 +2491,7 @@ func (vc *vertexChunk) begin(d *GPUSoftwareDevice, ctx *softDrawCtx, verts uint6
 		w.ctx.temps = temps
 		w.ctx.localStorage = localStorage
 		// A vertex worker only shades vertices; clipping, batching and rasterizing stay on the draw's goroutine.
-		w.ctx.fragLocals, w.ctx.interpVaryings, w.ctx.clipBufA, w.ctx.clipBufB, w.ctx.batch, w.ctx.quad = nil, nil, nil, nil, nil, nil
+		w.ctx.fragLocals, w.ctx.interpVaryings, w.ctx.clipBufA, w.ctx.clipBufB, w.ctx.batch, w.ctx.quad, w.ctx.frag = nil, nil, nil, nil, nil, nil, nil
 		w.attrs = slices.Grow(w.attrs[:0], na)[:na]
 	}
 }
@@ -2441,6 +2536,10 @@ func (vc *vertexChunk) nextChunk() {
 
 // shade runs the vertex shader for jobs lo to hi on c, decoding attributes into attrs; it only reads the draw's state, so vertex workers shade their shares at once, each with a context and attrs of its own.
 func (vc *vertexChunk) shade(c *softDrawCtx, attrs []irVal, lo, hi int) {
+	if c.vertStage != nil {
+		vc.shadeCompiled(c, lo, hi)
+		return
+	}
 	for j := lo; j < hi; j++ {
 		job := vc.jobs[j]
 		c.runVertexInto(&vc.out[vc.jobSlot(j)], vc.fetchAttrs(c, attrs, job.index, job.inst), job.index, vc.firstInst+job.inst)
@@ -2512,9 +2611,9 @@ func (d *GPUSoftwareDevice) flushSwapchain() {
 		avg[3] *= invSamp
 		di := p * 4
 		if fmtVal.IsSRGB() {
-			d.colorBuf[di+0] = floatToByte(linearToSRGB(avg[0]))
-			d.colorBuf[di+1] = floatToByte(linearToSRGB(avg[1]))
-			d.colorBuf[di+2] = floatToByte(linearToSRGB(avg[2]))
+			d.colorBuf[di+0] = linearToSRGBByteFast(avg[0])
+			d.colorBuf[di+1] = linearToSRGBByteFast(avg[1])
+			d.colorBuf[di+2] = linearToSRGBByteFast(avg[2])
 			d.colorBuf[di+3] = floatToByte(avg[3])
 		} else {
 			d.colorBuf[di+0] = floatToByte(avg[0])
@@ -2613,6 +2712,9 @@ func (d *GPUSoftwareDevice) execComputePass(pass GPUPass) error {
 			return nil
 		}
 		prog := pipe.desc.Compute.IR
+		if err := d.checkSampled(prog, pipe.prog, bindGroups); err != nil {
+			return err
+		}
 		ws := prog.ComputeFunc.WorkgroupSize
 		if ws[0] == 0 {
 			ws[0] = 1
@@ -2629,6 +2731,16 @@ func (d *GPUSoftwareDevice) execComputePass(pass GPUPass) error {
 		wgSize := int(ws[0] * ws[1] * ws[2])
 		concurrent := pipe.prog.hasBarrier && wgSize > 1
 		var atomicMu sync.Mutex
+		var comp *softStage
+		if !d.walkTree {
+			comp, _ = pipe.prog.stage(prog, softCompute)
+		}
+		var exec *softExec
+		if comp != nil && !concurrent {
+			exec = comp.acquire()
+			exec.bind(&softDrawCtx{dev: d, prog: prog, bindGroups: bindGroups, sp: pipe.prog})
+			defer exec.release()
+		}
 		for wgZ := range numZ {
 			for wgY := range numY {
 				for wgX := range numX {
@@ -2662,17 +2774,22 @@ func (d *GPUSoftwareDevice) execComputePass(pass GPUPass) error {
 											wgBarrier:     bar,
 											atomicMu:      &atomicMu,
 										}
-										locals := make([]irVal, len(block.LocalVars))
 										vm := &irVM{
 											ctx:           tctx,
-											locals:        locals,
-											privates:      initPrivates(prog),
 											globalID:      [3]uint32{wgX*ws[0] + lx, wgY*ws[1] + ly, wgZ*ws[2] + lz},
 											localID:       [3]uint32{lx, ly, lz},
 											workgroupID:   [3]uint32{wgX, wgY, wgZ},
 											numWorkgroups: [3]uint32{numX, numY, numZ},
 											localIdx:      lz*ws[1]*ws[0] + ly*ws[0] + lx,
 										}
+										if comp != nil {
+											e := comp.acquire()
+											e.bind(tctx)
+											e.runInvocation(vm)
+											e.release()
+											return
+										}
+										vm.locals, vm.privates = make([]irVal, len(block.LocalVars)), initPrivates(prog)
 										vm.initLocals(block, 0, -1)
 										vm.execBlock(block)
 									}()
@@ -2690,19 +2807,26 @@ func (d *GPUSoftwareDevice) execComputePass(pass GPUPass) error {
 						workgroupBufs: wgBufs,
 						temps:         temps,
 					}
+					if exec != nil {
+						exec.bindWorkgroup(wgBufs)
+					}
 					for lz := uint32(0); lz < ws[2]; lz++ {
 						for ly := uint32(0); ly < ws[1]; ly++ {
 							for lx := uint32(0); lx < ws[0]; lx++ {
-								vm := &irVM{
+								vm := irVM{
 									ctx:           ctx,
 									locals:        locals,
-									privates:      initPrivates(prog),
 									globalID:      [3]uint32{wgX*ws[0] + lx, wgY*ws[1] + ly, wgZ*ws[2] + lz},
 									localID:       [3]uint32{lx, ly, lz},
 									workgroupID:   [3]uint32{wgX, wgY, wgZ},
 									numWorkgroups: [3]uint32{numX, numY, numZ},
 									localIdx:      lz*ws[1]*ws[0] + ly*ws[0] + lx,
 								}
+								if exec != nil {
+									exec.runInvocation(&vm)
+									continue
+								}
+								vm.privates = initPrivates(prog)
 								ctx.temps.n = 0
 								vm.initLocals(block, 0, -1)
 								vm.execBlock(block)
@@ -2848,6 +2972,10 @@ type softDrawCtx struct {
 	shadeQuads bool
 	// quad shades the draw's fragments a 2x2 quad at a time when shadeQuads is true; it is made on the first quad and stopped when the draw finishes.
 	quad *softQuad
+	// vertStage and fragStage are the draw's compiled shaders, each nil where the tree walker runs it, vertExec runs the vertex shader once it has, and frag batches the fragments of a compiled one.
+	vertStage, fragStage *softStage
+	vertExec             *softExec
+	frag                 *fragBatch
 	// lane is set on the context of a quad's lane, which a derivative stops to wait for its neighbours; helper marks a lane outside the triangle, which shades only for its neighbours' derivatives.
 	lane   *softQuadLane
 	helper bool
@@ -2912,7 +3040,7 @@ type rasterBatch struct {
 	tris [][3][4]float32
 	// refs holds, for each triangle, the index of the batched triangle it interpolates from: itself, or its clipped polygon's largest piece (rasterTriangle).
 	refs     []int32
-	varyings []irVal
+	varyings []softVarying
 	nv       int
 }
 
@@ -2954,7 +3082,7 @@ func (b *rasterBatch) raster(c *softDrawCtx, i int) {
 
 type shadedVertex struct {
 	pos      [4]float32
-	varyings []irVal
+	varyings []softVarying
 }
 
 func (c *softDrawCtx) runVertexInto(out *shadedVertex, attrs []irVal, vertID, instID uint32) {
@@ -2978,7 +3106,7 @@ func (c *softDrawCtx) runVertexInto(out *shadedVertex, attrs []irVal, vertID, in
 	vm.execBlock(p.VertexFunc.Block)
 	out.pos = [4]float32{locals[na].f[0], locals[na].f[1], locals[na].f[2], locals[na].f[3]}
 	for i := range nv {
-		out.varyings[i] = locals[na+1+i]
+		out.varyings[i] = packVarying(&locals[na+1+i], p.Varyings[i])
 	}
 }
 
@@ -3062,7 +3190,7 @@ func ensureClipVertexBuf(buf []shadedVertex, nv int) []shadedVertex {
 	}
 	for i := range buf {
 		if cap(buf[i].varyings) < nv {
-			buf[i].varyings = make([]irVal, nv)
+			buf[i].varyings = make([]softVarying, nv)
 		} else {
 			buf[i].varyings = buf[i].varyings[:nv]
 		}
@@ -3192,14 +3320,14 @@ func (c *softDrawCtx) lerpClipVertex(dst *shadedVertex, inV, outV shadedVertex, 
 			continue
 		}
 		a, b := inV.varyings[vi], outV.varyings[vi]
-		out := irVal{typ: a.typ}
+		var out softVarying
 		if interp == shaderir.InterpLinear && wNew > 0 {
 			for i := range 4 {
-				out.f[i] = ((1-t)*wIn*a.f[i] + t*wOut*b.f[i]) / wNew
+				out[i] = (float32((1-t)*wIn*a[i]) + t*wOut*b[i]) / wNew
 			}
 		} else {
 			for i := range 4 {
-				out.f[i] = a.f[i] + t*(b.f[i]-a.f[i])
+				out[i] = a[i] + t*(b[i]-a[i])
 			}
 		}
 		dst.varyings[vi] = out
@@ -3513,36 +3641,19 @@ func (c *softDrawCtx) rasterClippedTriangle(v0, v1, v2, r0, r1, r2 shadedVertex)
 	var depthBias float32
 	hasDepthBias := isTriangle && ds != nil && (ds.DepthBias != 0 || ds.DepthBiasSlopeScale != 0)
 	if hasDepthBias {
-		dzdx := ((iy1-iy2)*z0 + (iy2-iy0)*z1 + (iy0-iy1)*z2) * iInvArea
-		dzdy := ((ix2-ix1)*z0 + (ix0-ix2)*z1 + (ix1-ix0)*z2) * iInvArea
+		dzdx := ((iy1-iy2)*z0 + float32((iy2-iy0)*z1) + (iy0-iy1)*z2) * iInvArea
+		dzdy := ((ix2-ix1)*z0 + float32((ix0-ix2)*z1) + (ix1-ix0)*z2) * iInvArea
 		maxSlope := max(float32(math.Abs(float64(dzdx))), float32(math.Abs(float64(dzdy))))
 		r := float32(1.0) / float32((1<<24)-1)
 		if c.dsFormat == GPUFormatDepth32Float {
 			maxZ := max(z0, max(z1, z2))
 			r = max(float32(1.0)/float32(1<<23), math.Nextafter32(maxZ, 2.0)-maxZ)
 		}
-		depthBias = float32(ds.DepthBias)*r + ds.DepthBiasSlopeScale*maxSlope
+		depthBias = float32(ds.DepthBias)*r + float32(ds.DepthBiasSlopeScale*maxSlope)
 		if ds.DepthBiasClamp > 0 && depthBias > ds.DepthBiasClamp {
 			depthBias = ds.DepthBiasClamp
 		} else if ds.DepthBiasClamp < 0 && depthBias < ds.DepthBiasClamp {
 			depthBias = ds.DepthBiasClamp
-		}
-	}
-
-	// Active stencil face state & masks.
-	var stencilFace GPUStencilFaceState
-	var stencilReadMask, stencilWriteMask uint8 = 0xFF, 0xFF
-	if ds != nil {
-		if frontFacing {
-			stencilFace = ds.StencilFront
-		} else {
-			stencilFace = ds.StencilBack
-		}
-		if ds.StencilReadMask != 0 {
-			stencilReadMask = uint8(ds.StencilReadMask & 0xFF)
-		}
-		if ds.StencilWriteMask != 0 {
-			stencilWriteMask = uint8(ds.StencilWriteMask & 0xFF)
 		}
 	}
 
@@ -3663,13 +3774,13 @@ func (c *softDrawCtx) rasterClippedTriangle(v0, v1, v2, r0, r1, r2 shadedVertex)
 		return fx, fy, w0, w1, w2, depth
 	}
 
-	// interpolate sets varyings to their values at the screen-space weights w0, w1 and w2 and returns the interpolated 1/w. A covered fragment clamps negative weights to zero, so steep 1/w gradients near the near plane never invert or blow up the sum, unless the triangle interpolates from another piece of its polygon, whose weights are negative across it; a helper lane, outside the triangle, extends the triangle's planes as hardware does, so that differences across its quad stay those of the triangle.
-	interpolate := func(varyings []irVal, w0, w1, w2 float32, extrapolate bool) float32 {
+	// weigh returns the weights that varyings take at the screen-space weights w0, w1 and w2. A covered fragment clamps negative weights to zero, so steep 1/w gradients near the near plane never invert or blow up the sum, unless the triangle interpolates from another piece of its polygon, whose weights are negative across it; a helper lane, outside the triangle, extends the triangle's planes as hardware does, so that differences across its quad stay those of the triangle.
+	weigh := func(w0, w1, w2 float32, extrapolate bool) softWeights {
 		extrapolate = extrapolate || borrowed
 		var invSum, bw0, bw1, bw2, lw0, lw1, lw2 float32
 		if extrapolate {
 			pw0, pw1, pw2 := w0*invW0, w1*invW1, w2*invW2
-			if pwSum := pw0 + pw1 + pw2; pwSum > 0 {
+			if pwSum := pw0 + float32(pw1) + pw2; pwSum > 0 {
 				invSum = float32(1.0) / pwSum
 				bw0, bw1, bw2 = pw0*invSum, pw1*invSum, pw2*invSum
 				lw0, lw1, lw2 = w0, w1, w2
@@ -3681,7 +3792,7 @@ func (c *softDrawCtx) rasterClippedTriangle(v0, v1, v2, r0, r1, r2 shadedVertex)
 		if !extrapolate {
 			// Perspective-correct interpolation weights.
 			pw0, pw1, pw2 := max(float32(0), w0)*invW0, max(float32(0), w1)*invW1, max(float32(0), w2)*invW2
-			if pwSum := pw0 + pw1 + pw2; pwSum > 0 {
+			if pwSum := float32(pw0) + pw1 + pw2; pwSum > 0 {
 				invSum = float32(1.0) / pwSum
 				bw0, bw1, bw2 = pw0*invSum, pw1*invSum, pw2*invSum
 			} else {
@@ -3695,108 +3806,110 @@ func (c *softDrawCtx) rasterClippedTriangle(v0, v1, v2, r0, r1, r2 shadedVertex)
 				lw0, lw1, lw2 = 1.0/3.0, 1.0/3.0, 1.0/3.0
 			}
 		}
-		for vi := range nv {
-			interp := shaderir.InterpPerspective
-			if vi < len(c.prog.VaryingMeta) {
-				interp = c.prog.VaryingMeta[vi].Interpolation
-			}
-			switch interp {
-			case shaderir.InterpFlat:
-				varyings[vi] = v0.varyings[vi]
-			case shaderir.InterpLinear:
-				varyings[vi] = lerpIRVal(r0.varyings[vi], r1.varyings[vi], r2.varyings[vi], lw0, lw1, lw2)
-			default:
-				varyings[vi] = lerpIRVal(r0.varyings[vi], r1.varyings[vi], r2.varyings[vi], bw0, bw1, bw2)
-			}
-		}
-		return invSum
+		return softWeights{persp: [3]float32{bw0, bw1, bw2}, linear: [3]float32{lw0, lw1, lw2}, invSum: invSum}
 	}
 
-	// write runs the stencil and depth tests on the pixel's covered samples and writes the fragment's colors to those that pass.
-	write := func(pixIdx int, sampleCovered *[4]bool, sampleDepth *[4]float32, fragOuts *[maxSoftColorAttachments][4]float32) {
-		for s := range sampleCount {
-			if !sampleCovered[s] {
+	// interpolate sets varyings to their values at a fragment for the tree walker.
+	interpolate := func(varyings []irVal, w *softWeights) {
+		for vi := range nv {
+			t := c.prog.Varyings[vi]
+			interp := varyingInterp(c.prog, vi)
+			if interp == shaderir.InterpFlat {
+				varyings[vi] = unpackVarying(&v0.varyings[vi], t)
 				continue
 			}
-			sampIdx := pixIdx*sampleCount + s
-			z := sampleDepth[s]
-
-			// Stencil test (per WebGPU spec: compare(ref & readMask, buf & readMask)).
-			if hasStencilTest {
-				cur := c.stencilPix[sampIdx]
-				if !compareStencil(stencilFace.Compare, c.stencilRef&stencilReadMask, cur&stencilReadMask) {
-					next := applyStencilOp(stencilFace.FailOp, cur, c.stencilRef)
-					c.stencilPix[sampIdx] = (cur &^ stencilWriteMask) | (next & stencilWriteMask)
-					continue
+			weights := &w.persp
+			if interp == shaderir.InterpLinear {
+				weights = &w.linear
+			}
+			out := irVal{typ: t}
+			if s := t.Scalar(); s != shaderir.Int && s != shaderir.Uint {
+				for k := range 4 {
+					out.f[k] = lerp3(r0.varyings[vi][k], r1.varyings[vi][k], r2.varyings[vi][k], weights[0], weights[1], weights[2])
 				}
 			}
+			varyings[vi] = out
+		}
+	}
 
-			// Depth test.
-			if hasDepthTest {
-				if !compareDepth(ds.DepthCompare, z, c.depthPix[sampIdx]) {
-					if hasStencilTest {
-						cur := c.stencilPix[sampIdx]
-						next := applyStencilOp(stencilFace.DepthFailOp, cur, c.stencilRef)
-						c.stencilPix[sampIdx] = (cur &^ stencilWriteMask) | (next & stencilWriteMask)
+	if c.fragStage != nil {
+		b := c.readyBatch()
+		// The early depth test may read depths older than the batched fragments' (fragBatch).
+		early := b.size == 1 || !hasDepthTest || ds.DepthCompare != GPUCompareNotEqual
+		if c.shadeQuads {
+			for qy := minY &^ 1; qy <= maxY; qy += 2 {
+				if c.bands > 1 && (qy/rasterBandRows)%c.bands != c.band {
+					continue
+				}
+				for qx := minX &^ 1; qx <= maxX; qx += 2 {
+					anyLive := false
+					var coveredCount [4]int
+					var centX, centY [4]float32
+					lanes := b.lanes[b.n:][:4]
+					for i := range lanes {
+						lane := &lanes[i]
+						px, py := qx+(i&1), qy+(i>>1)
+						lane.helper = true
+						if px < minX || px > maxX || py < minY || py > maxY {
+							continue
+						}
+						lane.pix = py*c.targetW + px
+						coveredCount[i], centX[i], centY[i] = cover(px, py, &lane.covered, &lane.depth)
+						if coveredCount[i] == 0 || early && depthRejects(lane.pix, &lane.covered, &lane.depth) {
+							continue
+						}
+						lane.helper = false
+						anyLive = true
 					}
-					continue
-				}
-			}
-
-			// Both stencil and depth passed.
-			if hasStencilTest {
-				cur := c.stencilPix[sampIdx]
-				next := applyStencilOp(stencilFace.PassOp, cur, c.stencilRef)
-				c.stencilPix[sampIdx] = (cur &^ stencilWriteMask) | (next & stencilWriteMask)
-			}
-			if hasDepthTest && ds.DepthWrite {
-				c.depthPix[sampIdx] = z
-			}
-
-			// Write all MRT color attachments for this sample.
-			for ti := range c.colorTargets {
-				ct := &c.colorTargets[ti]
-				if ct.color == nil || ti >= maxSoftColorAttachments {
-					continue
-				}
-				var writeMask GPUColorWriteMask = GPUColorWriteAll
-				var blend *GPUBlendState
-				if ti < len(c.pipe.desc.Targets) {
-					ts := c.pipe.desc.Targets[ti]
-					if ts.WriteMask != 0 {
-						writeMask = ts.WriteMask
+					if !anyLive {
+						continue
 					}
-					blend = ts.Blend
+					for i := range lanes {
+						lane := &lanes[i]
+						px, py := qx+(i&1), qy+(i>>1)
+						var fx, fy, w0, w1, w2, depth float32
+						if !lane.helper {
+							fx, fy, w0, w1, w2, depth = shadeAt(px, py, coveredCount[i], centX[i], centY[i])
+						} else {
+							fx, fy = float32(px)+0.5, float32(py)+0.5
+							w0, w1, w2 = baryAt(fx, fy)
+							depth = clampRange(z0+w1*(z1-z0)+w2*(z2-z0), minD, maxD)
+						}
+						w := weigh(w0, w1, w2, lane.helper)
+						lane.front = frontFacing
+						b.load(b.n+i, [4]float32{fx, fy, depth, w.invSum}, frontFacing, &w, v0.varyings, r0.varyings, r1.varyings, r2.varyings)
+					}
+					if b.n += 4; b.n >= b.size {
+						c.shadeBatch()
+					}
 				}
-				if writeMask == GPUColorWriteNone {
+			}
+			return
+		}
+		for py := minY; py <= maxY; py++ {
+			if c.bands > 1 && (py/rasterBandRows)%c.bands != c.band {
+				continue
+			}
+			for px := minX; px <= maxX; px++ {
+				lane := &b.lanes[b.n]
+				coveredCount, centX, centY := cover(px, py, &lane.covered, &lane.depth)
+				if coveredCount == 0 {
 					continue
 				}
-				src := fragOuts[ti]
-				isFloat := ct.format.IsFloat()
-				if !isFloat {
-					src = [4]float32{clamp01(src[0]), clamp01(src[1]), clamp01(src[2]), clamp01(src[3])}
+				lane.pix = py*c.targetW + px
+				if early && depthRejects(lane.pix, &lane.covered, &lane.depth) {
+					continue
 				}
-				off := sampIdx * 4
-				if blend != nil {
-					dst := [4]float32{ct.color[off+0], ct.color[off+1], ct.color[off+2], ct.color[off+3]}
-					r, g, b, a := applyBlend(blend, src, dst, c.blendConst, !isFloat)
-					src = [4]float32{r, g, b, a}
-				}
-				q := quantizeColorForFormat(ct.format, src)
-				if writeMask&GPUColorWriteRed != 0 {
-					ct.color[off+0] = q[0]
-				}
-				if writeMask&GPUColorWriteGreen != 0 {
-					ct.color[off+1] = q[1]
-				}
-				if writeMask&GPUColorWriteBlue != 0 {
-					ct.color[off+2] = q[2]
-				}
-				if writeMask&GPUColorWriteAlpha != 0 {
-					ct.color[off+3] = q[3]
+				fx, fy, w0, w1, w2, depth := shadeAt(px, py, coveredCount, centX, centY)
+				w := weigh(w0, w1, w2, false)
+				lane.helper, lane.front = false, frontFacing
+				b.load(b.n, [4]float32{fx, fy, depth, w.invSum}, frontFacing, &w, v0.varyings, r0.varyings, r1.varyings, r2.varyings)
+				if b.n++; b.n >= b.size {
+					c.shadeBatch()
 				}
 			}
 		}
+		return
 	}
 
 	if c.shadeQuads && !skipFragment {
@@ -3842,8 +3955,9 @@ func (c *softDrawCtx) rasterClippedTriangle(v0, v1, v2, r0, r1, r2 shadedVertex)
 						w0, w1, w2 = baryAt(fx, fy)
 						depth = clampRange(z0+w1*(z1-z0)+w2*(z2-z0), minD, maxD)
 					}
-					invSum := interpolate(l.ctx.interpVaryings, w0, w1, w2, !live[i])
-					l.fragCoord = [4]float32{fx, fy, depth, invSum}
+					w := weigh(w0, w1, w2, !live[i])
+					interpolate(l.ctx.interpVaryings, &w)
+					l.fragCoord = [4]float32{fx, fy, depth, w.invSum}
 					l.frontFacing = frontFacing
 					l.ctx.helper = !live[i]
 				}
@@ -3853,7 +3967,7 @@ func (c *softDrawCtx) rasterClippedTriangle(v0, v1, v2, r0, r1, r2 shadedVertex)
 						if writesDepth {
 							setDepth(&sampleCovered[i], &sampleDepth[i], l.depth)
 						}
-						write((qy+(i>>1))*c.targetW+qx+(i&1), &sampleCovered[i], &sampleDepth[i], &l.outs)
+						c.writeFragment((qy+(i>>1))*c.targetW+qx+(i&1), &sampleCovered[i], &sampleDepth[i], &l.outs, frontFacing)
 					}
 				}
 			}
@@ -3879,8 +3993,9 @@ func (c *softDrawCtx) rasterClippedTriangle(v0, v1, v2, r0, r1, r2 shadedVertex)
 			var fragOuts [maxSoftColorAttachments][4]float32
 			if !skipFragment {
 				fx, fy, w0, w1, w2, depth := shadeAt(px, py, coveredCount, centX, centY)
-				invSum := interpolate(interpVaryings, w0, w1, w2, false)
-				outs, fragDepth, discarded := c.runFragment([4]float32{fx, fy, depth, invSum}, interpVaryings, frontFacing)
+				w := weigh(w0, w1, w2, false)
+				interpolate(interpVaryings, &w)
+				outs, fragDepth, discarded := c.runFragment([4]float32{fx, fy, depth, w.invSum}, interpVaryings, frontFacing)
 				if discarded {
 					continue
 				}
@@ -3889,7 +4004,118 @@ func (c *softDrawCtx) rasterClippedTriangle(v0, v1, v2, r0, r1, r2 shadedVertex)
 					setDepth(&sampleCovered, &sampleDepth, fragDepth)
 				}
 			}
-			write(pixIdx, &sampleCovered, &sampleDepth, &fragOuts)
+			c.writeFragment(pixIdx, &sampleCovered, &sampleDepth, &fragOuts, frontFacing)
+		}
+	}
+}
+
+// writeFragment runs the stencil and depth tests on a pixel's covered samples and writes the fragment's colors to those that pass.
+func (c *softDrawCtx) writeFragment(pixIdx int, sampleCovered *[4]bool, sampleDepth *[4]float32, fragOuts *[maxSoftColorAttachments][4]float32, frontFacing bool) {
+	ds := c.pipe.desc.DepthStencil
+	hasDepthTest := ds != nil && c.depthPix != nil && c.dsFormat.IsDepth()
+	hasStencilTest := ds != nil && c.stencilPix != nil && c.dsFormat.HasStencil()
+	sampleCount := 1
+	if c.sampleCount == 4 {
+		sampleCount = 4
+	}
+	// Active stencil face state & masks.
+	var stencilFace GPUStencilFaceState
+	var stencilReadMask, stencilWriteMask uint8 = 0xFF, 0xFF
+	if ds != nil {
+		if frontFacing {
+			stencilFace = ds.StencilFront
+		} else {
+			stencilFace = ds.StencilBack
+		}
+		if ds.StencilReadMask != 0 {
+			stencilReadMask = uint8(ds.StencilReadMask & 0xFF)
+		}
+		if ds.StencilWriteMask != 0 {
+			stencilWriteMask = uint8(ds.StencilWriteMask & 0xFF)
+		}
+	}
+
+	for s := range sampleCount {
+		if !sampleCovered[s] {
+			continue
+		}
+		sampIdx := pixIdx*sampleCount + s
+		z := sampleDepth[s]
+
+		// Stencil test (per WebGPU spec: compare(ref & readMask, buf & readMask)).
+		if hasStencilTest {
+			cur := c.stencilPix[sampIdx]
+			if !compareStencil(stencilFace.Compare, c.stencilRef&stencilReadMask, cur&stencilReadMask) {
+				next := applyStencilOp(stencilFace.FailOp, cur, c.stencilRef)
+				c.stencilPix[sampIdx] = (cur &^ stencilWriteMask) | (next & stencilWriteMask)
+				continue
+			}
+		}
+
+		// Depth test.
+		if hasDepthTest {
+			if !compareDepth(ds.DepthCompare, z, c.depthPix[sampIdx]) {
+				if hasStencilTest {
+					cur := c.stencilPix[sampIdx]
+					next := applyStencilOp(stencilFace.DepthFailOp, cur, c.stencilRef)
+					c.stencilPix[sampIdx] = (cur &^ stencilWriteMask) | (next & stencilWriteMask)
+				}
+				continue
+			}
+		}
+
+		// Both stencil and depth passed.
+		if hasStencilTest {
+			cur := c.stencilPix[sampIdx]
+			next := applyStencilOp(stencilFace.PassOp, cur, c.stencilRef)
+			c.stencilPix[sampIdx] = (cur &^ stencilWriteMask) | (next & stencilWriteMask)
+		}
+		if hasDepthTest && ds.DepthWrite {
+			c.depthPix[sampIdx] = z
+		}
+
+		// Write all MRT color attachments for this sample.
+		for ti := range c.colorTargets {
+			ct := &c.colorTargets[ti]
+			if ct.color == nil || ti >= maxSoftColorAttachments {
+				continue
+			}
+			var writeMask GPUColorWriteMask = GPUColorWriteAll
+			var blend *GPUBlendState
+			if ti < len(c.pipe.desc.Targets) {
+				ts := c.pipe.desc.Targets[ti]
+				if ts.WriteMask != 0 {
+					writeMask = ts.WriteMask
+				}
+				blend = ts.Blend
+			}
+			if writeMask == GPUColorWriteNone {
+				continue
+			}
+			src := fragOuts[ti]
+			isFloat := ct.format.IsFloat()
+			if !isFloat {
+				src = [4]float32{clamp01(src[0]), clamp01(src[1]), clamp01(src[2]), clamp01(src[3])}
+			}
+			off := sampIdx * 4
+			if blend != nil {
+				dst := [4]float32{ct.color[off+0], ct.color[off+1], ct.color[off+2], ct.color[off+3]}
+				r, g, b, a := applyBlend(blend, src, dst, c.blendConst, !isFloat)
+				src = [4]float32{r, g, b, a}
+			}
+			q := quantizeColorForFormat(ct.format, src)
+			if writeMask&GPUColorWriteRed != 0 {
+				ct.color[off+0] = q[0]
+			}
+			if writeMask&GPUColorWriteGreen != 0 {
+				ct.color[off+1] = q[1]
+			}
+			if writeMask&GPUColorWriteBlue != 0 {
+				ct.color[off+2] = q[2]
+			}
+			if writeMask&GPUColorWriteAlpha != 0 {
+				ct.color[off+3] = q[3]
+			}
 		}
 	}
 }
@@ -4053,6 +4279,70 @@ func applyBlend(bs *GPUBlendState, src, dst, c [4]float32, clamp bool) (float32,
 
 // --- Format quantization, sRGB, float16, and RG11B10F conversion ---
 
+var (
+	srgbLUTOnce sync.Once
+	// srgbByteToLinearLUT holds exact srgbToLinear(float32(b)/255.0) for every byte.
+	srgbByteToLinearLUT [256]float32
+	// linearToSRGBThresh[b] is the exact smallest float32 c in [0, 1] such that
+	// floatToByte(linearToSRGB(c)) >= b+1; entry 255 is +Inf.
+	linearToSRGBThresh [256]float32
+	// linearToSRGBLoLUT[idx] is the exact floatToByte(linearToSRGB(float32(idx)/4096.0)).
+	// Because the maximum slope of 255*linearToSRGB(c) is ~3295 < 4096, every bucket
+	// spans at most one threshold crossing.
+	linearToSRGBLoLUT [4096]byte
+)
+
+func ensureSRGBLUT() {
+	srgbLUTOnce.Do(initSRGBLUT)
+}
+
+func initSRGBLUT() {
+	for i := range srgbByteToLinearLUT {
+		srgbByteToLinearLUT[i] = srgbToLinear(float32(i) / 255.0)
+	}
+	const oneBits = uint32(0x3f800000) // float32(1.0)
+	prevBits := uint32(0)
+	for b := range 255 {
+		target := byte(b + 1)
+		lo, hi := prevBits, oneBits
+		for lo < hi {
+			mid := lo + (hi-lo)/2
+			if floatToByte(linearToSRGB(math.Float32frombits(mid))) >= target {
+				hi = mid
+			} else {
+				lo = mid + 1
+			}
+		}
+		linearToSRGBThresh[b] = math.Float32frombits(lo)
+		prevBits = lo
+	}
+	linearToSRGBThresh[255] = float32(math.Inf(1))
+	var cur byte
+	for i := range linearToSRGBLoLUT {
+		x := float32(i) / 4096.0
+		for x >= linearToSRGBThresh[cur] {
+			cur++
+		}
+		linearToSRGBLoLUT[i] = cur
+	}
+}
+
+// linearToSRGBByteFast returns floatToByte(linearToSRGB(c)) using precomputed
+// tables; callers must have run ensureSRGBLUT.
+func linearToSRGBByteFast(c float32) byte {
+	if !(c > 0) {
+		return 0
+	}
+	if c >= 1 {
+		return 255
+	}
+	lo := linearToSRGBLoLUT[int(c*4096)]
+	for c >= linearToSRGBThresh[lo] {
+		lo++
+	}
+	return lo
+}
+
 func srgbToLinear(c float32) float32 {
 	return float32(colorspace.Linearize(float64(clamp01(c))))
 }
@@ -4182,13 +4472,26 @@ func unpackRG11B10F(v uint32) (r, g, b float32) {
 	return
 }
 
+// floatToUnorm16 is the 16-bit normalized value nearest v.
+func floatToUnorm16(v float32) uint16 {
+	if !(v > 0) {
+		return 0
+	}
+	return uint16(math.Round(float64(min(v, 1)) * 65535))
+}
+
 func quantizeColorForFormat(format GPUTextureFormat, c [4]float32) [4]float32 {
 	switch format {
+	case GPUFormatR16Unorm, GPUFormatRG16Unorm, GPUFormatRGBA16Unorm, GPUFormatR16Float, GPUFormatRG16Float:
+		var stored [8]byte
+		encodePixelBytes(stored[:], format, c)
+		return decodePixelBytes(stored[:], format)
 	case GPUFormatRGBA8UnormSRGB, GPUFormatBGRA8UnormSRGB:
+		ensureSRGBLUT()
 		return [4]float32{
-			srgbToLinear(float32(floatToByte(linearToSRGB(c[0]))) / 255.0),
-			srgbToLinear(float32(floatToByte(linearToSRGB(c[1]))) / 255.0),
-			srgbToLinear(float32(floatToByte(linearToSRGB(c[2]))) / 255.0),
+			srgbByteToLinearLUT[linearToSRGBByteFast(c[0])],
+			srgbByteToLinearLUT[linearToSRGBByteFast(c[1])],
+			srgbByteToLinearLUT[linearToSRGBByteFast(c[2])],
 			float32(floatToByte(c[3])) / 255.0,
 		}
 	case GPUFormatR8Unorm:
@@ -4242,10 +4545,11 @@ func quantizeColorForFormat(format GPUTextureFormat, c [4]float32) [4]float32 {
 func decodePixelBytes(src []byte, format GPUTextureFormat) [4]float32 {
 	switch format {
 	case GPUFormatRGBA8UnormSRGB:
+		ensureSRGBLUT()
 		return [4]float32{
-			srgbToLinear(float32(src[0]) / 255.0),
-			srgbToLinear(float32(src[1]) / 255.0),
-			srgbToLinear(float32(src[2]) / 255.0),
+			srgbByteToLinearLUT[src[0]],
+			srgbByteToLinearLUT[src[1]],
+			srgbByteToLinearLUT[src[2]],
 			float32(src[3]) / 255.0,
 		}
 	case GPUFormatBGRA8Unorm:
@@ -4256,16 +4560,29 @@ func decodePixelBytes(src []byte, format GPUTextureFormat) [4]float32 {
 			float32(src[3]) / 255.0,
 		}
 	case GPUFormatBGRA8UnormSRGB:
+		ensureSRGBLUT()
 		return [4]float32{
-			srgbToLinear(float32(src[2]) / 255.0),
-			srgbToLinear(float32(src[1]) / 255.0),
-			srgbToLinear(float32(src[0]) / 255.0),
+			srgbByteToLinearLUT[src[2]],
+			srgbByteToLinearLUT[src[1]],
+			srgbByteToLinearLUT[src[0]],
 			float32(src[3]) / 255.0,
 		}
 	case GPUFormatR8Unorm:
 		return [4]float32{float32(src[0]) / 255.0, 0, 0, 1}
 	case GPUFormatRG8Unorm:
 		return [4]float32{float32(src[0]) / 255.0, float32(src[1]) / 255.0, 0, 1}
+	case GPUFormatR16Unorm, GPUFormatRG16Unorm, GPUFormatRGBA16Unorm:
+		c := [4]float32{3: 1}
+		for i := range format.BytesPerPixel() / 2 {
+			c[i] = float32(binary.LittleEndian.Uint16(src[i*2:])) / 65535
+		}
+		return c
+	case GPUFormatR16Float, GPUFormatRG16Float:
+		c := [4]float32{3: 1}
+		for i := range format.BytesPerPixel() / 2 {
+			c[i] = float16ToFloat32(binary.LittleEndian.Uint16(src[i*2:]))
+		}
+		return c
 	case GPUFormatRGBA16Float:
 		return [4]float32{
 			float16ToFloat32(binary.LittleEndian.Uint16(src[0:2])),
@@ -4311,12 +4628,14 @@ func readbackBytesPerPixel(format GPUTextureFormat) int {
 		return 4
 	case GPUFormatRGBA32Float:
 		return 16
+	case GPUFormatR16Unorm, GPUFormatRG16Unorm, GPUFormatRGBA16Unorm, GPUFormatR16Float, GPUFormatRG16Float:
+		return int(format.BytesPerPixel())
 	default:
 		return 4
 	}
 }
 
-// GPUReadbackBytesPerPixel is how many bytes a pixel of a color texture of format takes in a GPUOpReadTexture's pixels: as the format stores it for RGBA16Float, RGBA32Float, R32Float, RG11B10Float and RGB10A2Unorm, and 8-bit RGBA otherwise.
+// GPUReadbackBytesPerPixel is how many bytes a pixel of a color texture of format takes in a GPUOpReadTexture's pixels: as the format stores it for the 16-bit formats, RGBA16Float, RGBA32Float, R32Float, RG11B10Float and RGB10A2Unorm, and 8-bit RGBA otherwise.
 func GPUReadbackBytesPerPixel(format GPUTextureFormat) int { return readbackBytesPerPixel(format) }
 
 // EncodeGPUReadbackPixel writes the linear color c into dst as a GPUOpReadTexture's pixels hold a pixel of a color texture of format, which a hardware backend that reads the texture as floats uses to match the software GPU's layout. dst holds GPUReadbackBytesPerPixel(format) bytes.
@@ -4324,12 +4643,38 @@ func EncodeGPUReadbackPixel(dst []byte, format GPUTextureFormat, c [4]float32) {
 	encodePixelBytes(dst, format, c)
 }
 
+// PackGPUReadback packs raw as a GPUOpReadTexture's pixels hold a texture of format, which is a float format or a 16-bit normalized one. OpenGL reads those back as RGBA whatever channels they have: raw holds four little-endian float32s a pixel for a float format, and four uint16s for a normalized one.
+func PackGPUReadback(format GPUTextureFormat, raw []byte) []byte {
+	bpp := readbackBytesPerPixel(format)
+	if format.IsUnorm16() {
+		out := make([]byte, 0, len(raw)/8*bpp)
+		for ; len(raw) >= 8; raw = raw[8:] {
+			out = append(out, raw[:bpp]...)
+		}
+		return out
+	}
+	out := make([]byte, len(raw)/16*bpp)
+	for i := range len(raw) / 16 {
+		encodePixelBytes(out[i*bpp:], format, decodePixelBytes(raw[i*16:], GPUFormatRGBA32Float))
+	}
+	return out
+}
+
 func encodePixelBytes(dst []byte, format GPUTextureFormat, c [4]float32) {
 	switch format {
+	case GPUFormatR16Unorm, GPUFormatRG16Unorm, GPUFormatRGBA16Unorm:
+		for i := range format.BytesPerPixel() / 2 {
+			binary.LittleEndian.PutUint16(dst[i*2:], floatToUnorm16(c[i]))
+		}
+	case GPUFormatR16Float, GPUFormatRG16Float:
+		for i := range format.BytesPerPixel() / 2 {
+			binary.LittleEndian.PutUint16(dst[i*2:], float32ToFloat16(c[i]))
+		}
 	case GPUFormatRGBA8UnormSRGB, GPUFormatBGRA8UnormSRGB:
-		dst[0] = floatToByte(linearToSRGB(c[0]))
-		dst[1] = floatToByte(linearToSRGB(c[1]))
-		dst[2] = floatToByte(linearToSRGB(c[2]))
+		ensureSRGBLUT()
+		dst[0] = linearToSRGBByteFast(c[0])
+		dst[1] = linearToSRGBByteFast(c[1])
+		dst[2] = linearToSRGBByteFast(c[2])
 		dst[3] = floatToByte(c[3])
 	case GPUFormatRGBA16Float:
 		binary.LittleEndian.PutUint16(dst[0:2], float32ToFloat16(c[0]))
@@ -4509,14 +4854,6 @@ func copyIRVal(dst *irVal, src *irVal) {
 	}
 	*dst = *src
 	dst.fields = f
-}
-
-func lerpIRVal(a, b, c irVal, wa, wb, wc float32) irVal {
-	out := irVal{typ: a.typ}
-	for i := range 4 {
-		out.f[i] = a.f[i]*wa + b.f[i]*wb + c.f[i]*wc
-	}
-	return out
 }
 
 func decodeVertexAttr(data []byte, format GPUVertexFormat) irVal {
@@ -4838,10 +5175,10 @@ func (vm *irVM) execFor(s shaderir.Stmt) {
 			end = int64(v1.i[0])
 		}
 	} else {
-		cur, _ = constant.Int64Val(s.ForInit)
-		end, _ = constant.Int64Val(s.ForEnd)
+		cur, _ = s.ForInit.Int64()
+		end, _ = s.ForEnd.Int64()
 	}
-	delta, _ = constant.Int64Val(s.ForDelta)
+	delta, _ = s.ForDelta.Int64()
 	if delta == 0 {
 		return
 	}
@@ -5158,23 +5495,17 @@ func (vm *irVM) evalExpr(e shaderir.Expr) irVal {
 	switch e.Type {
 	case shaderir.NumberExpr:
 		switch e.Const.Kind() {
-		case constant.Bool:
-			return irVal{typ: shaderir.Type{Main: shaderir.Bool}, b: constant.BoolVal(e.Const)}
-		case constant.Int:
+		case shaderir.ConstBool:
+			return irVal{typ: shaderir.Type{Main: shaderir.Bool}, b: e.Const.Bool()}
+		case shaderir.ConstInt:
 			if e.Unsigned {
-				v, _ := constant.Uint64Val(e.Const)
+				v, _ := e.Const.Uint64()
 				return irVal{typ: shaderir.Type{Main: shaderir.Uint}, u: [4]uint32{uint32(v)}, f: [16]float32{float32(v)}}
 			}
-			v, _ := constant.Int64Val(e.Const)
+			v, _ := e.Const.Int64()
 			return irVal{typ: shaderir.Type{Main: shaderir.Int}, i: [4]int32{int32(v)}, f: [16]float32{float32(v)}}
-		case constant.Float:
-			if vm.ctx != nil && vm.ctx.sp != nil {
-				if f, ok := vm.ctx.sp.floats[e.Const]; ok {
-					return irVal{typ: shaderir.Type{Main: shaderir.Float}, f: [16]float32{f}}
-				}
-			}
-			f, _ := constant.Float64Val(e.Const)
-			return irVal{typ: shaderir.Type{Main: shaderir.Float}, f: [16]float32{float32(f)}}
+		case shaderir.ConstFloat:
+			return irVal{typ: shaderir.Type{Main: shaderir.Float}, f: [16]float32{float32(e.Const.Float64())}}
 		}
 	case shaderir.LocalVariable:
 		if e.Index >= 0 && e.Index < len(vm.locals) {
@@ -5399,6 +5730,22 @@ func (vm *irVM) evalBinding(idx int) irVal {
 	return val
 }
 
+// softElements is how many numbers a value of type t holds: a matrix's entries, a vector's components or 1.
+func softElements(t shaderir.Type) int {
+	if t.IsMatrix() {
+		return t.MatrixCols() * t.MatrixRows()
+	}
+	return max(t.VectorElementCount(), 1)
+}
+
+// shiftBy is how many bits element k of b, of either integer type, shifts by.
+func shiftBy(b *irVal, k int) uint32 {
+	if b.typ.Scalar() == shaderir.Int {
+		return uint32(b.i[k]) & 31
+	}
+	return b.u[k] & 31
+}
+
 func (vm *irVM) evalBinary(op shaderir.Op, a, b irVal) irVal {
 	if op == shaderir.MatrixMul {
 		return evalMatMul(a, b)
@@ -5416,14 +5763,13 @@ func (vm *irVM) evalBinary(op shaderir.Op, a, b irVal) irVal {
 		return irVal{typ: shaderir.Type{Main: shaderir.Bool}, b: vectorsEqual(a, b) == (op == shaderir.VectorEqualOp)}
 	}
 	// Component-wise float/int/uint arithmetic with scalar broadcast.
-	resT := a.typ
-	n := max(max(a.typ.VectorElementCount(), b.typ.VectorElementCount()), 1)
-	if b.typ.VectorElementCount() > a.typ.VectorElementCount() {
-		resT = b.typ
+	an, bn := softElements(a.typ), softElements(b.typ)
+	resT, n := a.typ, an
+	if bn > an {
+		resT, n = b.typ, bn
 	}
 	out := irVal{typ: resT}
-	aScalar := a.typ.VectorElementCount() < 2
-	bScalar := b.typ.VectorElementCount() < 2
+	aScalar, bScalar := an < 2, bn < 2
 	for k := range n {
 		ai, bi := k, k
 		if aScalar {
@@ -5461,9 +5807,9 @@ func (vm *irVM) evalBinary(op shaderir.Op, a, b irVal) irVal {
 			case shaderir.Xor:
 				out.i[k] = iv ^ jv
 			case shaderir.LeftShift:
-				out.i[k] = iv << uint(jv&31)
+				out.i[k] = iv << shiftBy(&b, bi)
 			case shaderir.RightShift:
-				out.i[k] = iv >> uint(jv&31)
+				out.i[k] = iv >> shiftBy(&b, bi)
 			}
 			out.f[k] = float32(out.i[k])
 			continue
@@ -5495,9 +5841,9 @@ func (vm *irVM) evalBinary(op shaderir.Op, a, b irVal) irVal {
 			case shaderir.Xor:
 				out.u[k] = uv ^ wv
 			case shaderir.LeftShift:
-				out.u[k] = uv << (wv & 31)
+				out.u[k] = uv << shiftBy(&b, bi)
 			case shaderir.RightShift:
-				out.u[k] = uv >> (wv & 31)
+				out.u[k] = uv >> shiftBy(&b, bi)
 			}
 			out.f[k] = float32(out.u[k])
 			continue
@@ -5793,6 +6139,12 @@ func (vm *irVM) evalAtomicCall(e shaderir.Expr, fn shaderir.BuiltinFunc) irVal {
 		}
 		return irVal{typ: shaderir.Type{Main: shaderir.Uint}, u: [4]uint32{bits}, f: [16]float32{float32(bits)}}
 	}
+	exchangeResult := func(old uint32, exchanged bool) irVal {
+		return irVal{
+			typ:    shaderir.AtomicCompareExchangeResultType(scalar),
+			fields: []irVal{makeScalar(old), {typ: shaderir.Type{Main: shaderir.Bool}, b: exchanged}},
+		}
+	}
 	valBitsOf := func(v irVal) uint32 {
 		if v.typ.Main == shaderir.Int {
 			return uint32(v.i[0])
@@ -5813,10 +6165,7 @@ func (vm *irVM) evalAtomicCall(e shaderir.Expr, fn shaderir.BuiltinFunc) irVal {
 		case shaderir.AtomicStore:
 			return irVal{}
 		case shaderir.AtomicCompareExchangeWeak:
-			return irVal{
-				typ:    shaderir.AtomicCompareExchangeResultType(scalar),
-				fields: []irVal{makeScalar(0), {typ: shaderir.Type{Main: shaderir.Bool}, b: false}},
-			}
+			return exchangeResult(0, false)
 		default:
 			return makeScalar(0)
 		}
@@ -5828,79 +6177,66 @@ func (vm *irVM) evalAtomicCall(e shaderir.Expr, fn shaderir.BuiltinFunc) irVal {
 	}
 
 	slot := addr.buf.data[addr.offset : addr.offset+4]
-	oldBits := binary.LittleEndian.Uint32(slot)
-
 	if vm.helper() {
 		// A helper invocation writes no memory; it reads what is there.
-		switch fn {
-		case shaderir.AtomicStore:
+		if fn == shaderir.AtomicStore {
 			return irVal{}
-		case shaderir.AtomicCompareExchangeWeak:
-			return irVal{
-				typ:    shaderir.AtomicCompareExchangeResultType(scalar),
-				fields: []irVal{makeScalar(oldBits), {typ: shaderir.Type{Main: shaderir.Bool}, b: false}},
-			}
 		}
-		return makeScalar(oldBits)
+		old := binary.LittleEndian.Uint32(slot)
+		if fn == shaderir.AtomicCompareExchangeWeak {
+			return exchangeResult(old, false)
+		}
+		return makeScalar(old)
 	}
+	old, exchanged := softAtomicOp(fn, isSigned, slot, arg1Bits, arg2Bits)
+	switch fn {
+	case shaderir.AtomicStore:
+		return irVal{}
+	case shaderir.AtomicCompareExchangeWeak:
+		return exchangeResult(old, exchanged)
+	}
+	return makeScalar(old)
+}
 
+// softAtomicOp runs an atomic operation on the 4 bytes of slot and returns the value they held and, for atomicCompareExchangeWeak, which stores val2 where the slot holds val, whether it stored.
+func softAtomicOp(fn shaderir.BuiltinFunc, signed bool, slot []byte, val, val2 uint32) (old uint32, exchanged bool) {
+	old = binary.LittleEndian.Uint32(slot)
+	next := old
 	switch fn {
 	case shaderir.AtomicLoad:
-		return makeScalar(oldBits)
-	case shaderir.AtomicStore:
-		binary.LittleEndian.PutUint32(slot, arg1Bits)
-		return irVal{}
+		return old, false
+	case shaderir.AtomicStore, shaderir.AtomicExchange:
+		next = val
 	case shaderir.AtomicAdd:
-		binary.LittleEndian.PutUint32(slot, oldBits+arg1Bits)
-		return makeScalar(oldBits)
+		next = old + val
 	case shaderir.AtomicSub:
-		binary.LittleEndian.PutUint32(slot, oldBits-arg1Bits)
-		return makeScalar(oldBits)
+		next = old - val
 	case shaderir.AtomicMax:
-		newBits := oldBits
-		if isSigned {
-			if int32(arg1Bits) > int32(oldBits) {
-				newBits = arg1Bits
-			}
-		} else if arg1Bits > oldBits {
-			newBits = arg1Bits
+		if signed {
+			next = uint32(max(int32(old), int32(val)))
+		} else {
+			next = max(old, val)
 		}
-		binary.LittleEndian.PutUint32(slot, newBits)
-		return makeScalar(oldBits)
 	case shaderir.AtomicMin:
-		newBits := oldBits
-		if isSigned {
-			if int32(arg1Bits) < int32(oldBits) {
-				newBits = arg1Bits
-			}
-		} else if arg1Bits < oldBits {
-			newBits = arg1Bits
+		if signed {
+			next = uint32(min(int32(old), int32(val)))
+		} else {
+			next = min(old, val)
 		}
-		binary.LittleEndian.PutUint32(slot, newBits)
-		return makeScalar(oldBits)
 	case shaderir.AtomicAnd:
-		binary.LittleEndian.PutUint32(slot, oldBits&arg1Bits)
-		return makeScalar(oldBits)
+		next = old & val
 	case shaderir.AtomicOr:
-		binary.LittleEndian.PutUint32(slot, oldBits|arg1Bits)
-		return makeScalar(oldBits)
+		next = old | val
 	case shaderir.AtomicXor:
-		binary.LittleEndian.PutUint32(slot, oldBits^arg1Bits)
-		return makeScalar(oldBits)
-	case shaderir.AtomicExchange:
-		binary.LittleEndian.PutUint32(slot, arg1Bits)
-		return makeScalar(oldBits)
+		next = old ^ val
 	case shaderir.AtomicCompareExchangeWeak:
-		exchanged := oldBits == arg1Bits
-		if exchanged {
-			binary.LittleEndian.PutUint32(slot, arg2Bits)
+		if old != val {
+			return old, false
 		}
-		return irVal{
-			typ:    shaderir.AtomicCompareExchangeResultType(scalar),
-			fields: []irVal{makeScalar(oldBits), {typ: shaderir.Type{Main: shaderir.Bool}, b: exchanged}},
-		}
+		next, exchanged = val2, true
 	}
-	return irVal{}
+	binary.LittleEndian.PutUint32(slot, next)
+	return old, exchanged
 }
 
 func (vm *irVM) evalCall(e shaderir.Expr) irVal {
@@ -6074,34 +6410,12 @@ func (vm *irVM) evalCall(e shaderir.Expr) irVal {
 
 	switch callee.BuiltinFunc {
 	case shaderir.FloatF:
-		if args[0].typ.Main == shaderir.Int {
-			return irVal{typ: shaderir.Type{Main: shaderir.Float}, f: [16]float32{float32(args[0].i[0])}}
-		}
-		if args[0].typ.Main == shaderir.Uint {
-			return irVal{typ: shaderir.Type{Main: shaderir.Float}, f: [16]float32{float32(args[0].u[0])}}
-		}
-		return irVal{typ: shaderir.Type{Main: shaderir.Float}, f: [16]float32{args[0].f[0]}}
+		return irVal{typ: shaderir.Type{Main: shaderir.Float}, f: [16]float32{irValFloatAt(args[0], 0)}}
 	case shaderir.IntF:
-		var v int32
-		switch args[0].typ.Scalar() {
-		case shaderir.Int:
-			v = args[0].i[0]
-		case shaderir.Uint:
-			v = int32(args[0].u[0])
-		default:
-			v = int32(args[0].f[0])
-		}
+		v := irValIntAt(args[0], 0)
 		return irVal{typ: shaderir.Type{Main: shaderir.Int}, i: [4]int32{v}, f: [16]float32{float32(v)}}
 	case shaderir.UintF:
-		var v uint32
-		switch args[0].typ.Scalar() {
-		case shaderir.Uint:
-			v = args[0].u[0]
-		case shaderir.Int:
-			v = uint32(args[0].i[0])
-		default:
-			v = uint32(args[0].f[0])
-		}
+		v := irValUintAt(args[0], 0)
 		return irVal{typ: shaderir.Type{Main: shaderir.Uint}, u: [4]uint32{v}, f: [16]float32{float32(v)}}
 	case shaderir.Vec2F:
 		return packFloatVec(shaderir.Vec2, 2, args)
@@ -6267,8 +6581,14 @@ func (vm *irVM) evalCall(e shaderir.Expr) irVal {
 		}
 		return mapVec3(args[0], args[1], args[2], func(x, lo, hi float32) float32 { return min(max(x, lo), hi) })
 	case shaderir.Mix:
-		return mapVec3(args[0], args[1], args[2], func(a, b, t float32) float32 { return a*(1-t) + b*t })
+		return mapVec3(args[0], args[1], args[2], lerp2)
 	case shaderir.Abs:
+		switch args[0].typ.Scalar() {
+		case shaderir.Uint:
+			return args[0]
+		case shaderir.Int:
+			return mapInt1(args[0], func(x int32) int32 { return max(x, -x) })
+		}
 		return mapVec1(args[0], func(x float32) float32 { return float32(math.Abs(float64(x))) })
 	case shaderir.Floor:
 		return mapVec1(args[0], func(x float32) float32 { return float32(math.Floor(float64(x))) })
@@ -6317,6 +6637,9 @@ func (vm *irVM) evalCall(e shaderir.Expr) irVal {
 	case shaderir.RoundEven:
 		return mapVec1(args[0], func(x float32) float32 { return float32(math.RoundToEven(float64(x))) })
 	case shaderir.Sign:
+		if args[0].typ.Scalar() == shaderir.Int {
+			return mapInt1(args[0], func(x int32) int32 { return int32(cmp.Compare(x, 0)) })
+		}
 		return mapVec1(args[0], func(x float32) float32 {
 			switch {
 			case x > 0:
@@ -6374,7 +6697,7 @@ func (vm *irVM) lookupTexture(bindIdx int) *softTexture {
 	if bindIdx < 0 || bindIdx >= len(vm.ctx.prog.Bindings) {
 		return nil
 	}
-	b := vm.ctx.prog.Bindings[bindIdx]
+	b := &vm.ctx.prog.Bindings[bindIdx]
 	bound := vm.ctx.bindGroups[b.Group]
 	if bound.bg == nil {
 		return nil
@@ -6395,7 +6718,7 @@ func (vm *irVM) lookupSampler(bindIdx int) *softSampler {
 	if bindIdx < 0 || bindIdx >= len(vm.ctx.prog.Bindings) {
 		return nil
 	}
-	b := vm.ctx.prog.Bindings[bindIdx]
+	b := &vm.ctx.prog.Bindings[bindIdx]
 	bound := vm.ctx.bindGroups[b.Group]
 	if bound.bg == nil {
 		return nil
@@ -6512,7 +6835,7 @@ func cubeFaceUVGrad(face uint32, x, y, z, dx, dy, dz float32) (du, dv float64) {
 }
 
 // softSampleLOD computes the unclamped mipmap level of detail from screen-space coordinate derivatives (ddx, ddy) as log2 of the larger texel-space footprint.
-func softSampleLOD(base *softTexture, coord irVal, face uint32, ddx, ddy [4]float32) float32 {
+func softSampleLOD(base *softTexture, coord [3]float32, face uint32, ddx, ddy [4]float32) float32 {
 	tw, th := float64(base.desc.Width), float64(base.desc.Height)
 	var rho float64
 	switch base.desc.Dimension {
@@ -6520,12 +6843,12 @@ func softSampleLOD(base *softTexture, coord irVal, face uint32, ddx, ddy [4]floa
 		td := float64(max(base.desc.Depth, 1))
 		dx0, dx1, dx2 := float64(ddx[0])*tw, float64(ddx[1])*th, float64(ddx[2])*td
 		dy0, dy1, dy2 := float64(ddy[0])*tw, float64(ddy[1])*th, float64(ddy[2])*td
-		rx := math.Sqrt(dx0*dx0 + dx1*dx1 + dx2*dx2)
-		ry := math.Sqrt(dy0*dy0 + dy1*dy1 + dy2*dy2)
+		rx := math.Sqrt(dx0*dx0 + float64(dx1*dx1) + dx2*dx2)
+		ry := math.Sqrt(dy0*dy0 + float64(dy1*dy1) + dy2*dy2)
 		rho = max(rx, ry)
 	case GPUDimCube:
-		dux, dvx := cubeFaceUVGrad(face, coord.f[0], coord.f[1], coord.f[2], ddx[0], ddx[1], ddx[2])
-		duy, dvy := cubeFaceUVGrad(face, coord.f[0], coord.f[1], coord.f[2], ddy[0], ddy[1], ddy[2])
+		dux, dvx := cubeFaceUVGrad(face, coord[0], coord[1], coord[2], ddx[0], ddx[1], ddx[2])
+		duy, dvy := cubeFaceUVGrad(face, coord[0], coord[1], coord[2], ddy[0], ddy[1], ddy[2])
 		rho = max(math.Hypot(dux*tw, dvx*th), math.Hypot(duy*tw, dvy*th))
 	default:
 		rho = max(math.Hypot(float64(ddx[0])*tw, float64(ddx[1])*th), math.Hypot(float64(ddy[0])*tw, float64(ddy[1])*th))
@@ -6581,7 +6904,7 @@ func (vm *irVM) evalTextureSampleCall(e shaderir.Expr, fn shaderir.BuiltinFunc) 
 	case shaderir.TextureSample:
 		if needLOD && vm.ctx != nil && vm.ctx.lane != nil {
 			ddx, ddy := vm.ctx.lane.grad(coord)
-			lod = softSampleLOD(base, coord, layer, ddx, ddy)
+			lod = softSampleLOD(base, [3]float32(coord.f[:3]), layer, ddx, ddy)
 		}
 	case shaderir.TextureSampleLevel:
 		if l, ok := arg(); ok {
@@ -6594,14 +6917,14 @@ func (vm *irVM) evalTextureSampleCall(e shaderir.Expr, fn shaderir.BuiltinFunc) 
 		}
 		if needLOD && vm.ctx != nil && vm.ctx.lane != nil {
 			ddx, ddy := vm.ctx.lane.grad(coord)
-			lod = softSampleLOD(base, coord, layer, ddx, ddy)
+			lod = softSampleLOD(base, [3]float32(coord.f[:3]), layer, ddx, ddy)
 		}
 		lod += bias
 	case shaderir.TextureSampleGrad:
 		ddx, ok1 := arg()
 		ddy, ok2 := arg()
 		if ok1 && ok2 {
-			lod = softSampleLOD(base, coord, layer, [4]float32(ddx.f[:4]), [4]float32(ddy.f[:4]))
+			lod = softSampleLOD(base, [3]float32(coord.f[:3]), layer, [4]float32(ddx.f[:4]), [4]float32(ddy.f[:4]))
 		}
 	}
 	var offX, offY, offZ int
@@ -6611,6 +6934,28 @@ func (vm *irVM) evalTextureSampleCall(e shaderir.Expr, fn shaderir.BuiltinFunc) 
 			offZ = int(off.i[2])
 		}
 	}
+	return texelVal(base.depth != nil, sampleSoftTexture(base, &desc, softSampleAt{u: u, v: v, w: w, layer: layer, offX: offX, offY: offY, offZ: offZ}, lod))
+}
+
+// texelVal is a texel as a shader reads it: a float from a depth texture, else four.
+func texelVal(depth bool, c [4]float32) irVal {
+	v := irVal{typ: shaderir.Type{Main: shaderir.Vec4}, f: [16]float32{c[0], c[1], c[2], c[3]}}
+	if depth {
+		v.typ.Main = shaderir.Float
+	}
+	return v
+}
+
+// softSampleAt is where a texture is sampled: face or layer layer at the normalized coordinates u, v and, in a 3D texture, w, moved by an offset in texels.
+type softSampleAt struct {
+	u, v, w          float32
+	layer            uint32
+	offX, offY, offZ int
+}
+
+// sampleSoftTexture filters a texture at level of detail lod, which it clamps to the sampler's and the texture's levels.
+func sampleSoftTexture(base *softTexture, desc *GPUSamplerDesc, at softSampleAt, lod float32) [4]float32 {
+	cube, is3D := base.desc.Dimension == GPUDimCube, base.desc.Dimension == GPUDim3D
 	if math.IsNaN(float64(lod)) {
 		lod = 0
 	}
@@ -6622,15 +6967,16 @@ func (vm *irVM) evalTextureSampleCall(e shaderir.Expr, fn shaderir.BuiltinFunc) 
 	minified := lod > 0
 	mips := max(base.mips, 1)
 	lod = min(max(lod, 0), float32(mips-1))
+	sd := *desc
 	if cube {
 		// Cube faces never repeat: sampling clamps at the face edge.
-		desc.AddressU, desc.AddressV = GPUAddressClampToEdge, GPUAddressClampToEdge
+		sd.AddressU, sd.AddressV = GPUAddressClampToEdge, GPUAddressClampToEdge
 	}
-	sampleAt := func(mip uint32) irVal {
+	sampleAt := func(mip uint32) [4]float32 {
 		if is3D {
-			return sampleSoftLevel3D(base.level(0, mip), desc, u, v, w, offX, offY, offZ, minified)
+			return sampleSoftLevel3D(base.level(0, mip), &sd, at.u, at.v, at.w, at.offX, at.offY, at.offZ, minified)
 		}
-		return sampleSoftLevel(base.level(layer, mip), desc, u, v, offX, offY, minified)
+		return sampleSoftLevel(base.level(at.layer, mip), &sd, at.u, at.v, at.offX, at.offY, minified)
 	}
 	if mips <= 1 || desc.MipmapFilter != GPUFilterLinear {
 		return sampleAt(uint32(math.Round(float64(lod))))
@@ -6644,15 +6990,15 @@ func (vm *irVM) evalTextureSampleCall(e shaderir.Expr, fn shaderir.BuiltinFunc) 
 	}
 	c1 := sampleAt(hi)
 	for ch := range 4 {
-		c0.f[ch] = c0.f[ch]*(1-frac) + c1.f[ch]*frac
+		c0[ch] = lerp2(c0[ch], c1[ch], frac)
 	}
 	return c0
 }
 
 // sampleSoftLevel filters one texture subresource at normalized (u, v). minified selects MinFilter instead of MagFilter.
-func sampleSoftLevel(tex *softTexture, desc GPUSamplerDesc, uu, vv float32, offX, offY int, minified bool) irVal {
+func sampleSoftLevel(tex *softTexture, desc *GPUSamplerDesc, uu, vv float32, offX, offY int, minified bool) [4]float32 {
 	if tex == nil {
-		return irVal{typ: shaderir.Type{Main: shaderir.Vec4}, f: [16]float32{0, 0, 0, 1}}
+		return [4]float32{0, 0, 0, 1}
 	}
 	linear := desc.MagFilter == GPUFilterLinear
 	if minified {
@@ -6680,16 +7026,16 @@ func sampleSoftLevel(tex *softTexture, desc GPUSamplerDesc, uu, vv float32, offX
 			d10 := readDepth(x0+1, y0)
 			d01 := readDepth(x0, y0+1)
 			d11 := readDepth(x0+1, y0+1)
-			top := d00*(1-tx) + d10*tx
-			bot := d01*(1-tx) + d11*tx
-			return irVal{typ: shaderir.Type{Main: shaderir.Float}, f: [16]float32{top*(1-ty) + bot*ty}}
+			top := lerp2Near(d00, d10, tx)
+			bot := lerp2Near(d01, d11, tx)
+			return [4]float32{lerp2Near(top, bot, ty)}
 		}
 		ix := int(math.Floor(float64(u * float32(w))))
 		iy := int(math.Floor(float64(v * float32(h))))
-		return irVal{typ: shaderir.Type{Main: shaderir.Float}, f: [16]float32{readDepth(ix, iy)}}
+		return [4]float32{readDepth(ix, iy)}
 	}
 	if tex.color == nil {
-		return irVal{typ: shaderir.Type{Main: shaderir.Vec4}, f: [16]float32{0, 0, 0, 1}}
+		return [4]float32{0, 0, 0, 1}
 	}
 
 	// Colors are stored as linear floats (sRGB formats were decoded on upload), so sampling reads them directly.
@@ -6716,19 +7062,18 @@ func sampleSoftLevel(tex *softTexture, desc GPUSamplerDesc, uu, vv float32, offX
 		c10 := readPx(x0+1, y0)
 		c01 := readPx(x0, y0+1)
 		c11 := readPx(x0+1, y0+1)
-		out := irVal{typ: shaderir.Type{Main: shaderir.Vec4}}
+		var out [4]float32
 		for ch := range 4 {
-			top := c00[ch]*(1-tx) + c10[ch]*tx
-			bot := c01[ch]*(1-tx) + c11[ch]*tx
-			out.f[ch] = top*(1-ty) + bot*ty
+			top := lerp2(c00[ch], c10[ch], tx)
+			bot := lerp2(c01[ch], c11[ch], tx)
+			out[ch] = lerp2Near(top, bot, ty)
 		}
 		return out
 	}
 
 	ix := int(math.Floor(float64(u * float32(w))))
 	iy := int(math.Floor(float64(v * float32(h))))
-	c := readPx(ix, iy)
-	return irVal{typ: shaderir.Type{Main: shaderir.Vec4}, f: [16]float32{c[0], c[1], c[2], c[3]}}
+	return readPx(ix, iy)
 }
 
 func wrapTexelIdx(i, n int, mode GPUAddressMode) int {
@@ -6758,9 +7103,9 @@ func wrapTexelIdx(i, n int, mode GPUAddressMode) int {
 }
 
 // sampleSoftLevel3D filters one 3D texture mip level at normalized (u, v, w) with nearest or trilinear interpolation.
-func sampleSoftLevel3D(tex *softTexture, desc GPUSamplerDesc, uu, vv, ww float32, offX, offY, offZ int, minified bool) irVal {
+func sampleSoftLevel3D(tex *softTexture, desc *GPUSamplerDesc, uu, vv, ww float32, offX, offY, offZ int, minified bool) [4]float32 {
 	if tex == nil || tex.color == nil {
-		return irVal{typ: shaderir.Type{Main: shaderir.Vec4}, f: [16]float32{0, 0, 0, 1}}
+		return [4]float32{0, 0, 0, 1}
 	}
 	linear := desc.MagFilter == GPUFilterLinear
 	if minified {
@@ -6803,15 +7148,15 @@ func sampleSoftLevel3D(tex *softTexture, desc GPUSamplerDesc, uu, vv, ww float32
 		c101 := readPx(x0+1, y0, z0+1)
 		c011 := readPx(x0, y0+1, z0+1)
 		c111 := readPx(x0+1, y0+1, z0+1)
-		out := irVal{typ: shaderir.Type{Main: shaderir.Vec4}}
+		var out [4]float32
 		for ch := range 4 {
-			c00 := c000[ch]*(1-tx) + c100[ch]*tx
-			c10 := c010[ch]*(1-tx) + c110[ch]*tx
-			c01 := c001[ch]*(1-tx) + c101[ch]*tx
-			c11 := c011[ch]*(1-tx) + c111[ch]*tx
-			c0 := c00*(1-ty) + c10*ty
-			c1 := c01*(1-ty) + c11*ty
-			out.f[ch] = c0*(1-tz) + c1*tz
+			c00 := lerp2Near(c000[ch], c100[ch], tx)
+			c10 := lerp2Near(c010[ch], c110[ch], tx)
+			c01 := lerp2Near(c001[ch], c101[ch], tx)
+			c11 := lerp2Near(c011[ch], c111[ch], tx)
+			c0 := lerp2Near(c00, c10, ty)
+			c1 := lerp2Near(c01, c11, ty)
+			out[ch] = lerp2Near(c0, c1, tz)
 		}
 		return out
 	}
@@ -6819,18 +7164,21 @@ func sampleSoftLevel3D(tex *softTexture, desc GPUSamplerDesc, uu, vv, ww float32
 	ix := int(math.Floor(float64(u * float32(w))))
 	iy := int(math.Floor(float64(v * float32(h))))
 	iz := int(math.Floor(float64(wt * float32(d))))
-	c := readPx(ix, iy, iz)
-	return irVal{typ: shaderir.Type{Main: shaderir.Vec4}, f: [16]float32{c[0], c[1], c[2], c[3]}}
+	return readPx(ix, iy, iz)
 }
 
 func (vm *irVM) evalTextureSampleCompare(texIdx, sampIdx int, uv irVal, depthRef float32, offX, offY int) irVal {
-	tex := vm.lookupTexture(texIdx)
-	if tex == nil || tex.depth == nil {
-		return irVal{typ: shaderir.Type{Main: shaderir.Float}, f: [16]float32{0}}
-	}
 	var desc GPUSamplerDesc
 	if s := vm.lookupSampler(sampIdx); s != nil {
 		desc = s.desc
+	}
+	return irVal{typ: shaderir.Type{Main: shaderir.Float}, f: [16]float32{sampleSoftCompare(vm.lookupTexture(texIdx), &desc, uv.f[0], uv.f[1], depthRef, offX, offY)}}
+}
+
+// sampleSoftCompare compares depthRef with the texels of a depth texture around the normalized (u, v) and filters the results.
+func sampleSoftCompare(tex *softTexture, desc *GPUSamplerDesc, uu, vv, depthRef float32, offX, offY int) float32 {
+	if tex == nil || tex.depth == nil {
+		return 0
 	}
 	cmpFn := desc.Compare
 	if cmpFn == GPUCompareUndefined {
@@ -6838,8 +7186,8 @@ func (vm *irVM) evalTextureSampleCompare(texIdx, sampIdx int, uv irVal, depthRef
 	}
 	w, h := int(tex.desc.Width), int(tex.desc.Height)
 	samples := max(tex.samples, 1)
-	u := wrapCoord(uv.f[0], desc.AddressU)
-	v := wrapCoord(uv.f[1], desc.AddressV)
+	u := wrapCoord(uu, desc.AddressU)
+	v := wrapCoord(vv, desc.AddressV)
 
 	// Hardware comparison sampling compares depthRef against each sampled texel BEFORE bilinear filtering (percentage-closer filtering / PCF).
 	cmpTexel := func(x, y int) float32 {
@@ -6862,96 +7210,107 @@ func (vm *irVM) evalTextureSampleCompare(texIdx, sampIdx int, uv irVal, depthRef
 		c10 := cmpTexel(x0+1, y0)
 		c01 := cmpTexel(x0, y0+1)
 		c11 := cmpTexel(x0+1, y0+1)
-		top := c00*(1-tx) + c10*tx
-		bot := c01*(1-tx) + c11*tx
-		return irVal{typ: shaderir.Type{Main: shaderir.Float}, f: [16]float32{top*(1-ty) + bot*ty}}
+		top := lerp2Near(c00, c10, tx)
+		bot := lerp2Near(c01, c11, tx)
+		return lerp2Near(top, bot, ty)
 	}
 
 	ix := int(math.Floor(float64(u * float32(w))))
 	iy := int(math.Floor(float64(v * float32(h))))
-	return irVal{typ: shaderir.Type{Main: shaderir.Float}, f: [16]float32{cmpTexel(ix, iy)}}
+	return cmpTexel(ix, iy)
 }
 
 // evalTextureLoad reads one texel; layer selects the 2D array layer, and extra is the sample index for multisampled textures or the mip level otherwise.
 func (vm *irVM) evalTextureLoad(texIdx int, coord, layer, extra irVal) irVal {
 	base := vm.lookupTexture(texIdx)
+	samp := int(extra.i[0])
+	if extra.typ.Scalar() == shaderir.Uint {
+		samp = int(extra.u[0])
+	}
+	return texelVal(base != nil && base.depth != nil, loadSoftTexel(base, texelCoord(coord), int(irValFloat(layer)), int(irValFloat(extra)), samp))
+}
+
+// texelCoord returns integer texel coordinates of either sign.
+func texelCoord(v irVal) [3]int {
+	if v.typ.Scalar() == shaderir.Uint {
+		return [3]int{int(v.u[0]), int(v.u[1]), int(v.u[2])}
+	}
+	return [3]int{int(v.i[0]), int(v.i[1]), int(v.i[2])}
+}
+
+// loadSoftTexel reads the texel at, clamped to the texture, of a layer and level, or, in a multisampled texture, of a sample.
+func loadSoftTexel(base *softTexture, at [3]int, layer, level, samp int) [4]float32 {
 	if base == nil {
-		return irVal{typ: shaderir.Type{Main: shaderir.Vec4}, f: [16]float32{0, 0, 0, 1}}
+		return [4]float32{0, 0, 0, 1}
 	}
 	tex := base
 	if max(base.samples, 1) == 1 {
-		// For single-sampled textures the extra argument is the mip level.
-		l := uint32(max(int(irValFloat(layer)), 0))
-		m := uint32(max(int(irValFloat(extra)), 0))
+		l := uint32(max(layer, 0))
+		m := uint32(max(level, 0))
 		tex = base.level(min(l, max(base.layers, 1)-1), min(m, max(base.mips, 1)-1))
 	}
 	if tex == nil {
-		return irVal{typ: shaderir.Type{Main: shaderir.Vec4}, f: [16]float32{0, 0, 0, 1}}
+		return [4]float32{0, 0, 0, 1}
 	}
 	w, h := int(tex.desc.Width), int(tex.desc.Height)
 	d := int(max(tex.desc.Depth, 1))
-	cx, cy, cz := int(coord.i[0]), int(coord.i[1]), int(coord.i[2])
-	if coord.typ.Scalar() == shaderir.Uint {
-		cx, cy, cz = int(coord.u[0]), int(coord.u[1]), int(coord.u[2])
-	}
-	ix := min(max(cx, 0), w-1)
-	iy := min(max(cy, 0), h-1)
+	ix := min(max(at[0], 0), w-1)
+	iy := min(max(at[1], 0), h-1)
 	iz := 0
 	if base.desc.Dimension == GPUDim3D {
-		iz = min(max(cz, 0), d-1)
+		iz = min(max(at[2], 0), d-1)
 	}
 	samples := max(tex.samples, 1)
-	samp := 0
-	if samples > 1 {
-		samp = int(extra.i[0])
-		if extra.typ.Scalar() == shaderir.Uint {
-			samp = int(extra.u[0])
-		}
-		samp = min(max(samp, 0), samples-1)
-	}
+	samp = min(max(samp, 0), samples-1)
 	if tex.depth != nil {
-		return irVal{typ: shaderir.Type{Main: shaderir.Float}, f: [16]float32{tex.depth[(iy*w+ix)*samples+samp]}}
+		return [4]float32{tex.depth[(iy*w+ix)*samples+samp]}
 	}
 	if tex.color == nil {
-		return irVal{typ: shaderir.Type{Main: shaderir.Vec4}, f: [16]float32{0, 0, 0, 1}}
+		return [4]float32{0, 0, 0, 1}
 	}
 	off := (((iz*h+iy)*w+ix)*samples + samp) * 4
-	return irVal{typ: shaderir.Type{Main: shaderir.Vec4}, f: [16]float32{
-		tex.color[off+0],
-		tex.color[off+1],
-		tex.color[off+2],
-		tex.color[off+3],
-	}}
+	return [4]float32(tex.color[off:])
 }
 
 func (vm *irVM) evalTextureDimensions(texIdx int, level irVal) irVal {
 	base := vm.lookupTexture(texIdx)
-	if base == nil {
-		return irVal{typ: shaderir.Type{Main: shaderir.UVec2}}
+	s := softTextureSize(base, int(irValFloat(level)))
+	v := irVal{typ: shaderir.Type{Main: shaderir.UVec2}, u: [4]uint32{s[0], s[1], s[2]}, f: [16]float32{float32(s[0]), float32(s[1]), float32(s[2])}}
+	if base != nil && base.desc.Dimension == GPUDim3D {
+		v.typ.Main = shaderir.UVec3
 	}
-	tex := base.level(0, min(uint32(max(int(irValFloat(level)), 0)), max(base.mips, 1)-1))
+	return v
+}
+
+// softTextureSize returns a level's width, height and, in a 3D texture, depth.
+func softTextureSize(base *softTexture, level int) [3]uint32 {
+	if base == nil {
+		return [3]uint32{}
+	}
+	tex := base.level(0, min(uint32(max(level, 0)), max(base.mips, 1)-1))
 	if tex == nil {
 		tex = base
 	}
+	size := [3]uint32{tex.desc.Width, tex.desc.Height}
 	if base.desc.Dimension == GPUDim3D {
-		td := max(tex.desc.Depth, 1)
-		return irVal{typ: shaderir.Type{Main: shaderir.UVec3}, u: [4]uint32{tex.desc.Width, tex.desc.Height, td}, f: [16]float32{float32(tex.desc.Width), float32(tex.desc.Height), float32(td)}}
+		size[2] = max(tex.desc.Depth, 1)
 	}
-	return irVal{typ: shaderir.Type{Main: shaderir.UVec2}, u: [4]uint32{tex.desc.Width, tex.desc.Height}, f: [16]float32{float32(tex.desc.Width), float32(tex.desc.Height)}}
+	return size
 }
 
 func (vm *irVM) evalTextureStore(texIdx int, coord, val irVal) {
-	tex := vm.lookupTexture(texIdx)
-	if tex == nil || tex.color == nil || vm.helper() {
+	if !vm.helper() {
+		storeSoftTexel(vm.lookupTexture(texIdx), texelCoord(coord), [4]float32(val.f[:4]))
+	}
+}
+
+// storeSoftTexel writes a texel of a storage texture's level, unless it lies outside.
+func storeSoftTexel(tex *softTexture, at [3]int, c [4]float32) {
+	if tex == nil || tex.color == nil {
 		return
 	}
 	w, h, d := int(tex.desc.Width), int(tex.desc.Height), 1
-	var ix, iy, iz int
-	if coord.typ.Scalar() == shaderir.Uint {
-		ix, iy, iz = int(coord.u[0]), int(coord.u[1]), int(coord.u[2])
-	} else {
-		ix, iy, iz = int(coord.i[0]), int(coord.i[1]), int(coord.i[2])
-	}
+	ix, iy, iz := at[0], at[1], at[2]
 	if tex.desc.Dimension == GPUDim3D {
 		d = int(max(tex.desc.Depth, 1))
 	} else {
@@ -6960,7 +7319,23 @@ func (vm *irVM) evalTextureStore(texIdx int, coord, val irVal) {
 	if ix < 0 || ix >= w || iy < 0 || iy >= h || iz < 0 || iz >= d {
 		return
 	}
-	tex.storeTexel((iz*h+iy)*w+ix, quantizeColorForFormat(tex.desc.Format, [4]float32{val.f[0], val.f[1], val.f[2], val.f[3]}))
+	tex.storeTexel((iz*h+iy)*w+ix, quantizeColorForFormat(tex.desc.Format, c))
+}
+
+func irValFloatAt(v irVal, idx int) float32 {
+	switch v.typ.Scalar() {
+	case shaderir.Bool:
+		if v.b {
+			return 1
+		}
+		return 0
+	case shaderir.Int:
+		return float32(v.i[idx])
+	case shaderir.Uint:
+		return float32(v.u[idx])
+	default:
+		return v.f[idx]
+	}
 }
 
 func packFloatVec(bt shaderir.BasicType, n int, args []irVal) irVal {
@@ -6969,8 +7344,9 @@ func packFloatVec(bt shaderir.BasicType, n int, args []irVal) irVal {
 		return out
 	}
 	if len(args) == 1 && args[0].typ.VectorElementCount() < 2 {
+		v := irValFloatAt(args[0], 0)
 		for i := range n {
-			out.f[i] = args[0].f[0]
+			out.f[i] = v
 		}
 		return out
 	}
@@ -6978,7 +7354,7 @@ func packFloatVec(bt shaderir.BasicType, n int, args []irVal) irVal {
 	for _, a := range args {
 		cnt := max(a.typ.VectorElementCount(), 1)
 		for i := 0; i < cnt && k < n; i++ {
-			out.f[k] = a.f[i]
+			out.f[k] = irValFloatAt(a, i)
 			k++
 		}
 	}
@@ -6987,6 +7363,11 @@ func packFloatVec(bt shaderir.BasicType, n int, args []irVal) irVal {
 
 func irValIntAt(v irVal, idx int) int32 {
 	switch v.typ.Scalar() {
+	case shaderir.Bool:
+		if v.b {
+			return 1
+		}
+		return 0
 	case shaderir.Int:
 		return v.i[idx]
 	case shaderir.Uint:
@@ -6998,6 +7379,11 @@ func irValIntAt(v irVal, idx int) int32 {
 
 func irValUintAt(v irVal, idx int) uint32 {
 	switch v.typ.Scalar() {
+	case shaderir.Bool:
+		if v.b {
+			return 1
+		}
+		return 0
 	case shaderir.Uint:
 		return v.u[idx]
 	case shaderir.Int:
@@ -7252,6 +7638,15 @@ func mapVec3(a, b, c irVal, fn func(float32, float32, float32) float32) irVal {
 			ci = 0
 		}
 		out.f[i] = fn(a.f[ai], b.f[bi], c.f[ci])
+	}
+	return out
+}
+
+func mapInt1(a irVal, fn func(int32) int32) irVal {
+	out := irVal{typ: a.typ}
+	for i := range max(a.typ.VectorElementCount(), 1) {
+		out.i[i] = fn(a.i[i])
+		out.f[i] = float32(out.i[i])
 	}
 	return out
 }

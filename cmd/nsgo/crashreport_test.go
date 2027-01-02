@@ -17,7 +17,7 @@ func TestCrashReportShowsTheCrashedThread(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	started := time.Now()
+	started := time.Now().Add(-time.Second) // Linux dates a file by its last clock tick, which can come before now
 	path := filepath.Join(dir, "Fixture-2026-12-28-100000.ips")
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)

@@ -14,7 +14,7 @@ Other sizes are constants: `ui.ButtonHeight` is a default button's 28 points wit
 
 ## Adapting
 
-What `ui.SetAdapt` turns on is listed in [themes](themes.md#adapting): with `Touch`, taller buttons, fields as tall as a default button, larger OTP cells and form rows and a `NumberInput`'s minus and plus, where `ui.Touch` (`Env.Pointer() == core.PointerCoarse`) is true under `TouchAuto`; with `Compact`, dialogs, menus and dropdowns as sheets and a `CommandDialog` of no fixed width, in windows narrower than 600 points under `CompactAuto`; with `System`, the platform's `Switch`, on macOS and iOS (`Env.OS`) under `SystemAuto`. `ui.MenuItem` rows follow the presentation (`base.OnSheet`): 26 points in a popup and 44 across a sheet, which also hides `Shortcut`.
+What `ui.SetAdapt` turns on is listed in [themes](themes.md#adapting): with `Touch`, taller buttons, fields as tall as a default button, larger OTP cells and form rows and a `NumberInput`'s minus and plus, where `ui.Touch` (`Env.Pointer() == core.PointerCoarse`) is true under `TouchAuto`; with `Compact`, dialogs, menus and dropdowns as sheets and a `CommandDialog` of no fixed width, in windows narrower than 600 points under `CompactAuto`; with `System`, the platform's `Switch`, on macOS and iOS (`Env.OS`) under `SystemAuto`, and on iOS its buttons, menus, segmented control, progress bar and form measures. `ui.MenuItem` rows follow the presentation (`base.OnSheet`): 26 points in a popup and 44 across a sheet, which also hides `Shortcut`.
 
 ## Presentation
 

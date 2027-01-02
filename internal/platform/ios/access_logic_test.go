@@ -81,7 +81,7 @@ func TestCanvasNodeSpokenValue(t *testing.T) {
 	}{
 		{"range percentage", driver.CanvasNode{Role: driver.RoleAdjustable, Min: 0, Max: 200, Value: 50}, "25%"},
 		{"value text overrides percentage", driver.CanvasNode{Role: driver.RoleAdjustable, Min: 0, Max: 100, Value: 50, ValueText: "Half"}, "Half"},
-		{"mixed checkbox", driver.CanvasNode{Role: driver.RoleCheckbox, Checked: driver.CheckedMixed}, "mixed"},
+		{"mixed checkbox", driver.CanvasNode{Role: driver.RoleCheckbox, Checked: driver.CheckedMixed}, "partially checked"},
 		{"checked switch", driver.CanvasNode{Role: driver.RoleSwitch, Checked: driver.CheckedTrue}, "1"},
 		{"collapsed disclosure", driver.CanvasNode{Role: driver.RoleButton, Expanded: driver.ExpandedFalse}, "collapsed"},
 		{"expanded disclosure", driver.CanvasNode{Role: driver.RoleButton, Expanded: driver.ExpandedTrue}, "expanded"},
@@ -114,7 +114,7 @@ func TestActiveDescendantAnnouncement(t *testing.T) {
 	}
 }
 
-func TestSpokenCurrentStates(t *testing.T) {
+func TestSpokenStates(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		lang  string
@@ -132,6 +132,10 @@ func TestSpokenCurrentStates(t *testing.T) {
 		{"zh-Hans page", "zh-Hans", driver.ViewProps{Role: driver.RoleLink, Current: driver.AccessibilityCurrentPage}, "当前页面"},
 		{"zh-Hant step", "zh-TW", driver.ViewProps{Role: driver.RoleButton, Current: driver.AccessibilityCurrentStep}, "目前步驟"},
 		{"ja date", "ja", driver.ViewProps{Role: driver.RoleButton, Current: driver.AccessibilityCurrentDate}, "現在の日付"},
+		{"zh-Hans collapsed invalid", "zh-Hans", driver.ViewProps{Role: driver.RoleButton, Expandable: true, Invalid: true}, "已收起，数据无效"},
+		{"zh-Hans tree item", "zh-Hans", driver.ViewProps{Role: driver.RoleTreeItem, Level: 2, Expandable: true, Expanded: true}, "第 2 级，已展开"},
+		{"zh-Hant mixed", "zh-TW", driver.ViewProps{Role: driver.RoleCheckbox, Indeterminate: true}, "部分勾選"},
+		{"ja expanded", "ja", driver.ViewProps{Role: driver.RoleButton, Expandable: true, Expanded: true}, "展開済み"},
 	} {
 		if got := spokenValueIn(&tc.props, tc.lang); got != tc.want {
 			t.Errorf("%s: spokenValueIn(%q) = %q, want %q", tc.name, tc.lang, got, tc.want)

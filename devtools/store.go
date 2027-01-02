@@ -126,9 +126,11 @@ type panelStore struct {
 	nextToken     uint64
 	nextLogID     uint64
 	logs          []logEntry
+	logHead       int
 	errorCount    int
 	nextCommitID  uint64
 	commits       []commitEntry
+	commitHead    int
 	nextMessageID uint64
 	messages      []messageEntry
 
@@ -447,7 +449,10 @@ func pushMessageImpl(msg Message) {
 		msg: msg,
 	})
 	if len(store.messages) > maxBufferedMessages {
-		store.messages = slices.Clone(store.messages[len(store.messages)-maxBufferedMessages:])
+		excess := len(store.messages) - maxBufferedMessages
+		copy(store.messages, store.messages[excess:])
+		clear(store.messages[maxBufferedMessages:])
+		store.messages = store.messages[:maxBufferedMessages]
 	}
 	store.mu.Unlock()
 	store.broadcast()
@@ -518,7 +523,9 @@ func logImpl(level LogLevel, message string) {
 func clearLogsImpl() {
 	store.mu.Lock()
 	hadErrors := store.errorCount > 0
-	store.logs = nil
+	clear(store.logs)
+	store.logs = store.logs[:0]
+	store.logHead = 0
 	store.errorCount = 0
 	store.mu.Unlock()
 	store.broadcastLogs()
@@ -536,19 +543,23 @@ func (s *panelStore) appendLog(level LogLevel, message string) {
 		level:   level,
 		message: message,
 	}
-	s.logs = append(s.logs, entry)
-	if len(s.logs) > maxBufferedLogs {
-		s.logs = slices.Clone(s.logs[len(s.logs)-maxBufferedLogs:])
-	}
 	prevErr := s.errorCount
-	errCount := 0
-	for _, l := range s.logs {
-		if l.level == LogError {
-			errCount++
+	if len(s.logs) < maxBufferedLogs {
+		s.logs = append(s.logs, entry)
+	} else {
+		if s.logs[s.logHead].level == LogError {
+			s.errorCount--
+		}
+		s.logs[s.logHead] = entry
+		s.logHead++
+		if s.logHead == maxBufferedLogs {
+			s.logHead = 0
 		}
 	}
-	s.errorCount = errCount
-	errChanged := errCount != prevErr
+	if level == LogError {
+		s.errorCount++
+	}
+	errChanged := s.errorCount != prevErr
 	s.mu.Unlock()
 	s.broadcastLogs()
 	if errChanged {
@@ -572,9 +583,14 @@ func (s *panelStore) appendCommit(rec idev.CommitRecord) {
 		causes:  rec.Causes,
 		at:      rec.At,
 	}
-	s.commits = append(s.commits, entry)
-	if len(s.commits) > maxBufferedCommits {
-		s.commits = slices.Clone(s.commits[len(s.commits)-maxBufferedCommits:])
+	if len(s.commits) < maxBufferedCommits {
+		s.commits = append(s.commits, entry)
+	} else {
+		s.commits[s.commitHead] = entry
+		s.commitHead++
+		if s.commitHead == maxBufferedCommits {
+			s.commitHead = 0
+		}
 	}
 	open := s.open
 	s.mu.Unlock()
@@ -585,7 +601,9 @@ func (s *panelStore) appendCommit(rec idev.CommitRecord) {
 
 func (s *panelStore) clearCommits() {
 	s.mu.Lock()
-	s.commits = nil
+	clear(s.commits)
+	s.commits = s.commits[:0]
+	s.commitHead = 0
 	s.mu.Unlock()
 	s.broadcastCommits()
 }
@@ -756,12 +774,27 @@ func (s *panelStore) subscribe(surf idev.Surface, onMain, onLogs, onCommits func
 	}
 }
 
-func (s *panelStore) broadcast() {
-	s.mu.Lock()
-	list := make([]*panelListener, 0, len(s.listeners))
+func (s *panelStore) snapshotListeners(buf *[4]*panelListener) []*panelListener {
+	n := len(s.listeners)
+	if n == 0 {
+		return nil
+	}
+	var list []*panelListener
+	if n <= len(buf) {
+		list = buf[:0]
+	} else {
+		list = make([]*panelListener, 0, n)
+	}
 	for l := range s.listeners {
 		list = append(list, l)
 	}
+	return list
+}
+
+func (s *panelStore) broadcast() {
+	var buf [4]*panelListener
+	s.mu.Lock()
+	list := s.snapshotListeners(&buf)
 	s.mu.Unlock()
 	for _, l := range list {
 		l.notifyMain()
@@ -769,11 +802,9 @@ func (s *panelStore) broadcast() {
 }
 
 func (s *panelStore) broadcastLogs() {
+	var buf [4]*panelListener
 	s.mu.Lock()
-	list := make([]*panelListener, 0, len(s.listeners))
-	for l := range s.listeners {
-		list = append(list, l)
-	}
+	list := s.snapshotListeners(&buf)
 	s.mu.Unlock()
 	for _, l := range list {
 		l.notifyLogs()
@@ -781,11 +812,9 @@ func (s *panelStore) broadcastLogs() {
 }
 
 func (s *panelStore) broadcastCommits() {
+	var buf [4]*panelListener
 	s.mu.Lock()
-	list := make([]*panelListener, 0, len(s.listeners))
-	for l := range s.listeners {
-		list = append(list, l)
-	}
+	list := s.snapshotListeners(&buf)
 	s.mu.Unlock()
 	for _, l := range list {
 		l.notifyCommits()
@@ -795,13 +824,35 @@ func (s *panelStore) broadcastCommits() {
 func (s *panelStore) logsSnapshot() []logEntry {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return slices.Clone(s.logs)
+	n := len(s.logs)
+	if n == 0 {
+		return nil
+	}
+	out := make([]logEntry, n)
+	if s.logHead == 0 {
+		copy(out, s.logs)
+	} else {
+		tail := copy(out, s.logs[s.logHead:])
+		copy(out[tail:], s.logs[:s.logHead])
+	}
+	return out
 }
 
 func (s *panelStore) commitsSnapshot() []commitEntry {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return slices.Clone(s.commits)
+	n := len(s.commits)
+	if n == 0 {
+		return nil
+	}
+	out := make([]commitEntry, n)
+	if s.commitHead == 0 {
+		copy(out, s.commits)
+	} else {
+		tail := copy(out, s.commits[s.commitHead:])
+		copy(out[tail:], s.commits[:s.commitHead])
+	}
+	return out
 }
 
 type storeSnapshot struct {

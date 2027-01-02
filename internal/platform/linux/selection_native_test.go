@@ -199,6 +199,37 @@ func TestBlendModeMixesWithItsParent(t *testing.T) {
 	})
 }
 
+// TestBlendModeOverNothing draws blending views in parents that draw nothing themselves: an empty one, on which GTK used to abort, and a cyan one, clipped and not, which keeps its color.
+func TestBlendModeOverNothing(t *testing.T) {
+	if testing.Short() {
+		t.Skip("opens a window")
+	}
+	title := "nsgo-blend-nothing"
+	blending := func(paint, clip core.Style) core.Node {
+		size := core.Style{Width: driver.Pt(50), Height: driver.Pt(50)}
+		return core.View{Style: size.Merge(clip), Children: []core.Node{
+			core.View{Style: size.Merge(core.Style{BlendMode: core.BlendMultiply}).Merge(paint)},
+		}}
+	}
+	cyan, clipped := core.Style{Background: driver.RGB(0x00ffff)}, core.Style{Overflow: core.Hidden, CornerRadius: 4}
+	app := func(cx *core.Scope) core.Node {
+		cx.SetTitle(title + "|ready")
+		return core.View{Style: core.Style{Width: driver.Pt(200), Height: driver.Pt(100), Direction: core.Row}, Children: []core.Node{
+			blending(core.Style{}, core.Style{}), blending(core.Style{}, clipped), blending(cyan, core.Style{}), blending(cyan, clipped),
+		}}
+	}
+	w := startTestWindow(t, app, Options{Title: title, Width: 200, Height: 100})
+	waitForTitle(t, w, title+"|ready")
+	waitPixels(t, w, "cyan under both painted views", func(p pixels) bool {
+		for _, x := range []int{125, 175} {
+			if c := p.at(x, 25); c[0] < 225 || c[1] < 225 || c[2] > 30 { // BGRA
+				return false
+			}
+		}
+		return true
+	})
+}
+
 // TestTouchDragsScrollAndPullsToRefresh drags a scroll view with a finger,
 // which glides once let go, then pulls it past its top, which refreshes
 // and keeps room above the content until the app is done; a value bound

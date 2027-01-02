@@ -111,7 +111,11 @@ func (s *surface) pageText(measures []driver.TextMeasureRequest, layouts []drive
 				arenaOff += 16
 				binary.BigEndian.PutUint32(body[0:4], id)
 				binary.BigEndian.PutUint32(body[4:8], l.id)
-				binary.BigEndian.PutUint32(body[8:12], math.Float32bits(float32(layouts[i].Size.Width)))
+				layoutExtent := layouts[i].Size.Width
+				if p.text.Style.WritingMode.IsVertical() {
+					layoutExtent = layouts[i].Size.Height
+				}
+				binary.BigEndian.PutUint32(body[8:12], math.Float32bits(float32(layoutExtent)))
 				binary.BigEndian.PutUint32(body[12:16], p.owner)
 				ops = append(ops, textBatchOp{kind: textLayoutOp, body: body})
 			}

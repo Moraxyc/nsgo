@@ -5,11 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"math"
-	"slices"
-	"strconv"
 	"strings"
-	"unicode/utf8"
 )
 
 // NodeJSON is a node in ProseMirror's JSON shape, which Tiptap's documents
@@ -197,224 +193,77 @@ func DocFromJSONString(s *Schema, text string) (*Node, error) {
 	return doc, doc.Check()
 }
 
+type jsonMark struct {
+	Attrs Attrs  `json:"attrs,omitempty"`
+	Type  string `json:"type"`
+}
+
+type jsonNode struct {
+	Attrs   Attrs      `json:"attrs,omitempty"`
+	Content []jsonNode `json:"content,omitempty"`
+	Marks   []jsonMark `json:"marks,omitempty"`
+	Text    string     `json:"text,omitempty"`
+	Type    string     `json:"type"`
+}
+
 // DocJSONString writes a document as JSON.
 func DocJSONString(n *Node) string {
-	est := 64
-	if n.Content != nil {
-		est = max(est, n.Content.Size*2+64)
+	nodesCount, marksCount := countJSONItems(n)
+	nodeArena := make([]jsonNode, 0, nodesCount)
+	var markArena []jsonMark
+	if marksCount > 0 {
+		markArena = make([]jsonMark, 0, marksCount)
 	}
-	buf, err := appendNodeJSON(make([]byte, 0, est), n)
+	root := buildJSONNode(n, &nodeArena, &markArena)
+	buf, err := json.Marshal(&root)
 	if err != nil {
 		return ""
 	}
 	return string(buf)
 }
 
-// appendNodeJSON writes n in the exact same key order and escaping as
-// json.Marshal(NodeJSON(n)) without allocating intermediate maps or slices.
-func appendNodeJSON(dst []byte, n *Node) ([]byte, error) {
-	dst = append(dst, '{')
-	wrote := false
+func countJSONItems(n *Node) (nodes, marks int) {
+	marks = len(n.Marks)
+	if n.Content != nil && n.Content.Size > 0 {
+		nodes = len(n.Content.Content)
+		for _, c := range n.Content.Content {
+			cn, cm := countJSONItems(c)
+			nodes += cn
+			marks += cm
+		}
+	}
+	return nodes, marks
+}
+
+func buildJSONNode(n *Node, nodeArena *[]jsonNode, markArena *[]jsonMark) jsonNode {
+	out := jsonNode{Type: n.Type.Name}
 	if len(n.Attrs) > 0 {
-		dst = append(dst, `"attrs":`...)
-		var err error
-		dst, err = appendAttrsJSON(dst, n.Attrs)
-		if err != nil {
-			return nil, err
-		}
-		wrote = true
-	}
-	if n.Content.Size > 0 {
-		if wrote {
-			dst = append(dst, ',')
-		}
-		dst = append(dst, `"content":[`...)
-		for i, c := range n.Content.Content {
-			if i > 0 {
-				dst = append(dst, ',')
-			}
-			var err error
-			dst, err = appendNodeJSON(dst, c)
-			if err != nil {
-				return nil, err
-			}
-		}
-		dst = append(dst, ']')
-		wrote = true
-	}
-	if len(n.Marks) > 0 {
-		if wrote {
-			dst = append(dst, ',')
-		}
-		dst = append(dst, `"marks":[`...)
-		for i, m := range n.Marks {
-			if i > 0 {
-				dst = append(dst, ',')
-			}
-			dst = append(dst, '{')
-			if len(m.Attrs) > 0 {
-				dst = append(dst, `"attrs":`...)
-				var err error
-				dst, err = appendAttrsJSON(dst, m.Attrs)
-				if err != nil {
-					return nil, err
-				}
-				dst = append(dst, ',')
-			}
-			dst = append(dst, `"type":`...)
-			dst = appendJSONString(dst, m.Type.Name)
-			dst = append(dst, '}')
-		}
-		dst = append(dst, ']')
-		wrote = true
+		out.Attrs = n.Attrs
 	}
 	if n.IsText() {
-		if wrote {
-			dst = append(dst, ',')
-		}
-		dst = append(dst, `"text":`...)
-		dst = appendJSONString(dst, n.Text)
-		wrote = true
+		out.Text = n.Text
 	}
-	if wrote {
-		dst = append(dst, ',')
-	}
-	dst = append(dst, `"type":`...)
-	dst = appendJSONString(dst, n.Type.Name)
-	dst = append(dst, '}')
-	return dst, nil
-}
-
-func appendAttrsJSON(dst []byte, attrs Attrs) ([]byte, error) {
-	dst = append(dst, '{')
-	if len(attrs) == 1 {
-		for k, v := range attrs {
-			dst = appendJSONString(dst, k)
-			dst = append(dst, ':')
-			var err error
-			dst, err = appendJSONValue(dst, v)
-			if err != nil {
-				return nil, err
+	if len(n.Marks) > 0 {
+		start := len(*markArena)
+		for _, m := range n.Marks {
+			jm := jsonMark{Type: m.Type.Name}
+			if len(m.Attrs) > 0 {
+				jm.Attrs = m.Attrs
 			}
+			*markArena = append(*markArena, jm)
 		}
-		return append(dst, '}'), nil
+		out.Marks = (*markArena)[start:len(*markArena):len(*markArena)]
 	}
-	var keysBuf [8]string
-	keys := keysBuf[:0]
-	if len(attrs) > len(keysBuf) {
-		keys = make([]string, 0, len(attrs))
+	if n.Content != nil && n.Content.Size > 0 {
+		kids := n.Content.Content
+		start := len(*nodeArena)
+		*nodeArena = (*nodeArena)[:start+len(kids)]
+		for i, c := range kids {
+			(*nodeArena)[start+i] = buildJSONNode(c, nodeArena, markArena)
+		}
+		out.Content = (*nodeArena)[start : start+len(kids) : start+len(kids)]
 	}
-	for k := range attrs {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	for i, k := range keys {
-		if i > 0 {
-			dst = append(dst, ',')
-		}
-		dst = appendJSONString(dst, k)
-		dst = append(dst, ':')
-		var err error
-		dst, err = appendJSONValue(dst, attrs[k])
-		if err != nil {
-			return nil, err
-		}
-	}
-	return append(dst, '}'), nil
-}
-
-func appendJSONValue(dst []byte, v any) ([]byte, error) {
-	switch val := v.(type) {
-	case nil:
-		return append(dst, "null"...), nil
-	case string:
-		return appendJSONString(dst, val), nil
-	case bool:
-		return strconv.AppendBool(dst, val), nil
-	case float64:
-		// Let json.Marshal handle NaN/Inf error semantics and exact formatting.
-		if val == float64(int64(val)) && val >= -1e15 && val <= 1e15 {
-			if val == 0 {
-				if math.Signbit(val) {
-					return append(dst, '-', '0'), nil
-				}
-				return append(dst, '0'), nil
-			}
-			return strconv.AppendInt(dst, int64(val), 10), nil
-		}
-		b, err := json.Marshal(val)
-		if err != nil {
-			return nil, err
-		}
-		return append(dst, b...), nil
-	default:
-		b, err := json.Marshal(val)
-		if err != nil {
-			return nil, err
-		}
-		return append(dst, b...), nil
-	}
-}
-
-const hexDigits = "0123456789abcdef"
-
-// appendJSONString matches encoding/json string escaping (including HTML-safe
-// escaping of '<', '>', '&', U+2028, U+2029, and invalid UTF-8).
-func appendJSONString(dst []byte, s string) []byte {
-	dst = append(dst, '"')
-	start := 0
-	for i := 0; i < len(s); {
-		b := s[i]
-		if b < utf8.RuneSelf {
-			if b >= 0x20 && b != '"' && b != '\\' && b != '<' && b != '>' && b != '&' {
-				i++
-				continue
-			}
-			if start < i {
-				dst = append(dst, s[start:i]...)
-			}
-			switch b {
-			case '"', '\\':
-				dst = append(dst, '\\', b)
-			case '\n':
-				dst = append(dst, '\\', 'n')
-			case '\r':
-				dst = append(dst, '\\', 'r')
-			case '\t':
-				dst = append(dst, '\\', 't')
-			default:
-				dst = append(dst, '\\', 'u', '0', '0', hexDigits[b>>4], hexDigits[b&0xf])
-			}
-			i++
-			start = i
-			continue
-		}
-		c, size := utf8.DecodeRuneInString(s[i:])
-		if c == utf8.RuneError && size == 1 {
-			if start < i {
-				dst = append(dst, s[start:i]...)
-			}
-			dst = append(dst, "\xef\xbf\xbd"...)
-			i += size
-			start = i
-			continue
-		}
-		if c == '\u2028' || c == '\u2029' {
-			if start < i {
-				dst = append(dst, s[start:i]...)
-			}
-			dst = append(dst, `\u202`...)
-			dst = append(dst, hexDigits[c&0xf])
-			i += size
-			start = i
-			continue
-		}
-		i += size
-	}
-	if start < len(s) {
-		dst = append(dst, s[start:]...)
-	}
-	return append(dst, '"')
+	return out
 }
 
 // PlainText is a document's text, a blank line between its blocks, a table's

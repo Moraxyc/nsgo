@@ -2,6 +2,7 @@ package nsgotest
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"time"
 
@@ -21,21 +22,36 @@ type backgroundRefresh struct {
 
 func (b *backgroundRefresh) connect(a *App) {
 	a.t.Helper()
-	host := &driver.BackgroundRefreshHost{
-		Schedule: func(every time.Duration) error {
-			b.mu.Lock()
-			b.every = every
-			b.mu.Unlock()
-			return nil
-		},
-		Cancel: func() error {
-			b.mu.Lock()
-			b.every = 0
-			b.mu.Unlock()
-			return nil
-		},
+	host := a.backgroundRunHost()
+	host.Schedule = func(every time.Duration) error {
+		b.mu.Lock()
+		b.every = every
+		b.mu.Unlock()
+		return nil
+	}
+	host.Cancel = func() error {
+		b.mu.Lock()
+		b.every = 0
+		b.mu.Unlock()
+		return nil
+	}
+	disconnect, ok := driver.ConnectBackgroundRefreshTest(host)
+	if !ok {
+		a.t.Fatal("nsgotest: another app owns background refresh; run background refresh tests one at a time")
+		return
+	}
+	atCleanup(a.t, disconnect)
+}
+
+// backgroundRunHost is what a run without a view reaches the model through.
+func (a *App) backgroundRunHost() *driver.BackgroundRefreshHost {
+	return &driver.BackgroundRefreshHost{
 		Notify: func(_ context.Context, n driver.Notification) (bool, error) {
 			return a.notifyInBackground(n), nil
+		},
+		CloseNotification: func(id string) error {
+			a.closeNotification(id)
+			return nil
 		},
 		DataDir: func() string {
 			if a.target != nil {
@@ -53,12 +69,7 @@ func (b *backgroundRefresh) connect(a *App) {
 		},
 		Secrets: a.Secrets,
 	}
-	disconnect, ok := driver.ConnectBackgroundRefreshTest(host)
-	if !ok {
-		a.t.Fatal("nsgotest: another app owns background refresh; run background refresh tests one at a time")
-		return
-	}
-	atCleanup(a.t, disconnect)
+
 }
 
 // BackgroundRefreshInterval is the interval the app last asked background refreshes for with core.ScheduleBackgroundRefresh, MinBackgroundRefreshInterval at least, and 0 before it asked and after core.CancelBackgroundRefresh. It needs the BackgroundRefresh option.
@@ -185,4 +196,15 @@ func (a *App) RunBackgroundProcessing(ctx context.Context) error {
 	}
 	a.Settle()
 	return err
+}
+
+// closeNotification removes the notification called id, shown or scheduled, and every one for "".
+func (a *App) closeNotification(id string) {
+	if id == "" {
+		a.Notifications, a.PendingNotifications = nil, nil
+		return
+	}
+	called := func(n core.Notification) bool { return n.ID == id }
+	a.Notifications = slices.DeleteFunc(a.Notifications, called)
+	a.PendingNotifications = slices.DeleteFunc(a.PendingNotifications, called)
 }

@@ -19,8 +19,9 @@ Mettez la marge intérieure sur le contenu, pas autour de la vue défilante, pou
 
 - `Behavior` règle la pagination, l'accrochage, le rebond et quand le clavier se cache.
 - `OnRefresh` et `Refreshing` ajoutent le tirer pour actualiser.
+- `OnLoadMore` s'exécute près de la fin, pour charger la page suivante, mais pas tant que `LoadingMore` renvoie true.
 - `MinZoomScale` et `MaxZoomScale` permettent le zoom par pincement.
-- `OnScroll` rapporte le décalage ; `Ref` fait défiler depuis le code avec `ScrollTo`, `ScrollToEnd` et `ScrollBy`.
+- `OnScroll` rapporte le décalage ; `Ref` fait défiler depuis le code avec `ScrollTo`, `ScrollToEnd` et `ScrollBy`, et jusqu'à la ligne d'un `core.Each` avec `RevealKey`.
 
 ```go
 page := core.Scroll{
@@ -64,6 +65,10 @@ Les lignes sont recyclées : lisez `r.Index()` dans des fonctions comme `Content
 core.List{Ref: list, Count: count, EstimatedSize: 64, Row: row, OnLoadMore: loadMore,
 	StickyHeaderIndices: headers(cx), Footer: core.View{Style: core.Style{Height: core.Pt(24)}}}
 ```
+
+## Listes groupées
+
+`ui.FormList` affiche des lignes sur des cartes, en sections titrées, comme des réglages ou des éléments par jour, et sur iOS comme le tableau du système lui-même quand `ui.Adapt.System` est activé : [une page de lignes](forms.md#une-page-de-lignes).
 
 ## Tableaux
 

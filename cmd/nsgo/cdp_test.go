@@ -169,6 +169,7 @@ func TestWebGPUAdapterIsAskedFor(t *testing.T) {
 	if testing.Short() {
 		t.Skip("lists dependencies and starts a browser")
 	}
+	keyOnNSGo(t, "js/wasm", "internal/platform/web", "internal/testhost/testdata/press")
 	for dir, want := range map[string]bool{"../../internal/platform/web": true, "../../internal/testhost/testdata/press": false} {
 		p, err := loadForTest(dir, nil)
 		if err != nil {

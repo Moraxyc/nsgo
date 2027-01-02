@@ -22,17 +22,17 @@ func TestLinkMarkShowsWhereItGoes(t *testing.T) {
 	}, desktop())
 	app.Settle()
 	start := 1 + unitLen("before ")
-	app.HoverAt("id:rich-editor-content", glyphPoint(t, s, start+2, start+3, 0.5))
+	app.HoverAt("id:rich-editor-content", glyphPoint(t, app, s, start+2, start+3, 0.5))
 	app.Advance(600 * time.Millisecond)
 	if got := app.Find("id:hint").Text; got != "https://middle.test|/a/b" {
 		t.Fatalf("hint %q", got)
 	}
-	app.HoverAt("id:rich-editor-content", glyphPoint(t, s, 2, 3, 0.5)) // "before"
+	app.HoverAt("id:rich-editor-content", glyphPoint(t, app, s, 2, 3, 0.5)) // "before"
 	app.Advance(600 * time.Millisecond)
 	if app.Exists("id:hint") {
 		t.Fatal("the hint shows off the link")
 	}
 	// A plain click still places the caret rather than opening the link.
-	pressLink(t, app, glyphPoint(t, s, start+2, start+3, 0.5), core.Modifiers{})
+	pressLink(t, app, glyphPoint(t, app, s, start+2, start+3, 0.5), core.Modifiers{})
 	expectOpened(t, "a plain click in an editable document", opened)
 }

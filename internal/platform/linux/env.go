@@ -13,6 +13,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
 	"github.com/nsgo-dev/nsgo/internal/platform/speechd"
+	"github.com/nsgo-dev/nsgo/internal/syslocale"
 )
 
 // speakAvailable is Environment.Speak, read once: speech-dispatcher listens or is installed.
@@ -146,7 +147,7 @@ func (w *window) buildEnvironment(lazy bool) driver.Environment {
 	if dpi > 0 {
 		fontScale = float32(float64(dpi) / float64(96*xftDPIUnit))
 	}
-	locale := sessionLocale()
+	locale := syslocale.System()
 	probed := driver.EnvLazy(linuxProbed.Load())
 	var lazyMask driver.EnvLazy
 
@@ -349,6 +350,7 @@ func (w *window) buildEnvironment(lazy bool) driver.Environment {
 		// Frontmost app tracking requires EWMH _NET_ACTIVE_WINDOW on native X11 or zwlr_foreign_toplevel_manager_v1 v2+ on Wayland.
 		CanReadFrontmostApp: followed,
 		CanReadIdleTime:     canReadIdleTime(),
+		CanWatchIdle:        canWatchIdle(),
 		CanWatchPointer:     canWatchPointer(),
 		CanStartDrag:        w.surface != 0,
 		CustomCursor:        true,
@@ -774,7 +776,7 @@ func activityCallback(object, pspec, data uintptr) {
 			if !rootActive {
 				w.releaseKeys()
 				w.aux.Cancel()
-				if !hasActiveValueDrag() {
+				if !w.draggingOut() {
 					w.releaseMouseButtons()
 					w.cancelPan()
 				}
@@ -786,16 +788,22 @@ func activityCallback(object, pspec, data uintptr) {
 				w.selectingActive = true
 			}
 			if w.kind == driver.SurfacePanel && w.hideOnBlur && w.visible && w.focused && !active {
-				w.visible = false
-				gtkWidgetSetVisible(w.win, 0)
-				if w.engine != nil {
-					w.engine.Dispatch(driver.Event{Kind: driver.EventWindowHidden})
-				}
+				w.hideBlurredPanel()
 			}
 			w.updateEnvironment()
 		}
 		return true
 	})
+}
+
+// hideBlurredPanel hides a HideOnBlur panel that lost the focus and tells the app.
+func (w *window) hideBlurredPanel() {
+	w.cancelPanelFrame()
+	w.visible = false
+	gtkWidgetSetVisible(w.win, 0)
+	if w.engine != nil {
+		w.engine.Dispatch(driver.Event{Kind: driver.EventWindowHidden})
+	}
 }
 
 // updateEnvironment reads the environment again and reports it when it
@@ -812,14 +820,31 @@ func (w *window) updateEnvironment() {
 	}
 	redock := w.dock.Edge != driver.WindowPlaceDefault && w.visible && !slices.Equal(env.Displays, w.env.Displays)
 	selectionLookChanged := env.AccentColor != w.env.AccentColor || env.Dark != w.env.Dark
+	darkChanged := env.Dark != w.env.Dark
+	pixelRatioChanged := env.PixelRatio != w.env.PixelRatio
+	lifecycleChanged := env.Lifecycle != w.env.Lifecycle
 	wasReduced := w.motionReduced()
 	w.env = env
+	if lifecycleChanged {
+		w.followCursorPlay()
+	}
+	if pixelRatioChanged {
+		w.invalidateBlurCacheForScale()
+	}
+	if darkChanged {
+		for _, v := range w.views {
+			if v != nil && !v.deleted && v.kind == driver.KindScroll && v.barAlpha > 0 {
+				w.changed(v)
+			}
+		}
+	}
 	if w.motionReduced() != wasReduced {
 		w.reviseKeyframes()
 	}
 	if selectionLookChanged {
 		for _, v := range w.selected {
 			if !v.deleted && v.widget != 0 {
+				w.invalidateBlurCache(v)
 				gtkWidgetQueueDraw(v.widget)
 			}
 		}
@@ -929,6 +954,7 @@ func windowStateCallback(window, pspec, data uintptr) {
 		w.chrome.fullScreenRequest = nil
 		w.syncMenuBar()
 	}
+	w.placePending()
 	if w.win != 0 && gtkWidgetGetVisible(w.win) == 0 {
 		if w.visible && w.parentVisible() {
 			w.visible = false
@@ -945,23 +971,6 @@ func windowStateCallback(window, pspec, data uintptr) {
 	}
 	w.updateEnvironment()
 	w.updatePointerCursor()
-}
-
-// sessionLocale returns the user's locale as a BCP 47 tag, such as
-// "en-US".
-func sessionLocale() string {
-	locale := ""
-	for _, key := range []string{"LC_ALL", "LC_MESSAGES", "LANG"} {
-		if v := os.Getenv(key); v != "" {
-			locale = v
-			break
-		}
-	}
-	// Drop the encoding and modifier: "de_DE.UTF-8@euro" is "de-DE".
-	if i := strings.IndexAny(locale, ".@"); i >= 0 {
-		locale = locale[:i]
-	}
-	return strings.ReplaceAll(locale, "_", "-")
 }
 
 // localeSettings reads the LC_TIME region and short date, LC_MEASUREMENT system and GNOME clock preferences.

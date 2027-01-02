@@ -131,7 +131,7 @@ func (b TabBar) native(cx *Scope) Node {
 		}
 		return b.Items
 	}
-	return Native{Component: driver.TabBarComponent, Style: b.Style, TestID: b.TestID,
+	return Native{Component: driver.TabBarComponent, Style: b.Style, TestID: b.TestID, chosen: "selectedIndex",
 		PropsFunc: func() map[string]any {
 			tabs := items()
 			list := make([]any, 0, len(tabs))

@@ -113,6 +113,7 @@ func TestWebPageServer(t *testing.T) {
 	if _, err := findBrowser(); err != nil {
 		t.Skip(err)
 	}
+	keyOnNSGo(t, "js/wasm", "internal/testhost/testdata/pageserver")
 	p, err := loadForTest(filepath.Join("..", "..", "internal", "testhost", "testdata", "pageserver"), nil)
 	if err != nil {
 		t.Fatal(err)

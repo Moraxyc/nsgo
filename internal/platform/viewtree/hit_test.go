@@ -232,3 +232,38 @@ func TestScrollsAtFollowsScrollTarget(t *testing.T) {
 		t.Fatalf("ScrollsAt with cycle = %v, want [outer]", got)
 	}
 }
+
+func buildBenchTree(depth, breadth int) *testNode {
+	n := &testNode{}
+	if depth == 0 {
+		return n
+	}
+	n.children = make([]*testNode, breadth)
+	for i := range breadth {
+		n.children[i] = buildBenchTree(depth-1, breadth)
+	}
+	return n
+}
+
+func BenchmarkViewAt(b *testing.B) {
+	root := buildBenchTree(6, 4)
+	p := driver.Point{X: 10, Y: 10}
+	always := func(*testNode) bool { return true }
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = ViewAt(root, p, always)
+	}
+}
+
+func BenchmarkScrollsAt(b *testing.B) {
+	root := buildBenchTree(6, 4)
+	p := driver.Point{X: 10, Y: 10}
+	isScroll := func(n *testNode) bool { return len(n.children) > 0 }
+	noTarget := func(*testNode) (*testNode, bool) { return nil, false }
+	noParent := func(*testNode) (*testNode, bool) { return nil, false }
+	buf := make([]*testNode, 0, 8)
+	b.ReportAllocs()
+	for b.Loop() {
+		buf = ScrollsAt(root, p, isScroll, noTarget, noParent, buf[:0])
+	}
+}

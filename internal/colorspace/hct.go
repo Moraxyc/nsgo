@@ -30,10 +30,11 @@ func (c HCT) RGB() RGB {
 		hue += 360
 	}
 	radians := hue * math.Pi / 180
+	hSin, hCos := math.Sincos(radians)
 	y := YFromLstar(c.T)
-	lin, ok := findByJ(radians, c.C, y)
+	lin, ok := findByJ(radians, hSin, hCos, c.C, y)
 	if !ok {
-		lin = bisectToLimit(y, radians)
+		lin = bisectToLimit(y, [2]float64{hCos, hSin})
 	}
 	return RGB{Delinearize(lin[0] / 100), Delinearize(lin[1] / 100), Delinearize(lin[2] / 100)}.Clamped()
 }
@@ -41,14 +42,13 @@ func (c HCT) RGB() RGB {
 // findByJ finds the linear sRGB, from 0 to 100, of a hue, chroma and
 // luminance by Newton's method on CAM16's J, and reports false when the
 // color lies past the gamut.
-func findByJ(hue, chroma, y float64) ([3]float64, bool) {
+func findByJ(hue, hSin, hCos, chroma, y float64) ([3]float64, bool) {
 	vc := defaultViewing
 	j := math.Sqrt(y) * 11
 	tInner := vc.tInner
 	eHue := 0.25 * (math.Cos(hue+2) + 3.8)
 	p1 := eHue * (50000.0 / 13) * vc.nc * vc.ncb
 	p1_23 := float64(23 * p1)
-	hSin, hCos := math.Sincos(hue)
 	for round := range 5 {
 		jn := j / 100
 		var alpha float64
@@ -59,9 +59,10 @@ func findByJ(hue, chroma, y float64) ([3]float64, bool) {
 		p2 := vc.aw * math.Pow(jn, vc.invCZ) / vc.nbb
 		gamma := 23 * (p2 + 0.305) * t / (p1_23 + float64(11*t*hCos) + float64(108*t*hSin))
 		a, b := gamma*hCos, gamma*hSin
-		rA := (float64(460*p2) + float64(451*a) + float64(288*b)) / 1403
-		gA := (float64(460*p2) - float64(891*a) - float64(261*b)) / 1403
-		bA := (float64(460*p2) - float64(220*a) - float64(6300*b)) / 1403
+		p2_460 := float64(460 * p2)
+		rA := (p2_460 + float64(451*a) + float64(288*b)) / 1403
+		gA := (p2_460 - float64(891*a) - float64(261*b)) / 1403
+		bA := (p2_460 - float64(220*a) - float64(6300*b)) / 1403
 		lin := mul3(linrgbFromScaledDiscount, [3]float64{
 			inverseChromaticAdaptation(rA), inverseChromaticAdaptation(gA), inverseChromaticAdaptation(bA),
 		})
@@ -94,9 +95,8 @@ var criticalPlanes = func() (p [255]float64) {
 // luminance, in linear sRGB from 0 to 100: it narrows the edge of the
 // gamut's slice at y to the segment that crosses the hue, then bisects
 // that segment along each channel's critical planes.
-func bisectToLimit(y, target float64) [3]float64 {
-	left, right := bisectToSegment(y, target)
-	leftHue := hueOf(left)
+func bisectToLimit(y float64, target [2]float64) [3]float64 {
+	left, right, leftHue := bisectToSegment(y, target)
 	for axis := range 3 {
 		if left[axis] == right[axis] {
 			continue
@@ -113,8 +113,8 @@ func bisectToLimit(y, target float64) [3]float64 {
 			}
 			mPlane := (lPlane + rPlane) / 2
 			mid := setCoordinate(left, criticalPlanes[mPlane], right, axis)
-			midHue := hueOf(mid)
-			if inCyclicOrder(leftHue, target, midHue) {
+			midHue := hueVec(mid)
+			if vecInCyclicOrder(leftHue, target, midHue) {
 				right, rPlane = mid, mPlane
 			} else {
 				left, leftHue, lPlane = mid, midHue, mPlane
@@ -125,31 +125,31 @@ func bisectToLimit(y, target float64) [3]float64 {
 }
 
 // bisectToSegment returns the two vertices of the gamut's slice at y
-// whose hues enclose target.
-func bisectToSegment(y, target float64) (left, right [3]float64) {
-	var leftHue, rightHue float64
+// whose hues enclose target, along with the CAM16 hue vector of left.
+func bisectToSegment(y float64, target [2]float64) (left, right [3]float64, leftHue [2]float64) {
+	var rightHue [2]float64
 	initialized, uncut := false, true
 	for n := range 12 {
 		mid, ok := nthVertex(y, n)
 		if !ok {
 			continue
 		}
-		midHue := hueOf(mid)
+		midHue := hueVec(mid)
 		if !initialized {
 			left, right, leftHue, rightHue = mid, mid, midHue, midHue
 			initialized = true
 			continue
 		}
-		if uncut || inCyclicOrder(leftHue, midHue, rightHue) {
+		if uncut || vecInCyclicOrder(leftHue, midHue, rightHue) {
 			uncut = false
-			if inCyclicOrder(leftHue, target, midHue) {
+			if vecInCyclicOrder(leftHue, target, midHue) {
 				right, rightHue = mid, midHue
 			} else {
 				left, leftHue = mid, midHue
 			}
 		}
 	}
-	return left, right
+	return left, right, leftHue
 }
 
 // nthVertex returns the nth of the 12 points where the plane of
@@ -180,21 +180,25 @@ func nthVertex(y float64, n int) ([3]float64, bool) {
 	return v, free >= 0 && free <= 100
 }
 
-// hueOf returns the CAM16 hue in radians of linear sRGB from 0 to 100.
-func hueOf(linrgb [3]float64) float64 {
+// hueVec returns the CAM16 (a, b) opponent vector of linear sRGB from 0 to 100,
+// whose polar angle is the CAM16 hue.
+func hueVec(linrgb [3]float64) [2]float64 {
 	sd := mul3(scaledDiscount, linrgb)
 	rA, gA, bA := chromaticAdaptation(sd[0]), chromaticAdaptation(sd[1]), chromaticAdaptation(sd[2])
-	return math.Atan2((rA+gA-float64(2*bA))/9, (float64(11*rA)-float64(12*gA)+bA)/11)
+	return [2]float64{(float64(11*rA) - float64(12*gA) + bA) / 11, (rA + gA - float64(2*bA)) / 9}
 }
 
-// inCyclicOrder reports whether a, b and c, in radians, come in that
-// order counterclockwise.
-func inCyclicOrder(a, b, c float64) bool {
-	return sanitizeRadians(b-a) < sanitizeRadians(c-a)
-}
-
-func sanitizeRadians(angle float64) float64 {
-	return math.Mod(angle+math.Pi*8, math.Pi*2)
+// vecInCyclicOrder reports whether non-zero vectors a, b and c appear in
+// counterclockwise order without invoking math.Atan2 or math.Mod.
+func vecInCyclicOrder(a, b, c [2]float64) bool {
+	by := cross(a[0], b[1], a[1], b[0])
+	bLower := by < 0 || (by == 0 && (float64(a[0]*b[0])+float64(a[1]*b[1])) < 0)
+	cy := cross(a[0], c[1], a[1], c[0])
+	cLower := cy < 0 || (cy == 0 && (float64(a[0]*c[0])+float64(a[1]*c[1])) < 0)
+	if bLower != cLower {
+		return !bLower
+	}
+	return cross(b[0], c[1], b[1], c[0]) > 0
 }
 
 // setCoordinate returns the point on the segment from source to target

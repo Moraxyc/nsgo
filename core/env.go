@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
+	"github.com/nsgo-dev/nsgo/internal/syslocale"
 )
 
 // Env is the environment as signals, one per part, so a binding runs
@@ -16,6 +17,7 @@ type Env struct {
 	owner                                          *Scope
 	lazy, probed                                   driver.EnvLazy
 	network                                        *networkState
+	removableStorage                               *removableStorageState
 	deviceName, deviceModel                        *Signal[string]
 	hardwareConcurrency                            *Signal[int]
 	deviceMemoryGB                                 *Signal[float32]
@@ -67,6 +69,7 @@ type Env struct {
 	webViewCapabilities                            *Signal[WebViewCapabilities]
 	configured                                     bool
 	appleSignIn                                    *Signal[bool]
+	googleSignIn                                   *Signal[bool]
 	miniSignIn                                     *Signal[bool]
 	miniAPIs                                       *Signal[MiniProgramAPI]
 	purchases                                      *Signal[bool]
@@ -99,6 +102,8 @@ type Env struct {
 	pointer        *Signal[Pointer]
 	lifecycle      *Signal[Lifecycle]
 	windowFocused  *Signal[bool]
+	// keyboardRoom is driver.Environment.KeyboardScrollRoom.
+	keyboardRoom bool
 	// focusReported is set once the platform reports which window has the keyboard (Tree.SetWindowFocused); before, and where none does, windowFocused follows lifecycle.
 	focusReported  bool
 	systemWakes    *Signal[int]
@@ -115,10 +120,11 @@ type Env struct {
 	dynamic *Signal[*DynamicColors]
 
 	launchedAtLogin *Signal[bool]
-	// frontmost is the application in front, and canReadFrontmost says the platform follows it, which only Scope.FrontmostApp and Scope.CanReadFrontmostApp read, as Access holds them; canReadIdleTime says the platform answers the user's idle time, which only Scope.IdleTime and Scope.CanReadIdleTime read; canWatchPointer says the platform observes global pointer events, which only Scope.WatchPointer and Scope.CanWatchPointer read.
+	// frontmost is the application in front, and canReadFrontmost says the platform follows it, which only Scope.FrontmostApp and Scope.CanReadFrontmostApp read, as Access holds them; canReadIdleTime says the platform answers the user's idle time, which only Scope.IdleTime and Scope.CanReadIdleTime read; canWatchIdle says the platform says itself when the user goes idle, which only Scope.WatchIdle and Scope.CanWatchIdle read; canWatchPointer says the platform observes global pointer events, which only Scope.WatchPointer and Scope.CanWatchPointer read.
 	frontmost         *Signal[FrontmostAppInfo]
 	canReadFrontmost  *Signal[bool]
 	canReadIdleTime   *Signal[bool]
+	canWatchIdle      *Signal[bool]
 	canWatchPointer   *Signal[bool]
 	canStartDrag      *Signal[bool]
 	customCursor      *Signal[bool]
@@ -230,6 +236,7 @@ func newEnv(cx *Scope, app *Env) *Env {
 		isolatedWebDataStore:      f(),
 		webViewCapabilities:       NewSignal(cx, WebViewCapabilities{}),
 		appleSignIn:               f(),
+		googleSignIn:              f(),
 		miniSignIn:                f(),
 		miniAPIs:                  NewSignal(cx, MiniProgramAPI(0)),
 		purchases:                 f(),
@@ -271,6 +278,7 @@ func newEnv(cx *Scope, app *Env) *Env {
 		frontmost:                 NewSignal(cx, FrontmostAppInfo{}),
 		canReadFrontmost:          f(),
 		canReadIdleTime:           f(),
+		canWatchIdle:              f(),
 		canWatchPointer:           f(),
 		canStartDrag:              f(),
 		customCursor:              f(),
@@ -293,9 +301,11 @@ func newEnv(cx *Scope, app *Env) *Env {
 		e.forced, e.appearance, e.tokens = app.forced, app.appearance, app.tokens
 		e.forcedFontScale = app.forcedFontScale
 		e.network = app.network
+		e.removableStorage = app.removableStorage
 		e.systemWakes = app.systemWakes
 	} else {
 		e.network = newNetworkState(cx)
+		e.removableStorage = newRemovableStorageState(cx)
 		e.forcedFontScale = NewSignal(cx, float32(0))
 		e.systemWakes = NewSignal(cx, 0)
 	}
@@ -381,6 +391,7 @@ func (e *Env) set(v Environment) {
 	e.keyboard.Set(v.KeyboardHeight)
 	e.keyCodeNames.Set(maps.Clone(v.KeyCodeNames))
 	e.keyboardDuration.Set(v.KeyboardDuration)
+	e.keyboardRoom = v.KeyboardScrollRoom
 	e.systemDark = v.Dark
 	e.dark.Set(e.shownDark())
 	e.accent.Set(v.AccentColor)
@@ -430,6 +441,7 @@ func (e *Env) set(v Environment) {
 	e.isolatedWebDataStore.Set(wvc.IsolatedDataStore)
 	e.webViewCapabilities.Set(wvc)
 	e.appleSignIn.Set(v.SignInWithApple)
+	e.googleSignIn.Set(v.SignInWithGoogle)
 	e.miniSignIn.Set(v.MiniProgramSignIn)
 	e.miniAPIs.Set(v.MiniProgramAPIs)
 	e.transparent.Set(v.CanMakeWindowsTransparent)
@@ -469,6 +481,7 @@ func (e *Env) set(v Environment) {
 	e.launchedAtLogin.Set(v.LaunchedAtLogin)
 	e.canReadFrontmost.Set(v.CanReadFrontmostApp)
 	e.canReadIdleTime.Set(v.CanReadIdleTime && !v.Simulated)
+	e.canWatchIdle.Set(v.CanWatchIdle && !v.Simulated)
 	e.canWatchPointer.Set(v.CanWatchPointer && !v.Simulated)
 	e.canStartDrag.Set(supportsDragSession(v))
 	e.customCursor.Set(supportsCustomCursor(v))
@@ -739,7 +752,7 @@ func (e *Env) CanPlaceWindows() bool { return e.place.Get() }
 // CanDockPanels reports whether desktop.PanelOptions.Dock can attach a panel to a display's usable edge. Wayland needs gtk4-layer-shell and a compositor implementing layer-shell; an explicit display must still be connected.
 func (e *Env) CanDockPanels() bool { return e.canDockPanels.Get() }
 
-// PopupMaterials reports whether a popup shown past its window, such as a menu or a popover, draws a view's Style.BackdropMaterial (with a backdrop blur) as the system's material of what is behind it: on macOS, on Windows 11 or later, and on Linux where the compositor blurs behind popups. Elsewhere such a blur reads only the popup's own pixels, so a translucent popup should stay opaque.
+// PopupMaterials reports whether a popup shown past its window, such as a menu or a popover, draws a view's Style.BackdropMaterial (with a backdrop blur) as the system's material of what is behind it: on macOS, on Windows 11 or later while the system draws transparency effects (not in high contrast, under the battery saver or without a capable GPU), and on Linux where the compositor blurs behind popups. Elsewhere such a blur reads only the popup's own pixels, so a translucent popup should stay opaque.
 func (e *Env) PopupMaterials() bool { return e.popupMaterials.Get() }
 
 // WindowCapabilities reports what desktop windows and panels the app opens can do on this platform and session, known from startup even in the app's own scope or a tray icon's before any window opens: the core's part of desktop.Capabilities, which apps use.
@@ -903,10 +916,10 @@ func (e *Env) CanDiscoverServices() bool {
 	return e.discoverServices.Get()
 }
 
-// CanSendInput reports whether Ref.SendInput can give a web view's page trusted input here: a primary click, text and a key without modifiers, on macOS, Windows, Linux on X11 with XTest, and iOS. CanSendWebInput says which other input it gives.
+// CanSendInput reports whether Ref.SendInput can give a web view's page trusted input here: a primary click, text and a key without modifiers, on macOS, Windows and Linux on X11 with XTest. iOS takes none from an app. CanSendWebInput says which other input it gives.
 func (e *Env) CanSendInput() bool { return e.canSendInput.Get() }
 
-// CanSendWebInput reports whether Ref.SendInput gives in to a web view's page here. macOS, Windows and Linux, where CanSendInput holds, give every input but the back and forward buttons, Linux turning the wheel in notches of 40 CSS pixels; iOS gives modifier keys with a key, and drags as a touch, but not other buttons, double clicks, hovering, the wheel or modifier keys with pointer input. It checks in as given, so a WebMove with no Button is a hover: check a drag's moves with the Button WebDown pressed, which SendInput gives them.
+// CanSendWebInput reports whether Ref.SendInput gives in to a web view's page here. macOS, Windows and Linux, where CanSendInput holds, give every input but the back and forward buttons, Linux turning the wheel in notches of 40 CSS pixels. It checks in as given, so a WebMove with no Button is a hover: check a drag's moves with the Button WebDown pressed, which SendInput gives them.
 func (e *Env) CanSendWebInput(in WebInput) bool {
 	return e.canSendInput.Get() && e.webInputFeatures.Get().Gives(in)
 }
@@ -945,6 +958,9 @@ func (e *Env) WebViewCapabilities() WebViewCapabilities { return e.webViewCapabi
 
 // CanSignInWithApple reports whether Scope.SignInWithApple and Scope.AppleCredentialState reach Sign in with Apple here: macOS, iOS and tvOS.
 func (e *Env) CanSignInWithApple() bool { return e.appleSignIn.Get() }
+
+// CanSignInWithGoogle reports whether Scope.SignInWithGoogle reaches native Google ID sign-in here: embedded Android hosts supplying Credential Manager + googleid (or an NsgoGoogleSignInBridge).
+func (e *Env) CanSignInWithGoogle() bool { return e.googleSignIn.Get() }
 
 // CanSignInMiniProgram reports whether SignInMiniProgram reaches the host login API.
 func (e *Env) CanSignInMiniProgram() bool { return e.miniSignIn.Get() }
@@ -1103,6 +1119,18 @@ func (e *Env) Locale() string {
 	}
 	return e.locale.Get()
 }
+
+// SystemLocale returns the user's locale, the BCP 47 tag Env.Locale starts with when the app launches, without requiring a Scope: for a command line handled before nsgo.Run, or an error shown when starting fails.
+//
+// It starts no UI, needs no app or backend, and may be called from any goroutine:
+//   - macOS and iOS: the language chosen for this app in Settings, else the first preferred language, in the user's region; a process outside an app bundle has no language of its own
+//   - Windows: the first display language, in the region of the user's regional format
+//   - Linux: LC_ALL, LC_MESSAGES or LANG, the first one set, so "C" in the C locale and "" when none is; terminal builds read them on every system and take "en" there
+//   - Web: the browser's preferred language
+//   - Android, HarmonyOS and mini programs: "", as their runtimes tell the locale once the app runs
+//
+// It does not see Scope.SetLocale, --nsgo-lang, an embedding host's locale or nsgotest's. Inside a running app, use Env.Locale, which also follows changes.
+func SystemLocale() string { return syslocale.Tag() }
 
 // LocaleSettings reports the user's preferences for weeks, dates, times and measures. i18n.Regional fills missing values from the locale.
 func (e *Env) LocaleSettings() LocaleSettings { return e.settings.Get() }

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	buildtargets "github.com/nsgo-dev/nsgo/targets"
 	"html"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -80,6 +81,7 @@ func buildAll(ctx context.Context, p *project) error {
 	}
 	started := time.Now()
 	header(p.Name, p.Version, strings.Join(buildTargets, ", "))
+	warnWebGoVersion(ctx, buildTargets)
 	if slices.ContainsFunc(buildTargets, androidTarget) {
 		warnAndroidRuntimeDrift(ctx, p)
 	}
@@ -100,7 +102,7 @@ func buildAll(ctx context.Context, p *project) error {
 			detail("all leaves out %s", strings.Join(out, " and "))
 		}
 	}
-	if err := p.checkNotarizing(); err != nil {
+	if err := p.checkNotarizing(buildTargets); err != nil {
 		return err
 	}
 	if err := p.checkSigningWindows(buildTargets); err != nil {
@@ -231,21 +233,23 @@ func buildPackages(ctx context.Context, p *project, targets []string, jobs int) 
 // buildJobs is how many targets nsgo build builds at once: build.jobs, or
 // half the CPUs by default, and no more than there are targets. Each target's
 // Go compile workers are reduced to keep the total near the CPU count.
+// The CPUs are those the caller leaves to the tool: GOMAXPROCS, which is every
+// CPU unless the variable or a container's quota says less.
 func (p *project) buildJobs(targets int) (int, error) {
 	jobs := p.Build.Jobs
 	switch {
 	case jobs < 0:
 		return 0, fmt.Errorf("build.jobs is %d; use 1 or more, or 0 for half the CPUs", jobs)
 	case jobs == 0:
-		jobs = max(1, runtime.NumCPU()/2)
+		jobs = max(1, runtime.GOMAXPROCS(0)/2)
 	}
-	jobs = min(jobs, max(1, runtime.NumCPU()))
+	jobs = min(jobs, max(1, runtime.GOMAXPROCS(0)))
 	return max(1, min(jobs, targets)), nil
 }
 
 // compileWorkers is the -p of each go build while jobs targets build at once, so that their compilers together stay within the CPU count; a lone target keeps every CPU.
 func compileWorkers(jobs int) int {
-	return max(1, runtime.NumCPU()/max(1, jobs))
+	return max(1, runtime.GOMAXPROCS(0)/max(1, jobs))
 }
 
 // buildSummary closes a build of several targets with their number, time
@@ -772,7 +776,25 @@ func goBuildWith(ctx context.Context, p *project, out string, env []string, extr
 		}
 		return fmt.Errorf("go %s failed\n%s", cmd.Args[1], msg)
 	}
+	// Of a package that is not main, go build writes the compiled archive and succeeds.
+	if !slices.Contains(extra.flags, "-buildmode=c-archive") && isArchive(out) {
+		os.Remove(out)
+		return fmt.Errorf("%s is not an app: its Go files must be in package main", p.Dir)
+	}
 	return nil
+}
+
+// isArchive reports whether path holds a Go or C archive, rather than a program.
+func isArchive(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	const magic = "!<arch>\n"
+	head := make([]byte, len(magic))
+	_, err = io.ReadFull(f, head)
+	return err == nil && string(head) == magic
 }
 
 // goBuildCommand is the go command goBuildWith runs, and done removes the files it needs no longer than that.
@@ -885,9 +907,11 @@ func goBuildCommand(ctx context.Context, p *project, out string, env []string, e
 	needsSmallJSON := p.Release && !strings.Contains(curExp, "jsonv2")
 	needsLicenses := p.packageLicenses && !p.testBinary
 	needsNatives := nativeTarget(extra.target) != ""
+	// The builds that may embed libghostty-vt beside the desktop targets': the browser's and the host of nsgo dev -android-host.
+	embedsGhostty := slices.Contains(env, "GOOS=js") && !slices.Contains(tags, "nsgominiprogram") && !slices.Contains(tags, "nsgoharmony") || slices.Contains(tags, "nsgoandroidhost")
 
 	var listed []licensePackage
-	if needsAndroidDNS || needsSmallJSON || needsLicenses || needsNatives {
+	if needsAndroidDNS || needsSmallJSON || needsLicenses || needsNatives || embedsGhostty {
 		listKey := buildListKey(p.Dir, env, tags, extra.flags, baseOverlay, p.testBinary)
 		if p.devListedPackages != nil && p.devListedKey == listKey {
 			listed = p.devListedPackages
@@ -959,6 +983,9 @@ func goBuildCommand(ctx context.Context, p *project, out string, env []string, e
 		if !feats.imageDecode {
 			tags = append(tags, "nsgo_noimagedecode")
 		}
+		if !feats.imageFrames {
+			tags = append(tags, "nsgo_noimageframes")
+		}
 		if !feats.downloads {
 			tags = append(tags, "nsgo_nodownloads")
 		}
@@ -967,6 +994,19 @@ func goBuildCommand(ctx context.Context, p *project, out string, env []string, e
 		// The tool stages libghostty-vt beside the executable, which the
 		// terminal finds first; embedding it too would carry it twice.
 		tags = append(tags, ghosttyFileTag)
+	} else if i := slices.IndexFunc(listed, func(pkg licensePackage) bool { return pkg.ImportPath == ghosttyPackage }); i >= 0 {
+		library, err := ghosttyOverlay(ctx, listed[i].Dir, listed[i].EmbedFiles)
+		if err != nil {
+			done()
+			return nil, nil, err
+		}
+		if len(library) > 0 {
+			maps.Copy(files, library)
+			if baseOverlay, err = p.overlay(files); err != nil {
+				done()
+				return nil, nil, err
+			}
+		}
 	}
 	tags = uniqueTags(tags)
 	args = append(args, tagsArgs(tags)...)
@@ -1153,6 +1193,7 @@ type coreFeatureUsage struct {
 	webView         bool
 	glass           bool
 	imageDecode     bool
+	imageFrames     bool
 	downloads       bool
 	// userAuth is no build tag: the Linux packages of an app that uses it install its polkit policy.
 	userAuth bool
@@ -1260,6 +1301,12 @@ func listedPackagesCoreFeatures(pkgs []licensePackage, overlayFiles map[string]s
 		[]byte("ProgressRing"),
 		[]byte("Shader"),
 	}
+	imageFramesNeedles := [][]byte{
+		[]byte("DecodeImageFrames"),
+		// An animated cursor decodes its frames the same way.
+		[]byte("CursorImage"),
+		[]byte("CustomCursor"),
+	}
 	downloadNeedles := [][]byte{
 		[]byte(".Download"),
 		[]byte("OnDownloadUpdate"),
@@ -1312,9 +1359,9 @@ func listedPackagesCoreFeatures(pkgs []licensePackage, overlayFiles map[string]s
 	allSet := func() bool {
 		return out.selectionFormat && out.tailwind && out.customCursor &&
 			out.shaders && out.kageCompile && out.grid && out.scanCode && out.buttonBusy && out.hostBridge &&
-			out.authSession && out.speak && out.webView && out.glass && out.imageDecode && out.downloads && out.userAuth
+			out.authSession && out.speak && out.webView && out.glass && out.imageDecode && out.imageFrames && out.downloads && out.userAuth
 	}
-	scanFile := func(path string, checkSel, checkTW, checkCur, checkShader, checkKage, importsCore, importsGPU, checkGrid, checkScan, checkBusy, checkHost, checkAuth, checkUserAuth, checkSpeak, checkWebView, checkGlass, checkImg, checkDownloads bool) {
+	scanFile := func(path string, checkSel, checkTW, checkCur, checkShader, checkKage, importsCore, importsGPU, checkGrid, checkScan, checkBusy, checkHost, checkAuth, checkUserAuth, checkSpeak, checkWebView, checkGlass, checkImg, checkFrames, checkDownloads bool) {
 		if (!checkSel || out.selectionFormat) &&
 			(!checkTW || out.tailwind) &&
 			(!checkCur || out.customCursor) &&
@@ -1330,6 +1377,7 @@ func listedPackagesCoreFeatures(pkgs []licensePackage, overlayFiles map[string]s
 			(!checkWebView || out.webView) &&
 			(!checkGlass || out.glass) &&
 			(!checkImg || out.imageDecode) &&
+			(!checkFrames || out.imageFrames) &&
 			(!checkDownloads || out.downloads) {
 			return
 		}
@@ -1380,6 +1428,9 @@ func listedPackagesCoreFeatures(pkgs []licensePackage, overlayFiles map[string]s
 			if checkImg {
 				out.imageDecode = true
 			}
+			if checkFrames {
+				out.imageFrames = true
+			}
 			if checkDownloads {
 				out.downloads = true
 			}
@@ -1429,6 +1480,9 @@ func listedPackagesCoreFeatures(pkgs []licensePackage, overlayFiles map[string]s
 		}
 		if checkImg && !out.imageDecode && containsAny(data, imageDecodeNeedles) {
 			out.imageDecode = true
+		}
+		if checkFrames && !out.imageFrames && containsAny(data, imageFramesNeedles) {
+			out.imageFrames = true
 		}
 		if checkDownloads && !out.downloads && containsAny(data, downloadNeedles) {
 			out.downloads = true
@@ -1493,6 +1547,7 @@ func listedPackagesCoreFeatures(pkgs []licensePackage, overlayFiles map[string]s
 		checkSpeak := !inFramework
 		checkWebView := !inFramework
 		checkImg := !inFramework
+		checkFrames := !inFramework
 		checkDownloads := !inFramework
 		for _, name := range slices.Concat(pkg.GoFiles, pkg.CgoFiles) {
 			fSel := checkSel
@@ -1505,14 +1560,14 @@ func listedPackagesCoreFeatures(pkgs []licensePackage, overlayFiles map[string]s
 					path = mapped
 				}
 			}
-			scanFile(path, fSel, checkStyles, checkCur, checkShader, checkKage, importsCore, importsGPU, checkGrid, checkScan, checkBusy, checkHost, checkAuth, checkUserAuth, checkSpeak, checkWebView, checkStyles, checkImg, checkDownloads)
+			scanFile(path, fSel, checkStyles, checkCur, checkShader, checkKage, importsCore, importsGPU, checkGrid, checkScan, checkBusy, checkHost, checkAuth, checkUserAuth, checkSpeak, checkWebView, checkStyles, checkImg, checkFrames, checkDownloads)
 		}
 		if !pkg.DepOnly {
 			for name, mapped := range overlayFiles {
 				if !strings.HasSuffix(name, ".go") {
 					continue
 				}
-				scanFile(mapped, checkSel, checkStyles, checkCur, checkShader, checkKage, importsCore, importsGPU, checkGrid, checkScan, checkBusy, checkHost, checkAuth, checkUserAuth, checkSpeak, checkWebView, checkStyles, checkImg, checkDownloads)
+				scanFile(mapped, checkSel, checkStyles, checkCur, checkShader, checkKage, importsCore, importsGPU, checkGrid, checkScan, checkBusy, checkHost, checkAuth, checkUserAuth, checkSpeak, checkWebView, checkStyles, checkImg, checkFrames, checkDownloads)
 			}
 		}
 	}
@@ -1751,6 +1806,9 @@ func buildMacApp(ctx context.Context, p *project, dir, arch string) (string, err
 	if err := addMacLibraries(ctx, p, app, arch); err != nil {
 		return "", err
 	}
+	if err := p.checkBuiltMacCgoDeps("macos_"+goArchName(arch), app); err != nil {
+		return "", err
+	}
 	if p.Release {
 		return app, nil
 	}
@@ -1806,10 +1864,15 @@ func buildWindows(ctx context.Context, p *project, dir, arch string) error {
 	if err := addDesktopLibraries(ctx, p, dir, "windows", arch); err != nil {
 		return err
 	}
-	if err := p.addCommands(ctx, "windows_"+goArchName(arch), dir); err != nil {
+	winTarget := "windows_" + goArchName(arch)
+	if err := p.addCommands(ctx, winTarget, dir); err != nil {
 		return err
 	}
-	return validateWindowsDir(dir, nil)
+	if err := validateWindowsDir(dir, nil); err != nil {
+		return err
+	}
+	winBins := append([]string{filepath.Join(dir, p.outputStem()+".exe")}, p.commandFiles(dir, winTarget)...)
+	return p.checkBuiltDesktopCgoDeps(winTarget, dir, winBins...)
 }
 
 // buildLinux writes <dir>/<name> with the resources, icon and the app's commands beside it.
@@ -1818,8 +1881,9 @@ func buildLinux(ctx context.Context, p *project, dir, arch string) error {
 	if err != nil {
 		return err
 	}
+	linuxTarget := "linux_" + goArchName(arch)
 	if err := goBuildWith(ctx, p, filepath.Join(dir, p.outputStem()),
-		env, buildExtra{target: "linux_" + goArchName(arch)}); err != nil {
+		env, buildExtra{target: linuxTarget}); err != nil {
 		return err
 	}
 	stage(ctx, "copying resources")
@@ -1835,7 +1899,14 @@ func buildLinux(ctx context.Context, p *project, dir, arch string) error {
 	if err := addLinuxKeyboard(ctx, p, dir, arch); err != nil {
 		return err
 	}
-	return p.addCommands(ctx, "linux_"+goArchName(arch), dir)
+	if err := p.addCommands(ctx, linuxTarget, dir); err != nil {
+		return err
+	}
+	linuxBins := append([]string{filepath.Join(dir, p.outputStem())}, p.commandFiles(dir, linuxTarget)...)
+	if p.Keyboard != nil && p.Keyboard.Main != "." {
+		linuxBins = append(linuxBins, filepath.Join(dir, linuxKeyboardBinaryName(p)))
+	}
+	return p.checkBuiltDesktopCgoDeps(linuxTarget, dir, linuxBins...)
 }
 
 // buildFPS is -fps: the site starts its app with --nsgo-fps, which a page
@@ -1928,6 +1999,7 @@ func buildHarmonyHAP(ctx context.Context, p *project, dir, site string, code int
 		Permissions: p.Harmonyos.Permissions,
 		MinSDK:      p.Harmonyos.MinSDK,
 		Orientation: p.Harmonyos.Orientation,
+		FileTypes:   p.harmonyFileTypes(),
 	}
 	exact := func(output string) (string, error) {
 		hostDir, err := harmony.CompileHost(ctx, p.ID, opts)

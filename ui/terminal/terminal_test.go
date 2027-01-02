@@ -2,6 +2,7 @@ package terminal_test
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"slices"
 	"strings"
@@ -48,6 +49,9 @@ func newTestTerminal(t *testing.T, conn *pipeConn) *baseterminal.Terminal {
 	t.Helper()
 	term, err := baseterminal.New(baseterminal.Options{Conn: conn})
 	if err != nil {
+		if errors.Is(err, errors.ErrUnsupported) {
+			t.Skip(err)
+		}
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { term.Close() })
@@ -70,7 +74,23 @@ var (
 	phoneDark    = core.Environment{OS: core.OSIOS, Idiom: core.IdiomPhone, Locale: "en-US", Dark: true}
 )
 
+// onPhone reports whether the tests run on a phone target. A test's environment leaves a target its OS and idiom.
+func onPhone() bool {
+	return nsgotest.Target() == "android" || strings.HasPrefix(nsgotest.Target(), "ios")
+}
+
+// needsPhone skips t on a target that is no phone: the bar of keys over a software keyboard and the long press that opens the menu are a phone's.
+func needsPhone(t *testing.T) {
+	t.Helper()
+	if nsgotest.Target() != "" && !onPhone() {
+		t.Skipf("the key bar is a phone's: %s has none", nsgotest.Target())
+	}
+}
+
 func TestContextMenuStylingStatesAndThemeReactivity(t *testing.T) {
+	if onPhone() {
+		t.Skip("the menu a right click opens and its hover are a desktop's")
+	}
 	conn := newPipeConn()
 	term := newTestTerminal(t, conn)
 	term.Feed([]byte("alpha\r\nbeta> \x1b[?2004h"))
@@ -187,9 +207,12 @@ func TestContextMenuStylingStatesAndThemeReactivity(t *testing.T) {
 	app.Settle()
 	var warmMenuFin ui.Finish
 	var warmText core.Color
+	// A target runs a posted function under the app's scope, whose theme the window's does not change: Run reads the window's.
 	app.Post(func() {
-		warmMenuFin = ui.FinOf(scope).Menu()
-		warmText = ui.ColorsOf(scope).Text()
+		scope.Run(func() {
+			warmMenuFin = ui.FinOf(scope).Menu()
+			warmText = ui.ColorsOf(scope).Text()
+		})
 	})
 	app.Settle()
 	if got := app.Find("role:menu").Style.Background; got != warmMenuFin.Background || got == darkMenuFin.Background {
@@ -213,6 +236,7 @@ func TestContextMenuStylingStatesAndThemeReactivity(t *testing.T) {
 }
 
 func TestKeyBarStylingLatchedModifiersAndThemeReactivity(t *testing.T) {
+	needsPhone(t)
 	conn := newPipeConn()
 	term := newTestTerminal(t, conn)
 
@@ -235,13 +259,15 @@ func TestKeyBarStylingLatchedModifiersAndThemeReactivity(t *testing.T) {
 
 	readColors := func() (raised, line, surface, border, text, accent, onAccent core.Color) {
 		app.Post(func() {
-			raised = colors.Raised()
-			line = colors.Line()
-			surface = colors.Surface()
-			border = colors.Border()
-			text = colors.Text()
-			accent = colors.AccentFill()
-			onAccent = colors.OnAccent()
+			scope.Run(func() { // a post of a target's runs under the app's scope
+				raised = colors.Raised()
+				line = colors.Line()
+				surface = colors.Surface()
+				border = colors.Border()
+				text = colors.Text()
+				accent = colors.AccentFill()
+				onAccent = colors.OnAccent()
+			})
 		})
 		app.Settle()
 		return
@@ -336,6 +362,7 @@ func TestKeyBarStylingLatchedModifiersAndThemeReactivity(t *testing.T) {
 }
 
 func TestAppStylesOverrideUIStyles(t *testing.T) {
+	needsPhone(t)
 	conn := newPipeConn()
 	term := newTestTerminal(t, conn)
 	customMenuBg := core.RGB(0x123456)

@@ -37,6 +37,7 @@ import (
 	"github.com/nsgo-dev/nsgo/internal/driver"
 	"github.com/nsgo-dev/nsgo/internal/platform/field"
 	"github.com/nsgo-dev/nsgo/internal/platform/scrollbar"
+	"github.com/nsgo-dev/nsgo/internal/platform/viewtree"
 )
 
 var (
@@ -102,6 +103,7 @@ const (
 	tpmReturnCmd     = 0x0100
 	tpmRightButton   = 0x0002
 	tpmRightAlign    = 0x0008
+	tpmVertical      = 0x0040 // moves a menu off tpmParams.exclude up or down before sideways
 	tpmLayoutRTL     = 0x8000
 
 	// caretTimer blinks the focused field's caret.
@@ -185,6 +187,8 @@ type textInput struct {
 	reTried bool
 	// reBaseline is RichEdit's text as last set or reported. RichEdit normalizes a value it is given (CRLF to LF), so comparing with field.State's text would report that as the user's edit.
 	reBaseline string
+	// wait is the key an input method has, and what waits for it.
+	wait keyWait
 }
 
 func newTextInput(w *window, v *view) *textInput {
@@ -264,6 +268,20 @@ func (in *textInput) ensureRichEdit() *richEditHost {
 	return re
 }
 
+// replaceRichEdit makes another RichEdit for the field, with its text, selection and focus but no undo steps, as one keeps the text mode it was made in.
+func (in *textInput) replaceRichEdit() {
+	if in.isComposing() {
+		in.w.notifyComposition(cpsComplete)
+		in.re.terminateTSFComposition()
+		in.applyTSFComposition(true)
+	}
+	in.syncFromRichEdit()
+	in.reportRichEditText()
+	in.re.close()
+	in.re, in.reTried = nil, false
+	in.ensureRichEdit()
+}
+
 // syncFromRichEdit mirrors RichEdit's authoritative text, selection, and multiline scroll metrics into in.model so UIA, speech, menus, and tests observe consistent state.
 func (in *textInput) syncFromRichEdit() (textChanged, selChanged bool) {
 	if in == nil || in.re == nil {
@@ -301,6 +319,9 @@ func (in *textInput) reportRichEditText() bool {
 	}
 	if !reportRichEditChange(&in.fs, &in.reBaseline, in.model.text, in.re.isComposing()) {
 		return false
+	}
+	if !in.fs.Composing() {
+		in.endKeyWait() // the key's own edit, not a composition's end ahead of the next key
 	}
 	in.w.uiaValueChanged(in)
 	return true
@@ -1136,7 +1157,26 @@ func (w *window) setFocus(in *textInput) { w.focusField(in, true) }
 
 // focusField is setFocus, which shows in's caret when reveal says to: a press puts the caret where it is, in the text as it shows, so showing the old one first would move the text away under it.
 func (w *window) focusField(in *textInput, reveal bool) {
-	w.blurControl()
+	switch f := w.alertField(); {
+	case f == nil:
+		w.blurControl()
+		w.moveFocus(in, reveal)
+	case in == f:
+		moved := w.alert.focus >= 0
+		w.alert.focus = -1
+		w.moveFocus(in, reveal)
+		if moved {
+			w.dialogFocusChanged(w.alert)
+		}
+	default:
+		// The alert's field keeps the focus: in gets it once the alert closes.
+		w.blurControl()
+		w.alertRestore = in
+	}
+}
+
+// moveFocus is focusField once nothing else decides where the focus goes.
+func (w *window) moveFocus(in *textInput, reveal bool) {
 	old := w.focusedField()
 	if old == in {
 		return
@@ -1206,6 +1246,9 @@ func (in *textInput) focusable() bool { return !in.config.Disabled && !in.v.dele
 // tabTo focuses in, reached with Tab: as in Windows' dialogs, its text
 // is selected.
 func (w *window) tabTo(in *textInput) {
+	if wh := webViews.Load(); wh != nil {
+		wh.blurFocused(w)
+	}
 	w.setFocus(in)
 	if in.focused {
 		in.selectAll()
@@ -1222,7 +1265,13 @@ func (w *window) tab(back bool) bool {
 	if back {
 		dir = driver.NativeFocusBackward
 	}
-	return w.tabFrom(w.focusedView(), back, dir)
+	cur := w.focusedView()
+	if cur == nil {
+		if wv := w.focusedWeb(); wv != nil {
+			cur = wv.v
+		}
+	}
+	return w.tabFrom(cur, back, dir)
 }
 
 // tabFrom is tab from cur, a component's view handing the focus on
@@ -1257,19 +1306,13 @@ func (w *window) tabFrom(cur *view, back bool, dir driver.NativeFocusDirection) 
 			scope = found
 		}
 	}
-	var stops []*view
-	from := -1 // the stops before start's place
+	var raw []*view
 	var collect func(v *view)
 	collect = func(v *view) {
 		if v.viewStyle().Hidden || (v != scope && v.kind == driver.KindModal) {
 			return
 		}
-		if w.focusableIn(v, modalScope) {
-			stops = append(stops, v)
-		}
-		if v == start {
-			from = len(stops)
-		}
+		raw = append(raw, v)
 		for _, c := range v.treeChildren() {
 			collect(c)
 		}
@@ -1283,7 +1326,25 @@ func (w *window) tabFrom(cur *view, back bool, dir driver.NativeFocusDirection) 
 			}
 		}
 	}
+	ordered := viewtree.TabOrder(raw,
+		func(v *view) driver.NodeID { return v.id },
+		func(v *view) *view { return v.parent },
+		func(v *view) driver.NodeID { return v.viewProps().TabAfter },
+	)
+	var stops []*view
+	from := -1 // the stops before start's place
+	for _, v := range ordered {
+		if w.focusableIn(v, modalScope) {
+			stops = append(stops, v)
+		}
+		if v == start {
+			from = len(stops)
+		}
+	}
 	if len(stops) == 0 {
+		if cur != nil && cur.web != nil && cur.web.focused {
+			cur.web.focusWindow()
+		}
 		return scope != modalScope
 	}
 	next := 0
@@ -1303,11 +1364,25 @@ func (w *window) tabFrom(cur *view, back bool, dir driver.NativeFocusDirection) 
 			next = from % len(stops)
 		}
 	}
-	if in := stops[next].field; in != nil {
+	target := stops[next]
+	if target.web != nil && dir != driver.NativeFocusProgrammatic {
+		if w.tabWebVisited[target] {
+			if cur != nil && cur.web != nil && cur.web.focused {
+				cur.web.focusWindow()
+			}
+			return true
+		}
+		if w.tabWebVisited == nil {
+			w.tabWebVisited = map[*view]bool{}
+			defer func() { w.tabWebVisited = nil }()
+		}
+		w.tabWebVisited[target] = true
+	}
+	if in := target.field; in != nil {
 		w.tabTo(in)
 	} else {
 		w.focusDir = dir
-		w.focusView(stops[next])
+		w.focusView(target)
 		w.focusDir = driver.NativeFocusProgrammatic
 	}
 	return true
@@ -1391,32 +1466,40 @@ func revealAxis(offset, length, from, size driver.Points) driver.Points {
 	return offset
 }
 
+// hideBlurredPanel hides a HideOnBlur panel that lost the focus, marks the tray icon that showed it and tells the app.
+func (w *window) hideBlurredPanel() {
+	w.cancelPanelFrame()
+	w.visible = false
+	showWindow.Call(w.hwnd, swHide)
+	tray := w.blurTray
+	if tray == 0 {
+		tray = w.anchor
+	}
+	w.blurTray = 0
+	if w.hostWindow != nil && tray != 0 {
+		w.hostWindow.panelBlurred(tray)
+	}
+	if w.engine != nil {
+		w.engine.Dispatch(driver.Event{Kind: driver.EventWindowHidden})
+	}
+}
+
 // windowFocus follows the window getting or losing the keyboard: the focused field keeps the focus, without a caret while the window is inactive, and the keys held come up, as their ups go elsewhere now (including into a page's WebView2, which takes the native focus from the window).
-func (w *window) windowFocus(focused bool) {
+func (w *window) windowFocus(focused bool) { w.focusChanged(focused, false) }
+
+// focusChanged is windowFocus, leaving the mouse buttons held down with keepButtons.
+func (w *window) focusChanged(focused, keepButtons bool) {
 	w.inactive = !focused
 	if !focused {
 		w.releaseKeys()
-		if !hasActiveWinValueDrag() {
+		if !keepButtons && !hasActiveWinValueDrag() {
 			w.releaseMouseButtons()
 		}
 	}
 	if focused {
 		w.focused = true
 	} else if w.kind == driver.SurfacePanel && w.hideOnBlur && w.visible && w.focused {
-		w.cancelPanelFrame()
-		w.visible = false
-		showWindow.Call(w.hwnd, swHide)
-		tray := w.blurTray
-		if tray == 0 {
-			tray = w.anchor
-		}
-		w.blurTray = 0
-		if w.hostWindow != nil && tray != 0 {
-			w.hostWindow.panelBlurred(tray)
-		}
-		if w.engine != nil {
-			w.engine.Dispatch(driver.Event{Kind: driver.EventWindowHidden})
-		}
+		w.hideBlurredPanel()
 	}
 	if focused {
 		if !w.updateIME() && w.imeState.enabled {
@@ -1861,7 +1944,32 @@ func (in *textInput) insert(text string) {
 	}
 }
 
-// selectRange is ItemSelection: start to end in UTF-16 units, clamped.
+// setSelection is ItemSelection: it waits as a value does (setValue).
+func (in *textInput) setSelection(r driver.TextRange, count uint32) {
+	if in.re != nil && in.re.tsfChanged {
+		in.applyTSFComposition(false)
+	}
+	if in.waitsForKey() {
+		if count == 0 {
+			// Of the text the field has now, which the key may edit.
+			count = in.fs.Count + 1
+		}
+		in.wait.selection = &waitingSelection{r, count}
+		return
+	}
+	if in.fs.Select(r, count) {
+		in.selectRange(r)
+	}
+}
+
+// selectHeld selects what the app set during a composition that has ended.
+func (in *textInput) selectHeld() {
+	if r, ok := in.fs.TakeSelection(); ok {
+		in.selectRange(r)
+	}
+}
+
+// selectRange selects start to end in UTF-16 units, clamped.
 func (in *textInput) selectRange(r driver.TextRange) {
 	defer in.uiaSelectionMoved()
 	if re := in.ensureRichEdit(); re != nil {
@@ -1916,6 +2024,7 @@ func (in *textInput) commitComposition() {
 	}
 	if value, ok := in.fs.Replace(func() { in.endComposition(cpsCancel) }); ok {
 		in.setText(value)
+		in.selectHeld()
 		return
 	}
 	in.endComposition(cpsComplete)
@@ -1929,6 +2038,7 @@ func (in *textInput) insertText(text string) {
 	if in == nil || !in.editable() {
 		return
 	}
+	in.endKeyWait()
 	in.endComposition(cpsComplete)
 	if re := in.ensureRichEdit(); re != nil {
 		in.syncFromRichEdit()
@@ -2014,7 +2124,7 @@ func (in *textInput) insertText(text string) {
 }
 
 // compose follows the IME's composition once the model has it, applying
-// a value the app set while it lasted.
+// a value and a selection the app set while it lasted.
 func (in *textInput) compose() {
 	m := &in.model
 	text := ""
@@ -2029,6 +2139,11 @@ func (in *textInput) compose() {
 	composing := in.isComposing()
 	if value, apply := in.fs.Compose(composing, text, sel, clauses, m.text); apply {
 		in.setText(value)
+	}
+	if composing {
+		in.endKeyWait()
+	} else {
+		in.selectHeld()
 	}
 }
 
@@ -2101,7 +2216,9 @@ func (in *textInput) configure(c *driver.InputConfig) {
 	in.config = *c
 	in.fs.Config = *c
 	in.setSize(float32(c.Content.Size.Width), float32(c.Content.Size.Height))
-	if re := in.ensureRichEdit(); re != nil {
+	if in.re != nil && in.re.rich != richEditRich(*c) {
+		in.replaceRichEdit()
+	} else if re := in.ensureRichEdit(); re != nil {
 		re.configure(old, *c)
 	}
 	if in.focused {
@@ -2120,8 +2237,17 @@ func (in *textInput) configure(c *driver.InputConfig) {
 }
 
 // setValue applies the engine's text unless the user edited it after
-// edit count; while the IME composes it waits for the composition's end.
+// edit count; while the IME composes it waits for the composition's end,
+// and while the IME has a key, for what the key does.
 func (in *textInput) setValue(text string, count uint32) {
+	if in.re != nil && in.re.tsfChanged {
+		// The value came ahead of wmTSFComposition: the composition it reports would lose its text to the value.
+		in.applyTSFComposition(false)
+	}
+	if in.waitsForKey() {
+		in.wait.value, in.wait.selection = &waitingValue{text, count}, nil
+		return
+	}
 	if in.fs.Value(text, count) {
 		in.setText(text)
 	}
@@ -2221,6 +2347,13 @@ func (w *window) countClicks(lParam uintptr) int {
 // fieldAt returns the input under client point at that may take the
 // pointer.
 func (w *window) fieldAt(at driver.Point) *textInput {
+	if s := w.alert; s != nil {
+		// The alert covers the views.
+		if r := s.fieldBox; s.field != nil && float32(at.X) >= r.left && float32(at.X) < r.right && float32(at.Y) >= r.top && float32(at.Y) < r.bottom {
+			return s.field
+		}
+		return nil
+	}
 	root := w.view(w.root)
 	if root == nil {
 		return nil
@@ -2458,7 +2591,20 @@ func (w *window) fieldChar(unit uint16) {
 // fieldKey handles a key down for the focused field, reporting whether it
 // did; the modifiers are read from the keyboard's state.
 func (w *window) fieldKey(vk uintptr) bool {
-	return w.editKey(vk, keyDown(vkControl), keyDown(vkShift), keyDown(vkMenu))
+	return w.fieldKeyWith(vk, keyDown(vkControl), keyDown(vkShift), keyDown(vkMenu))
+}
+
+// fieldKeyWith handles a keyboard key down for the focused field with explicit
+// modifiers: inputs with ReportTextCommands dispatch standard Windows field
+// commands via EventTextCommand instead of mutating their own buffer.
+func (w *window) fieldKeyWith(vk uintptr, ctrl, shift, alt bool) bool {
+	if in := w.focusedField(); in != nil {
+		if cmd := resolveWindowsTextCommand(in.config, in.isComposing() || in.model.composition != nil, vk, ctrl, shift, alt); cmd != "" {
+			in.fs.Dispatch(driver.Event{Kind: driver.EventTextCommand, ID: in.fs.ID, Text: cmd})
+			return true
+		}
+	}
+	return w.editKey(vk, ctrl, shift, alt)
 }
 
 // editKey is fieldKey with the modifiers given: the menu's and the
@@ -2893,6 +3039,12 @@ func (w *window) fieldContextMenu(at *driver.Point) bool {
 	var in *textInput
 	var x, y int32
 	var page driver.Point
+	if at != nil && w.alert != nil {
+		if in = w.fieldAt(*at); in != nil {
+			w.fieldMenu(in, w.px(at.X), w.px(at.Y))
+		}
+		return true
+	}
 	if at != nil {
 		root := w.view(w.root)
 		if root == nil {
@@ -2924,14 +3076,20 @@ func (w *window) fieldContextMenu(at *driver.Point) bool {
 		gx, gy := in.toSurface().apply(float64(cx)+float64(c.X), float64(cy+h)+float64(c.Y))
 		x, y = int32(math.Round(gx*w.scale)), int32(math.Round(gy*w.scale))
 		page = driver.Point{X: driver.Points(gx), Y: driver.Points(gy)}
-		w.pressOutside(x, y)
+		if w.alert == nil {
+			w.pressOutside(x, y)
+		}
 	}
 	if v := in.v; v != nil && v.events.Has(driver.EventContextMenu) {
 		if w.focusedField() != in {
 			w.setFocus(in)
 		}
-		w.engine.Dispatch(driver.Event{Kind: driver.EventContextMenu, ID: v.id, Point: v.surfacePoint(page), Page: page,
-			Bounds: w.inputSelectionBounds(in), Modifiers: modifiers(), Count: uint32(w.fieldEdits(in))})
+		ev := driver.Event{Kind: driver.EventContextMenu, ID: v.id, Point: v.surfacePoint(page), Page: page,
+			Bounds: w.inputSelectionBounds(in), Modifiers: modifiers(), Count: uint32(w.fieldEdits(in)), Keyboard: at == nil}
+		if at != nil {
+			ev.Pointer = mousePointerKind()
+		}
+		w.engine.Dispatch(ev)
 		return true
 	}
 	w.fieldMenu(in, x, y)

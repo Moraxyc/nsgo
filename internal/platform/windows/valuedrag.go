@@ -338,31 +338,10 @@ func attachWinDragImage(dataObj *valueDataObject, src driver.ImageSource, hotspo
 		return
 	}
 	w, h := img.Width, img.Height
-	srcPix := img.Frames[0].Pix
-	if len(srcPix) < w*h*4 {
+	dib := dragPicture{pix: img.Frames[0].Pix, width: w, height: h}.dragImageBitmap()
+	if dib == 0 {
 		return
 	}
-	bi := bitmapInfo{
-		Width:    int32(w),
-		Height:   -int32(h), // top-down 32-bit BGRA DIB
-		Planes:   1,
-		BitCount: 32,
-	}
-	bi.Size = uint32(unsafe.Sizeof(bi)) - 4
-	dc, _, _ := createCompatibleDC.Call(0)
-	if dc == 0 {
-		return
-	}
-	var bits unsafe.Pointer
-	dib, _, _ := createDIBSection.Call(dc, uintptr(unsafe.Pointer(&bi)), 0, uintptr(unsafe.Pointer(&bits)), 0, 0)
-	deleteDC.Call(dc)
-	if dib == 0 || bits == nil {
-		if dib != 0 {
-			deleteObject.Call(dib)
-		}
-		return
-	}
-	copy(unsafe.Slice((*byte)(bits), w*h*4), srcPix[:w*h*4])
 
 	var helper *comObject
 	if hr, _, _ := coCreateInstance.Call(

@@ -9,6 +9,7 @@ import (
 	"unsafe"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
+	"github.com/nsgo-dev/nsgo/internal/exif"
 	"github.com/nsgo-dev/nsgo/internal/platform/imagedecode"
 )
 
@@ -319,6 +320,7 @@ func iconFromPNG(data []byte) uintptr {
 	if err != nil || img.Bounds().Empty() {
 		return 0
 	}
+	img = exif.Upright(img, data)
 	const size = 32
 	pix := make([]byte, size*size*4)
 	b := img.Bounds()

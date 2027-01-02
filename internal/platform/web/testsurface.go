@@ -327,7 +327,32 @@ func (t *testSurface) Animating() bool {
 }
 
 func (t *testSurface) Resize(size driver.Size) error {
-	return t.do(map[string]any{"op": "viewport", "width": size.Width, "height": size.Height})
+	if err := t.do(map[string]any{"op": "viewport", "width": size.Width, "height": size.Height}); err != nil {
+		return err
+	}
+	t.waitFrame()
+	return nil
+}
+
+// waitFrame waits until the page has drawn a frame, a second at most. The browser reports a new size to the surface's ResizeObserver as it draws one, after that frame's requestAnimationFrame callbacks, so the callback of the frame after it runs once the engine has the size. A busy machine can take longer to get there than an app must be quiet to count as settled.
+func (t *testSurface) waitFrame() {
+	drawn := make(chan struct{})
+	left := 2
+	var frame js.Func
+	frame = js.FuncOf(func(js.Value, []js.Value) any {
+		if left--; left > 0 {
+			js.Global().Call("requestAnimationFrame", frame)
+			return nil
+		}
+		frame.Release()
+		close(drawn)
+		return nil
+	})
+	js.Global().Call("requestAnimationFrame", frame)
+	select {
+	case <-drawn:
+	case <-time.After(time.Second):
+	}
 }
 
 func (t *testSurface) SetEnvironment(pin testhost.EnvironmentPin) error {

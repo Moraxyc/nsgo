@@ -23,7 +23,7 @@ curl -fsSL https://github.com/me/hello/releases/latest/download/install.sh | sh 
 irm https://github.com/me/hello/releases/latest/download/install.ps1 | iex         # Windows
 ```
 
-Die Skripte prüfen Prüfsummen und nutzen dann das Disk-Image, den Linux-Paketmanager oder den stillen Windows-Installer. `HELLO_VERSION=1.1.0` (der Name deiner App in Großbuchstaben) wählt ein Release.
+Die Skripte prüfen Prüfsummen und nutzen dann das Disk-Image, den Linux-Paketmanager oder den stillen Windows-Installer. `HELLO_VERSION=1.1.0` (der Name deiner App in Großbuchstaben) wählt ein Release. Die Skripte decken jedes Desktop-System in `build.targets` ab; bauen mehrere Rechner jeweils einen Teil davon mit `-target`, genügen die Skripte von einem davon.
 
 ## Auf itch.io veröffentlichen
 
@@ -168,7 +168,7 @@ Der Kanal entscheidet, wer die App aktualisiert. `-channel` überschreibt `updat
 | `steam` | Steam | Steam ([Depots](stores.md#steam-depots)) |
 | `none` | Linux-Distributionen und Neupaketierer | Nichts |
 
-Lade nie einen Direkt-Build in einen Store hoch. Direkt-Releases schreiben auch einen Homebrew-Cask und ein winget-Manifest nach `dist/releases`. Eine App, die ein Store, Flatpak, Nix oder TestFlight installiert hat, überlässt ihm die Updates.
+Lade nie einen Direkt-Build in einen Store hoch. Direkt-Releases schreiben auch einen Homebrew-Cask und ein winget-Manifest nach `dist/releases`. Eine App, die ein Store, Flatpak, Nix, Scoop oder TestFlight installiert hat, überlässt ihm die Updates.
 
 ### Linux-Kopien
 
@@ -200,11 +200,12 @@ Unter Windows führt eine Kopie im Ordner, in den das Setup sie installiert hat,
 
 | Kopie | Standardmäßig |
 | --- | --- |
-| Vom Setup installiert | Führt das nächste Setup aus |
+| Vom Setup installiert, das der Nutzer oder winget ausgeführt hat | Führt das nächste Setup aus |
 | Die portable ausführbare Datei in einem beschreibbaren Ordner | Ersetzt sich selbst und behält die alte bis zum nächsten Start als `<name>.exe.old` |
 | Beide in einem Ordner, den der Nutzer nicht beschreiben kann | Bietet die Seite des Releases an |
+| Von Scoop oder einem MSIX-Paket installiert, oder von winget als portables Paket | Überlässt ihnen die Updates |
 
-Die portable ausführbare Datei trägt ihre Lizenzhinweise in sich, daher darf ihr Paket nichts anderes enthalten: keine Ressourcen, Bibliotheken, Befehle und kein `windows.command_line`. `updater.Origin` meldet das Setup als `Manager: "setup"` und eine portable Kopie als `OriginPortable`, und dieselbe `Policy` entscheidet.
+Die portable ausführbare Datei trägt ihre Lizenzhinweise in sich, daher darf ihr Paket nichts anderes enthalten: keine Ressourcen, Bibliotheken, Befehle und kein `windows.command_line`. `updater.Origin` meldet das Setup als `Manager: "setup"` und eine portable Kopie als `OriginPortable`, und dieselbe `Policy` entscheidet. `Manager` ist `"winget"`, wenn das von NSGo geschriebene Manifest das Setup ausgeführt oder winget ein portables Paket installiert hat, und `"Scoop"` oder `"MSIX"` bei deren Kopien. Unter macOS ist die von einem Homebrew-Cask installierte App ein `OriginBundle` mit `Manager: "Homebrew"`, das sich wie jedes andere selbst ersetzt, da der Cask `auto_updates true` angibt.
 
 ### Aus der App prüfen
 
@@ -238,7 +239,7 @@ updater.Find(cx, false, func(u updater.Update) {
 })
 ```
 
-- `true` bei `Find` prüft wie automatische Prüfungen, gestaffelte Verteilung eingeschlossen.
+- `true` bei `Find` prüft wie automatische Prüfungen, gestaffelte Verteilung eingeschlossen. Es findet auch eine Version, die der Benutzer im Fenster von NSGo übersprungen hat: Melde `updater.Status(cx).Skipped` nicht.
 - Die `Notes` jeder Version sind Markdown in der Sprache, die die App zeigt, sonst die Standardhinweise. Hinweise in einer Datei neben dem Manifest haben ein leeres `Markdown`, bis `updater.LoadNotes(cx, r.Notes, func(markdown string, err error) {…})` sie liest. Zeige sie mit `ui.TextView{Markdown: markdown}`.
 - `updater.Status(cx)` folgt dem Download (`Phase`, `Loaded`, `Total`), bis das Update bereit ist (`PhaseReady`).
 - `Install` installiert sofort und startet neu. `InstallOnQuit` installiert unter Linux, Windows und macOS beim Beenden der App; unter Android fragt der Installer den Nutzer, nutze dort `Install`.

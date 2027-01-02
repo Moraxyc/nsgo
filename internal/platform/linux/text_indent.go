@@ -66,7 +66,7 @@ func (l *textLayout) lineOffsetAt(y int32) int32 {
 		var ink, logical pangoRectangle
 		pangoLayoutIterGetLineExtents(iter, &ink, &logical)
 		if y < logical.Y+logical.Height || pangoLayoutIterNextLine(iter) == 0 {
-			return l.lineOffset(iter, l.width)
+			return l.lineOffset(iter, l.inlineLimit())
 		}
 	}
 }
@@ -78,7 +78,7 @@ func (l *textLayout) drawLines(cr uintptr, x, y driver.Points) {
 	for {
 		var ink, logical pangoRectangle
 		pangoLayoutIterGetLineExtents(iter, &ink, &logical)
-		left := fromPango(logical.X + l.lineOffset(iter, l.width))
+		left := fromPango(logical.X + l.lineOffset(iter, l.inlineLimit()))
 		cairoMoveTo(cr, float64(x+left), float64(y+fromPango(pangoLayoutIterGetBaseline(iter))))
 		pangoCairoShowLayoutLine(cr, pangoLayoutIterGetLine(iter))
 		if pangoLayoutIterNextLine(iter) == 0 {

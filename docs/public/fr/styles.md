@@ -111,4 +111,4 @@ core.HStack(row,
 
 ## Curseurs
 
-Laissez le pointeur tranquille sur les éléments pressables : ils gardent la flèche de la plateforme. `Style.Cursor` sert à ce que la flèche ne peut pas dire, comme `core.CursorText` ou `core.CursorColResize`. `Style.CursorImage` prend une image personnalisée sur ordinateur et sur le web.
+Laissez le pointeur tranquille sur les éléments pressables : ils gardent la flèche de la plateforme. `Style.Cursor` sert à ce que la flèche ne peut pas dire, comme `core.CursorText` ou `core.CursorColResize`. `Style.CursorImage` prend une image personnalisée sur ordinateur et sur le web, avec `Image2x` et `Image3x` pour les écrans denses. Un PNG, GIF ou WebP animé est lu tant que le pointeur reste sur la vue dans l'app active.

@@ -16,7 +16,7 @@ type svgBox struct{ x, y, w, h float32 }
 func svgRootMetrics(viewBox string, hasBoxAttr bool, widthAttr string, hasW bool, heightAttr string, hasH bool, par string) (box svgBox, width, height Points, ax, ay float32, uniform, slice bool, err error) {
 	hasBox := false
 	if hasBoxAttr {
-		f, err := svgNumbers(viewBox, 4)
+		f, err := svgNumbers4(viewBox)
 		if err != nil {
 			return svgBox{}, 0, 0, 0, 0, false, false, fmt.Errorf("svg: viewBox: %w", err)
 		}
@@ -94,15 +94,33 @@ func svgFit(box svgBox, ax, ay float32, uniform, slice bool, x, y, w, h float32)
 // uniformly, which none turns off, and whether it then covers the viewport
 // rather than fits in it.
 func svgAspect(v string) (ax, ay float32, uniform, slice bool) {
-	f := strings.Fields(v)
-	if len(f) > 0 && f[0] == "defer" {
-		f = f[1:]
-	}
 	ax, ay, uniform = 0.5, 0.5, true
-	if len(f) == 0 {
+	if v == "" {
 		return
 	}
-	if f[0] == "none" {
+	nextTok := func(s string) (tok, rest string) {
+		i := 0
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r' || s[i] == '\f') {
+			i++
+		}
+		s = s[i:]
+		if s == "" {
+			return "", ""
+		}
+		j := 0
+		for j < len(s) && s[j] != ' ' && s[j] != '\t' && s[j] != '\n' && s[j] != '\r' && s[j] != '\f' {
+			j++
+		}
+		return s[:j], s[j:]
+	}
+	f0, rest := nextTok(v)
+	if f0 == "defer" {
+		f0, rest = nextTok(rest)
+	}
+	if f0 == "" {
+		return
+	}
+	if f0 == "none" {
 		return 0, 0, false, false
 	}
 	align := func(s string) float32 {
@@ -114,10 +132,11 @@ func svgAspect(v string) (ax, ay float32, uniform, slice bool) {
 		}
 		return 0.5
 	}
-	if len(f[0]) == 8 && f[0][0] == 'x' && f[0][4] == 'Y' {
-		ax, ay = align(f[0][1:4]), align(f[0][5:8])
+	if len(f0) == 8 && f0[0] == 'x' && f0[4] == 'Y' {
+		ax, ay = align(f0[1:4]), align(f0[5:8])
 	}
-	return ax, ay, true, len(f) > 1 && f[1] == "slice"
+	f1, _ := nextTok(rest)
+	return ax, ay, true, f1 == "slice"
 }
 
 // parseCSSDeclarations reads "name: value" pairs separated by semicolons.
@@ -172,6 +191,24 @@ func svgLengthOf(v string, ref float32) (float32, error) {
 		n *= 8
 	}
 	return n, nil
+}
+
+// svgNumbers4 reads exactly 4 numbers into a stack array without heap allocation.
+func svgNumbers4(v string) ([4]float32, error) {
+	sc := svgScanner{s: v}
+	var out [4]float32
+	for i := range 4 {
+		sc.skip()
+		if sc.eof() {
+			return out, fmt.Errorf("want 4 numbers in %q", v)
+		}
+		f, ok := sc.number()
+		if !ok {
+			return out, fmt.Errorf("want 4 numbers in %q", v)
+		}
+		out[i] = f
+	}
+	return out, nil
 }
 
 // svgNumbers reads n numbers separated by space or commas, or every number

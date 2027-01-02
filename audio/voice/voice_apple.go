@@ -194,8 +194,10 @@ type appleVoiceSession struct {
 	closed     bool
 	active     bool
 	releaseSes func()
-	unwatch    func()
-	route      OutputRoute
+	// setRoute changes the route of the session held, nil while none is.
+	setRoute func(OutputRoute) error
+	unwatch  func()
+	route    OutputRoute
 
 	running    atomic.Bool
 	muted      atomic.Bool
@@ -453,11 +455,11 @@ func (s *appleVoiceSession) Start() error {
 		return nil
 	}
 	if s.releaseSes == nil {
-		rel, err := holdAppleSession(s.cfg.FrameDuration, s.route)
+		rel, setRoute, err := holdAppleSession(s.cfg.FrameDuration, s.route)
 		if err != nil {
 			return fmt.Errorf("%w: %v", ErrUnavailable, err)
 		}
-		s.releaseSes = rel
+		s.releaseSes, s.setRoute = rel, setRoute
 	}
 	s.chunker.reset()
 	s.running.Store(true)
@@ -491,7 +493,7 @@ func (s *appleVoiceSession) stopLocked() {
 func (s *appleVoiceSession) releaseSessionLocked() {
 	if s.releaseSes != nil {
 		s.releaseSes()
-		s.releaseSes = nil
+		s.releaseSes, s.setRoute = nil, nil
 	}
 }
 
@@ -543,9 +545,18 @@ func (s *appleVoiceSession) SetOutputRoute(route OutputRoute) error {
 		s.mu.Unlock()
 		return ErrClosed
 	}
+	if appleRouteUnsupported() {
+		s.mu.Unlock()
+		return ErrRouteUnsupported
+	}
 	s.route = route
+	setRoute := s.setRoute
 	s.mu.Unlock()
-	return setAppleOutputRoute(route)
+	if setRoute == nil {
+		// Start gives the session the route.
+		return nil
+	}
+	return setRoute(route)
 }
 
 func (s *appleVoiceSession) Stats() Stats { return s.stats.snapshot() }

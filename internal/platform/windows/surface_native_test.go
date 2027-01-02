@@ -3,7 +3,6 @@
 package windows
 
 import (
-	"runtime"
 	"testing"
 	"time"
 
@@ -38,22 +37,10 @@ func Fragment(dst vec4, pos vec2) vec4 {
 			return core.Shader{Program: prog, Style: core.Style{Width: driver.Pt(200), Height: driver.Pt(100)}}
 		})}
 	})
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(app, Options{Title: title, Width: 200, Height: 100, Hidden: true})
-	}()
-	root := waitForWindow(t, title, done)
-	t.Cleanup(func() {
-		postMessageW.Call(root, wmClose, 0, 0)
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Error("the app did not close")
-		}
-	})
-	hwnd := waitForWindow(t, title+"-opened", done)
+	rt := startRunThread(t, app, Options{Title: title, Width: 200, Height: 100, Hidden: true})
+	root := waitForWindow(t, title, rt.done)
+	rt.setHWND(root)
+	hwnd := waitForWindow(t, title+"-opened", rt.done)
 	o := <-opened
 	var w *window
 	var shaders []*view

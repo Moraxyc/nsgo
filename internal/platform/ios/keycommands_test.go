@@ -16,7 +16,7 @@ import (
 )
 
 func TestTitledKeyCommandsUseUIKit(t *testing.T) {
-	if onTV() {
+	if OnTVForTest() {
 		t.Skip("UIKit shortcut discovery is on iOS")
 	}
 	var locale func()

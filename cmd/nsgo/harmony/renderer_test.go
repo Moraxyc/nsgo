@@ -13,7 +13,8 @@ const arkStub = `
 const names = (o) => new Proxy(o, { get: (t, k) => k in t ? t[k] : String(k) });
 const HitTestMode = names({}), Color = names({}), Visibility = names({}), Alignment = names({}), TextAlign = names({}),
   TextOverflow = names({}), InputType = names({}), FontStyle = names({}), ScrollDirection = names({}), BarState = names({}), Curve = names({}),
-  TextDecorationType = names({}), TextDecorationStyle = names({});
+  TextDecorationType = names({}), TextDecorationStyle = names({}), CopyOptions = names({});
+const $r = (s) => '$r(' + s + ')';
 const KIND_TEXT = 2, KIND_INPUT = 3, KIND_SCROLL = 4, KIND_IMAGE = 5, KIND_MODAL = 6, KIND_CANVAS = 7, KIND_WEB = 8, KIND_VIDEO = 9, KIND_NATIVE = 10;
 const vp2px = (n) => n, fontFeatureOf = (own) => own ? 'own' : 'system', clipPathCommands = (c) => c.join(','), setViewPixels = () => {}, viewPixels = new Map();
 const canInsertInput = () => true, fitOf = (f) => f, interpolationOf = (n) => n;
@@ -151,6 +152,70 @@ func TestRendererAppliesOps(t *testing.T) {
 		{"a text and an input draw their font's own Han forms until they no longer do", `batch(...view(1,0,0,0,400,800), ...view(2,1,0,0,400,40,false,2), ...view(3,1,0,40,400,40,false,3), ['t',2,'ab',16,400,false,'JP','#000',0,0,0,0,0,0,'',0,true], ['in',3,'ph',16,400,'#000','',false,false,0,0,400,40,false,false,0,0,0,0,false,'JP',true,0,0,0,0,true]); const f = () => [2,3].map((id) => renderer.nodes.get(id).attrs.fontFeature).join(); const own = f(), ph = renderer.nodes.get(3).attrs.placeholderFont; batch(['t',2,'ab',16,400,false,'JP','#000',0,0,0,0,0,0,'',0,false], ['in',3,'ph',16,400,'#000','',false,false,0,0,400,40,false,false,0,0,0,0,false,'JP',true,0,0,0,0,false]); [own, ph.family, ph.style, f()].join()`, "own,own,JP,Italic,system,system"},
 		{"a plain text forwards decoration style, color, thickness and clear", `batch(...view(1,0,0,0,400,800), ...view(2,1,0,0,400,40,false,2), ['t',2,'ab',14,400,false,'','#111',0,0,0,0,1,5,'rgba(255,0,0,1)',2]); const d1 = JSON.stringify(renderer.nodes.get(2).attrs.decoration); batch(['t',2,'ab',14,400,false,'','#111',0,0,0,0,2,2,'',0]); const d2 = JSON.stringify(renderer.nodes.get(2).attrs.decoration); batch(['t',2,'ab',14,400,false,'','#111',0,0,0,0,0,0,'',0]); d1 + '|' + d2 + '|' + renderer.nodes.get(2).attrs.decoration.type`, `{"type":"Underline","color":"rgba(255,0,0,1)","style":"WAVY","thicknessScale":2}|{"type":"LineThrough","color":"#111","style":"DOUBLE","thicknessScale":1}|None`},
 		{"a scroll view takes its behavior", `batch(...view(1,0,0,0,400,800,false,4), ['sc',1,false,false,false,false,64,1,1,1,true,true,true], ['so',1,0,50,true]); const n = renderer.nodes.get(1); [n.attrs.enableScrollInteraction, n.attrs.enablePaging, renderer.scrollers.get(1).calls[0].animation].join(',')`, "false,true,true"},
+		{"an input applies caret and selection highlight colors and resets to defaults", `const inp = (caret, sel) => ['in',2,'ph',16,400,'#000','',false,false,0,0,400,40,false,false,0,0,0,0,false,'',false,0,0,0,0,false,caret,sel];
+			batch(...view(1,0,0,0,400,800), ...view(2,1,0,0,400,40,false,3), inp('rgba(255,0,0,1)','rgba(37,99,235,0.2)'), ['vp',2,'field',0,'','',false,'auto',false,false,0,false,'','']);
+			const a = renderer.nodes.get(2).attrs;
+			const first = a.caretColor + '|' + a.selectedBackgroundColor;
+			batch(inp('rgba(0,0,1,0)','rgba(0,0,1,0)'));
+			const hidden = a.caretColor + '|' + a.selectedBackgroundColor;
+			batch(inp('',''));
+			first + ';' + hidden + ';' + a.caretColor + '|' + a.selectedBackgroundColor`, `rgba(255,0,0,1)|rgba(37,99,235,0.2);rgba(0,0,1,0)|rgba(0,0,1,0);$r(sys.color.brand)|$r(sys.color.ohos_id_color_text_highlight_bg)`},
+		{"a selectable text applies copyOption and selection colors, follows areas and responders, and resets", `const vp = (id, area, mode, resp, bg, handle) => ['vp',id,'',0,'','',false,'auto',false,area,mode,resp,bg,handle];
+			batch(...view(1,0,0,0,400,800), ...view(2,1,0,0,400,200), ...view(3,2,0,0,400,40,false,2), ['t',3,'hello',16,400,false,'','#000',0,0,0,0], ...view(4,2,0,40,400,40,false,2), ['t',4,'off',16,400,false,'','#000',0,0,0,0], vp(2,true,0,false,'',''), vp(3,false,0,false,'rgba(37,99,235,0.2)','rgba(37,99,235,1)'), vp(4,false,2,false,'',''));
+			const a3 = renderer.nodes.get(3).attrs, a4 = renderer.nodes.get(4).attrs;
+			const s1 = [a3.copyOption, a3.selectedBackgroundColor, a3.caretColor, a4.copyOption].join('|');
+			batch(vp(2,true,0,true,'',''));
+			const s2 = a3.copyOption;
+			batch(vp(2,false,0,false,'',''), vp(3,false,1,false,'rgba(0,0,1,0)','rgba(0,0,1,0)'));
+			const s3 = [a3.copyOption, a3.selectedBackgroundColor, a3.caretColor].join('|');
+			batch(vp(3,false,0,false,'',''));
+			const s4 = [a3.copyOption, a3.selectedBackgroundColor, a3.caretColor].join('|');
+			[s1, s2, s3, s4].join(';')`, `LocalDevice|rgba(37,99,235,0.2)|rgba(37,99,235,1)|None;None;LocalDevice|rgba(0,0,1,0)|rgba(0,0,1,0);None|$r(sys.color.ohos_id_color_text_highlight_bg)|$r(sys.color.brand)`},
+		{"per-corner radii and per-side borders apply, update and reset cleanly", `
+			const st = (id, r, bw, bc, clip) => ['s',id,'',r,bw,bc,1,false,!!clip,0,0,1,1,0,0,false];
+			batch(...view(1,0,0,0,400,800), ...view(2,1,0,0,200,100), st(2,[12,12,0,0],[0,0,1,0],['','','rgba(200,200,200,1)',''],true));
+			const a = renderer.nodes.get(2).attrs;
+			const s1 = JSON.stringify([a.borderRadius, a.border, a.clip]);
+			batch(st(2,[2,4,6,8],[1,2,3,4],['#f00','#0f0','#00f','#ff0'],true));
+			const s2 = JSON.stringify([a.borderRadius, a.border]);
+			batch(st(2,[2,4,6,8],2,['#f00','#0f0','#00f','#ff0'],true));
+			const s3 = JSON.stringify(a.border);
+			batch(st(2,8,[1,0,0,0],'#111',false));
+			const s4 = JSON.stringify([a.borderRadius, a.border, a.clip]);
+			batch(st(2,0,0,'',false));
+			const s5 = JSON.stringify([a.borderRadius, a.border]);
+			[s1, s2, s3, s4, s5].join('|')`,
+			`[{"topLeft":12,"topRight":12,"bottomRight":0,"bottomLeft":0},{"width":{"top":0,"right":0,"bottom":1,"left":0},"color":{"top":"Transparent","right":"Transparent","bottom":"rgba(200,200,200,1)","left":"Transparent"}},true]|[{"topLeft":2,"topRight":4,"bottomRight":6,"bottomLeft":8},{"width":{"top":1,"right":2,"bottom":3,"left":4},"color":{"top":"#f00","right":"#0f0","bottom":"#00f","left":"#ff0"}}]|{"width":2,"color":{"top":"#f00","right":"#0f0","bottom":"#00f","left":"#ff0"}}|[8,{"width":{"top":1,"right":0,"bottom":0,"left":0},"color":"#111"},false]|[0,{"width":0,"color":"Transparent"}]`},
+		{"a text input applies per-corner radii, per-side borders, per-side padding and resets", `
+			const st = (id, r, bw, bc) => ['s',id,'#fff',r,bw,bc,1,false,false,0,0,1,1,0,0,false];
+			const inp = (id) => ['in',id,'ph',16,400,'#000','',false,false,10,8,176,22,false,false,0,0,0,0,false,'',false,0,0,0,0,false,'',''];
+			batch(...view(1,0,0,0,400,800), ...view(2,1,0,0,200,40,false,3), inp(2), st(2,[8,8,0,0],[1,2,3,4],['#f00','#0f0','#00f','#ff0']));
+			const a = renderer.nodes.get(2).attrs;
+			const s1 = JSON.stringify([a.borderRadius, a.border, a.padding]);
+			batch(st(2,0,[0,0,2,0],['','','#333','']));
+			const s2 = JSON.stringify([a.borderRadius, a.border, a.padding]);
+			batch(st(2,6,0,''));
+			const s3 = JSON.stringify([a.borderRadius, a.border, a.padding]);
+			[s1, s2, s3].join('|')`,
+			`[{"topLeft":8,"topRight":8,"bottomRight":0,"bottomLeft":0},{"width":{"top":1,"right":2,"bottom":3,"left":4},"color":{"top":"#f00","right":"#0f0","bottom":"#00f","left":"#ff0"}},{"top":7,"left":6,"right":12,"bottom":7}]|[0,{"width":{"top":0,"right":0,"bottom":2,"left":0},"color":{"top":"Transparent","right":"Transparent","bottom":"#333","left":"Transparent"}},{"top":8,"left":10,"right":14,"bottom":8}]|[6,{"width":0,"color":"Transparent"},{"top":8,"left":10,"right":14,"bottom":10}]`},
+		{"unchanged per-corner radii and per-side borders skip redundant attribute writes", `
+			const st = (id, r, bw, bc) => ['s',id,'',r,bw,bc,1,false,false,0,0,1,1,0,0,false];
+			batch(...view(1,0,0,0,400,800), ...view(2,1,0,0,100,50), st(2,[4,8,12,16],[1,2,3,4],['#1','#2','#3','#4']));
+			const n = renderer.nodes.get(2);
+			let rWrites = 0, bWrites = 0;
+			const orig = n.commonAttribute;
+			n.commonAttribute = new Proxy(orig, { get: (t, k) => (...args) => {
+				if (k === 'borderRadius') rWrites++;
+				if (k === 'border') bWrites++;
+				return orig[k](...args);
+			} });
+			batch(st(2,[4,8,12,16],[1,2,3,4],['#1','#2','#3','#4']));
+			const same = rWrites + ',' + bWrites;
+			batch(st(2,[4,8,12,0],[1,2,3,4],['#1','#2','#3','#4']));
+			const oneCorner = rWrites + ',' + bWrites;
+			batch(st(2,[4,8,12,0],[1,2,3,4],['#1','#2','#3','#5']));
+			const oneColor = rWrites + ',' + bWrites;
+			[same, oneCorner, oneColor].join('|')`, `0,0|1,0|1,1`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			vm := arkRenderer(t)

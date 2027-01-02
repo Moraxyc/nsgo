@@ -27,6 +27,10 @@ type List struct {
 	// Key returns row i's identity, a comparable value such as an ID,
 	// which the selection holds; without it, the selection holds indexes.
 	Key func(i int) any
+	// RowType returns row i's reusable cell kind, a comparable value such as
+	// a string or enum, as core.List.RowType does: spare cells are pooled by
+	// kind so lists with mixed row shapes recycle each kind without Dynamic.
+	RowType func(i int) any
 	// Row builds a row's content: a cell is built once and shows other
 	// rows as it scrolls, so read row's index as a signal.
 	Row       func(cx *core.Scope, row core.ListRow) core.Node
@@ -58,6 +62,12 @@ type List struct {
 	// OnRefresh and Refreshing are core.Scroll's: pulling the rows down past their top calls OnRefresh, and the platform's spinner shows while Refreshing returns true.
 	OnRefresh  func()
 	Refreshing func() bool
+	// OnLoadMoreAtStart and LoadMoreAtStartThreshold are core.List's, for
+	// the rows before the first; the keys reaching the first row ask too
+	// while it already shows, as no scroll would. Give Key, so the rows in
+	// view stay as earlier ones arrive.
+	OnLoadMoreAtStart        func()
+	LoadMoreAtStartThreshold float32
 	// Label names the list for assistive technology.
 	Label     string
 	LabelFunc func() string
@@ -91,8 +101,10 @@ type listKeys struct {
 	animate     bool
 	// announce has the screen reader's focus follow the cursor to row i.
 	announce func(i int)
-	// loadAt is the count the keys last ran OnLoadMore for, -1 for none.
-	loadAt int
+	// loadAt is the count the keys last ran OnLoadMore for, -1 for none,
+	// and loadAtStart the one OnLoadMoreAtStart last ran for. keyAsked is
+	// that count when the keys ran it, for core.List's next call.
+	loadAt, loadAtStart, keyAsked int
 }
 
 // key returns row i's key.
@@ -167,6 +179,11 @@ func (k *listKeys) moveTo(i int, extend bool) {
 	if i == n-1 && k.list.OnLoadMore != nil && k.loadAt != n {
 		k.loadAt = n
 		k.list.OnLoadMore()
+	}
+	// A first row not yet wholly shown is scrolled to, where core.List asks.
+	if i == 0 && k.first <= 0 && k.list.OnLoadMoreAtStart != nil && k.loadAtStart != n {
+		k.loadAtStart, k.keyAsked = n, n
+		k.list.OnLoadMoreAtStart()
 	}
 }
 
@@ -384,7 +401,7 @@ func (l List) Render(cx *core.Scope) core.Node {
 	}
 	// spoken is the row the screen reader's focus goes to, -1 for none.
 	spoken := core.NewSignal(cx, -1)
-	k := &listKeys{list: &l, columns: columns, at: -1, anchorAt: -1, first: -1, last: -1, loadAt: -1, ref: ref, animate: !core.Untracked(cx, env.ReduceMotion),
+	k := &listKeys{list: &l, columns: columns, at: -1, anchorAt: -1, first: -1, last: -1, loadAt: -1, loadAtStart: -1, keyAsked: -1, ref: ref, animate: !core.Untracked(cx, env.ReduceMotion),
 		announce: func(i int) {
 			if core.Untracked(cx, env.ScreenReader) {
 				spoken.Set(i)
@@ -401,6 +418,41 @@ func (l List) Render(cx *core.Scope) core.Node {
 	// binds them anew, above another list's.
 	focused, held := core.NewSignal(cx, false), core.NewSignal(cx, 0)
 	take := func() { held.Update(func(n int) int { return n + 1 }) }
+	var rowRefs map[any]*core.Ref
+	var rowRefsRev *core.Signal[int]
+	if selectable {
+		rowRefs = make(map[any]*core.Ref)
+		rowRefsRev = core.NewSignal(cx, 0)
+	}
+	registerRow := func(key any, ref *core.Ref) {
+		if ref == nil {
+			return
+		}
+		rowRefs[key] = ref
+		if l.Selection.cursor == key {
+			rowRefsRev.Set(rowRefsRev.GetUntracked() + 1)
+		}
+	}
+	unregisterRow := func(key any, ref *core.Ref) {
+		if rowRefs[key] != ref {
+			return
+		}
+		delete(rowRefs, key)
+		if l.Selection.cursor == key {
+			rowRefsRev.Set(rowRefsRev.GetUntracked() + 1)
+		}
+	}
+	activeDescendant := func() *core.Ref {
+		if !focused.Get() && held.Get() == 0 {
+			return nil
+		}
+		cur := l.Selection.Cursor()
+		if cur == nil {
+			return nil
+		}
+		rowRefsRev.Get()
+		return rowRefs[cur]
+	}
 	cell := func(cx *core.Scope, r core.ListRow) core.Node {
 		var content []core.Node
 		if l.Row != nil {
@@ -431,6 +483,32 @@ func (l List) Render(cx *core.Scope) core.Node {
 			v.PartStates = func() core.PartStates {
 				return core.PartStates{Focused: focused.Get() && s.Cursor() == k.key(r.Index())}
 			}
+			var regKey any
+			regHas := false
+			cx.Effect(func() {
+				i := r.Index()
+				var key any
+				has := i >= 0 && i < count()
+				if has {
+					key = k.key(i)
+				}
+				cx.Untrack(func() {
+					if regHas != has || regKey != key {
+						if regHas {
+							unregisterRow(regKey, me)
+						}
+						regKey, regHas = key, has
+						if has {
+							registerRow(key, me)
+						}
+					}
+				})
+			})
+			cx.Cleanup(func() {
+				if regHas {
+					unregisterRow(regKey, me)
+				}
+			})
 			cx.Effect(func() {
 				if i := spoken.Get(); i >= 0 && i == r.Index() {
 					cx.Untrack(func() {
@@ -442,7 +520,7 @@ func (l List) Render(cx *core.Scope) core.Node {
 		}
 		return v
 	}
-	list := core.List{Count: count, Key: l.Key, Row: cell, EstimatedSize: cmp.Or(l.EstimatedSize, 20), NumColumns: columns, Gap: l.Gap, ColumnGap: l.Gap,
+	list := core.List{Count: count, Key: l.Key, RowType: l.RowType, Row: cell, EstimatedSize: cmp.Or(l.EstimatedSize, 20), NumColumns: columns, Gap: l.Gap, ColumnGap: l.Gap,
 		Header: l.Header, Footer: l.Footer, Empty: l.Empty, OnLoadMore: l.OnLoadMore, OnRefresh: l.OnRefresh, Refreshing: l.Refreshing, Ref: ref,
 		ViewabilityConfig: core.ViewabilityConfig{ItemVisiblePercentThreshold: 100},
 		OnViewableItemsChange: func(v core.ViewableItems) {
@@ -454,13 +532,26 @@ func (l List) Render(cx *core.Scope) core.Node {
 				k.last = max(k.last, tok.Index)
 			}
 		},
-		Class: l.ListClass, Style: core.Style{FlexGrow: 1, MinHeight: core.Pt(0)}.Merge(l.ListStyle), StyleFunc: l.ListStyleFunc}
+		LoadMoreAtStartThreshold: l.LoadMoreAtStartThreshold,
+		Class:                    l.ListClass, Style: core.Style{FlexGrow: 1, MinHeight: core.Pt(0)}.Merge(l.ListStyle), StyleFunc: l.ListStyleFunc}
+	if l.OnLoadMoreAtStart != nil {
+		list.OnLoadMoreAtStart = func() {
+			asked := k.keyAsked
+			k.loadAtStart, k.keyAsked = l.Count(), -1
+			// The keys asked for these rows before core.List did.
+			if asked != k.loadAtStart {
+				l.OnLoadMoreAtStart()
+			}
+		}
+	}
 	outer := core.View{Class: l.Class, TestID: l.TestID, Label: l.Label, LabelFunc: l.LabelFunc, Style: core.Style{MinHeight: core.Pt(0)}.Merge(l.Style),
 		StyleFunc: l.StyleFunc, Invalid: l.Invalid, Children: []core.Node{list}}
 	if !selectable {
 		return outer
 	}
 	outer.Role = core.RoleListbox
+	outer.MultiSelectable = l.Selection.Multiple()
+	outer.ActiveDescendantFunc = activeDescendant
 	outer.Children = append(outer.Children, core.Dynamic(func(cx *core.Scope) core.Node {
 		if held.Get() == 0 {
 			return nil

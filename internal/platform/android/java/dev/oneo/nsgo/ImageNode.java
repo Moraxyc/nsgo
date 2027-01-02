@@ -19,6 +19,7 @@ import android.os.Build;
 import android.util.DisplayMetrics;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
@@ -26,7 +27,6 @@ import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.util.Arrays;
 import java.util.concurrent.ExecutorService;
 import java.util.function.Consumer;
 
@@ -46,8 +46,6 @@ class ImageNode extends FrameLayout {
         return super.dispatchTouchEvent(e);
     }
 
-    private static final int DEFAULT_FADE = 300;
-
     private final ImageView placeholder, source;
     private FrameVisibility animated;
     /** The request whose bitmaps the node shows. */
@@ -57,7 +55,7 @@ class ImageNode extends FrameLayout {
     /** Whether the request's source is shown, which the placeholder then stays under. */
     private boolean loaded;
     private Bitmap pixels;
-    private int fade = DEFAULT_FADE;
+    private int fade;
     private int mode = Protocol.RESIZE_COVER;
     private Consumer<Bitmap> restoreSample;
     /** The position on each axis: a fraction of the free space plus pixels. */
@@ -105,7 +103,7 @@ class ImageNode extends FrameLayout {
 
     /**
      * Applies an ItemImage: the resize mode, the blur's standard deviation in pixels and
-     * the fade in milliseconds, 0 for the default. A new request clears the
+     * the fade in milliseconds, 0 for none. A new request clears the
      * node until its bitmaps arrive.
      */
     void configure(int request, int mode, float blur, int fadeMillis, boolean nearest, boolean still) {
@@ -114,7 +112,7 @@ class ImageNode extends FrameLayout {
         this.nearest = nearest;
         this.still = still;
         this.mode = mode;
-        fade = fadeMillis > 0 ? fadeMillis : DEFAULT_FADE;
+        fade = Math.max(fadeMillis, 0);
         // Blurring a view needs API 31; before it fit blurs the bitmaps.
         if (Build.VERSION.SDK_INT >= 31 && blur != this.blur) {
             float radius = Look.blurRadius(blur);
@@ -278,13 +276,19 @@ class ImageNode extends FrameLayout {
         return mode == Protocol.RESIZE_COVER && data.bytes == null;
     }
 
-    /** Fades the source in, dropping the placeholder once it covers it. */
+    /** Shows the source, fading it in over the placeholder when fade > 0, and dropping the placeholder once covered. */
     void showSource(Decoded image, Encoded data, float scale, ExecutorService decoder) {
         loaded = true;
         show(source, image.drawable);
         if (image.reduced) {
             restoreSample = bitmap -> restore(bitmap, data, scale, decoder);
             restoreIfNeeded();
+        }
+        source.animate().cancel();
+        if (fade <= 0) {
+            source.setAlpha(1f);
+            show(placeholder, null);
+            return;
         }
         source.setAlpha(0f);
         source.animate().alpha(1f).setDuration(fade).withEndAction(() -> show(placeholder, null));
@@ -396,15 +400,9 @@ class ImageNode extends FrameLayout {
             return assets != null ? assets.open(name) : new FileInputStream(name);
         }
 
-        /** Up to n leading bytes, all of them for bytes. */
-        byte[] head(int n) throws IOException {
-            if (bytes != null) return bytes;
-            try (InputStream in = open()) {
-                byte[] head = new byte[n];
-                int read = 0;
-                for (int k; read < n && (k = in.read(head, read, n - read)) >= 0; ) read += k;
-                return Arrays.copyOf(head, read);
-            }
+        /** The bytes to read the header from. */
+        Exif.Source header() throws IOException {
+            return bytes != null ? new Exif.Source(bytes) : new Exif.Source(this::open);
         }
 
         ImageDecoder.Source source() {
@@ -413,7 +411,28 @@ class ImageNode extends FrameLayout {
             return ImageDecoder.createSource(new File(name));
         }
 
-        /** Decodes with BitmapFactory: null, filling options' bounds when it asks only for them, or when it is no image. */
+        /** A prefixedWebP as ImageDecoder reads it. */
+        Encoded withoutPrefix() throws IOException {
+            byte[] all = bytes;
+            if (all == null) {
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                try (InputStream in = open()) {
+                    byte[] part = new byte[1 << 16];
+                    for (int n; (n = in.read(part)) >= 0; ) out.write(part, 0, n);
+                }
+                all = out.toByteArray();
+            }
+            return new Encoded(Exif.withoutPrefix(all), null, null);
+        }
+
+        /** Decodes the whole image upright, null when it is none. */
+        Bitmap decodeUpright() throws IOException {
+            try (Exif.Source header = header()) {
+                return Upright.turn(decode(null), Exif.orientation(header));
+            }
+        }
+
+        /** Decodes with BitmapFactory as the image is stored: null, filling options' bounds when it asks only for them, or when it is no image. */
         Bitmap decode(BitmapFactory.Options options) throws IOException {
             if (bytes != null) return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
             if (assets == null) return BitmapFactory.decodeFile(name, options);
@@ -432,10 +451,10 @@ class ImageNode extends FrameLayout {
      */
     static Decoded decodeDrawable(Context context, Encoded data, float scale, int width, int height, boolean still, boolean cover) {
         Decoded d = new Decoded();
-        try {
-            if (!still && animatable(data.head(21))) {
+        try (Exif.Source header = data.header()) {
+            if (!still && animatable(header.head)) {
                 try {
-                    Drawable drawable = decodeAnimated(context, data,
+                    Drawable drawable = decodeAnimated(context, Exif.prefixedWebP(header) ? data.withoutPrefix() : data,
                             (decoder, info, src) -> {
                                 d.width = info.getSize().getWidth();
                                 d.height = info.getSize().getHeight();
@@ -454,7 +473,7 @@ class ImageNode extends FrameLayout {
                     // Leave it to BitmapFactory.
                 }
             }
-            Bitmap bitmap = decode(data, scale, width, height, cover, d);
+            Bitmap bitmap = decode(data, Exif.orientation(header), scale, width, height, cover, d);
             if (bitmap == null) return null;
             d.drawable = new BitmapDrawable(context.getResources(), bitmap);
             return d;
@@ -492,17 +511,25 @@ class ImageNode extends FrameLayout {
 
     /**
      * Decodes an image off the UI thread, sampled down while it stays at
-     * least width by height pixels, and reports the original pixel size.
+     * least width by height pixels, upright from orientation, and reports
+     * the original pixel size as it then is.
      * Its density makes a point of the drawable scale of its pixels, as
      * "@2x" files declare. Null when data is no image.
      */
-    static Bitmap decode(Encoded data, float scale, int width, int height, boolean cover, Decoded result) throws IOException {
+    static Bitmap decode(Encoded data, int orientation, float scale, int width, int height, boolean cover, Decoded result) throws IOException {
         BitmapFactory.Options options = new BitmapFactory.Options();
         options.inJustDecodeBounds = true;
         data.decode(options);
         if (options.outWidth <= 0 || options.outHeight <= 0) return null;
-        result.width = options.outWidth;
-        result.height = options.outHeight;
+        boolean quarter = Exif.quarter(orientation);
+        result.width = quarter ? options.outHeight : options.outWidth;
+        result.height = quarter ? options.outWidth : options.outHeight;
+        if (quarter) {
+            // The view's size as the picture is stored.
+            int swap = width;
+            width = height;
+            height = swap;
+        }
         int sample = 1;
         while (options.outWidth / (sample * 2) >= Math.max(width, 1)
                 && options.outHeight / (sample * 2) >= Math.max(height, 1)) {
@@ -511,7 +538,7 @@ class ImageNode extends FrameLayout {
         options.inJustDecodeBounds = false;
         options.inSampleSize = sample;
         // Let the decoder finish the fractional reduction between power-of-two samples.
-        int w = result.width / sample, h = result.height / sample;
+        int w = options.outWidth / sample, h = options.outHeight / sample;
         if (cover && width < w && height < h) {
             result.reduced = true;
             boolean fitWidth = (long) width * h >= (long) height * w;
@@ -521,6 +548,7 @@ class ImageNode extends FrameLayout {
         }
         Bitmap bitmap = data.decode(options);
         if (bitmap != null) {
+            bitmap = Upright.turn(bitmap, orientation);
             bitmap.setDensity(Math.max(1, Math.round(DisplayMetrics.DENSITY_DEFAULT * scale / sample)));
             if (result.reduced) bitmap.prepareToDraw();
         }

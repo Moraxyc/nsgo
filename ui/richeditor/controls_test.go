@@ -125,7 +125,7 @@ func TestBubbleMenuStandsOffTheTextAsAPopover(t *testing.T) {
 		})
 		app.Advance(time.Second)
 		menu := app.Find("id:rich-editor-bubble-menu")
-		line, ok := s.PageCoordsAtPos(1, 1)
+		line, ok := coordsIn(app, s.PageCoordsAtPos, 1, 1)
 		if !ok {
 			t.Fatal("no line")
 		}

@@ -34,28 +34,48 @@ type covered struct {
 }
 
 func (s *surface) listenFocus(ls *listeners) {
+	ls.add(s.doc, "keydown", true, s.noteTab)
 	ls.on(s.host, "focusin", func(e js.Value) {
 		s.keyMatcher.Reset()
-		if v := s.viewOf(e.Get("target")); v != nil && v.kind != driver.KindInput {
+		target := e.Get("target")
+		if s.nativeFocusIn(target) {
+			return
+		}
+		s.tabbing = 0
+		if v := s.viewOf(target); v != nil && v.kind != driver.KindInput {
 			v.focused = true
 			s.send(v, driver.Event{Kind: driver.EventFocus})
 		}
 	})
 	ls.on(s.host, "focusout", func(e js.Value) {
 		s.keyMatcher.Reset()
-		if v := s.viewOf(e.Get("target")); v != nil && v.focused {
+		target := e.Get("target")
+		if s.nativeFocusOut(target, e.Get("relatedTarget")) {
+			return
+		}
+		if v := s.viewOf(target); v != nil && v.focused {
 			v.focused = false
 			s.send(v, driver.Event{Kind: driver.EventBlur})
 		}
 	})
 	// A click presses without focusing, as in native apps.
 	ls.on(s.host, "mousedown", func(e js.Value) {
-		if s.documentLink(e.Get("target")) != nil && browserLinkClick(e) {
+		s.tabbing = 0
+		target := e.Get("target")
+		if s.documentLink(target) != nil && browserLinkClick(e) {
 			return
 		}
-		v := s.target(e.Get("target"))
+		if s.nativeHost(target) != nil {
+			return
+		}
+		v := s.target(target)
 		if v != nil && v.kind != driver.KindInput && v.pressable() || s.pressedThrough(v) {
+			if s.selectsIn(v, target) {
+				s.unfocusable(v)
+				return
+			}
 			e.Call("preventDefault")
+			s.keepKeyboard()
 			// Canceling the press also keeps the browser from moving keyboard focus into an embedded page, so its keys would keep going to the page around it.
 			if !s.doc.Call("hasFocus").Bool() {
 				js.Global().Call("focus")
@@ -64,6 +84,61 @@ func (s *surface) listenFocus(ls *listeners) {
 	})
 	ls.on(s.host, "keydown", s.tabFocusScope)
 	s.listenRefocus(ls)
+}
+
+// keepKeyboard keeps the click of the mousedown being handled from showing the soft keyboard the user put away: Chrome for Android shows it after any tap that leaves an editable element focused, wherever the tap was. It stays up when it is up.
+func (s *surface) keepKeyboard() {
+	const policy = "virtualkeyboardpolicy"
+	el := s.doc.Get("activeElement")
+	if !el.Truthy() || !el.Call("matches", "input, textarea, [contenteditable]").Bool() {
+		return
+	}
+	old := el.Call("getAttribute", policy)
+	if !old.IsNull() && old.String() == "manual" {
+		return
+	}
+	el.Call("setAttribute", policy, "manual")
+	var restore js.Func
+	restore = js.FuncOf(func(js.Value, []js.Value) any {
+		restore.Release()
+		if old.IsNull() {
+			el.Call("removeAttribute", policy)
+		} else {
+			el.Call("setAttribute", policy, old)
+		}
+		return nil
+	})
+	js.Global().Call("setTimeout", restore, 0)
+}
+
+// selectsIn reports whether el is a text with SelectableOn inside the pressable view v, which a drag from there selects, as on the desktops, while a click presses v.
+func (s *surface) selectsIn(v *view, el js.Value) bool {
+	if v == nil || v.kind == driver.KindInput || v.kind == driver.KindText || v.touchResponder || v.hasGestures() {
+		return false
+	}
+	for ; el.Truthy() && !el.Equal(v.el); el = el.Get("parentElement") {
+		if t := s.viewOf(el); t != nil && t.kind == driver.KindText {
+			return t.selectable == driver.SelectableOn
+		}
+	}
+	return false
+}
+
+// unfocusable keeps v from taking the focus from the mousedown being handled, whose default starts a text selection too.
+func (s *surface) unfocusable(v *view) {
+	if v.el.Equal(s.doc.Get("activeElement")) {
+		return
+	}
+	v.el.Call("removeAttribute", "tabindex")
+	var restore js.Func
+	restore = js.FuncOf(func(js.Value, []js.Value) any {
+		restore.Release()
+		if s.view(v.id) == v {
+			v.setTabIndex()
+		}
+		return nil
+	})
+	js.Global().Call("setTimeout", restore, 0)
 }
 
 // refocus is, in a page inside another, the element that has the focus or is to have it. A page that gives an iframe the keyboard leaves it with the focus on none of its elements, and browsers may keep the iframe from focusing one until then, or until the user acts in it.
@@ -155,85 +230,40 @@ func (s *surface) tabFocusScope(e js.Value) {
 		cur = s.viewOf(active)
 	}
 	if cur == nil {
+		cur = s.nativeHost(active)
+	}
+	if cur == nil {
 		return
 	}
-	modal := s.newestModal()
-	if modal != nil && !inModalOrAbove(cur, modal) {
+	root, scope, ancestorDisabled := s.focusContainer(cur)
+	if scope == nil || !scope.viewProps().FocusScope {
 		return
 	}
-	var scope *view
-	ancestorDisabled := false
-	for el := cur.el; el.Truthy(); el = el.Get("parentElement") {
-		if modal != nil && !el.Equal(modal.el) && el.Call("contains", modal.el).Bool() {
-			break // around the modal, confining nothing
-		}
-		if el.Get("inert").Bool() {
-			return
-		}
-		if v := s.viewOf(el); v != nil {
-			if v.viewStyle().Hidden {
-				return
-			}
-			p := v.viewProps()
-			if scope != nil && p.Disabled {
-				ancestorDisabled = true
-			}
-			if scope == nil && p.FocusScope {
-				scope = v
-			}
-		}
-		if el.Equal(s.host) {
-			break
-		}
-	}
-	if scope == nil {
+	back := e.Get("shiftKey").Bool()
+	if cur.kind == driver.KindNative && !active.Equal(cur.el) && s.nativeHasTabStop(cur.el, active, back) {
 		return
 	}
-	var stops []js.Value
-	var collect func(el js.Value, disabled bool)
-	collect = func(el js.Value, disabled bool) {
-		if !el.Truthy() || el.Get("inert").Bool() {
-			return
-		}
-		dis := disabled
-		if v := s.viewOf(el); v != nil && v.el.Equal(el) {
-			if v.viewStyle().Hidden || (v != scope && v.kind == driver.KindModal) {
-				return
-			}
-			p := v.viewProps()
-			dis = dis || p.Disabled
-			if !dis {
-				if v.kind == driver.KindInput {
-					if v.inner.Truthy() && (v.input == nil || v.input.config == nil || !v.input.config.Disabled) {
-						stops = append(stops, v.inner)
-					}
-				} else if !p.ElementsHidden && (p.FocusStop(v.events) || (v.events.Has(driver.EventAccessibilityAction) && v.hasKeyAction())) {
-					stops = append(stops, v.el)
-				}
-			}
-		}
-		for child := el.Get("firstElementChild"); child.Truthy(); child = child.Get("nextElementSibling") {
-			collect(child, dis)
-		}
-	}
-	collect(scope.el, ancestorDisabled)
+	stops := s.tabStops(root, scope, ancestorDisabled, nil)
 	e.Call("preventDefault")
 	if len(stops) == 0 {
 		return
 	}
-	back := e.Get("shiftKey").Bool()
 	next := 0
 	if back {
 		next = len(stops) - 1
 	}
-	if i := slices.IndexFunc(stops, func(el js.Value) bool { return el.Equal(active) }); i >= 0 {
+	needle := active
+	if cur.kind == driver.KindNative {
+		needle = cur.el
+	}
+	if i := slices.IndexFunc(stops, func(el js.Value) bool { return el.Equal(needle) }); i >= 0 {
 		if back {
 			next = (i + len(stops) - 1) % len(stops)
 		} else {
 			next = (i + 1) % len(stops)
 		}
 	}
-	stops[next].Call("focus")
+	s.focus(stops[next])
 }
 
 // inPage reports whether v is mounted under the root and neither it nor a view around it is hidden.
@@ -312,6 +342,9 @@ func (s *surface) coverViews() {
 		v := s.viewOf(active)
 		if v == nil {
 			v = s.fieldOf(active)
+		}
+		if v == nil {
+			v = s.nativeHost(active)
 		}
 		c.focus = append(c.focus, covered{view: v, el: active})
 		active.Call("blur")

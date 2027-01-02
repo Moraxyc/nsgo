@@ -165,28 +165,32 @@ func (p *svgParser) paintMarker(marker *svgNode, v svgVertex, start bool, parent
 	}
 	a := marker.attrs
 	width, height := float32(3), float32(3)
-	if n, err := svgLength(a["markerWidth"]); err == nil && strings.TrimSpace(a["markerWidth"]) != "" {
-		width = n
+	if mw := a.get("markerWidth"); strings.TrimSpace(mw) != "" {
+		if n, err := svgLength(mw); err == nil {
+			width = n
+		}
 	}
-	if n, err := svgLength(a["markerHeight"]); err == nil && strings.TrimSpace(a["markerHeight"]) != "" {
-		height = n
+	if mh := a.get("markerHeight"); strings.TrimSpace(mh) != "" {
+		if n, err := svgLength(mh); err == nil {
+			height = n
+		}
 	}
 	unit := float32(1)
-	if strings.TrimSpace(a["markerUnits"]) != "userSpaceOnUse" {
+	if strings.TrimSpace(a.get("markerUnits")) != "userSpaceOnUse" {
 		unit = parent.width
 	}
 	if width <= 0 || height <= 0 || unit <= 0 {
 		return nil
 	}
 	refX, refY := float32(0), float32(0)
-	if n, err := svgLength(a["refX"]); err == nil {
+	if n, err := svgLength(a.get("refX")); err == nil {
 		refX = n
 	}
-	if n, err := svgLength(a["refY"]); err == nil {
+	if n, err := svgLength(a.get("refY")); err == nil {
 		refY = n
 	}
 	var angle float64
-	switch orient := strings.TrimSpace(a["orient"]); orient {
+	switch orient := strings.TrimSpace(a.get("orient")); orient {
 	case "auto":
 		angle = v.angle()
 	case "auto-start-reverse":
@@ -202,23 +206,25 @@ func (p *svgParser) paintMarker(marker *svgNode, v svgVertex, start bool, parent
 	// The viewBox maps into the marker's width and height, and the content moves so that the reference point, in the viewBox's units, lands on the vertex: a point P draws at scale × (P − ref), and the viewport, where the viewBox's alignment puts it, is the clip.
 	sx, sy := float32(1), float32(1)
 	clipX, clipY := -refX, -refY
-	if nums, err := svgNumbers(a["viewBox"], 4); err == nil {
-		if nums[2] <= 0 || nums[3] <= 0 {
-			return nil
-		}
-		sx, sy = width/nums[2], height/nums[3]
-		var tx, ty float32
-		if ax, ay, uniform, slice := svgAspect(a["preserveAspectRatio"]); uniform {
-			s := min(sx, sy)
-			if slice {
-				s = max(sx, sy)
+	if vb, ok := a.lookup("viewBox"); ok {
+		if nums, err := svgNumbers4(vb); err == nil {
+			if nums[2] <= 0 || nums[3] <= 0 {
+				return nil
 			}
-			sx, sy = s, s
-			tx, ty = float32((width-float32(nums[2]*s))*ax), float32((height-float32(nums[3]*s))*ay)
+			sx, sy = width/nums[2], height/nums[3]
+			var tx, ty float32
+			if ax, ay, uniform, slice := svgAspect(a.get("preserveAspectRatio")); uniform {
+				s := min(sx, sy)
+				if slice {
+					s = max(sx, sy)
+				}
+				sx, sy = s, s
+				tx, ty = float32((width-float32(nums[2]*s))*ax), float32((height-float32(nums[3]*s))*ay)
+			}
+			clipX, clipY = -(tx + float32(sx*(refX-nums[0]))), -(ty + float32(sy*(refY-nums[1])))
 		}
-		clipX, clipY = -(tx + float32(sx*(refX-nums[0]))), -(ty + float32(sy*(refY-nums[1])))
 	}
-	if overflow := strings.TrimSpace(a["overflow"]); overflow != "visible" && overflow != "auto" {
+	if overflow := strings.TrimSpace(a.get("overflow")); overflow != "visible" && overflow != "auto" {
 		p.op(DrawOp{Kind: DrawSave})
 		p.op(DrawOp{Kind: DrawBeginPath})
 		p.emitOps([]DrawOp{{Kind: DrawRect, X: clipX, Y: clipY, W: width, H: height}}, m)

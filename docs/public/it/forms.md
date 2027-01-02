@@ -91,7 +91,43 @@ ui.NumberInput{Value: gravity.Get, OnChange: gravity.Set, Min: 0, Max: 100, Step
 
 - `CardStyle` modifica la scheda; `DividerInset` regola i separatori.
 - `LeadingWidth`, `TileSize` e `MinHeight` dimensionano una riga.
-- Per una scelta singola, avvolgi la sezione in `base.RadioGroup` e dai alle righe `Role: core.RoleRadio`.
+- `TileColor` e `IconColor` colorano un'icona e il suo riquadro, `SymbolFunc` e `IconColorFunc` le fanno seguire uno stato, `TitleMaxLines` e `DetailMaxLines` limitano le righe di testo, `ValueStyle` dà stile al valore e `Accessory: ui.FormRowAccessoryExternal` termina con una freccia una riga che esce dall'app.
+- `IconVariant: ui.FormRowIconPlain` mostra l'icona nel suo colore senza riquadro, come quella di uno stato.
+- `Menu` è il menu contestuale della riga; `SwipeLeading` e `SwipeTrailing` sono le azioni rivelate da uno scorrimento laterale, offerte anche dagli screen reader. Uno scorrimento completo esegue la prima quando è un `ui.SwipeActionDanger`.
+- Per una scelta singola, avvolgi la sezione in `base.RadioGroup` e dai alle righe `Role: core.RoleRadio` e `Accessory: ui.FormRowAccessoryCheck`, un segno di spunta sulla riga che è `Checked`. In una `ui.FormList`, ometti il gruppo.
+
+## Una pagina di righe
+
+`ui.FormList` è una pagina di sezioni che scorre: impostazioni, un modulo o migliaia di righe raggruppate per giorno. Con `ui.Adapt{System: ui.SystemAuto}`, su iOS è la tabella del sistema, una `UITableView`, con le sue celle, i suoi scorrimenti laterali, i suoi menu e il testo grande. Altrove ha l'aspetto di `ui` e costruisce le righe di un `core.Each` lungo man mano che entrano nella vista.
+
+```go
+ui.FormList{
+	OnRefresh: reload, Refreshing: refreshing.Get,
+	OnLoadMore: nextPage, LoadingMore: loading.Get,
+	Children: []core.Node{
+		core.Each(days.Get, func(d Day) string { return d.Name }, func(cx *core.Scope, day func() Day, _ func() int) core.Node {
+			return ui.FormSection{TitleFunc: func() string { return day().Name }, Children: []core.Node{
+				core.Each(func() []Build { return day().Builds }, func(b Build) int { return b.ID }, func(cx *core.Scope, build func() Build, _ func() int) core.Node {
+					return ui.FormRow{
+						Icon: lucide.CircleCheck, Symbol: "checkmark.circle.fill", IconVariant: ui.FormRowIconPlain, IconColor: core.ColorSuccess,
+						TitleFunc: func() string { return build().Title }, DetailFunc: func() string { return build().Branch },
+						Value:         func() string { return build().Took },
+						OnPress:       func() { open(build().ID) },
+						Menu:          []core.Node{ui.MenuItem{Text: "Copy link", Symbol: "link", OnSelect: func() { copyLink(build()) }}},
+						SwipeTrailing: []ui.SwipeAction{{Label: "Delete", Symbol: "trash", Variant: ui.SwipeActionDanger, OnPress: func() { remove(build().ID) }}},
+					}
+				}),
+			}}
+		}),
+	},
+}
+```
+
+- I suoi figli sono `ui.FormSection`, `ui.FormRow`, qualsiasi altra vista e le regioni che li aggiungono e li tolgono, come `core.Each` e `core.Show`. Una vista che non è una `ui.FormRow`, come un `ui.FormField` o un estratto di un log, su iOS appare dentro una cella, larga quanto la scheda e con la propria altezza. Dai a una riga tua `ui.FormRowMargin(cx)` come spaziatura interna ai lati perché i suoi testi inizino e finiscano dove quelli delle altre righe.
+- Passa `Ref` a `Scroll` di un `ui.NavHeader` per un titolo grande. `Ref.RevealKey(id, core.RevealOptions{})` scorre fino alla riga di un `core.Each` in base alla sua chiave.
+- `OnLoadMore` scatta vicino alla fine, ma non mentre `LoadingMore` restituisce true, quando lì appare un indicatore.
+- Tiene la propria fine libera dall'area sicura, dalla barra flottante di una `ui.TabShell` e dalla tastiera: non aggiungere spaziatura interna per loro.
+- Una riga che chiede ciò che la cella di sistema non ha, come `Leading`, `Below` o uno `Style`, mantiene l'aspetto di `ui` dentro la sua cella.
 
 ## Validazione
 
@@ -120,4 +156,4 @@ core.VStack(core.Style{Gap: 4},
 )
 ```
 
-`cx.AnimateLayout` anima la comparsa del messaggio.
+`AnimateLayout` sul `Ref` della vista che lo contiene anima la comparsa del messaggio.

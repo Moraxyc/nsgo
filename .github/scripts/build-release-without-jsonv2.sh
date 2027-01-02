@@ -17,10 +17,10 @@ for target in "${list[@]}"; do
 	android_*)
 		abi=arm64-v8a
 		[ "$target" = android_x64 ] && abi=x86_64
-		unzip -q -o "$out"/Gallery-*-"$target"/Gallery.apk "lib/$abi/libnsgo.so" -d "$out/apk-$target"
+		unzip -q -o "$out"/NSGoGallery-*-"$target"/NSGoGallery.apk "lib/$abi/libnsgo.so" -d "$out/apk-$target"
 		bins+=("$out/apk-$target/lib/$abi/libnsgo.so") ;;
-	windows_*) bins+=("$out"/Gallery-*-"$target"/Gallery.exe) ;;
-	*) bins+=("$out"/Gallery-*-"$target"/Gallery) ;;
+	windows_*) bins+=("$out"/NSGoGallery-*-"$target"/NSGoGallery.exe) ;;
+	*) bins+=("$out"/NSGoGallery-*-"$target"/NSGoGallery) ;;
 	esac
 done
 for bin in "${bins[@]}"; do

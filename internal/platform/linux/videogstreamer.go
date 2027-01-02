@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unsafe"
 
 	"github.com/ebitengine/purego"
 
@@ -37,6 +38,11 @@ var videoGST struct {
 	miniUnref                           func(uintptr)
 	pullSample, pullPreroll             func(uintptr, uint64) uintptr
 	sampleCaps, sampleBuffer, videoMeta func(uintptr) uintptr
+	capsFeatures                        func(uintptr, uint32) uintptr
+	hasFeature                          func(uintptr, *byte) int32
+	structureString                     func(uintptr, *byte) uintptr
+	mapBuffer                           func(uintptr, *gstMapInfo, int32) int32
+	unmap                               func(uintptr, *gstMapInfo)
 	capsStructure                       func(uintptr, uint32) uintptr
 	structureInt                        func(uintptr, *byte, *int32) int32
 	extract                             func(uintptr, uintptr, uintptr, *uintptr, *uintptr)
@@ -57,6 +63,7 @@ var videoGST struct {
 	runDispose    func(uintptr)
 	findSource    func(uintptr, uintptr) uintptr
 	destroySource func(uintptr)
+	lockState     func(uintptr, int32) int32
 
 	sourceAdded  uintptr
 	children     func(uintptr) uintptr
@@ -100,9 +107,13 @@ func bindVideoGST() bool {
 					"gst_mini_object_unref": &videoGST.miniUnref,
 					"gst_sample_get_caps":   &videoGST.sampleCaps, "gst_sample_get_buffer": &videoGST.sampleBuffer,
 					"gst_caps_get_structure": &videoGST.capsStructure, "gst_structure_get_int": &videoGST.structureInt,
-					"gst_buffer_extract_dup":   &videoGST.extract,
-					"gst_bin_iterate_elements": &videoGST.children,
-					"gst_iterator_next":        &videoGST.nextChild, "gst_iterator_free": &videoGST.freeChildren,
+					"gst_buffer_extract_dup": &videoGST.extract,
+					"gst_caps_get_features":  &videoGST.capsFeatures, "gst_caps_features_contains": &videoGST.hasFeature,
+					"gst_structure_get_string": &videoGST.structureString,
+					"gst_buffer_map":           &videoGST.mapBuffer, "gst_buffer_unmap": &videoGST.unmap,
+					"gst_element_set_locked_state": &videoGST.lockState,
+					"gst_bin_iterate_elements":     &videoGST.children,
+					"gst_iterator_next":            &videoGST.nextChild, "gst_iterator_free": &videoGST.freeChildren,
 				}},
 				{"libgstapp-1.0.so.0", map[string]any{
 					"gst_app_sink_set_caps": &videoGST.setCaps, "gst_app_sink_try_pull_sample": &videoGST.pullSample,
@@ -226,6 +237,9 @@ type gstVideo struct {
 	audio                              gstPlayAudio
 	appSink                            bool
 	framePending                       atomic.Bool
+	// pixels are the appsink's frame, in image's memory, and alpha the other sink's.
+	pixels alphaPixels
+	alpha  gstAlphaFrame
 	// Monotonic preroll progress markers; each forward step resets the load stall timer.
 	prerollState  int32
 	prerollBuffer int32
@@ -266,7 +280,19 @@ func openGSTVideo(w *window, v *view, file uintptr, headers *driver.VideoHeaders
 	}
 	videoGST.refSink(p.sink)
 	videoGST.setObject(pipeline, cstr("video-sink"), p.sink, uintptr(0))
+	// Clear GST_PLAY_FLAG_DEINTERLACE so playsink does not insert vdbin
+	// (vdconv + deinterlace) upstream of vbin's vqueue: tearing down a
+	// playbin3 that is still opening can otherwise race playsink's unlocked
+	// vdbin cleanup against multiqueue negotiating caps into deinterlace and
+	// crash in gst_pad_template_get_caps (nsgo#6813).
+	const gstPlayFlagDeinterlace uint32 = 0x200
+	var flags uint32
+	gObjectGet(pipeline, cstr("flags"), &flags, uintptr(0))
+	if flags&gstPlayFlagDeinterlace != 0 {
+		videoGST.setObject(pipeline, cstr("flags"), flags&^gstPlayFlagDeinterlace, uintptr(0))
+	}
 	gSignalConnect(pipeline, "deep-element-added", videoGST.sourceAdded, 0)
+	honorNoProxy(pipeline)
 	p.stream = gObjectNew(videoGST.streamType, nil)
 	gstVideos[p.stream] = p
 	// GtkMediaStream and the play signal adapter both use the GTK main context. Register before setting the URI or prerolling.
@@ -289,8 +315,11 @@ func openGSTVideo(w *window, v *view, file uintptr, headers *driver.VideoHeaders
 		}
 	}
 	// Before the pipeline starts, so an autoplaying muted video never sounds. Later changes go through audio.
-	videoGST.mute(p.play, boolInt(v.video.config.Muted))
-	videoGST.volume(p.play, gstPlayVolume(float64(min(max(v.video.config.Volume, 0), 1))))
+	muted := boolInt(v.video.config.Muted)
+	volume := gstPlayVolume(float64(min(max(v.video.config.Volume, 0), 1)))
+	videoGST.mute(p.play, muted)
+	videoGST.volume(p.play, volume)
+	p.audio.init(muted, volume)
 	uri := videoGST.fileURI(file)
 	if headers.Len() > 0 {
 		nextGSTVideo++
@@ -323,6 +352,8 @@ func (p *gstVideo) prepareAppSink() {
 
 func (p *gstVideo) close() {
 	delete(gstVideos, p.stream)
+	p.alpha.release()
+	p.pixels = alphaPixels{}
 	if p.headerKey != 0 {
 		videoHTTPRequests.Delete(p.headerKey)
 		p.headerKey = 0
@@ -346,12 +377,13 @@ func (p *gstVideo) close() {
 		}
 	}
 	if p.play != 0 {
-		retireGSTPlay(p.play, p.adapter, p.audio.wait)
-		p.play, p.adapter = 0, 0
-	}
-	if p.sink != 0 {
-		gObjectUnref(p.sink)
-		p.sink = 0
+		paintableSink := p.sink
+		if p.appSink {
+			paintableSink = 0
+			gObjectUnref(p.sink)
+		}
+		retireGSTPlay(p.play, p.adapter, paintableSink, p.audio.wait)
+		p.play, p.adapter, p.sink = 0, 0, 0
 	}
 	if p.image != 0 {
 		gObjectUnref(p.image)
@@ -364,7 +396,9 @@ func (p *gstVideo) close() {
 // Disposing a GstPlay joins its thread, which tears the pipeline down, and that can block for good. Besides an output that hangs as it opens, GStreamer before 1.24.11 deadlocks when a source is torn down while it is still being typefound (urisourcebin takes its state lock from the typefind thread, gstreamer#4075), as it is when a source changes right after it opened. Nor may the last reference drop on whichever thread holds one last: the player's own thread, and the streaming threads that read its properties from playbin's notify handlers, take passing references too, and GStreamer before upstream's "play: solve crash during dispose" either finalizes the player on its own thread without joining it, which then runs on freed memory, or joins it from a streaming thread the teardown waits for.
 //
 // So the adapter stops dispatching on the GTK thread first, while it is not dispatching, and the goroutine waits for the pipeline to settle, disposes the player itself, joining its thread there, and then lets the adapter go. The disposed player is never unreferenced: its dispose does not expect to run twice and would log a critical warning on the second run, and what it still holds after the first is a few strings and tags.
-func retireGSTPlay(play, adapter uintptr, applied func()) {
+//
+// paintableSink, 0 for an appsink, is a reference to the gtk4paintablesink, which the goroutine stops before the player's thread gets to it (stopPaintableSink) and lets go last, on the GTK thread: the sink's last reference drops its paintable.
+func retireGSTPlay(play, adapter, paintableSink uintptr, applied func()) {
 	if source := videoGST.findSource(0, adapter); source != 0 {
 		videoGST.destroySource(source)
 	}
@@ -373,9 +407,25 @@ func retireGSTPlay(play, adapter uintptr, applied func()) {
 		applied()
 		awaitGSTPlayStart(pipeline)
 	}, 5*time.Second, func() {
+		if paintableSink != 0 {
+			stopPaintableSink(paintableSink)
+		}
 		gObjectUnref(pipeline)
 		videoGST.runDispose(play)
 		gObjectUnref(adapter)
+		if paintableSink != 0 {
+			pangoDispatcher.deferRelease(func() { gObjectUnref(paintableSink) })
+		}
+	})
+}
+
+// stopPaintableSink takes a closed player's gtk4paintablesink to NULL on the calling goroutine, out of the pipeline's hands, leaving the sink's own work to the GTK thread without waiting for it.
+//
+// The sink flushes its paintable through g_main_context_invoke, which calls back at once on a thread whose default main context is GLib's global one while no thread owns that, as between two iterations of the GTK loop and after its end. GstPlay's thread is such a thread once its own loop has quit, where it stops the pipeline, and glib-rs aborts the process for using the paintable there (nsgo#7763). With another default context the work is always queued for the GTK thread. The GTK thread cannot stop the sink itself, as a pipeline still changing state holds the sink's lock.
+func stopPaintableSink(sink uintptr) {
+	withOwnMainContext(func(uintptr) {
+		videoGST.lockState(sink, 1)
+		gstElementSetState(sink, gstStateNull)
 	})
 }
 
@@ -398,13 +448,26 @@ type gstPlayAudio struct {
 	mu               sync.Mutex
 	muted            int32
 	volume           float64
+	applied          bool
+	appliedMuted     int32
+	appliedVolume    float64
 	changed, running bool
 	work             sync.WaitGroup
+}
+
+func (a *gstPlayAudio) init(muted int32, volume float64) {
+	a.mu.Lock()
+	a.muted, a.volume = muted, volume
+	a.applied, a.appliedMuted, a.appliedVolume = true, muted, volume
+	a.mu.Unlock()
 }
 
 func (a *gstPlayAudio) set(play uintptr, muted int32, volume float64) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if !a.running && a.applied && a.appliedMuted == muted && a.appliedVolume == volume {
+		return
+	}
 	a.muted, a.volume, a.changed = muted, volume, true
 	if a.running {
 		return
@@ -418,6 +481,9 @@ func (a *gstPlayAudio) apply(play uintptr) {
 		a.mu.Lock()
 		muted, volume, changed := a.muted, a.volume, a.changed
 		a.changed, a.running = false, changed
+		if changed {
+			a.applied, a.appliedMuted, a.appliedVolume = true, muted, volume
+		}
 		a.mu.Unlock()
 		if !changed {
 			return
@@ -519,9 +585,13 @@ func videoDrawWork(key uintptr) int32 {
 	}
 	p := value.(*gstVideo)
 	p.framePending.Store(false)
+	// A paused video has only its preroll frame, which pulling a sample drops even when it finds none.
+	preroll := videoGST.pullPreroll(p.sink, 0)
 	sample := videoGST.pullSample(p.sink, 0)
 	if sample == 0 {
-		sample = videoGST.pullPreroll(p.sink, 0)
+		sample = preroll
+	} else if preroll != 0 {
+		videoGST.miniUnref(preroll)
 	}
 	if sample != 0 {
 		p.setFrame(sample)
@@ -574,6 +644,7 @@ func (p *gstVideo) setFrame(sample uintptr) {
 		gObjectUnref(p.image)
 	}
 	p.image = texture
+	p.pixels = alphaPixels{width: int(width), height: int(height), pix: unsafe.Slice((*byte)(cPointer(pixels)), size), at: 3, step: 4, row: int(stride)}
 	if sizeChanged {
 		videoGST.invalidateSize(p.stream)
 	}

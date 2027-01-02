@@ -13,6 +13,7 @@ order: 75
 live_activities:
   enabled: true
   # frequent_updates: true   # iOS：在用户允许时，可超出系统的更新额度
+  # push: false              # iOS：活动只由应用自己更新、不由服务器推送时设置，这样 nsgo sign 不申请推送能力
 ```
 
 ## 开始、更新与结束
@@ -38,7 +39,7 @@ a.End(nil, widget.DismissAt(time.Now().Add(2*time.Hour)))
 
 ## 显示什么
 
-两个平台都显示标题、正文、状态或计时器、进度、最多三个操作和强调色。在 iOS 上，`widget` 的视图可以替换锁定屏幕和灵动岛的各个部分：
+两个平台都显示标题、正文、状态或计时器、进度、最多三个操作和强调色。Android 显示应用图标而不是 `Symbol`，操作上也没有图标。在 iOS 上，`widget` 的视图可以替换锁定屏幕和灵动岛的各个部分：
 
 ```go
 widget.ActivityContent{

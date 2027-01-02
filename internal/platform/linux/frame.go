@@ -11,7 +11,7 @@ import (
 	"github.com/nsgo-dev/nsgo/internal/driver"
 )
 
-// x11FrameState keeps a position requested while a window is hidden until its map: a window manager may choose its own position when it first manages it. Later maps keep the user's position unless the app asks for another one.
+// x11FrameState keeps a position requested while a window is hidden until its map, or until it no longer fills the screen: a window manager may choose its own position when it first manages it. Later maps keep the user's position unless the app asks for another one.
 type x11FrameState struct {
 	pending *driver.Point
 	mapped  bool
@@ -139,6 +139,35 @@ func (w *window) moveFrame(position driver.Point) {
 	x11Flush(display)
 }
 
+// openingFrame returns f when it carries a saved position and size to open a window at, clamped to c. A frame without both sides leaves the window at its configured size and default placement, matching core's openWindow.
+func openingFrame(f driver.WindowFrame, c driver.WindowConstraints) driver.WindowFrame {
+	if !f.Move || f.Width <= 0 || f.Height <= 0 {
+		return driver.WindowFrame{}
+	}
+	size := c.Normalized().Clamp(driver.Size{Width: f.Width, Height: f.Height})
+	f.Width, f.Height = size.Width, size.Height
+	return f
+}
+
+// reachableFrame returns the frame f to open a window at: on X11 kept where a connected monitor shows enough of it to drag it back, as on macOS and Windows, since a monitor may have gone since the app or the dev tool saved f.
+func (w *window) reachableFrame(f driver.WindowFrame) driver.WindowFrame {
+	if !f.Move || !w.canPlace() {
+		return f
+	}
+	connected := displays()
+	areas := make([]driver.Bounds, len(connected))
+	for i, d := range connected {
+		areas[i] = d.VisibleFrame
+	}
+	return f.OnScreen(areas)
+}
+
+// regularPosition reports whether the window's position is its own rather than one the screen it fills gives it, or is about to.
+func (w *window) regularPosition() bool {
+	request := w.chrome.fullScreenRequest
+	return gtkWindowIsFullscreen(w.win) == 0 && gtkWindowIsMaximized(w.win) == 0 && (request == nil || !request.on)
+}
+
 func (w *window) setFramePosition(position driver.Point) {
 	if !w.canPlace() {
 		return
@@ -154,11 +183,22 @@ func (w *window) setFramePosition(position driver.Point) {
 }
 
 func frameMappedCallback(widget, data uintptr) {
-	if w := windowOf(data); w != nil && !w.closing.Load() && w.frameState.pending != nil {
-		position := *w.frameState.pending
-		w.frameState.pending = nil
-		w.moveFrame(position)
+	if w := windowOf(data); w != nil && !w.closing.Load() {
+		w.placePending()
 	}
+}
+
+// placePending moves the window to the position it was asked to open at, once the window can take it. Until GTK has laid a newly mapped window out its surface is 1x1, a size Mutter would keep with the position. One that fills the screen takes its position only as it stops: window managers drop a move of such a window or move it off its screen's corner, and would then give back a position of their own.
+func (w *window) placePending() {
+	if w.frameState.pending == nil || gtkWidgetGetMapped(w.win) == 0 || !w.regularPosition() {
+		return
+	}
+	if surface := gtkNativeGetSurface(w.win); !w.unmanaged && (surface == 0 || gdkSurfaceGetWidth(surface) <= 1 || gdkSurfaceGetHeight(surface) <= 1) {
+		return
+	}
+	position := *w.frameState.pending
+	w.frameState.pending = nil
+	w.moveFrame(position)
 }
 
 // x11ConfigureEvent is Xlib's XConfigureEvent, on GTK's thread.
@@ -204,6 +244,7 @@ func frameChangedCallback(display, event, data uintptr) int32 {
 
 // finishFrameResize runs after GTK has allocated the resized window. A native configure event can precede that allocation, so it must not consume this restoration while GTK still holds the old size.
 func (w *window) finishFrameResize() {
+	w.placePending()
 	if pending := w.frameState.resize; pending != nil &&
 		gtkWidgetGetWidth(w.win) == int32(pending.size.Width) && gtkWidgetGetHeight(w.win) == int32(pending.size.Height) {
 		w.frameState.resize = nil

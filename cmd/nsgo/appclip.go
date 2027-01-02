@@ -59,10 +59,12 @@ func (p *project) clipProject() *project {
 	c.thirdPartyNotices = ""
 	c.Name, c.ID = p.AppClip.Name, p.AppClip.ID
 	c.Dir = p.resolve(p.AppClip.Main)
+	c.Resources = nil
 	c.AppClip, c.Widgets, c.FileTypes, c.LiveActivities = nil, nil, nil, liveActivities{}
-	c.AppLinks = nil
+	c.AppLinks, c.Intents = nil, nil
 	// A clip, kept small, sells nothing: its app does.
 	c.Apple.Purchases = false
+	c.Apple.Push = false
 	c.IOS.DeclaredAgeRange = false
 	return &c
 }

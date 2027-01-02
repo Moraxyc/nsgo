@@ -57,9 +57,6 @@ func (w *window) setValueDropProps(v *view, hadAccept bool) {
 
 // forgetValueDestination removes a deleted view from value-drop tracking.
 func (w *window) forgetValueDestination(v *view) {
-	if w.dragOut.from == v {
-		w.dragOut.from = nil
-	}
 	if w.valueDrop.over == v {
 		w.valueDrop.over = nil
 		w.valueDrop.sessionID = 0

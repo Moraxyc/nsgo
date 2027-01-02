@@ -184,7 +184,7 @@ func (p Permission) known() bool {
 
 // PermissionGuideOptions are desktop.GuidePermission's.
 type PermissionGuideOptions struct {
-	// App is the path of the app the guide tells the user to allow: dragged into System Settings' list before macOS 27.3, or chosen in its + app picker with the path copied from the guide from macOS 27.3. Empty means this app: its bundle, or its executable outside one, as under nsgo dev, where macOS charges what the app does to the terminal that started it instead. Code under an Access must leave it empty.
+	// App is the path of the app the guide tells the user to allow: dragged into System Settings' list before macOS 27.3, or chosen in its + app picker, or dragged into that picker's file chooser, from macOS 27.3. Empty means this app: its bundle, or its executable outside one, as under nsgo dev, where macOS charges what the app does to the terminal that started it instead. Code under an Access must leave it empty.
 	App string
 	// Name is what the guide calls the app: App's name without its extension when empty.
 	Name string

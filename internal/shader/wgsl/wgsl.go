@@ -96,23 +96,80 @@ func errorAt(offset int, format string, args ...any) *Error {
 	return &Error{offset: offset, Message: fmt.Sprintf(format, args...)}
 }
 
-var nshBuiltinsCache struct {
-	once sync.Once
-	mod  *module
+type builtinFnSig struct {
+	decl   *fnDecl
+	params []ty
+	ret    ty
 }
 
-// nshBuiltins parses the shared NSH + WGSL built-in helper structs and functions
-// once, shifting their source positions past MaxSourceBytes so every checker
-// pos < c.user check treats them as compiler-internal declarations.
-func nshBuiltins() *module {
+type resolvedBuiltins struct {
+	structs    []*structType
+	fns        []builtinFnSig
+	structSyms map[string]*symbol
+	fnIdx      map[string]int
+}
+
+func resolveBuiltins(m *module) *resolvedBuiltins {
+	c := &checker{
+		m:      m,
+		global: &scope{names: make(map[string]*symbol, len(m.structs)+len(m.fns)+4)},
+	}
+	rb := &resolvedBuiltins{
+		structs:    make([]*structType, 0, len(m.structs)),
+		fns:        make([]builtinFnSig, 0, len(m.fns)),
+		structSyms: make(map[string]*symbol, len(m.structs)),
+		fnIdx:      make(map[string]int, len(m.fns)),
+	}
+	for _, s := range m.structs {
+		st := &structType{name: s.name, decl: s, builtin: true, state: 2, fields: make([]structField, 0, len(s.members))}
+		for _, mb := range s.members {
+			st.fields = append(st.fields, structField{
+				name:  mb.name,
+				t:     c.resolveType(mb.typ),
+				attrs: mb.attrs,
+				pos:   mb.pos,
+			})
+		}
+		sym := &symbol{kind: symType, t: ty{k: kStruct, st: st}, name: s.name}
+		c.global.names[s.name] = sym
+		rb.structSyms[s.name] = sym
+		rb.structs = append(rb.structs, st)
+	}
+	for _, f := range m.fns {
+		sig := builtinFnSig{decl: f}
+		if len(f.params) > 0 {
+			sig.params = make([]ty, len(f.params))
+			for i, prm := range f.params {
+				sig.params[i] = c.resolveType(prm.typ)
+			}
+		}
+		if f.ret != nil {
+			sig.ret = c.resolveType(f.ret)
+		}
+		rb.fnIdx[f.name] = len(rb.fns)
+		rb.fns = append(rb.fns, sig)
+	}
+	return rb
+}
+
+var nshBuiltinsCache struct {
+	once sync.Once
+	rb   *resolvedBuiltins
+}
+
+// nshBuiltins parses and resolves the shared NSH + WGSL built-in helper structs
+// and function signatures once, shifting their source positions past
+// MaxSourceBytes so every checker pos < c.user check treats them as
+// compiler-internal declarations.
+func nshBuiltins() *resolvedBuiltins {
 	nshBuiltinsCache.once.Do(func() {
 		m, err := parseWithOffset(builtinSource(), false, MaxSourceBytes+1)
 		if err != nil {
 			panic("wgsl: invalid built-in source: " + err.Error())
 		}
-		nshBuiltinsCache.mod = m
+		nshBuiltinsCache.rb = resolveBuiltins(m)
 	})
-	return nshBuiltinsCache.mod
+	return nshBuiltinsCache.rb
 }
 
 // Compile checks src and writes it as a program.

@@ -2,6 +2,7 @@ package core
 
 import (
 	"encoding/binary"
+	"hash/maphash"
 	"math"
 	"slices"
 	"strings"
@@ -168,13 +169,14 @@ type Style struct {
 	// TintColor recolors an image's opaque pixels.
 	TintColor Color
 	// Cursor is the pointer's look over the view; Auto inherits the
-	// nearest ancestor's, and a pressable view's is a pointer on the web.
+	// nearest ancestor's.
 	Cursor Cursor
 	// CursorImage sets an image-based custom cursor over the view on
 	// desktops and the web (Env.SupportsCustomCursor). When set, it takes
 	// precedence over Cursor on the same view; if its images are empty or
 	// cannot be loaded, Fallback (or Cursor, else the platform default) is
-	// shown. Ignored on touch platforms.
+	// shown. An animated image plays while the pointer rests on the view.
+	// Ignored on touch platforms.
 	CursorImage *CustomCursor
 	// ObjectPosition places an image in its view once ResizeMode has
 	// sized it; centered when unset.
@@ -252,7 +254,12 @@ type Style struct {
 	// TextIndent starts the first line of every paragraph, the text's
 	// first line and each line after a newline, this far in from its
 	// leading edge, as CSS's text-indent does; 0 or less is none.
-	TextIndent     Points
+	TextIndent Points
+	// LineBreak is where the lines of a text may break, which text
+	// inherits; the zero value inherits, and LineBreakAuto, what a text
+	// under no other does, undoes an inherited one. It is the paragraph's:
+	// a span that sets it changes nothing, and inputs ignore it.
+	LineBreak      LineBreak
 	TextDecoration TextDecoration
 	// TextDecorationStyle draws the decoration's lines solid, double,
 	// dotted, dashed, wavy or zigzag; TextDecorationColor colors them, the
@@ -353,7 +360,7 @@ func (s *Style) hasDeferredColorFields() bool {
 }
 
 func (s *Style) usesPalette() bool {
-	if s == nil {
+	if s == nil || s == &zeroStyle {
 		return false
 	}
 	if s.hasDeferredColorFields() && (colorUsesPalette(s.Background) || colorUsesPalette(s.BorderColor) ||
@@ -364,7 +371,7 @@ func (s *Style) usesPalette() bool {
 		colorUsesPalette(s.SelectionColor) || colorUsesPalette(s.CaretColor) || colorUsesPalette(s.PlaceholderColor)) {
 		return true
 	}
-	if driver.PaintUsesPalette(s.Fill) || driver.PaintUsesPalette(s.Stroke) {
+	if (s.Fill.IsSet() && driver.PaintUsesPalette(s.Fill)) || (s.Stroke.IsSet() && driver.PaintUsesPalette(s.Stroke)) {
 		return true
 	}
 	for _, sh := range s.Shadows {
@@ -395,6 +402,9 @@ func (s *Style) usesPalette() bool {
 				return true
 			}
 		}
+	}
+	if !s.hasStateStyles() {
+		return false
 	}
 	for _, sp := range s.states().slots {
 		if *sp != nil && (*sp).usesPalette() {
@@ -878,17 +888,56 @@ const Zero Points = math.SmallestNonzeroFloat32
 
 // unzeroed is s with Zero as 0 in the fields that take it.
 func (s Style) unzeroed() Style {
-	for _, e := range []*Edges{&s.Margin, &s.Padding, &s.Borders} {
-		for _, p := range []*Points{&e.Top, &e.Right, &e.Bottom, &e.Left} {
-			if *p == Zero {
-				*p = 0
-			}
-		}
+	if s.Margin.Top == Zero {
+		s.Margin.Top = 0
 	}
-	for _, p := range []*Points{&s.Gap, &s.RowGap, &s.ColumnGap, &s.BorderWidth, &s.CornerRadius} {
-		if *p == Zero {
-			*p = 0
-		}
+	if s.Margin.Right == Zero {
+		s.Margin.Right = 0
+	}
+	if s.Margin.Bottom == Zero {
+		s.Margin.Bottom = 0
+	}
+	if s.Margin.Left == Zero {
+		s.Margin.Left = 0
+	}
+	if s.Padding.Top == Zero {
+		s.Padding.Top = 0
+	}
+	if s.Padding.Right == Zero {
+		s.Padding.Right = 0
+	}
+	if s.Padding.Bottom == Zero {
+		s.Padding.Bottom = 0
+	}
+	if s.Padding.Left == Zero {
+		s.Padding.Left = 0
+	}
+	if s.Borders.Top == Zero {
+		s.Borders.Top = 0
+	}
+	if s.Borders.Right == Zero {
+		s.Borders.Right = 0
+	}
+	if s.Borders.Bottom == Zero {
+		s.Borders.Bottom = 0
+	}
+	if s.Borders.Left == Zero {
+		s.Borders.Left = 0
+	}
+	if s.Gap == Zero {
+		s.Gap = 0
+	}
+	if s.RowGap == Zero {
+		s.RowGap = 0
+	}
+	if s.ColumnGap == Zero {
+		s.ColumnGap = 0
+	}
+	if s.BorderWidth == Zero {
+		s.BorderWidth = 0
+	}
+	if s.CornerRadius == Zero {
+		s.CornerRadius = 0
 	}
 	return s
 }
@@ -1003,12 +1052,25 @@ func (s Style) Merge(o Style) Style {
 	set(&s.Transition, o.Transition)
 	set(&s.Animation, o.Animation)
 	set(&s.Animated, o.Animated)
-	s.mergeText(o)
+	s.mergeText(&o)
 	set(&s.Group, o.Group)
 	set(&s.GroupStyle, o.GroupStyle)
-	dst, src := s.states(), o.states()
-	for i := range dst.slots {
-		set(dst.slots[i], *src.slots[i])
+	if o.hasStateStyles() {
+		set(&s.Checked, o.Checked)
+		set(&s.Indeterminate, o.Indeterminate)
+		set(&s.Selected, o.Selected)
+		set(&s.FocusWithin, o.FocusWithin)
+		set(&s.Hover, o.Hover)
+		set(&s.Focus, o.Focus)
+		set(&s.FocusVisible, o.FocusVisible)
+		set(&s.Active, o.Active)
+		set(&s.AriaBusy, o.AriaBusy)
+		set(&s.AriaChecked, o.AriaChecked)
+		set(&s.Expanded, o.Expanded)
+		set(&s.AriaInvalid, o.AriaInvalid)
+		set(&s.Pressed, o.Pressed)
+		set(&s.AriaSelected, o.AriaSelected)
+		set(&s.Disabled, o.Disabled)
 	}
 	setSlice(&s.Data, o.Data)
 	set(&s.NumberOfLines, o.NumberOfLines)
@@ -1053,6 +1115,12 @@ const (
 // ariaBusyState is the first aria-* state's slot in StateStyles.slots.
 const ariaBusyState = 8
 
+// hoverState and activeState are the slots of Hover and Active in stateSet.slots.
+const (
+	hoverState  = 4
+	activeState = 7
+)
+
 // shownStates are the states a node, or its group, is in, in the order
 // of StateStyles.slots, and the data-* attributes it shows.
 type shownStates struct {
@@ -1071,6 +1139,9 @@ func statesOf(states uint8, p *driver.ViewProps, data []string) shownStates {
 // its group's first. A state's Background without Gradients replaces the
 // gradients, so press feedback shows.
 func (s Style) withStates(own, group shownStates) Style {
+	if s.GroupStyle == nil && !s.hasStateStyles() {
+		return s
+	}
 	out := s
 	merge := func(on bool, st *Style) {
 		if !on || st == nil {
@@ -1108,7 +1179,7 @@ func (s Style) withStates(own, group shownStates) Style {
 	return out
 }
 
-func (s *Style) mergeText(o Style) {
+func (s *Style) mergeText(o *Style) {
 	set(&s.Color, o.Color)
 	set(&s.FontFamily, o.FontFamily)
 	set(&s.Language, o.Language)
@@ -1123,6 +1194,7 @@ func (s *Style) mergeText(o Style) {
 	}
 	set(&s.TextAlign, o.TextAlign)
 	set(&s.TextIndent, o.TextIndent)
+	set(&s.LineBreak, o.LineBreak)
 	set(&s.TextDecoration, o.TextDecoration)
 	set(&s.TextDecorationStyle, o.TextDecorationStyle)
 	set(&s.TextDecorationColor, o.TextDecorationColor)
@@ -1187,6 +1259,7 @@ type textFields struct {
 	LineHeight, LetterSpacing Points
 	TextAlign                 TextAlign
 	TextIndent                Points
+	LineBreak                 LineBreak
 	TextDecoration            TextDecoration
 	SelectionColor            Color
 	TextDecorationStyle       TextDecorationStyle
@@ -1221,6 +1294,26 @@ type textFields struct {
 }
 
 // inherit returns s's text fields, falling back to parent's. A line
+// hasInheritedFields reports whether s sets any field read by inheritWithPalette.
+func (s *Style) hasInheritedFields() bool {
+	if s == &zeroStyle {
+		return false
+	}
+	return s.Color != 0 || s.FontFamily != "" || s.Language != "" ||
+		s.FontSize != 0 || s.FontWeight != 0 || s.FontStyle != 0 ||
+		s.LineHeight != 0 || s.LineHeightMultiple != 0 || s.LineHeightEm != 0 ||
+		s.LetterSpacing != 0 || s.LetterSpacingEm != 0 ||
+		s.TextAlign != 0 || s.TextIndent != 0 || s.LineBreak != 0 ||
+		s.TextDecoration != 0 || s.TextDecorationStyle != 0 || s.TextDecorationColor != 0 ||
+		s.TextDecorationThickness != (Length{}) || s.TextUnderlineOffset != (Length{}) ||
+		s.FontVariant != 0 || s.FontAxes != nil || s.FontFeatures != nil ||
+		s.TextTransform != 0 || s.FontSmoothing != 0 ||
+		s.TextShadowColor != 0 || s.TextShadowOffset != (Point{}) || s.TextShadowRadius != 0 ||
+		s.TextAlignVertical != 0 || s.SelectionColor != 0 || s.PlaceholderColor != 0 ||
+		s.Fill.IsSet() || s.Stroke.IsSet() || s.StrokeWidth != 0 || s.StrokeDash != nil ||
+		s.WhiteSpace != 0 || s.UserSelect != 0 || s.WritingDirection != 0 || s.LayoutDirection != 0
+}
+
 // height in em becomes a length where it is set.
 func (s *Style) inherit(parent textFields) textFields {
 	return s.inheritWithPalette(parent, nil)
@@ -1251,6 +1344,7 @@ func (s *Style) inheritWithPalette(parent textFields, pal driver.ColorLookup) te
 	}
 	set(&t.TextAlign, s.TextAlign)
 	set(&t.TextIndent, s.TextIndent)
+	set(&t.LineBreak, s.LineBreak)
 	set(&t.TextDecoration, s.TextDecoration)
 	set(&t.TextDecorationStyle, s.TextDecorationStyle)
 	set(&t.TextDecorationColor, s.TextDecorationColor)
@@ -1381,6 +1475,9 @@ func (s *textFields) textStyleWithPalette(pal driver.ColorLookup) driver.TextSty
 		Decoration:    s.TextDecoration &^ TextDecorationNone,
 		Antialiased:   s.FontSmoothing == FontSmoothingAntialiased,
 	}
+	if s.LineBreak != LineBreakAuto {
+		t.LineBreak = s.LineBreak
+	}
 	if t.Decoration != 0 {
 		if s.TextDecorationStyle > DecorationSolid {
 			t.DecorationStyle = s.TextDecorationStyle
@@ -1481,6 +1578,13 @@ func (s *Style) isDefaultViewStyle() bool {
 // fillViewStyleWithPalette populates a zero-initialized v with the ViewStyle
 // resolved from s.
 func (s *Style) fillViewStyleWithPalette(v *driver.ViewStyle, size Size, color Color, rtl bool, pal driver.ColorLookup) {
+	s.fillViewStyleWithPaletteReuse(v, size, color, rtl, pal, false, nil, nil, true)
+}
+
+// fillViewStyleWithPaletteReuse populates a zero-initialized v with the
+// ViewStyle resolved from s, reusing prevEffects or cache when the resolved
+// effects match.
+func (s *Style) fillViewStyleWithPaletteReuse(v *driver.ViewStyle, size Size, color Color, rtl bool, pal driver.ColorLookup, skipGradients bool, prevEffects *driver.Effects, cache *effectsCache, useDefaultEffects bool) {
 	v.Opacity = 1
 	if s == &zeroStyle {
 		return
@@ -1604,7 +1708,11 @@ func (s *Style) fillViewStyleWithPalette(v *driver.ViewStyle, size Size, color C
 	v.OriginZ = s.TransformOriginZ
 	if len(s.Shadows) != 0 || len(s.Gradients) != 0 || s.BackgroundClip == BackgroundClipText ||
 		len(s.Filters) != 0 || len(s.BackdropFilters) != 0 || s.Mask != nil || s.ClipPath != nil {
-		v.Effects = s.effectsWithPalette(size, color, pal)
+		if useDefaultEffects {
+			v.Effects = s.effectsWithPalette(size, color, pal)
+		} else {
+			v.Effects = s.effectsWithPaletteOpts(size, color, pal, skipGradients, prevEffects, cache)
+		}
 	}
 }
 
@@ -1639,55 +1747,370 @@ func (s *Style) effects(size Size, color Color) *driver.Effects {
 	return s.effectsWithPalette(size, color, nil)
 }
 
+const effectsCacheSize = 128
+
+type effectsCache struct {
+	seed  maphash.Seed
+	evict uint8
+	slots [effectsCacheSize]*driver.Effects
+}
+
+func (c *effectsCache) get(cand *driver.Effects) (*driver.Effects, uint64) {
+	if c.seed == (maphash.Seed{}) {
+		c.seed = maphash.MakeSeed()
+	}
+	h := hashEffects(c.seed, cand)
+	base := h & (effectsCacheSize - 2)
+	if existing := c.slots[base]; existing != nil && cand.Equal(existing) {
+		return existing, h
+	}
+	if existing := c.slots[base+1]; existing != nil && cand.Equal(existing) {
+		return existing, h
+	}
+	return nil, h
+}
+
+func (c *effectsCache) put(h uint64, e *driver.Effects) {
+	base := h & (effectsCacheSize - 2)
+	if c.slots[base] == nil {
+		c.slots[base] = e
+	} else if c.slots[base+1] == nil {
+		c.slots[base+1] = e
+	} else {
+		c.evict ^= 1
+		c.slots[base+uint64(c.evict)] = e
+	}
+}
+
+func hashEffects(seed maphash.Seed, e *driver.Effects) uint64 {
+	var h maphash.Hash
+	h.SetSeed(seed)
+	maphash.WriteComparable(&h, e.BackgroundClipText)
+	maphash.WriteComparable(&h, len(e.Shadows))
+	for _, sh := range e.Shadows {
+		sh.WriteHash(&h)
+	}
+	maphash.WriteComparable(&h, len(e.Gradients))
+	for i := range e.Gradients {
+		g := &e.Gradients[i]
+		maphash.WriteComparable(&h, g.Kind)
+		maphash.WriteComparable(&h, g.X0)
+		maphash.WriteComparable(&h, g.Y0)
+		maphash.WriteComparable(&h, g.X1)
+		maphash.WriteComparable(&h, g.Y1)
+		maphash.WriteComparable(&h, g.CX)
+		maphash.WriteComparable(&h, g.CY)
+		maphash.WriteComparable(&h, g.RX)
+		maphash.WriteComparable(&h, g.RY)
+		maphash.WriteComparable(&h, g.Angle)
+		maphash.WriteComparable(&h, len(g.Stops))
+		if len(g.Stops) > 0 {
+			maphash.WriteComparable(&h, g.Stops[0])
+			maphash.WriteComparable(&h, g.Stops[len(g.Stops)-1])
+		}
+	}
+	maphash.WriteComparable(&h, len(e.Filters))
+	for _, f := range e.Filters {
+		f.WriteHash(&h)
+	}
+	maphash.WriteComparable(&h, len(e.BackdropFilters))
+	for _, f := range e.BackdropFilters {
+		f.WriteHash(&h)
+	}
+	if e.Mask != nil {
+		h.WriteByte(1)
+		maphash.WriteComparable(&h, e.Mask.Kind)
+		maphash.WriteComparable(&h, len(e.Mask.Stops))
+		if len(e.Mask.Stops) > 0 {
+			maphash.WriteComparable(&h, e.Mask.Stops[0])
+		}
+	}
+	if e.ClipPath != nil {
+		h.WriteByte(2)
+	}
+	return h.Sum64()
+}
+
+type effects1Grad struct {
+	e driver.Effects
+	g [1]driver.GradientPaint
+}
+
+type effects1GradShadows struct {
+	e driver.Effects
+	g [1]driver.GradientPaint
+	s [2]BoxShadow
+}
+
+type effectsShadowsFilters struct {
+	e driver.Effects
+	s [4]BoxShadow
+	f [4]Filter
+}
+
 func (s *Style) effectsWithPalette(size Size, color Color, pal driver.ColorLookup) *driver.Effects {
+	// An animated background replaces the gradients, as a state's does.
+	skipGradients := s.Animated != nil && s.Animated.Background != nil
+	return s.effectsWithPaletteOpts(size, color, pal, skipGradients, nil, nil)
+}
+
+func (s *Style) effectsWithPaletteOpts(size Size, color Color, pal driver.ColorLookup, skipGradients bool, prev *driver.Effects, cache *effectsCache) *driver.Effects {
 	clipText := s.BackgroundClip == BackgroundClipText
 	if len(s.Shadows) == 0 && len(s.Gradients) == 0 && !clipText &&
 		len(s.Filters) == 0 && len(s.BackdropFilters) == 0 && s.Mask == nil && s.ClipPath == nil {
 		return nil
 	}
-	shadows := resolveShadows(s.Shadows, color, pal)
-	var gradients []driver.GradientPaint
-	// An animated background replaces the gradients, as a state's does.
-	if len(s.Gradients) > 0 && (s.Animated == nil || s.Animated.Background == nil) {
-		for i := range s.Gradients {
-			if p, ok := paintGradient(s.Gradients[i], size, color, pal); ok {
-				if gradients == nil {
-					gradients = make([]driver.GradientPaint, 0, len(s.Gradients)-i)
+	var shadowBuf [4]BoxShadow
+	heapShadows, stackShadows := resolveShadowsSplit(&shadowBuf, s.Shadows, color, pal)
+
+	var gradBuf [2]driver.GradientPaint
+	var heapGrads []driver.GradientPaint
+	stackGrads := 0
+	if len(s.Gradients) > 0 && !skipGradients {
+		if len(s.Gradients) <= len(gradBuf) {
+			for i := range s.Gradients {
+				if p, ok := paintGradient(s.Gradients[i], size, color, pal); ok {
+					gradBuf[stackGrads] = p
+					stackGrads++
 				}
-				gradients = append(gradients, p)
+			}
+		} else {
+			for i := range s.Gradients {
+				if p, ok := paintGradient(s.Gradients[i], size, color, pal); ok {
+					if heapGrads == nil {
+						heapGrads = make([]driver.GradientPaint, 0, len(s.Gradients)-i)
+					}
+					heapGrads = append(heapGrads, p)
+				}
 			}
 		}
 	}
-	filters := resolveFilters(s.Filters, color, pal)
-	backdropFilters := resolveFilters(s.BackdropFilters, color, pal)
-	var mask *driver.GradientPaint
+
+	var filterBuf [4]Filter
+	heapFilters, stackFilters := resolveFiltersSplit(&filterBuf, s.Filters, color, pal)
+	var backdropBuf [4]Filter
+	heapBackdrop, stackBackdrop := resolveFiltersSplit(&backdropBuf, s.BackdropFilters, color, pal)
+
+	var maskVal driver.GradientPaint
+	hasMask := false
 	if s.Mask != nil {
 		if p, ok := paintGradient(*s.Mask, size, color, pal); ok {
-			mask = &p
+			maskVal = p
+			hasMask = true
 		}
 	}
 	var clipPath *driver.ClipPath
 	if s.ClipPath != nil {
 		clipPath = s.ClipPath.resolve()
 	}
-	if len(shadows) == 0 && len(gradients) == 0 && !clipText &&
-		len(filters) == 0 && len(backdropFilters) == 0 && mask == nil && clipPath == nil {
+	if len(heapShadows) == 0 && stackShadows == 0 && len(heapGrads) == 0 && stackGrads == 0 && !clipText &&
+		len(heapFilters) == 0 && stackFilters == 0 && len(heapBackdrop) == 0 && stackBackdrop == 0 && !hasMask && clipPath == nil {
 		return nil
 	}
-	return &driver.Effects{
-		Shadows:            shadows,
-		Gradients:          gradients,
-		BackgroundClipText: clipText,
-		Filters:            filters,
-		BackdropFilters:    backdropFilters,
-		Mask:               mask,
-		ClipPath:           clipPath,
+
+	var cacheHash uint64
+	if prev != nil || cache != nil {
+		cand := driver.Effects{
+			Shadows:            heapShadows,
+			Gradients:          heapGrads,
+			BackgroundClipText: clipText,
+			Filters:            heapFilters,
+			BackdropFilters:    heapBackdrop,
+			ClipPath:           clipPath,
+		}
+		if stackShadows > 0 {
+			cand.Shadows = shadowBuf[:stackShadows]
+		}
+		if stackGrads > 0 {
+			cand.Gradients = gradBuf[:stackGrads]
+		}
+		if stackFilters > 0 {
+			cand.Filters = filterBuf[:stackFilters]
+		}
+		if stackBackdrop > 0 {
+			cand.BackdropFilters = backdropBuf[:stackBackdrop]
+		}
+		if hasMask {
+			cand.Mask = &maskVal
+		}
+		if prev != nil && cand.Equal(prev) {
+			return prev
+		}
+		if cache != nil {
+			var hit *driver.Effects
+			if hit, cacheHash = cache.get(&cand); hit != nil {
+				return hit
+			}
+		}
 	}
+
+	if cache == nil {
+		if stackShadows == 0 && stackGrads == 0 && stackFilters == 0 && stackBackdrop == 0 && !hasMask {
+			return &driver.Effects{
+				Shadows:            heapShadows,
+				Gradients:          heapGrads,
+				BackgroundClipText: clipText,
+				Filters:            heapFilters,
+				BackdropFilters:    heapBackdrop,
+				ClipPath:           clipPath,
+			}
+		}
+		if stackGrads == 1 && stackShadows == 0 && stackFilters == 0 && stackBackdrop == 0 && !hasMask {
+			box := &effects1Grad{
+				e: driver.Effects{
+					Shadows:            heapShadows,
+					BackgroundClipText: clipText,
+					Filters:            heapFilters,
+					BackdropFilters:    heapBackdrop,
+					ClipPath:           clipPath,
+				},
+				g: [1]driver.GradientPaint{gradBuf[0]},
+			}
+			box.e.Gradients = box.g[:]
+			return &box.e
+		}
+		if (stackShadows > 0 || stackFilters > 0) && stackGrads == 0 && stackBackdrop == 0 && !hasMask {
+			box := &effectsShadowsFilters{
+				e: driver.Effects{
+					Gradients:          heapGrads,
+					BackgroundClipText: clipText,
+					BackdropFilters:    heapBackdrop,
+					ClipPath:           clipPath,
+				},
+			}
+			if stackShadows > 0 {
+				copy(box.s[:stackShadows], shadowBuf[:stackShadows])
+				box.e.Shadows = box.s[:stackShadows]
+			} else {
+				box.e.Shadows = heapShadows
+			}
+			if stackFilters > 0 {
+				copy(box.f[:stackFilters], filterBuf[:stackFilters])
+				box.e.Filters = box.f[:stackFilters]
+			} else {
+				box.e.Filters = heapFilters
+			}
+			return &box.e
+		}
+		out := &driver.Effects{
+			Shadows:            heapShadows,
+			Gradients:          heapGrads,
+			BackgroundClipText: clipText,
+			Filters:            heapFilters,
+			BackdropFilters:    heapBackdrop,
+			ClipPath:           clipPath,
+		}
+		if stackShadows > 0 {
+			out.Shadows = slices.Clone(shadowBuf[:stackShadows])
+		}
+		if stackGrads > 0 {
+			out.Gradients = slices.Clone(gradBuf[:stackGrads])
+		}
+		if stackFilters > 0 {
+			out.Filters = slices.Clone(filterBuf[:stackFilters])
+		}
+		if stackBackdrop > 0 {
+			out.BackdropFilters = slices.Clone(backdropBuf[:stackBackdrop])
+		}
+		if hasMask {
+			m := maskVal
+			out.Mask = &m
+		}
+		return out
+	}
+
+	// Cache miss: produce an immutable *driver.Effects whose slices cannot be
+	// mutated externally, packing common small shapes into a single allocation.
+	nShadows := stackShadows
+	if nShadows == 0 {
+		nShadows = len(heapShadows)
+	}
+	nFilters := stackFilters
+	if nFilters == 0 {
+		nFilters = len(heapFilters)
+	}
+	nBackdrop := stackBackdrop
+	if nBackdrop == 0 {
+		nBackdrop = len(heapBackdrop)
+	}
+	var out *driver.Effects
+	switch {
+	case stackGrads == 1 && nShadows <= 2 && nFilters == 0 && nBackdrop == 0 && !hasMask:
+		box := &effects1GradShadows{
+			e: driver.Effects{
+				BackgroundClipText: clipText,
+				ClipPath:           clipPath,
+			},
+			g: [1]driver.GradientPaint{gradBuf[0]},
+		}
+		box.e.Gradients = box.g[:]
+		if stackShadows > 0 {
+			copy(box.s[:stackShadows], shadowBuf[:stackShadows])
+			box.e.Shadows = box.s[:stackShadows]
+		} else if len(heapShadows) > 0 {
+			copy(box.s[:len(heapShadows)], heapShadows)
+			box.e.Shadows = box.s[:len(heapShadows)]
+		}
+		out = &box.e
+	case stackGrads == 0 && len(heapGrads) == 0 && nShadows <= 4 && nFilters <= 4 && nBackdrop == 0 && !hasMask:
+		box := &effectsShadowsFilters{
+			e: driver.Effects{
+				BackgroundClipText: clipText,
+				ClipPath:           clipPath,
+			},
+		}
+		if stackShadows > 0 {
+			copy(box.s[:stackShadows], shadowBuf[:stackShadows])
+			box.e.Shadows = box.s[:stackShadows]
+		} else if len(heapShadows) > 0 {
+			copy(box.s[:len(heapShadows)], heapShadows)
+			box.e.Shadows = box.s[:len(heapShadows)]
+		}
+		if stackFilters > 0 {
+			copy(box.f[:stackFilters], filterBuf[:stackFilters])
+			box.e.Filters = box.f[:stackFilters]
+		} else if len(heapFilters) > 0 {
+			copy(box.f[:len(heapFilters)], heapFilters)
+			box.e.Filters = box.f[:len(heapFilters)]
+		}
+		out = &box.e
+	default:
+		out = &driver.Effects{
+			BackgroundClipText: clipText,
+			ClipPath:           clipPath,
+		}
+		if stackShadows > 0 {
+			out.Shadows = slices.Clone(shadowBuf[:stackShadows])
+		} else if len(heapShadows) > 0 {
+			out.Shadows = slices.Clone(heapShadows)
+		}
+		if stackGrads > 0 {
+			out.Gradients = slices.Clone(gradBuf[:stackGrads])
+		} else if len(heapGrads) > 0 {
+			out.Gradients = heapGrads
+		}
+		if stackFilters > 0 {
+			out.Filters = slices.Clone(filterBuf[:stackFilters])
+		} else if len(heapFilters) > 0 {
+			out.Filters = slices.Clone(heapFilters)
+		}
+		if stackBackdrop > 0 {
+			out.BackdropFilters = slices.Clone(backdropBuf[:stackBackdrop])
+		} else if len(heapBackdrop) > 0 {
+			out.BackdropFilters = slices.Clone(heapBackdrop)
+		}
+		if hasMask {
+			m := maskVal
+			out.Mask = &m
+		}
+	}
+	cache.put(cacheHash, out)
+	return out
 }
 
-func resolveShadows(in []BoxShadow, color Color, pal driver.ColorLookup) []BoxShadow {
+func resolveShadowsSplit(buf *[4]BoxShadow, in []BoxShadow, color Color, pal driver.ColorLookup) (heap []BoxShadow, stackLen int) {
 	if len(in) == 0 {
-		return nil
+		return nil, 0
 	}
 	copyNeeded := false
 	for _, sh := range in {
@@ -1697,7 +2120,20 @@ func resolveShadows(in []BoxShadow, color Color, pal driver.ColorLookup) []BoxSh
 		}
 	}
 	if !copyNeeded {
-		return in
+		return in, 0
+	}
+	if len(in) <= len(buf) {
+		n := 0
+		for _, sh := range in {
+			if sh.Color.IsDeferred() {
+				sh.Color = driver.ResolveColor(sh.Color, color, pal)
+			}
+			if sh.Color&0xff != 0 {
+				buf[n] = sh
+				n++
+			}
+		}
+		return nil, n
 	}
 	var out []BoxShadow
 	for i, sh := range in {
@@ -1711,15 +2147,26 @@ func resolveShadows(in []BoxShadow, color Color, pal driver.ColorLookup) []BoxSh
 			out = append(out, sh)
 		}
 	}
-	return out
+	return out, 0
 }
 
-func resolveFilters(in []Filter, color Color, pal driver.ColorLookup) []Filter {
+func resolveFiltersSplit(buf *[4]Filter, in []Filter, color Color, pal driver.ColorLookup) (heap []Filter, stackLen int) {
 	if len(in) == 0 {
-		return nil
+		return nil, 0
 	}
 	for i := range in {
 		if in[i].Shadow.Color.IsDeferred() {
+			if len(in) <= len(buf) {
+				copy(buf[:i], in[:i])
+				for j := i; j < len(in); j++ {
+					f := in[j]
+					if f.Shadow.Color.IsDeferred() {
+						f.Shadow.Color = driver.ResolveColor(f.Shadow.Color, color, pal)
+					}
+					buf[j] = f
+				}
+				return nil, len(in)
+			}
 			out := make([]Filter, len(in))
 			copy(out, in[:i])
 			for j := i; j < len(in); j++ {
@@ -1729,10 +2176,10 @@ func resolveFilters(in []Filter, color Color, pal driver.ColorLookup) []Filter {
 				}
 				out[j] = f
 			}
-			return out
+			return out, 0
 		}
 	}
-	return in
+	return in, 0
 }
 
 // paintGradient resolves any deferred stop colors in g against color and pal

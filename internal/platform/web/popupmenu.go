@@ -93,8 +93,16 @@ func (s *surface) showPopup(it *driver.MountItem) {
 	p.listeners.on(js.Global(), "resize", func(js.Value) { s.dismissPopup(p, 0) })
 
 	// pagePoint's way back.
-	x, y := clientMatrix(s.host).Apply(float64(it.Point.X)+s.host.Get("clientLeft").Float(), float64(it.Point.Y)+s.host.Get("clientTop").Float())
-	s.openPopupPanel(p, p.entries, x, x, y, y)
+	client := func(at driver.Point) (x, y float64) {
+		return clientMatrix(s.host).Apply(float64(at.X)+s.host.Get("clientLeft").Float(), float64(at.Y)+s.host.Get("clientTop").Float())
+	}
+	left, bottom := client(it.Point)
+	right, top := left, bottom
+	if from := it.Frame; from.Size.Height > 0 {
+		// Under or above the frame it opens from, from its leading edge, or against its trailing one where that leaves the window.
+		right, top = client(driver.Point{X: from.Origin.X + from.Size.Width, Y: from.Origin.Y})
+	}
+	s.openPopupPanel(p, p.entries, right, left, bottom, top)
 	p.panels[0].el.Call("focus", map[string]any{"preventScroll": true})
 }
 

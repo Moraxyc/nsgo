@@ -44,6 +44,7 @@ func TestAutomationEndToEnd(t *testing.T) {
 		t.Skip("set NSGO_AUTOMATION_E2E=1 on macOS or Windows with a GUI session: the test opens a window")
 	}
 	ctx := t.Context()
+	keyOnNSGo(t, "", "testdata/automation")
 	p, err := load(filepath.Join("..", "..", "testdata", "automation"))
 	if err != nil {
 		t.Fatal(err)
@@ -208,6 +209,7 @@ func TestSimulatorAutomationEndToEnd(t *testing.T) {
 		t.Fatal("NSGo's simulator binaries are arm64; run this check on an Apple silicon Mac")
 	}
 	ctx := t.Context()
+	keyOnNSGo(t, "ios/arm64", "testdata/automation")
 	p, err := load(filepath.Join("..", "..", "testdata", "automation"))
 	if err != nil {
 		t.Fatal(err)

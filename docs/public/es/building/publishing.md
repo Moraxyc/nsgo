@@ -23,7 +23,7 @@ curl -fsSL https://github.com/me/hello/releases/latest/download/install.sh | sh 
 irm https://github.com/me/hello/releases/latest/download/install.ps1 | iex         # Windows
 ```
 
-Los scripts comprueban las sumas y luego usan la imagen de disco, el gestor de paquetes de Linux o el instalador silencioso de Windows. `HELLO_VERSION=1.1.0` (el nombre de tu app en mayúsculas) elige una versión.
+Los scripts comprueban las sumas y luego usan la imagen de disco, el gestor de paquetes de Linux o el instalador silencioso de Windows. `HELLO_VERSION=1.1.0` (el nombre de tu app en mayúsculas) elige una versión. Los scripts cubren todos los sistemas de escritorio de `build.targets`; si varias máquinas compilan cada una una parte con `-target`, basta con subir los scripts de cualquiera de ellas.
 
 ## Publicar en itch.io
 
@@ -168,7 +168,7 @@ El canal decide quién actualiza la app. `-channel` sustituye a `updates.channel
 | `steam` | Steam | Steam ([depots](stores.md#depots-de-steam)) |
 | `none` | Distribuciones de Linux y reempaquetadores | Nada |
 
-Nunca subas una compilación directa a una tienda. Las versiones directas también escriben un cask de Homebrew y un manifiesto de winget en `dist/releases`. Una app instalada por una tienda, Flatpak, Nix o TestFlight deja las actualizaciones en sus manos.
+Nunca subas una compilación directa a una tienda. Las versiones directas también escriben un cask de Homebrew y un manifiesto de winget en `dist/releases`. Una app instalada por una tienda, Flatpak, Nix, Scoop o TestFlight deja las actualizaciones en sus manos.
 
 ### Copias en Linux
 
@@ -200,11 +200,12 @@ En Windows, una copia en la carpeta donde la instaló el instalador ejecuta el i
 
 | Copia | Por defecto |
 | --- | --- |
-| Instalada por el instalador | Ejecuta el siguiente instalador |
+| Instalada por el instalador, lo ejecute el usuario o winget | Ejecuta el siguiente instalador |
 | El ejecutable portátil, en una carpeta donde el usuario puede escribir | Se reemplaza a sí mismo y guarda el anterior como `<name>.exe.old` hasta el próximo inicio |
 | Cualquiera de las dos, en una carpeta donde el usuario no puede escribir | Ofrece la página de la versión |
+| Instalada por Scoop o un paquete MSIX, o por winget como paquete portátil | Deja las actualizaciones en sus manos |
 
-El ejecutable portátil lleva dentro sus avisos de licencia, así que su paquete no debe contener nada más: ni recursos, ni bibliotecas, ni comandos, ni `windows.command_line`. `updater.Origin` informa del instalador como `Manager: "setup"` y de una copia portátil como `OriginPortable`, y decide la misma `Policy`.
+El ejecutable portátil lleva dentro sus avisos de licencia, así que su paquete no debe contener nada más: ni recursos, ni bibliotecas, ni comandos, ni `windows.command_line`. `updater.Origin` informa del instalador como `Manager: "setup"` y de una copia portátil como `OriginPortable`, y decide la misma `Policy`. `Manager` es `"winget"` cuando el manifiesto que escribe NSGo ejecutó el instalador o winget instaló un paquete portátil, y `"Scoop"` o `"MSIX"` en sus copias. En macOS, la app que instaló un cask de Homebrew es un `OriginBundle` con `Manager: "Homebrew"`, que se reemplaza a sí mismo como cualquier otro, ya que el cask indica `auto_updates true`.
 
 ### Comprobar desde la app
 
@@ -238,7 +239,7 @@ updater.Find(cx, false, func(u updater.Update) {
 })
 ```
 
-- `true` en `Find` comprueba como las comprobaciones automáticas, despliegues por fases incluidos.
+- `true` en `Find` comprueba como las comprobaciones automáticas, despliegues por fases incluidos. También encuentra una versión que el usuario omitió en la ventana de NSGo: no avises de `updater.Status(cx).Skipped`.
 - Las `Notes` de cada versión son Markdown en el idioma que muestra la app, o las predeterminadas. Las notas guardadas en un archivo junto al manifiesto tienen `Markdown` vacío hasta que `updater.LoadNotes(cx, r.Notes, func(markdown string, err error) {…})` las lee. Muéstralas con `ui.TextView{Markdown: markdown}`.
 - `updater.Status(cx)` sigue la descarga (`Phase`, `Loaded`, `Total`) hasta que la actualización está lista (`PhaseReady`).
 - `Install` instala ya y reinicia. `InstallOnQuit` instala cuando la app se cierra, en Linux, Windows y macOS; el instalador de Android pregunta al usuario, así que allí usa `Install`.

@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -142,7 +143,7 @@ func TestPluginBuildAddsFilesTagsAndLinkerFlags(t *testing.T) {
 	}
 	overlay := cmd.Args[slices.Index(cmd.Args, "-overlay")+1]
 	data, err := os.ReadFile(overlay)
-	if err != nil || !strings.Contains(string(data), "zz_nsgo_fake_bundle.go") {
+	if err != nil || !regexp.MustCompile(`zz_nsgo_fake-[0-9a-f]{16}_bundle\.go`).Match(data) {
 		t.Fatalf("the overlay %s, %v", data, err)
 	}
 	if len(*requests) != 1 {
@@ -161,6 +162,7 @@ func TestPluginBuildAddsFilesTagsAndLinkerFlags(t *testing.T) {
 		want    string
 	}{
 		{toolplugin.Response{Files: []toolplugin.File{{Name: "../main.go"}}}, "", `"../main.go" is not a Go file's name`},
+		{toolplugin.Response{Files: []toolplugin.File{{Name: "a.go", Content: "package main\n"}, {Name: "a.go", Content: "package main\n\n"}}}, "", "plugin fake: gave a.go twice"},
 		{toolplugin.Response{}, "no entry App.fake", "plugin fake: no entry App.fake"},
 	} {
 		ctx, _ := fakePlugins(t, func(toolplugin.Request) (toolplugin.Response, string) { return c.resp, c.failure })
@@ -169,6 +171,30 @@ func TestPluginBuildAddsFilesTagsAndLinkerFlags(t *testing.T) {
 			t.Errorf("goBuildCommand = %v, want %q", err, c.want)
 		}
 	}
+}
+
+// A plugin's files for two targets may differ in their imports alone, with one size and modification time.
+func TestPluginFilesStayApart(t *testing.T) {
+	imports := []string{"io", "os"}
+	var calls int
+	ctx, _ := fakePlugins(t, func(toolplugin.Request) (toolplugin.Response, string) {
+		file := toolplugin.File{Name: "bundle.go", Content: "package main\n\nimport _ \"" + imports[calls] + "\"\n"}
+		calls++
+		return toolplugin.Response{Files: []toolplugin.File{file}}, ""
+	})
+	p, err := load(pluginApp(t, "", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var overlays []map[string]string
+	for range imports {
+		files, _, _, err := p.pluginBuild(ctx, nil, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		overlays = append(overlays, files)
+	}
+	checkOverlayImports(t, p, overlays, []string{"[io]", "[os]"})
 }
 
 func TestPluginTestsRunAnEntry(t *testing.T) {
@@ -185,7 +211,7 @@ func TestPluginTestsRunAnEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	files, tests, err := p.pluginTests(ctx)
-	if err != nil || !slices.Equal(tests, []string{"TestSteps"}) || files["zz_nsgo_fake_steps_test.go"] == "" {
+	if err != nil || !slices.Equal(tests, []string{"TestSteps"}) || len(files) != 1 {
 		t.Fatalf("pluginTests = %v, %q, %v", files, tests, err)
 	}
 	if got := testsPattern(tests); got != "^(TestSteps)$" {
@@ -282,6 +308,86 @@ func TestPluginReloadsItsFiles(t *testing.T) {
 	if rest, watched := p.pluginWatches(ctx, []string{dir, app, note}); len(rest) != 3 || len(watched) != 0 {
 		t.Errorf("inputs %q, watched %v", rest, watched)
 	}
+}
+
+// The files of the directories a plugin names reload as they are saved, added and removed, without a Go build.
+func TestPluginReloadsTheDirectoriesItNames(t *testing.T) {
+	outside, absolute := t.TempDir(), t.TempDir()
+	writeFiles(t, outside, map[string]string{"saved.fake": "one", "removed.fake": "one", "note.txt": "one", "node_modules/dep.fake": "one", ".nsgo/cache.fake": "one", "ignored/out.fake": "one"})
+	dir := pluginApp(t, "", nil)
+	relative, err := filepath.Rel(dir, outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloads := make(chan []string, 64)
+	ctx, _ := fakePlugins(t, func(req toolplugin.Request) (toolplugin.Response, string) {
+		switch req.Hook {
+		case toolplugin.Watch:
+			return toolplugin.Response{Watch: []string{".fake"}, WatchDirs: []string{relative, absolute}}, ""
+		case toolplugin.Reload:
+			reloads <- req.Changed
+		}
+		return toolplugin.Response{}, ""
+	})
+	p, err := load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Dev.Ignore = []string{filepath.Join(outside, "ignored")}
+	rest, watched := p.pluginWatches(ctx, []string{dir})
+	saved, removed := filepath.Join(outside, "saved.fake"), filepath.Join(outside, "removed.fake")
+	want := []string{removed, saved}
+	slices.Sort(want)
+	if len(watched) != 1 || !slices.Equal(watched[0].files, want) {
+		t.Fatalf("watched %v, files %q, want %q", watched, watched[0].files, want)
+	}
+
+	srv, err := startDevServer("127.0.0.1", 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.close()
+	ctx, cancel := context.WithCancel(ctx)
+	scanBuild := func() string { return scan(rest) }
+	built := scanBuild()
+	done := make(chan devReloadTrigger, 1)
+	go func() {
+		trigger, _ := waitForChange(ctx, p, srv, scanBuild, watched, nil, built, nil)
+		done <- trigger
+	}()
+	defer func() {
+		cancel()
+		if trigger := <-done; trigger.kind != "" {
+			t.Errorf("a Go build was triggered: %+v", trigger)
+		}
+	}()
+	// Let the loop take its first listing.
+	time.Sleep(200 * time.Millisecond)
+
+	reloaded := func(file string) {
+		t.Helper()
+		timeout := time.After(10 * time.Second)
+		for {
+			select {
+			case changed := <-reloads:
+				if slices.Contains(changed, file) {
+					return
+				}
+			case <-timeout:
+				t.Fatalf("no reload of %s", file)
+			}
+		}
+	}
+	writeFiles(t, outside, map[string]string{"saved.fake": "the replacement differs in size"})
+	reloaded(saved)
+	writeFiles(t, outside, map[string]string{"sub/added.fake": "one"})
+	reloaded(filepath.Join(outside, "sub", "added.fake"))
+	if err := os.Remove(removed); err != nil {
+		t.Fatal(err)
+	}
+	reloaded(removed)
+	writeFiles(t, absolute, map[string]string{"other.fake": "one"})
+	reloaded(filepath.Join(absolute, "other.fake"))
 }
 
 // A check runs its plugins' after vetting, or alone for an app without Go, and fails with theirs.

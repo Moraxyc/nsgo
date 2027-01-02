@@ -42,7 +42,8 @@ func (v MeterVariant) fill() core.Color {
 }
 
 // Meter is a horizontal meter of Value, from 0 to 1, in its Variant, with a
-// Marker at a limit when it is above 0.
+// Marker at a limit when it is above 0. As Adapt.System says, on iOS one
+// without a Marker is the system's bar (core.SystemProgress).
 type Meter struct {
 	Value   func() float64
 	Variant MeterVariant
@@ -50,7 +51,17 @@ type Meter struct {
 }
 
 // Render implements core.Node.
-func (m Meter) Render(_ *core.Scope) core.Node {
+func (m Meter) Render(cx *core.Scope) core.Node {
+	if m.Marker > 0 {
+		return m.own(cx)
+	}
+	return systemForm(cx, core.SystemProgressAvailable, m.own, func(*core.Scope) core.Node {
+		return core.SystemProgress{Value: m.Value, Tint: m.Variant.fill}
+	})
+}
+
+// own is the meter in ui's look.
+func (m Meter) own(_ *core.Scope) core.Node {
 	children := []core.Node{core.View{
 		Style: core.Style{Height: core.Pt(6), CornerRadius: 3, Background: m.Variant.fill()},
 		StyleFunc: func() core.Style {

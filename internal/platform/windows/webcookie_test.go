@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -41,7 +40,7 @@ func TestSetWebCookiesReachesThePagesLoadedAfter(t *testing.T) {
 		w.Write([]byte(`<!doctype html><script>window.nsgo.postMessage('script sees ' + document.cookie);</script>`))
 	}))
 	defer server.Close()
-	dir, value := t.TempDir(), rand.Text()
+	dir, value := profileDir(t), rand.Text()
 	run := func(phase string) string {
 		cmd := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v")
 		cmd.Env = append(os.Environ(), "NSGO_TEST_WEBVIEW2_PROCESS="+t.Name()+":"+phase, "NSGO_TEST_SERVER="+server.URL,
@@ -156,24 +155,12 @@ func cookieApp(t *testing.T, phase string) {
 			}},
 		}}
 	}
-	done := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(done)
-		Run(app, Options{Title: title, Width: 320, Height: 120})
-	}()
-	hwnd := waitForWindow(t, title, done)
+	rt := startRunThread(t, app, Options{Title: title, Width: 320, Height: 120})
+	hwnd := waitForWindow(t, title, rt.done)
 	if hwnd == 0 {
 		return
 	}
-	defer func() {
-		postMessageW.Call(hwnd, wmClose, 0, 0)
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Error("the window did not close")
-		}
-	}()
+	rt.setHWND(hwnd)
 	// The first start of the browser process can take a while.
 	deadline := time.Now().Add(30 * time.Second)
 	for got := windowText(hwnd); got != title+"|done"; got = windowText(hwnd) {
@@ -217,7 +204,7 @@ open.onsuccess = () => { open.result.close(); `
 		w.Write([]byte(`<!doctype html><script>` + script + `</script>`))
 	}))
 	defer server.Close()
-	dir := t.TempDir()
+	dir := profileDir(t)
 	// Both runs set and look for the same expiry.
 	expires := strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)
 	run := func(phase string) string {
@@ -323,24 +310,12 @@ func cookieListApp(t *testing.T, phase string) {
 			}},
 		}}
 	}
-	finished := make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		defer close(finished)
-		Run(app, Options{Title: title, Width: 200, Height: 150})
-	}()
-	hwnd := waitForWindow(t, title, finished)
+	rt := startRunThread(t, app, Options{Title: title, Width: 200, Height: 150})
+	hwnd := waitForWindow(t, title, rt.done)
 	if hwnd == 0 {
 		return
 	}
-	defer func() {
-		postMessageW.Call(hwnd, wmClose, 0, 0)
-		select {
-		case <-finished:
-		case <-time.After(5 * time.Second):
-			t.Error("the window did not close")
-		}
-	}()
+	rt.setHWND(hwnd)
 	// The first start of the browser process can take a while.
 	deadline := time.Now().Add(30 * time.Second)
 	for got := windowText(hwnd); got != title+"|done"; got = windowText(hwnd) {

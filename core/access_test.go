@@ -538,6 +538,7 @@ func TestAccessMediaFSReadMenuIconsAndCanonicalURL(t *testing.T) {
 				Style: Style{CursorImage: &CustomCursor{
 					Image:   Src(outsideFile),
 					Image2x: Src(imgFile),
+					Image3x: Src(escapeLink),
 				}},
 				Children: []Node{
 					Image{Source: Src(imgFile), TestID: "img-path"},
@@ -598,7 +599,7 @@ func TestAccessMediaFSReadMenuIconsAndCanonicalURL(t *testing.T) {
 		t.Fatalf("webview local file was not refused: %q", webSrc)
 	}
 	// CursorImage refuses outside file and canonicalizes allowed local file.
-	if cursor == nil || !cursor.Image.Empty() || cursor.Image2x.URI != wantImgURL {
+	if cursor == nil || !cursor.Image.Empty() || cursor.Image2x.URI != wantImgURL || !cursor.Image3x.Empty() {
 		t.Fatalf("cursor image grants = %+v", cursor)
 	}
 

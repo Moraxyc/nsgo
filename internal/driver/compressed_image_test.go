@@ -21,6 +21,10 @@ func TestCompressedFormatMetadata(t *testing.T) {
 		{CompressedBC3RGBAUnormSRGB, GPUFormatBC3RGBAUnormSRGB, true, 16, 32},
 		{CompressedBC6HRGBUfloat, GPUFormatBC6HRGBUfloat, false, 16, 32},
 		{CompressedBC6HRGBFloat, GPUFormatBC6HRGBFloat, false, 16, 32},
+		{CompressedBC4RUnorm, GPUFormatBC4RUnorm, false, 8, 16},
+		{CompressedBC5RGUnorm, GPUFormatBC5RGUnorm, false, 16, 32},
+		{CompressedEACR11Unorm, GPUFormatEACR11Unorm, false, 8, 16},
+		{CompressedEACRG11Unorm, GPUFormatEACRG11Unorm, false, 16, 32},
 		{CompressedBC7RGBAUnorm, GPUFormatBC7RGBAUnorm, false, 16, 32},
 		{CompressedBC7RGBAUnormSRGB, GPUFormatBC7RGBAUnormSRGB, true, 16, 32},
 		{CompressedETC2RGB8Unorm, GPUFormatETC2RGB8Unorm, false, 8, 16},
@@ -177,6 +181,8 @@ func TestKTX2RoundTripMipmapsAndZlib(t *testing.T) {
 		CompressedBC1RGBAUnorm, CompressedBC1RGBAUnormSRGB,
 		CompressedBC3RGBAUnorm, CompressedBC3RGBAUnormSRGB,
 		CompressedBC6HRGBUfloat, CompressedBC6HRGBFloat,
+		CompressedBC4RUnorm, CompressedBC5RGUnorm,
+		CompressedEACR11Unorm, CompressedEACRG11Unorm,
 		CompressedBC7RGBAUnorm, CompressedBC7RGBAUnormSRGB,
 		CompressedETC2RGB8Unorm, CompressedETC2RGB8UnormSRGB,
 		CompressedETC2RGBA8Unorm, CompressedETC2RGBA8UnormSRGB,
@@ -239,22 +245,26 @@ func TestKTX2RoundTripMipmapsAndZlib(t *testing.T) {
 	}
 }
 
-// A KTX2 file of VK_FORMAT_BC6H_UFLOAT_BLOCK (143) or VK_FORMAT_BC6H_SFLOAT_BLOCK (144), laid out as toktx writes it with its mip levels smallest first, parses to the BC6H format with each level's size and blocks (#5911).
-func TestParseKTX2BC6H(t *testing.T) {
+// A KTX2 file of each VkFormat below, laid out as toktx writes it with its mip levels smallest first, parses to its format with each level's size and blocks (#5911, #5534).
+func TestParseKTX2VkFormats(t *testing.T) {
 	for _, tc := range []struct {
 		vk   uint32
 		want CompressedFormat
 	}{
 		{143, CompressedBC6HRGBUfloat},
 		{144, CompressedBC6HRGBFloat},
+		{139, CompressedBC4RUnorm},
+		{141, CompressedBC5RGUnorm},
+		{153, CompressedEACR11Unorm},
+		{155, CompressedEACRG11Unorm},
 	} {
 		t.Run(tc.want.String(), func(t *testing.T) {
-			// 6x6 with two levels: 2x2 blocks of 16 bytes at level 0 and one block for the 3x3 level 1.
-			level0 := make([]byte, 4*16)
+			// 6x6 with two levels: 2x2 blocks at level 0 and one block for the 3x3 level 1.
+			level0 := make([]byte, 4*tc.want.BytesPerBlock())
 			for i := range level0 {
 				level0[i] = byte(i + 1)
 			}
-			level1 := bytes.Repeat([]byte{0xC6}, 16)
+			level1 := bytes.Repeat([]byte{0xC6}, int(tc.want.BytesPerBlock()))
 			const levels = 2
 			level1Off := (ktx2HeaderSize + levels*ktx2LevelEntry + 15) &^ 15
 			level0Off := level1Off + len(level1)

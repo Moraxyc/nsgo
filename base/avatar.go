@@ -3,9 +3,9 @@ package base
 import (
 	"math"
 	"slices"
-	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -66,103 +66,173 @@ type Avatar struct {
 	Tooltip               core.Node
 }
 
+var (
+	avatarFullStyle     = core.Style{Width: core.Pct(100), Height: core.Pct(100)}
+	avatarInsetStyle    = core.Style{Position: core.Absolute, Left: core.Pt(0), Top: core.Pt(0), Right: core.Pt(0), Bottom: core.Pt(0)}
+	avatarOpacity0Style = core.Style{Opacity: core.Alpha(0)}
+	avatarOpacity1Style = core.Style{Opacity: core.Alpha(1)}
+	avatarHiddenTrue    = func() bool { return true }
+)
+
 // Render implements core.Node.
 func (a Avatar) Render(cx *core.Scope) core.Node {
-	src := func() core.ImageSource {
-		if a.SrcFunc != nil {
-			return a.SrcFunc()
+	label, labelFunc := a.Label, a.LabelFunc
+	switch {
+	case labelFunc != nil:
+		read := labelFunc
+		name := a.Name
+		label = ""
+		labelFunc = func() string {
+			if l := read(); l != "" {
+				return l
+			}
+			return name
 		}
-		return a.Src
+	case label == "":
+		label = a.Name
 	}
-	source := core.NewMemo(cx, func() string { return src().URI })
+	hasLabel := label != "" || labelFunc != nil
+	important := core.ImportantAuto
+	if a.Decorative || !hasLabel {
+		important = core.ImportantNoHideDescendants
+	}
+	fbStyle := avatarFullStyle
+	if !a.FallbackStyle.IsZero() {
+		fbStyle = fbStyle.Merge(a.FallbackStyle)
+	}
+
+	// Fast path: static avatar with no image source needs no status signals,
+	// effects, Show, or Dynamic regions.
+	if a.SrcFunc == nil && a.Src.URI == "" {
+		content := a.Fallback
+		if content == nil {
+			content = core.Text{Content: initials(a.Name)}
+		}
+		fallback := core.View{Class: a.FallbackClass, Style: fbStyle, AccessibilityElementsHidden: avatarHiddenTrue, Children: []core.Node{content}}
+		var children []core.Node
+		if len(a.Children) == 0 {
+			children = []core.Node{fallback}
+		} else {
+			children = make([]core.Node, 1+len(a.Children))
+			children[0] = fallback
+			copy(children[1:], a.Children)
+		}
+		return core.View{Class: a.Class, Style: a.Style, StyleFunc: a.StyleFunc, Role: core.RoleImage, Label: label, LabelFunc: labelFunc, TestID: a.TestID, OnLayout: a.OnLayout, OnFocusIn: a.OnFocusIn, OnFocusOut: a.OnFocusOut, Tooltip: a.Tooltip,
+			Accessible: !a.Decorative && hasLabel, ImportantForAccessibility: important,
+			Children: children}
+	}
+
 	statusOf := func(uri string) AvatarStatus {
 		if uri == "" {
 			return AvatarIdle
 		}
 		return AvatarLoading
 	}
-	status := core.NewSignal(cx, statusOf(source.GetUntracked()))
+	var source *core.Memo[string]
+	var initialURI string
+	if a.SrcFunc != nil {
+		srcFn := a.SrcFunc
+		source = core.NewMemo(cx, func() string { return srcFn().URI })
+		initialURI = source.GetUntracked()
+	} else {
+		initialURI = a.Src.URI
+	}
+	status := core.NewSignal(cx, statusOf(initialURI))
 	reported := AvatarIdle
+	onStatusChange := a.OnStatusChange
 	set := func(next AvatarStatus) {
 		status.Set(next)
 		if reported != next {
 			reported = next
-			if a.OnStatusChange != nil {
-				a.OnStatusChange(next)
+			if onStatusChange != nil {
+				onStatusChange(next)
 			}
 		}
 	}
-	cx.Effect(func() {
-		next := statusOf(source.Get())
-		cx.Untrack(func() { set(next) })
-	})
-	delay, forever := fallbackDelay(a.FallbackDelay)
-	waits := func(s AvatarStatus) bool { return s == AvatarLoading && (forever || delay > 0) }
-	waited := core.NewSignal(cx, !waits(status.GetUntracked()))
-	var stop func() bool
-	cx.Effect(func() {
-		waiting := waits(status.Get())
-		cx.Untrack(func() {
-			if stop != nil {
-				stop()
-				stop = nil
-			}
-			waited.Set(!waiting)
-			if waiting && !forever {
-				stop = cx.AfterFunc(delay, func() { waited.Set(true) })
-			}
+	if source != nil {
+		cx.Effect(func() {
+			next := statusOf(source.Get())
+			cx.Untrack(func() { set(next) })
 		})
-	})
-	loaded := func() bool { return status.Get() == AvatarLoaded }
-	label, labelFunc := a.Label, a.LabelFunc
-	switch {
-	case labelFunc != nil:
-		read := labelFunc
-		label = ""
-		labelFunc = func() string {
-			if l := read(); l != "" {
-				return l
-			}
-			return a.Name
-		}
-	case label == "":
-		label = a.Name
+	} else {
+		cx.Effect(func() {
+			cx.Untrack(func() { set(statusOf(initialURI)) })
+		})
 	}
-	hidden := func() bool { return true }
-	full := core.Style{Width: core.Pct(100), Height: core.Pct(100)}
-	fallback := core.Show{When: func() bool { return !loaded() && waited.Get() }, Then: func(*core.Scope) core.Node {
-		content := a.Fallback
-		if content == nil {
-			content = core.Text{Content: initials(a.Name)}
-		}
-		return core.View{Class: a.FallbackClass, Style: full.Merge(a.FallbackStyle), AccessibilityElementsHidden: hidden, Children: []core.Node{content}}
-	}}
-	inset := core.Style{Position: core.Absolute, Left: core.Pt(0), Top: core.Pt(0), Right: core.Pt(0), Bottom: core.Pt(0)}
-	image := core.Dynamic(func(*core.Scope) core.Node {
-		// An image of its own for each source, so a late event of the old
-		// one is not heard as the new one's.
-		uri := source.Get()
-		if uri == "" {
-			return nil
-		}
-		return core.Image{Class: a.ImageClass, Source: core.Untracked(cx, src), ResizeMode: a.ImageResizeMode, Style: inset.Merge(a.ImageStyle),
-			StyleFunc: func() core.Style {
-				if loaded() {
-					return core.Style{Opacity: core.Alpha(1)}
+	delay, forever := fallbackDelay(a.FallbackDelay)
+	var fallbackWhen func() bool
+	if forever || delay > 0 {
+		waits := func(s AvatarStatus) bool { return s == AvatarLoading }
+		waited := core.NewSignal(cx, !waits(status.GetUntracked()))
+		var stop func() bool
+		cx.Effect(func() {
+			waiting := waits(status.Get())
+			cx.Untrack(func() {
+				if stop != nil {
+					stop()
+					stop = nil
 				}
-				return core.Style{Opacity: core.Alpha(0)}
-			},
+				waited.Set(!waiting)
+				if waiting && !forever {
+					stop = cx.AfterFunc(delay, func() { waited.Set(true) })
+				}
+			})
+		})
+		fallbackWhen = func() bool { return status.Get() != AvatarLoaded && waited.Get() }
+	} else {
+		fallbackWhen = func() bool { return status.Get() != AvatarLoaded }
+	}
+	fbContent, fbClass, fbName := a.Fallback, a.FallbackClass, a.Name
+	fallback := core.Show{When: fallbackWhen, Then: func(*core.Scope) core.Node {
+		content := fbContent
+		if content == nil {
+			content = core.Text{Content: initials(fbName)}
+		}
+		return core.View{Class: fbClass, Style: fbStyle, AccessibilityElementsHidden: avatarHiddenTrue, Children: []core.Node{content}}
+	}}
+	imgStyle := avatarInsetStyle
+	if !a.ImageStyle.IsZero() {
+		imgStyle = imgStyle.Merge(a.ImageStyle)
+	}
+	imgStyleFunc := func() core.Style {
+		if status.Get() == AvatarLoaded {
+			return avatarOpacity1Style
+		}
+		return avatarOpacity0Style
+	}
+	var image core.Node
+	if source != nil {
+		srcFn := a.SrcFunc
+		imgClass, imgResize := a.ImageClass, a.ImageResizeMode
+		image = core.Dynamic(func(*core.Scope) core.Node {
+			// An image of its own for each source, so a late event of the old
+			// one is not heard as the new one's.
+			uri := source.Get()
+			if uri == "" {
+				return nil
+			}
+			return core.Image{Class: imgClass, Source: core.Untracked(cx, srcFn), ResizeMode: imgResize, Style: imgStyle,
+				StyleFunc:      imgStyleFunc,
+				ElementsHidden: true, OnLoadStart: func() { set(AvatarLoading) },
+				OnLoad: func(core.Size) { set(AvatarLoaded) }, OnError: func(error) { set(AvatarError) }}
+		})
+	} else {
+		image = core.Image{Class: a.ImageClass, Source: a.Src, ResizeMode: a.ImageResizeMode, Style: imgStyle,
+			StyleFunc:      imgStyleFunc,
 			ElementsHidden: true, OnLoadStart: func() { set(AvatarLoading) },
 			OnLoad: func(core.Size) { set(AvatarLoaded) }, OnError: func(error) { set(AvatarError) }}
-	})
-	hasLabel := label != "" || labelFunc != nil
-	important := core.ImportantAuto
-	if a.Decorative || !hasLabel {
-		important = core.ImportantNoHideDescendants
+	}
+	var children []core.Node
+	if len(a.Children) == 0 {
+		children = []core.Node{fallback, image}
+	} else {
+		children = make([]core.Node, 2+len(a.Children))
+		children[0], children[1] = fallback, image
+		copy(children[2:], a.Children)
 	}
 	return core.View{Class: a.Class, Style: a.Style, StyleFunc: a.StyleFunc, Role: core.RoleImage, Label: label, LabelFunc: labelFunc, TestID: a.TestID, OnLayout: a.OnLayout, OnFocusIn: a.OnFocusIn, OnFocusOut: a.OnFocusOut, Tooltip: a.Tooltip,
 		Accessible: !a.Decorative && hasLabel, ImportantForAccessibility: important,
-		Children: append([]core.Node{fallback, image}, a.Children...)}
+		Children: children}
 }
 
 // fallbackDelay is FallbackDelay's milliseconds as a delay, and whether it
@@ -182,21 +252,69 @@ func fallbackDelay(ms float64) (time.Duration, bool) {
 // first two letters, or in a script without letter case its first
 // character, which stands for a name there.
 func initials(name string) string {
-	words := strings.Fields(name)
-	if len(words) == 0 {
+	i := 0
+	for i < len(name) {
+		r, sz := utf8.DecodeRuneInString(name[i:])
+		if !unicode.IsSpace(r) {
+			break
+		}
+		i += sz
+	}
+	if i >= len(name) {
 		return ""
 	}
-	first := []rune(words[0])
-	var picked []rune
-	switch {
-	case len(words) > 1:
-		picked = []rune{first[0], []rune(words[1])[0]}
-	case unicode.IsUpper(first[0]) || unicode.IsLower(first[0]):
-		picked = first[:min(2, len(first))]
-	default:
-		picked = first[:1]
+	r0, sz0 := utf8.DecodeRuneInString(name[i:])
+	i += sz0
+	var r1 rune
+	hasSecondInWord := false
+	for i < len(name) {
+		r, sz := utf8.DecodeRuneInString(name[i:])
+		if unicode.IsSpace(r) {
+			i += sz
+			break
+		}
+		if !hasSecondInWord {
+			r1 = r
+			hasSecondInWord = true
+		}
+		i += sz
 	}
-	return strings.ToUpper(string(picked))
+	for i < len(name) {
+		r, sz := utf8.DecodeRuneInString(name[i:])
+		if !unicode.IsSpace(r) {
+			return upperRunes(r0, r, 2)
+		}
+		i += sz
+	}
+	if unicode.IsUpper(r0) || unicode.IsLower(r0) {
+		if hasSecondInWord {
+			return upperRunes(r0, r1, 2)
+		}
+		return upperRunes(r0, 0, 1)
+	}
+	return upperRunes(r0, 0, 1)
+}
+
+func upperRunes(r0, r1 rune, n int) string {
+	if n == 1 {
+		u0 := unicode.ToUpper(r0)
+		if u0 < utf8.RuneSelf {
+			return string(byte(u0))
+		}
+		var buf [utf8.UTFMax]byte
+		k := utf8.EncodeRune(buf[:], u0)
+		return string(buf[:k])
+	}
+	u0, u1 := unicode.ToUpper(r0), unicode.ToUpper(r1)
+	if u0 < utf8.RuneSelf && u1 < utf8.RuneSelf {
+		var buf [2]byte
+		buf[0], buf[1] = byte(u0), byte(u1)
+		return string(buf[:])
+	}
+	var buf [2 * utf8.UTFMax]byte
+	k := utf8.EncodeRune(buf[:], u0)
+	k += utf8.EncodeRune(buf[k:], u1)
+	return string(buf[:k])
 }
 
 // AvatarGroup is a row of avatars that shows the first few and stands for

@@ -7,10 +7,12 @@ import (
 	"image"
 	"image/draw"
 	"math"
+	"runtime"
 
 	xdraw "golang.org/x/image/draw"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
+	"github.com/nsgo-dev/nsgo/internal/exif"
 	"github.com/nsgo-dev/nsgo/internal/platform/imagedecode"
 	"github.com/nsgo-dev/nsgo/internal/platform/imageload"
 )
@@ -22,6 +24,16 @@ type imageDecodeRequest struct {
 	density, scale float64
 	limit          int
 	nearest, still bool
+}
+
+// asStored returns r for a picture decoded before it is turned upright from
+// EXIF orientation turn, whose sides a quarter turn swaps.
+func (r imageDecodeRequest) asStored(turn int) imageDecodeRequest {
+	if turn >= 5 {
+		r.view.Width, r.view.Height = r.view.Height, r.view.Width
+		r.natural.Width, r.natural.Height = r.natural.Height, r.natural.Width
+	}
+	return r
 }
 
 func (r imageDecodeRequest) size(width, height int) (int, int) {
@@ -66,6 +78,31 @@ func (p *picture) sourceSize() (int, int) {
 		return int(math.Round(float64(p.size.Width))), int(math.Round(float64(p.size.Height)))
 	}
 	return p.width, p.height
+}
+
+// upright returns p turned from EXIF orientation turn, freeing p when it makes
+// another.
+func (p *picture) upright(turn int) (*picture, error) {
+	if turn == 1 {
+		return p, nil
+	}
+	defer p.free()
+	w, h := exif.UprightSize(p.width, p.height, turn)
+	size := p.size
+	if turn >= 5 {
+		size.Width, size.Height = size.Height, size.Width
+	}
+	out, err := newWICPicture(w, h, len(p.frames), size)
+	if err != nil {
+		return nil, err
+	}
+	out.plays = p.plays
+	for i, f := range p.frames {
+		exif.OrientPixels(out.frames[i].Pix, f.Pix, p.width, p.height, p.width*4, turn)
+		out.frames[i].Delay = f.Delay
+	}
+	runtime.KeepAlive(p)
+	return out, nil
 }
 
 func (p *picture) reduced() bool {

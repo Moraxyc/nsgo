@@ -31,6 +31,8 @@ func TestMotionMatchesJava(t *testing.T) {
 	want = append(want, stickySamples(&input)...)
 	want = append(want, layoutSamples(&input)...)
 	want = append(want, retargetSamples(&input)...)
+	want = append(want, redirectSamples(&input)...)
+	want = append(want, keyboardSamples(&input)...)
 	cmd = exec.CommandContext(t.Context(), java, "-cp", classes, "dev.oneo.nsgo.MotionCheck")
 	cmd.Stdin = bytes.NewReader(input.buf)
 	var diagnostics bytes.Buffer
@@ -221,6 +223,99 @@ func retargetSamples(w *writer) []motionSample {
 				motionSample{name + " x velocity", vel[0]}, motionSample{name + " y velocity", vel[1]},
 				motionSample{name + " width velocity", vel[2]}, motionSample{name + " height velocity", vel[3]},
 				motionSample{name + " done", finished})
+		}
+	}
+	return samples
+}
+
+// redirectSamples turns moving frames toward new ones with Android's LayoutTransition.Motion.redirect and Go's driver.LayoutMotion.Redirect and compares the frames shown and whether the motions settled.
+func redirectSamples(w *writer) []motionSample {
+	frame := func(x, y, width, height driver.Points) driver.Bounds {
+		return driver.Bounds{Origin: driver.Point{X: x, Y: y}, Size: driver.Size{Width: width, Height: height}}
+	}
+	from, to, next := frame(0, 0, 100, 40), frame(200, 0, 160, 40), frame(200, 80, 10, 60)
+	const ms = time.Millisecond
+	cases := []struct {
+		tr driver.LayoutTransition
+		at time.Duration
+	}{
+		{driver.LayoutTransition{Curve: driver.LayoutLinear, Duration: 200 * ms}, 50 * ms},
+		{driver.LayoutTransition{Curve: driver.LayoutEaseInEaseOut, Duration: 200 * ms, Delay: 40 * ms}, 120 * ms},
+		// Not begun yet.
+		{driver.LayoutTransition{Curve: driver.LayoutEaseOut, Duration: 200 * ms, Delay: 100 * ms}, 50 * ms},
+		// Nearly over, and past its end: the change lands at once.
+		{driver.LayoutTransition{Curve: driver.LayoutLinear, Duration: 10 * time.Second}, 9999 * ms},
+		{driver.LayoutTransition{Curve: driver.LayoutBezier, Bezier: driver.Curve{X1: 0.3, Y1: 1.6, X2: 0.6, Y2: 1}, Duration: 200 * ms}, 100 * ms},
+		{driver.LayoutTransition{Curve: driver.LayoutSpring, Response: 300 * ms, DampingRatio: 0.4}, 60 * ms},
+		{driver.LayoutTransition{Curve: driver.LayoutSpring, Response: 300 * ms, DampingRatio: 1, Delay: 50 * ms}, 90 * ms},
+		// Settled.
+		{driver.LayoutTransition{Curve: driver.LayoutLinear, Duration: 200 * ms}, time.Second},
+	}
+	steps := []time.Duration{0, 16 * ms, 60 * ms, 120 * ms, 600 * ms, 12 * time.Second}
+	w.u32(uint32(len(cases)))
+	w.u32(uint32(len(steps)))
+	var samples []motionSample
+	for i, c := range cases {
+		w.bounds(from)
+		w.bounds(to)
+		writeLayoutTransition(w, &c.tr)
+		w.u64(uint64(c.at))
+		w.bounds(next)
+		m := driver.StartLayoutMotion(from, to, c.tr, 0)
+		m.Step(c.at)
+		m.Redirect(next)
+		for _, step := range steps {
+			w.u64(uint64(c.at + step))
+			shown, done := m.Step(c.at + step)
+			finished := 0.0
+			if done {
+				finished = 1
+			}
+			name := fmt.Sprintf("redirect %d at %v after", i, step)
+			samples = append(samples,
+				motionSample{name + " x", float64(shown.Origin.X)}, motionSample{name + " y", float64(shown.Origin.Y)},
+				motionSample{name + " width", float64(shown.Size.Width)}, motionSample{name + " height", float64(shown.Size.Height)},
+				motionSample{name + " done", finished})
+		}
+	}
+	return samples
+}
+
+// keyboardSamples has frames follow a keyboard that began to move before their batch came, from rest, from another motion and with two frames in the batch, with Android's LayoutTransition.Motion and Go's driver.LayoutMotion, and compares the frames shown and whether the motions settled. The keyboard's interpolator is linear.
+func keyboardSamples(w *writer) []motionSample {
+	const ms = time.Millisecond
+	frame := func(y driver.Points) driver.Bounds {
+		return driver.Bounds{Origin: driver.Point{Y: y}, Size: driver.Size{Width: 100, Height: 40}}
+	}
+	began, batch, duration := 100*ms, 150*ms, 200*ms
+	slow := driver.LayoutTransition{Curve: driver.LayoutLinear, Duration: time.Second}
+	linear := driver.LayoutTransition{Curve: driver.LayoutLinear, Duration: duration}
+	steps := []time.Duration{151 * ms, 200 * ms, 280 * ms, 300 * ms, 400 * ms}
+	w.u64(uint64(began))
+	w.u64(uint64(batch))
+	w.u64(uint64(duration))
+	w.bounds(frame(300))
+	w.bounds(frame(200))
+	w.bounds(frame(100))
+	writeLayoutTransition(w, &slow)
+	writeLayoutTransition(w, &driver.LayoutTransition{Curve: driver.LayoutKeyboard, Duration: duration})
+	w.u32(uint32(len(steps)))
+	rest := driver.StartLayoutMotion(frame(300), frame(100), linear, began)
+	moving := driver.StartLayoutMotion(frame(300), frame(200), slow, 0)
+	moving.Join(frame(100), linear, began, batch)
+	twice := driver.StartLayoutMotion(frame(300), frame(200), linear, began)
+	twice.Join(frame(100), linear, began, batch)
+	var samples []motionSample
+	for _, step := range steps {
+		w.u64(uint64(step))
+		for i, m := range []*driver.LayoutMotion{&rest, &moving, &twice} {
+			shown, done := m.Step(step)
+			finished := 0.0
+			if done {
+				finished = 1
+			}
+			name := fmt.Sprintf("keyboard %d at %v", i, step)
+			samples = append(samples, motionSample{name + " y", float64(shown.Origin.Y)}, motionSample{name + " done", finished})
 		}
 	}
 	return samples

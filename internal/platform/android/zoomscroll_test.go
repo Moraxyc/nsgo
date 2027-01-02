@@ -31,8 +31,17 @@ func TestFlingPacingAndScrollBars(t *testing.T) {
 	runScrollCheck(t, "FlingPacingCheck")
 }
 
+func TestScrollReversesPullPastTop(t *testing.T) {
+	runScrollCheck(t, "PullReversalCheck")
+}
+
 func TestRefreshSpinnerFollowsTopInset(t *testing.T) {
 	runScrollCheck(t, "RefreshSpinnerCheck")
+}
+
+// A scroll view that a new inset moves no content of rests at another offset, which core and the test model hear only from it (#7802).
+func TestScrollReportsOffsetOfNewInset(t *testing.T) {
+	runScrollCheck(t, "ScrollInsetCheck")
 }
 
 // TestNsgoViewScrollPerfAndContentLayoutFastPaths verifies that NsgoView.java

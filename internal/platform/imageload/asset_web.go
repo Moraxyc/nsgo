@@ -26,35 +26,24 @@ func FetchAssetProgress(ctx context.Context, base, path string, progress func(lo
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	root, err := url.Parse(base)
+	target, err := assetURL(base, path)
 	if err != nil {
 		return nil, err
 	}
-	// Escape the already decoded path so literal percent signs, query
-	// markers and fragments remain part of the file name.
-	target := root.ResolveReference(&url.URL{Path: path})
-	g := js.Global()
-	abort := g.Get("AbortController").New()
-	response, err := awaitAsset(ctx, abort, g.Call("fetch", target.String(), map[string]any{"signal": abort.Get("signal")}))
+	abort := js.Global().Get("AbortController").New()
+	response, err := awaitAsset(ctx, abort, js.Global().Call("fetch", target, map[string]any{"signal": abort.Get("signal")}))
 	if err != nil {
 		return nil, err
 	}
-	status := response.Get("status").Int()
-	if status == 404 || status == 410 {
-		return nil, fs.ErrNotExist
-	}
-	if !response.Get("ok").Bool() {
-		return nil, fmt.Errorf("reading bundled asset: HTTP %d", status)
+	if err := assetStatus(response); err != nil {
+		return nil, err
 	}
 	body := response.Get("body")
 	if progress == nil || body.IsNull() || body.IsUndefined() || body.Get("getReader").Type() != js.TypeFunction {
-		buffer, err := awaitAsset(ctx, abort, response.Call("arrayBuffer"))
+		data, err := assetBody(ctx, abort, response)
 		if err != nil {
 			return nil, err
 		}
-		source := g.Get("Uint8Array").New(buffer)
-		data := make([]byte, source.Length())
-		js.CopyBytesToGo(data, source)
 		if progress != nil && ctx.Err() == nil {
 			n := int64(len(data))
 			progress(n, n)
@@ -62,6 +51,41 @@ func FetchAssetProgress(ctx context.Context, base, path string, progress func(lo
 		return data, nil
 	}
 	return readAssetStream(ctx, abort, response, body, progress)
+}
+
+// assetURL resolves path against base. It escapes the already decoded path so
+// literal percent signs, query markers and fragments remain part of the file
+// name.
+func assetURL(base, path string) (string, error) {
+	root, err := url.Parse(base)
+	if err != nil {
+		return "", err
+	}
+	return root.ResolveReference(&url.URL{Path: path}).String(), nil
+}
+
+// assetStatus is the error a response's status stands for, or nil.
+func assetStatus(response js.Value) error {
+	status := response.Get("status").Int()
+	if status == 404 || status == 410 {
+		return fs.ErrNotExist
+	}
+	if !response.Get("ok").Bool() {
+		return fmt.Errorf("reading bundled asset: HTTP %d", status)
+	}
+	return nil
+}
+
+// assetBody reads a response's body whole.
+func assetBody(ctx context.Context, abort, response js.Value) ([]byte, error) {
+	buffer, err := awaitAsset(ctx, abort, response.Call("arrayBuffer"))
+	if err != nil {
+		return nil, err
+	}
+	source := js.Global().Get("Uint8Array").New(buffer)
+	data := make([]byte, source.Length())
+	js.CopyBytesToGo(data, source)
+	return data, nil
 }
 
 func readAssetStream(ctx context.Context, abort, response, body js.Value, progress func(loaded, total int64)) ([]byte, error) {

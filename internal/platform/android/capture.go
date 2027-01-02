@@ -118,20 +118,32 @@ func filterWebProxy(b *driver.MountBatch, dispatch func(driver.Event)) *driver.M
 
 const noWebProxy = "nsgo: Android does not support per-view web view proxies, so the view loads nothing"
 
-// filterWebSnapshots answers each WebSnapshot web command unavailable and drops it when the runtime does not set capWebSnapshot, as one built before WebNode.snapshot would never answer it. It copies b rather than change it, since a test's observer may hold the batch.
+// filterWebSnapshots answers each WebSnapshot web command unavailable and drops it when the runtime does not set capWebSnapshot, as one built before WebNode.snapshot would never answer it. Those that ask for a PDF go the same way on every runtime: an app cannot create PrintDocumentAdapter's callbacks, so only the system's print dialog can print a WebView. It does the same with every WebFindText command, which no runtime reads. It copies b rather than change it, since a test's observer may hold the batch.
 func filterWebSnapshots(capable bool, b *driver.MountBatch, dispatch func(driver.Event)) *driver.MountBatch {
-	snapshot := func(it driver.MountItem) bool {
-		return it.Kind == driver.ItemWebCommand && it.WebCommand == driver.WebSnapshotPage
+	refused := func(it driver.MountItem) bool {
+		if it.Kind != driver.ItemWebCommand {
+			return false
+		}
+		if it.WebCommand == driver.WebFindText {
+			return true
+		}
+		if it.WebCommand != driver.WebSnapshotPage {
+			return false
+		}
+		opts, _ := it.Data().(*driver.WebSnapshot)
+		return !capable || opts != nil && opts.PDF
 	}
-	if capable || !slices.ContainsFunc(b.Items, snapshot) {
+	if !slices.ContainsFunc(b.Items, refused) {
 		return b
 	}
 	for _, it := range b.Items {
-		if snapshot(it) {
-			dispatch(driver.Event{Kind: driver.EventFiles, Count: it.Count, Text: driver.NoWebSnapshot})
+		if refused(it) {
+			if ev, ok := driver.NoWebAnswer(&it); ok {
+				dispatch(ev)
+			}
 		}
 	}
 	out := *b
-	out.Items = slices.DeleteFunc(slices.Clone(b.Items), snapshot)
+	out.Items = slices.DeleteFunc(slices.Clone(b.Items), refused)
 	return &out
 }

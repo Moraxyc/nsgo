@@ -106,6 +106,7 @@ func TestTerminalBrowserSession(t *testing.T) {
 	}
 	srv := httptest.NewServer(server)
 	defer func() { cancel(); srv.Close() }()
+	keyOnNSGo(t, "js/wasm", "internal/testhost/testdata/terminalweb")
 	p, err := loadForTest(filepath.Join("..", "..", "internal", "testhost", "testdata", "terminalweb"), nil)
 	if err != nil {
 		t.Fatal(err)

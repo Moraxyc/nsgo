@@ -701,3 +701,52 @@ func TestIMECompositionOverTypedSelectionPreservesUndo(t *testing.T) {
 		}
 	})
 }
+
+func TestIOSDocumentHistory(t *testing.T) {
+	s := session(t, "")
+	empty := s.State()
+	var scope *core.Scope
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		scope = cx
+		return richeditor.View{Editor: s, AutoFocus: true, Label: "Editor"}
+	}, nsgotest.Environment(core.Environment{OS: core.OSIOS, Idiom: core.IdiomTablet}), nsgotest.InlineComposition())
+	check := func(text string, anchor, head, undo, redo int) {
+		t.Helper()
+		app.Settle()
+		st := s.State()
+		if s.Text() != text || st.Selection.Anchor() != anchor || st.Selection.Head() != head ||
+			richeditor.UndoDepth(st) != undo || richeditor.RedoDepth(st) != redo {
+			t.Fatalf("got %q at %d:%d with history %d/%d, want %q at %d:%d with history %d/%d",
+				s.Text(), st.Selection.Anchor(), st.Selection.Head(), richeditor.UndoDepth(st), richeditor.RedoDepth(st),
+				text, anchor, head, undo, redo)
+		}
+	}
+	const field = "role:textbox"
+	app.Type(field, "前🙂新后")
+	app.Post(func() {
+		st := s.State()
+		s.Dispatch(st.Tr().SetSelection(richeditor.TextSelectionAt(st.Doc, 4, 5)))
+	})
+	app.Settle()
+	app.Compose(field, "pin")
+	app.Commit(field, "拼")
+	check("前🙂拼后", 5, 5, 2, 0)
+	undo := func() { core.FocusedRef(scope).Undo() }
+	redo := func() { core.FocusedRef(scope).Redo() }
+	app.Post(undo)
+	check("前🙂新后", 4, 5, 1, 1)
+	app.Key("meta+shift+z")
+	check("前🙂拼后", 5, 5, 2, 0)
+	app.Key("meta+z")
+	check("前🙂新后", 4, 5, 1, 1)
+	app.Post(redo)
+	check("前🙂拼后", 5, 5, 2, 0)
+	app.Post(func() { s.SetEditable(false) })
+	app.Settle()
+	app.Post(undo)
+	check("前🙂拼后", 5, 5, 2, 0)
+	app.Post(func() { s.SetEditable(true); s.UpdateState(empty) })
+	app.Settle()
+	app.Post(undo)
+	check("", 1, 1, 0, 0)
+}

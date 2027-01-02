@@ -200,8 +200,14 @@ func gestureMethods() []objc.MethodDef {
 }
 
 // wheelShouldBegin refuses a scroll-only pan recognizer when the pointer lands
-// inside a descendant UIScrollView, which takes its own scrolls first.
+// inside a descendant UIScrollView, which takes its own scrolls first, and
+// refuses a UINavigationBar's long-press recognizer (such as UIKit's
+// accessibility HUD recognizer in accessibility text sizes) over custom header
+// views that handle their own touches (including in embedded NSGoView hosts).
 func wheelShouldBegin(self objc.ID, _ objc.SEL, r objc.ID) bool {
+	if headerBarLongPress(self, r) {
+		return false
+	}
 	v := views[self]
 	if v != nil && v.hand != nil && r == v.hand.pan {
 		return handShouldBegin(v, r)
@@ -454,7 +460,7 @@ func gateMoved(self objc.ID, _ objc.SEL, _, _ objc.ID) {
 		return
 	}
 	if g.view != nil && g.view.surface != nil {
-		if bv := g.view.surface.fingers.blockView; bv != nil && bv != g.view {
+		if g.view.surface.fingers.keepsFrom(g.view) {
 			if state == statePossible {
 				self.Send(selSetState, stateFailed)
 			} else {

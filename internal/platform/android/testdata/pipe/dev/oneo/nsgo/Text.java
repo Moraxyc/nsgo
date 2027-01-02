@@ -63,13 +63,21 @@ final class Text {
         final int maxLines;
         final Shadow shadow;
         final int[] linkRanges;
+        final int writingMode;
 
         Prepared(String text, Style style, int maxLines, int ellipsize, Shadow shadow,
-                List<Span> spans, List<Attachment> attachments, float indent) {
+                List<Span> spans, List<Attachment> attachments, float indent, int lineBreak) {
+            this(text, style, maxLines, ellipsize, shadow, spans, attachments, indent, lineBreak,
+                    Protocol.WRITING_MODE_HORIZONTAL);
+        }
+
+        Prepared(String text, Style style, int maxLines, int ellipsize, Shadow shadow,
+                List<Span> spans, List<Attachment> attachments, float indent, int lineBreak, int writingMode) {
             this.text = text;
             this.style = style;
             this.maxLines = maxLines;
             this.shadow = shadow.color == 0 ? null : shadow;
+            this.writingMode = writingMode;
             int linkCount = 0;
             for (Span span : spans) {
                 if (span.link && span.end > span.start) linkCount++;
@@ -89,8 +97,13 @@ final class Text {
             }
         }
 
-        float[] measure(float width) { return new float[]{Math.min(width, text.length() * style.size), style.size}; }
+        float[] measure(float width) {
+            if (isVertical()) return new float[]{style.size, Math.min(width, text.length() * style.size)};
+            return new float[]{Math.min(width, text.length() * style.size), style.size};
+        }
         StaticLayout layout(float width) { return new StaticLayout(text, width, style.size); }
+        boolean isVertical() { return writingMode == Protocol.WRITING_MODE_VERTICAL_RL; }
+        VerticalText.Layout layoutVertical(float height) { return new VerticalText.Layout(style.size, Math.min(height, text.length() * style.size)); }
         boolean hasAttachments() { return false; }
         int clipLines() { return maxLines; }
         Shadow shadow() { return shadow; }

@@ -17,6 +17,19 @@ func SavePhoto(cx *core.Scope, o PhotoSaveOptions, done func(saved bool, path st
 	cx.SavePhoto(o, done)
 }
 
+// VideoSaveOptions names an encoded video to add to the device's photo or video library.
+type VideoSaveOptions = core.VideoSaveOptions
+
+// SaveVideo adds a video to Photos on iOS or MediaStore.Video on Android.
+// iOS requires NSPhotoLibraryAddUsageDescription; Android 28 requires
+// WRITE_EXTERNAL_STORAGE in the manifest. Android also accepts a content://
+// SourceURI (such as from core.Directory.MediaURI) to stream without copying.
+// The callback reports completion on the engine goroutine, with a library
+// identifier where available.
+func SaveVideo(cx *core.Scope, o VideoSaveOptions, done func(saved bool, path string, err error)) {
+	cx.SaveVideo(o, done)
+}
+
 type (
 	// TabBar is the system's tab bar for an app's top-level sections:
 	// UITabBar on iOS (Liquid Glass from iOS 26), a Material 3 navigation
@@ -126,7 +139,7 @@ func OpenedURL(cx *core.Scope) string { return cx.Env().OpenedURL() }
 // on other platforms.
 func InstallChannel(cx *core.Scope) string { return cx.Env().InstallChannel() }
 
-// OnOpenLinks runs fn with declared URL-scheme and associated HTTPS links the system asks the app to open. nsgo.yaml's url_schemes registers schemes, and app_links registers Android HTTPS hosts. They reach the running app, and the link the app launched to open waits for the first handler. A link carries whatever the page that made it chose, so treat its contents as untrusted input and confirm with the user before acting on it. It is desktop.OnOpenLinks for phones, and either hears the same links.
+// OnOpenLinks runs fn with declared URL-scheme and associated HTTPS links the system asks the app to open. nsgo.yaml's url_schemes registers schemes, and app_links registers HTTPS hosts on iOS and Android. They reach the running app, and the link the app launched to open waits for the first handler. A link carries whatever the page that made it chose, so treat its contents as untrusted input and confirm with the user before acting on it. It is desktop.OnOpenLinks for phones, and either hears the same links.
 func OnOpenLinks(cx *core.Scope, fn func(links []string)) { cx.OnOpenLinks(fn) }
 
 // SharedItem is text (Text, with optional Subject from Android's EXTRA_SUBJECT)
@@ -148,7 +161,7 @@ func ExitApp(cx *core.Scope) { cx.ExitApp() }
 // when not nil, learns whether the installer started, with the error
 // when it did not: a missing file, an app whose manifest does not ask
 // for android.permission.REQUEST_INSTALL_PACKAGES (nsgo.yaml's
-// android.permissions; an embedding host's own manifest), or a failed
+// android.permissions or android.direct_permissions; an embedding host's own manifest), or a failed
 // launch. That it started says nothing of whether the user installed
 // the package. Where the user has not let the app install packages
 // (CanInstallPackages), the installer sends them to the setting first.

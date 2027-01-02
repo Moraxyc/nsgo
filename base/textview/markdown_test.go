@@ -1234,8 +1234,87 @@ func TestCJKAndUnicodeBareAutolinks(t *testing.T) {
 		},
 		{
 			name: "dotless-host-before-cjk-period",
+			src:  "见 https://example。",
+			want: []Block{Paragraph{Content: []Inline{Text{"见 https://example。"}}}},
+		},
+		{
+			name: "dot-only-in-path-not-host",
+			src:  "见 https://example/index.html。",
+			want: []Block{Paragraph{Content: []Inline{Text{"见 https://example/index.html。"}}}},
+		},
+		{
+			name: "localhost-with-port-and-path-after-fullwidth-colon",
+			src:  "**打开画板**：http://localhost:27319/artboard/c4FKxE1dkoo8Z9G0kF3Xn",
+			want: []Block{Paragraph{Content: []Inline{
+				Strong{Content: []Inline{Text{"打开画板"}}},
+				Text{"："},
+				bareLink("http://localhost:27319/artboard/c4FKxE1dkoo8Z9G0kF3Xn"),
+			}}},
+		},
+		{
+			name: "localhost-bare-before-cjk-period",
 			src:  "见 https://localhost。",
-			want: []Block{Paragraph{Content: []Inline{Text{"见 https://localhost。"}}}},
+			want: []Block{Paragraph{Content: []Inline{
+				Text{"见 "},
+				bareLink("https://localhost"),
+				Text{"。"},
+			}}},
+		},
+		{
+			name: "localhost-uppercase-with-port",
+			src:  "http://LOCALHOST:3000/api/v1",
+			want: []Block{Paragraph{Content: []Inline{
+				bareLink("http://LOCALHOST:3000/api/v1"),
+			}}},
+		},
+		{
+			name: "ipv6-loopback-with-port-and-path",
+			src:  "Open http://[::1]:27319/artboard/c4FKxE1dkoo8Z9G0kF3Xn now",
+			want: []Block{Paragraph{Content: []Inline{
+				Text{"Open "},
+				bareLink("http://[::1]:27319/artboard/c4FKxE1dkoo8Z9G0kF3Xn"),
+				Text{" now"},
+			}}},
+		},
+		{
+			name: "ipv6-loopback-wrapped-in-brackets",
+			src:  "[http://[::1]]",
+			want: []Block{Paragraph{Content: []Inline{
+				Text{"["},
+				bareLink("http://[::1]"),
+				Text{"]"},
+			}}},
+		},
+		{
+			name: "single-label-host-with-port",
+			src:  "Dashboard: http://devbox:8080/status.",
+			want: []Block{Paragraph{Content: []Inline{
+				Text{"Dashboard: "},
+				bareLink("http://devbox:8080/status"),
+				Text{"."},
+			}}},
+		},
+		{
+			name: "localhost-with-userinfo-and-port",
+			src:  "http://admin:secret@localhost:8080/panel",
+			want: []Block{Paragraph{Content: []Inline{
+				bareLink("http://admin:secret@localhost:8080/panel"),
+			}}},
+		},
+		{
+			name: "invalid-port-rejected",
+			src:  "http://localhost:99999/test http://localhost:abc/test http://:3000/test",
+			want: []Block{Paragraph{Content: []Inline{Text{"http://localhost:99999/test http://localhost:abc/test http://:3000/test"}}}},
+		},
+		{
+			name: "malformed-ipv6-rejected",
+			src:  "http://[::1 http://[not-ipv6]:8080 http://[127.0.0.1]:8080",
+			want: []Block{Paragraph{Content: []Inline{Text{"http://[::1 http://[not-ipv6]:8080 http://[127.0.0.1]:8080"}}}},
+		},
+		{
+			name: "www-dotless-host-rejected",
+			src:  "www.localhost www.foo/bar.html",
+			want: []Block{Paragraph{Content: []Inline{Text{"www.localhost www.foo/bar.html"}}}},
 		},
 		{
 			name: "empty-host-after-colon",

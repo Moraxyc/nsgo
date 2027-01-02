@@ -351,8 +351,8 @@ func TestPointerViewEncoding(t *testing.T) {
 
 	textVal := Text{Content: "Today", Style: baseStyle}
 	symbolVal := Symbol{Name: "sun.max.fill", Style: baseStyle}
-	imageDataVal := Image{Data: imgData, Cover: true, Style: baseStyle}
-	imageFileVal := Image{File: imgFile, Style: baseStyle}
+	imageDataVal := Image{Data: imgData, DarkData: []byte("\x89PNG dark-inline"), Cover: true, AccentedRendering: AccentedDesaturated, Style: baseStyle}
+	imageFileVal := Image{File: imgFile, DarkFile: imgFile, AccentedRendering: FullColor, Style: baseStyle}
 	dateVal := Date{Time: when, Format: Timer, Style: baseStyle}
 	childRowVal := Row{
 		Style:    Style{Gap: 4, FontDesign: Monospaced},
@@ -499,6 +499,9 @@ func TestTimelineMixedPointerAndValueViews(t *testing.T) {
 			Small: Stack{Children: []View{Text{Content: "22°"}}},
 		},
 		Background: Image{File: imgFile, Cover: true},
+		FamilyBackgrounds: map[Family]View{
+			Medium: Image{Data: inlineImg, DarkData: []byte("\x89PNG dark-bg"), Cover: true, AccentedRendering: Desaturated},
+		},
 	}}
 
 	mixedEntries := []Entry{{
@@ -530,6 +533,10 @@ func TestTimelineMixedPointerAndValueViews(t *testing.T) {
 			Large: (*Row)(nil),
 		},
 		Background: &Image{File: imgFile, Cover: true},
+		FamilyBackgrounds: map[Family]View{
+			Medium: &Image{Data: inlineImg, DarkData: []byte("\x89PNG dark-bg"), Cover: true, AccentedRendering: Desaturated},
+			Large:  (*Image)(nil),
+		},
 	}}
 
 	valDir := filepath.Join(t.TempDir(), "val")
@@ -563,5 +570,195 @@ func TestTimelineMixedPointerAndValueViews(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "nope.png")
 	if err := writeTimeline(filepath.Join(t.TempDir(), "err"), []Entry{{Background: &Image{File: missing}}}, now); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("pointer missing image in timeline = %v, want os.ErrNotExist", err)
+	}
+}
+
+func TestDarkImages(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "photo")
+	lightData := []byte("\x89PNG light")
+	darkData := []byte("\x89PNG dark")
+	lightFile := filepath.Join(t.TempDir(), "light.png")
+	darkFile := filepath.Join(t.TempDir(), "dark.png")
+	if err := os.WriteFile(lightFile, []byte("\x89PNG light-file"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(darkFile, []byte("\x89PNG dark-file"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Unix(1_800_000_000, 0)
+	err := writeTimeline(dir, []Entry{{
+		View: Stack{Children: []View{
+			Image{Data: lightData, DarkData: darkData, Cover: true},
+			Image{File: lightFile, DarkFile: darkFile},
+			Image{Data: lightData, DarkData: lightData},
+			Image{DarkData: darkData},
+			Image{Data: lightData},
+		}},
+	}}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tl, images := read(t, dir)
+	kids := tl.Entries[0].View.Children
+	if len(images) != 4 {
+		t.Fatalf("images = %v, want 4 distinct files", images)
+	}
+	if kids[0].Image == "" || kids[0].DarkImage == "" || kids[0].Image == kids[0].DarkImage {
+		t.Errorf("data dark image = %+v, want distinct image and darkImage", kids[0])
+	}
+	if kids[1].Image == "" || kids[1].DarkImage == "" || kids[1].Image == kids[1].DarkImage {
+		t.Errorf("file dark image = %+v, want distinct image and darkImage", kids[1])
+	}
+	if data, _ := os.ReadFile(filepath.Join(dir, kids[1].DarkImage)); string(data) != "\x89PNG dark-file" {
+		t.Errorf("dark image file holds %q", data)
+	}
+	if kids[2].Image != kids[2].DarkImage || kids[2].Image != kids[0].Image {
+		t.Errorf("identical light/dark bytes = %+v, want deduplicated hash", kids[2])
+	}
+	if kids[3].Image != "" || kids[3].DarkImage != kids[0].DarkImage {
+		t.Errorf("dark-only image = %+v, want empty image and darkImage set", kids[3])
+	}
+	if kids[4].Image != kids[0].Image || kids[4].DarkImage != "" {
+		t.Errorf("light-only image = %+v, want darkImage omitted", kids[4])
+	}
+
+	// Updating removes dark images that are no longer referenced.
+	if err := writeTimeline(dir, []Entry{{View: Image{Data: lightData}}}, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, images := read(t, dir); !slices.Equal(images, []string{kids[0].Image}) {
+		t.Errorf("images after update = %v, want %s alone", images, kids[0].Image)
+	}
+
+	// Missing dark file returns os.ErrNotExist.
+	missing := filepath.Join(t.TempDir(), "missing-dark.png")
+	for _, v := range []View{Image{Data: lightData, DarkFile: missing}, &Image{Data: lightData, DarkFile: missing}} {
+		if err := writeTimeline(filepath.Join(t.TempDir(), "err"), []Entry{{View: v}}, now); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%T missing DarkFile = %v, want os.ErrNotExist", v, err)
+		}
+	}
+
+	// Pushed Live Activities reject dark-only images too.
+	if _, err := ActivityState(ActivityContent{Title: "Push", Minimal: Image{DarkData: darkData}}); err == nil {
+		t.Error("ActivityState accepted an Image with DarkData")
+	}
+}
+
+func TestAccentedRendering(t *testing.T) {
+	png := []byte("\x89PNG pic")
+	e := &encoder{images: map[string][]byte{}}
+	baseNode, err := e.node(Image{Data: png}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	imgName := baseNode.Image
+
+	tests := []struct {
+		mode AccentedRenderingMode
+		want string
+	}{
+		{DefaultAccentedRendering, `{"t":"image","image":"` + imgName + `"}`},
+		{Accented, `{"t":"image","image":"` + imgName + `","accentedRendering":"accented"}`},
+		{Desaturated, `{"t":"image","image":"` + imgName + `","accentedRendering":"desaturated"}`},
+		{AccentedDesaturated, `{"t":"image","image":"` + imgName + `","accentedRendering":"accentedDesaturated"}`},
+		{FullColor, `{"t":"image","image":"` + imgName + `","accentedRendering":"fullColor"}`},
+		{AccentedRenderingMode(255), `{"t":"image","image":"` + imgName + `"}`},
+	}
+	for _, tt := range tests {
+		n, err := (&encoder{images: map[string][]byte{}}).node(Image{Data: png, AccentedRendering: tt.mode}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := json.Marshal(n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != tt.want {
+			t.Errorf("AccentedRendering(%d) = %s, want %s", tt.mode, got, tt.want)
+		}
+	}
+}
+
+func TestFamilyBackgrounds(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "bgs")
+	smallLight := []byte("\x89PNG small-light")
+	smallDark := []byte("\x89PNG small-dark")
+	mediumLight := []byte("\x89PNG medium-light")
+	mediumDark := []byte("\x89PNG medium-dark")
+	now := time.Unix(1_800_000_000, 0)
+
+	err := writeTimeline(dir, []Entry{{
+		View: Text{Content: "Hi"},
+		Background: Image{
+			Data:              smallLight,
+			DarkData:          smallDark,
+			Cover:             true,
+			AccentedRendering: AccentedDesaturated,
+		},
+		FamilyBackgrounds: map[Family]View{
+			Medium: Image{Data: mediumLight, DarkData: mediumDark, Cover: true, AccentedRendering: FullColor},
+			Large:  Rectangle{Fill: RGB(0x112233).Dark(RGB(0x000000))},
+			Inline: nil,
+		},
+	}}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tl, images := read(t, dir)
+	en := tl.Entries[0]
+	if len(images) != 4 {
+		t.Fatalf("images = %v, want 4", images)
+	}
+	if en.BG == nil || en.BG.Image == "" || en.BG.DarkImage == "" || en.BG.AccentedRendering != "accentedDesaturated" {
+		t.Errorf("default bg = %+v", en.BG)
+	}
+	if len(en.FamilyBGs) != 2 {
+		t.Fatalf("familyBgs = %+v, want 2 non-nil families", en.FamilyBGs)
+	}
+	med := en.FamilyBGs[Medium]
+	if med == nil || med.T != "image" || med.Image == "" || med.DarkImage == "" || !med.Cover || med.AccentedRendering != "fullColor" {
+		t.Errorf("medium bg = %+v", med)
+	}
+	large := en.FamilyBGs[Large]
+	if large == nil || large.T != "rectangle" || large.Color == nil || large.Color.Dark == nil {
+		t.Errorf("large bg = %+v", large)
+	}
+
+	// Updating without FamilyBackgrounds omits familyBgs and prunes their images.
+	if err := writeTimeline(dir, []Entry{{View: Text{Content: "Plain"}}}, now); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, timelineFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "familyBgs") {
+		t.Errorf("timeline without FamilyBackgrounds wrote familyBgs: %s", raw)
+	}
+	if _, images := read(t, dir); len(images) != 0 {
+		t.Errorf("images after removing FamilyBackgrounds = %v, want none", images)
+	}
+
+	// Entry with FamilyBackgrounds alone omits bg and writes familyBgs.
+	if err := writeTimeline(dir, []Entry{{
+		View:              Text{Content: "OnlyFamilyBG"},
+		FamilyBackgrounds: map[Family]View{Small: Rectangle{Fill: RGB(0xffffff)}},
+	}}, now); err != nil {
+		t.Fatal(err)
+	}
+	tl, _ = read(t, dir)
+	if tl.Entries[0].BG != nil || tl.Entries[0].FamilyBGs[Small] == nil {
+		t.Errorf("family-only bg entry = %+v", tl.Entries[0])
+	}
+
+	// Missing file inside FamilyBackgrounds propagates os.ErrNotExist.
+	missing := filepath.Join(t.TempDir(), "missing-fam-bg.png")
+	if err := writeTimeline(filepath.Join(t.TempDir(), "err"), []Entry{{
+		FamilyBackgrounds: map[Family]View{Medium: Image{File: missing}},
+	}}, now); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("missing file in FamilyBackgrounds = %v, want os.ErrNotExist", err)
 	}
 }

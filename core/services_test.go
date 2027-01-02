@@ -502,6 +502,106 @@ func TestPickImages(t *testing.T) {
 	}
 }
 
+// The app's limit is its own number, however large, and it hears how many the user chose past it; only images, which a pick holds in memory, have a limit without one.
+func TestPickLimits(t *testing.T) {
+	var cx *Scope
+	h := newHost(t, Size{Width: 100, Height: 100}, func(c *Scope) Node { cx = c; return View{} })
+	h.commit()
+	const chosen = 150
+	var got, over int
+	told := func(n int) {
+		if got != -1 {
+			t.Error("OnOverLimit came after done")
+		}
+		over = n
+	}
+	files := func(f []File, err error) { got = len(f) }
+	limitOf := func(it *driver.MountItem) int {
+		switch it.Kind {
+		case driver.ItemPickImages:
+			return it.Pick().Limit
+		case driver.ItemPickFiles:
+			return it.Files().Limit
+		case driver.ItemPickMedia:
+			return it.Media().Limit
+		}
+		return it.Directories().Limit
+	}
+	for _, pick := range []struct {
+		name     string
+		item     driver.ItemKind
+		event    driver.EventKind
+		data     any
+		standard int // the limit without one of the app's
+		ask      func(limit int)
+	}{
+		{"images", driver.ItemPickImages, driver.EventPick, make([]driver.PickedFile, chosen), MaxPicked, func(limit int) {
+			cx.PickImages(PickOptions{Multiple: true, Limit: limit, OnOverLimit: told}, func(f []PickedFile) { got = len(f) })
+		}},
+		{"files", driver.ItemPickFiles, driver.EventFiles, make([]driver.File, chosen), 0, func(limit int) {
+			cx.PickFiles(PickFilesOptions{Multiple: true, Limit: limit, OnOverLimit: told}, files)
+		}},
+		{"media", driver.ItemPickMedia, driver.EventFiles, make([]driver.File, chosen), 0, func(limit int) {
+			cx.PickMedia(PickMediaOptions{Multiple: true, Limit: limit, OnOverLimit: told}, files)
+		}},
+		{"directories", driver.ItemPickDirectories, driver.EventFiles, make([]driver.Directory, chosen), 0, func(limit int) {
+			cx.PickDirectories(PickDirectoriesOptions{Multiple: true, Limit: limit, OnOverLimit: told}, func(d []Directory, err error) { got = len(d) })
+		}},
+	} {
+		for _, limit := range []int{0, 2, 150, 500} {
+			got, over = -1, 0
+			pick.ask(limit)
+			it := command(h.commit(), pick.item)
+			want := limit
+			if limit == 0 {
+				want = pick.standard
+			}
+			if n := limitOf(it); n != want {
+				t.Errorf("%s with a limit of %d asks for %d, want %d", pick.name, limit, n, want)
+			}
+			h.tree.Dispatch(driver.Event{Kind: pick.event, Count: it.Count, Data: pick.data})
+			wantGot, wantOver := chosen, 0
+			if want > 0 && want < chosen {
+				wantGot, wantOver = want, chosen
+			}
+			if got != wantGot || over != wantOver {
+				t.Errorf("%s with a limit of %d: got %d, told of %d, want %d and %d", pick.name, limit, got, over, wantGot, wantOver)
+			}
+		}
+	}
+
+	// A platform that cut the images itself, before reading them, says how many there were.
+	got, over = -1, 0
+	cx.PickImages(PickOptions{Multiple: true, Limit: 2, OnOverLimit: told}, func(f []PickedFile) { got = len(f) })
+	it := command(h.commit(), driver.ItemPickImages)
+	h.tree.Dispatch(driver.Event{Kind: driver.EventPick, Count: it.Count, Data: make([]driver.PickedFile, 2), Index: chosen})
+	if got != 2 || over != chosen {
+		t.Errorf("images cut by the platform: got %d, told of %d", got, over)
+	}
+}
+
+// The platform's copies of files past the limit go, as the app never hears of them; the user's own files stay.
+func TestFilesPastTheLimit(t *testing.T) {
+	dir := t.TempDir()
+	path := func(name string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	kept, copied, own := path("kept"), path("copied"), path("own")
+	files := driver.FinishFiles(driver.FilesRequest{Limit: 1}, []driver.File{{Path: kept, Temporary: true}, {Path: copied, Temporary: true}, {Path: own}})
+	if len(files) != 1 || files[0].Path != kept {
+		t.Fatalf("files = %+v", files)
+	}
+	for p, there := range map[string]bool{kept: true, copied: false, own: true} {
+		if _, err := os.Stat(p); (err == nil) != there {
+			t.Errorf("%s: %v, want it there: %v", filepath.Base(p), err, there)
+		}
+	}
+}
+
 func TestTakePhoto(t *testing.T) {
 	var cx *Scope
 	h := newHost(t, Size{Width: 100, Height: 100}, func(c *Scope) Node { cx = c; return View{} })
@@ -1440,7 +1540,7 @@ func TestViewMenu(t *testing.T) {
 		}
 		h.tree.Mount(func(cx *Scope) Node {
 			items = NewSignalFunc(cx, []MenuItem{item("First"), {Separator: true}, item("Second")}, func(a, b []MenuItem) bool { return false })
-			return View{Children: []Node{View{TestID: "button", IOS: IOSViewProps{Menu: items.Get}}}}
+			return View{Children: []Node{View{TestID: "button", IOS: IOSViewProps{Menu: items.Get, OnMenuClose: func() { *log = append(*log, "closed") }}}}}
 		})
 		return h, items, log
 	}
@@ -1452,7 +1552,11 @@ func TestViewMenu(t *testing.T) {
 		t.Fatalf("view menu = %+v", first)
 	}
 	h.tree.Dispatch(driver.Event{Kind: driver.EventMenu, Count: first.Menu()[2].ID})
-	if !slices.Equal(*log, []string{"Second"}) {
+	// EventMenuClosed with Count != 0 belongs to PopupMenu and does not invoke OnMenuClose.
+	h.tree.Dispatch(driver.Event{Kind: driver.EventMenuClosed, ID: first.ID, Count: 99})
+	// EventMenuClosed with Count == 0 and ID runs the view's OnMenuClose.
+	h.tree.Dispatch(driver.Event{Kind: driver.EventMenuClosed, ID: first.ID})
+	if !slices.Equal(*log, []string{"Second", "closed"}) {
 		t.Fatalf("log = %q", *log)
 	}
 
@@ -1464,7 +1568,7 @@ func TestViewMenu(t *testing.T) {
 	}
 	h.tree.Dispatch(driver.Event{Kind: driver.EventMenu, Count: first.Menu()[0].ID})
 	h.tree.Dispatch(driver.Event{Kind: driver.EventMenu, Count: next.Menu()[0].ID})
-	if !slices.Equal(*log, []string{"Second", "Third"}) {
+	if !slices.Equal(*log, []string{"Second", "closed", "Third"}) {
 		t.Fatalf("log = %q", *log)
 	}
 
@@ -1603,7 +1707,17 @@ func TestFilesErrorNoFileChooser(t *testing.T) {
 	if !errors.Is(err, ErrNoFileChooser) || !errors.Is(err, errors.ErrUnsupported) {
 		t.Fatalf("filesError(NoFileChooser) = %v, want ErrNoFileChooser wrapping ErrUnsupported", err)
 	}
-	if other := filesError("disk full"); errors.Is(other, ErrNoFileChooser) || other.Error() != "disk full" {
+	for _, msg := range []string{
+		driver.NoFilePicker, driver.NoMediaPicker, driver.NoDirectoryPicker,
+		driver.NoSaveDialog, driver.NoFileOpener, driver.NoFileRevealer,
+		driver.NoShareSheet, driver.NoDirectoryPersistence,
+	} {
+		err := filesError(msg)
+		if ErrorCode(err) != CodeUnavailable || !errors.Is(err, errors.ErrUnsupported) || err.Error() != msg {
+			t.Errorf("filesError(%q) = %v (code=%q), want CodeUnavailable wrapping ErrUnsupported", msg, err, ErrorCode(err))
+		}
+	}
+	if other := filesError("disk full"); errors.Is(other, ErrNoFileChooser) || errors.Is(other, errors.ErrUnsupported) || other.Error() != "disk full" {
 		t.Fatalf("filesError(other) = %v, want plain error", other)
 	}
 }

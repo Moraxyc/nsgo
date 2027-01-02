@@ -16,9 +16,18 @@ apps:
     autostart: app.desktop
 ```
 
+По умолчанию Flatpak не может прочитать настройку: `desktop.LaunchAtLogin` возвращает последний ответ портала за этот запуск, а после перезапуска — false, пока приложение не задаст её снова. Чтобы читать состояние системы, в том числе после изменений вне приложения, добавьте папку автозапуска в `finish-args` своей копии `flatpak/<id>.yml`, так как каждая сборка записывает этот файл заново:
+
+```yaml
+finish-args:
+  - --filesystem=xdg-config/autostart:ro
+```
+
+У `.flatpak`, который записывает `nsgo build`, этого разрешения нет. Пользователь может выдать его командой `flatpak override --user --filesystem=xdg-config/autostart:ro <id>`.
+
 ## Типы файлов
 
-`file_types` регистрирует документы, которые открывает приложение, на macOS, Windows, Linux и iOS:
+`file_types` регистрирует документы, которые открывает приложение, на macOS, Windows, Linux, iOS, Android и HarmonyOS:
 
 ```yaml
 file_types:
@@ -38,7 +47,8 @@ desktop.OnOpenFiles(cx, func(paths []string) { open(paths[0]) })
 ```
 
 - На Windows и Linux открываются пути к файлам среди аргументов запуска; `nsgo.LaunchFiles(parse)` позволяет консольному приложению решать, какие аргументы — файлы.
-- iOS копирует документы во временные файлы; переместите их в `cx.DataDir()`, чтобы сохранить.
+- iOS, Android и HarmonyOS копируют документы во временные файлы; переместите их в `cx.DataDir()`, чтобы сохранить.
+- Android подбирает приложения по типу содержимого, а не по расширению: с собственным расширением приложение предлагается для любого файла неизвестного типа. Чтобы этого избежать, укажите `platforms` без `android`.
 - `desktop.AddRecentFile` добавляет в «Недавние» и в Jump List.
 - `desktop.SetDockMenu` задаёт действия на значке приложения в Dock или на панели задач.
 - `desktop.SetAppIcon` меняет значок запущенного приложения в Dock или на кнопках его окон на панели задач, а `nil` возвращает значок из пакета; замена действует до выхода, поэтому задавайте её при запуске, а в Linux `desktop.CanSetAppIcon` равно false.
@@ -69,6 +79,8 @@ desktop.OnOpenLinks(cx, func(links []string) { show(links[0]) })
 ```yaml
 app_links: [example.com, shop.example.com]
 ```
+
+Запись с путём принимает только этот путь, а с `*` в конце — все пути, начинающиеся так: `example.com/invite`, `example.com/orders/*`. На iOS пути выбирает файл `apple-app-site-association` хоста.
 
 Каждый хост отдаёт `/.well-known/assetlinks.json` с ID приложения и отпечатком сертификата ([руководство Android](https://developer.android.com/training/app-links/verify-applinks)).
 

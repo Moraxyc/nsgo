@@ -34,21 +34,38 @@ type captionPalette struct {
 // theme_unfocused_fg_color, insensitive_fg_color) and the window widget's
 // resolved foreground color, falling back to Adwaita light/dark colors when
 // GTK cannot supply them.
+//
+// The buttons sit on the app's content, which shows dark or light as dark
+// says, and GTK's theme need not: Ubuntu's Yaru stays light under GNOME's dark
+// style, GTK gives a window opened in dark Adwaita's light colors, and some
+// light themes have a dark header bar. So a color that reads only on the other
+// appearance is passed over.
 func resolveCaptionPalette(dark bool, lookup func(name string) (driver.Color, bool), widgetColor func() (driver.Color, bool)) captionPalette {
+	named := func(name string) (driver.Color, bool) {
+		if lookup == nil {
+			return 0, false
+		}
+		c, ok := lookup(name)
+		return c, ok && c&0xff != 0
+	}
+	reads := func(c driver.Color) bool { return c.Dark() != dark }
+
 	var fg driver.Color
-	if lookup != nil {
-		for _, name := range []string{"headerbar_fg_color", "window_fg_color", "theme_fg_color"} {
-			if c, ok := lookup(name); ok && c&0xff != 0 {
-				fg = c
-				break
-			}
+	for _, name := range []string{"headerbar_fg_color", "window_fg_color", "theme_fg_color"} {
+		if c, ok := named(name); ok && reads(c) {
+			fg = c
+			break
 		}
 	}
 	if fg == 0 && widgetColor != nil {
-		if c, ok := widgetColor(); ok && c&0xff != 0 {
+		if c, ok := widgetColor(); ok && c&0xff != 0 && reads(c) {
 			fg = c
 		}
 	}
+	// The dimmed colors are grays too close to tell apart by themselves, so
+	// they go with the theme's text color.
+	body, hasBody := named("theme_fg_color")
+	themed := fg != 0 && (!hasBody || reads(body))
 	if fg == 0 {
 		if dark {
 			fg = adwaitaDarkFg
@@ -57,25 +74,16 @@ func resolveCaptionPalette(dark bool, lookup func(name string) (driver.Color, bo
 		}
 	}
 
-	inactiveFg := colorWithAlpha(fg, 0.55)
-	if lookup != nil {
-		if c, ok := lookup("theme_unfocused_fg_color"); ok && c&0xff != 0 {
-			inactiveFg = c
+	p := captionPalette{fg: fg, inactiveFg: colorWithAlpha(fg, 0.55), disabledFg: colorWithAlpha(fg, 0.35)}
+	if themed {
+		if c, ok := named("theme_unfocused_fg_color"); ok {
+			p.inactiveFg = c
+		}
+		if c, ok := named("insensitive_fg_color"); ok {
+			p.disabledFg = c
 		}
 	}
-
-	disabledFg := colorWithAlpha(fg, 0.35)
-	if lookup != nil {
-		if c, ok := lookup("insensitive_fg_color"); ok && c&0xff != 0 {
-			disabledFg = c
-		}
-	}
-
-	return captionPalette{
-		fg:         fg,
-		inactiveFg: inactiveFg,
-		disabledFg: disabledFg,
-	}
+	return p
 }
 
 // background returns the theme-derived fill behind a Linux caption button:

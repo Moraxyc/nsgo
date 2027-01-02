@@ -306,7 +306,10 @@ type MenuItem struct {
 	Children       []core.Node
 	Label          string
 	LabelFunc      func() string
-	TestID         string
+	// KeyShortcuts tells assistive technology which keys choose it, as core.View's; it binds none.
+	KeyShortcuts     string
+	KeyShortcutsFunc func() string
+	TestID           string
 	// OnLayout, OnFocusIn, OnFocusOut and Tooltip are its view's, as a core.View's.
 	OnLayout              func(core.Bounds)
 	OnFocusIn, OnFocusOut func()
@@ -344,7 +347,7 @@ func (i MenuItem) Render(cx *core.Scope) core.Node {
 		item = menu.keys.add(cx, ref, i.Disabled, nil)
 	}
 	return core.View{Ref: ref, Class: i.Class, Style: i.Style, StyleFunc: merged(i.StyleFunc, menu.hiddenUnlessShown()),
-		Role: role, Label: i.Label, LabelFunc: i.LabelFunc, TestID: i.TestID, OnLayout: i.OnLayout, OnFocusIn: i.OnFocusIn, OnFocusOut: i.OnFocusOut, Tooltip: i.Tooltip, Disabled: i.Disabled, Checked: i.Checked, Children: children,
+		Role: role, Label: i.Label, LabelFunc: i.LabelFunc, KeyShortcuts: i.KeyShortcuts, KeyShortcutsFunc: i.KeyShortcutsFunc, TestID: i.TestID, OnLayout: i.OnLayout, OnFocusIn: i.OnFocusIn, OnFocusOut: i.OnFocusOut, Tooltip: i.Tooltip, Disabled: i.Disabled, Checked: i.Checked, Children: children,
 		// Over another item, a submenu of its level closes, and the keys
 		// go on from this one.
 		OnMouseEnter: func(core.MouseEvent) {

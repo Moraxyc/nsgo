@@ -20,6 +20,7 @@ cx.PickImages(core.PickOptions{Limit: 1, MaxDimension: 2048}, func(files []core.
 - `cx.TakePhoto`는 카메라를 열며, `cx.Env().CanTakePhoto`로 카메라가 있는지 압니다.
 - `cx.ScanCode`는 QR 코드나 바코드를 읽습니다. 읽은 텍스트는 신뢰할 수 없는 입력으로 다루세요. `NSCameraUsageDescription`과 Android의 `CAMERA` 권한이 필요합니다.
 - `cx.PickFiles`는 파일을, `cx.PickDirectories`는 폴더를 고르고, `cx.SaveFile`은 저장 대화상자를 보여 줍니다. `SaveOptions.Accept`는 쓰기 전에 저장 위치를 거부할 수 있습니다.
+- `Multiple`을 설정하면 `PickFiles`, `PickMedia`, `PickDirectories`는 `Limit`을 정하지 않는 한 사용자가 고른 것을 모두 돌려줍니다. `PickImages`는 모든 이미지를 메모리에 담으므로 `Limit`으로 바꾸지 않으면 `core.MaxPicked`(100)장까지입니다. 대부분의 시스템 대화상자에서는 제한보다 많이 고를 수 있으며, 이때 `done`이 앞부분을 받기 전에 `OnOverLimit`이 고른 전체 개수를 알려 줍니다. HarmonyOS의 500개, 미니 프로그램의 100개처럼 자체 제한이 있는 시스템 선택기도 있습니다.
 - `PickDirectoriesOptions.Persist`는 실행 사이에 폴더 접근을 유지합니다. `Token`을 저장하고 나중에 `cx.OpenDirectory`로 다시 엽니다.
 - `PickDirectoriesOptions.Write`를 주면 `Directory`의 `Create`, `Mkdir`, `Rename`, `Remove`로 폴더에 쓸 수 있습니다. 폴더에 `Path`가 없는 Android에서도 동작하지만, 앱의 고루틴 밖에서 호출하고 이름 바꾸기는 같은 폴더 안에서만 됩니다. `Write`가 없으면 `fs.ErrPermission`으로 실패하고, 웹에서는 폴더에 쓸 수 없습니다.
 - Android에서는 클라우드 파일처럼 제공자가 크기를 알려 주지 않는 파일이 폴더에 있을 수 있습니다. 이때 `fs.FileInfo`의 `Size()`는 -1이고, 0은 빈 파일뿐입니다. 그런 파일은 합계에서 빼거나 합계 없이 진행 상황을 표시하세요.

@@ -43,8 +43,12 @@ func computeGridLayout(n Node, in layoutInput) layoutOutput {
 		boxSizingAdjustment = paddingBorderSize
 	}
 
-	minSize := optsAddF(optsAspectRatio(sizeMaybeResolve(style.MinSize, parentSize), aspectRatio), boxSizingAdjustment)
-	maxSize := optsAddF(optsAspectRatio(sizeMaybeResolve(style.MaxSize, parentSize), aspectRatio), boxSizingAdjustment)
+	minStyle := sizeMaybeResolve(style.MinSize, parentSize)
+	maxStyle := sizeMaybeResolve(style.MaxSize, parentSize)
+	minSize := optsAddF(minStyle, boxSizingAdjustment)
+	maxSize := optsAddF(maxStyle, boxSizingAdjustment)
+	transferredMin := optsAddF(optsAspectRatio(minStyle, aspectRatio), boxSizingAdjustment)
+	transferredMax := optsAddF(optsAspectRatio(maxStyle, aspectRatio), boxSizingAdjustment)
 	var preferredSize Size[Opt]
 	if in.sizingMode == inherentSize {
 		preferredSize = optsAddF(resolveSize(style.Size, style.MinSize, style.MaxSize, parentSize, aspectRatio),
@@ -70,6 +74,14 @@ func computeGridLayout(n Node, in layoutInput) layoutOutput {
 	justifyItems := style.justifyItems()
 
 	resolvedStyleSize := optsOr(known, preferredSize)
+	// css-sizing-4: a definite size on one axis transfers through the aspect
+	// ratio to make the other definite, clamped by the transferred min and
+	// max.
+	definite := Size[bool]{
+		Width:  in.knownDimensionsAreDefinite.Width || !known.Width.Valid,
+		Height: in.knownDimensionsAreDefinite.Height || !known.Height.Valid,
+	}
+	resolvedStyleSize = transferAspectRatio(resolvedStyleSize, definite, aspectRatio, transferredMin, transferredMax)
 	constrained := spacesMaxF(spacesClampOpt(spacesMaybeSet(in.availableSpace, resolvedStyleSize), minSize, maxSize),
 		paddingBorderSize)
 	availableGridSpace := Size[AvailableSpace]{constrained.Width.subF(insetSum.Width), constrained.Height.subF(insetSum.Height)}
@@ -88,9 +100,12 @@ func computeGridLayout(n Node, in layoutInput) layoutOutput {
 		if optsBoth(outerNodeSize) {
 			return outputFromOuterSize(optsUnwrapOr(outerNodeSize, Size[float32]{}))
 		}
-		// Likewise when only the width is requested and it is known.
+		// Likewise when only one axis is requested and it is already known.
 		if in.axis == requestHorizontal && outerNodeSize.Width.Valid {
 			return outputFromOuterSize(Size[float32]{outerNodeSize.Width.Value, 0})
+		}
+		if in.axis == requestVertical && outerNodeSize.Height.Valid {
+			return outputFromOuterSize(Size[float32]{0, outerNodeSize.Height.Value})
 		}
 	}
 
@@ -129,10 +144,6 @@ func computeGridLayout(n Node, in layoutInput) layoutOutput {
 	names.explicitColumnCount = explicitColCount
 	names.explicitRowCount = explicitRowCount
 
-	// The names of each line of the explicit grid.
-	columnLineNames := names.detailedLineNames(Horizontal)
-	rowLineNames := names.detailedLineNames(Vertical)
-
 	// 3. Create the grid items, in document order, resolving the named lines
 	// of their grid-row and grid-column. Absolutely positioned children do
 	// not take part in placement and create no implicit tracks, so they are
@@ -168,9 +179,16 @@ func computeGridLayout(n Node, in layoutInput) layoutOutput {
 			hasOutOfFlow = true
 			continue
 		}
+		var horiz, vert Line[ozPlacement]
+		if cs.GridColumn != (Line[GridPlacement]{}) {
+			horiz = nnLineIntoOriginZero(names.resolveColumnNames(cs.GridColumn), explicitColCount)
+		}
+		if cs.GridRow != (Line[GridPlacement]{}) {
+			vert = nnLineIntoOriginZero(names.resolveRowNames(cs.GridRow), explicitRowCount)
+		}
 		placements = append(placements, gridItemPlacement{
-			horizontal: nnLineIntoOriginZero(names.resolveColumnNames(cs.GridColumn), explicitColCount),
-			vertical:   nnLineIntoOriginZero(names.resolveRowNames(cs.GridRow), explicitRowCount),
+			horizontal: horiz,
+			vertical:   vert,
 		})
 		items = append(items, newGridItem(child, cs, alignItems, justifyItems, uint16(i)))
 	}
@@ -209,7 +227,7 @@ func computeGridLayout(n Node, in layoutInput) layoutOutput {
 	// of negative implicit tracks is known.
 	resolveItemTrackIndexes(items, finalColCounts, finalRowCounts)
 	// Record whether each item crosses flexible or intrinsic tracks.
-	determineIfItemCrossesFlexibleOrIntrinsicTracks(items, columns, rows)
+	anyIntrinsicCol, anyIntrinsicRow := determineIfItemCrossesFlexibleOrIntrinsicTracks(items, columns, rows)
 
 	hasBaselineAlignedItem := false
 	for i := range items {
@@ -219,9 +237,13 @@ func computeGridLayout(n Node, in layoutInput) layoutOutput {
 		}
 	}
 
-	// Size the columns.
+	hasPercentageColumn := anyTrackUsesPercentage(columns)
+	// Size the columns. Pre-cache min-content widths only when performLayout
+	// will compare them to detect column re-runs.
+	cacheInlineMin := in.runMode == performLayout && anyIntrinsicCol && !(!outerNodeSize.Width.Valid && hasPercentageColumn)
 	trackSizingAlgorithm(Inline, innerMinSize.Width, innerMaxSize.Width, justifyContent, alignContent,
-		availableGridSpace, innerNodeSize, columns, rows, items, estimateFromMaxSizingFunction, hasBaselineAlignedItem)
+		availableGridSpace, innerNodeSize, columns, rows, items, estimateFromMaxSizingFunction, hasBaselineAlignedItem,
+		cacheInlineMin)
 	initialColumnSum := sumBaseSizes(columns)
 	innerNodeSize.Width = innerNodeSize.Width.OrOpt(Some(initialColumnSum))
 
@@ -239,9 +261,10 @@ func computeGridLayout(n Node, in layoutInput) layoutOutput {
 	}
 
 	// Size the rows. Baseline alignment on the vertical axis is not
-	// supported yet.
+	// supported yet. Min-content heights for row re-run detection are only
+	// computed on demand if column sizing actually re-runs.
 	trackSizingAlgorithm(Block, innerMinSize.Height, innerMaxSize.Height, alignContent, justifyContent,
-		availableGridSpace, innerNodeSize, rows, columns, items, estimateFromBaseSize, false)
+		availableGridSpace, innerNodeSize, rows, columns, items, estimateFromBaseSize, false, false)
 	initialRowSum := sumBaseSizes(rows)
 
 	// 6. Compute the container size.
@@ -270,30 +293,31 @@ func computeGridLayout(n Node, in layoutInput) layoutOutput {
 	// and some column has a percentage sizing function, or if the min-content
 	// contribution width of an item crossing an intrinsic track changed.
 	// TODO (Taffy): re-run only for the tracks that need it.
-	hasPercentageColumn := anyTrackUsesPercentage(columns)
 	hasPercentageRow := anyTrackUsesPercentage(rows)
 	rerunColumnSizing := !outerNodeSize.Width.Valid && hasPercentageColumn
 	intrinsicColumnContributionChanged := false
 
 	if !rerunColumnSizing {
-		// Every item is visited, as this updates each item's caches.
-		for i := range items {
-			it := &items[i]
-			if !it.crossesIntrinsicColumn {
-				continue
+		if anyIntrinsicCol {
+			// Every item crossing an intrinsic column is visited, as this updates its caches.
+			for i := range items {
+				it := &items[i]
+				if !it.crossesIntrinsicColumn {
+					continue
+				}
+				area := it.gridAreaSize(Inline, columns, rows, innerNodeSize, estimateFromBaseSize)
+				available := area.withAbstract(Inline, None)
+				contribution := it.minContentContribution(Inline, area, available)
+				changed := !it.minContentContributionCache.Width.Valid ||
+					it.minContentContributionCache.Width.Value != contribution
+				it.gridAreaSizeCache, it.hasGridAreaSizeCache = area, true
+				it.minContentContributionCache.Width = Some(contribution)
+				it.maxContentContributionCache.Width = None
+				it.minimumContributionCache.Width = None
+				intrinsicColumnContributionChanged = intrinsicColumnContributionChanged || changed
 			}
-			area := it.gridAreaSize(Inline, columns, rows, innerNodeSize, estimateFromBaseSize)
-			available := area.withAbstract(Inline, None)
-			contribution := it.minContentContribution(Inline, area, available)
-			changed := !it.minContentContributionCache.Width.Valid ||
-				it.minContentContributionCache.Width.Value != contribution
-			it.gridAreaSizeCache, it.hasGridAreaSizeCache = area, true
-			it.minContentContributionCache.Width = Some(contribution)
-			it.maxContentContributionCache.Width = None
-			it.minimumContributionCache.Width = None
-			intrinsicColumnContributionChanged = intrinsicColumnContributionChanged || changed
+			rerunColumnSizing = intrinsicColumnContributionChanged
 		}
-		rerunColumnSizing = intrinsicColumnContributionChanged
 	} else {
 		// Clear the intrinsic width caches.
 		for i := range items {
@@ -324,13 +348,27 @@ func computeGridLayout(n Node, in layoutInput) layoutOutput {
 	}
 
 	if rerunColumnSizing {
+		// Snapshot pre-rerun min-content heights for any intrinsic-row item
+		// whose min-content height was deferred during the initial row pass.
+		if !rerunRowSizing && anyIntrinsicRow {
+			for i := range items {
+				it := &items[i]
+				if !it.crossesIntrinsicRow || it.minContentContributionCache.Height.Valid {
+					continue
+				}
+				area := it.gridAreaSize(Block, rows, columns, innerNodeSize, estimateFromBaseSize)
+				available := area.withAbstract(Block, None)
+				it.minContentContributionCache.Height = Some(it.minContentContribution(Block, area, available))
+			}
+		}
+
 		trackSizingAlgorithm(Inline, innerMinSize.Width, innerMaxSize.Width, justifyContent, alignContent,
-			availableGridSpace, innerNodeSize, columns, rows, items, estimateFromBaseSize, hasBaselineAlignedItem)
+			availableGridSpace, innerNodeSize, columns, rows, items, estimateFromBaseSize, hasBaselineAlignedItem, false)
 
 		// The column widths may have changed, so the items' intrinsic height
 		// contributions need recomputing (unless row sizing re-runs anyway,
 		// whose caches are already cleared).
-		if !rerunRowSizing {
+		if !rerunRowSizing && anyIntrinsicRow {
 			for i := range items {
 				it := &items[i]
 				if !it.crossesIntrinsicRow {
@@ -353,7 +391,7 @@ func computeGridLayout(n Node, in layoutInput) layoutOutput {
 
 	if rerunRowSizing {
 		trackSizingAlgorithm(Block, innerMinSize.Height, innerMaxSize.Height, alignContent, justifyContent,
-			availableGridSpace, innerNodeSize, rows, columns, items, estimateFromBaseSize, false)
+			availableGridSpace, innerNodeSize, rows, columns, items, estimateFromBaseSize, false, false)
 	}
 
 	if (intrinsicColumnContributionChanged && !hasPercentageColumn) ||
@@ -413,7 +451,7 @@ func computeGridLayout(n Node, in layoutInput) layoutOutput {
 		}
 		contribution, y, height := gridAlignAndPositionItem(it.node, uint32(i), area,
 			Size[float32]{area.Right - area.Left, area.Bottom - area.Top}, alignItems, justifyItems, it.baselineShim,
-			direction, borderBox.Width, border, isScrollContainer, &it.oofCandidates)
+			direction, borderBox.Width, border, isScrollContainer, it.participatesInBaselineAlignment(), &it.oofCandidates)
 		if len(it.oofCandidates) > 0 {
 			hasBubbledOof = true
 		}
@@ -441,7 +479,7 @@ func computeGridLayout(n Node, in layoutInput) layoutOutput {
 			// Hidden children.
 			if cs.Display == DisplayNone {
 				child.LayoutState().Unrounded = Layout{Order: order}
-				performChildLayout(child, noneSize, noneSize, maxContentSpaces, inherentSize)
+				performChildLayout(child, noneSize, noneSize, maxContentSpaces, inherentSize, false)
 				order++
 				continue
 			}
@@ -507,6 +545,8 @@ func computeGridLayout(n Node, in layoutInput) layoutOutput {
 
 	// Store the detailed grid info before the out-of-flow pass, which uses it
 	// to resolve the grid areas of the out-of-flow boxes this grid contains.
+	columnLineNames := names.detailedLineNames(Horizontal)
+	rowLineNames := names.detailedLineNames(Vertical)
 	columnLineNames.resolver = names.columnLines
 	rowLineNames.resolver = names.rowLines
 	st := n.LayoutState()

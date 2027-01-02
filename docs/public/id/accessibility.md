@@ -13,6 +13,7 @@ Komponen `ui` sudah aksesibel. Halaman ini untuk view yang Anda bangun sendiri.
 - `Role`: jenisnya, seperti `core.RoleButton`, `RoleHeader`, `RoleCheckbox`, atau `RoleAdjustable`.
 - `Hint`: apa yang terjadi bila diaktifkan.
 - `LabelFunc` dan `HintFunc` mengikuti sinyal, seperti perubahan bahasa.
+- `KeyShortcuts` (`KeyShortcutsFunc`) memberi tahu pembaca layar tombol mana yang mengaktifkan kontrol, ditulis seperti pada `cx.OnKey` dengan spasi di antara alternatif, seperti `"mod+k"` atau `"3 f5"`. Ini tidak mengikat tombol apa pun: panggil juga `cx.OnKey`. `base.Button`, `base.Toggle`, `base.Checkbox`, dan `base.MenuItem` menerimanya, dan kontrol `ui` yang memiliki `Shortcut` melaporkan pintasan itu. macOS, Windows, Linux (GTK 4.18 ke atas), dan web melaporkannya; iOS, Android, dan platform lain tidak memiliki properti untuk itu.
 
 ```go
 core.View{

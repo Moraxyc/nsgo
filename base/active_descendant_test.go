@@ -335,3 +335,132 @@ func TestTokenInputSuggestActiveDescendantAndControls(t *testing.T) {
 		t.Fatalf("closed token input Controls = %d, want 0", len(got))
 	}
 }
+
+func TestListActiveDescendant(t *testing.T) {
+	name := func(i int) string { return fmt.Sprintf("Row %02d", i+1) }
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return core.View{Style: core.Style{Width: core.Pt(320), Height: core.Pt(240)}, Children: []core.Node{
+			base.List{
+				TestID:        "list",
+				Label:         "Rows",
+				Count:         func() int { return 30 },
+				Selection:     base.NewSelection(cx, false),
+				RowLabel:      name,
+				EstimatedSize: 32,
+				Row: func(cx *core.Scope, row core.ListRow) core.Node {
+					return core.Text{ContentFunc: func() string { return name(row.Index()) }}
+				},
+				Style:     core.Style{Height: core.Pt(160)},
+				ItemStyle: core.Style{Height: core.Pt(32)},
+			},
+			base.Button{TestID: "other", Label: "Other", OnPress: func(core.PressEvent) {}, Style: core.Style{Height: core.Pt(32)}},
+		}}
+	}, nsgotest.Size(320, 240), nsgotest.Environment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop, ScreenReader: false}))
+
+	// Unfocused with empty selection: no active descendant.
+	if got := app.ActiveDescendant("id:list"); got != nil {
+		t.Fatalf("initial ActiveDescendant = %+v, want nil", got)
+	}
+
+	// Focus list and arrow down through rows (even with ScreenReader == false).
+	app.Focus("id:list")
+	if !app.Find("id:list").Focused {
+		t.Fatal("list did not take keyboard focus")
+	}
+	if got := app.ActiveDescendant("id:list"); got != nil {
+		t.Fatalf("focused empty ActiveDescendant = %+v, want nil", got)
+	}
+
+	app.Key("down")
+	if active := app.ActiveDescendant("id:list"); active == nil || active.Props.Role != core.RoleOption || active.Props.Label != "Row 01" {
+		t.Fatalf("first down ActiveDescendant = %+v, want Row 01", active)
+	}
+	if !app.Find("id:list").Focused {
+		t.Fatal("list lost keyboard focus after down")
+	}
+
+	app.Key("down")
+	if active := app.ActiveDescendant("id:list"); active == nil || active.Props.Label != "Row 02" {
+		t.Fatalf("second down ActiveDescendant = %+v, want Row 02", active)
+	}
+
+	app.Key("up")
+	if active := app.ActiveDescendant("id:list"); active == nil || active.Props.Label != "Row 01" {
+		t.Fatalf("up ActiveDescendant = %+v, want Row 01", active)
+	}
+
+	// Jumping to the end scrolls and recycles cells; ActiveDescendant follows the mounted row.
+	app.Key("end")
+	if active := app.ActiveDescendant("id:list"); active == nil || active.Props.Label != "Row 30" {
+		t.Fatalf("end ActiveDescendant = %+v, want Row 30", active)
+	}
+
+	// Moving focus away clears ActiveDescendant; refocusing restores it to the cursor row.
+	app.Focus("id:other")
+	if got := app.ActiveDescendant("id:list"); got != nil {
+		t.Fatalf("blurred ActiveDescendant = %+v, want nil", got)
+	}
+	app.Focus("id:list")
+	if active := app.ActiveDescendant("id:list"); active == nil || active.Props.Label != "Row 30" {
+		t.Fatalf("refocused ActiveDescendant = %+v, want Row 30", active)
+	}
+}
+
+func TestTreeActiveDescendant(t *testing.T) {
+	items := []base.TreeItem{
+		{ID: "src", Label: "src", Children: []base.TreeItem{
+			{ID: "main", Label: "main.go"},
+			{ID: "util", Label: "util.go"},
+		}},
+		{ID: "readme", Label: "README.md"},
+	}
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return core.View{Style: core.Style{Width: core.Pt(320), Height: core.Pt(240)}, Children: []core.Node{
+			base.Tree{
+				TestID:        "tree",
+				Label:         "Files",
+				Items:         func() []base.TreeItem { return items },
+				EstimatedSize: 28,
+				Style:         core.Style{Height: core.Pt(160)},
+				ItemStyle:     core.Style{Height: core.Pt(28)},
+			},
+			base.Button{TestID: "other", Label: "Other", OnPress: func(core.PressEvent) {}, Style: core.Style{Height: core.Pt(32)}},
+		}}
+	}, nsgotest.Size(320, 240), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, ScreenReader: false}))
+
+	if got := app.ActiveDescendant("id:tree"); got != nil {
+		t.Fatalf("unfocused tree ActiveDescendant = %+v, want nil", got)
+	}
+
+	app.Focus("id:tree")
+	if active := app.ActiveDescendant("id:tree"); active == nil || active.Props.Role != core.RoleTreeItem || active.Props.Label != "src" {
+		t.Fatalf("focused tree ActiveDescendant = %+v, want src", active)
+	}
+
+	app.Key("down")
+	if active := app.ActiveDescendant("id:tree"); active == nil || active.Props.Label != "src" {
+		t.Fatalf("first down ActiveDescendant = %+v, want src", active)
+	}
+
+	app.Key("down")
+	if active := app.ActiveDescendant("id:tree"); active == nil || active.Props.Label != "README.md" {
+		t.Fatalf("second down ActiveDescendant = %+v, want README.md", active)
+	}
+
+	app.Key("up")
+	app.Key("right") // expand src
+	app.Key("right") // move to first child main.go
+	if active := app.ActiveDescendant("id:tree"); active == nil || active.Props.Label != "main.go" {
+		t.Fatalf("after expand+right ActiveDescendant = %+v, want main.go", active)
+	}
+
+	app.Key("left") // move to parent src
+	if active := app.ActiveDescendant("id:tree"); active == nil || active.Props.Label != "src" {
+		t.Fatalf("after left ActiveDescendant = %+v, want src", active)
+	}
+
+	app.Focus("id:other")
+	if got := app.ActiveDescendant("id:tree"); got != nil {
+		t.Fatalf("blurred tree ActiveDescendant = %+v, want nil", got)
+	}
+}

@@ -65,7 +65,9 @@ func framesetterFrameAndRanges(fs uintptr, width, height float64) (uintptr, []cf
 // CoreText's 10,240 UTF-16 code unit limit: a 10,240-unit paragraph matches
 // the default and unbounded framesetters, while a 10,241-unit paragraph
 // matches only the unbounded typesetter instead of
-// CTFramesetterCreateWithAttributedString.
+// CTFramesetterCreateWithAttributedString. Which fonts the system falls back to,
+// and so whether a mixed paragraph breaks elsewhere past the limit, follows its
+// languages: one paragraph that does is enough.
 func TestLongParagraphLaysOutWithoutCoreTextLimit(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("macOS CoreText regression")
@@ -75,6 +77,7 @@ func TestLongParagraphLaysOutWithoutCoreTextLimit(t *testing.T) {
 	}
 	const width driver.Points = 340
 	style := driver.TextStyle{Font: driver.Font{Size: 14}, Color: driver.RGB(0)}
+	limited := false
 	for _, paragraph := range []struct {
 		name   string
 		phrase string
@@ -127,7 +130,9 @@ func TestLongParagraphLaysOutWithoutCoreTextLimit(t *testing.T) {
 						t.Fatalf("default framesetter disagrees with unbounded at %d UTF-16 units", units)
 					}
 				} else if slices.Equal(defaultRanges, refRanges) {
-					t.Fatalf("default framesetter still matches unbounded at %d UTF-16 units; this paragraph does not exercise the CoreText limit", units)
+					t.Logf("default framesetter still matches unbounded at %d UTF-16 units; this paragraph does not exercise the CoreText limit", units)
+				} else {
+					limited = true
 				}
 
 				l := p.Layout(driver.Size{Width: width, Height: size.Height}).(*Layout)
@@ -155,6 +160,9 @@ func TestLongParagraphLaysOutWithoutCoreTextLimit(t *testing.T) {
 				}
 			})
 		}
+	}
+	if !limited {
+		t.Error("no paragraph exercises the CoreText limit")
 	}
 }
 
@@ -193,6 +201,25 @@ func TestFittedColumnKeepsWrappedTextAboveNextItem(t *testing.T) {
 }
 
 func TestAttachmentUsesBaselineOfFallbackText(t *testing.T) {
+	descent := func(text string) driver.Points {
+		p := TextEngine{}.Prepare(&driver.AttributedText{Text: text, Style: driver.TextStyle{Font: driver.Font{Family: "Menlo", Size: 22}}})
+		defer p.Release()
+		l := p.Layout(core.Size{Width: 300, Height: 30}).(*Layout)
+		defer l.Release()
+		return l.TextLines()[0].Descender
+	}
+	// The font the system falls back to follows its languages, and the one it takes for Japanese is no deeper than Menlo: take a script whose font is.
+	fallback := ""
+	for _, text := range []string{"漢字", "ไทย", "हिन्दी"} {
+		if descent(text) != descent("AB") {
+			fallback = text
+			break
+		}
+	}
+	if fallback == "" {
+		t.Skip("no fallback font here has another descent than Menlo")
+	}
+
 	root := core.NewRoot(core.RootOptions{})
 	t.Cleanup(root.Dispose)
 	tree := core.NewTree(root, TextEngine{})
@@ -203,7 +230,7 @@ func TestAttachmentUsesBaselineOfFallbackText(t *testing.T) {
 		return core.Text{Ref: &outer, Style: core.Style{FontFamily: "Menlo", FontSize: 22}, Spans: []core.Span{
 			{Content: "AB "},
 			{Attachment: core.View{Children: []core.Node{
-				core.Text{Ref: &inner, Content: "漢字"},
+				core.Text{Ref: &inner, Content: fallback},
 			}}},
 		}}
 	})
@@ -214,7 +241,7 @@ func TestAttachmentUsesBaselineOfFallbackText(t *testing.T) {
 		}
 		l := it.Text.Layout.(*Layout)
 		t.Cleanup(l.Release)
-		if it.Text.Text == "漢字" {
+		if it.Text.Text == fallback {
 			inside = l
 		} else {
 			outside = l
@@ -222,16 +249,6 @@ func TestAttachmentUsesBaselineOfFallbackText(t *testing.T) {
 	}
 	if outside == nil || inside == nil {
 		t.Fatal("both texts should be mounted")
-	}
-	fallback := inside.TextLines()[0].Descender
-	plain := TextEngine{}.Prepare(&driver.AttributedText{
-		Text: "AB", Style: driver.TextStyle{Font: driver.Font{Family: "Menlo", Size: 22}},
-	})
-	defer plain.Release()
-	plainLayout := plain.Layout(core.Size{Width: 300, Height: 30}).(*Layout)
-	defer plainLayout.Release()
-	if fallback == plainLayout.TextLines()[0].Descender {
-		t.Fatalf("CJK fallback has the same descent as Menlo (%v)", fallback)
 	}
 	_, outerLines, _ := outside.placed()
 	_, innerLines, _ := inside.placed()

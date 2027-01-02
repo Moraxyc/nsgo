@@ -73,7 +73,7 @@ core.Text{Spans: []core.Span{
 
 텍스트는 사용자의 글자 크기를 따릅니다(`NoFontScaling` 제외). `MaxFontSizeMultiplier`로 상한을 둡니다.
 
-`FontSmoothing: core.FontSmoothingAntialiased` 또는 `antialiased` 클래스는 CSS의 `-webkit-font-smoothing: antialiased`처럼 macOS와 웹에서 그레이스케일 안티앨리어싱으로 더 가는 글리프를 그립니다(macOS의 입력란은 시스템 렌더링을 유지합니다). 텍스트는 이를 상속하며, `FontSmoothingAuto`(`subpixel-antialiased`)는 플랫폼의 렌더링으로 되돌립니다.
+`FontSmoothing: core.FontSmoothingAntialiased` 또는 `antialiased` 클래스는 CSS의 `-webkit-font-smoothing: antialiased`처럼 macOS(입력란 포함)와 웹에서 그레이스케일 안티앨리어싱으로 더 가는 글리프를 그립니다. 텍스트와 입력란은 이를 상속하며, `FontSmoothingAuto`(`subpixel-antialiased`)는 플랫폼의 렌더링으로 되돌립니다.
 
 ## 선택
 

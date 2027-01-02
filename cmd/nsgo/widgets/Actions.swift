@@ -4,11 +4,11 @@ import AppIntents
 import Foundation
 
 /// The same intent carries widget buttons and Live Activity actions. An empty activity identifies a normal widget press.
-#if os(iOS)
+#if os(iOS) && !targetEnvironment(macCatalyst)
 @available(iOS 17.0, *)
 typealias NSGoActionProtocol = LiveActivityIntent
 #else
-@available(macOS 14.0, *)
+@available(iOS 17.0, macOS 14.0, *)
 typealias NSGoActionProtocol = AppIntent
 #endif
 
@@ -35,9 +35,9 @@ struct NSGoActionIntent: NSGoActionProtocol {
     }
 }
 
-#if os(macOS) && NSGO_APP
+#if (os(macOS) || targetEnvironment(macCatalyst)) && NSGO_APP
 // This conformance routes the intent to the app process without opening a window. It cannot be compiled into an application extension.
-@available(macOS 14.0, *)
+@available(iOS 17.0, macOS 14.0, *)
 extension NSGoActionIntent: ForegroundContinuableIntent {}
 #endif
 
@@ -107,7 +107,7 @@ public func nsgoActivityListen(_ cb: Callback) {
     }
     for (event, id, value) in tokens { Presses.report(event, id, value) }
     for c in waiting { c.resume() }
-    #if os(iOS)
+    #if os(iOS) && !targetEnvironment(macCatalyst)
     if Bundle.main.object(forInfoDictionaryKey: "NSSupportsLiveActivities") as? Bool == true {
         listenActivityTokens()
     }

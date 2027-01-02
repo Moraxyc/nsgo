@@ -71,7 +71,7 @@ nsgo.Run(App, nsgo.WindowTitleBar(core.TitleBarHidden, 40))
 desktop.OpenPanel(cx, desktop.PanelOptions{Width: 600, Height: 400, PointerEvents: desktop.WindowPointerPainted}, Pet)
 ```
 
-`Image.HitTestAlpha` cho con trỏ đi xuyên pixel trong suốt của ảnh trên macOS và Windows. Cửa sổ không nhận con trỏ cần một lối quay lại khác, như phím tắt hoặc icon khay.
+`HitTestAlpha` của `Image` hoặc `Video` không có điều khiển cho con trỏ đi xuyên pixel trong suốt và khoảng trống quanh hình đã căn vừa trên macOS, Windows và Linux. Cửa sổ không nhận con trỏ cần một lối quay lại khác, như phím tắt hoặc icon khay.
 
 ## Tránh khỏi ảnh chụp màn hình
 
@@ -149,7 +149,7 @@ warning := core.Text{ContentFunc: func() string {
 - `desktop.CursorPoint` đọc vị trí con trỏ, kể cả ngoài ứng dụng.
 - `desktop.IdleTime` cho biết người dùng đã không chạm bàn phím hay chuột bao lâu; `desktop.WatchIdle` báo khi họ rảnh và khi quay lại, như trạng thái vắng mặt của ứng dụng chat.
 
-Cả hai đều không hoạt động trên hầu hết compositor Wayland, điện thoại hay web.
+Cả hai đều không hoạt động trên điện thoại hay web. Trên hầu hết compositor Wayland chỉ `desktop.WatchIdle` hoạt động: hãy kiểm tra `desktop.CanWatchIdle` và `desktop.CanReadIdleTime`.
 
 ## Toàn màn hình
 
@@ -158,3 +158,15 @@ Cả hai đều không hoạt động trên hầu hết compositor Wayland, đi�
 ## Màn hình
 
 `cx.Env().Display()` mô tả màn hình của cửa sổ và `cx.Env().Displays()` liệt kê tất cả, kèm tần số làm mới và hỗ trợ HDR.
+
+View GPU có thể yêu cầu bề mặt HDR bằng `gpu.ViewProps.ColorSpace`. Trong `gpu.ColorSpaceExtendedLinearSRGB`, 1.0 là màu trắng SDR trên các nền tảng Apple, nhưng là 80 nit trên màn hình Windows ở chế độ HDR. Vì vậy, hãy nhân các màu tuyến tính có 1.0 là trắng SDR, như màu giao diện, với `SurfaceSDRWhiteScale`:
+
+```go
+OnFrame: func(f *gpu.Frame) {
+	// The fragment shader multiplies its linear output by this uniform.
+	uniforms.SDRWhite = f.Device().SurfaceSDRWhiteScale()
+	draw(f, uniforms)
+},
+```
+
+Giá trị này thay đổi theo thiết lập độ sáng SDR, việc bật tắt HDR và khi cửa sổ chuyển sang màn hình khác. Khi đó view có `OnDemand` vẽ một khung hình; view vẽ không dùng `OnFrame` thì vẽ lại trong `OnSDRWhiteScaleChange`. Giá trị là 1 trong mọi không gian màu khác, kể cả sRGB được dùng khi không có HDR (`Device.SurfaceColorSpace`).

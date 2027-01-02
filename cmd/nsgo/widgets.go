@@ -22,7 +22,9 @@ import (
 // SwiftUI, and Kinds.swift, which it writes from nsgo.yaml's widgets.
 // Beside it in the bundle's frameworks goes a library of
 // widgets/Reload.swift, through which package widget asks WidgetKit to
-// reload them, as WidgetCenter has no Objective-C interface. The
+// reload them and which the user placed, as WidgetCenter has no Objective-C
+// interface. KindIntents.swift, written from nsgo.yaml too, declares what
+// the user picks for a kind's parameters to both. The
 // Info.plists of both say where the timelines are: on iOS in the container
 // of an app group they share (widgetGroupKey), and on macOS in a directory
 // of the user's home (widgetPathKey), which the app writes and the
@@ -31,7 +33,7 @@ import (
 //
 // Live Activities (live_activities) are iOS's alone: the extension draws them with widgets/ActivityViews.swift, and the library starts, updates and ends them with widgets/Activities.swift, both sharing widgets/Activity.swift for their attributes. Widget and activity buttons share widgets/Actions.swift, whose intent runs in the app. App Intents finds intents by the metadata Xcode extracts as it builds (appintentsmetadataprocessor), which the tool extracts as Xcode does, into the extension and the app.
 
-//go:embed widgets/Widgets.swift widgets/Reload.swift widgets/Actions.swift widgets/Activity.swift widgets/Activities.swift widgets/ActivityViews.swift
+//go:embed widgets/Widgets.swift widgets/Configurations.swift widgets/Reload.swift widgets/Actions.swift widgets/Activity.swift widgets/Activities.swift widgets/ActivityViews.swift widgets/Intents.swift widgets/Package.swift
 var widgetSources embed.FS
 
 const (
@@ -55,9 +57,17 @@ const (
 // its widgets or its Live Activities.
 func (p *project) iosExtension() bool { return len(p.WidgetsOn("ios")) > 0 || p.LiveActivities.Enabled }
 
-// androidPermissions are the permissions the Android app asks for: android.permissions, with those of Live Updates when it has Live Activities, the foreground service's an overlay over other apps takes when it asks for SYSTEM_ALERT_WINDOW (androidOverlay), and REQUEST_INSTALL_PACKAGES on the direct channel, whose updater hands the next APK to the package installer. A store's build never asks for it, as stores review it.
+// declaredAndroidPermissions are android.permissions and, in builds for no store, android.direct_permissions.
+func (p *project) declaredAndroidPermissions() []string {
+	if p.channel() == channelStore {
+		return p.Android.Permissions
+	}
+	return slices.Concat(p.Android.Permissions, p.Android.DirectPermissions)
+}
+
+// androidPermissions are the permissions the Android app asks for: its own (declaredAndroidPermissions), with those of Live Updates when it has Live Activities, the foreground service's an overlay over other apps takes when it asks for SYSTEM_ALERT_WINDOW (androidOverlay), and REQUEST_INSTALL_PACKAGES on the direct channel, whose updater hands the next APK to the package installer. A store's build asks for it only when android.permissions does, as stores review it.
 func (p *project) androidPermissions() []string {
-	perms := p.Android.Permissions
+	perms := p.declaredAndroidPermissions()
 	var added []string
 	if p.LiveActivities.Enabled {
 		added = append(added, "android.permission.POST_NOTIFICATIONS", "android.permission.POST_PROMOTED_NOTIFICATIONS")
@@ -76,14 +86,14 @@ func (p *project) androidPermissions() []string {
 	return perms
 }
 
-// androidOverlay reports whether the Android app shows overlays over other apps (mobile.OpenOverlay): it lists SYSTEM_ALERT_WINDOW in android.permissions, and its manifest declares the runtime's overlay service, which no other app does.
+// androidOverlay reports whether the Android app shows overlays over other apps (mobile.OpenOverlay): it asks for SYSTEM_ALERT_WINDOW in nsgo.yaml, and its manifest declares the runtime's overlay service, which no other app does.
 func (p *project) androidOverlay() bool {
-	return slices.Contains(p.Android.Permissions, "android.permission.SYSTEM_ALERT_WINDOW")
+	return slices.Contains(p.declaredAndroidPermissions(), "android.permission.SYSTEM_ALERT_WINDOW")
 }
 
-// androidLocation reports whether the Android app runs location streams in the background (core.LocationOptions.Background): it lists FOREGROUND_SERVICE_LOCATION in android.permissions, and its APK's manifest declares the runtime's location service, which no other app does; an -embed library leaves the service to the host's manifest.
+// androidLocation reports whether the Android app runs location streams in the background (core.LocationOptions.Background): it asks for FOREGROUND_SERVICE_LOCATION in nsgo.yaml, and its APK's manifest declares the runtime's location service, which no other app does; an -embed library leaves the service to the host's manifest.
 func (p *project) androidLocation() bool {
-	return slices.Contains(p.Android.Permissions, "android.permission.FOREGROUND_SERVICE_LOCATION")
+	return slices.Contains(p.declaredAndroidPermissions(), "android.permission.FOREGROUND_SERVICE_LOCATION")
 }
 
 // widgetLocalizedText is either a catalog key or a literal widget label. The widget extension looks a key up at run time, and shows a literal verbatim.
@@ -99,6 +109,18 @@ type widgetLocalizations struct {
 
 // widgetLocalizations reads the app's catalog messages that widget names and descriptions name. A widget field is a key only when it names a message of the source catalog, which must take no arguments. An empty name shows the kind and is not looked up.
 func (p *project) widgetLocalizations() (*widgetLocalizations, error) {
+	var values []string
+	for _, w := range p.Widgets {
+		values = append(values, w.Name, w.Description)
+		for _, param := range w.Parameters {
+			values = append(values, param.Title)
+		}
+	}
+	return p.catalogTexts(values, "a widget label")
+}
+
+// catalogTexts returns the catalog messages that values name, nil for none. what names such a value in an error.
+func (p *project) catalogTexts(values []string, what string) (*widgetLocalizations, error) {
 	if p.I18n.Dir == "" || !hasCatalogs(p.I18n.Dir) {
 		return nil, nil
 	}
@@ -108,18 +130,12 @@ func (p *project) widgetLocalizations() (*widgetLocalizations, error) {
 	}
 	src := c.files[c.source]
 	keys := map[string]bool{}
-	for _, w := range p.Widgets {
-		values := []string{w.Name, w.Description}
-		for _, param := range w.Parameters {
-			values = append(values, param.Title)
-		}
-		for _, value := range values {
-			if value != "" && src.msgs[value] != nil {
-				if len(c.params[value]) > 0 {
-					return nil, fmt.Errorf("%s: %s names a widget label, so it takes no arguments", filepath.Base(src.path), value)
-				}
-				keys[value] = true
+	for _, value := range values {
+		if value != "" && src.msgs[value] != nil {
+			if len(c.params[value]) > 0 {
+				return nil, fmt.Errorf("%s: %s names %s, so it takes no arguments", filepath.Base(src.path), value, what)
 			}
+			keys[value] = true
 		}
 	}
 	if len(keys) == 0 {
@@ -162,8 +178,16 @@ func (t widgetLocalizedText) swiftText() string {
 // writeWidgetLocalizations writes the extension's Localizable.strings files into resources. SwiftUI's LocalizedStringKey looks them up in the extension's bundle, not the app's.
 func (p *project) writeWidgetLocalizations(resources string) error {
 	l, err := p.widgetLocalizations()
-	if err != nil || l == nil {
+	if err != nil {
 		return err
+	}
+	return l.write(resources, "Localizable.strings")
+}
+
+// write writes a table of strings per language into resources.
+func (l *widgetLocalizations) write(resources, table string) error {
+	if l == nil {
+		return nil
 	}
 	for lang, texts := range l.texts {
 		var b strings.Builder
@@ -174,7 +198,7 @@ func (p *project) writeWidgetLocalizations(resources string) error {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
 		}
-		if err := os.WriteFile(filepath.Join(dir, "Localizable.strings"), []byte(b.String()), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, table), []byte(b.String()), 0o644); err != nil {
 			return err
 		}
 	}
@@ -255,17 +279,17 @@ func xmlText(s string) string {
 //
 // A kind with parameters is configured with App Intents, from iOS 17 and macOS 14: an AppIntentConfiguration of a WidgetConfigurationIntent whose parameters are entities of the options the app wrote (widget.SetOptions). A WidgetBundle can choose a widget by the system only with if #available, which has no else, so before them the kind's StaticConfiguration draws its widgets under a kind of its own, <kind>:static, and has no families after; the configurable forms share one if #available, so they take one place of the bundle's ten.
 func kindsSwift(p *project, ios bool) (string, error) {
+	return kindsSwiftWith(p, ios, ios && p.LiveActivities.Enabled)
+}
+
+func kindsSwiftWith(p *project, ios, activities bool) (string, error) {
 	localizations, err := p.widgetLocalizations()
 	if err != nil {
 		return "", err
 	}
-	platform := "macos"
-	if ios {
-		platform = "ios"
-	}
-	kinds := p.WidgetsOn(platform)
+	kinds := p.widgetKinds(ios)
 	var b strings.Builder
-	b.WriteString("// Code generated by nsgo from nsgo.yaml's widgets. DO NOT EDIT.\n\nimport AppIntents\nimport SwiftUI\nimport WidgetKit\n")
+	b.WriteString("// Code generated by nsgo from nsgo.yaml's widgets. DO NOT EDIT.\n\nimport SwiftUI\nimport WidgetKit\n")
 	var configured []int
 	for i, w := range kinds {
 		name := widgetLocalizedText{value: widgetKindName(w)}
@@ -298,6 +322,47 @@ struct NSGoWidget%d: Widget {
 		if len(w.Parameters) == 0 {
 			continue
 		}
+		fmt.Fprintf(&b, `
+@available(iOS 17.0, macOS 14.0, *)
+struct NSGoConfiguredWidget%[1]d: Widget {
+    var body: some WidgetConfiguration {
+        AppIntentConfiguration(kind: %[2]s, intent: NSGoIntent%[1]d.self, provider: NSGoIntentProvider<NSGoIntent%[1]d>(kind: %[2]s)) { entry in
+            %[3]s
+        }
+        .configurationDisplayName(%[4]s)
+        .description(%[5]s)
+        .supportedFamilies(families([%[6]s]))
+    }
+}
+`, i, swiftString(w.Kind), view, name.swiftText(), description.swiftText(), strings.Join(fams, ", "))
+	}
+	b.WriteString("\n@main\nstruct NSGoWidgets: WidgetBundle {\n    var body: some Widget {\n")
+	for i := range kinds {
+		fmt.Fprintf(&b, "        NSGoWidget%d()\n", i)
+	}
+	if len(configured) > 0 {
+		b.WriteString("        if #available(iOS 17.0, macOS 14.0, *) {\n")
+		for _, i := range configured {
+			fmt.Fprintf(&b, "            NSGoConfiguredWidget%d()\n", i)
+		}
+		b.WriteString("        }\n")
+	}
+	if activities {
+		b.WriteString("        if #available(iOS 16.1, *) {\n            NSGoActivityWidget()\n        }\n")
+	}
+	b.WriteString("    }\n}\n")
+	return b.String(), nil
+}
+
+// kindIntentsSwift returns KindIntents.swift, which both the extension and the app's library compile, as WidgetKit gives the app a placed widget's configuration only as its intent's type: the intents of the kinds with parameters, as kindsSwift numbers them, and kindIntent, which reads a placed widget's.
+func kindIntentsSwift(p *project, ios bool) string {
+	var b, cases strings.Builder
+	b.WriteString("// Code generated by nsgo from nsgo.yaml's widgets. DO NOT EDIT.\n\nimport AppIntents\nimport WidgetKit\n")
+	for i, w := range p.widgetKinds(ios) {
+		if len(w.Parameters) == 0 {
+			continue
+		}
+		fmt.Fprintf(&cases, "    case %s: return info.widgetConfigurationIntent(of: NSGoIntent%d.self)\n", swiftString(w.Kind), i)
 		var params, values strings.Builder
 		for j, param := range w.Parameters {
 			title := swiftString(widgetParameterTitle(param))
@@ -343,36 +408,25 @@ struct NSGoIntent%[1]d: NSGoConfigurationIntent {
 %[4]s        return values
     }
 }
-
+`, i, swiftString(title), params.String(), values.String())
+	}
+	fmt.Fprintf(&b, `
 @available(iOS 17.0, macOS 14.0, *)
-struct NSGoConfiguredWidget%[1]d: Widget {
-    var body: some WidgetConfiguration {
-        AppIntentConfiguration(kind: %[5]s, intent: NSGoIntent%[1]d.self, provider: NSGoIntentProvider<NSGoIntent%[1]d>(kind: %[5]s)) { entry in
-            %[6]s
-        }
-        .configurationDisplayName(%[7]s)
-        .description(%[8]s)
-        .supportedFamilies(families([%[9]s]))
+func kindIntent(_ info: WidgetInfo) -> (any NSGoConfigurationIntent)? {
+    switch info.kind {
+%s    default: return nil
     }
 }
-`, i, swiftString(title), params.String(), values.String(), swiftString(w.Kind), view, name.swiftText(), description.swiftText(), strings.Join(fams, ", "))
+`, cases.String())
+	return b.String()
+}
+
+// widgetKinds are the kinds of the macOS or iOS app.
+func (p *project) widgetKinds(ios bool) []widgetKind {
+	if ios {
+		return p.WidgetsOn("ios")
 	}
-	b.WriteString("\n@main\nstruct NSGoWidgets: WidgetBundle {\n    var body: some Widget {\n")
-	for i := range kinds {
-		fmt.Fprintf(&b, "        NSGoWidget%d()\n", i)
-	}
-	if len(configured) > 0 {
-		b.WriteString("        if #available(iOS 17.0, macOS 14.0, *) {\n")
-		for _, i := range configured {
-			fmt.Fprintf(&b, "            NSGoConfiguredWidget%d()\n", i)
-		}
-		b.WriteString("        }\n")
-	}
-	if ios && p.LiveActivities.Enabled {
-		b.WriteString("        if #available(iOS 16.1, *) {\n            NSGoActivityWidget()\n        }\n")
-	}
-	b.WriteString("    }\n}\n")
-	return b.String(), nil
+	return p.WidgetsOn("macos")
 }
 
 // swiftString quotes s as a Swift string literal.
@@ -406,6 +460,9 @@ func swiftString(s string) string {
 type widgetTarget struct {
 	sdk, triple string
 	ios         bool
+	catalyst    bool
+	// module makes the library one that a host's Swift imports (-embed).
+	module bool
 }
 
 func macWidgetTarget(arch string) widgetTarget {
@@ -426,6 +483,8 @@ type compiledWidgets struct {
 	// extension and of the app, which runs the library's intents; "" for
 	// none.
 	exeIntents, libIntents string
+	// swiftInterface is the library's Swift interface, of a target with module.
+	swiftInterface string
 }
 
 // compileWidgets compiles the widget extension's executable and the
@@ -437,17 +496,33 @@ func compileWidgets(ctx context.Context, p *project, t widgetTarget) (compiledWi
 		data, _ := widgetSources.ReadFile("widgets/" + name)
 		return string(data)
 	}
-	kinds, err := kindsSwift(p, t.ios)
+	activities := t.ios && !t.catalyst && p.LiveActivities.Enabled
+	kinds, err := kindsSwiftWith(p, t.ios, activities)
 	if err != nil {
 		return compiledWidgets{}, err
 	}
+	// An iOS app with intents alone, or Live Activities alone on Mac Catalyst, has the library alone.
+	extension := !t.ios || len(p.WidgetsOn("ios")) > 0 || activities
 	ext := map[string]string{"Widgets.swift": read("Widgets.swift"), "Kinds.swift": kinds, "Actions.swift": read("Actions.swift")}
 	lib := map[string]string{"Reload.swift": read("Reload.swift"), "Actions.swift": read("Actions.swift")}
-	if t.ios {
+	for _, files := range []map[string]string{ext, lib} {
+		files["Configurations.swift"], files["KindIntents.swift"] = read("Configurations.swift"), kindIntentsSwift(p, t.ios)
+	}
+	if t.ios && !t.catalyst {
 		// The extension's buttons name the intent on iOS, with or without
 		// Live Activities.
 		ext["Activity.swift"], ext["ActivityViews.swift"] = read("Activity.swift"), read("ActivityViews.swift")
 		lib["Activity.swift"], lib["Activities.swift"] = read("Activity.swift"), read("Activities.swift")
+	}
+	if t.ios && len(p.Intents) > 0 {
+		intents, err := intentsSwift(p)
+		if err != nil {
+			return compiledWidgets{}, err
+		}
+		lib["Intents.swift"], lib["AppIntents.swift"] = read("Intents.swift"), intents
+	}
+	if t.module {
+		lib["Package.swift"] = read("Package.swift")
 	}
 	version, err := output(ctx, "xcrun", "--sdk", t.sdk, "swiftc", "--version")
 	if err != nil {
@@ -459,6 +534,9 @@ func compileWidgets(ctx context.Context, p *project, t widgetTarget) (compiledWi
 	}
 	sum := sha256.New()
 	parts := []string{version, sdk, t.triple}
+	if !extension {
+		ext = nil
+	}
 	for _, files := range []map[string]string{ext, lib} {
 		for _, name := range slices.Sorted(maps.Keys(files)) {
 			parts = append(parts, name, files[name])
@@ -473,9 +551,14 @@ func compileWidgets(ctx context.Context, p *project, t widgetTarget) (compiledWi
 		return compiledWidgets{}, err
 	}
 	dir := filepath.Join(cache, "nsgo", "widgets", hex.EncodeToString(sum.Sum(nil)[:16]))
-	out := compiledWidgets{exe: filepath.Join(dir, widgetsExec), lib: filepath.Join(dir, widgetKit)}
-	out.exeIntents = filepath.Join(dir, "extension", appIntentsMetadata)
-	out.libIntents = filepath.Join(dir, "app", appIntentsMetadata)
+	out := compiledWidgets{lib: filepath.Join(dir, widgetKit), libIntents: filepath.Join(dir, "app", appIntentsMetadata)}
+	if extension {
+		out.exe = filepath.Join(dir, widgetsExec)
+		out.exeIntents = filepath.Join(dir, "extension", appIntentsMetadata)
+	}
+	if t.module {
+		out.swiftInterface = filepath.Join(dir, widgetKit+".swiftinterface")
+	}
 	if _, err := os.Stat(out.lib); err == nil {
 		return out, nil
 	}
@@ -511,7 +594,9 @@ func compileWidgets(ctx context.Context, p *project, t widgetTarget) (compiledWi
 		return compiledWidgets{}, err
 	}
 	installName := "@rpath/" + widgetKitDylib
-	if t.ios {
+	if t.catalyst {
+		installName = "@rpath/" + widgetKit + ".framework/Versions/A/" + widgetKit
+	} else if t.ios {
 		installName = "@rpath/" + widgetKit + ".framework/" + widgetKit
 	}
 	if err := os.Mkdir(filepath.Join(tmp, "out"), 0o755); err != nil {
@@ -527,7 +612,12 @@ func compileWidgets(ctx context.Context, p *project, t widgetTarget) (compiledWi
 		if module == "NSGoWidgets" {
 			args = append(args, "-application-extension")
 		}
-		if t.ios {
+		if t.catalyst {
+			support := filepath.Join(sdk, "System/iOSSupport")
+			args = append(args, "-F", filepath.Join(support, "System/Library/Frameworks"),
+				"-L", filepath.Join(support, "usr/lib"))
+		}
+		if t.ios && !t.catalyst {
 			// ActivityKit and App Intents are younger than the extension's
 			// iOS 15; App Intents reads the intents' constant values.
 			args = append(args, "-Xlinker", "-weak_framework", "-Xlinker", "ActivityKit")
@@ -542,10 +632,16 @@ func compileWidgets(ctx context.Context, p *project, t widgetTarget) (compiledWi
 	}
 	// App extensions start in NSExtensionMain, as Xcode links them, which
 	// runs the WidgetBundle of @main.
-	if err := swiftc(widgetsExec, "NSGoWidgets", extFiles, "-Xlinker", "-e", "-Xlinker", "_NSExtensionMain", "-Xlinker", "-dead_strip"); err != nil {
-		return compiledWidgets{}, err
+	if extension {
+		if err := swiftc(widgetsExec, "NSGoWidgets", extFiles, "-Xlinker", "-e", "-Xlinker", "_NSExtensionMain", "-Xlinker", "-dead_strip"); err != nil {
+			return compiledWidgets{}, err
+		}
 	}
 	libArgs := []string{"-emit-library", "-Xlinker", "-install_name", "-Xlinker", installName, "-DNSGO_APP"}
+	if t.module {
+		libArgs = append(libArgs, "-enable-library-evolution", "-emit-module", "-emit-module-path", filepath.Join(tmp, widgetKit+".swiftmodule"),
+			"-emit-module-interface-path", filepath.Join(tmp, "out", widgetKit+".swiftinterface"))
+	}
 	if err := swiftc(widgetKit, widgetKit, libFiles, libArgs...); err != nil {
 		return compiledWidgets{}, err
 	}
@@ -553,6 +649,9 @@ func compileWidgets(ctx context.Context, p *project, t widgetTarget) (compiledWi
 		module, sub string
 		files       []string
 	}{{"NSGoWidgets", "extension", extFiles}, {widgetKit, "app", libFiles}} {
+		if m.files == nil {
+			continue
+		}
 		if err := extractIntents(ctx, t, sdk, tmp, m.module, m.files, filepath.Join(tmp, "out", m.sub)); err != nil {
 			return compiledWidgets{}, err
 		}
@@ -619,10 +718,13 @@ func extractIntents(ctx context.Context, t widgetTarget, sdk, tmp, module string
 		return err
 	}
 	platform, suffix := "macOS", "-apple-macos"
-	if t.ios {
+	if t.ios && !t.catalyst {
 		platform, suffix = "iOS", "-apple-ios"
 	}
-	_, deployment, _ := strings.Cut(strings.TrimSuffix(t.triple, "-simulator"), suffix)
+	deployment := macOSRuntimeMinimum
+	if !t.catalyst {
+		_, deployment, _ = strings.Cut(strings.TrimSuffix(t.triple, "-simulator"), suffix)
+	}
 	err = run(ctx, "xcrun", "appintentsmetadataprocessor",
 		"--toolchain-dir", filepath.Dir(filepath.Dir(filepath.Dir(swiftc))),
 		"--module-name", module, "--sdk-root", sdk, "--xcode-version", build,
@@ -753,32 +855,28 @@ func signMacWidgets(ctx context.Context, p *project, appex, identity string) err
 // into an iOS bundle, with their App Intents metadata. For the simulator
 // it signs them ad hoc, the extension with the app group, which the
 // simulator grants from the entitlements of ad hoc signatures; device
-// builds sign them with the app (signIOSWidgets).
+// builds sign them with the app (signIOSWidgets). An app with intents alone gets the framework alone.
 func addIOSWidgets(ctx context.Context, p *project, app string, simulator bool) error {
-	if !p.iosExtension() {
+	if !p.iosExtension() && len(p.Intents) == 0 {
 		return nil
 	}
 	w, err := compileWidgets(ctx, p, iosWidgetTarget(simulator))
 	if err != nil {
 		return err
 	}
-	exe, lib := w.exe, w.lib
-	for _, m := range []struct{ from, to string }{{w.exeIntents, iosWidgetsAppex(app)}, {w.libIntents, app}} {
-		if m.from == "" {
-			continue
-		}
-		if err := copyDir(m.from, filepath.Join(m.to, appIntentsMetadata)); err != nil {
+	if err := addIOSWidgetKit(ctx, p, w, app, simulator); err != nil || !p.iosExtension() {
+		return err
+	}
+	appex := iosWidgetsAppex(app)
+	if w.exeIntents != "" {
+		if err := copyDir(w.exeIntents, filepath.Join(appex, appIntentsMetadata)); err != nil {
 			return err
 		}
 	}
-	platform, sdk := "iPhoneOS", "iphoneos"
-	if simulator {
-		platform, sdk = "iPhoneSimulator", "iphonesimulator"
-	}
-	appex := iosWidgetsAppex(app)
-	if err := copyLibrary(exe, filepath.Join(appex, widgetsExec)); err != nil {
+	if err := copyLibrary(w.exe, filepath.Join(appex, widgetsExec)); err != nil {
 		return err
 	}
+	platform, sdk := iosBundlePlatform(simulator)
 	platformInfo := map[string]any{
 		widgetGroupKey:               p.appGroup(),
 		"CFBundleSupportedPlatforms": []any{platform},
@@ -805,14 +903,38 @@ func addIOSWidgets(ctx context.Context, p *project, app string, simulator bool) 
 	if err := p.writePrivacyManifest(appex); err != nil {
 		return err
 	}
-	if err := p.writeWidgetLocalizations(appex); err != nil {
+	if err := p.writeWidgetLocalizations(appex); err != nil || !simulator {
 		return err
 	}
+	ents, err := writeEntitlements(p.groupEntitlements())
+	if err != nil {
+		return err
+	}
+	defer os.Remove(ents)
+	return run(ctx, "codesign", "--force", "--sign", "-", "--entitlements", ents, appex)
+}
+
+// iosBundlePlatform is the platform and the SDK an iOS bundle's Info.plist names.
+func iosBundlePlatform(simulator bool) (platform, sdk string) {
+	if simulator {
+		return "iPhoneSimulator", "iphonesimulator"
+	}
+	return "iPhoneOS", "iphoneos"
+}
+
+// addIOSWidgetKit puts the framework of Swift into an iOS bundle, and the metadata of its intents, which run in the app.
+func addIOSWidgetKit(ctx context.Context, p *project, w compiledWidgets, app string, simulator bool) error {
+	if w.libIntents != "" {
+		if err := copyDir(w.libIntents, filepath.Join(app, appIntentsMetadata)); err != nil {
+			return err
+		}
+	}
+	platform, sdk := iosBundlePlatform(simulator)
 	fw := filepath.Join(app, "Frameworks", widgetKit+".framework")
-	if err := copyLibrary(lib, filepath.Join(fw, widgetKit)); err != nil {
+	if err := copyLibrary(w.lib, filepath.Join(fw, widgetKit)); err != nil {
 		return err
 	}
-	err = os.WriteFile(filepath.Join(fw, "Info.plist"), encodePlist(map[string]any{
+	err := os.WriteFile(filepath.Join(fw, "Info.plist"), encodePlist(map[string]any{
 		"CFBundleIdentifier":            p.ID + ".widgetkit",
 		"CFBundleExecutable":            widgetKit,
 		"CFBundleName":                  widgetKit,
@@ -827,15 +949,7 @@ func addIOSWidgets(ctx context.Context, p *project, app string, simulator bool) 
 	if err != nil || !simulator {
 		return err
 	}
-	if err := run(ctx, "codesign", "--force", "--sign", "-", fw); err != nil {
-		return err
-	}
-	ents, err := writeEntitlements(p.groupEntitlements())
-	if err != nil {
-		return err
-	}
-	defer os.Remove(ents)
-	return run(ctx, "codesign", "--force", "--sign", "-", "--entitlements", ents, appex)
+	return run(ctx, "codesign", "--force", "--sign", "-", fw)
 }
 
 // iosWidgetsAppex is the widget extension of an iOS bundle.

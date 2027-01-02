@@ -31,12 +31,14 @@ func Write(w io.Writer, template []byte, m Manifest, files []File, key *Key) err
 		all = append(all, adaptive...)
 	}
 	all = append(all, launchFiles(m)...)
-	for _, resource := range append(m.xmlResources(), m.layoutResources()...) {
+	xmlFiles := m.xmlResources()
+	for i, resource := range append(xmlFiles, m.layoutResources()...) {
 		data, err := encodeXML(resource.node(), m.Icon != nil)
 		if err != nil {
 			return err
 		}
-		all = append(all, File{Name: resource.file, Data: data, Stored: true})
+		// Layouts are compressed: a widget's timers have one for each font.
+		all = append(all, File{Name: resource.file, Data: data, Stored: i < len(xmlFiles)})
 	}
 	all = append(all, File{Name: "resources.arsc", Data: resources(m), Stored: true})
 	zip, err := archive(all)

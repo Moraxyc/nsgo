@@ -1,0 +1,83 @@
+name: Apple
+
+# Vets Apple's targets and runs the macOS backend's tests. A pull request that touches Apple's own code (changes.yml's apple_own) needs them before it merges: for each push once auto-merge is on, which starts them, and never before. What shared code breaks for Apple is found after it merged: renew-caches.yml starts this workflow on main at most every three hours, and a failure there opens an issue labelled ci, which the next run that passes closes.
+#
+# A minute of a Mac costs what twenty of a 2 vCPU Linux machine do. Run for every push beside test.yml, these two jobs were over half of what all the organization's repositories used of Blacksmith's machines on 2027-01-01, most of it for commits a later push replaced, and run once for every pull request they would still have been a quarter. Of that day's 214 commits 60 touched Apple's own code. check.yml vets macOS on Linux for every pull request, so shared code that does not compile for it still never merges.
+#
+# The required checks are the called workflow's jobs, "Apple / apple" and "Apple / apple-native". GitHub counts a skipped check as passed, but a called workflow that is skipped reports none of its jobs, so until auto-merge is on they stay expected, which blocks the merge without failing anything. For a change that touches none of Apple's own code the workflow is called at once and its jobs skip, which passes.
+#
+# It is a workflow of its own because turning auto-merge on starts it: in test.yml that event would either run every other job again or skip them, and the skipped checks would replace the real results.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, auto_merge_enabled]
+  merge_group:
+    types: [checks_requested]
+  workflow_dispatch:
+
+# As test.yml's.
+concurrency:
+  group: apple-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref_name }}${{ github.event.pull_request.draft && github.event.action != 'converted_to_draft' && '-draft' || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    name: Changes
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    uses: ./.github/workflows/changes.yml
+
+  apple:
+    name: Apple
+    needs: changes
+    # A failed changes job counts as a change to Apple's own code.
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'pull_request' || github.event.action == 'auto_merge_enabled' || github.event.pull_request.auto_merge || needs.changes.outputs.apple_own == 'false') }}
+    uses: ./.github/workflows/apple-tests.yml
+    with:
+      run: ${{ needs.changes.outputs.apple_own != 'false' }}
+      # On main as well nothing else vets iOS, tvOS and watchOS.
+      all-jobs: ${{ github.event_name == 'workflow_dispatch' }}
+      # renew-caches.yml starts main's runs, which took 22 minutes there rather than 16 (2027-01-02). A run by hand on a branch has someone waiting for it.
+      free-runner: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+
+  report:
+    name: Report
+    needs: apple
+    if: ${{ always() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      issues: write
+    steps:
+      - name: Open, update or close the tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RESULT: ${{ needs.apple.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          title="Apple tests fail on main"
+          issue=$(gh issue list --state open --label ci --search "\"$title\" in:title" --json number,title --jq "[.[] | select(.title == \"$title\") | .number][0] // empty")
+          case "$RESULT" in
+            success)
+              if [ -n "$issue" ]; then
+                gh issue close "$issue" --comment "Passes again on $GITHUB_SHA: $RUN_URL"
+              fi ;;
+            failure)
+              passed=$(gh run list --workflow apple.yml --branch main --event workflow_dispatch --status success --limit 1 --json headSha --jq '.[0].headSha // empty')
+              failed=$(gh run view "$GITHUB_RUN_ID" --json jobs --jq '.jobs[] | select(.conclusion == "failure") | "- " + .name')
+              body="Apple's tests failed on $GITHUB_SHA: $RUN_URL"$'\n\n'"Failed jobs:"$'\n'"$failed"
+              if [ -n "$passed" ]; then
+                body+=$'\n\n'"They last passed on $passed: https://github.com/$GH_REPO/compare/$passed...$GITHUB_SHA"
+              fi
+              if [ -n "$issue" ]; then
+                gh issue comment "$issue" --body "$body"
+              else
+                gh issue create --title "$title" --label "ci,macOS" --body "$body"
+              fi ;;
+            *)
+              echo "The tests were $RESULT; nothing to report." ;;
+          esac

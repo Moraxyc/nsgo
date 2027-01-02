@@ -111,4 +111,4 @@ core.HStack(row,
 
 ## 커서
 
-누를 수 있는 요소의 포인터는 바꾸지 말고 플랫폼의 화살표로 두세요. `Style.Cursor`는 `core.CursorText`나 `core.CursorColResize`처럼 화살표로 표현할 수 없는 것을 위한 것입니다. `Style.CursorImage`는 데스크톱과 웹에서 사용자 지정 이미지를 씁니다.
+누를 수 있는 요소의 포인터는 바꾸지 말고 플랫폼의 화살표로 두세요. `Style.Cursor`는 `core.CursorText`나 `core.CursorColResize`처럼 화살표로 표현할 수 없는 것을 위한 것입니다. `Style.CursorImage`는 데스크톱과 웹에서 사용자 지정 이미지를 쓰며, 고밀도 디스플레이에는 `Image2x`와 `Image3x`를 지정합니다. 애니메이션 PNG, GIF, WebP는 앱이 활성 상태이고 포인터가 그 뷰 위에 있는 동안 재생됩니다.

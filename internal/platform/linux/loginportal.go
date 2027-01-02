@@ -23,6 +23,8 @@ type portalLoginCommand struct {
 // portalLogin serializes requests from all surfaces. The Background portal has
 // no read-only autostart query: known is only this run's last confirmed reply,
 // never a persisted preference or a guess from background-consent permissions.
+// A Flatpak allowed to see the host's autostart folder reads the portal's entry
+// there instead (flatpakLoginEntry), which later runs and outside changes keep.
 type portalLogin struct {
 	root           *window
 	commands       []portalLoginCommand
@@ -72,6 +74,16 @@ func (w *window) launchAtLoginItem(it *driver.MountItem) {
 	root.login.next()
 }
 
+// entry reads the app's autostart entry on the host, visible false where the
+// sandbox does not show it.
+func (c *portalLogin) entry() (enabled, visible bool) {
+	path := flatpakLoginEntry(currentLinuxSandbox(c.root.opts.ID).flatpak, os.Getenv("HOST_XDG_CONFIG_HOME"), os.Getenv("HOME"))
+	if path == "" {
+		return false, false
+	}
+	return readLoginEntry(path)
+}
+
 func (c *portalLogin) next() {
 	if c.busy || c.closed.Load() {
 		return
@@ -80,7 +92,11 @@ func (c *portalLogin) next() {
 		r := c.commands[0]
 		c.commands = c.commands[1:]
 		if !r.owner.closing.Load() && r.owner.engine != nil {
-			r.owner.engine.Dispatch(driver.Event{Kind: driver.EventLaunchAtLogin, Count: r.id, Finished: c.known && c.enabled})
+			enabled, visible := c.entry()
+			if !visible {
+				enabled = c.known && c.enabled
+			}
+			r.owner.engine.Dispatch(driver.Event{Kind: driver.EventLaunchAtLogin, Count: r.id, Finished: enabled})
 		}
 	}
 	if len(c.commands) == 0 {

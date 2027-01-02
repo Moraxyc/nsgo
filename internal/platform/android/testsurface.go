@@ -134,6 +134,46 @@ func (t *testSurface) Swipe(path []driver.Point, step driver.Points) error {
 	return t.do(op)
 }
 
+// Finger implements testhost.FingerSurface with one MotionEvent of all the fingers down.
+func (t *testSurface) Finger(phase driver.GesturePhase, index int, fingers []testhost.Finger, after time.Duration) error {
+	const down, up, move, cancel, pointerDown, pointerUp = 0, 1, 2, 3, 5, 6 // MotionEvent's actions
+	op := map[string]any{"op": "motion", "pointers": fingers, "after": after.Milliseconds()}
+	switch phase {
+	case driver.GestureBegan:
+		op["action"], op["index"] = pointerDown, index
+		if len(fingers) == 1 {
+			op["action"] = down
+			delete(op, "after") // a touch begins now
+		}
+	case driver.GestureChanged:
+		op["action"] = move
+	case driver.GestureEnded:
+		op["action"], op["index"] = pointerUp, index
+		if len(fingers) == 1 {
+			op["action"] = up
+		}
+	default:
+		op["action"] = cancel
+	}
+	return t.do(op)
+}
+
+// ChooseEditAction implements testhost.EditMenuSurface on the floating ActionMode's menu.
+func (t *testSurface) ChooseEditAction(action driver.EditAction, clip driver.PasteEvent) error {
+	names := map[driver.EditAction]string{driver.EditCut: "cut", driver.EditCopy: "copy", driver.EditPaste: "paste", driver.EditSelectAll: "selectAll"}
+	op := map[string]any{"op": "edit-menu-choose", "item": names[action]}
+	if action == driver.EditPaste {
+		if len(clip.Files) > 0 || len(clip.URIs) > 0 {
+			return errors.New("the test puts only text on the system's clipboard")
+		}
+		op["clip"] = clip.Text
+		if clip.HTML != "" {
+			op["html"] = clip.HTML
+		}
+	}
+	return t.do(op)
+}
+
 func (t *testSurface) Pinch(at driver.Point, scales []float32) error {
 	return t.do(map[string]any{"op": "pinch", "x": at.X, "y": at.Y, "scales": scales})
 }
@@ -317,5 +357,5 @@ func (t *testSurface) ReceiveShare(items []driver.SharedItem) {
 // ChooseDockMenu implements testhost.Surface: Android has no app icon menu.
 func (t *testSurface) ChooseDockMenu(uint32) error { return testhost.ErrNoMenu }
 
-// ChoosePopup implements testhost.Surface: the core shows no native context menus here.
+// ChoosePopup implements testhost.Surface: Android shows its popup menu (ItemPopupMenu) in a window of its own, whose items this surface cannot choose.
 func (t *testSurface) ChoosePopup(uint32) error { return testhost.ErrNoMenu }

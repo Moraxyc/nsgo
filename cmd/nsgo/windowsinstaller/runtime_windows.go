@@ -30,7 +30,7 @@ func lockInstallation(id string) (func(), error) {
 	return func() { kernel32.NewProc("ReleaseMutex").Call(handle); syscall.CloseHandle(syscall.Handle(handle)) }, nil
 }
 
-// Run is the standalone program's entry point. Installation never elevates and changes only HKCU, its selected file list and the user's app shortcuts/PATH.
+// Run is the standalone program's entry point. Installation runs as the user and changes only HKCU, its selected file list and the user's app shortcuts/PATH. Only a folder the user chose and may not write to needs an administrator, for grantDirectory alone.
 func Run(m Manifest) int {
 	o, err := arguments(os.Args[1:], rawCommandLine())
 	if err == nil {
@@ -42,6 +42,9 @@ func Run(m Manifest) int {
 			showFailure(m.Name, err)
 		}
 		return 1
+	}
+	if o.grantFolder != "" && !m.Uninstall {
+		return runGrant(m, o.grantFolder, o.grantUser)
 	}
 	code := 0
 	err = withCOM(func() error {
@@ -58,7 +61,7 @@ func Run(m Manifest) int {
 			return err
 		}
 		if m.Uninstall && o.uninstallFrom == "" {
-			if o.directory != "" || o.relaunch {
+			if o.directory != "" || o.relaunch || o.winget != "" {
 				return errors.New("the uninstaller does not take installation options")
 			}
 			err := temporaryUninstaller(self, filepath.Dir(self), o.silent, o.language)
@@ -116,6 +119,9 @@ func Run(m Manifest) int {
 				if err := removeAppData(os.Getenv("APPDATA"), m); err != nil {
 					return err
 				}
+				if err := removeCacheData(os.Getenv("LOCALAPPDATA"), m); err != nil {
+					return err
+				}
 				if err := shortcuts(m, dir, false, true); err != nil {
 					return err
 				}
@@ -154,18 +160,31 @@ func Run(m Manifest) int {
 			return err
 		}
 		desktop := false
-		if !o.silent {
+		if o.silent {
+			if err := checkWritable(dir); err != nil {
+				return err
+			}
+		} else {
+			chosen := dir
+			confirm := func() (string, bool, error) {
+				var ok bool
+				var err error
+				chosen, desktop, ok, err = confirmInstall(shown, m.Name, chosen, desktop, w)
+				if err != nil || !ok {
+					return "", false, err
+				}
+				chosen, err = installationDirectory(m, chosen)
+				return chosen, true, err
+			}
 			var ok bool
-			dir, desktop, ok, err = confirmInstall(shown, m.Name, dir, w)
+			dir, ok, err = chooseFolder(confirm, checkWritable, func(dir string, reason error) (folderChoice, error) {
+				return showDenied(shown, dir, reason, w)
+			})
 			if err != nil {
 				return err
 			}
 			if !ok {
 				return nil
-			}
-			dir, err = installationDirectory(m, dir)
-			if err != nil {
-				return err
 			}
 		}
 		operation := func(progress func(uint64, uint64)) error {
@@ -211,7 +230,12 @@ func Run(m Manifest) int {
 					owned = dir
 				}
 			}
-			return registerUninstall(m, dir, owned)
+			// An update over winget's installation, by the app or by the user, leaves it winget's.
+			winget := o.winget
+			if winget == "" && sameDirectory(previousLocation, dir) {
+				winget = readString(m.UninstallKey(), wingetPackageValue)
+			}
+			return registerUninstall(m, dir, owned, winget)
 		}
 		if o.silent {
 			err = operation(nil)

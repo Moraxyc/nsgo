@@ -10,7 +10,9 @@ import (
 // Progress is a bar of how far a task is, Value from 0 to 100, or with
 // Indeterminate one under way, a segment sweeping across it. Axis and
 // Inverted are base.Progress's: a vertical bar fills from the bottom, or
-// inverted from the top, and takes its height from Style.
+// inverted from the top, and takes its height from Style. As Adapt.System
+// says, on iOS it is the system's (core.SystemProgress), unless it is vertical,
+// inverted or sets Indeterminate.
 type Progress struct {
 	Value         func() float32
 	Indeterminate func() bool
@@ -25,6 +27,21 @@ type Progress struct {
 
 // Render implements core.Node.
 func (p Progress) Render(cx *core.Scope) core.Node {
+	if p.Indeterminate != nil || p.Axis == base.Vertical || p.Inverted {
+		return p.own(cx)
+	}
+	return systemForm(cx, core.SystemProgressAvailable, p.own, func(*core.Scope) core.Node {
+		return core.SystemProgress{Label: p.Label, LabelFunc: p.LabelFunc, TestID: p.TestID, Style: p.Style, Value: func() float64 {
+			if p.Value == nil {
+				return 0
+			}
+			return float64(p.Value()) / 100
+		}}
+	})
+}
+
+// own is the bar in ui's look.
+func (p Progress) own(cx *core.Scope) core.Node {
 	const height core.Points = 6
 	vertical := p.Axis == base.Vertical
 	thick := core.Style{Height: core.Pt(height)}

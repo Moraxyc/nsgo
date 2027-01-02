@@ -4,6 +4,7 @@ package ios_test
 
 import (
 	"math"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -478,6 +479,79 @@ func TestInputKeyboardAppearance(t *testing.T) {
 		app.WaitFor("id:"+in.id, wait)
 		if got, ok := ios.InputKeyboardAppearanceForTest(in.id); !ok || got != in.want {
 			t.Errorf("%s: keyboardAppearance = %d (mounted %v), want %d", in.id, got, ok, in.want)
+		}
+	}
+}
+
+// TestInputKeptEmptyDoesNotLoseTypedCharacters checks that a controlled input
+// whose Value stays "" reports both OnKeyPress and OnChange for every typed
+// character even while the UI goroutine is busy (#7026), without dropping
+// queued keyboard edits or bringing back cleared text (#6943).
+func TestInputKeptEmptyDoesNotLoseTypedCharacters(t *testing.T) {
+	var (
+		scope *core.Scope
+		got   []string
+	)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		scope = cx
+		return core.Input{
+			TestID:     "in",
+			Value:      func() string { return "" },
+			OnKeyPress: func(k string) { got = append(got, "key "+k) },
+			OnChange:   func(s string) { got = append(got, "text "+s) },
+		}
+	}, nsgotest.Size(390, 844))
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			done := make(chan struct{})
+			scope.Post(func() { time.Sleep(45 * time.Millisecond); close(done) })
+			<-done
+			time.Sleep(5 * time.Millisecond)
+		}
+	}()
+	for i := range 15 {
+		time.Sleep(100 * time.Millisecond)
+		app.Post(func() { got = nil })
+		app.Settle()
+		app.Type("id:in", "hello")
+		time.Sleep(500 * time.Millisecond)
+		app.Settle()
+		var events []string
+		app.Post(func() { events = append([]string(nil), got...) })
+		app.Settle()
+		t.Logf("try %d: %s", i, strings.Join(events, ", "))
+
+		var keys, texts []string
+		pendingKeys := ""
+		for _, ev := range events {
+			if k, ok := strings.CutPrefix(ev, "key "); ok {
+				keys = append(keys, k)
+				pendingKeys += k
+			} else if s, ok := strings.CutPrefix(ev, "text "); ok {
+				texts = append(texts, s)
+				// Match each delivered character against the keys reported before it.
+				for _, r := range s {
+					if idx := strings.IndexRune(pendingKeys, r); idx >= 0 {
+						pendingKeys = pendingKeys[:idx] + pendingKeys[idx+len(string(r)):]
+					}
+				}
+			}
+		}
+		if gotKeys := strings.ToLower(strings.Join(keys, "")); gotKeys != "hello" {
+			t.Errorf("try %d: OnKeyPress got %q (%v), want %q", i, gotKeys, events, "hello")
+		}
+		if pendingKeys != "" {
+			t.Errorf("try %d: keys %q had no matching following OnChange (%v)", i, pendingKeys, events)
+		}
+		if gotText := strings.ToLower(strings.Join(texts, "")); gotText != "hello" {
+			t.Errorf("try %d: OnChange concatenated %q (%v), want %q", i, gotText, events, "hello")
 		}
 	}
 }

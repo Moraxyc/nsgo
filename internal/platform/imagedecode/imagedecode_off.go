@@ -114,6 +114,7 @@ func BuildGPUTextureUploadOps(driver.GPUID, driver.GPUTextureSourceDesc, GPUText
 }
 func FitPremultiplied([]byte, int, int, int, int) []byte { return nil }
 func TintPremultiplied([]byte, Layout, driver.Color)     {}
+func Upright(data []byte) []byte                         { return data }
 func EncodePNG([]byte, int, int, Layout) ([]byte, error) { return nil, ErrFormat }
 func NotificationRGBA(driver.ImageSource, func(driver.ImageSource) ([]byte, error), int) (int, int, []byte) {
 	return 0, 0, nil

@@ -1,0 +1,51 @@
+name: Renew caches
+
+# Starts cache.yml, and the two vets of check.yml that save caches of their own, when a push to main finds their last run over three hours old, so that the caches follow main's code. It starts apple.yml in the same way, which tests on a Mac what pull requests merged without.
+#
+# A schedule cannot: GitHub drops most of this repository's scheduled runs. In December 2026 one set for every half hour ran three to five times a day, and one set for every three hours never ran. Nor can each push renew the caches: main takes over a hundred a day, and Blacksmith keeps 25 GB for the repository, which two generations of them pass.
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - '**.go'
+      - go.mod
+      - go.sum
+
+concurrency:
+  group: renew-caches
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  renew:
+    name: Start what is due
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions:
+      # Listing and starting runs.
+      actions: write
+    steps:
+      - name: Start each workflow whose last run is over three hours old
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # A failed run counts too: the next push would fail the same way.
+          renew() {
+            local workflow=$1 last
+            shift
+            last=$(gh run list --workflow "$workflow" --branch main --limit 50 --json event,createdAt \
+              --jq '[.[] | select(.event == "workflow_dispatch" or .event == "push") | .createdAt][0] // "1970-01-01T00:00:00Z"')
+            if [ $(($(date +%s) - $(date -d "$last" +%s))) -lt $((3 * 60 * 60)) ]; then
+              echo "$workflow last ran at $last."
+              return
+            fi
+            gh workflow run "$workflow" --ref main "$@"
+          }
+          renew cache.yml
+          renew check.yml -f caches=true
+          renew apple.yml

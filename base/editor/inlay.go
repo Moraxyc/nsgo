@@ -269,6 +269,7 @@ func (e *ed) ownsEnd(row int) bool {
 // inlayBox is an inlay drawn in its columns on a row.
 type inlayBox struct {
 	deco      *Decoration
+	gen       uint64
 	row, line int
 	x, w      float32
 }
@@ -321,7 +322,7 @@ func (e *ed) inlayList() []inlayBox {
 					col += cCols
 					passedComp = true
 				}
-				out = append(out, inlayBox{deco: x.deco, row: row, line: d.line, x: pad + float32(col-base)*cw, w: w})
+				out = append(out, inlayBox{deco: x.deco, gen: e.marksGen, row: row, line: d.line, x: pad + float32(col-base)*cw, w: w})
 				col += x.cols
 				continue
 			}
@@ -334,7 +335,7 @@ func (e *ed) inlayList() []inlayBox {
 				curX = e.compOffsetX(row, d, l, shapes, in, rc, utf16Len(rc.text))
 				passedComp = true
 			}
-			out = append(out, inlayBox{deco: x.deco, row: row, line: d.line, x: curX, w: w})
+			out = append(out, inlayBox{deco: x.deco, gen: e.marksGen, row: row, line: d.line, x: curX, w: w})
 			curX += w
 		}
 	}
@@ -371,7 +372,8 @@ func (e *ed) inlayLayer() core.Node {
 					core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter})
 			},
 			Children: []core.Node{core.Text{
-				MaxLines: 1,
+				ImportantForAccessibility: core.ImportantNo,
+				MaxLines:                  1,
 				ContentFunc: func() string {
 					b, _ := item(i())
 					if b.deco == nil {

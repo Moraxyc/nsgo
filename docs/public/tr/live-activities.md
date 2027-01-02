@@ -13,6 +13,7 @@ Bir Live Activity, teslimat veya zamanlayıcı gibi süren bir şeyi izler: iPho
 live_activities:
   enabled: true
   # frequent_updates: true   # iOS: more updates than the system's budget, as the user allows
+  # push: false              # iOS: only the app updates its activities, no server does, so nsgo sign leaves the push capability out
 ```
 
 ## Başlatmak, güncellemek ve bitirmek
@@ -38,7 +39,7 @@ a.End(nil, widget.DismissAt(time.Now().Add(2*time.Hour)))
 
 ## Ne gösterir
 
-İki platform da başlık, gövde, durum veya zamanlayıcı, ilerleme, en fazla üç eylem ve bir renk tonu gösterir. iOS'ta `widget` görünümleri Kilit Ekranının ve Dynamic Island'ın bölümlerinin yerini alabilir:
+İki platform da başlık, gövde, durum veya zamanlayıcı, ilerleme, en fazla üç eylem ve bir renk tonu gösterir. Android, `Symbol` yerine uygulamanın simgesini gösterir; eylemlerde simge yoktur. iOS'ta `widget` görünümleri Kilit Ekranının ve Dynamic Island'ın bölümlerinin yerini alabilir:
 
 ```go
 widget.ActivityContent{

@@ -293,6 +293,70 @@ func TestCommandDialogFitsTheFieldUntilASearch(t *testing.T) {
 	}
 }
 
+// TestCommandDialogStyleFuncFollowsTheAppearance turns the screen dark and changes the width while a palette is open, in the desktop and the touch form.
+func TestCommandDialogStyleFuncFollowsTheAppearance(t *testing.T) {
+	light, dark := core.RGB(0xf0f0f0), core.RGB(0x101010)
+	for name, compact := range map[string]CompactMode{"desktop": CompactOff, "touch": CompactOn} {
+		t.Run(name, func(t *testing.T) {
+			each(t, func(t *testing.T, e core.Environment) {
+				var scope *core.Scope
+				var width *core.Signal[core.Points]
+				ran := ""
+				app, _ := start(t, e, func(cx *core.Scope) core.Node {
+					scope = cx
+					cx.SetAppearance(core.AppearanceLight)
+					SetAdapt(cx, Adapt{Compact: compact})
+					width = core.NewSignal(cx, core.Points(0))
+					return CommandDialog{Open: func() bool { return true }, TestID: "palette", Style: core.Style{BorderWidth: 3, Background: core.RGB(0xff0000)}, StyleFunc: func() core.Style {
+						s := core.Style{Background: light}
+						if cx.Dark() {
+							s.Background = dark
+						}
+						if w := width.Get(); w > 0 {
+							s.Width = core.Pt(w)
+						}
+						return s
+					}, Command: Command{OnSelect: func(id string) { ran = id }, Items: func() []base.CommandItem {
+						return []base.CommandItem{{ID: "a", Label: "Alpha"}, {ID: "g", Label: "Gamma"}}
+					}}}
+				})
+				app.Settle()
+				app.Type("role:textbox", "a")
+				app.Key("down")
+				before := app.Find("palette")
+				if before.Style.Background != light || before.Style.BorderWidth != 3 {
+					t.Fatalf("the surface has background %v and border %v", before.Style.Background, before.Style.BorderWidth)
+				}
+				// The default width of the desktop form gives way to one of StyleFunc.
+				if compact == CompactOff && e.Idiom == core.IdiomDesktop && before.Frame.Size.Width != 640 {
+					t.Errorf("the palette is %v wide, want 640", before.Frame.Size.Width)
+				}
+
+				app.Post(func() {
+					scope.SetAppearance(core.AppearanceDark)
+					width.Set(300)
+				})
+				app.Settle()
+				after := app.Find("palette")
+				if after.Style.Background != dark || after.Style.BorderWidth != 3 {
+					t.Errorf("in the dark the surface has background %v and border %v", after.Style.Background, after.Style.BorderWidth)
+				}
+				if got := after.Frame.Size.Width; got != 300 {
+					t.Errorf("the palette is %v wide, want 300", got)
+				}
+				if field := app.Find("role:textbox"); field.Text != "a" || !field.Focused {
+					t.Errorf("the field has %q, focused %v", field.Text, field.Focused)
+				}
+				app.Key("enter")
+				app.Settle()
+				if ran != "g" {
+					t.Errorf("Return ran %q, not the highlighted item", ran)
+				}
+			})
+		})
+	}
+}
+
 func TestCommandDialogTextFuncsUpdateWhileOpen(t *testing.T) {
 	each(t, func(t *testing.T, e core.Environment) {
 		var open, filesOnly, loading, blank *core.Signal[bool]

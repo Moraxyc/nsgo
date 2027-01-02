@@ -67,6 +67,7 @@ final class CompressedCanvasBlitter {
     private static int uFlags;
     private static boolean initTried;
     private static boolean initFailed;
+    private static boolean starved;
 
     /** Clears cached GL handles when ShaderNode recreates its shared EGL context (GL thread only). */
     static void resetGL() {
@@ -78,6 +79,7 @@ final class CompressedCanvasBlitter {
         uFlags = 0;
         initTried = false;
         initFailed = false;
+        starved = false;
     }
 
     private static final String VERT_SRC = "#version 300 es\n"
@@ -173,7 +175,7 @@ final class CompressedCanvasBlitter {
                 ByteBuffer buf = ByteBuffer.allocateDirect(blockLen);
                 buf.put(data, HEADER_SIZE, blockLen);
                 buf.position(0);
-                GLES30.glGetError(); // clear any prior error
+                ShaderNode.glRanOutOfMemory(); // clear any prior error
                 GLES30.glCompressedTexImage2D(GLES30.GL_TEXTURE_2D, 0, internalFmt, w, h, 0, blockLen, buf);
                 int err = GLES30.glGetError();
                 GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0);
@@ -204,7 +206,12 @@ final class CompressedCanvasBlitter {
         if (vs == 0 || fs == 0) {
             if (vs != 0) GLES30.glDeleteShader(vs);
             if (fs != 0) GLES30.glDeleteShader(fs);
-            initFailed = true;
+            if (ShaderNode.glRanOutOfMemory()) {
+                logOutOfMemory();
+                initTried = false;
+            } else {
+                initFailed = true;
+            }
             return false;
         }
         program = GLES30.glCreateProgram();
@@ -219,7 +226,12 @@ final class CompressedCanvasBlitter {
             Log.w(TAG, "compressed canvas link: " + GLES30.glGetProgramInfoLog(program));
             GLES30.glDeleteProgram(program);
             program = 0;
-            initFailed = true;
+            if (ShaderNode.glRanOutOfMemory()) {
+                logOutOfMemory();
+                initTried = false;
+            } else {
+                initFailed = true;
+            }
             return false;
         }
         uTexSize = GLES30.glGetUniformLocation(program, "uTexSize");
@@ -236,7 +248,24 @@ final class CompressedCanvasBlitter {
         vbo = ids[0];
         GLES30.glGenFramebuffers(1, ids, 0);
         fbo = ids[0];
+        if (ShaderNode.glRanOutOfMemory()) {
+            logOutOfMemory();
+            if (program != 0) GLES30.glDeleteProgram(program);
+            if (vao != 0) GLES30.glDeleteVertexArrays(1, new int[] {vao}, 0);
+            if (vbo != 0) GLES30.glDeleteBuffers(1, new int[] {vbo}, 0);
+            if (fbo != 0) GLES30.glDeleteFramebuffers(1, new int[] {fbo}, 0);
+            program = vao = vbo = fbo = uTexSize = uFlags = 0;
+            initTried = false;
+            return false;
+        }
         return true;
+    }
+
+    private static void logOutOfMemory() {
+        if (!starved) {
+            starved = true;
+            Log.w(TAG, "compressed canvas blitter: " + ShaderNode.OOM_MESSAGE);
+        }
     }
 
     private static int compile(int type, String src) {
@@ -319,12 +348,14 @@ final class CompressedCanvasBlitter {
         }
     }
 
-    private static Bitmap renderPass(Texture tex, float[] verts, int vertexCount, int bw, int bh, boolean nearest) {
+    static Bitmap renderPass(Texture tex, float[] verts, int vertexCount, int bw, int bh, boolean nearest) {
         AtomicReference<Bitmap> out = new AtomicReference<>();
         CountDownLatch latch = new CountDownLatch(1);
         ShaderNode.glHandler().post(() -> {
             try {
                 if (!ShaderNode.pictureContext() || !ensurePipelineOnGL()) return;
+                // Allocate the framebuffer texture and vertex buffer first, ask OpenGL ES once
+                // before attaching or drawing, and leave the pass out when memory ran out (#5506).
                 int[] colorTex = new int[1];
                 GLES30.glGenTextures(1, colorTex, 0);
                 GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, colorTex[0]);
@@ -332,6 +363,23 @@ final class CompressedCanvasBlitter {
                         GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null);
                 GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_NEAREST);
                 GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_NEAREST);
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0);
+
+                ByteBuffer vbuf = ByteBuffer.allocateDirect(vertexCount * 8 * 4).order(ByteOrder.nativeOrder());
+                FloatBuffer fb = vbuf.asFloatBuffer();
+                fb.put(verts, 0, vertexCount * 8);
+                vbuf.position(0);
+
+                GLES30.glBindVertexArray(vao);
+                GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vbo);
+                GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, vertexCount * 8 * 4, vbuf, GLES30.GL_STREAM_DRAW);
+                if (ShaderNode.glRanOutOfMemory()) {
+                    logOutOfMemory();
+                    GLES30.glBindVertexArray(0);
+                    GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0);
+                    GLES30.glDeleteTextures(1, colorTex, 0);
+                    return;
+                }
 
                 GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo);
                 GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
@@ -357,14 +405,6 @@ final class CompressedCanvasBlitter {
                     GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, filter);
                     GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, filter);
 
-                    ByteBuffer vbuf = ByteBuffer.allocateDirect(vertexCount * 8 * 4).order(ByteOrder.nativeOrder());
-                    FloatBuffer fb = vbuf.asFloatBuffer();
-                    fb.put(verts, 0, vertexCount * 8);
-                    vbuf.position(0);
-
-                    GLES30.glBindVertexArray(vao);
-                    GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vbo);
-                    GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, vertexCount * 8 * 4, vbuf, GLES30.GL_STREAM_DRAW);
                     int stride = 8 * 4;
                     GLES30.glEnableVertexAttribArray(0);
                     GLES30.glVertexAttribPointer(0, 2, GLES30.GL_FLOAT, false, stride, 0);
@@ -384,10 +424,19 @@ final class CompressedCanvasBlitter {
                     ByteBuffer pixels = ByteBuffer.allocateDirect(bw * bh * 4);
                     GLES30.glPixelStorei(GLES30.GL_PACK_ALIGNMENT, 1);
                     GLES30.glReadPixels(0, 0, bw, bh, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, pixels);
-                    pixels.position(0);
-                    Bitmap bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
-                    bmp.copyPixelsFromBuffer(pixels);
-                    out.set(bmp);
+                    // A driver may take memory only as it draws.
+                    if (ShaderNode.glRanOutOfMemory()) {
+                        logOutOfMemory();
+                    } else {
+                        starved = false;
+                        pixels.position(0);
+                        Bitmap bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
+                        bmp.copyPixelsFromBuffer(pixels);
+                        out.set(bmp);
+                    }
+                } else {
+                    GLES30.glBindVertexArray(0);
+                    GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0);
                 }
                 GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
                         GLES30.GL_TEXTURE_2D, 0, 0);
@@ -408,20 +457,20 @@ final class CompressedCanvasBlitter {
 
     /** Draws a single DrawImage / DrawImageFrom op from a compressed texture. */
     static void drawImage(Canvas canvas, float scaleX, float scaleY, float viewW, float viewH,
-            Matrix ctm, CanvasNode.Picture p, float x, float y, float w, float h,
+            Matrix ctm, CanvasNode.Picture p, float kx, float ky, float x, float y, float w, float h,
             float sx, float sy, float sw, float sh, float stateAlpha, boolean nearest, boolean tinted, int tint, Paint paint) {
         Texture tex = p.compressed;
         if (w == 0 && h == 0) {
-            w = tex.width / p.scale;
-            h = tex.height / p.scale;
+            w = tex.width / kx;
+            h = tex.height / ky;
         }
         if (sw == 0 && sh == 0) {
             sx = 0; sy = 0;
-            sw = tex.width / p.scale;
-            sh = tex.height / p.scale;
+            sw = tex.width / kx;
+            sh = tex.height / ky;
         }
-        float u0 = sx * p.scale, v0 = sy * p.scale;
-        float u1 = (sx + sw) * p.scale, v1 = (sy + sh) * p.scale;
+        float u0 = sx * kx, v0 = sy * ky;
+        float u1 = (sx + sw) * kx, v1 = (sy + sh) * ky;
         float r = stateAlpha, g = stateAlpha, b = stateAlpha, a = stateAlpha;
         if (tinted) {
             float ta = Color.alpha(tint) / 255f;
@@ -437,7 +486,7 @@ final class CompressedCanvasBlitter {
 
     /** Draws a DrawAtlas op from a compressed texture. */
     static void drawAtlas(Canvas canvas, float scaleX, float scaleY, float viewW, float viewH,
-            Matrix ctm, CanvasNode.Picture p, ByteBuffer sprites, int count,
+            Matrix ctm, CanvasNode.Picture p, float kx, float ky, ByteBuffer sprites, int count,
             float stateAlpha, boolean nearest, Paint paint) {
         Texture tex = p.compressed;
         float[] verts = new float[count * 6 * 8];
@@ -462,8 +511,8 @@ final class CompressedCanvasBlitter {
             float x1 = a * sw + tx, y1 = b * sw + ty;
             float x2 = c * sh + tx, y2 = d * sh + ty;
             float x3 = a * sw + c * sh + tx, y3 = b * sw + d * sh + ty;
-            float u0 = sx * p.scale, v0 = sy * p.scale;
-            float u1 = (sx + sw) * p.scale, v1 = (sy + sh) * p.scale;
+            float u0 = sx * kx, v0 = sy * ky;
+            float u1 = (sx + sw) * kx, v1 = (sy + sh) * ky;
             putQuad(verts, out, x0, y0, x1, y1, x2, y2, x3, y3, u0, v0, u1, v1, cr, cg, cb, ca);
             out += 6 * 8;
         }
@@ -472,7 +521,7 @@ final class CompressedCanvasBlitter {
 
     /** Draws a DrawVertices op from a compressed texture. */
     static void drawVertices(Canvas canvas, float scaleX, float scaleY, float viewW, float viewH,
-            Matrix ctm, CanvasNode.Picture p, ByteBuffer b, int count,
+            Matrix ctm, CanvasNode.Picture p, float kx, float ky, ByteBuffer b, int count,
             float stateAlpha, boolean nearest, Paint paint) {
         Texture tex = p.compressed;
         float[] verts = new float[count * 8];
@@ -480,8 +529,8 @@ final class CompressedCanvasBlitter {
             int off = i * 8;
             verts[off] = b.getFloat();
             verts[off + 1] = b.getFloat();
-            verts[off + 2] = b.getFloat() * p.scale;
-            verts[off + 3] = b.getFloat() * p.scale;
+            verts[off + 2] = b.getFloat() * kx;
+            verts[off + 3] = b.getFloat() * ky;
             int color = b.getInt();
             if (color == 0) {
                 verts[off + 4] = stateAlpha;

@@ -46,6 +46,9 @@ func startUpdater(opts Options) {
 	c := opts.Updates
 	updateConfig, legacyPreferences = c, nil
 	ownUpdates, checkUpdates, updateStaged = c.ReadsManifest(), opts.CheckForUpdates, opts.UpdateStaged
+	driver.PackagedIcon = func() []byte {
+		return bundleIcon(apple.GoString(objc.ID(apple.Class("NSBundle")).Send(sel("mainBundle")).Send(sel("bundlePath"))))
+	}
 	if !ownUpdates {
 		return
 	}

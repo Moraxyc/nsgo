@@ -51,40 +51,29 @@ func (f *signFlags) bind(fs *flag.FlagSet) {
 
 func (f *signFlags) apply(p *project) {
 	f.identity.replace(&p.Sign.Identity)
-	if f.profile.set {
-		p.Sign.Profile = p.resolve(f.profile.value)
-	}
-	if f.watchProfile.set {
-		p.Sign.WatchProfile = p.resolve(f.watchProfile.value)
-	}
-	if f.widgetsProfile.set {
-		p.Sign.WidgetsProfile = p.resolve(f.widgetsProfile.value)
-	}
-	if f.shareProfile.set {
-		p.Sign.ShareProfile = p.resolve(f.shareProfile.value)
-	}
-	if f.clipProfile.set {
-		p.Sign.ClipProfile = p.resolve(f.clipProfile.value)
-	}
-	if f.quickLookProfile.set {
-		p.Sign.QuickLookProfile = p.resolve(f.quickLookProfile.value)
-	}
-	if f.quickLookThumbnailProfile.set {
-		p.Sign.QuickLookThumbnailProfile = p.resolve(f.quickLookThumbnailProfile.value)
-	}
-	if f.keyboardProfile.set {
-		p.Sign.KeyboardProfile = p.resolve(f.keyboardProfile.value)
-	}
-	if f.macOSProfile.set {
-		p.Sign.MacOSProfile = p.resolve(f.macOSProfile.value)
+	for _, path := range []struct {
+		flag  *override[string]
+		value *string
+	}{
+		{f.profile, &p.Sign.Profile},
+		{f.watchProfile, &p.Sign.WatchProfile},
+		{f.widgetsProfile, &p.Sign.WidgetsProfile},
+		{f.shareProfile, &p.Sign.ShareProfile},
+		{f.clipProfile, &p.Sign.ClipProfile},
+		{f.quickLookProfile, &p.Sign.QuickLookProfile},
+		{f.quickLookThumbnailProfile, &p.Sign.QuickLookThumbnailProfile},
+		{f.keyboardProfile, &p.Sign.KeyboardProfile},
+		{f.macOSProfile, &p.Sign.MacOSProfile},
+		{f.keystore, &p.Sign.Keystore},
+		{f.certificate, &p.Sign.Certificate},
+	} {
+		path.flag.replace(path.value)
+		// An empty flag clears nsgo.yaml's value; resolved, it would name the project's directory.
+		if path.flag.set && *path.value != "" {
+			*path.value = p.resolve(*path.value)
+		}
 	}
 	f.installer.replace(&p.Sign.Installer)
-	if f.keystore.set {
-		p.Sign.Keystore = p.resolve(f.keystore.value)
-	}
-	if f.certificate.set {
-		p.Sign.Certificate = p.resolve(f.certificate.value)
-	}
 	f.alias.replace(&p.Sign.KeyAlias)
 	f.notarize.replace(&p.Sign.Notarize)
 	f.signCommand.replace(&p.Sign.SignCommand)
@@ -527,6 +516,9 @@ func signForStore(ctx context.Context, p *project, sys *appleOS, app string) err
 				return fmt.Errorf("sign.profile does not grant %s, which the app shares with its Background Assets downloader", p.appGroup())
 			}
 		}
+		if _, ok := entitlements[pushEntitlement]; p.Apple.Push && !ok {
+			return fmt.Errorf("the provisioning profile does not grant push notifications, which apple.push needs: add the Push Notifications capability to the App ID %s and download the profile again", p.ID)
+		}
 		if _, ok := entitlements["com.apple.developer.associated-appclip-app-identifiers"]; p.AppClip != nil && !ok {
 			return fmt.Errorf("the provisioning profile does not tie %s to its App Clip: add the clip's target to the App ID's App Clip capability", p.ID)
 		}
@@ -610,6 +602,9 @@ func (p *project) claimSignInWithApple(ents, granted map[string]any) error {
 	ents[signInWithAppleEntitlement] = signInWithApple()
 	return nil
 }
+
+// pushEntitlement names the environment of Apple's push service an iOS app gets its tokens for, "development" or "production". A profile that grants it puts it into the signature whether or not apple.push asks, as Live Activities need it too.
+const pushEntitlement = "aps-environment"
 
 // appAttestEntitlement is the Apple App Attest environment entitlement.
 const appAttestEntitlement = "com.apple.developer.devicecheck.appattest-environment"

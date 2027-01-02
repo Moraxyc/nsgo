@@ -3,7 +3,9 @@ package dev.oneo.nsgo;
 import android.graphics.Bitmap;
 import android.graphics.ColorSpace;
 import android.graphics.ImageDecoder;
+import java.io.ByteArrayInputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -11,8 +13,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Decodes and probes images for core.DecodeImage and core.ProbeImage with ImageDecoder, which turns every format
- * upright, off the pipe's thread (EXT_IMAGE_DECODE, IMAGE_DECODE_REPLY).
+ * Decodes and probes images for core.DecodeImage and core.ProbeImage with ImageDecoder, which turns every format but
+ * PNG upright, off the pipe's thread (EXT_IMAGE_DECODE, IMAGE_DECODE_REPLY).
  */
 final class ImageDecode {
     private ImageDecode() {}
@@ -53,14 +55,23 @@ final class ImageDecode {
                 int maxEdge = Math.max(0, in.getInt());
                 long maxPixels = in.getLong();
                 ImageDecoder.Source source;
+                Exif.Source header;
                 if (Protocol.flag(flags, 1)) {
                     byte[] path = new byte[in.getInt()];
                     in.get(path);
-                    source = ImageDecoder.createSource(new File(new String(path, StandardCharsets.UTF_8)));
+                    File file = new File(new String(path, StandardCharsets.UTF_8));
+                    source = ImageDecoder.createSource(file);
+                    header = new Exif.Source(() -> new FileInputStream(file));
                 } else {
                     source = ImageDecoder.createSource(in.slice());
+                    int at = in.position();
+                    header = new Exif.Source(() -> new ByteArrayInputStream(payload, at, payload.length - at));
                 }
-                reporter.report(decode(id, source, Protocol.flag(flags, 0), maxEdge, maxPixels));
+                int left;
+                try (Exif.Source h = header) {
+                    left = Upright.leftByImageDecoder(h, Exif.orientation(h));
+                }
+                reporter.report(decode(id, source, left, Protocol.flag(flags, 0), maxEdge, maxPixels));
             } catch (IOException | RuntimeException | OutOfMemoryError failure) {
                 String message = failure.getMessage();
                 reporter.report(reply(id, message == null || message.isEmpty() ? failure.toString() : message, 0, 0, null));
@@ -68,15 +79,16 @@ final class ImageDecode {
         });
     }
 
-    private static byte[] decode(int id, ImageDecoder.Source source, boolean probe, int maxEdge, long maxPixels)
+    /** left is the orientation the decoder leaves the picture in. */
+    private static byte[] decode(int id, ImageDecoder.Source source, int left, boolean probe, int maxEdge, long maxPixels)
             throws IOException {
         int[] size = new int[2];
         Bitmap bitmap;
         try {
             bitmap = ImageDecoder.decodeBitmap(source, (decoder, info, src) -> {
                 int width = info.getSize().getWidth(), height = info.getSize().getHeight();
-                size[0] = width;
-                size[1] = height;
+                size[0] = Exif.quarter(left) ? height : width;
+                size[1] = Exif.quarter(left) ? width : height;
                 if (maxPixels > 0 && (long) width * height > maxPixels) throw new Stop(TOO_LARGE);
                 if (probe) throw new Stop("");
                 decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
@@ -92,6 +104,7 @@ final class ImageDecode {
         } catch (Stop stop) {
             return reply(id, stop.getMessage(), size[0], size[1], null);
         }
+        bitmap = Upright.turn(bitmap, left);
         try {
             if (bitmap.getConfig() != Bitmap.Config.ARGB_8888) {
                 // Wide-gamut and 10-bit images decode to RGBA_F16 or RGBA_1010102.
@@ -120,7 +133,7 @@ final class ImageDecode {
             out.putInt(0).putInt(0).putInt(0);
         } else {
             out.putInt(pixels.getWidth()).putInt(pixels.getHeight()).putInt(pixels.getRowBytes());
-            pixels.copyPixelsToBuffer(out);
+            PixelFrame.write(pixels, out);
         }
         return out.array();
     }

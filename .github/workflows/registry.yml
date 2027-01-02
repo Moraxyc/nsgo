@@ -12,7 +12,7 @@ on:
       - cmd/nsgo/registry.yaml
 
 concurrency:
-  group: registry-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref_name }}
+  group: registry-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref_name }}${{ github.event.pull_request.draft && github.event.action != 'converted_to_draft' && '-draft' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions: {}
@@ -21,15 +21,17 @@ jobs:
   registry:
     name: Check registry
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
     steps:
       - name: Check out
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1
         with:
           persist-credentials: false
       - name: Set up Go
         uses: ./.github/actions/setup-go
+        with:
+          downloads: 'true'
       - name: Check registry entries
         env:
           NSGO_REGISTRY_ONLINE: '1'

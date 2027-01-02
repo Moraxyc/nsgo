@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -184,7 +185,7 @@ func TestGPUFrameBinaryEncodingRoundTrip(t *testing.T) {
 					BytesPerRow:  16,
 					RowsPerImage: 2,
 				},
-				Data: bytes.Repeat([]byte{0xab}, 40),
+				Data: append(make([]byte, 8), bytes.Repeat([]byte{0xab}, 32)...),
 			},
 			{
 				Kind: driver.GPUOpCreateSampler,
@@ -358,8 +359,8 @@ func TestGPUFrameBinaryEncodingRoundTrip(t *testing.T) {
 	if k, id, dim, tw, th, layers, mips, samples, fmtVal, usage := r.byte(), r.u64(), r.byte(), r.u32(), r.u32(), r.u32(), r.u32(), r.u32(), r.byte(), r.u32(); k != byte(driver.GPUOpCreateTexture) || id != 20 || dim != byte(driver.GPUDim2D) || tw != 128 || th != 64 || layers != 1 || mips != 4 || samples != 1 || fmtVal != byte(driver.GPUFormatRGBA8Unorm) || usage != uint32(driver.GPUTextureSampled|driver.GPUTextureCopyDst|driver.GPUTextureRenderAttachment) {
 		t.Fatalf("op 2 mismatch")
 	}
-	// Op 3: WriteTexture
-	if k, id, mip, layer, ox, oy, off, bpr, rpi, data := r.byte(), r.u64(), r.u32(), r.u32(), r.u32(), r.u32(), r.u64(), r.u32(), r.u32(), r.bytes(); k != byte(driver.GPUOpWriteTexture) || id != 20 || mip != 1 || layer != 0 || ox != 2 || oy != 3 || off != 8 || bpr != 16 || rpi != 2 || len(data) != 40 {
+	// Op 3: WriteTexture, without the bytes before its offset (#7054)
+	if k, id, mip, layer, ox, oy, off, bpr, rpi, data := r.byte(), r.u64(), r.u32(), r.u32(), r.u32(), r.u32(), r.u64(), r.u32(), r.u32(), r.bytes(); k != byte(driver.GPUOpWriteTexture) || id != 20 || mip != 1 || layer != 0 || ox != 2 || oy != 3 || off != 0 || bpr != 16 || rpi != 2 || !bytes.Equal(data, bytes.Repeat([]byte{0xab}, 32)) {
 		t.Fatalf("op 3 mismatch")
 	}
 	// Op 4: CreateSampler
@@ -959,6 +960,8 @@ func TestJavaGPUConstantsMatchDriver(t *testing.T) {
 		"FORMAT_ETC2_RGB8_UNORM": int(driver.GPUFormatETC2RGB8Unorm), "FORMAT_ETC2_RGB8_UNORM_SRGB": int(driver.GPUFormatETC2RGB8UnormSRGB),
 		"FORMAT_ETC2_RGBA8_UNORM": int(driver.GPUFormatETC2RGBA8Unorm), "FORMAT_ETC2_RGBA8_UNORM_SRGB": int(driver.GPUFormatETC2RGBA8UnormSRGB),
 		"FORMAT_ASTC_4X4_UNORM": int(driver.GPUFormatASTC4x4Unorm), "FORMAT_ASTC_4X4_UNORM_SRGB": int(driver.GPUFormatASTC4x4UnormSRGB),
+		"FORMAT_BC4_R_UNORM": int(driver.GPUFormatBC4RUnorm), "FORMAT_BC5_RG_UNORM": int(driver.GPUFormatBC5RGUnorm),
+		"FORMAT_EAC_R11_UNORM": int(driver.GPUFormatEACR11Unorm), "FORMAT_EAC_RG11_UNORM": int(driver.GPUFormatEACRG11Unorm),
 		"FORMAT_BC6H_RGB_UFLOAT": int(driver.GPUFormatBC6HRGBUfloat), "FORMAT_BC6H_RGB_FLOAT": int(driver.GPUFormatBC6HRGBFloat),
 		"DIM_2D": int(driver.GPUDim2D), "DIM_CUBE": int(driver.GPUDimCube), "DIM_2D_ARRAY": int(driver.GPUDim2DArray), "DIM_3D": int(driver.GPUDim3D),
 		"BUF_VERTEX": int(driver.GPUBufferVertex), "BUF_INDEX": int(driver.GPUBufferIndex),
@@ -1026,6 +1029,33 @@ func TestJavaGPUConstantsMatchDriver(t *testing.T) {
 		got, ok := values[name]
 		if !ok || got != expected {
 			t.Errorf("GpuView.java %s = %d (found %v), driver = %d", name, got, ok, expected)
+		}
+	}
+}
+
+// A runtime or device reports the one- and two-channel formats apart from the rest of their families, so that a runtime from before them does not get one it would take for RGBA8 (#5534).
+func TestCompressedFormatsOfTheRuntime(t *testing.T) {
+	bc := []driver.GPUTextureFormat{driver.GPUFormatBC1RGBAUnorm, driver.GPUFormatBC7RGBAUnorm, driver.GPUFormatBC6HRGBUfloat}
+	rgtc := []driver.GPUTextureFormat{driver.GPUFormatBC4RUnorm, driver.GPUFormatBC5RGUnorm}
+	eac11 := []driver.GPUTextureFormat{driver.GPUFormatEACR11Unorm, driver.GPUFormatEACRG11Unorm}
+	for feats2 := range byte(32) {
+		f := driver.GPUFeatures{TextureCompressionETC2: true}
+		readCompressedFormats(&f, feats2)
+		check := func(want bool, formats ...driver.GPUTextureFormat) {
+			t.Helper()
+			for _, format := range formats {
+				if got := f.SupportsCompressedFormat(format); got != want {
+					t.Errorf("feats2 %#x: supports %s = %t, want %t", feats2, format, got, want)
+				}
+			}
+		}
+		check(true, driver.GPUFormatETC2RGB8Unorm, driver.GPUFormatETC2RGBA8UnormSRGB)
+		check(false, driver.GPUFormatASTC4x4Unorm)
+		check(feats2&1 != 0, bc...)
+		check(feats2&8 != 0, rgtc...)
+		check(feats2&16 != 0, eac11...)
+		if f.TextureCompressionBC != (feats2&1 != 0) {
+			t.Errorf("feats2 %#x: TextureCompressionBC = %t", feats2, f.TextureCompressionBC)
 		}
 	}
 }
@@ -1424,7 +1454,44 @@ func TestFloatReadbackIsPackedAsStored(t *testing.T) {
 	}
 }
 
-// TestGPUBindGroupSubresourceFollowsNegotiation checks that the mip level and array layer of a bind group entry go only to a runtime that announced featGPUBindGroupSubresource. One built before it, such as the committed classes.dex between releases, must get the entries it reads, byte for byte, with another level or layer refused as unsupported rather than bound as level 0.
+func TestUnorm16ReadbackIsPackedAsStored(t *testing.T) {
+	w := &writer{}
+	w.u32(1)
+	w.u32(2)
+	w.byte(byte(driver.GPUEventReadback))
+	w.u32(1)
+	w.u64(7)
+	w.str("")
+	raw := []byte{1, 2, 3, 4, 0, 0, 0xff, 0xff, 5, 6, 7, 8, 0, 0, 0xff, 0xff}
+	w.u32(uint32(len(raw)))
+	w.buf = append(w.buf, raw...)
+	w.byte(byte(driver.GPUFormatRG16Unorm))
+	_, ev := readGPUEvent(&reader{buf: w.buf}, supportedProtocolFeatures)
+	if got, want := ev.Data.(*driver.GPUEvent).Pixels, []byte{1, 2, 3, 4, 5, 6, 7, 8}; !bytes.Equal(got, want) {
+		t.Errorf("pixels = %x, want %x", got, want)
+	}
+}
+
+// A runtime built before the 16-bit formats, such as the pinned classes.dex between releases, would create RGBA8 textures for them.
+func TestSixteenBitFormatsOfTheRuntime(t *testing.T) {
+	for _, tc := range []struct {
+		caps        byte
+		unorm, half bool
+	}{{0, false, false}, {7, false, false}, {8, false, true}, {24, true, true}} {
+		usages := glFormatUsages(tc.caps)
+		for _, f := range driver.GPU16BitFormats() {
+			want := tc.half
+			if f.IsUnorm16() {
+				want = tc.unorm
+			}
+			if got := usages[f] != 0; got != want {
+				t.Errorf("caps %d: %s supported %t, want %t", tc.caps, f, got, want)
+			}
+		}
+	}
+}
+
+// TestGPUBindGroupSubresourceFollowsNegotiation checks that the mip level and array layer of a bind group entry go only to a runtime that announced featGPUBindGroupSubresource. One built before it, such as the pinned classes.dex between releases, must get the entries it reads, byte for byte, with another level or layer refused as unsupported rather than bound as level 0.
 func TestGPUBindGroupSubresourceFollowsNegotiation(t *testing.T) {
 	older := supportedProtocolFeatures &^ featGPUBindGroupSubresource
 	encode := func(features uint64, entries ...driver.GPUBindGroupEntry) ([]byte, error) {
@@ -1509,5 +1576,49 @@ func TestGPUBindGroupSubresourceFollowsNegotiation(t *testing.T) {
 		if want := tc.driver && tc.features == supportedProtocolFeatures; !got.StorageTextures || got.StorageSubresources != want {
 			t.Errorf("runtime features %#x, driver %t: StorageTextures %t, StorageSubresources %t, want true, %t", tc.features, tc.driver, got.StorageTextures, got.StorageSubresources, want)
 		}
+	}
+}
+
+// nsgotest.NoGPUCompute shows an app what GpuView.java reports on an OpenGL ES 3.0 device without extensions, but for what WebGL 2 lacks.
+func TestGPUReadyOnES3IsTheTestedBaseline(t *testing.T) {
+	var w writer
+	w.u32(1)
+	w.u32(7)
+	w.byte(byte(driver.GPUEventDeviceReady))
+	w.u32(1)
+	w.u32(64)
+	w.u32(64)
+	w.byte(byte(driver.GPUFormatRGBA8Unorm))
+	w.u32(2048)      // GL_MAX_TEXTURE_SIZE
+	w.u64(256 << 20) // maxBuf
+	w.u64(16384)     // GL_MAX_UNIFORM_BLOCK_SIZE
+	w.u32(4)
+	w.u32(8)
+	w.u32(16)                                                 // GL_MAX_VERTEX_ATTRIBS
+	w.u32(256)                                                // GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT
+	w.byte(1<<2 | 1<<3 | 1<<5 | 1<<6)                         // MSAA4x, Depth32Float, Texture3D and ETC2, which are core
+	w.u32(256)                                                // GL_MAX_3D_TEXTURE_SIZE
+	w.str("")                                                 // GL_VENDOR
+	w.str("")                                                 // GL_RENDERER
+	w.byte(16)                                                // feats2: maps EAC R11 and RG11
+	w.u64(128 << 20)                                          // maxSSBO
+	for _, n := range []uint32{256, 256, 64, 256, 65535, 1} { // the compute limits' defaults and one color target
+		w.u32(n)
+	}
+	w.byte(8) // floatCaps: maps R16Float and RG16Float
+	w.byte(1) // reads STEP_INSTANCE_RATE
+	w.byte(1) // surfaceSamples
+	_, ev := readGPUEvent(&reader{buf: w.buf}, supportedProtocolFeatures)
+	got := ev.Data.(*driver.GPUEvent)
+
+	want := driver.BaselineGLES3GPUFeatures()
+	want.TextureCompressionETC2 = true // An extension of WebGL 2.
+	if !reflect.DeepEqual(got.Features, want) {
+		t.Errorf("features = %+v\nwant %+v; change driver.BaselineGLES3GPUFeatures with the backend", got.Features, want)
+	}
+	wantLimits := driver.BaselineGLES3GPULimits()
+	got.Limits.MaxTextureArrayLayers = wantLimits.MaxTextureArrayLayers // Not sent, so package gpu reads the default.
+	if got.Limits != wantLimits {
+		t.Errorf("limits = %+v\nwant %+v; change driver.BaselineGLES3GPULimits with the backend", got.Limits, wantLimits)
 	}
 }

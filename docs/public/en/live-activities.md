@@ -13,6 +13,7 @@ A Live Activity follows something as it happens, such as a delivery or a timer: 
 live_activities:
   enabled: true
   # frequent_updates: true   # iOS: more updates than the system's budget, as the user allows
+  # push: false              # iOS: only the app updates its activities, no server does, so nsgo sign leaves the push capability out
 ```
 
 ## Start, update and end
@@ -38,7 +39,7 @@ a.End(nil, widget.DismissAt(time.Now().Add(2*time.Hour)))
 
 ## What it shows
 
-Both platforms show the title, body, status or timer, progress, up to three actions and a tint. On iOS, views of `widget`'s can replace parts of the Lock Screen and the Dynamic Island:
+Both platforms show the title, body, status or timer, progress, up to three actions and a tint. Android shows the app's icon instead of `Symbol`, and no icons on actions. On iOS, views of `widget`'s can replace parts of the Lock Screen and the Dynamic Island:
 
 ```go
 widget.ActivityContent{

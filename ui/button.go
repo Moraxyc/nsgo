@@ -26,11 +26,20 @@ const (
 	ButtonTinted
 	// ButtonDanger uses danger text on a quiet danger fill.
 	ButtonDanger
+	// ButtonGhostTinted is ButtonGhost in the accent, for a lesser action
+	// beside a filled one or in a row.
+	ButtonGhostTinted
+	// ButtonGhostDanger is ButtonGhost in the danger color.
+	ButtonGhostDanger
 )
 
 // Button is ui's button, as tall as its Size: Text with an optional
 // leading Icon, or the Icon alone in a square. base.Button gives the
-// behavior; the look is ui's.
+// behavior; the look is ui's. As Adapt.System says, on iOS it is the
+// system's (core.SystemButton), unless it sets a TextStyle or Style gives it a
+// background: ButtonPrimary glass filled with the accent, its text semibold
+// at SizeLarge, the ghosts no glass, and the others glass with their text's
+// color.
 type Button struct {
 	Ref        *core.Ref
 	LabelledBy []*core.Ref
@@ -42,6 +51,10 @@ type Button struct {
 	// Icon is the leading glyph, which the button follows: a func that reads
 	// signals redraws the glyph when they change.
 	Icon func() *core.SVG
+	// Symbol is the SF Symbol the system's button shows in Icon's place on
+	// iOS, such as "square.and.arrow.up" (Adapt.System); ui's own look
+	// keeps Icon.
+	Symbol string
 	// Label is what assistive technology reads, Text when empty: give it
 	// to a button of an icon alone.
 	Label     string
@@ -53,7 +66,7 @@ type Button struct {
 	// assistive technology. BusyLabelFunc supplies the text when set.
 	BusyLabel     string
 	BusyLabelFunc func() string
-	// Shortcut is the keys that press it, such as "mod+enter", shown after its text as the platform writes them when a hardware keyboard is connected. The text then keeps to one line and ellipsizes before the shortcut does. The app binds the keys.
+	// Shortcut is the keys that press it, such as "mod+enter", shown after its text as the platform writes them when a hardware keyboard is connected. The text then keeps to one line and ellipsizes before the shortcut does. Assistive technology hears it too (base.Button.KeyShortcuts), shown or not. The app binds the keys.
 	Shortcut string
 	// AutoFocus moves the keyboard focus here once it mounts, as base.Button's.
 	AutoFocus bool
@@ -68,7 +81,9 @@ type Button struct {
 	Side, IconSize core.Points
 	Tint           func() core.Color
 	TestID         string
-	OnPress        func()
+	// TestIDFunc replaces TestID and follows the signals it reads.
+	TestIDFunc func() string
+	OnPress    func()
 	// OnFocusIn and OnFocusOut are base.Button's.
 	OnFocusIn, OnFocusOut func()
 }
@@ -103,13 +118,16 @@ var (
 	buttonDangerPressed = core.Style{Background: Alpha(core.ColorDanger, 0.25)}
 	buttonDangerGroup   = core.GroupStyle{Hover: &buttonDangerHover, Active: &buttonDangerPressed, Expanded: &buttonDangerHover}
 
-	buttonVariantLooks = [6]buttonVariantLook{
+	buttonVariantLooks = [...]buttonVariantLook{
 		ButtonPrimary:   {fg: core.ColorAccentText, rest: core.ColorAccent, group: &buttonPrimaryGroup},
 		ButtonSecondary: {fg: core.ColorText, rest: Alpha(core.ColorText, 0.08), group: &buttonSecondaryGroup},
 		ButtonOutline:   {fg: core.ColorText, rest: 0, group: &buttonDefaultGroup},
 		ButtonGhost:     {fg: core.ColorText, rest: 0, group: &buttonDefaultGroup},
 		ButtonTinted:    {fg: core.ColorAccent, rest: Alpha(core.ColorAccent, 0.12), group: &buttonTintedGroup},
 		ButtonDanger:    {fg: core.ColorDanger, rest: Alpha(core.ColorDanger, 0.12), group: &buttonDangerGroup},
+
+		ButtonGhostTinted: {fg: core.ColorAccent, rest: 0, group: &buttonDefaultGroup},
+		ButtonGhostDanger: {fg: core.ColorDanger, rest: 0, group: &buttonDefaultGroup},
 	}
 )
 
@@ -122,30 +140,49 @@ func buttonLookFor(v ButtonVariant) buttonVariantLook {
 
 // Render implements core.Node.
 func (b Button) Render(cx *core.Scope) core.Node {
+	if !b.fitsSystem() {
+		return b.own(cx)
+	}
+	return systemForm(cx, core.SystemButtonAvailable, b.own, func(cx *core.Scope) core.Node { return b.system(cx) })
+}
+
+// own is the button in ui's look.
+func (b Button) own(cx *core.Scope) core.Node {
 	style, focus, face := b.parts(cx)
 	var press func(core.PressEvent)
-	if b.OnPress != nil {
-		press = func(core.PressEvent) {
-			if !is(b.Busy) {
-				b.OnPress()
+	if onPress := b.OnPress; onPress != nil {
+		if busy := b.Busy; busy != nil {
+			press = func(core.PressEvent) {
+				if !busy() {
+					onPress()
+				}
 			}
+		} else {
+			press = func(core.PressEvent) { onPress() }
 		}
 	}
 	label, labelFunc := b.labelBinding()
-	if b.Busy != nil && (b.BusyLabel != "" || b.BusyLabelFunc != nil) {
+	if busy := b.Busy; busy != nil && (b.BusyLabel != "" || b.BusyLabelFunc != nil) {
 		resting, restingFunc := label, labelFunc
+		busyLbl, busyLblFunc := b.BusyLabel, b.BusyLabelFunc
 		label = ""
 		labelFunc = func() string {
-			if b.Busy() {
-				if busy := b.busyLabel(); busy != "" {
-					return busy
+			if busy() {
+				var bText string
+				if busyLblFunc != nil {
+					bText = busyLblFunc()
+				} else {
+					bText = busyLbl
+				}
+				if bText != "" {
+					return bText
 				}
 			}
 			return textValue(resting, restingFunc)
 		}
 	}
 	return base.Button{Ref: b.Ref, LabelledBy: b.LabelledBy, OnPress: press, Disabled: b.Disabled, Busy: b.Busy, AutoFocus: b.AutoFocus,
-		Label: label, LabelFunc: labelFunc, TestID: b.TestID, OnFocusIn: b.OnFocusIn, OnFocusOut: b.OnFocusOut, Style: style, StyleFunc: focus, Children: []core.Node{face}}
+		Label: label, LabelFunc: labelFunc, KeyShortcuts: keyShortcuts(b.Shortcut), TestID: b.TestID, TestIDFunc: b.TestIDFunc, OnFocusIn: b.OnFocusIn, OnFocusOut: b.OnFocusOut, Style: style, StyleFunc: focus, Children: []core.Node{face}}
 }
 
 // labelBinding is the button's accessible name while it rests.
@@ -187,8 +224,8 @@ func (b Button) parts(cx *core.Scope) (core.Style, func() core.Style, core.Node)
 			SVGFunc: b.Icon,
 			Style:   core.Style{Width: core.Pt(size), Height: core.Pt(size)},
 		}
-		if b.Tint != nil {
-			icon.StyleFunc = func() core.Style { return core.Style{Color: b.Tint()} }
+		if tint := b.Tint; tint != nil {
+			icon.StyleFunc = func() core.Style { return core.Style{Color: tint()} }
 		} else {
 			icon.Style.Color = fg
 		}
@@ -221,11 +258,21 @@ func (b Button) parts(cx *core.Scope) (core.Style, func() core.Style, core.Node)
 	}
 	if hasShortcut {
 		// The shortcut is the label's color, fainter, so it reads on every variant's fill.
+		shortcut := b.Shortcut
+		var shortcutID string
+		var shortcutIDFunc func() string
+		if testIDFunc := b.TestIDFunc; testIDFunc != nil {
+			shortcutIDFunc = func() string { return shortcutTestID(testIDFunc()) }
+		} else {
+			shortcutID = shortcutTestID(b.TestID)
+		}
+		shortcutFontSize := sizeText.FontSize
+		shortcutColor := Alpha(labelColor, 0.6)
 		children = append(children, core.Show{
 			When: func() bool { return showShortcuts(cx) },
 			Then: func(cx *core.Scope) core.Node {
-				return core.Text{ContentFunc: func() string { return cx.KeyLabel(b.Shortcut) }, MaxLines: 1, TestID: shortcutTestID(b.TestID),
-					Style: core.Style{FontSize: sizeText.FontSize, FontWeight: Regular, FlexShrink: core.NoShrink, Color: Alpha(labelColor, 0.6)}}
+				return core.Text{ContentFunc: func() string { return cx.KeyLabel(shortcut) }, MaxLines: 1, TestID: shortcutID, TestIDFunc: shortcutIDFunc,
+					Style: core.Style{FontSize: shortcutFontSize, FontWeight: Regular, FlexShrink: core.NoShrink, Color: shortcutColor}}
 			},
 		})
 	}

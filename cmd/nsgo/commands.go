@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	projectcfg "github.com/nsgo-dev/nsgo/project"
@@ -22,14 +23,19 @@ func validCommandName(name string) bool { return projectcfg.ValidCommandName(nam
 // libraries are; Windows and Linux packages hold them beside the
 // executable, where the installers take every file. The Linux packages
 // link each into /usr/bin, Homebrew's cask links each with a binary
-// stanza, and the Windows installer puts its folder on the user's Path
-// with windows.path. Store packages leave them out: the Mac App Store's
+// stanza, unless its link is false, and the Windows installer puts its
+// folder on the user's Path with windows.path. Store packages leave them out: the Mac App Store's
 // sandbox, the MSIX and the Flatpak each run only the app's own
 // executable.
 
 // commandsIncluded reports whether the target's packages hold the app's commands: every build but a store's.
 func (p *project) commandsIncluded() bool {
 	return len(p.Commands) > 0 && p.channel() != channelStore
+}
+
+// commandLinked reports whether the packages put the command name on the user's PATH.
+func (p *project) commandLinked(name string) bool {
+	return slices.ContainsFunc(p.Commands, func(c command) bool { return c.Name == name && c.Linked() })
 }
 
 // commandFile is the file name of the command name on target's system, which target may name alone, as windows.

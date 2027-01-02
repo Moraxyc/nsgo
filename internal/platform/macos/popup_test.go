@@ -133,7 +133,7 @@ func TestPopupMenuQueuesWhileTrackingAndCancelsCleanly(t *testing.T) {
 
 		// Simulate an active tracking menu so a queued popup defers into nextPopups.
 		s.tracking = true
-		s.popupMenu([]driver.MenuEntry{{Label: "Item", ID: 1}}, driver.Point{X: 10, Y: 10}, 42)
+		s.popupMenu([]driver.MenuEntry{{Label: "Item", ID: 1}}, driver.Point{X: 10, Y: 10}, driver.Bounds{}, 42)
 		if !panelTestPump(func() bool { return len(s.nextPopups) == 1 }, 2*time.Second) {
 			t.Fatal("popup queued during tracking did not defer into nextPopups")
 		}
@@ -220,7 +220,7 @@ func TestPopupMenuTrackingAllowsOnMainAndCloseNative(t *testing.T) {
 		}()
 
 		const popupID = 77
-		s.popupMenu([]driver.MenuEntry{{Label: "Copy", ID: 1}, {Label: "Paste", ID: 2}}, driver.Point{X: 40, Y: 40}, popupID)
+		s.popupMenu([]driver.MenuEntry{{Label: "Copy", ID: 1}, {Label: "Paste", ID: 2}}, driver.Point{X: 40, Y: 40}, driver.Bounds{}, popupID)
 
 		var onMainWhileTracking atomic.Bool
 		var syncWhileTracking atomic.Bool

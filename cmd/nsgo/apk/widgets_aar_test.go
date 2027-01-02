@@ -71,10 +71,10 @@ func TestAARWidgets(t *testing.T) {
 			t.Errorf("missing %s in %v", name, slices.Sorted(maps.Keys(files)))
 		}
 	}
-	if keep := files["res/raw/nsgo_widgets_keep.xml"]; !strings.Contains(keep, `tools:keep="@layout/nsgo_widget,@layout/nsgo_widget_timer"`) {
+	if keep := files["res/raw/nsgo_widgets_keep.xml"]; !strings.Contains(keep, `tools:keep="@layout/nsgo_widget,@layout/nsgo_widget_timer*"`) {
 		t.Errorf("the keep file does not keep the layouts the runtime finds by name:\n%s", keep)
 	}
-	if len(files) != 7 {
+	if len(files) != 6+len(widgetTimers()) {
 		t.Errorf("a tag without a configuration got a directory: %d files", len(files))
 	}
 	provider := files["res/xml/nsgo_widget_0.xml"]

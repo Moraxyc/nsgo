@@ -48,11 +48,12 @@ func (p *preparedText) clippedSize(limit int32) (w, h int32) {
 	return min(w, limit), h
 }
 
-// shownRange cuts the horizontal range x0 to x1 of a clipped text at its box.
+// shownRange cuts the inline range x0 to x1 of a clipped text at its box.
 func (l *textLayout) shownRange(x0, x1 driver.Points) (driver.Points, driver.Points) {
 	if !l.clipped() {
 		return x0, x1
 	}
-	x0 = min(max(x0, 0), l.width)
-	return x0, min(max(x1, x0), l.width)
+	limit := l.inlineLimit()
+	x0 = min(max(x0, 0), limit)
+	return x0, min(max(x1, x0), limit)
 }

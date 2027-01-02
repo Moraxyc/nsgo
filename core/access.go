@@ -71,6 +71,8 @@ const (
 	AccessBiometrics = "biometrics"
 	// AccessSignInWithApple is Sign in with Apple and its credentials' states.
 	AccessSignInWithApple = "signInWithApple"
+	// AccessSignInWithGoogle is native Google ID token sign-in (SignInWithGoogle).
+	AccessSignInWithGoogle = "signInWithGoogle"
 	// AccessPurchases is in-app purchases: the store's products, buying them, their transactions and updates.
 	AccessPurchases = "purchases"
 	// AccessAgeRange is the platform's declared age range and supervision signals (RequestAgeRange).
@@ -105,10 +107,12 @@ const (
 	AccessServiceDiscovery = "serviceDiscovery"
 	// AccessCursorPoint is the pointer position outside the app's windows (desktop.CursorPoint).
 	AccessCursorPoint = "cursorPoint"
-	// AccessIdleTime is the time since the user's last input in any app (desktop.IdleTime, desktop.CanReadIdleTime and desktop.WatchIdle), as it says whether the user is at the computer.
+	// AccessIdleTime is the time since the user's last input in any app (desktop.IdleTime, desktop.CanReadIdleTime, desktop.WatchIdle and desktop.CanWatchIdle), as it says whether the user is at the computer.
 	AccessIdleTime = "idleTime"
 	// AccessWatchPointer is observing pointer events across other apps (desktop.WatchPointer and desktop.CanWatchPointer).
 	AccessWatchPointer = "watchPointer"
+	// AccessRemovableStorage is the removable volumes and USB mass-storage devices attached (Env.RemovableStorage and Scope.OnRemovableStorageChange), as their names, IDs and paths say what the user plugs in.
+	AccessRemovableStorage = "removableStorage"
 )
 
 // AccessInput is AccessRequest.Method for a web view's trusted input, AccessMedia for the devices its pages capture, AccessCookies for writing, listing or clearing the store every web view of the app shares, which a sandbox host grants only on purpose, AccessRead for reading local media files under AccessFS, and AccessOpen for opening a file or folder in its default app or showing it in the file manager under AccessFS. Opening a program or a script runs it, outside what holds the code that asked, so an Access allows AccessOpen only on purpose.
@@ -186,6 +190,7 @@ const (
 	serviceNotifications      service = "notifications"
 	serviceBiometrics         service = "biometrics"
 	serviceSignInWithApple    service = "signInWithApple"
+	serviceSignInWithGoogle   service = "signInWithGoogle"
 	servicePurchases          service = "purchases"
 	serviceAgeRange           service = "ageRange"
 	serviceSecrets            service = "secrets"
@@ -210,6 +215,7 @@ const (
 	serviceCursorPoint        service = "cursorPoint"
 	serviceIdleTime           service = "idleTime"
 	serviceWatchPointer       service = "watchPointer"
+	serviceRemovableStorage   service = "removableStorage"
 	serviceStore              service = "store"
 	serviceCloudStore         service = "cloudStore"
 	serviceOpenFile           service = "openFile"
@@ -263,6 +269,8 @@ func serviceRuleOf(kind service) (serviceRule, bool) {
 		return serviceRule{permission: AccessBiometrics}, true
 	case serviceSignInWithApple:
 		return serviceRule{permission: AccessSignInWithApple}, true
+	case serviceSignInWithGoogle:
+		return serviceRule{permission: AccessSignInWithGoogle}, true
 	case servicePurchases:
 		return serviceRule{permission: AccessPurchases}, true
 	case serviceAgeRange:
@@ -311,6 +319,8 @@ func serviceRuleOf(kind service) (serviceRule, bool) {
 		return serviceRule{permission: AccessIdleTime}, true
 	case serviceWatchPointer:
 		return serviceRule{permission: AccessWatchPointer}, true
+	case serviceRemovableStorage:
+		return serviceRule{permission: AccessRemovableStorage}, true
 	case serviceStore:
 		return serviceRule{permission: string(serviceStore), unrestrictedOnly: true}, true
 	case serviceCloudStore:

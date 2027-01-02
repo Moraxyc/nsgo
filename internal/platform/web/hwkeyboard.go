@@ -1,6 +1,10 @@
 package web
 
-import "github.com/nsgo-dev/nsgo/internal/driver"
+import (
+	"math"
+
+	"github.com/nsgo-dev/nsgo/internal/driver"
+)
 
 // virtualKeyboardHeightThreshold is the visual-viewport bottom inset above
 // which a full software keyboard is considered visible, distinct from an
@@ -26,4 +30,9 @@ func isHardwareKeyDown(key, code string, isComposing bool, keyboardHeight driver
 // non-virtual keydown has been observed.
 func webHardwareKeyboard(hasNavigatorKeyboard, sawHardwareKey bool) bool {
 	return hasNavigatorKeyboard || sawHardwareKey
+}
+
+// coveredBottom is how much of the page's bottom the software keyboard covers: what the visual viewport, which is visible high and panned down by pan, leaves of the layout viewport. inner is window.innerHeight and root the height of the root element, in which WebKit on iOS differs: it takes the keyboard off innerHeight too.
+func coveredBottom(inner, root, visible, pan float64) driver.Points {
+	return driver.Points(math.Max(0, math.Round(math.Max(inner, root)-visible-pan)))
 }

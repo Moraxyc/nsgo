@@ -28,6 +28,16 @@ type AppleSignInRequest struct {
 	Nonce           string
 }
 
+// GoogleSignInRequest records the Credential Manager GetGoogleIdOption fields
+// and the SHA-256 hex of the nonce, empty when the app supplies none.
+type GoogleSignInRequest struct {
+	ServerClientID             string
+	Nonce                      string
+	FilterByAuthorizedAccounts bool
+	AutoSelectEnabled          bool
+	HostedDomainFilter         string
+}
+
 // PurchaseAction identifies a store operation in App.PurchaseRequests.
 type PurchaseAction string
 

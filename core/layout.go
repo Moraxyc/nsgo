@@ -31,6 +31,21 @@ func ceil(p Points, ratio float32) Points {
 	return Points(up)
 }
 
+// roundPixel rounds a width to a device pixel of ratio pixels per point using
+// layout.Round's half-up rule so a growing input at a whole-pixel position is
+// measured at its final rounded content width on the first layout pass.
+func roundPixel(p Points, ratio float32) Points {
+	if ratio <= 0 {
+		ratio = 1
+	}
+	r := float64(ratio)
+	px := float64(p) * r
+	if t := math.Trunc(px); t != px {
+		px = math.Floor(math.Round(px*64)*(1.0/64.0) + 0.5)
+	}
+	return Points(float32(px / r))
+}
+
 // borders returns the border widths layout uses.
 func (s *Style) borders() Edges {
 	if s.BorderStyle == BorderNone || s.BorderStyle == BorderHidden {
@@ -105,27 +120,42 @@ func (n *node) Measure(known layout.Size[layout.Opt], available layout.Size[layo
 	var m Size
 	switch {
 	case n.text != nil:
-		// available is the content box: a known width is the border box,
+		// available is the content box: a known size is the border box,
 		// so measuring at it would ignore the text's own padding.
-		// Unwrapped lines are as wide as they are, whatever the space.
-		width := Auto
-		switch {
-		case n.text.noWrap:
-		case available.Width.Kind == layout.SpaceDefinite:
-			width = Points(available.Width.Value)
-			if available.Width.Fit && !known.Width.Valid {
-				width = n.text.fitContent(width, available.Width.Max)
+		// Unwrapped lines extend as far as they need, whatever the space.
+		limit := Auto
+		if n.text.writingMode.IsVertical() {
+			switch {
+			case n.text.noWrap:
+			case available.Height.Kind == layout.SpaceDefinite:
+				limit = Points(available.Height.Value)
+				if available.Height.Fit && !known.Height.Valid {
+					limit = n.text.fitContent(limit, available.Height.Max)
+				}
+			case known.Height.Valid:
+				limit = Points(known.Height.Value)
+			case available.Height.Kind == layout.SpaceMinContent:
+				limit = n.text.minContent()
 			}
-		case known.Width.Valid:
-			width = Points(known.Width.Value)
-		case available.Width.Kind == layout.SpaceMinContent:
-			width = n.text.minContent()
+		} else {
+			switch {
+			case n.text.noWrap:
+			case available.Width.Kind == layout.SpaceDefinite:
+				limit = Points(available.Width.Value)
+				if available.Width.Fit && !known.Width.Valid {
+					limit = n.text.fitContent(limit, available.Width.Max)
+				}
+			case known.Width.Valid:
+				limit = Points(known.Width.Value)
+			case available.Width.Kind == layout.SpaceMinContent:
+				limit = n.text.minContent()
+			}
 		}
-		if !width.IsAuto() {
-			width = max(width, 0)
+		if !limit.IsAuto() {
+			limit = max(limit, 0)
 		}
 		if n.text.resolved {
-			m = n.text.size(width)
+			m = n.text.size(limit)
 		}
 		m = Size{Width: ceil(m.Width, n.text.ratio), Height: ceil(m.Height, n.text.ratio)}
 	case n.input != nil:
@@ -158,7 +188,10 @@ func (n *node) Measure(known layout.Size[layout.Opt], available layout.Size[layo
 		box := em.boxAt(width, fs)
 		m = Size{Width: Points(max(box.Width, 0)) * fs, Height: Points(max(box.Ascent, 0)+max(box.Descent, 0)) * fs}
 	case n.native != nil:
-		m = fitNatural(n.native.size, known)
+		m = n.native.size
+		if !n.native.control {
+			m = fitNatural(m, known)
+		}
 	default:
 		return layout.Size[float32]{}
 	}
@@ -166,6 +199,22 @@ func (n *node) Measure(known layout.Size[layout.Opt], available layout.Size[layo
 		Width:  known.Width.Or(float32(m.Width)),
 		Height: known.Height.Or(float32(m.Height)),
 	}
+}
+
+// FirstBaseline returns the first baseline of a text laid out in content, on the device pixel its glyphs are drawn on, so that texts of other sizes beside it are on the same one. Other leaves have none and align by their bottom edge.
+func (n *node) FirstBaseline(content layout.Size[float32]) layout.Opt {
+	if n.text == nil {
+		return layout.None
+	}
+	y, ok := n.text.firstBaseline(Size{Width: Points(content.Width), Height: Points(content.Height)})
+	if !ok {
+		return layout.None
+	}
+	ratio := n.text.ratio
+	if ratio <= 0 {
+		ratio = 1
+	}
+	return layout.Some(float32(math.Round(float64(y)*float64(ratio)) / float64(ratio)))
 }
 
 // fitNatural fits a leaf's natural size to the sizes layout already knows.
@@ -234,8 +283,7 @@ func (t *Tree) boundary(n *node) bool {
 // what it gave before leaves its parent's layout standing and only its
 // subtree's frames change, another marks its parent, as a change of its
 // own would. It reports whether it laid any out.
-func (t *Tree) relayoutBoundaries() bool {
-	relaid := false
+func (t *Tree) relayoutBoundaries() (relaid, cullDirty bool) {
 	// The deepest first, popped from the end: an outer boundary laid out
 	// from its caches leaves an inner one's subtree as it was, and its
 	// frames would clear the inner one's mark unlaid.
@@ -279,8 +327,20 @@ func (t *Tree) relayoutBoundaries() bool {
 		layout.RoundFrom(b, origin, t.ratio)
 		t.syncFrames(b)
 		relaid = true
+		inList := false
+		for q := b; q != nil; q = q.nativeParent() {
+			if q.list != nil {
+				inList = true
+				break
+			}
+		}
+		if inList {
+			t.cullScrolled(b)
+		} else {
+			cullDirty = true
+		}
 	}
-	return relaid
+	return relaid, cullDirty
 }
 
 // layoutOrigin is where the box n's layout is relative to is in n's
@@ -395,6 +455,10 @@ func (n *node) layoutStyle() layout.Style {
 	if sc := n.screen; sc != nil && sc.pad > 0 {
 		// The content goes below the system header.
 		l.Padding.Top = layout.Px(float32(validEdge(s.Padding.Top, false) + sc.pad))
+	}
+	if tb := n.table; tb != nil {
+		// The views in its rows are as wide as its cards, one under the other until it reports where they are.
+		l.Padding = layout.Rect[layout.Length]{Left: layout.Px(float32(tb.left)), Right: layout.Px(float32(tb.right)), Top: layout.Px(0), Bottom: layout.Px(0)}
 	}
 	l.Border = edgesLayout(s.borders(), 0, false)
 	rowGap, colGap := s.Gap, s.Gap
@@ -748,10 +812,13 @@ func (j Justify) layout() layout.AlignContent {
 // layout lays the root view out at the surface size, then the overlays
 // and modals it hosts, then those its frames host.
 func (t *Tree) layout() {
-	if relaid := t.relayoutBoundaries(); relaid {
+	relaid, cullDirty := t.relayoutBoundaries()
+	if relaid {
 		t.layoutRuns++
-		t.cull.dirty = true
-		clear(t.cull.cols)
+		if cullDirty {
+			t.cull.dirty = true
+			t.cull.clearCols()
+		}
 		if !t.view.layoutDirty {
 			if t.hoistedDirty || anchored(t.view) {
 				t.hoistedDirty = false
@@ -763,7 +830,7 @@ func (t *Tree) layout() {
 		}
 	}
 	if !t.view.layoutDirty {
-		t.placeFollowers(false)
+		t.placeFollowers(relaid)
 		t.layoutPictureInPictures()
 		t.layoutAccessories()
 		if t.nav != nil {
@@ -774,7 +841,7 @@ func (t *Tree) layout() {
 	}
 	t.layoutRuns++
 	t.cull.dirty = true
-	clear(t.cull.cols)
+	t.cull.clearCols()
 	if t.fit != (Size{}) {
 		t.fitted()
 	} else {
@@ -866,6 +933,10 @@ func (t *Tree) syncFramesWalk(n *node, ancestorMoved bool) {
 		ancestorMoved = false
 	}
 	mirror := n.mirrorsContent()
+	if n.table != nil {
+		// Its rows hold these views at their sizes.
+		t.mark(n)
+	}
 	for _, c := range n.flatChildren() {
 		l := c.roundedLayout()
 		f := Bounds{
@@ -874,6 +945,9 @@ func (t *Tree) syncFramesWalk(n *node, ancestorMoved bool) {
 		}
 		if mirror {
 			f.Origin.X = n.scroll.content.Width - f.Origin.X - f.Size.Width
+		}
+		if n.table != nil {
+			f = n.table.tableFrame(c, f)
 		}
 		if c.style.Position == Absolute {
 			// Layout placed it in its containing block, past the static
@@ -977,6 +1051,8 @@ func (t *Tree) syncContent(n *node) bool {
 	case n.scroll != nil:
 		var c Size
 		switch {
+		case n.table != nil:
+			c = Size{Width: Points(l.Size.Width), Height: n.table.content.Height}
 		case n.scroll.config.Zooms():
 			c = Size{Width: Points(l.Size.Width + l.ScrollWidth()), Height: Points(l.Size.Height + l.ScrollHeight())}
 			if n.scroll.config.CenterContent && !n.hidden {
@@ -987,7 +1063,11 @@ func (t *Tree) syncContent(n *node) bool {
 		default:
 			c = Size{Width: Points(l.Size.Width), Height: Points(l.Size.Height + l.ScrollHeight())}
 		}
-		if end := Points(l.ScrollableOverflow.Bottom + l.Border.Top + l.Border.Bottom); c != n.scroll.content || end != n.scroll.contentEnd {
+		end := Points(l.ScrollableOverflow.Bottom + l.Border.Top + l.Border.Bottom)
+		if n.table != nil {
+			end = c.Height
+		}
+		if c != n.scroll.content || end != n.scroll.contentEnd {
 			n.scroll.content, n.scroll.contentEnd = c, end
 			t.invalidatePageOrigins()
 			t.mark(n)

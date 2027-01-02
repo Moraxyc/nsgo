@@ -15,10 +15,10 @@ import (
 	"time"
 )
 
-// listenFixed listens on addr and no other port, for a server that must not move: nsgo dev's with -strict-port, and nsgo serve's. On macOS and the BSDs a listener on every interface binds beside one on a loopback address, since Go sets SO_REUSEADDR, and the loopback URL the server prints would then reach the other server; so on every interface it first checks loopback is free. It checks before it listens, as on Linux its own listener would hold loopback. Port 0 takes any free port.
-func listenFixed(addr *net.TCPAddr) (*net.TCPListener, error) {
+// listenPort listens on addr and no other port. On macOS and the BSDs a listener on every interface binds beside one on a single address, since Go sets SO_REUSEADDR, and on Windows it does without, and a URL with that address would then reach the other server; so on every interface it first checks each address of the machine is free. It checks before it listens, as on Linux its own listener would hold them. Port 0 takes any free port.
+func listenPort(addr *net.TCPAddr) (*net.TCPListener, error) {
 	if addr.Port != 0 && (addr.IP == nil || addr.IP.IsUnspecified()) {
-		if err := loopbackInUse(addr.Port); err != nil {
+		if err := addressInUse(addr.Port); err != nil {
 			return nil, err
 		}
 	}
@@ -33,10 +33,18 @@ func heldBy(port int) string {
 	return ""
 }
 
-// loopbackInUse returns the error of listening on port at 127.0.0.1 or ::1 when another socket holds it there, or nil; a machine without IPv6 fails the second for another reason, which does not count.
-func loopbackInUse(port int) error {
-	for _, a := range []struct{ network, host string }{{"tcp4", "127.0.0.1"}, {"tcp6", "::1"}} {
-		ln, err := net.Listen(a.network, net.JoinHostPort(a.host, strconv.Itoa(port)))
+// addressInUse returns the error of listening on port at 127.0.0.1, ::1 or another address of this machine when another socket holds it there, or nil; an address that fails for another reason, as ::1 does on a machine without IPv6, does not count.
+func addressInUse(port int) error {
+	ips := []net.IP{net.IPv4(127, 0, 0, 1), net.IPv6loopback}
+	addrs, _ := net.InterfaceAddrs()
+	for _, a := range addrs {
+		// A link-local IPv6 address needs its interface's name, and no URL of nsgo dev's has one.
+		if n, ok := a.(*net.IPNet); ok && !n.IP.IsLoopback() && !n.IP.IsLinkLocalUnicast() {
+			ips = append(ips, n.IP)
+		}
+	}
+	for _, ip := range ips {
+		ln, err := net.ListenTCP("tcp", &net.TCPAddr{IP: ip, Port: port})
 		if err == nil {
 			ln.Close()
 		} else if errors.Is(err, syscall.EADDRINUSE) {

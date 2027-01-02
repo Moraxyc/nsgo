@@ -1,7 +1,7 @@
 package driver
 
 import (
-	"crypto/sha256"
+	"bytes"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nsgo-dev/nsgo/internal/sysdigest"
 )
 
 // WebSource is what a web view shows: the page at Src, or HTML, whose relative links resolve against BaseURL, instead when it is set. With neither Src nor HTML it loads about:blank, with the usual load events (ResolveWebSource).
@@ -281,7 +283,35 @@ type WebFailure struct {
 	Domain string
 	Code   int
 	Err    error
+	// Certificate is the DER form of the server certificate the platform refused, empty for other failures and where the platform does not give it.
+	Certificate []byte
 }
+
+// WebTrust is the Payload of ItemWebCommand(WebTrustCertificate): the certificate, in DER form, the web view accepts from Host.
+type WebTrust struct {
+	// Host is a host name or an IP address as WebTrustHost writes it.
+	Host        string
+	Certificate []byte
+}
+
+// WebTrusted is the certificate a web view accepts from each host.
+type WebTrusted map[string][]byte
+
+// Add accepts t's certificate from its host, in place of the one accepted before.
+func (w *WebTrusted) Add(t WebTrust) {
+	if *w == nil {
+		*w = WebTrusted{}
+	}
+	(*w)[t.Host] = t.Certificate
+}
+
+// Accepts reports whether certificate is the one accepted from host.
+func (w WebTrusted) Accepts(host string, certificate []byte) bool {
+	return len(certificate) > 0 && bytes.Equal(w[WebTrustHost(host)], certificate)
+}
+
+// WebTrustHost writes host in lower case and an IPv6 address without its brackets.
+func WebTrustHost(host string) string { return strings.ToLower(strings.Trim(host, "[]")) }
 
 // WebConfig is everything a web view loads and allows (ItemWeb).
 // Platforms load the source again when it or the scripts change.
@@ -310,6 +340,8 @@ type WebConfig struct {
 	SchemeHandlers map[string]WebSchemeHandler
 	NoScroll       bool
 	NoJavaScript   bool
+	// NoKeyboardToolbar leaves out the bar that iOS puts over the keyboard of a page's fields. The platform reads it when the native view is first made.
+	NoKeyboardToolbar bool
 	// Muted silences web audio or suspends playback, where supported.
 	Muted bool
 	// PinchZoom enables the platform web view's pinch magnification where it has a setting for it. Platforms without one keep their native behavior.
@@ -472,13 +504,13 @@ func ParseWebProxy(p WebProxy) (ParsedWebProxy, error) {
 
 // WebDataStoreKey returns a deterministic, filesystem- and profile-safe ASCII key for a named web view data store.
 func WebDataStoreKey(name string) string {
-	sum := sha256.Sum256([]byte("nsgo-web-datastore:" + name))
+	sum := sysdigest.Sum256([]byte("nsgo-web-datastore:" + name))
 	return "nsgo-" + hex.EncodeToString(sum[:16])
 }
 
 // WebDataStoreUUID returns a deterministic RFC 9562 UUIDv8 string for a named web view data store, used by Apple's WKWebsiteDataStore(forIdentifier:).
 func WebDataStoreUUID(name string) string {
-	sum := sha256.Sum256([]byte("nsgo-web-datastore-uuid:" + name))
+	sum := sysdigest.Sum256([]byte("nsgo-web-datastore-uuid:" + name))
 	var b [16]byte
 	copy(b[:], sum[:16])
 	b[6] = (b[6] & 0x0f) | 0x80 // version 8
@@ -488,7 +520,7 @@ func WebDataStoreUUID(name string) string {
 
 // WebProxyKey returns a deterministic ASCII key identifying p, used to isolate per-proxy WebView2 environments on Windows.
 func WebProxyKey(p ParsedWebProxy) string {
-	h := sha256.New()
+	h := sysdigest.New()
 	h.Write([]byte("nsgo-web-proxy:"))
 	h.Write([]byte(p.URI()))
 	for _, b := range p.Bypass {
@@ -572,6 +604,33 @@ func (p *WebSubresources) ContentRules() string {
 	}
 	data, _ := json.Marshal(rules)
 	return string(data)
+}
+
+// TopLevelRules is where Hosts lets a restricted view's top level go as a WebKit content rule list, as ContentRules is for subresources: block the top frame's http and https documents, then let those of the allowed hosts through.
+func (c *WebConfig) TopLevelRules() string {
+	rule := func(filter, action string) string {
+		data, _ := json.Marshal(filter)
+		return `{"trigger":{"url-filter":` + string(data) + `,"resource-type":["document"],"load-context":["top-frame"]},"action":{"type":"` + action + `"}}`
+	}
+	rules := []string{rule("^https?://", "block")}
+	for host := range strings.FieldsSeq(c.Hosts) {
+		host = strings.ToLower(strings.TrimSuffix(host, "."))
+		var re string
+		switch suffix, sub := strings.CutPrefix(host, "*."); {
+		case host == "*":
+			rules = append(rules, rule("^https?://", "ignore-previous-rules"))
+			continue
+		case sub:
+			re = `([^./:@]+\.)+` + regexp.QuoteMeta(suffix)
+		case strings.Contains(host, ":"):
+			re = `\[` + regexp.QuoteMeta(strings.Trim(host, "[]")) + `\]`
+		default:
+			re = regexp.QuoteMeta(host)
+		}
+		// The port ends at the path, so that a user name such as "allowed.example:1@" is not taken for the host.
+		rules = append(rules, rule(`^https?://([^/@]*@)?`+re+`\.?(:[0-9]*)?/`, "ignore-previous-rules"))
+	}
+	return "[" + strings.Join(rules, ",") + "]"
 }
 
 // ContentSecurityPolicy is p as a Content-Security-Policy for a document the platform writes itself: every fetch directive allows only p's sources, while the page's inline scripts and styles, which are no subresources, keep running.
@@ -810,19 +869,66 @@ const (
 	WebSendInput
 	// WebLoad loads the WebSource in Data, even when it equals the current source. The current WebConfig's request headers still apply.
 	WebLoad
-	// WebSnapshotPage renders the page to a PNG, as Data, a *WebSnapshot, asks, and answers Count with EventFiles (CaptureResult), or with NoWebSnapshot where the platform cannot.
+	// WebSnapshotPage renders the page to a PNG or a PDF, as Data, a *WebSnapshot, asks, and answers Count with EventFiles (CaptureResult), or with NoWebSnapshot where the platform cannot.
 	WebSnapshotPage
 	// WebDecideDownload answers an EventWebDownloadStart request with Data, a *WebDownloadDecision, naming the destination file path or "" to cancel before writing the body.
 	WebDecideDownload
+	// WebTrustCertificate accepts the server certificate that Data, a *WebTrust, names. It loads nothing.
+	WebTrustCertificate
+	// WebFindText selects a match of Data, a *WebFind, in the page and answers Count with WebFindAnswer, or with NoWebFind where the platform cannot.
+	WebFindText
 )
 
-// WebSnapshot is what a WebSnapshot command renders: the page's whole document when FullPage is set, else its viewport, either at the surface's pixel scale.
+// WebSnapshot is what a WebSnapshot command renders: a PNG of the page's whole document when FullPage is set, else of its viewport, either at the surface's pixel scale. PDF asks for a PDF of the whole document instead, one page as large as the document, whose text stays text.
 type WebSnapshot struct {
 	FullPage bool
+	PDF      bool
 }
 
 // NoWebSnapshot is how a platform that cannot render a web view's page reports it.
 const NoWebSnapshot = "this platform cannot render a web view's page"
+
+// WebFind is the text a web view looks for in its page: the next match after what the page has selected, or the one before it with Backward, going on at the page's other end. No Text ends the search.
+type WebFind struct {
+	Text string
+	// Backward looks for the match before the selection instead of the one after it.
+	Backward bool
+	// MatchCase tells upper and lower case apart.
+	MatchCase bool
+}
+
+// WebFindResult is what a web view found.
+type WebFindResult struct {
+	// Found reports whether the page has the text; its match is then selected and in sight.
+	Found bool
+	// Matches is how many matches the page has, at most WebFindLimit, or 0 where the engine does not say.
+	Matches int
+}
+
+// WebFindLimit is how many matches a web view counts.
+const WebFindLimit = 1000
+
+// NoWebFind is how a platform that cannot find text in a web view's page reports it.
+const NoWebFind = "this platform cannot find text in a web view's page"
+
+// WebFindAnswer answers a WebFindText command with what it found, or with err.
+func WebFindAnswer(count uint32, found WebFindResult, err error) Event {
+	if err != nil {
+		return Event{Kind: EventFiles, Count: count, Text: err.Error()}
+	}
+	return Event{Kind: EventFiles, Count: count, Data: found}
+}
+
+// NoWebAnswer is how a platform without web views, or whose engine lacks what it asks, answers a web command that waits for an answer, and whether it is one.
+func NoWebAnswer(it *MountItem) (Event, bool) {
+	switch it.WebCommand {
+	case WebSnapshotPage:
+		return Event{Kind: EventFiles, Count: it.Count, Text: NoWebSnapshot}, true
+	case WebFindText:
+		return Event{Kind: EventFiles, Count: it.Count, Text: NoWebFind}, true
+	}
+	return Event{}, false
+}
 
 // WebInput is input a web view's page takes as the user's hands give it:
 // its events are trusted (isTrusted), which no script it runs can make.

@@ -251,15 +251,18 @@ func (c *carouselCtl) makeTrack() carouselTrack {
 	return t
 }
 
-// settleLater makes the track from what the layout reported, once, after
-// the commit's reports are all in.
+// settleLater makes the track from what the layout reported, once, after the layout's reports are all in and in the same commit, so the slide shown stays in place as the slides resize.
 func (c *carouselCtl) settleLater() {
 	if c.waiting {
 		return
 	}
 	c.waiting = true
-	c.cx.Post(func() {
+	c.root.Measure(func(_, _ core.Bounds, ok bool) {
 		c.waiting = false
+		if !ok {
+			// The slides leave with the carousel, which needs no track.
+			return
+		}
 		c.settled.Update(func(n int) int { return n + 1 })
 	})
 }

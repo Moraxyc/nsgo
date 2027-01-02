@@ -70,6 +70,7 @@ var (
 	cfDataCreate               func(alloc uintptr, bytes *byte, n int) uintptr
 	arrayCallBacks             uintptr
 	contentsFormatRGBA8        uintptr
+	contentsFormatAutomatic    uintptr
 )
 
 var (
@@ -201,6 +202,9 @@ func init() {
 	purego.RegisterLibFunc(&caCurrentMediaTime, qc, "CACurrentMediaTime")
 	if addr, err := purego.Dlsym(qc, "kCAContentsFormatRGBA8Uint"); err == nil && addr != 0 {
 		contentsFormatRGBA8 = **(**uintptr)(unsafe.Pointer(&addr))
+	}
+	if addr, err := purego.Dlsym(qc, "kCAContentsFormatAutomatic"); err == nil && addr != 0 {
+		contentsFormatAutomatic = **(**uintptr)(unsafe.Pointer(&addr))
 	}
 	libObjc := load("/usr/lib/libobjc.A.dylib")
 	purego.RegisterLibFunc(&msgSendFloat64, libObjc, "objc_msgSend")

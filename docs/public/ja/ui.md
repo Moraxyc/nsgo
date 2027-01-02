@@ -20,7 +20,7 @@ func Root(cx *core.Scope) core.Node {
 
 - `Touch` はボタンの高さを 40、44、48 ポイント、フィールドを既定のボタンと同じ高さ、フォームの行を 48 ポイント以上にします。`ui.TouchAuto` ではタッチスクリーンで、スマートフォンのブラウザでも適用します。
 - `Compact` はダイアログ、メニュー、ピッカーを下からのシートで開きます。`ui.CompactAuto` ではウィンドウの幅が 600 ポイント未満の間だけ適用します。
-- `System` はプラットフォームのスイッチを表示します。`ui.SystemAuto` は macOS と iOS で、`ui.SystemOn` は Android でも適用します。
+- `System` はプラットフォームのスイッチを表示します。`ui.SystemAuto` は macOS と iOS で、`ui.SystemOn` は Android でも適用します。iOS ではボタン、メニュー、セレクト、セグメント型タブ、プログレスバー、メーター、スピナーも UIKit のものになり（iOS 26 以降は Liquid Glass）、`ui.FormList` は UIKit のテーブルになり（[行のページ](forms.md#行のページ)）、それ以外の場所のフォームのセクションはシステムの寸法になります。検索付きセレクトなど UIKit にない機能を使うものは ui の見た目のままです。`Icon` に加えて `Symbol` を指定すると、そこでは代わりに SF Symbol を表示します（例：`ui.Button{Icon: lucide.Share, Symbol: "square.and.arrow.up"}`）。
 - どれも設定しなければオフです。`ui.TouchOn` と `ui.CompactOn` はすべてのデバイスで適用します。より深い `SetAdapt` はそのサブツリーだけに効きます。1 つだけ変えるには `ui.AdaptOf(cx)` を変更します。
 
 ## アクション

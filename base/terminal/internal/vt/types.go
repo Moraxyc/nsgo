@@ -215,6 +215,14 @@ type progressReport struct {
 	progress int8
 }
 
+// programStatus is a GhosttyTerminalProgramStatus.
+type programStatus struct {
+	state, kind    int32
+	progress       int8
+	id, app        cString
+	title, message cString
+}
+
 // semanticPrompt is a GhosttyTerminalSemanticPrompt.
 type semanticPrompt struct {
 	kind, promptKind int32
@@ -263,6 +271,7 @@ func layouts() map[string]layout {
 		pa  paste
 		dn  desktopNotification
 		pr  progressReport
+		ps  programStatus
 		sp  semanticPrompt
 		da  deviceAttributes
 	)
@@ -331,8 +340,12 @@ func layouts() map[string]layout {
 		"GhosttyMimeReader":                  {unsafe.Sizeof(mimeReader{}), map[string]uintptr{"read": 0, "userdata": unsafe.Offsetof(mimeReader{}.userdata)}},
 		"GhosttyTerminalDesktopNotification": {unsafe.Sizeof(dn), map[string]uintptr{"title": unsafe.Offsetof(dn.title), "body": unsafe.Offsetof(dn.body)}},
 		"GhosttyTerminalProgressReport":      {unsafe.Sizeof(pr), map[string]uintptr{"state": unsafe.Offsetof(pr.state), "progress": unsafe.Offsetof(pr.progress)}},
-		"GhosttyTerminalSemanticPrompt":      {unsafe.Sizeof(sp), map[string]uintptr{"kind": unsafe.Offsetof(sp.kind), "prompt_kind": unsafe.Offsetof(sp.promptKind), "has_exit_code": unsafe.Offsetof(sp.hasExitCode), "exit_code": unsafe.Offsetof(sp.exitCode), "command": unsafe.Offsetof(sp.command), "error": unsafe.Offsetof(sp.error)}},
-		"GhosttyDeviceAttributes":            {unsafe.Sizeof(da), map[string]uintptr{"primary": 0, "secondary": unsafe.Offsetof(da.deviceType), "tertiary": unsafe.Offsetof(da.unitID)}},
-		"GhosttyRenderStateRowId":            {unsafe.Sizeof(RowID{}), map[string]uintptr{"bits": 0}},
+		"GhosttyTerminalProgramStatus": {unsafe.Sizeof(ps), map[string]uintptr{
+			"state": unsafe.Offsetof(ps.state), "kind": unsafe.Offsetof(ps.kind), "progress": unsafe.Offsetof(ps.progress),
+			"id": unsafe.Offsetof(ps.id), "app": unsafe.Offsetof(ps.app), "title": unsafe.Offsetof(ps.title), "message": unsafe.Offsetof(ps.message),
+		}},
+		"GhosttyTerminalSemanticPrompt": {unsafe.Sizeof(sp), map[string]uintptr{"kind": unsafe.Offsetof(sp.kind), "prompt_kind": unsafe.Offsetof(sp.promptKind), "has_exit_code": unsafe.Offsetof(sp.hasExitCode), "exit_code": unsafe.Offsetof(sp.exitCode), "command": unsafe.Offsetof(sp.command), "error": unsafe.Offsetof(sp.error)}},
+		"GhosttyDeviceAttributes":       {unsafe.Sizeof(da), map[string]uintptr{"primary": 0, "secondary": unsafe.Offsetof(da.deviceType), "tertiary": unsafe.Offsetof(da.unitID)}},
+		"GhosttyRenderStateRowId":       {unsafe.Sizeof(RowID{}), map[string]uintptr{"bits": 0}},
 	}
 }

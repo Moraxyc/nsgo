@@ -113,9 +113,7 @@ func (sc *scanner) present() {
 func (sc *scanner) showWindow() {
 	sc.window = sc.makeWindow()
 
-	parent := sc.s.window
-	if parent != 0 && sc.s.kind != driver.SurfaceTrayIcon && objc.Send[bool](parent, sel("isVisible")) &&
-		!objc.Send[bool](parent, sel("isMiniaturized")) {
+	if parent := sc.s.panelWindow(); parent != 0 {
 		sc.parent = parent.Send(sel("retain"))
 		done := objcblock.New(func(_ objc.Block, _ int) {
 			if sc.s.scanner == sc {

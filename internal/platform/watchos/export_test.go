@@ -2,7 +2,20 @@
 
 package watchos
 
-import "github.com/nsgo-dev/nsgo/internal/driver"
+import (
+	"testing"
+
+	"github.com/nsgo-dev/nsgo/internal/driver"
+)
+
+// UseRealServicesForTest disables nsgotest's in-memory clipboard and file-action
+// interception for the next watchOS test app opened during t so service calls
+// reach watchOS's surface and environment directly.
+func UseRealServicesForTest(t *testing.T) {
+	t.Helper()
+	prev := testRealServices.Swap(true)
+	t.Cleanup(func() { testRealServices.Store(prev) })
+}
 
 // AnimatedForTest returns the animated values the view with testID last took, read on the main thread, and whether it has any.
 func AnimatedForTest(testID string) (driver.AnimatedValues, bool) {

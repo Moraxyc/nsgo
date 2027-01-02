@@ -32,6 +32,8 @@ plugins:
 
 `-plugin tsx.limits=default` sets a setting for one run. Write a plugin with package `toolplugin`, whose `Handle` answers `nsgo`'s JSON requests.
 
+Under `nsgo dev`, a plugin reloads the files whose extensions it names in `Response.Watch` without a Go build. These are the files the app embeds, and those in the directories it names in `Response.WatchDirs`, absolute or relative to the app's directory. Those directories are watched recursively, except for `.nsgo`, `node_modules` and the paths in `dev.ignore`.
+
 ## The module's nsgo
 
 `go.mod` pins the project's NSGo. Inside the project, an installed `nsgo` of another version runs the pinned one, so everyone builds alike. `nsgo version` says which ran. `NSGO_NO_DELEGATE=1` runs the installed one instead.

@@ -101,6 +101,7 @@ func liveCard(cx *core.Scope) core.Node {
 	running := core.NewSignal(cx, true)
 	hover := core.NewSignal(cx, -1)
 	tip := core.NewSignal(cx, livePoints-1)
+	chart := new(core.Ref)
 	var tick func()
 	tick = func() {
 		cx.AfterFunc(time.Second, tick)
@@ -113,7 +114,7 @@ func liveCard(cx *core.Scope) core.Node {
 		lo, hi := slices.Min(column(rows, func(r livePoint) float64 { return r.low })), slices.Max(column(rows, func(r livePoint) float64 { return r.high }))
 		refit := lo < d[0] || hi > d[1] || hi-lo < (d[1]-d[0])*0.3
 		if refit && !cx.Env().ReduceMotion() {
-			cx.AnimateLayout(liveRefit)
+			chart.AnimateLayout(liveRefit)
 		}
 		cx.Batch(func() {
 			points.Set(rows)
@@ -217,7 +218,7 @@ func liveCard(cx *core.Scope) core.Node {
 	seconds := func() []float64 { return column(points.Get(), func(p livePoint) float64 { return float64(p.t) }) }
 	return Card{TestID: "card-live", Title: tr.ChartsLivePrice(), Description: tr.ChartsLivePriceNote(), Children: []core.Node{
 		head,
-		spaced(chartGap(), plot.Plot{
+		core.View{Ref: chart, Style: core.Style{Margin: core.Edges{Top: chartGap()}}, Children: []core.Node{plot.Plot{
 			TestID: "live-plot",
 			Y:      prices,
 			// The ticks along their seconds, so a new one slides the window
@@ -315,7 +316,7 @@ func liveCard(cx *core.Scope) core.Node {
 					return []float64{now - 59, now - 45, now - 30, now - 15, now}
 				}, Format: func(_ float64, i int) string { return ago[min(i, len(ago)-1)] }, LabelStyleFunc: belowStyle(cx)},
 			},
-		}),
+		}}},
 		chartFigures(cx, chartGap()+4,
 			chartFigure(cx, tr.ChartsOpen(), func() string { return fixed(liveOpen, 2) }, nil),
 			chartFigure(cx, tr.ChartsHigh(), func() string { return fixed(high(), 2) }, nil),

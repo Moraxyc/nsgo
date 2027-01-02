@@ -201,7 +201,8 @@ func (s *AnimatedStyle) nodes() [driver.PropCount]uint32 {
 // BezierEasing returns the easing of c.
 func BezierEasing(c Curve) Easing { return Easing{Bezier: c} }
 
-// Timing moves v to to over c.Duration.
+// Timing moves v to to over c.Duration. Under reduced motion it lands at
+// to at once unless its Animation has KeepTime set.
 func Timing(v *AnimatedValue, to float64, c TimingConfig) *Animation {
 	if c.Duration == 0 {
 		c.Duration = 500 * time.Millisecond
@@ -209,12 +210,15 @@ func Timing(v *AnimatedValue, to float64, c TimingConfig) *Animation {
 	return &Animation{Kind: AnimationTiming, Value: v.id, To: to, Timing: c}
 }
 
-// Spring moves v to to on a damped spring.
+// Spring moves v to to on a damped spring. Under reduced motion it lands
+// at to at once unless its Animation has KeepTime set.
 func Spring(v *AnimatedValue, to float64, c SpringConfig) *Animation {
 	return &Animation{Kind: AnimationSpring, Value: v.id, To: to, Spring: springDefaults(c)}
 }
 
-// Decay slows v down from a velocity, as a fling.
+// Decay slows v down from a velocity, as a fling. Under reduced motion
+// it lands where it would rest at once, or stops where it is without a
+// Velocity, unless its Animation has KeepTime set.
 func Decay(v *AnimatedValue, c DecayConfig) *Animation {
 	return &Animation{Kind: AnimationDecay, Value: v.id, Decay: decayDefaults(c)}
 }
@@ -394,11 +398,15 @@ func forgetAnimRun(f animForget) {
 }
 
 // StartAnimation runs a on the platform and calls done, if not nil,
-// under the current owner with whether it ran to its end, once. Stopping
-// or resetting it, a value's Set or Stop, or another animation of one of
-// its values ends it early. The owner going stops it. An animation that
-// repeats forever, started in a List row, stops while the row's cell is
-// spare and starts over when the cell shows a row again, without done.
+// under the current owner with whether it ran to its end, once. Under
+// reduced motion a finite run lands its values at once and calls
+// done(true), with a Decay landing where it would rest (and one without a
+// Velocity stopping where it is), unless the animation has KeepTime set;
+// an endless run does not move and never calls done. Stopping or resetting
+// it, a value's Set or Stop, or another animation of one of its values
+// ends it early. The owner going stops it. An animation that repeats
+// forever, started in a List row, stops while the row's cell is spare and
+// starts over when the cell shows a row again, without done.
 func (cx *Scope) StartAnimation(a *Animation, done func(finished bool)) *AnimationRun {
 	return cx.startAnimation(a, done, false)
 }
@@ -459,6 +467,14 @@ func (cx *Scope) startAnimation(a *Animation, done func(finished bool), endless 
 	if len(t.anim.loopByValue) != 0 {
 		animationValues(a, t.anim.interruptLoop)
 	}
+	if Untracked(cx, cx.Env().ReduceMotion) && !a.KeepTime {
+		if endless || driver.Endless(a) {
+			// An endless run does not move under reduced motion: start
+			// nothing, so its values stay and its done never runs.
+			return &AnimationRun{t: t, noDone: done == nil}
+		}
+		a = reducedAnimation(a)
+	}
 	forgotten := &atomic.Bool{}
 	r := &AnimationRun{t: t, noDone: done == nil, forgotten: forgotten}
 	reported := false
@@ -499,6 +515,75 @@ func (cx *Scope) startAnimation(a *Animation, done func(finished bool), endless 
 		r.forget()
 	})
 	return r
+}
+
+// reducedAnimation returns a as the platform runs it under reduced
+// motion: a Timing or Spring becomes a zero-duration Timing to its end, a
+// Decay takes its end at once, a finite Loop runs its body once, and
+// delays and stagger intervals become 0. A step with KeepTime is kept as
+// is. Endless runs never reach here.
+func reducedAnimation(a *Animation) *Animation {
+	if a == nil || a.KeepTime {
+		return a
+	}
+	switch a.Kind {
+	case AnimationTiming, AnimationSpring:
+		return &Animation{Kind: AnimationTiming, Value: a.Value, To: a.To, FrameRate: a.FrameRate}
+	case AnimationDecay:
+		c := *a
+		c.Decay = reducedDecay(a.Decay)
+		return &c
+	case AnimationDelay:
+		c := *a
+		c.Delay = 0
+		return &c
+	case AnimationSequence, AnimationParallel, AnimationStagger:
+		c := *a
+		c.Steps = make([]*Animation, len(a.Steps))
+		for i, step := range a.Steps {
+			c.Steps[i] = reducedAnimation(step)
+		}
+		if a.Kind == AnimationStagger {
+			c.Delay = 0
+		}
+		return &c
+	case AnimationLoop:
+		if len(a.Steps) == 0 || a.Steps[0] == nil {
+			return &Animation{Kind: AnimationDelay, FrameRate: a.FrameRate}
+		}
+		body := reducedAnimation(a.Steps[0])
+		if a.FrameRate != 0 && body.FrameRate == 0 {
+			c := *body
+			c.FrameRate = a.FrameRate
+			body = &c
+		}
+		return body
+	}
+	return a
+}
+
+// reducedDecayDeceleration is a near-zero valid decay deceleration, fast
+// enough to finish a decay in its first frame under reduced motion.
+const reducedDecayDeceleration = 0.001
+
+// reducedDecayVelocity is below the animator's rest speed, so a decay
+// with it finishes in its first step without moving.
+const reducedDecayVelocity = 1e-9
+
+// reducedDecay returns c as a decay that reaches the same rest at once.
+// Its distance is Velocity/1000/(1-Deceleration), so scaling Velocity
+// with a faster Deceleration keeps where it lands. Without a Velocity it
+// has no known target and stops where it is.
+func reducedDecay(c DecayConfig) DecayConfig {
+	if c.Velocity == 0 {
+		return DecayConfig{Velocity: reducedDecayVelocity, Deceleration: reducedDecayDeceleration}
+	}
+	c = decayDefaults(c)
+	if c.Deceleration > reducedDecayDeceleration {
+		c.Velocity *= (1 - reducedDecayDeceleration) / (1 - c.Deceleration)
+		c.Deceleration = reducedDecayDeceleration
+	}
+	return c
 }
 
 // SampleEasing returns e at n evenly spaced fractions from 0 to 1, both
@@ -737,6 +822,9 @@ func (t *Tree) emitAnimation() {
 	if len(t.anim.ops) == 0 {
 		return
 	}
+	if t.devSource == nil && t.devDrawn == nil {
+		t.ensureDevDrawnMidCommit()
+	}
 	t.items = append(t.items, driver.MountItem{Kind: driver.ItemAnimation, Payload: t.anim.ops})
 	t.anim.ops = nil
 }
@@ -851,15 +939,17 @@ var (
 	}
 )
 
-// AnimateLayout animates the changes of the next commit that has any
-// with a: views move and resize, and appear and go, on the platform.
-// When a.OnEnd is set, it runs once on the engine goroutine under cx's
-// owner after the longest configured phase completes (accounting for phase
-// delays, durations and spring settling times; immediately under reduced
-// motion).
-func (cx *Scope) AnimateLayout(a LayoutAnimation) {
-	t := cx.tree()
-	t.layoutAnim = &a
-	t.layoutAnimOwner = cx.current()
-	t.changed = true
+// AnimateLayout animates what the next commit changes in the element and what it holds, and what those changes push or resize around it, on the platform: views move and resize on a.Update, and those that appear and go within it do on a.Create and a.Delete. Any other change of that commit lands at once. The call is for that commit alone, whether or not it moves anything, so change the tree in the same turn.
+//
+// Several calls play in one commit, each on what it covers, the nearest to a view when they nest. Calls on views that push each other share the Update of the last one, and of several calls on one element only the last plays. A view's own TransitionLayout or FollowTransition comes first.
+//
+// When a.OnEnd is set, it runs once on the engine goroutine under the calling code's owner after the call's longest phase completes (accounting for phase delays, durations and the distance a spring's views travel): at once under reduced motion or when nothing moves, and before AnimateLayout returns while the element is not mounted.
+func (r *Ref) AnimateLayout(a LayoutAnimation) {
+	if !r.placed() {
+		if a.OnEnd != nil {
+			a.OnEnd()
+		}
+		return
+	}
+	r.t.animateLayout(r.n, a)
 }

@@ -2,41 +2,34 @@ package main
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	androidruntime "github.com/nsgo-dev/nsgo/internal/platform/android/runtime"
+	"github.com/nsgo-dev/nsgo/internal/prebuilt"
+	"github.com/nsgo-dev/nsgo/tools/internal/prebuiltrelease"
 )
 
-// The Android runtime's prebuilt files, which pull requests leave alone (AGENTS.md), and what they are built from: build.sh compiles ../java with javac and d8 and records their canonical SHA-256 in source.sha256.
+// The Android runtime's files, which GitHub prereleases hold and its manifest pins, and what they are built from: build.sh compiles ../java with javac and d8 and records the Java's canonical SHA-256 in the jar, and the pinned version starts with that hash's first digits.
 const (
 	runtimeDir      = "internal/platform/android/runtime"
 	runtimeJavaDir  = "internal/platform/android/java"
+	runtimeManifest = runtimeDir + "/prebuilt.txt"
+	runtimeScript   = runtimeDir + "/build.sh"
 	runtimeWorkflow = "android-runtime.yml"
 	runtimeArtifact = "android-runtime"
-	runtimeRepo     = "nsgo-dev/nsgo"
 )
 
-var (
-	runtimeFiles  = []string{"classes.dex", "classes.jar", "source.sha256"}
-	runtimeInputs = []string{
-		runtimeJavaDir,
-		runtimeDir + "/build.sh",
-	}
-	// runtimeMagic is how each binary file starts: a dex's header, and a jar's first zip entry.
-	runtimeMagic = map[string][]byte{"classes.dex": []byte("dex\n"), "classes.jar": []byte("PK\x03\x04")}
-)
+// runtimeFiles are the runtime's files, and how each starts: a dex's header, and a jar's first zip entry.
+var runtimeFiles = []struct{ name, magic string }{{"classes.dex", "dex\n"}, {"classes.jar", "PK\x03\x04"}}
 
-const manualRebuild = "rebuild it by hand instead: run " + runtimeDir + "/build.sh with a JDK 21 and the Android SDK on main's tip and merge classes.dex, classes.jar and source.sha256 in a bot/android-runtime pull request, then release with -no-runtime"
+const manualRebuild = "rebuild it by hand instead: on main's tip, run " + runtimeScript + " with a JDK 21 and the Android SDK, then go run ./tools/changelog publish-runtime, merge " + runtimeManifest + " in a bot/android-runtime pull request, and release with -no-runtime"
 
 // workflowRun is the part of a GitHub Actions run `gh run list` and `gh run view` report that the rebuild reads.
 type workflowRun struct {
@@ -60,116 +53,133 @@ type actions interface {
 	download(id int64, dir string) error
 }
 
-// rebuild refreshes a stale committed Android runtime with one built by the runtime workflow on main.
+// rebuild pins an Android runtime that the runtime workflow built and published on main in place of a stale one.
 type rebuild struct {
-	gh    actions
-	sleep func(time.Duration)
+	gh       actions
+	releases prebuiltrelease.GitHub
+	sleep    func(time.Duration)
 	// poll is the wait between two looks at the runs; start bounds the wait for the dispatched run to appear, and finish the wait for it to complete.
 	poll, start, finish time.Duration
 }
 
 func newRebuild() *rebuild {
-	return &rebuild{gh: ghCLI{}, sleep: time.Sleep, poll: 10 * time.Second, start: 2 * time.Minute, finish: 30 * time.Minute}
+	return &rebuild{gh: ghCLI{}, releases: prebuiltrelease.CLI{}, sleep: time.Sleep, poll: 10 * time.Second, start: 2 * time.Minute, finish: 30 * time.Minute}
 }
 
-// runtimeStale reports the commits since the runtime was last rebuilt that change what it is built from, newest first, or why it is stale when it was never built or its source.sha256 disagrees with internal/platform/android/java.
+// runtimeStale reports whether the pinned runtime is older than what it is built from, and why: its version does not start with the hash of the Java, or a commit changed build.sh after the last one that changed the manifest.
 //
-// It checks both Git history (catching build.sh edits) and the canonical Java source hash in source.sha256 (catching drift without needing a JDK or Android SDK); release.yml still rebuilds and compares exact binaries.
+// Neither needs a JDK or the Android SDK; release.yml still rebuilds the runtime and compares it with the pinned one.
 func runtimeStale(root string) (stale bool, why string, err error) {
-	paths := make([]string, len(runtimeFiles))
-	for i, f := range runtimeFiles {
-		paths[i] = runtimeDir + "/" + f
+	hash, err := androidruntime.SourceHash(filepath.Join(root, filepath.FromSlash(runtimeJavaDir)))
+	if err != nil {
+		return false, "", err
 	}
-	last, err := git(root, append([]string{"log", "-1", "--format=%H", "HEAD", "--"}, paths...)...)
+	manifest, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(runtimeManifest)))
+	if errors.Is(err, os.ErrNotExist) {
+		return true, runtimeManifest + " is missing", nil
+	}
+	if err != nil {
+		return false, "", err
+	}
+	version, err := prebuilt.Version(string(manifest))
+	if err != nil {
+		return false, "", fmt.Errorf("%s: %w", runtimeManifest, err)
+	}
+	if built, _, _ := strings.Cut(version, "-"); built != androidruntime.ShortHash(hash) {
+		return true, fmt.Sprintf("it was built from the Java %s, and %s is now %s", built, runtimeJavaDir, androidruntime.ShortHash(hash)), nil
+	}
+	last, err := git(root, "log", "-1", "--format=%H", "HEAD", "--", runtimeManifest)
 	if err != nil {
 		return false, "", err
 	}
 	last = strings.TrimSpace(last)
 	if last == "" {
-		return true, "no commit has built it", nil
+		return true, "no commit has pinned it", nil
 	}
-	changes, err := git(root, append([]string{"log", "--format=%h %s", last + "..HEAD", "--"}, runtimeInputs...)...)
+	changes, err := git(root, "log", "--format=%h %s", last+"..HEAD", "--", runtimeScript)
 	if err != nil {
 		return false, "", err
 	}
-	changes = strings.TrimSpace(changes)
-	if changes != "" {
-		return true, fmt.Sprintf("these commits changed its Java or build inputs after its last rebuild in %.12s:\n%s", last, changes), nil
-	}
-	javaDir := filepath.Join(root, filepath.FromSlash(runtimeJavaDir))
-	if info, statErr := os.Stat(javaDir); statErr == nil && info.IsDir() {
-		sourceHash, err := javaSourceHash(javaDir)
-		if err != nil {
-			return false, "", err
-		}
-		hashPath := filepath.Join(root, filepath.FromSlash(runtimeDir), "source.sha256")
-		data, readErr := os.ReadFile(hashPath)
-		if errors.Is(readErr, os.ErrNotExist) {
-			return true, runtimeDir + "/source.sha256 is missing", nil
-		}
-		if readErr != nil {
-			return false, "", readErr
-		}
-		recorded := strings.ToLower(strings.TrimSpace(string(data)))
-		if !isSHA256Hex(recorded) {
-			return true, fmt.Sprintf("%s/source.sha256 is malformed", runtimeDir), nil
-		}
-		if recorded != sourceHash {
-			return true, fmt.Sprintf("%s/source.sha256 (%.12s) differs from %s (%.12s)", runtimeDir, recorded, runtimeJavaDir, sourceHash), nil
-		}
+	if changes = strings.TrimSpace(changes); changes != "" {
+		return true, fmt.Sprintf("these commits changed %s after it was pinned in %.12s:\n%s", runtimeScript, last, changes), nil
 	}
 	return false, "", nil
 }
 
-// javaSourceHash computes the canonical SHA-256 of all regular *.java files
-// under javaDir, matching internal/platform/android/runtime/hash.go and build.sh.
-func javaSourceHash(javaDir string) (string, error) {
-	var files []string
-	err := filepath.WalkDir(javaDir, func(path string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if d.IsDir() || !d.Type().IsRegular() || !strings.HasSuffix(d.Name(), ".java") {
-			return nil
-		}
-		rel, err := filepath.Rel(javaDir, path)
-		if err != nil {
-			return err
-		}
-		files = append(files, filepath.ToSlash(rel))
-		return nil
-	})
+// runtimeRelease is the release of the runtime in dir, which must be built from the Java at root. target is the commit it was built at.
+func runtimeRelease(root, dir, target string) (prebuiltrelease.Release, error) {
+	hash, err := androidruntime.SourceHash(filepath.Join(root, filepath.FromSlash(runtimeJavaDir)))
 	if err != nil {
-		return "", err
+		return prebuiltrelease.Release{}, err
 	}
-	if len(files) == 0 {
-		return "", fmt.Errorf("no Java source files found under %s", javaDir)
+	r := prebuiltrelease.Release{
+		Name:    "android",
+		Title:   "Android runtime",
+		Version: androidruntime.ShortHash(hash),
+		Target:  target,
+		Notes:   fmt.Sprintf("These are the Android runtime's `classes.dex` and `classes.jar`, built at %s by `%s` from the Java sources with SHA-256 `%s`.", target, runtimeScript, hash),
+		Comment: "The Android runtime nsgo packages, built by build.sh from the Java whose SHA-256 starts with the version. Its release's files never change: a new build gets a new version.",
 	}
-	slices.Sort(files)
-	h := sha256.New()
-	var nul = [1]byte{0}
-	for _, rel := range files {
-		h.Write([]byte(rel))
-		h.Write(nul[:])
-		data, err := os.ReadFile(filepath.Join(javaDir, filepath.FromSlash(rel)))
+	for _, f := range runtimeFiles {
+		path := filepath.Join(dir, f.name)
+		data, err := os.ReadFile(path)
 		if err != nil {
-			return "", err
+			return prebuiltrelease.Release{}, err
 		}
-		h.Write(data)
-		h.Write(nul[:])
+		if !bytes.HasPrefix(data, []byte(f.magic)) {
+			return prebuiltrelease.Release{}, fmt.Errorf("holds a %s that is not one", f.name)
+		}
+		if f.name == "classes.jar" {
+			built, err := androidruntime.JarSourceHash(data)
+			if err != nil {
+				return prebuiltrelease.Release{}, err
+			}
+			if built != hash {
+				return prebuiltrelease.Release{}, fmt.Errorf("holds a classes.jar built from other Java (%s) than %s (%s)", androidruntime.ShortHash(built), runtimeJavaDir, androidruntime.ShortHash(hash))
+			}
+		}
+		r.Files = append(r.Files, prebuiltrelease.File{Key: f.name, Path: path, Asset: func(version string) string {
+			return "nsgo-android-runtime-" + version + "-" + f.name
+		}})
 	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return r, nil
 }
 
-func isSHA256Hex(s string) bool {
-	if len(s) != 64 {
-		return false
+// publishRuntime publishes the runtime build.sh left in the tree, unless a release holds it already, and pins it.
+func publishRuntime(root string, releases prebuiltrelease.GitHub) error {
+	head, err := git(root, "rev-parse", "HEAD")
+	if err != nil {
+		return err
 	}
-	_, err := hex.DecodeString(s)
-	return err == nil
+	r, err := runtimeRelease(root, filepath.Join(root, filepath.FromSlash(runtimeDir)), strings.TrimSpace(head))
+	if err != nil {
+		return fmt.Errorf("%s: %w; run %s first", runtimeDir, err, runtimeScript)
+	}
+	manifest, err := r.Publish(releases)
+	if err != nil {
+		return err
+	}
+	return pinRuntime(root, manifest)
 }
 
-// refresh leaves a runtime built from HEAD's Java in the working tree: it does nothing when no commit has changed the inputs since the last rebuild, and otherwise dispatches the runtime workflow on main, which must be HEAD, waits for it and copies the files it built over the committed ones.
+func pinRuntime(root, manifest string) error {
+	path := filepath.Join(root, filepath.FromSlash(runtimeManifest))
+	if old, err := os.ReadFile(path); err == nil && string(old) == manifest {
+		fmt.Printf("%s pins this Android runtime already; nothing changed\n", runtimeManifest)
+		return nil
+	}
+	if err := os.WriteFile(path, []byte(manifest), 0o644); err != nil {
+		return err
+	}
+	version, err := prebuilt.Version(manifest)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("pinned the Android runtime %s in %s\n", version, runtimeManifest)
+	return nil
+}
+
+// refresh leaves the manifest pinning a runtime built from HEAD's Java: it does nothing when the pinned one is, and otherwise dispatches the runtime workflow on main, which must be HEAD, waits for it to build and publish the runtime and pins what it published.
 func (r *rebuild) refresh(root string) error {
 	stale, why, err := runtimeStale(root)
 	if err != nil {
@@ -179,7 +189,7 @@ func (r *rebuild) refresh(root string) error {
 		fmt.Println("the Android runtime is current with its Java; it is left as it is")
 		return nil
 	}
-	fmt.Printf("the committed Android runtime is stale: %s\n", why)
+	fmt.Printf("the pinned Android runtime is stale: %s\n", why)
 	if err := r.fetch(root); err != nil {
 		return fmt.Errorf("rebuilding the Android runtime: %w; %s", err, manualRebuild)
 	}
@@ -196,7 +206,7 @@ func (r *rebuild) fetch(root string) error {
 	if err != nil {
 		return err
 	}
-	// The workflow builds main's tip, so the files it gives are this release's only when the release is cut from that tip.
+	// The workflow builds main's tip, so the runtime it gives is this release's only when the release is cut from that tip.
 	if tip != head {
 		return fmt.Errorf("main's tip on GitHub is %.12s but HEAD is %.12s; cut the release on an up-to-date main (git fetch, then a branch from origin/main)", tip, head)
 	}
@@ -223,7 +233,7 @@ func (r *rebuild) fetch(root string) error {
 	if run.Conclusion != "success" {
 		return fmt.Errorf("the run %s ended %s", run.URL, run.Conclusion)
 	}
-	return r.install(root, run)
+	return r.pin(root, run, tip)
 }
 
 // started waits for the run the dispatch started: the first one newer than after built at tip.
@@ -263,8 +273,8 @@ func (r *rebuild) finished(run workflowRun) (workflowRun, error) {
 	return run, nil
 }
 
-// install downloads the run's files into a scratch directory, checks both are there and what they claim to be, and only then replaces the committed ones.
-func (r *rebuild) install(root string, run workflowRun) error {
+// pin downloads the files the run built, checks they are what they claim to be and that a release holds the same, and only then pins that release.
+func (r *rebuild) pin(root string, run workflowRun, tip string) error {
 	tmp, err := os.MkdirTemp("", "nsgo-android-runtime-")
 	if err != nil {
 		return err
@@ -273,68 +283,29 @@ func (r *rebuild) install(root string, run workflowRun) error {
 	if err := r.gh.download(run.ID, tmp); err != nil {
 		return err
 	}
-	built := map[string][]byte{}
-	for _, f := range runtimeFiles {
-		data, err := os.ReadFile(filepath.Join(tmp, f))
-		if err != nil {
-			return fmt.Errorf("the %s artifact of %s: %w", runtimeArtifact, run.URL, err)
-		}
-		if magic, ok := runtimeMagic[f]; ok {
-			if !bytes.HasPrefix(data, magic) {
-				return fmt.Errorf("the %s artifact of %s holds a %s that is not one", runtimeArtifact, run.URL, f)
-			}
-		} else if f == "source.sha256" {
-			if !isSHA256Hex(strings.TrimSpace(string(data))) {
-				return fmt.Errorf("the %s artifact of %s holds a %s that is not a SHA-256 hash", runtimeArtifact, run.URL, f)
-			}
-		}
-		built[f] = data
+	built, err := runtimeRelease(root, tmp, tip)
+	if err != nil {
+		return fmt.Errorf("the %s artifact of %s: %w", runtimeArtifact, run.URL, err)
 	}
-	var changed []string
-	for _, f := range runtimeFiles {
-		path := filepath.Join(root, runtimeDir, f)
-		if old, err := os.ReadFile(path); err == nil && bytes.Equal(old, built[f]) {
-			continue
-		}
-		if err := os.WriteFile(path, built[f], 0o644); err != nil {
-			return err
-		}
-		changed = append(changed, f)
+	manifest, err := built.Published(r.releases)
+	if err != nil {
+		return fmt.Errorf("the runtime %s built: %w", run.URL, err)
 	}
-	if len(changed) == 0 {
-		fmt.Println("the rebuilt Android runtime is the committed one byte for byte; nothing changed")
-		return nil
-	}
-	fmt.Printf("wrote the rebuilt %s to %s; commit them with the changelog\n", strings.Join(changed, ", "), runtimeDir)
-	return nil
+	return pinRuntime(root, manifest)
 }
 
 // ghCLI is actions through the gh command, which needs a gh logged in with the right to run workflows.
 type ghCLI struct{}
 
-func (ghCLI) gh(args ...string) ([]byte, error) {
-	if _, err := exec.LookPath("gh"); err != nil {
-		return nil, errors.New("the gh command is not installed (https://cli.github.com)")
-	}
-	cmd := exec.Command("gh", args...)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		return nil, fmt.Errorf("gh %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
-	}
-	return out, nil
-}
-
-func (g ghCLI) mainTip() (string, error) {
-	out, err := g.gh("api", "repos/"+runtimeRepo+"/commits/main", "--jq", ".sha")
+func (ghCLI) mainTip() (string, error) {
+	out, err := prebuiltrelease.Run("api", "repos/"+prebuiltrelease.Repo+"/commits/main", "--jq", ".sha")
 	return strings.TrimSpace(string(out)), err
 }
 
 const runFields = "databaseId,headSha,status,conclusion,url"
 
-func (g ghCLI) dispatches() ([]workflowRun, error) {
-	out, err := g.gh("run", "list", "-R", runtimeRepo, "--workflow", runtimeWorkflow, "--event", "workflow_dispatch", "--limit", "20", "--json", runFields)
+func (ghCLI) dispatches() ([]workflowRun, error) {
+	out, err := prebuiltrelease.Run("run", "list", "-R", prebuiltrelease.Repo, "--workflow", runtimeWorkflow, "--event", "workflow_dispatch", "--limit", "20", "--json", runFields)
 	if err != nil {
 		return nil, err
 	}
@@ -345,14 +316,14 @@ func (g ghCLI) dispatches() ([]workflowRun, error) {
 	return runs, nil
 }
 
-func (g ghCLI) dispatch() error {
-	_, err := g.gh("workflow", "run", runtimeWorkflow, "-R", runtimeRepo, "--ref", "main")
+func (ghCLI) dispatch() error {
+	_, err := prebuiltrelease.Run("workflow", "run", runtimeWorkflow, "-R", prebuiltrelease.Repo, "--ref", "main")
 	return err
 }
 
-func (g ghCLI) run(id int64) (workflowRun, error) {
+func (ghCLI) run(id int64) (workflowRun, error) {
 	var run workflowRun
-	out, err := g.gh("run", "view", strconv.FormatInt(id, 10), "-R", runtimeRepo, "--json", runFields)
+	out, err := prebuiltrelease.Run("run", "view", strconv.FormatInt(id, 10), "-R", prebuiltrelease.Repo, "--json", runFields)
 	if err != nil {
 		return run, err
 	}
@@ -362,7 +333,7 @@ func (g ghCLI) run(id int64) (workflowRun, error) {
 	return run, nil
 }
 
-func (g ghCLI) download(id int64, dir string) error {
-	_, err := g.gh("run", "download", strconv.FormatInt(id, 10), "-R", runtimeRepo, "-n", runtimeArtifact, "-D", dir)
+func (ghCLI) download(id int64, dir string) error {
+	_, err := prebuiltrelease.Run("run", "download", strconv.FormatInt(id, 10), "-R", prebuiltrelease.Repo, "-n", runtimeArtifact, "-D", dir)
 	return err
 }

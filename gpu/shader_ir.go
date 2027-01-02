@@ -5,6 +5,7 @@ package gpu
 import (
 	"fmt"
 	"slices"
+	"sync"
 
 	"github.com/nsgo-dev/nsgo/internal/shaderir"
 )
@@ -18,6 +19,16 @@ type ShaderModule struct {
 	computeEntries  []string
 	selectEntries   func(vertex, fragment, compute string) (*shaderir.Program, error)
 	source          string
+	marshalOnce     sync.Once
+	marshaledIR     []byte
+	marshaledIRErr  error
+}
+
+func (m *ShaderModule) marshalDefaultIR() ([]byte, error) {
+	m.marshalOnce.Do(func() {
+		m.marshaledIR, m.marshaledIRErr = shaderir.MarshalProgram(m.ir)
+	})
+	return m.marshaledIR, m.marshaledIRErr
 }
 
 // Label returns the shader module's debug label (always empty in release builds).

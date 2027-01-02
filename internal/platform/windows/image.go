@@ -434,7 +434,11 @@ func decodeImageFileRequest(ctx context.Context, lf imageload.LocalFile, request
 		}
 	}
 	if tryWIC {
-		pic, werr := wicDecodeFileRequest(ctx, lf, request, progress)
+		turn := lf.Orientation(head)
+		pic, werr := wicDecodeFileRequest(ctx, lf, request.asStored(turn), progress)
+		if werr == nil {
+			pic, werr = pic.upright(turn)
+		}
 		if werr == nil {
 			if progress != nil && lf.Size > 0 {
 				progress(lf.Size, lf.Size)
@@ -777,9 +781,12 @@ func (w *window) fit(v *view, s *imageSlot, r rectF) rectF {
 // source declares, an SVG's intrinsic size, or its pixels over the
 // density its URI's "@2x" declares. Bitmaps are 96 DPI, so a pixel is a
 // point.
-func natural(s *imageSlot) driver.Size {
-	if driver.ValidImageSize(s.src.Size) {
-		return s.src.Size
+func natural(s *imageSlot) driver.Size { return s.naturalAt(s.src.Size) }
+
+// naturalAt is natural for a source of s's picture that declares size, which sources sharing a canvas's slot can each do.
+func (s *imageSlot) naturalAt(size driver.Size) driver.Size {
+	if driver.ValidImageSize(size) {
+		return size
 	}
 	if s.pic.svg {
 		return s.pic.size

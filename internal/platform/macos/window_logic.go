@@ -100,16 +100,19 @@ func (l *launchState) activityChanged(active bool, now time.Time) {
 	}
 }
 
-// windowCommandLeavesBatch reports whether c's AppKit call resizes the window
-// synchronously inside the call (running an animation or full-screen loop), so
-// it must execute on the main queue's next turn outside the mount batch (#5258).
+// windowCommandLeavesBatch reports whether c's AppKit call resizes or orders
+// the window synchronously inside the call (running an animation or full-screen
+// loop, or calling deminiaturize: outside BeginWithoutAnimation's
+// CATransaction), so it must execute on the main queue's next turn outside the
+// mount batch (#5258).
 func windowCommandLeavesBatch(c *driver.WindowCommand, kind driver.SurfaceKind) bool {
 	if c == nil {
 		return false
 	}
 	switch c.Action {
 	case driver.WindowToggleMaximize, driver.WindowSetMaximized,
-		driver.WindowToggleFullScreen, driver.WindowSetFullScreen:
+		driver.WindowToggleFullScreen, driver.WindowSetFullScreen,
+		driver.WindowOrderFront:
 		return kind != driver.SurfacePanel
 	case driver.WindowSetFrame:
 		return c.Frame.Animated && kind != driver.SurfacePanel

@@ -34,7 +34,7 @@ func (w *window) popupApplicationMenu(entries []driver.MenuEntry) {
 	if w.dir == 2 { // GTK_TEXT_DIR_RTL
 		at.X = driver.Points(gtkWidgetGetWidth(w.surface))
 	}
-	w.showPopupMenu(entries, at, 0, true)
+	w.showPopupMenu(entries, at, driver.Bounds{}, 0, true)
 }
 
 // restoreMenuFocus gives native menus' actions and dismissal back the editor or view that owned the keyboard before opening. A retained widget may have left the tree while the menu was open; only one still in this window returns.
@@ -59,6 +59,9 @@ func (w *window) restoreMenuFocus() {
 		}
 	}
 	if top == 0 {
+		if w.controlFocus != nil {
+			w.setControlFocus(nil)
+		}
 		return
 	}
 	// A one-line entry keeps its caret and selection, which GTK would change to all of its text.
@@ -67,6 +70,9 @@ func (w *window) restoreMenuFocus() {
 		return
 	}
 	gtkWindowSetFocus(top, target)
+	if w.controlFocus != nil && (w.controlFocus.deleted || target == 0 || w.controlFocus.widget != target) {
+		w.setControlFocus(nil)
+	}
 }
 
 // menuPopupKey follows Alt alone, F10 and top-level mnemonics in a window with no bar. Other Alt chords, including the window manager's, keep their keys.
@@ -94,27 +100,31 @@ func (w *window) menuPopupKey(keyval, state uint32, pressed, repeat bool) bool {
 			}
 			return true
 		}
-		if state&gdkAlt == 0 || state&(gdkControl|gdkSuper|gdkMeta) != 0 {
+		var edits *menutext.EditState
+		e := mnemonicEntry(c.menu, w.language, altChar(keyval, state), func(e *driver.MenuEntry) bool {
+			return !shown(e) || len(e.Items) == 0 && menutext.IsEditingRole(e.Role) && !w.validEditingRole(&edits, e.Role, e.ID != 0)
+		})
+		if e == nil {
 			return false
 		}
-		key := unicode.ToLower(rune(gdkKeyvalToUnicode(keyval)))
-		var edits *menutext.EditState
-		for i := range c.menu {
-			e := &c.menu[i]
-			if e.Separator || e.Disabled || !shown(e) || len(e.Items) == 0 && menutext.IsEditingRole(e.Role) && !w.validEditingRole(&edits, e.Role, e.ID != 0) || menutext.Mnemonic(menutext.Label(w.language, e, "")) != key || key == 0 {
-				continue
+		if !repeat {
+			if len(e.Items) != 0 {
+				w.popupApplicationMenu(e.Items)
+			} else {
+				w.menuChosen(menuRef{id: e.ID, role: e.Role, notInText: e.NotInText})
 			}
-			if !repeat {
-				if len(e.Items) != 0 {
-					w.popupApplicationMenu(e.Items)
-				} else {
-					w.menuChosen(menuRef{id: e.ID, role: e.Role, notInText: e.NotInText})
-				}
-			}
-			return true
 		}
+		return true
 	}
 	return false
+}
+
+// altChar is the character, lowercased, that Alt with a key types on the keyboard's layout, or 0 for another chord, AltGr's among them, whose modifier is not Alt.
+func altChar(keyval, state uint32) rune {
+	if state&gdkAlt == 0 || state&(gdkControl|gdkSuper|gdkMeta) != 0 {
+		return 0
+	}
+	return unicode.ToLower(rune(gdkKeyvalToUnicode(keyval)))
 }
 
 // showMenuBar shows the application menu as a GTK menu bar over the surface, unless the title bar is hidden, the window is full screen or transparent, or an auto-hiding bar is not revealed. Adding or removing the bar keeps the content's size.
@@ -235,12 +245,12 @@ func (o gtkMenuBarOps) insertSubmenu(parent uintptr, pos int32, n *gtkMenuNode) 
 		return
 	}
 	if n.icon.Empty() {
-		gMenuInsertSubmenu(parent, pos, cstr(menuLabel(n.label)), n.menu)
+		gMenuInsertSubmenu(parent, pos, cstr(n.gtkLabel()), n.menu)
 		return
 	}
-	item := gMenuItemNewSubmenu(cstr(menuLabel(n.label)), n.menu)
+	item := gMenuItemNewSubmenu(cstr(n.gtkLabel()), n.menu)
 	if item == 0 {
-		gMenuInsertSubmenu(parent, pos, cstr(menuLabel(n.label)), n.menu)
+		gMenuInsertSubmenu(parent, pos, cstr(n.gtkLabel()), n.menu)
 		return
 	}
 	o.w.attachMenuIcon(item, n.icon)

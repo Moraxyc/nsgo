@@ -159,6 +159,7 @@ func TestMCPExportFile(t *testing.T) {
 }
 
 func TestMainRoot(t *testing.T) {
+	keyOnNSGo(t, "", "testdata/automation")
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatal(err)
@@ -169,7 +170,7 @@ func TestMainRoot(t *testing.T) {
 	}{
 		{filepath.Join(root, "examples", "hello"), testRoot{expr: "Root"}},
 		{filepath.Join(root, "testdata", "automation"), testRoot{expr: "App", app: true}},
-		{filepath.Join(root, "examples", "embedded"), testRoot{expr: "app.Root", imp: `"github.com/nsgo-dev/nsgo/examples/embedded/app"`}},
+		{filepath.Join(root, "examples", "embedded"), testRoot{expr: "app.App", imp: `"github.com/nsgo-dev/nsgo/examples/embedded/app"`}},
 	} {
 		pkg, err := readMainPackage(c.dir, "")
 		if err != nil || pkg.name != "main" || pkg.root != c.want {
@@ -243,6 +244,7 @@ func TestMCPExportRuns(t *testing.T) {
 		t.Skip("builds and runs an exported test")
 	}
 	t.Parallel()
+	keyOnNSGo(t, "")
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatal(err)

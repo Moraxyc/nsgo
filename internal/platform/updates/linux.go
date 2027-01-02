@@ -3,7 +3,6 @@
 package updates
 
 import (
-	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
@@ -18,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
+	"github.com/nsgo-dev/nsgo/internal/sysdigest"
 )
 
 // LinuxPackageKind identifies a self-updatable Linux package format.
@@ -117,7 +117,7 @@ got=${sum%% *}
 
 func normalizeSHA256Hex(s string) (string, error) {
 	s = strings.ToLower(strings.TrimSpace(s))
-	if len(s) != sha256.Size*2 {
+	if len(s) != hex.EncodedLen(32) {
 		return "", errors.New("updater: invalid expected SHA-256 digest")
 	}
 	if _, err := hex.DecodeString(s); err != nil {
@@ -245,7 +245,7 @@ func ReplaceAppImage(stagedPath, targetPath, expectedSHA256 string) error {
 		}
 	}()
 
-	hasher := sha256.New()
+	hasher := sysdigest.New()
 	if _, err := io.Copy(tmp, io.TeeReader(src, hasher)); err != nil {
 		tmp.Close()
 		return fmt.Errorf("updater: copy AppImage replacement: %w", err)

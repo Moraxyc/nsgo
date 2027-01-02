@@ -65,7 +65,7 @@ public class NsgoActivity extends Activity {
         if (devHost != null) return;
         // The view lays itself out behind the system bars and styles them.
         Intent intent = getIntent();
-        boolean share = isShare(intent.getAction());
+        boolean share = isShare(intent.getAction()), document = OpenedFiles.opens(intent);
         NsgoView again = kept;
         kept = null;
         if (active != null && active != this) {
@@ -86,15 +86,15 @@ public class NsgoActivity extends Activity {
         } else {
             view = new NsgoView(new MutableContextWrapper(this));
             view.setStandalone(true);
-            if (!share) {
+            if (!share && !document) {
                 view.setFlags(intent.getExtras());
                 view.setTest(intent.getStringExtra(TestAgent.EXTRA));
                 view.setAutomation(intent.getBooleanExtra(TestAgent.AUTOMATION_EXTRA, false));
             }
         }
         setContentView(view);
-        if (!share) openNotification(intent);
-        // A share delivers content, so it reaches a restored activity too; a link only opens a fresh one.
+        if (!share && !document) openNotification(intent);
+        // A share delivers content, so it reaches a restored activity too; a link or document only opens a fresh one, as a restored one opened it before.
         if (state == null || share) openIntent(intent);
     }
 
@@ -116,12 +116,14 @@ public class NsgoActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         if (view == null) return;
-        if (!isShare(intent.getAction())) openNotification(intent);
+        if (!isShare(intent.getAction()) && !OpenedFiles.opens(intent)) openNotification(intent);
         openIntent(intent);
     }
 
     private void openNotification(Intent intent) {
-        view.notificationPressed(intent.getStringExtra(Notifications.EXTRA));
+        String id = intent.getStringExtra(Notifications.EXTRA);
+        if (id != null) ConversationNotifications.cleanSummaries(this, "");
+        view.notificationPressed(id);
         view.liveActionPressed(intent);
     }
 
@@ -129,7 +131,7 @@ public class NsgoActivity extends Activity {
         return Intent.ACTION_SEND.equals(action) || Intent.ACTION_SEND_MULTIPLE.equals(action);
     }
 
-    /** Delivers an incoming link, shortcut or share that the launcher declares. */
+    /** Delivers an incoming link, document, shortcut or share that the launcher declares. */
     private void openIntent(Intent intent) {
         String action = intent.getAction();
         if (Shortcuts.ACTION.equals(action)) {
@@ -137,6 +139,8 @@ public class NsgoActivity extends Activity {
             if (link != null) {
                 view.openLink(link);
             }
+        } else if (OpenedFiles.opens(intent)) {
+            OpenedFiles.receive(getApplicationContext(), view, intent, this::accepts);
         } else if (Intent.ACTION_VIEW.equals(action)) {
             Uri uri = intent.getData();
             if (uri != null && uri.getScheme() != null &&

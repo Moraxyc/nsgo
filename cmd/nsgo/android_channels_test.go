@@ -3,6 +3,7 @@ package main
 import (
 	"archive/zip"
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -231,5 +232,32 @@ android:
 		if id.MinSDK != want {
 			t.Errorf("channel %s minSdkVersion = %d, want %d", name, id.MinSDK, want)
 		}
+	}
+}
+
+// TestAndroidStoresMediaUncompressed keeps sound and video readable in place, and compresses the rest.
+func TestAndroidStoresMediaUncompressed(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"nsgo.yaml":                  "name: Media\nid: dev.example.media\n",
+		"resources/music/Level1.OGG": "ogg",
+		"resources/voice.wav":        "wav",
+		"resources/maps/level.json":  "{}",
+	})
+	p, err := load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := appendAndroidResources(p, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := map[string]bool{}
+	for _, f := range files {
+		stored[f.Name] = f.Stored
+	}
+	want := map[string]bool{"assets/music/Level1.OGG": true, "assets/voice.wav": true, "assets/maps/level.json": false}
+	if !maps.Equal(stored, want) {
+		t.Errorf("stored = %v, want %v", stored, want)
 	}
 }

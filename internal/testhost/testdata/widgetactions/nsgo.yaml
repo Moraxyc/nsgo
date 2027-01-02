@@ -1,0 +1,9 @@
+name: WidgetActions
+id: dev.nsgo.widgetactions
+version: 0.1.0
+
+widgets:
+  - kind: actions
+    name: Widget actions
+    description: Buttons whose presses the app counts.
+    families: [small, medium, large]

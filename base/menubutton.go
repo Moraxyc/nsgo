@@ -2,11 +2,11 @@ package base
 
 import "github.com/nsgo-dev/nsgo/core"
 
-// MenuButton is a button whose press opens the system's menu of Items below it, the system drawing, placing and animating it: UIMenu on iOS, from a button over the content that takes its taps (core.IOSViewProps.Menu), listed top to bottom in the items' order even when it opens upward; the popup menu on Android, the context menu on macOS, Windows and Linux, and one NSGo draws over the page on the web (core.Scope.PopupMenu), from the button's bottom-left corner. Other targets, such as mini programs, show no menu, so a press there opens nothing: give them a Menu. Its look is the style and children the app gives it; with a GlassEffect, iOS 26 and later morph its glass and children into the menu, unless a child reaches outside it.
+// MenuButton is a button whose press opens the system's menu of Items below it, the system drawing, placing and animating it: UIMenu on iOS, from a button over the content that takes its taps (core.IOSViewProps.Menu), listed top to bottom in the items' order even when it opens upward; the same menu on tvOS 17.4 and later, from the select button of the remote; the popup menu on Android, ArkUI's on HarmonyOS, without the items' icons, the context menu on macOS, Windows and Linux, and one NSGo draws over the page on the web (core.Scope.PopupMenuBelow), under the button from its leading edge, or on Linux centered on its left edge, as GTK does, or above it where only there is room. Other targets, such as watchOS, whose SwiftUI has no menu, tvOS before 17.4 and mini programs, show none, so a press there opens nothing and only runs OnClose: give them a ui.Menu. Its look is the style and children the app gives it; with a GlassEffect, iOS 26 and later morph its glass and children into the menu, unless a child reaches outside it.
 type MenuButton struct {
 	// Items are the menu's, in order: OnSelect runs once one is chosen. Read when the menu opens, and on iOS tracked, so the menu follows what they read.
 	Items func() []core.MenuItem
-	// OnClose runs once the menu closes, after the OnSelect of an item chosen, on Android, the desktops and the web; iOS does not report it.
+	// OnClose runs once the menu closes, after the OnSelect of an item chosen.
 	OnClose func()
 	// Disabled stops presses and is reported to assistive technology.
 	Disabled func() bool
@@ -44,12 +44,12 @@ func (m MenuButton) Render(cx *core.Scope) core.Node {
 		if len(list) == 0 || !ok {
 			return
 		}
-		cx.PopupMenu(list, core.Point{X: box.Origin.X, Y: box.Origin.Y + box.Size.Height}, m.OnClose)
+		cx.PopupMenuBelow(list, box, m.OnClose)
 	}
 	return Button{
 		Ref: ref, Class: m.Class, Style: m.Style, StyleFunc: m.StyleFunc,
 		OnPress: open, Disabled: m.Disabled,
 		Label: m.Label, LabelFunc: m.LabelFunc, Hint: m.Hint, HintFunc: m.HintFunc, TestID: m.TestID, OnFocusIn: m.OnFocusIn, OnFocusOut: m.OnFocusOut,
-		Children: m.Children, iosMenu: items,
+		Children: m.Children, iosMenu: items, iosMenuClose: m.OnClose,
 	}.Render(cx)
 }

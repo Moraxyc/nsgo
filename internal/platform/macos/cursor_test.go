@@ -178,7 +178,7 @@ func makeCursorPNG(t *testing.T, w, h int, c color.RGBA) []byte {
 func TestCustomCursorRetinaRepsAndCache(t *testing.T) {
 	onMain(func() {
 		loadAppKit()
-		defer clearCustomCursorCache()
+		defer appCursors.Close()
 
 		png1x := makeCursorPNG(t, 16, 16, color.RGBA{R: 255, A: 255})
 		png2x := makeCursorPNG(t, 32, 32, color.RGBA{G: 255, A: 255})

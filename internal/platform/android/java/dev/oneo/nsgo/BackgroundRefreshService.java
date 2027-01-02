@@ -4,8 +4,10 @@ import android.app.job.JobInfo;
 import android.app.job.JobParameters;
 import android.app.job.JobScheduler;
 import android.app.job.JobService;
+import android.app.job.JobWorkItem;
 import android.content.ComponentName;
 import android.content.Context;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.os.Build;
@@ -18,15 +20,19 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
+import java.util.UUID;
+import java.util.function.Supplier;
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
- * Runs core's background refresh (core.OnBackgroundRefresh) as a periodic JobScheduler job that waits for a network, the platform's own scheduler, as the prebuilt runtime has no WorkManager.
+ * Runs core's background refresh (core.OnBackgroundRefresh) as a periodic JobScheduler job that waits for a network, the platform's own scheduler, as the prebuilt runtime has no WorkManager. Push events (mobile.OnPush) and presses of widgets' buttons (widget.OnAction) run the same way, in jobs that take them from the system's queue.
  *
- * Only apps whose manifest declares this service use it: nsgo.yaml's background.refresh declares it with BIND_JOB_SERVICE and RECEIVE_BOOT_COMPLETED, which keeps the schedule across restarts of the device. A run goes to the app's running engine, a view's or an embedding host's, or, with none, to an engine this service starts without a view, whose process it ends once the run does. A view that starts meanwhile takes that engine over (adopt), or ends it before it starts its own process (endHeadless), so that two processes of the app never write its data at once. The Go process asks for the schedule, shows notifications and ends each run through EXT_BACKGROUND_REFRESH, and hears of runs and the answers to its schedules and notifications through BACKGROUND_REFRESH, both JSON (background.go).
+ * Only apps whose manifest declares this service use it: nsgo.yaml's background, android.push or widgets for Android declare it with BIND_JOB_SERVICE, and background with RECEIVE_BOOT_COMPLETED, which keeps the schedule across restarts of the device. A run goes to the app's running engine, a view's or an embedding host's, or, with none, to an engine this service starts without a view, whose process it ends once the run does. A view that starts meanwhile takes that engine over (adopt), or ends it before it starts its own process (endHeadless), so that two processes of the app never write its data at once. The Go process asks for the schedule, shows notifications and ends each run through EXT_BACKGROUND_REFRESH, and hears of runs and the answers to its schedules and notifications through BACKGROUND_REFRESH, both JSON (background.go).
  */
 public final class BackgroundRefreshService extends JobService {
     private static final String TAG = "nsgo";
@@ -34,38 +40,76 @@ public final class BackgroundRefreshService extends JobService {
     static final int JOB_ID = 0x6e736772;
     /** The job ID for one-shot constrained background processing tasks (core.OnBackgroundProcessing). */
     static final int PROCESSING_JOB_ID = 0x6e736770;
-    /** Service meta-data keys declared by nsgo build for background.refresh and background.processing. */
+    /** The job ID for push events (mobile.OnPush), each a JobWorkItem. */
+    static final int PUSH_JOB_ID = 0x6e736775;
+    /** The job ID for presses of widgets' buttons (widget.OnAction), each a JobWorkItem. */
+    static final int WIDGET_JOB_ID = 0x6e736777;
+    /** How often a push event or a press is given to an app that fails on it. */
+    private static final int WORK_DELIVERIES = 5;
+    /** The extras of a press's work: the button's action, and an ID of the press. */
+    private static final String PRESS_ACTION = "action", PRESS_ID = "press";
+    /** Service meta-data keys declared by nsgo build for background.refresh, background.processing, android.push and widgets. */
     static final String META_REFRESH = "dev.oneo.nsgo.background.refresh";
     static final String META_PROCESSING = "dev.oneo.nsgo.background.processing";
+    static final String META_PUSH = "dev.oneo.nsgo.background.push";
+    static final String META_WIDGETS = "dev.oneo.nsgo.background.widgets";
     /** The JobScheduler namespace of the job on Android 14 and later. */
     static final String NAMESPACE = "dev.oneo.nsgo";
     /** How long a process this service started may take to end its run after the system stops the job, before the service ends the process. */
     static long stopGraceMs = 10_000;
+    /** How long a headless engine stays warm after a successful run of a push or a press, to serve the next without a cold restart. */
+    static long headlessIdleGraceMs = 20_000;
 
     private static final Handler main = new Handler(Looper.getMainLooper());
 
     // Guarded by BackgroundRefreshService.class.
     private static long nextRun;
     private static final HashMap<Long, Run> runs = new HashMap<>();
+    /** The presses whose handler began after the system took their job back, which it gives to the next job though they must not run twice. */
+    private static final HashSet<String> pressed = new HashSet<>();
     /** The engine this service started without a view, until it ends or a view takes it over; null for none. */
     private static NsgoEngine headless;
     /** Set once headless's last run ended, while its end waits on the main thread: no view takes it over then. */
     private static boolean headlessEnding;
+    /** Generation and pending idle-shutdown task for warm headless push reuse. */
+    private static long headlessIdleGen;
+    private static Runnable headlessIdleTask;
 
     /** One run the system started: the job it belongs to and the engine running it. */
     private static final class Run {
         final long id;
         final JobService service;
         final JobParameters params;
+        /** The push events or the press the run is for, null for other jobs. */
+        final List<JobWorkItem> work;
         final NsgoEngine engine;
         /** Set once the system stopped the job, after which it takes no jobFinished. Main-thread owned. */
         boolean stopped;
+        /** Set once the app began to handle a press, whose work is complete from then on, before its finish is posted. */
+        boolean taken;
 
-        Run(long id, JobService service, JobParameters params, NsgoEngine engine) {
+        Run(long id, JobService service, JobParameters params, List<JobWorkItem> work, NsgoEngine engine) {
             this.id = id;
             this.service = service;
             this.params = params;
+            this.work = work;
             this.engine = engine;
+        }
+
+        /** Tells the system how the run ended, on the main thread. */
+        void finish(boolean ok) {
+            if (work == null || !ok) {
+                service.jobFinished(params, !ok);
+                return;
+            }
+            try {
+                if (!taken) for (JobWorkItem item : work) params.completeWork(item);
+            } catch (SecurityException stopped) {
+                // The system took the job back and gives its work to the next.
+                return;
+            }
+            // The work that came meanwhile. With none left the system ends the job itself.
+            runWork(service, params);
         }
     }
 
@@ -92,7 +136,7 @@ public final class BackgroundRefreshService extends JobService {
         ServiceInfo info = serviceInfo(context);
         if (info == null) return false;
         Bundle meta = info.metaData;
-        if (meta == null || (!meta.containsKey(META_REFRESH) && !meta.containsKey(META_PROCESSING))) {
+        if (meta == null || (!meta.containsKey(META_REFRESH) && !meta.containsKey(META_PROCESSING) && !meta.containsKey(META_PUSH) && !meta.containsKey(META_WIDGETS))) {
             return true;
         }
         return metaEnabled(meta, META_REFRESH);
@@ -105,24 +149,96 @@ public final class BackgroundRefreshService extends JobService {
         return metaEnabled(info.metaData, META_PROCESSING);
     }
 
+    /** Reports whether the app's manifest declares BackgroundRefreshService for push events. */
+    static boolean declaredPush(Context context) {
+        ServiceInfo info = serviceInfo(context);
+        return info != null && metaEnabled(info.metaData, META_PUSH);
+    }
+
+    /** Reports whether the app's manifest declares BackgroundRefreshService for presses of widgets' buttons. */
+    static boolean declaredWidgets(Context context) {
+        ServiceInfo info = serviceInfo(context);
+        return info != null && metaEnabled(info.metaData, META_WIDGETS);
+    }
+
     /** Tells the app's process which background schedulers the manifest declares. */
     static void prepare(Context context, ProcessBuilder builder) {
         if (declared(context)) builder.environment().put("NSGO_BACKGROUND_REFRESH", "1");
         if (declaredProcessing(context)) builder.environment().put("NSGO_BACKGROUND_PROCESSING", "1");
+        if (declaredPush(context)) builder.environment().put("NSGO_PUSH", "1");
+        if (declaredWidgets(context)) builder.environment().put("NSGO_WIDGET_ACTIONS", "1");
+    }
+
+    /** Queues an event of PushReceiver's for the app, and reports whether the system took it. Its job is expedited from Android 12, which runs it at once also while the device is idle. Before, and once the app used its quota of expedited jobs, an idle device may put it off. */
+    static boolean push(Context context, Intent event) {
+        return enqueue(context, event, () -> new JobInfo.Builder(PUSH_JOB_ID, new ComponentName(context, BackgroundRefreshService.class))
+                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY));
+    }
+
+    /** Queues a press of a widget's button for the app, as push queues an event, in a job that waits for nothing. */
+    static void press(Context context, String action) {
+        Intent press = new Intent().putExtra(PRESS_ACTION, action).putExtra(PRESS_ID, UUID.randomUUID().toString());
+        enqueue(context, press, () -> new JobInfo.Builder(WIDGET_JOB_ID, new ComponentName(context, BackgroundRefreshService.class)));
+    }
+
+    private static boolean enqueue(Context context, Intent event, Supplier<JobInfo.Builder> job) {
+        JobScheduler scheduler = scheduler(context);
+        if (scheduler == null) return false;
+        JobWorkItem work = new JobWorkItem(event);
+        try {
+            if (Build.VERSION.SDK_INT >= 31 && scheduler.enqueue(job.get().setExpedited(true).build(), work) == JobScheduler.RESULT_SUCCESS) return true;
+            // Without quota left the system refuses an expedited job rather than run it as a regular one.
+            // Before Android 12 a job must name a condition, which no latency is.
+            if (scheduler.enqueue(job.get().setMinimumLatency(0).build(), work) == JobScheduler.RESULT_SUCCESS) return true;
+            Log.w(TAG, "the system refused the job of a push event or a widget's button");
+        } catch (RuntimeException e) {
+            Log.w(TAG, "cannot queue a push event or a widget's button", e);
+        }
+        return false;
     }
 
     @Override
     public boolean onStartJob(JobParameters params) {
+        if (params.getJobId() != PUSH_JOB_ID && params.getJobId() != WIDGET_JOB_ID) return start(this, params, null);
+        runWork(this, params);
+        return true;
+    }
+
+    /** Runs the app for what waits in params's job, if anything: all push events, or the first press, as each is a run of its own. */
+    private static void runWork(JobService service, JobParameters params) {
+        List<JobWorkItem> work = new ArrayList<>();
+        try {
+            for (JobWorkItem item = params.dequeueWork(); item != null; item = params.dequeueWork()) {
+                boolean again;
+                synchronized (BackgroundRefreshService.class) {
+                    again = pressed.remove(item.getIntent().getStringExtra(PRESS_ID));
+                }
+                if (again || item.getDeliveryCount() > WORK_DELIVERIES) {
+                    params.completeWork(item);
+                } else {
+                    work.add(item);
+                    if (params.getJobId() == WIDGET_JOB_ID) break;
+                }
+            }
+        } catch (SecurityException stopped) {
+            return;
+        }
+        // Finishing the job would drop its work, so one that could not start is retried.
+        if (!work.isEmpty() && !start(service, params, work)) main.post(() -> service.jobFinished(params, true));
+    }
+
+    /** Starts a run of the app for service's job, in the engine that runs or one without a view, and reports whether it did. */
+    private static boolean start(JobService service, JobParameters params, List<JobWorkItem> work) {
         NsgoEngine engine;
         Run run;
         synchronized (NsgoEngine.startLock) {
             engine = NsgoEngine.running();
             boolean started = false;
             if (engine == null) {
-                engine = new NsgoEngine(getApplicationContext());
+                engine = new NsgoEngine(service.getApplicationContext());
                 engine.setProcessHandler(NsgoView.createProcessHandler(engine));
                 try {
-                    engine.startExclusive(NsgoView.processBuilder(this, Collections.emptyList(), null));
+                    engine.startExclusive(NsgoView.processBuilder(service, Collections.emptyList(), null));
                 } catch (IOException | RuntimeException e) {
                     Log.w(TAG, "cannot start the app for a background refresh", e);
                     engine.destroy();
@@ -133,14 +249,24 @@ public final class BackgroundRefreshService extends JobService {
             }
             synchronized (BackgroundRefreshService.class) {
                 if (started) headless = engine;
-                // A run keeps an engine whose last run just ended.
-                if (engine == headless) headlessEnding = false;
-                run = new Run(++nextRun, this, params, engine);
+                // A run keeps an engine whose last run just ended or is idling warm.
+                if (engine == headless) {
+                    headlessEnding = false;
+                    cancelHeadlessIdleLocked();
+                }
+                run = new Run(++nextRun, service, params, work, engine);
                 runs.put(run.id, run);
             }
         }
-        String kind = params != null && params.getJobId() == PROCESSING_JOB_ID ? "processing" : "refresh";
-        if (!engine.write(Protocol.BACKGROUND_REFRESH, report(new JSONObjectBuilder().put("op", "run").put("run", run.id).put("kind", kind)))) {
+        JSONObjectBuilder message = new JSONObjectBuilder().put("op", "run").put("run", run.id);
+        if (params.getJobId() == WIDGET_JOB_ID) {
+            message.put("kind", "widget").put("action", work.get(0).getIntent().getStringExtra(PRESS_ACTION));
+        } else if (work != null) {
+            message.put("kind", "push").put("events", pushEvents(work));
+        } else {
+            message.put("kind", params.getJobId() == PROCESSING_JOB_ID ? "processing" : "refresh");
+        }
+        if (!engine.write(Protocol.BACKGROUND_REFRESH, report(message))) {
             boolean end;
             synchronized (BackgroundRefreshService.class) {
                 runs.remove(run.id);
@@ -150,6 +276,25 @@ public final class BackgroundRefreshService extends JobService {
             return false;
         }
         return true;
+    }
+
+    private static JSONArray pushEvents(List<JobWorkItem> work) {
+        JSONArray events = new JSONArray();
+        for (JobWorkItem item : work) {
+            Intent event = item.getIntent();
+            JSONObjectBuilder o = new JSONObjectBuilder();
+            for (String key : new String[] {"kind", "instance", "endpoint", "reason"}) o.put(key, event.getStringExtra(key));
+            byte[] message = event.getByteArrayExtra("message");
+            if (message != null) o.put("message", java.util.Base64.getEncoder().encodeToString(message));
+            events.put(o.json);
+        }
+        return events;
+    }
+
+    @Override
+    public void onNetworkChanged(JobParameters params) {
+        // The Go client monitors network transitions directly when running.
+        Log.d(TAG, "background refresh: network changed for job " + params.getJobId());
     }
 
     @Override
@@ -175,24 +320,61 @@ public final class BackgroundRefreshService extends JobService {
             }
             if (end) endHeadless(stopping.engine);
         }, stopGraceMs);
-        // The periodic job runs again at its next period.
+        // The periodic job runs again at its next period; push events and presses the app has not taken are given to a new job.
+        return run.work != null;
+    }
+
+    /** Reports whether any active run uses engine. Caller holds BackgroundRefreshService.class. */
+    private static boolean hasRunsLocked(NsgoEngine engine) {
+        for (Run r : runs.values()) {
+            if (r.engine == engine) return true;
+        }
         return false;
+    }
+
+    /** Cancels any pending warm-idle shutdown for headless. Caller holds BackgroundRefreshService.class. */
+    private static void cancelHeadlessIdleLocked() {
+        headlessIdleGen++;
+        Runnable task = headlessIdleTask;
+        headlessIdleTask = null;
+        if (task != null) main.removeCallbacks(task);
     }
 
     /** Reports whether engine is the one this service started and no run still uses it, which its end then waits for. The caller removed the run that ended and holds BackgroundRefreshService.class. */
     private static boolean lastHeadlessRunLocked(NsgoEngine engine) {
-        if (engine != headless) return false;
-        for (Run r : runs.values()) {
-            if (r.engine == engine) return false;
-        }
+        if (engine != headless || hasRunsLocked(engine)) return false;
+        cancelHeadlessIdleLocked();
         headlessEnding = true;
         return true;
+    }
+
+    /** Schedules an opportunistic idle shutdown after a successful run of a push or a press, keeping the process warm briefly for bursts without holding the JobScheduler job open. */
+    private static void scheduleHeadlessIdle(NsgoEngine engine) {
+        final long gen;
+        final Runnable task;
+        synchronized (BackgroundRefreshService.class) {
+            if (engine != headless || headlessEnding || hasRunsLocked(engine)) return;
+            cancelHeadlessIdleLocked();
+            gen = headlessIdleGen;
+            task = () -> {
+                synchronized (BackgroundRefreshService.class) {
+                    if (engine != headless || gen != headlessIdleGen || hasRunsLocked(engine)) return;
+                    headless = null;
+                    headlessEnding = false;
+                    headlessIdleTask = null;
+                }
+                engine.destroy();
+            };
+            headlessIdleTask = task;
+        }
+        main.postDelayed(task, headlessIdleGraceMs);
     }
 
     /** Ends engine, on the main thread, unless a run or a view took it back since its last run ended. */
     private static void endHeadless(NsgoEngine engine) {
         synchronized (BackgroundRefreshService.class) {
             if (engine != headless || !headlessEnding) return;
+            cancelHeadlessIdleLocked();
             headless = null;
             headlessEnding = false;
         }
@@ -205,6 +387,7 @@ public final class BackgroundRefreshService extends JobService {
     static NsgoEngine adopt() {
         synchronized (BackgroundRefreshService.class) {
             if (headless == null || headlessEnding) return null;
+            cancelHeadlessIdleLocked();
             NsgoEngine engine = headless;
             headless = null;
             return engine;
@@ -215,6 +398,7 @@ public final class BackgroundRefreshService extends JobService {
     static void endHeadless() {
         NsgoEngine engine;
         synchronized (BackgroundRefreshService.class) {
+            cancelHeadlessIdleLocked();
             engine = headless;
             headless = null;
             headlessEnding = false;
@@ -256,6 +440,38 @@ public final class BackgroundRefreshService extends JobService {
             }
             case "notify":
                 notify(context, owner, cmd);
+                break;
+            case "close_notification":
+                Notifications.close(context, cmd.optString("id"));
+                break;
+            case "push_distributors": {
+                JSONObjectBuilder answer = new JSONObjectBuilder().put("op", "distributors").put("seq", cmd.optLong("seq"));
+                try {
+                    answer.put("distributors", Push.distributors(context));
+                } catch (JSONException | RuntimeException e) {
+                    Log.w(TAG, "cannot list the push distributors", e);
+                }
+                owner.write(Protocol.BACKGROUND_REFRESH, report(answer));
+                break;
+            }
+            case "push_registrations": {
+                JSONObjectBuilder answer = new JSONObjectBuilder().put("op", "registrations").put("seq", cmd.optLong("seq"));
+                try {
+                    answer.put("registrations", Push.registrations(context));
+                } catch (JSONException | RuntimeException e) {
+                    Log.w(TAG, "cannot list the push registrations", e);
+                }
+                owner.write(Protocol.BACKGROUND_REFRESH, report(answer));
+                break;
+            }
+            case "push_register":
+                Push.register(context, cmd.optString("distributor"), cmd.optString("instance"), cmd.optString("description"));
+                break;
+            case "push_unregister":
+                Push.unregister(context, cmd.optString("instance"));
+                break;
+            case "took":
+                take(cmd.optLong("run"));
                 break;
             case "done":
                 finish(cmd.optLong("run"), cmd.optBoolean("ok"));
@@ -348,18 +564,49 @@ public final class BackgroundRefreshService extends JobService {
                 .put("op", "notified").put("seq", cmd.optLong("seq")).put("shown", shown)));
     }
 
-    /** Ends a run as its handler returned: the job finishes, retried sooner after a failure, and an engine this service started ends with its last run. */
+    /** Completes the press a run is for as its handler begins, rather than as it ends, so that a process that ends meanwhile does not have it run again. */
+    private static void take(long id) {
+        synchronized (BackgroundRefreshService.class) {
+            Run run = runs.get(id);
+            if (run == null || run.work == null || run.taken) return;
+            run.taken = true;
+            for (JobWorkItem item : run.work) {
+                try {
+                    run.params.completeWork(item);
+                } catch (RuntimeException stopped) {
+                    pressed.add(item.getIntent().getStringExtra(PRESS_ID));
+                }
+            }
+        }
+    }
+
+    /** Ends a run as its handler returned: the job finishes, retried sooner after a failure, and an engine this service started ends with its last run (or stays warm briefly after a push event or a press). */
     private static void finish(long id, boolean ok) {
         Run run;
-        boolean end;
+        boolean endImmediate = false;
+        boolean keepWarm = false;
         synchronized (BackgroundRefreshService.class) {
             run = runs.remove(id);
             if (run == null) return;
-            end = lastHeadlessRunLocked(run.engine);
+            if (run.engine == headless && !hasRunsLocked(run.engine)) {
+                if (ok && run.work != null && headlessIdleGraceMs > 0) {
+                    keepWarm = true;
+                } else {
+                    cancelHeadlessIdleLocked();
+                    headlessEnding = true;
+                    endImmediate = true;
+                }
+            }
         }
+        final boolean immediate = endImmediate;
+        final boolean idle = keepWarm;
         main.post(() -> {
-            if (!run.stopped) run.service.jobFinished(run.params, !ok);
-            if (end) endHeadless(run.engine);
+            if (!run.stopped) run.finish(ok);
+            if (immediate) {
+                endHeadless(run.engine);
+            } else if (idle) {
+                scheduleHeadlessIdle(run.engine);
+            }
         });
     }
 
@@ -368,6 +615,7 @@ public final class BackgroundRefreshService extends JobService {
         List<Run> ended = new ArrayList<>();
         synchronized (BackgroundRefreshService.class) {
             if (owner == headless) {
+                cancelHeadlessIdleLocked();
                 headless = null;
                 headlessEnding = false;
             }

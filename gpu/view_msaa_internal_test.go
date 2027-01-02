@@ -152,18 +152,17 @@ func TestViewSampleCountFallbackWithoutMSAA4x(t *testing.T) {
 }
 
 func TestSoftwareRendererSurfaceSampleCount(t *testing.T) {
-	msaa := featuresFromDriver(driver.DefaultSoftwareGPUFeatures())
 	for _, tc := range []struct {
 		name string
 		r    *SoftwareRenderer
 		want int
 	}{
 		{name: "default", r: NewSoftwareRenderer(8, 8, FormatUndefined), want: 1},
-		{name: "config_4x", r: NewSoftwareRendererWithConfig(8, 8, FormatUndefined, FormatUndefined, 4), want: 4},
-		{name: "config_2x_gives_1", r: NewSoftwareRendererWithConfig(8, 8, FormatUndefined, FormatUndefined, 2), want: 1},
-		{name: "config_0_gives_1", r: NewSoftwareRendererWithConfig(8, 8, FormatUndefined, FormatUndefined, 0), want: 1},
-		{name: "4x_without_msaa4x_falls_back_to_1", r: newSoftwareRenderer(8, 8, FormatRGBA8Unorm, FormatUndefined, 4, Features{MSAA4x: false}, DefaultFramesInFlight), want: 1},
-		{name: "4x_with_msaa4x", r: newSoftwareRenderer(8, 8, FormatRGBA8Unorm, FormatUndefined, 4, msaa, DefaultFramesInFlight), want: 4},
+		{name: "config_4x", r: NewSoftwareRendererFromConfig(8, 8, SoftwareRendererConfig{SampleCount: 4}), want: 4},
+		{name: "config_2x_gives_1", r: NewSoftwareRendererFromConfig(8, 8, SoftwareRendererConfig{SampleCount: 2}), want: 1},
+		{name: "config_0_gives_1", r: NewSoftwareRendererFromConfig(8, 8, SoftwareRendererConfig{SampleCount: 0}), want: 1},
+		{name: "4x_without_msaa4x_falls_back_to_1", r: NewSoftwareRendererFromConfig(8, 8, SoftwareRendererConfig{SampleCount: 4, Features: &Features{}}), want: 1},
+		{name: "4x_with_msaa4x", r: NewSoftwareRendererFromConfig(8, 8, SoftwareRendererConfig{SampleCount: 4, Features: &Features{MSAA4x: true}}), want: 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			defer tc.r.Close()

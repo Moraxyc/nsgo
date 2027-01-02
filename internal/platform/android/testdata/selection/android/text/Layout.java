@@ -26,6 +26,12 @@ public final class Layout {
 
     public int getLineEnd(int line) { return text.length(); }
 
+    public float getLineLeft(int line) { return 0; }
+
+    public int getEllipsisCount(int line) { return 0; }
+
+    public int getEllipsisStart(int line) { return 0; }
+
     public float getLineWidth(int line) { return width; }
 
     public int getLineForVertical(int y) { return 0; }

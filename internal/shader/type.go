@@ -148,7 +148,7 @@ func isEllipsis(expr ast.Expr) bool {
 	return ok
 }
 
-func isFloat(expr shaderir.Expr, t shaderir.Type) bool {
+func isFloat(expr draftExpr, t shaderir.Type) bool {
 	if expr.Const != nil {
 		if t.Main == shaderir.Float {
 			return true
@@ -165,7 +165,7 @@ func isFloat(expr shaderir.Expr, t shaderir.Type) bool {
 	return false
 }
 
-func isInt(expr shaderir.Expr, t shaderir.Type) bool {
+func isInt(expr draftExpr, t shaderir.Type) bool {
 	if expr.Const != nil {
 		if t.Main == shaderir.Float {
 			return true
@@ -182,7 +182,7 @@ func isInt(expr shaderir.Expr, t shaderir.Type) bool {
 	return false
 }
 
-func checkArgsForBoolBuiltinFunc(args []shaderir.Expr, argts []shaderir.Type) error {
+func checkArgsForBoolBuiltinFunc(args []draftExpr, argts []shaderir.Type) error {
 	if len(args) != len(argts) {
 		return fmt.Errorf("the number of arguments and types doesn't match: %d vs %d", len(args), len(argts))
 	}
@@ -199,7 +199,7 @@ func checkArgsForBoolBuiltinFunc(args []shaderir.Expr, argts []shaderir.Type) er
 	return fmt.Errorf("invalid arguments for bool: (%s)", typeString(argts[0], args[0].Const))
 }
 
-func checkArgsForIntBuiltinFunc(args []shaderir.Expr, argts []shaderir.Type) error {
+func checkArgsForIntBuiltinFunc(args []draftExpr, argts []shaderir.Type) error {
 	if len(args) != len(argts) {
 		return fmt.Errorf("the number of arguments and types doesn't match: %d vs %d", len(args), len(argts))
 	}
@@ -216,7 +216,7 @@ func checkArgsForIntBuiltinFunc(args []shaderir.Expr, argts []shaderir.Type) err
 	return fmt.Errorf("invalid arguments for int: (%s)", typeString(argts[0], args[0].Const))
 }
 
-func checkArgsForFloatBuiltinFunc(args []shaderir.Expr, argts []shaderir.Type) error {
+func checkArgsForFloatBuiltinFunc(args []draftExpr, argts []shaderir.Type) error {
 	if len(args) != len(argts) {
 		return fmt.Errorf("the number of arguments and types doesn't match: %d vs %d", len(args), len(argts))
 	}
@@ -233,7 +233,7 @@ func checkArgsForFloatBuiltinFunc(args []shaderir.Expr, argts []shaderir.Type) e
 	return fmt.Errorf("invalid arguments for float: (%s)", typeString(argts[0], args[0].Const))
 }
 
-func checkArgsForVec2BuiltinFunc(args []shaderir.Expr, argts []shaderir.Type) error {
+func checkArgsForVec2BuiltinFunc(args []draftExpr, argts []shaderir.Type) error {
 	if len(args) != len(argts) {
 		return fmt.Errorf("the number of arguments and types doesn't match: %d vs %d", len(args), len(argts))
 	}
@@ -262,7 +262,7 @@ func checkArgsForVec2BuiltinFunc(args []shaderir.Expr, argts []shaderir.Type) er
 	return fmt.Errorf("invalid arguments for vec2: (%s)", strings.Join(str, ", "))
 }
 
-func checkArgsForVec3BuiltinFunc(args []shaderir.Expr, argts []shaderir.Type) error {
+func checkArgsForVec3BuiltinFunc(args []draftExpr, argts []shaderir.Type) error {
 	if len(args) != len(argts) {
 		return fmt.Errorf("the number of arguments and types doesn't match: %d vs %d", len(args), len(argts))
 	}
@@ -298,7 +298,7 @@ func checkArgsForVec3BuiltinFunc(args []shaderir.Expr, argts []shaderir.Type) er
 	return fmt.Errorf("invalid arguments for vec3: (%s)", strings.Join(str, ", "))
 }
 
-func checkArgsForVec4BuiltinFunc(args []shaderir.Expr, argts []shaderir.Type) error {
+func checkArgsForVec4BuiltinFunc(args []draftExpr, argts []shaderir.Type) error {
 	if len(args) != len(argts) {
 		return fmt.Errorf("the number of arguments and types doesn't match: %d vs %d", len(args), len(argts))
 	}
@@ -347,7 +347,7 @@ func checkArgsForVec4BuiltinFunc(args []shaderir.Expr, argts []shaderir.Type) er
 	return fmt.Errorf("invalid arguments for vec4: (%s)", strings.Join(str, ", "))
 }
 
-func checkArgsForIVec2BuiltinFunc(args []shaderir.Expr, argts []shaderir.Type) error {
+func checkArgsForIVec2BuiltinFunc(args []draftExpr, argts []shaderir.Type) error {
 	if len(args) != len(argts) {
 		return fmt.Errorf("the number of arguments and types doesn't match: %d vs %d", len(args), len(argts))
 	}
@@ -376,7 +376,7 @@ func checkArgsForIVec2BuiltinFunc(args []shaderir.Expr, argts []shaderir.Type) e
 	return fmt.Errorf("invalid arguments for ivec2: (%s)", strings.Join(str, ", "))
 }
 
-func checkArgsForIVec3BuiltinFunc(args []shaderir.Expr, argts []shaderir.Type) error {
+func checkArgsForIVec3BuiltinFunc(args []draftExpr, argts []shaderir.Type) error {
 	if len(args) != len(argts) {
 		return fmt.Errorf("the number of arguments and types doesn't match: %d vs %d", len(args), len(argts))
 	}
@@ -412,7 +412,7 @@ func checkArgsForIVec3BuiltinFunc(args []shaderir.Expr, argts []shaderir.Type) e
 	return fmt.Errorf("invalid arguments for ivec3: (%s)", strings.Join(str, ", "))
 }
 
-func checkArgsForIVec4BuiltinFunc(args []shaderir.Expr, argts []shaderir.Type) error {
+func checkArgsForIVec4BuiltinFunc(args []draftExpr, argts []shaderir.Type) error {
 	if len(args) != len(argts) {
 		return fmt.Errorf("the number of arguments and types doesn't match: %d vs %d", len(args), len(argts))
 	}
@@ -461,7 +461,7 @@ func checkArgsForIVec4BuiltinFunc(args []shaderir.Expr, argts []shaderir.Type) e
 	return fmt.Errorf("invalid arguments for ivec4: (%s)", strings.Join(str, ", "))
 }
 
-func checkArgsForMat2BuiltinFunc(args []shaderir.Expr, argts []shaderir.Type) error {
+func checkArgsForMat2BuiltinFunc(args []draftExpr, argts []shaderir.Type) error {
 	if len(args) != len(argts) {
 		return fmt.Errorf("the number of arguments and types doesn't match: %d vs %d", len(args), len(argts))
 	}
@@ -500,7 +500,7 @@ func checkArgsForMat2BuiltinFunc(args []shaderir.Expr, argts []shaderir.Type) er
 	return fmt.Errorf("invalid arguments for mat2: (%s)", strings.Join(str, ", "))
 }
 
-func checkArgsForMat3BuiltinFunc(args []shaderir.Expr, argts []shaderir.Type) error {
+func checkArgsForMat3BuiltinFunc(args []draftExpr, argts []shaderir.Type) error {
 	if len(args) != len(argts) {
 		return fmt.Errorf("the number of arguments and types doesn't match: %d vs %d", len(args), len(argts))
 	}
@@ -541,7 +541,7 @@ func checkArgsForMat3BuiltinFunc(args []shaderir.Expr, argts []shaderir.Type) er
 	return fmt.Errorf("invalid arguments for mat3: (%s)", strings.Join(str, ", "))
 }
 
-func checkArgsForMat4BuiltinFunc(args []shaderir.Expr, argts []shaderir.Type) error {
+func checkArgsForMat4BuiltinFunc(args []draftExpr, argts []shaderir.Type) error {
 	if len(args) != len(argts) {
 		return fmt.Errorf("the number of arguments and types doesn't match: %d vs %d", len(args), len(argts))
 	}
@@ -583,14 +583,14 @@ func checkArgsForMat4BuiltinFunc(args []shaderir.Expr, argts []shaderir.Type) er
 	return fmt.Errorf("invalid arguments for mat4: (%s)", strings.Join(str, ", "))
 }
 
-func isUint(expr shaderir.Expr, t shaderir.Type) bool {
+func isUint(expr draftExpr, t shaderir.Type) bool {
 	if expr.Const != nil {
 		return t.Main == shaderir.Uint || t.Main == shaderir.None && canTruncateToInteger(expr.Const)
 	}
 	return t.Main == shaderir.Uint
 }
 
-func checkArgsForUintBuiltinFunc(args []shaderir.Expr, argts []shaderir.Type) error {
+func checkArgsForUintBuiltinFunc(args []draftExpr, argts []shaderir.Type) error {
 	if len(args) != len(argts) {
 		return fmt.Errorf("the number of arguments and types doesn't match: %d vs %d", len(args), len(argts))
 	}
@@ -609,7 +609,7 @@ func checkArgsForUintBuiltinFunc(args []shaderir.Expr, argts []shaderir.Type) er
 // checkArgsForUVecBuiltinFunc checks the arguments of uvecN: n uints, or
 // uints and uvecs of n components in all, or a vector of any kind of n
 // components, converted.
-func checkArgsForUVecBuiltinFunc(n int, args []shaderir.Expr, argts []shaderir.Type) error {
+func checkArgsForUVecBuiltinFunc(n int, args []draftExpr, argts []shaderir.Type) error {
 	if len(args) != len(argts) {
 		return fmt.Errorf("the number of arguments and types doesn't match: %d vs %d", len(args), len(argts))
 	}

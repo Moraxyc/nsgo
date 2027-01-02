@@ -59,6 +59,7 @@ func TestImageFileDecodesInJava(t *testing.T) {
 	if !s.s.imageFileCap.Load() {
 		t.Fatal("the runtime does not advertise capImageFile")
 	}
+	assetOpensFromTheAPK(t, s.s, "imagefile.png")
 	for deadline := time.Now().Add(5 * time.Second); loaded.Load() == nil || assetLoaded.Load() == nil; time.Sleep(10 * time.Millisecond) {
 		if m := failed.Load(); m != nil {
 			t.Fatalf("OnError: %s", *m)
@@ -93,5 +94,44 @@ func TestImageFileDecodesInJava(t *testing.T) {
 	}
 	if n := imageload.CacheSize(); n != 0 {
 		t.Fatalf("imageload cached %d bytes of a file Java decodes", n)
+	}
+	// The reply's pixels follow its header in one array, which ended the app on Android 9 (#7054).
+	for name, decode := range map[string]func() (core.DecodedImage, error){
+		"file": func() (core.DecodedImage, error) {
+			return core.DecodeImageFile(t.Context(), path, core.DecodeImageOptions{})
+		},
+		"bytes": func() (core.DecodedImage, error) {
+			return core.DecodeImage(t.Context(), encoded.Bytes(), core.DecodeImageOptions{})
+		},
+	} {
+		got, err := decode()
+		if err != nil {
+			t.Fatalf("decoding the %s: %v", name, err)
+		}
+		if got.Width != w || got.Height != h || !bytes.Equal(got.Image.Pix, blue.Pix) {
+			t.Errorf("the decoded %s is %dx%d and does not hold the image's pixels", name, got.Width, got.Height)
+		}
+	}
+}
+
+// assetOpensFromTheAPK checks that the app's process reads ranges of a bundled file in its own APK, and that they are what AssetManager reads.
+func assetOpensFromTheAPK(t *testing.T, s *surface, path string) {
+	t.Helper()
+	want, err := s.readAsset(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := imageload.OpenAPKAsset(path); err != nil {
+		t.Errorf("OpenAPKAsset(%s): %v", path, err)
+	}
+	f, err := s.openAsset(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	got := make([]byte, 20)
+	at := len(want) - len(got)
+	if _, err := f.ReadRange(t.Context(), got, int64(at)); err != nil || !bytes.Equal(got, want[at:]) || f.Size() != int64(len(want)) {
+		t.Errorf("the last bytes of %s = %x, %v, size %d; want %x, %d", path, got, err, f.Size(), want[at:], len(want))
 	}
 }

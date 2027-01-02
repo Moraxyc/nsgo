@@ -25,7 +25,7 @@ import (
 type Catalog struct {
 	mu        sync.RWMutex
 	langs     []string
-	langsGen  uint64
+	langsGen  atomic.Uint64
 	matched   map[string]string
 	matchSnap atomic.Pointer[map[string]string]
 	// Message schema registered by Define; indexed lazily on first Merge.
@@ -65,7 +65,7 @@ func (c *Catalog) Add(lang string) {
 		return
 	}
 	c.langs = append(c.langs, lang)
-	c.langsGen++
+	c.langsGen.Add(1)
 	c.matched = nil
 	c.matchSnap.Store(nil)
 }
@@ -189,6 +189,11 @@ func Pseudo(lang, s string) string { return cldr.Pseudolocalize(lang, s) }
 // keeps it as written. The code nsgo writes calls it.
 func Arg(s string) string { return cldr.ArgStart + s + cldr.ArgEnd }
 
+type quotedText struct {
+	idx int
+	val string
+}
+
 // Texts are a catalog's messages without arguments in one language, by
 // index, "" where the language lacks one. The code nsgo writes holds a
 // language's as one string, which the linker writes as it is, rather
@@ -198,8 +203,8 @@ type Texts struct {
 	lens []uint16
 	once sync.Once
 	ends []uint32
-	// quoted are the texts that do not stand in their line as they are.
-	quoted map[int]string
+	// quoted are the texts that do not stand in their line as they are, sorted by idx.
+	quoted []quotedText
 }
 
 // NewTexts returns the texts in text, one after another, each as long in
@@ -218,12 +223,22 @@ func (t *Texts) At(i int) string {
 	if t.lens != nil {
 		return t.text[t.ends[i]:t.ends[i+1]]
 	}
-	if t.quoted != nil {
-		if s, ok := t.quoted[i]; ok {
-			return s
+	start, end := t.ends[i]+1, t.ends[i+1]
+	if len(t.quoted) > 0 && start < end && t.text[start] == '"' {
+		lo, hi := 0, len(t.quoted)
+		for lo < hi {
+			mid := int(uint(lo+hi) >> 1)
+			if t.quoted[mid].idx < i {
+				lo = mid + 1
+			} else {
+				hi = mid
+			}
+		}
+		if lo < len(t.quoted) && t.quoted[lo].idx == i {
+			return t.quoted[lo].val
 		}
 	}
-	return t.text[t.ends[i]+1 : t.ends[i+1]]
+	return t.text[start:end]
 }
 
 // index finds where the texts end: with lines, at the line break before the
@@ -250,9 +265,9 @@ func (t *Texts) index() {
 			if start < end && text[start] == '"' {
 				if s, err := strconv.Unquote(text[start:end]); err == nil {
 					if t.quoted == nil {
-						t.quoted = map[int]string{}
+						t.quoted = make([]quotedText, 0, min(max(cap(ends)/16, 4), 64))
 					}
-					t.quoted[n-1] = s
+					t.quoted = append(t.quoted, quotedText{idx: n - 1, val: s})
 				}
 			}
 		}

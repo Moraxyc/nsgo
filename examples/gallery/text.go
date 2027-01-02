@@ -238,6 +238,26 @@ func cjkCard(cx *core.Scope) core.Node {
 	}}
 }
 
+func verticalTextCard(cx *core.Scope) core.Node {
+	tr := locales.For(cx)
+	heading := core.Style{FontSize: 24, LineHeight: 32, FontWeight: core.FontWeightSemibold, Color: core.ColorText}
+	colStyle := core.Style{FontSize: 16, LineHeight: 24, Color: core.ColorText, Height: core.Pt(110)}
+	return Card{Title: tr.TextVertical(), Description: tr.TextVerticalDescription(), Children: []core.Node{
+		specimenRow(cx, tr.TextVerticalHeading(), "WritingModeVerticalRL", true,
+			core.HStack(core.Style{AlignItems: core.AlignStart, Gap: 20},
+				core.Text{Content: "月華渡口", WritingMode: core.WritingModeVerticalRL, Style: heading},
+				core.Text{Content: "「月華（ー）NSGo」", WritingMode: core.WritingModeVerticalRL, Style: core.Style{FontSize: 16, LineHeight: 24, Color: core.ColorTextMuted}},
+			),
+		),
+		specimenRow(cx, tr.TextVerticalColumns(), "Height + MaxLines", false,
+			core.HStack(core.Style{AlignItems: core.AlignStart, Gap: 24},
+				core.Text{Content: "月華渡口秋風起，一葉扁舟入翠微。", WritingMode: core.WritingModeVerticalRL, Style: colStyle},
+				core.Text{Content: "月華渡口秋風起，一葉扁舟入翠微。", WritingMode: core.WritingModeVerticalRL, MaxLines: 1, Style: colStyle.Merge(core.Style{Color: core.ColorTextMuted})},
+			),
+		),
+	}}
+}
+
 func rtlTextCard(cx *core.Scope) core.Node {
 	tr := locales.For(cx)
 	b := bodyStyle.Merge(core.Style{Color: core.ColorText})
@@ -296,5 +316,5 @@ func selectionCard(cx *core.Scope) core.Node {
 // system's text size, truncation, Chinese, Japanese and right-to-left
 // text, alignment and selection.
 func textDemo(cx *core.Scope) core.Node {
-	return demoPage(cx, pageProps{}, linksCard, inlineCard, fontsCard, scalingCard, truncationCard, cjkCard, rtlTextCard, alignmentCard, selectionCard)
+	return demoPage(cx, pageProps{}, linksCard, inlineCard, fontsCard, scalingCard, truncationCard, cjkCard, verticalTextCard, rtlTextCard, alignmentCard, selectionCard)
 }

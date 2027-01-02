@@ -19,7 +19,7 @@ func newBenchFader(t testing.TB, start time.Time, reduceMotion bool) (*fader, *c
 		RequestFrame: func() {},
 	})
 	t.Cleanup(root.Dispose)
-	f := newFader(root, 300*time.Millisecond)
+	f := newFader(root, 300*time.Millisecond, nil)
 	if reduceMotion {
 		f.duration, f.step = min(f.duration, fadeReduced), 0
 	}

@@ -49,6 +49,7 @@ func TestWebAppAddressSurvivesReloadAndSharedLink(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
+	keyOnNSGo(t, "js/wasm", "internal/testhost/testdata/address")
 	p, err := load("../../internal/testhost/testdata/address")
 	if err != nil {
 		t.Fatal(err)

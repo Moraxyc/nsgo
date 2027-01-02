@@ -32,6 +32,7 @@ func TestWebHeadlessLibrary(t *testing.T) {
 		{"ui", "^TestInput$", []string{"TestInput"}, ""},
 	} {
 		t.Run(c.dir, func(t *testing.T) {
+			keyOnNSGo(t, "js/wasm", c.dir)
 			p, err := loadForTest(filepath.Join("..", "..", c.dir), nil)
 			if err != nil {
 				t.Fatal(err)

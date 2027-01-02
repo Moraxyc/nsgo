@@ -114,6 +114,38 @@ func TestVisiblePartScrollNestedClipAndDetachedRoots(t *testing.T) {
 	}
 }
 
+// A zoomed scroll view shows its content from the offset at its scale, so what lies past the viewport's unscaled size can show, and what lies inside it can be out of sight.
+func TestVisiblePartInZoomedScroll(t *testing.T) {
+	root := &fakeContentNode{info: ContentNodeInfo{Alive: true, Root: true, Frame: driver.Bounds{Size: driver.Size{Width: 400, Height: 800}}}}
+	scroll := &fakeContentNode{up: root, info: ContentNodeInfo{Alive: true, Scroll: true, Frame: driver.Bounds{Origin: driver.Point{Y: 100}, Size: driver.Size{Width: 400, Height: 700}}}}
+	cell := &fakeContentNode{up: scroll, info: ContentNodeInfo{Alive: true, Frame: driver.Bounds{Origin: driver.Point{X: 500, Y: 20}, Size: driver.Size{Width: 100, Height: 40}}}}
+	for _, tc := range []struct {
+		name string
+		zoom float64
+		at   driver.Point
+		want driver.Bounds
+		ok   bool
+	}{
+		{name: "unzoomed"},
+		{name: "zoomed out", zoom: 0.5, want: driver.Bounds{Size: driver.Size{Width: 100, Height: 40}}, ok: true},
+		{name: "zoomed out in part", zoom: 0.75, want: driver.Bounds{Size: driver.Size{Width: 100.0 / 3, Height: 40}}, ok: true},
+		{name: "zoomed in at the start", zoom: 2},
+		{name: "zoomed in and scrolled", zoom: 2, at: driver.Point{X: 1100, Y: 60}, want: driver.Bounds{Origin: driver.Point{X: 50, Y: 10}, Size: driver.Size{Width: 50, Height: 30}}, ok: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			scroll.info.Zoom, scroll.info.ScrollAt = tc.zoom, tc.at
+			near := func(a, b driver.Points) bool { return a-b < 0.01 && b-a < 0.01 }
+			for _, clip := range []bool{false, true} {
+				got, ok := VisiblePart(cell, clip, fakeParent, fakeInfo)
+				if ok != tc.ok || !near(got.Origin.X, tc.want.Origin.X) || !near(got.Origin.Y, tc.want.Origin.Y) ||
+					!near(got.Size.Width, tc.want.Size.Width) || !near(got.Size.Height, tc.want.Size.Height) {
+					t.Errorf("visible part = (%+v, %v), want (%+v, %v)", got, ok, tc.want, tc.ok)
+				}
+			}
+		})
+	}
+}
+
 func TestContentTrackerOffscreenEvictionAndReentry(t *testing.T) {
 	root := &fakeContentNode{
 		id:   1,

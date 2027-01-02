@@ -30,6 +30,8 @@ type SuggestList struct {
 	Items func(query string) []SuggestItem
 	// OnAccept hears an enabled row accepted, by a key or a press, and returns the text that replaces the trigger and the query, "" to remove them, such as for a row that attaches an item or runs a command instead; item.Text() is what is inserted when OnAccept is nil.
 	OnAccept func(item SuggestItem, index int) string
+	// Several keeps the list open on its query for a row that is accepted while the platform's command key is down, Command on Apple systems and Control elsewhere, by Return or a press: what the row inserts goes before the trigger, and more rows can follow. It has no effect where core.SuggestOptions.OnAccept replaces the edit.
+	Several bool
 
 	// Placement, Align, Offset and Margin place the overlay beside the caret, as core.Overlay's.
 	Placement      core.Placement
@@ -131,7 +133,7 @@ func (l SuggestList) Render(cx *core.Scope) core.Node {
 		s.SetActiveDescendant(nil)
 		s.SetControls(nil)
 	})
-	accept := func(item int) {
+	accept := func(item int, more bool) {
 		r := rows.GetUntracked()
 		if item < 0 || item >= len(r) || r[item].Disabled {
 			return
@@ -139,6 +141,10 @@ func (l SuggestList) Render(cx *core.Scope) core.Node {
 		text := r[item].Text()
 		if l.OnAccept != nil {
 			text = l.OnAccept(r[item], item)
+		}
+		if more {
+			s.Insert(text)
+			return
 		}
 		s.Accept(text)
 	}
@@ -155,9 +161,12 @@ func (l SuggestList) Render(cx *core.Scope) core.Node {
 		cx.OnKeyWith("escape", core.KeyOptions{When: core.KeyAlways}, s.Close)
 		// With no enabled row to accept, Return and Tab stay the field's.
 		return core.Show{When: func() bool { return lb.highlight.Get() >= 0 }, Then: func(cx *core.Scope) core.Node {
-			acceptHighlighted := func() { accept(lb.highlight.GetUntracked()) }
+			acceptHighlighted := func() { accept(lb.highlight.GetUntracked(), false) }
 			cx.OnKeyWith("enter", core.KeyOptions{When: core.KeyAlways}, acceptHighlighted)
 			cx.OnKeyWith("tab", core.KeyOptions{When: core.KeyAlways}, acceptHighlighted)
+			if l.Several {
+				cx.OnKeyWith("mod+enter", core.KeyOptions{When: core.KeyAlways}, func() { accept(lb.highlight.GetUntracked(), true) })
+			}
 			return nil
 		}}
 	}}
@@ -171,7 +180,13 @@ func (l SuggestList) Render(cx *core.Scope) core.Node {
 			return nil
 		}
 	}
-	hooks := listHooks{open: shown, choose: accept, selected: func(string) bool { return false }}
+	held := func(m core.Modifiers) bool {
+		if core.Untracked(cx, cx.Env().AppleKeys) {
+			return m.Platform
+		}
+		return m.Control
+	}
+	hooks := listHooks{open: shown, choose: func(item int) { accept(item, false) }, press: func(item int, e core.PressEvent) { accept(item, l.Several && held(e.Modifiers)) }, selected: func(string) bool { return false }}
 	return core.Group{keys, core.Show{When: shown, Then: func(cx *core.Scope) core.Node {
 		leaveBar(cx)
 		return core.Overlay{AnchorBounds: s.Anchor, Placement: l.Placement, Align: l.Align, Offset: l.Offset, Margin: l.Margin, HoldToRoom: true,

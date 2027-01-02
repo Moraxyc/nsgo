@@ -80,3 +80,34 @@ func TestTextsThatShowNowhereTakeNoPoint(t *testing.T) {
 		t.Error("a caret that shows nowhere has bounds")
 	}
 }
+
+func BenchmarkLayoutPointMultiPlane(b *testing.B) {
+	pl := scaled(driver.Point{X: 100, Y: 40}, 2)
+	texts := make([]Text, 50)
+	for i := range texts {
+		var p *Plane
+		if i%2 == 1 {
+			p = pl
+		}
+		texts[i] = line(driver.NodeID(i+1), "alpha beta gamma", 10, driver.Points(i*22), p)
+	}
+	s := &Selection{Area: 1, Texts: texts}
+	pt := driver.Point{X: 180, Y: 420}
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = s.at(pt)
+	}
+}
+
+func BenchmarkSelectionRanges(b *testing.B) {
+	texts := make([]Text, 50)
+	for i := range texts {
+		texts[i] = line(driver.NodeID(i+1), "alpha beta gamma delta", 10, driver.Points(i*22), nil)
+	}
+	s := &Selection{Area: 1, Texts: texts}
+	s.Model.Set(s, driver.TextPosition{Text: 0, Offset: 0}, driver.TextPosition{Text: 49, Offset: 10})
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = s.Ranges()
+	}
+}

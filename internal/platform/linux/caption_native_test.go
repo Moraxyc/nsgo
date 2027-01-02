@@ -304,6 +304,10 @@ func TestHiddenTitleBarNativeThemeAppearance(t *testing.T) {
 		if light.fg == 0x717171ff || light.fg == 0xb7b7b7ff {
 			t.Errorf("light caption fg = %#08x, must come from GTK theme rather than Windows gray", uint32(light.fg))
 		}
+		// Whatever theme GTK has, the buttons read on the appearance shown.
+		if dark.fg.Dark() || !light.fg.Dark() {
+			t.Errorf("caption fg = %#08x in dark and %#08x in light, want light on dark and dark on light", uint32(dark.fg), uint32(light.fg))
+		}
 	})
 }
 
@@ -709,4 +713,40 @@ func TestWindowControlsOffsetMovesCaptionButtons(t *testing.T) {
 			t.Errorf("restored TitleBar = %+v, want %+v", got, restored)
 		}
 	})
+}
+
+// TestHiddenServerDecoratedWindowAsksForItsTitleBarAgain hides and shows a window twice where a Wayland compositor draws its title bar: each hide gives up the GdkSurface, so that the next show makes one that asks the compositor for the title bar again, and the window shows again as decorated by the compositor, its new surface's state watched. A window GTK decorates itself, as on X11 or where the compositor offers no title bar, keeps its surface.
+func TestHiddenServerDecoratedWindowAsksForItsTitleBarAgain(t *testing.T) {
+	if testing.Short() {
+		t.Skip("opens a window")
+	}
+	app := func(*core.Scope) core.Node {
+		return core.View{Style: core.Style{Width: core.Pt(240), Height: core.Pt(160), Background: driver.RGB(0xffffff)}}
+	}
+	w := startTestWindow(t, core.AppRoot(func(cx *core.Scope) { cx.SetMainView(app) }), Options{Title: "nsgo-server-decorations", Width: 240, Height: 160})
+	mapped := func() (ok bool) {
+		w.onLoop(t, func() { ok = gtkWidgetGetMapped(w.win) != 0 })
+		return
+	}
+	waitFrameCondition(t, "the window did not show", mapped)
+	var server bool
+	w.onLoop(t, func() { server = w.serverDecorated() })
+	for round := range 2 {
+		w.onLoop(t, func() {
+			w.windowCommand(&driver.WindowCommand{Action: driver.WindowHide})
+			if realized := gtkWidgetGetRealized(w.win) != 0; realized == server {
+				t.Errorf("round %d: hidden, realized = %v with server decorations %v", round, realized, server)
+			}
+			w.windowCommand(&driver.WindowCommand{Action: driver.WindowOrderFront})
+		})
+		waitFrameCondition(t, "the window did not show again", mapped)
+		w.onLoop(t, func() {
+			if again := w.serverDecorated(); again != server {
+				t.Errorf("round %d: shown again, server decorations %v, want %v", round, again, server)
+			}
+			if w.limits.rewatchState {
+				t.Errorf("round %d: the new surface's state is not watched", round)
+			}
+		})
+	}
 }

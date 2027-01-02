@@ -38,11 +38,7 @@ func registerPaste() {
 		return
 	}
 	classFieldEditor = register("NsgoFieldEditor", apple.Class("NSTextView"), nil, append(append(editorCursor(), []objc.MethodDef{
-		{Cmd: sel("drawRect:"), Fn: func(self objc.ID, cmd objc.SEL, rect apple.CGRect) {
-			apple.DrawWithFontSmoothing(currentCGContext(), pasteInput(self).antialiased(), func() {
-				apple.Super(self, cmd, rect)
-			})
-		}},
+		editorDrawMethod(),
 		{Cmd: sel("resignFirstResponder"), Fn: func(self objc.ID, cmd objc.SEL) bool {
 			pasteInput(self).commitMarked(self)
 			return apple.SendSuper[bool](self, cmd)
@@ -101,6 +97,7 @@ func registerWindowDelegate() {
 				if s := windowSurface(window); s != nil {
 					s.fullScreenEntering = false
 					s.windowFullScreen = false
+					s.devFrame.enterFailed(s)
 					s.syncChildWindows()
 					s.refresh()
 					s.finishFullScreenTransition(true)

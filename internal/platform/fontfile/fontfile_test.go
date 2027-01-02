@@ -195,3 +195,15 @@ func TestDescribeReadsFvarWeightRange(t *testing.T) {
 		t.Fatalf("clamped weights = [%d, %d], want [1, 1000]", faces[0].MinWeight, faces[0].MaxWeight)
 	}
 }
+
+func BenchmarkDescribeTTF(b *testing.B) {
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := Describe(gosmallcaps.TTF); err != nil {
+			b.Fatal(err)
+		}
+		if _, err := Describe(gobolditalic.TTF); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

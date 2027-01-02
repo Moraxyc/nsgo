@@ -139,6 +139,7 @@ func TestLocal(t *testing.T) {
 		{"asset:/clips/a.webm", filepath.Join(root, "clips", "a.webm"), true},
 		{"asset:clips/a.webm", filepath.Join(root, "clips", "a.webm"), true},
 		{"file:///tmp/a.webm", filepath.FromSlash("/tmp/a.webm"), true},
+		{"file://localhost/tmp/a.webm", filepath.FromSlash("/tmp/a.webm"), true},
 		{"https://example.com/a.webm", "", false},
 		{"/tmp/a.webm", "/tmp/a.webm", true},
 		{"", "", false},
@@ -151,7 +152,13 @@ func TestLocal(t *testing.T) {
 	if _, ok := Local("asset:a.webm", ""); ok {
 		t.Error("an asset without a root is local")
 	}
+	if path, ok := Local("file://server/tmp/a.webm", ""); ok && runtime.GOOS != "windows" {
+		t.Errorf("a file on another host is %q here", path)
+	}
 	if runtime.GOOS == "windows" {
+		if path, _ := Local("file://server/share/a.webm", ""); path != `\\server\share\a.webm` {
+			t.Errorf("a share's file URL is %q", path)
+		}
 		if path, _ := Local("file:///C:/clips/a.webm", ""); path != `C:\clips\a.webm` {
 			t.Errorf("Windows file URL = %q", path)
 		}

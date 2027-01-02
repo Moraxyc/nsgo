@@ -50,8 +50,8 @@ Status meanings match `CapabilityState` in `internal/platform/linux/compositor_c
 | `zwlr_foreign_toplevel_manager_v1` | `2` | `frontmost_wayland.go` | Version 2 added the `fullscreen` toplevel state. Version 1 is rejected rather than reporting bogus non-fullscreen state. Process IDs are not part of the protocol (`FrontmostAppInfo.PID == 0`). |
 | `ext_foreign_toplevel_list_v1` | `1` | `compositor_caps.go` | Lists toplevels without active/focus state; insufficient for `FrontmostApp` on its own. |
 | `org_kde_plasma_window_management` | `1` | `compositor_caps.go` | Detected for KWin identification; not bound by NSGo, so KWin Wayland reports `FrontmostApp` unsupported. |
-| `ext_idle_notifier_v1` | `1` | `compositor_caps.go` | Emits fixed-timeout `idled`/`resumed` notifications (`IdleNotify`). Does not expose pre-registration elapsed idle duration and is never used to synthesize `IdleTime`. |
-| `wp_color_manager_v1` | `1` | `hdr_wayland.go` | Per-output HDR luminance (`HDR`, `HDRHeadroom`, `SDRWhiteLevel`, `MaxLuminance`) and HDR surface color spaces. |
+| `ext_idle_notifier_v1` | `1` | `idle_wayland.go` | Emits fixed-timeout `idled`/`resumed` notifications (`IdleNotify`), which `desktop.WatchIdle` uses where `IdleTime` is unsupported; version 2 adds input idleness that idle inhibitors do not hold off. Does not expose pre-registration elapsed idle duration and is never used to synthesize `IdleTime`. |
+| `wp_color_manager_v1` | `1` | `hdr_wayland.go` | Per-output HDR state and luminance (`HDR`, `HDRHeadroom`, `SDRWhiteLevel`, `MaxLuminance`). GPU views stay sRGB ([#7663](https://github.com/nsgo-dev/nsgo/issues/7663)). |
 | `ext_background_effect_manager_v1` | `1` | `material.go`, `popupblur.go` | Window `BackdropBlur` requires GTK 4.24+ for CSS `backdrop-filter` forwarding; `PopupBlur` (`Env.PopupMaterials`) binds it directly via `wl_region` on GTK < 4.24 and uses CSS `backdrop-filter` child regions on GTK 4.24+ so it never duplicates GTK's per-surface object. Requires the `blur` capability bit. |
 | `org_kde_kwin_blur_manager` | `1` | `popupblur.go` | Fallback behind-popup Wayland blur (`PopupBlur` / `Env.PopupMaterials`) on KWin < 6.4 and compatible compositors without `ext_background_effect_manager_v1`. |
 | `zwlr_layer_shell_v1` | `1` | `layershell.go` | Requires `libgtk4-layer-shell.so.0` to be loaded before `libwayland-client.so.0` for symbol interposition. |
@@ -70,7 +70,7 @@ Status meanings match `CapabilityState` in `internal/platform/linux/compositor_c
 1. **No synthetic fallback values**:
    - When `FrontmostApp` is unsupported, `CanReadFrontmostApp` is `false`, `FrontmostApp` is the zero `FrontmostAppInfo{}`, and `Require("frontmost_app", caps.FrontmostApp)` returns a `*CapabilityError` wrapping `errors.ErrUnsupported`.
    - When `FrontmostApp` is `Partial` on wlroots (`zwlr_foreign_toplevel_manager_v1` v2+), `PID` is explicitly `0` (never guessed from `/proc` or Xwayland).
-   - When `IdleTime` is unsupported (such as Sway/Hyprland exposing only `ext_idle_notifier_v1`), `CanReadIdleTime` is `false` and `ItemIdleTime` dispatches `EventIdleTime{Duration: 0, Finished: false}`.
+   - When `IdleTime` is unsupported (such as Sway/Hyprland exposing only `ext_idle_notifier_v1`), `CanReadIdleTime` is `false` and `ItemIdleTime` dispatches `EventIdleTime{Duration: 0, Finished: false}`. `CanWatchIdle` is still `true` there, as `WatchIdle` needs only the threshold notice.
    - Under `XWayland`, desktop-wide X11 APIs (`_NET_ACTIVE_WINDOW`, `MIT-SCREEN-SAVER`, `XInput2` raw root events, `XQueryPointer`, `XGrabKey`) are refused even if the Xwayland server answers them, because they observe only X11 clients and would lie about native Wayland apps.
 2. **Fast-path registry gating**:
    - `probeWaylandGlobals()` in `wayland.go` performs one private-queue `wl_registry` roundtrip per `GdkWaylandDisplay` so capability and watcher callers read advertised global versions without GTK callbacks or extra roundtrips when a protocol is absent.
@@ -93,6 +93,10 @@ It verifies GNOME/Mutter (with and without `IdleMonitor` / AppIndicator / GTK 4.
   ```sh
   WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 sway &
   WAYLAND_DISPLAY=wayland-1 NSGO_FRONTMOST_WAYLAND_NATIVE=1 go tool nsgo test ./internal/platform/linux -- -run '^TestWaylandFrontmostTracksCompositor$'
+  ```
+  The same session covers `ext_idle_notifier_v1`, where the command in `NSGO_TEST_IDLE_INPUT` makes the input that ends the idleness:
+  ```sh
+  WAYLAND_DISPLAY=wayland-1 NSGO_TEST_IDLE_INPUT='wlrctl pointer move 5 5' go tool nsgo test ./internal/platform/linux -- -run '^TestWatchIdleHearsTheCompositor$'
   ```
 - **Native X11 (isolated Xvfb + Openbox)**:
   ```sh

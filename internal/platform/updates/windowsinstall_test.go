@@ -46,7 +46,7 @@ func TestResolveWindowsTellsTheSetupsCopyFromAPortableOne(t *testing.T) {
 		{"portable, installed elsewhere", filepath.Join("D:", "Hello"), true, driver.UpdateOriginPortable, driver.UpdateActionReplace, driver.UpdateManagedSelf},
 		{"portable, read-only", "", false, driver.UpdateOriginPortable, driver.UpdateActionPage, driver.UpdateManagedPage},
 	} {
-		c := ResolveWindows(direct, exe, tc.installed, writable(tc.writable), defaultPolicy)
+		c := ResolveWindows(direct, WindowsCopy{Exe: exe, Setup: tc.installed}, writable(tc.writable), defaultPolicy)
 		if c.Origin.Kind != tc.kind || c.Origin.Path != exe || c.Origin.Writable != tc.writable || c.Action != tc.action || c.State(false).Managed != tc.managed {
 			t.Errorf("%s: %+v", tc.name, c)
 		}
@@ -56,7 +56,7 @@ func TestResolveWindowsTellsTheSetupsCopyFromAPortableOne(t *testing.T) {
 	}
 
 	// The app's policy decides: one leaving the setup's copy alone reports the setup as what updates it.
-	c := ResolveWindows(direct, exe, dir, writable(true), func(driver.UpdateOrigin) driver.UpdateAction { return driver.UpdateActionNone })
+	c := ResolveWindows(direct, WindowsCopy{Exe: exe, Setup: dir}, writable(true), func(driver.UpdateOrigin) driver.UpdateAction { return driver.UpdateActionNone })
 	if s := c.State(false); s.Managed != driver.UpdateManagedStore || s.Store != driver.SetupManager || c.Checks(false) {
 		t.Errorf("left alone: %+v", s)
 	}
@@ -64,7 +64,7 @@ func TestResolveWindowsTellsTheSetupsCopyFromAPortableOne(t *testing.T) {
 	// A build that checks nothing reports the facts and asks no policy.
 	asked = 0
 	for _, off := range []Config{{Channel: "none", ID: "x"}, {Channel: "store", ID: "x", Manifest: "m", ManifestKey: "k"}, {Development: true, ID: "x", Manifest: "m", ManifestKey: "k"}} {
-		c := ResolveWindows(off, exe, "", writable(true), defaultPolicy)
+		c := ResolveWindows(off, WindowsCopy{Exe: exe}, writable(true), defaultPolicy)
 		if c.Origin.Kind != driver.UpdateOriginPortable || c.Action != driver.UpdateActionNone || c.PageOnly || c.Store != "" {
 			t.Errorf("%+v: %+v", off, c)
 		}

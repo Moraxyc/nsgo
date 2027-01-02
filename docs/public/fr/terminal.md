@@ -56,7 +56,7 @@ view := terminal.View{
 
 ## Souris et menus
 
-- Les programmes qui demandent la souris reçoivent clics et glissements ; Maj sélectionne toujours. Un `MouseReporting` qui renvoie false garde la souris pour la sélection.
+- Les programmes qui demandent la souris reçoivent clics et glissements ; Maj sélectionne toujours, sauf si le programme la demande ; `MouseShiftCapture` change ce choix. Un `MouseReporting` qui renvoie false garde la souris pour la sélection.
 - `ReadOnly: true` affiche la sortie du programme sans lui envoyer les touches, les collages, la souris ni le focus ; sélectionner, copier, chercher et défiler fonctionnent toujours.
 - Le clic droit ouvre Copier, Coller, Tout sélectionner et Effacer. `RightClickAction` le change.
 - Les programmes peuvent afficher des images avec le protocole Kitty ; `Options.ImageLimit` plafonne leur mémoire.

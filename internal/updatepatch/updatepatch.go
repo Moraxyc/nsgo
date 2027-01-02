@@ -86,15 +86,33 @@ func newIndex(base []byte) *index {
 	if len(base) < window {
 		return ix
 	}
+	slots := ix.slots
+	shift := ix.shift
 	h := hashOf(base)
-	for p := 0; ; p++ {
+	p := 0
+	limit := len(base) - window
+	for ; p+step <= limit; p += step {
+		slots[(h*0x9E3779B1)>>shift] = uint32(p + 1)
+		out := base[p : p+step : p+step]
+		in := base[p+window : p+window+step : p+window+step]
+		h = roll(h, out[0], in[0])
+		h = roll(h, out[1], in[1])
+		h = roll(h, out[2], in[2])
+		h = roll(h, out[3], in[3])
+		h = roll(h, out[4], in[4])
+		h = roll(h, out[5], in[5])
+		h = roll(h, out[6], in[6])
+		h = roll(h, out[7], in[7])
+	}
+	for {
 		if p%step == 0 {
-			ix.slots[ix.slot(h)] = uint32(p + 1)
+			slots[(h*0x9E3779B1)>>shift] = uint32(p + 1)
 		}
-		if p+window >= len(base) {
+		if p >= limit {
 			break
 		}
 		h = roll(h, base[p], base[p+window])
+		p++
 	}
 	return ix
 }
@@ -108,7 +126,11 @@ func (ix *index) lookup(h uint32) (int, bool) {
 
 func matchLen(a, b []byte) int {
 	n := min(len(a), len(b))
-	for i := range n {
+	i := 0
+	for i+64 <= n && bytes.Equal(a[i:i+64], b[i:i+64]) {
+		i += 64
+	}
+	for ; i < n; i++ {
 		if a[i] != b[i] {
 			return i
 		}
@@ -233,11 +255,38 @@ func (e *entryWriter) entry(addStart, addEnd, extraEnd, off int) error {
 		from = e.pos
 	}
 	b := e.buf[:0]
-	b = binary.AppendUvarint(b, uint64(addEnd-addStart))
-	b = binary.AppendUvarint(b, uint64(extraEnd-addEnd))
+	addLen := addEnd - addStart
+	extraLen := extraEnd - addEnd
+	need := 30 + addLen + extraLen
+	if cap(b) < need {
+		b = make([]byte, 0, need)
+	}
+	b = binary.AppendUvarint(b, uint64(addLen))
+	b = binary.AppendUvarint(b, uint64(extraLen))
 	b = binary.AppendVarint(b, int64(from-e.pos))
-	for i := addStart; i < addEnd; i++ {
-		b = append(b, e.result[i]-e.base[i+off])
+	if addLen > 0 {
+		start := len(b)
+		b = b[:start+addLen]
+		dst := b[start : start+addLen : start+addLen]
+		res := e.result[addStart:addEnd:addEnd]
+		bas := e.base[from : from+addLen : from+addLen]
+		i := 0
+		for ; i+7 < addLen; i += 8 {
+			d := dst[i : i+8 : i+8]
+			r := res[i : i+8 : i+8]
+			s := bas[i : i+8 : i+8]
+			d[0] = r[0] - s[0]
+			d[1] = r[1] - s[1]
+			d[2] = r[2] - s[2]
+			d[3] = r[3] - s[3]
+			d[4] = r[4] - s[4]
+			d[5] = r[5] - s[5]
+			d[6] = r[6] - s[6]
+			d[7] = r[7] - s[7]
+		}
+		for ; i < addLen; i++ {
+			dst[i] = res[i] - bas[i]
+		}
 	}
 	b = append(b, e.result[addEnd:extraEnd]...)
 	e.buf = b

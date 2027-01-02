@@ -12,7 +12,7 @@ import (
 type (
 	// Source is what a sound or a player plays, as an image's source: URI, an "asset:" path in the app's resources, a file path or file: URL, a data: URL or an http(s) URL; or Data, the bytes of a file, such as one embedded with go:embed, named by the format their first bytes say. The platform resolves it as it resolves an image's source and decodes it with its own decoders: ship WAV, AAC (.m4a) or MP3.
 	Source = core.AudioSource
-	// Sound is a short sound decoded into memory once. Play starts a playback within a frame, as a command in the batch of the turn that calls it, so nothing is opened, fetched or decoded then; playbacks overlap up to the platform and engine limits. Stop stops every playback of its source, Duration is its decoded length and Close frees it, as the owner that loaded it does as it goes.
+	// Sound is a short sound decoded into memory once. Play starts a playback within a frame, as a command in the batch of the turn that calls it, so nothing is opened, fetched or decoded then; playbacks overlap up to the platform and engine limits. Stop stops every playback of its source, Duration is its decoded length, Replace moves it to other audio in place, such as a file that changed, while what plays finishes on the old, and Close frees it, as the owner that loaded it does as it goes.
 	Sound = core.Sound
 	// Playback is one play of a Sound that Play returns, controlled on its own: SetVolume (0 is silent here), SetRate, SetPan, Pause, Resume and Stop change it while it plays, and Ended and Paused, tracked, follow its state. A backend that cannot address playbacks returns one already ended.
 	Playback = core.Playback
@@ -34,7 +34,7 @@ type (
 	Interruption = core.AudioInterruption
 	// RouteChange reports why the system's audio output route changed to OnRouteChange.
 	RouteChange = core.AudioRouteChange
-	// Error is why a sound or a player failed, named as NSH's codes, which follow the web's MediaError: NotAllowed to Failed. A failure that says more wraps one with the platform's words, which errors.Is and errors.As find. A player's arrives through OnError and Play's callback.
+	// Error is why a sound or a player failed, named as NSH's codes, which follow the web's MediaError: NotAllowed to Failed, and Closed and Superseded for a Sound.Replace that was given up. A failure that says more wraps one with the platform's words, which errors.Is and errors.As find. A player's arrives through OnError and Play's callback.
 	Error = core.AudioError
 )
 
@@ -54,6 +54,10 @@ const (
 	Unavailable = core.AudioUnavailable
 	// Failed: the platform failed otherwise, such as a player whose output went away. An output that fails is silence, not an error, for sounds.
 	Failed = core.AudioFailed
+	// Closed: the sound was closed before Sound.Replace read its new audio.
+	Closed = core.AudioClosed
+	// Superseded: a later Sound.Replace of the same sound took this one's place.
+	Superseded = core.AudioSuperseded
 )
 
 // The rates a Sound's playback plays at, 0.25 to 4, which Voice.Rate and Playback.SetRate are clamped to: the range every backend's voices honour, Apple's being the narrowest. A Player plays at 0.5 to 2.

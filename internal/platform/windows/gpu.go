@@ -476,6 +476,9 @@ func readD3D11AdapterDesc(d3d *comObject, desc *dxgiAdapterDesc) error {
 	return nil
 }
 
+// isWARP reports whether desc is the Microsoft Basic Render Driver's, which draws on the CPU.
+func (desc *dxgiAdapterDesc) isWARP() bool { return desc.vendorID == 0x1414 && desc.deviceID == 0x008c }
+
 func d3d11AdapterInfo(d3d *comObject) driver.GPUAdapterInfo {
 	var desc dxgiAdapterDesc
 	if d3d == nil || readD3D11AdapterDesc(d3d, &desc) != nil {
@@ -484,6 +487,7 @@ func d3d11AdapterInfo(d3d *comObject) driver.GPUAdapterInfo {
 	return driver.GPUAdapterInfo{
 		Vendor:      dxgiVendorName(desc.vendorID),
 		Description: syscall.UTF16ToString(desc.description[:]),
+		Software:    desc.isWARP(),
 	}
 }
 
@@ -2076,6 +2080,22 @@ func (n *d3d11NativeOps) PollTimestampFrame(f *d3dTimestampFrame, block bool) ([
 
 // --- Window integration for KindGPU views ---
 
+// Overridden by unit tests to exercise WGL OOM recovery deterministically.
+var (
+	newWGLViewRunnerFn = newWGLRunnerGen
+	postGPUMessageFn   = func(hwnd uintptr) uintptr {
+		r, _, _ := postMessageW.Call(hwnd, wmGPU, 0, 0)
+		return r
+	}
+	dispatchGPUEventFn = func(w *window, id driver.NodeID, ev *driver.GPUEvent) {
+		if w != nil && w.engine != nil {
+			w.engine.Dispatch(driver.Event{Kind: driver.EventGPU, ID: id, Data: ev})
+		}
+	}
+	wglAllowsTearingFn = allowsTearing
+	wglRecoverAfterFn  = time.AfterFunc
+)
+
 // gpuView holds one KindGPU view's WGL OpenGL 4.3+ runner (for hardware SDR
 // views) or Direct3D 11 controller (for HDR swapchains and WARP/fallback hosts).
 type gpuView struct {
@@ -2089,10 +2109,16 @@ type gpuView struct {
 	wgl             *wglRunner
 	wglCfg          driver.GPUViewConfig
 	wglTried        bool
+	wglLost         bool // WGL lost out of memory and awaiting recovery (#5507)
+	wglGen          uint32
+	wglRecovery     deviceLostBackoff
+	wglRecoverTimer *time.Timer
 	glMu            sync.Mutex
 	glFrame         wglSurfaceFrame
 	glSeq           uint64
 	glPendingRedraw atomic.Bool
+	glLostRunner    atomic.Pointer[wglRunner]
+	glRetryRecover  atomic.Bool
 	glBitmap        *comObject
 	glBitmapGen     uint64
 	glBitmapW       uint32
@@ -2107,8 +2133,8 @@ func (w *window) newGPUView(v *view) *gpuView {
 	gv := &gpuView{w: w, v: v}
 	ops := &d3d11NativeOps{scaleFn: func() float32 { return float32(w.scale) }}
 	gv.ctrl = newD3DGPUController(ops, func(ev *driver.GPUEvent) {
-		if w.engine != nil && !v.deleted {
-			w.engine.Dispatch(driver.Event{Kind: driver.EventGPU, ID: v.id, Data: ev})
+		if !v.deleted {
+			dispatchGPUEventFn(w, v.id, ev)
 		}
 	})
 	if w.gpuViews == nil {
@@ -2118,10 +2144,30 @@ func (w *window) newGPUView(v *view) *gpuView {
 	return gv
 }
 
+func (gv *gpuView) stopWGLRecoveryTimer() {
+	if gv.wglRecoverTimer != nil {
+		gv.wglRecoverTimer.Stop()
+		gv.wglRecoverTimer = nil
+	}
+	gv.glRetryRecover.Store(false)
+}
+
+func (gv *gpuView) armWGLRecoveryTimer(delay time.Duration) {
+	gv.stopWGLRecoveryTimer()
+	w := gv.w
+	gv.wglRecoverTimer = wglRecoverAfterFn(delay, func() {
+		gv.glRetryRecover.Store(true)
+		w.wakeGPU()
+	})
+}
+
 func (gv *gpuView) release() {
 	if gv == nil {
 		return
 	}
+	gv.stopWGLRecoveryTimer()
+	gv.glLostRunner.Store(nil)
+	gv.wglLost = false
 	if gv.wgl != nil {
 		gv.wgl.Release()
 		gv.wgl = nil
@@ -2142,47 +2188,156 @@ func (gv *gpuView) release() {
 			delete(gv.w.gpuViews, gv.v.id)
 		}
 		gv.w.updateGPUPresent()
+		gv.w.watchSDRWhite()
 	}
+}
+
+func (w *window) wakeGPU() {
+	if w == nil {
+		return
+	}
+	w.gpuMu.Lock()
+	hwnd := w.hwnd
+	closed := w.gpuClosed
+	w.gpuMu.Unlock()
+	if !closed && hwnd != 0 {
+		postGPUMessageFn(hwnd)
+	}
+}
+
+func (gv *gpuView) startWGL(pw, ph uint32) bool {
+	if gv.wglCfg.ColorSpace.IsHDR() {
+		return false
+	}
+	w, v := gv.w, gv.v
+	emit := func(ev *driver.GPUEvent) {
+		if !v.deleted {
+			dispatchGPUEventFn(w, v.id, ev)
+		}
+	}
+	onPresent := func(f wglSurfaceFrame) {
+		gv.glMu.Lock()
+		gv.glFrame = f
+		gv.glSeq++
+		gv.glMu.Unlock()
+		gv.glPendingRedraw.Store(true)
+		w.wakeGPU()
+	}
+	onLost := func(lost *wglRunner) {
+		gv.glLostRunner.Store(lost)
+		w.wakeGPU()
+	}
+	nextGen := gv.wglGen
+	if gv.ctrl != nil {
+		nextGen = max(nextGen, gv.ctrl.generation)
+	}
+	nextGen++
+	r, err := newWGLViewRunnerFn(gv.wglCfg, nextGen, int(pw), int(ph), emit, onPresent, onLost)
+	if err != nil {
+		return false
+	}
+	gv.wgl = r
+	gv.wglLost = false
+	gv.wglGen = nextGen
+	ready := *r.Ready()
+	ready.Generation = nextGen
+	ready.Features = wglPresentFeatures(ready.Features, !w.baseComposed && wglAllowsTearingFn())
+	emit(&ready)
+	return true
+}
+
+// handleWGLLost tears down a WGL runner that ran out of memory so its VRAM is
+// freed immediately, then restores the view right away or after backoff (#5507).
+func (gv *gpuView) handleWGLLost(lost *wglRunner) {
+	if gv == nil || gv.w == nil || gv.v == nil || gv.v.deleted || gv.wgl == nil || gv.wgl != lost {
+		return
+	}
+	gv.stopWGLRecoveryTimer()
+	old := gv.wgl
+	gv.wgl = nil
+	gv.wglLost = true
+	gv.glPendingRedraw.Store(false)
+	gv.glMu.Lock()
+	gv.glFrame = wglSurfaceFrame{}
+	gv.glSeq++
+	gv.glMu.Unlock()
+	releaseAll(&gv.glBitmap)
+	gv.glBitmapW, gv.glBitmapH, gv.glBitmapSeq = 0, 0, 0
+	gv.w.cancelGPUSource(gv.v.id)
+	old.Release()
+
+	delay := gv.wglRecovery.recordLoss(deviceLostNowFn())
+	if delay == 0 {
+		gv.restoreWGL()
+		return
+	}
+	gv.armWGLRecoveryTimer(delay)
+}
+
+// restoreWGL recreates a lost WGL view with a new WGL runner or, when WGL
+// cannot be recreated, falls back to Direct3D 11 as initial mount does (#5507).
+func (gv *gpuView) restoreWGL() {
+	if gv == nil || gv.w == nil || gv.v == nil || gv.v.deleted || !gv.wglLost {
+		return
+	}
+	gv.stopWGLRecoveryTimer()
+	pw, ph := gv.w.gpuPixelSize(gv.v)
+	if gv.startWGL(pw, ph) {
+		gv.w.redrawView(gv.v)
+		return
+	}
+	if gv.presentMode != driver.GPUPresentVSync {
+		gv.presentMode = driver.GPUPresentVSync
+		gv.w.updateGPUPresent()
+	}
+	if gv.ctrl != nil {
+		gv.ctrl.generation = max(gv.ctrl.generation, gv.wglGen)
+		gv.ctrl.SetSDRWhiteScale(gv.w.sdrWhiteScale())
+		wasLost := gv.ctrl.lost
+		ok := gv.ctrl.MountOrResize(pw, ph)
+		gv.w.watchSDRWhite()
+		if ok {
+			gv.wglLost = false
+			gv.wglGen = max(gv.wglGen, gv.ctrl.generation)
+			gv.wglRecovery.reset()
+			gv.ensurePortal()
+			gv.w.redrawView(gv.v)
+			return
+		}
+		if !wasLost && gv.ctrl.lost {
+			gv.ctrl.pw, gv.ctrl.ph = max(pw, 1), max(ph, 1)
+			gv.wglLost = false
+			gv.w.lost()
+			return
+		}
+	}
+	// Both WGL and Direct3D 11 failed transiently (for example, GPU memory is
+	// still exhausted); retry with bounded exponential backoff.
+	delay := gv.wglRecovery.recordLoss(deviceLostNowFn())
+	if delay == 0 {
+		delay = deviceLostBaseDelay
+	}
+	gv.armWGLRecoveryTimer(delay)
 }
 
 func (gv *gpuView) mountOrResize(pw, ph uint32) bool {
 	if !gv.wglTried {
 		gv.wglTried = true
-		if !gv.wglCfg.ColorSpace.IsHDR() {
-			w, v := gv.w, gv.v
-			emit := func(ev *driver.GPUEvent) {
-				if w != nil && w.engine != nil && !v.deleted {
-					w.engine.Dispatch(driver.Event{Kind: driver.EventGPU, ID: v.id, Data: ev})
-				}
-			}
-			onPresent := func(f wglSurfaceFrame) {
-				gv.glMu.Lock()
-				gv.glFrame = f
-				gv.glSeq++
-				gv.glMu.Unlock()
-				gv.glPendingRedraw.Store(true)
-				w.gpuMu.Lock()
-				hwnd := w.hwnd
-				closed := w.gpuClosed
-				w.gpuMu.Unlock()
-				if !closed && hwnd != 0 {
-					postMessageW.Call(hwnd, wmGPU, 0, 0)
-				}
-			}
-			if r, err := newWGLRunner(gv.wglCfg, int(pw), int(ph), emit, onPresent); err == nil {
-				gv.wgl = r
-				ready := *r.Ready()
-				ready.Features = wglPresentFeatures(ready.Features, !w.baseComposed && allowsTearing())
-				emit(&ready)
-				return true
-			}
+		if gv.startWGL(pw, ph) {
+			return true
 		}
 	}
 	if gv.wgl != nil {
 		gv.wgl.Resize(pw, ph)
 		return false
 	}
-	return gv.ctrl.MountOrResize(pw, ph)
+	if gv.wglLost {
+		return false
+	}
+	gv.ctrl.SetSDRWhiteScale(gv.w.sdrWhiteScale())
+	ok := gv.ctrl.MountOrResize(pw, ph)
+	gv.w.watchSDRWhite()
+	return ok
 }
 
 // wglPresentFeatures returns f with the present modes of a WGL view, which renders on its own thread and completes each unsynchronized frame's fence once the GPU has finished it (wglRunner.run), so the GPU paces an unsynchronized OnFrame loop. Mailbox needs nothing more of the window's swap chain; immediate needs one that presents with DXGI_PRESENT_ALLOW_TEARING, which tearing reports. Direct3D 11 views keep VSync alone, as their fences complete when the immediate context takes a frame, before the GPU runs it.
@@ -2393,7 +2548,7 @@ func (w *window) SubmitGPU(frame driver.GPUFrame) {
 	hwnd := w.hwnd
 	w.gpuMu.Unlock()
 	if wake {
-		if ret, _, _ := postMessageW.Call(hwnd, wmGPU, 0, 0); ret == 0 {
+		if ret := postGPUMessageFn(hwnd); ret == 0 {
 			w.gpuMu.Lock()
 			dropped := w.gpuQueue
 			w.gpuQueue = nil
@@ -2412,7 +2567,17 @@ func (w *window) processGPUFrames() {
 	w.gpuMu.Unlock()
 
 	for _, v := range w.gpuViews {
-		if v != nil && !v.deleted && v.gpuView != nil && v.gpuView.wgl != nil && v.gpuView.glPendingRedraw.Swap(false) {
+		if v == nil || v.deleted || v.gpuView == nil {
+			continue
+		}
+		gv := v.gpuView
+		if lost := gv.glLostRunner.Swap(nil); lost != nil && lost == gv.wgl {
+			gv.handleWGLLost(lost)
+		} else if gv.glRetryRecover.Swap(false) && gv.wglLost {
+			gv.restoreWGL()
+		}
+		if gv.wgl != nil && gv.glPendingRedraw.Swap(false) {
+			gv.wglRecovery.reset()
 			w.redrawView(v)
 		}
 	}
@@ -2438,21 +2603,30 @@ func (w *window) processGPUFrames() {
 			}
 			continue
 		}
-		if frame.Present && v.gpuView.presentMode != frame.PresentMode {
-			v.gpuView.presentMode = frame.PresentMode
-			w.updateGPUPresent()
-		}
-		if v.gpuView.wgl != nil {
-			v.gpuView.wgl.Submit(frame)
+		gv := v.gpuView
+		if gv.wgl != nil {
+			if frame.Present && (frame.Generation == 0 || frame.Generation == gv.wglGen) && gv.presentMode != frame.PresentMode {
+				gv.presentMode = frame.PresentMode
+				w.updateGPUPresent()
+			}
+			gv.wgl.Submit(frame)
 			continue
 		}
-		wasLost := v.gpuView.ctrl.lost
-		if v.gpuView.ctrl.Submit(frame) {
+		if gv.wglLost {
+			completeGPUFrame(frame)
+			continue
+		}
+		if frame.Present && (frame.Generation == 0 || frame.Generation == gv.ctrl.generation) && gv.presentMode != frame.PresentMode {
+			gv.presentMode = frame.PresentMode
+			w.updateGPUPresent()
+		}
+		wasLost := gv.ctrl.lost
+		if gv.ctrl.Submit(frame) {
 			w.redrawView(v)
 		}
 		// Direct3D 11's immediate context has copied the frame's data, so its sender may reuse that memory (gpu.FrameFence).
 		completeGPUFrame(frame)
-		if !wasLost && v.gpuView.ctrl.lost {
+		if !wasLost && gv.ctrl.lost {
 			for _, rest := range frames[i+1:] {
 				completeGPUFrame(rest)
 			}
@@ -2474,7 +2648,7 @@ func completeGPUFrame(frame driver.GPUFrame) {
 func (w *window) notifyGPUDeviceLost(hr uint32, msg string) {
 	for _, v := range w.gpuViews {
 		if v != nil && !v.deleted && v.gpuView != nil {
-			if v.gpuView.wgl != nil {
+			if v.gpuView.wgl != nil || v.gpuView.wglLost {
 				releaseAll(&v.gpuView.glBitmap)
 				continue
 			}
@@ -2492,6 +2666,9 @@ func (w *window) recoverGPUViews() {
 		if v != nil && !v.deleted && v.gpuView != nil {
 			if v.gpuView.wgl != nil {
 				w.redrawView(v)
+				continue
+			}
+			if v.gpuView.wglLost {
 				continue
 			}
 			if v.gpuView.ctrl.lost {

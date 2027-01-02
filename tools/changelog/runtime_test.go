@@ -1,6 +1,10 @@
 package main
 
 import (
+	"archive/zip"
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"os/exec"
@@ -9,15 +13,72 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	androidruntime "github.com/nsgo-dev/nsgo/internal/platform/android/runtime"
+	"github.com/nsgo-dev/nsgo/internal/prebuilt"
+	"github.com/nsgo-dev/nsgo/tools/internal/prebuiltrelease"
 )
 
 const (
-	committedDex = "dex\n035 committed"
-	committedJar = "PK\x03\x04committed"
-	builtDex     = "dex\n035 built"
-	builtJar     = "PK\x03\x04built"
-	builtHash    = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"
+	mainJava    = runtimeJavaDir + "/dev/oneo/nsgo/Main.java"
+	changedJava = "class Main { int x; }\n"
+	builtDex    = "dex\n035 built"
 )
+
+// builtJar is a classes.jar built from the Java at root, holding extra.
+func builtJar(t *testing.T, root, extra string) string {
+	t.Helper()
+	hash, err := androidruntime.SourceHash(filepath.Join(root, filepath.FromSlash(runtimeJavaDir)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b bytes.Buffer
+	w := zip.NewWriter(&b)
+	for name, data := range map[string]string{androidruntime.JarSourceHashEntry: hash + "\n"} {
+		f, err := w.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.Write([]byte(data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.SetComment(extra); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
+
+// pinnedManifest pins a runtime built from the Java whose hash is hash.
+func pinnedManifest(hash string) string {
+	return "# The runtime.\nversion " + androidruntime.ShortHash(hash) + "\nurl https://example.com\nfile classes.dex pinned-classes.dex 1 " + hash + "\n"
+}
+
+// fakeReleases is a GitHub's releases: the assets' SHA-256 by tag and name.
+type fakeReleases struct {
+	t       *testing.T
+	tags    map[string]map[string]string
+	targets []string
+}
+
+func (f *fakeReleases) Assets(tag string) (map[string]string, bool, error) {
+	assets, ok := f.tags[tag]
+	return assets, ok, nil
+}
+
+func (f *fakeReleases) Create(tag, _, _, target string, files []string) error {
+	assets := map[string]string{}
+	for _, path := range files {
+		sum := sha256.Sum256([]byte(read(f.t, path)))
+		assets[filepath.Base(path)] = hex.EncodeToString(sum[:])
+	}
+	f.tags[tag] = assets
+	f.targets = append(f.targets, target)
+	return nil
+}
 
 var (
 	runtimeTemplateOnce sync.Once
@@ -33,14 +94,12 @@ func buildRuntimeTemplate() (string, error) {
 			return
 		}
 		files := map[string]string{
-			changelogFile:                                            sample,
-			filepath.FromSlash(delegateFile):                         "package main\n\nvar commandReleases = map[string]string{}\n",
-			filepath.Join(fragmentDir, readme):                       "# Changelog fragments\n\n### Not a fragment\n",
-			filepath.Join(fragmentDir, "new.md"):                     "### Added\n- Add new.\n",
-			"internal/platform/android/java/dev/oneo/nsgo/Main.java": "class Main {}\n",
-			runtimeDir + "/build.sh":                                 "#!/bin/sh\n",
-			runtimeDir + "/classes.dex":                              committedDex,
-			runtimeDir + "/classes.jar":                              committedJar,
+			changelogFile:                        sample,
+			filepath.FromSlash(delegateFile):     "package main\n\nvar commandReleases = map[string]string{}\n",
+			filepath.Join(fragmentDir, readme):   "# Changelog fragments\n\n### Not a fragment\n",
+			filepath.Join(fragmentDir, "new.md"): "### Added\n- Add new.\n",
+			mainJava:                             "class Main {}\n",
+			runtimeScript:                        "#!/bin/sh\n",
 		}
 		for name, data := range files {
 			p := filepath.Join(dir, name)
@@ -53,19 +112,19 @@ func buildRuntimeTemplate() (string, error) {
 				return
 			}
 		}
-		hash, err := javaSourceHash(filepath.Join(dir, filepath.FromSlash(runtimeJavaDir)))
+		hash, err := androidruntime.SourceHash(filepath.Join(dir, filepath.FromSlash(runtimeJavaDir)))
 		if err != nil {
 			runtimeTemplateErr = err
 			return
 		}
-		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(runtimeDir), "source.sha256"), []byte(hash+"\n"), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(runtimeManifest)), []byte(pinnedManifest(hash)), 0o644); err != nil {
 			runtimeTemplateErr = err
 			return
 		}
 		for _, args := range [][]string{
 			{"init", "-q", "-b", "main"},
 			{"add", "-A"},
-			{"commit", "-q", "-m", "rebuild the runtime"},
+			{"commit", "-q", "-m", "pin the runtime"},
 		} {
 			cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false"}, args...)...)
 			cmd.Dir = dir
@@ -90,7 +149,7 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// runtimeCheckout makes a Git repository with a changelog ready to release and a runtime last rebuilt in its first commit, and returns it with a function that commits files in it.
+// runtimeCheckout makes a Git repository with a changelog ready to release and a runtime pinned in its first commit, and returns it with a function that commits files in it.
 func runtimeCheckout(t *testing.T) (root string, commit func(msg string, files map[string]string)) {
 	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
@@ -214,18 +273,13 @@ func (n noActions) download(int64, string) error {
 	return errors.New("unexpected")
 }
 
-func testRebuild(gh actions, slept *time.Duration) *rebuild {
-	return &rebuild{gh: gh, sleep: func(d time.Duration) { *slept += d }, poll: time.Second, start: 5 * time.Second, finish: 20 * time.Second}
+func testRebuild(gh actions, releases prebuiltrelease.GitHub, slept *time.Duration) *rebuild {
+	return &rebuild{gh: gh, releases: releases, sleep: func(d time.Duration) { *slept += d }, poll: time.Second, start: 5 * time.Second, finish: 20 * time.Second}
 }
 
-func assertRuntime(t *testing.T, root, dex, jar string) {
+func readManifest(t *testing.T, root string) string {
 	t.Helper()
-	if got := read(t, filepath.Join(root, runtimeDir, "classes.dex")); got != dex {
-		t.Errorf("classes.dex is %q, want %q", got, dex)
-	}
-	if got := read(t, filepath.Join(root, runtimeDir, "classes.jar")); got != jar {
-		t.Errorf("classes.jar is %q, want %q", got, jar)
-	}
+	return read(t, filepath.Join(root, filepath.FromSlash(runtimeManifest)))
 }
 
 func assertUnreleased(t *testing.T, root string) {
@@ -258,55 +312,35 @@ func TestRuntimeStale(t *testing.T) {
 		"internal/platform/android/a.go":    "package android\n",
 	})
 	check(false, "")
-	commit("change the Java", map[string]string{"internal/platform/android/java/dev/oneo/nsgo/Main.java": "class Main { int x; }\n"})
-	check(true, "change the Java")
-	// Rebuilding dex without updating source.sha256 still flags the hash mismatch.
-	commit("rebuild only the dex", map[string]string{runtimeDir + "/classes.dex": "dex\n035 rebuilt"})
-	check(true, "source.sha256")
-	updatedHash, err := javaSourceHash(filepath.Join(root, filepath.FromSlash(runtimeJavaDir)))
+	commit("change the Java", map[string]string{mainJava: changedJava})
+	check(true, "was built from the Java")
+	hash, err := androidruntime.SourceHash(filepath.Join(root, filepath.FromSlash(runtimeJavaDir)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	commit("record updated source.sha256", map[string]string{runtimeDir + "/source.sha256": updatedHash + "\n"})
+	commit("pin a runtime", map[string]string{runtimeManifest: pinnedManifest(hash)})
 	check(false, "")
-	for _, input := range []string{runtimeDir + "/build.sh"} {
-		commit("change "+input, map[string]string{input: "changed\n"})
-		check(true, "change "+input)
-		commit("rebuild after "+input, map[string]string{runtimeDir + "/classes.jar": "PK\x03\x04" + input})
-		check(false, "")
-	}
-	// Removing source.sha256 on disk makes the runtime stale even without newer Java commits.
-	if err := os.Remove(filepath.Join(root, filepath.FromSlash(runtimeDir), "source.sha256")); err != nil {
+	commit("change the script", map[string]string{runtimeScript: "changed\n"})
+	check(true, "change the script")
+	// A later build of the same Java has a suffix.
+	commit("pin another build", map[string]string{runtimeManifest: strings.Replace(pinnedManifest(hash), "\nurl", "-2\nurl", 1)})
+	check(false, "")
+	if err := os.Remove(filepath.Join(root, filepath.FromSlash(runtimeManifest))); err != nil {
 		t.Fatal(err)
 	}
-	check(true, "source.sha256 is missing")
-}
-
-func TestRuntimeNeverBuiltIsStale(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git unavailable")
-	}
-	isolateGit(t)
-	root := t.TempDir()
-	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "empty"}} {
-		cmd := exec.Command("git", args...)
-		cmd.Dir = root
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-	}
-	if stale, why, err := runtimeStale(root); err != nil || !stale || !strings.Contains(why, "no commit") {
-		t.Errorf("stale %v (%q), %v; want stale", stale, why, err)
-	}
+	check(true, "prebuilt.txt is missing")
 }
 
 func TestReleaseLeavesCurrentRuntime(t *testing.T) {
 	root, _ := runtimeCheckout(t)
+	pinned := readManifest(t, root)
 	var slept time.Duration
-	if err := release(root, "0.3.0", "2026-12-01", testRebuild(noActions{t}, &slept)); err != nil {
+	if err := release(root, "0.3.0", "2026-12-01", testRebuild(noActions{t}, nil, &slept)); err != nil {
 		t.Fatal(err)
 	}
-	assertRuntime(t, root, committedDex, committedJar)
+	if got := readManifest(t, root); got != pinned {
+		t.Errorf("pinned another runtime:\n%s", got)
+	}
 	if got := read(t, filepath.Join(root, changelogFile)); !strings.Contains(got, "\n### Added\n\n- Add new.\n") || strings.Contains(got, "## [0.2.0]") {
 		t.Errorf("changelog:\n%s", got)
 	}
@@ -314,7 +348,7 @@ func TestReleaseLeavesCurrentRuntime(t *testing.T) {
 
 func TestReleaseRebuildsStaleRuntime(t *testing.T) {
 	root, commit := runtimeCheckout(t)
-	commit("change the Java", map[string]string{"internal/platform/android/java/dev/oneo/nsgo/Main.java": "class Main { int x; }\n"})
+	commit("change the Java", map[string]string{mainJava: changedJava})
 	tip := head(t, root)
 	gh := &fakeActions{
 		t:          t,
@@ -324,10 +358,11 @@ func TestReleaseRebuildsStaleRuntime(t *testing.T) {
 		polls:      2,
 		running:    3,
 		conclusion: "success",
-		artifact:   map[string]string{"classes.dex": builtDex, "classes.jar": builtJar, "source.sha256": builtHash},
+		artifact:   map[string]string{"classes.dex": builtDex, "classes.jar": builtJar(t, root, "")},
 	}
+	releases := publishedRuntime(t, root, gh.artifact)
 	var slept time.Duration
-	if err := release(root, "0.3.0", "2026-12-01", testRebuild(gh, &slept)); err != nil {
+	if err := release(root, "0.3.0", "2026-12-01", testRebuild(gh, releases, &slept)); err != nil {
 		t.Fatal(err)
 	}
 	if gh.downloaded != 41 {
@@ -336,9 +371,20 @@ func TestReleaseRebuildsStaleRuntime(t *testing.T) {
 	if slept != 6*time.Second {
 		t.Errorf("slept %v, want 6s: two polls for the run to appear, one while it is queued and three while it runs", slept)
 	}
-	assertRuntime(t, root, builtDex, builtJar)
-	if got := read(t, filepath.Join(root, runtimeDir, "source.sha256")); got != builtHash {
-		t.Errorf("source.sha256 is %q, want %q", got, builtHash)
+	files, err := prebuilt.Parse(readManifest(t, root))
+	if err != nil || len(files) != 2 || files[0].Key != "classes.dex" || files[1].Key != "classes.jar" {
+		t.Fatalf("pinned %v, %v", files, err)
+	}
+	for _, f := range files {
+		if sum := sha256.Sum256([]byte(gh.artifact[f.Key])); f.SHA256 != hex.EncodeToString(sum[:]) {
+			t.Errorf("%s is not the run's", f.Key)
+		}
+	}
+	if len(releases.targets) != 1 {
+		t.Errorf("the release tool published a release itself")
+	}
+	if stale, why, err := runtimeStale(root); err != nil || stale {
+		t.Errorf("still stale: %q, %v", why, err)
 	}
 	if got := read(t, filepath.Join(root, changelogFile)); !strings.Contains(got, "\n### Added\n\n- Add new.\n") || strings.Contains(got, "## [0.2.0]") {
 		t.Errorf("changelog:\n%s", got)
@@ -347,8 +393,12 @@ func TestReleaseRebuildsStaleRuntime(t *testing.T) {
 
 func TestReleaseRefusesWhatItCannotRebuild(t *testing.T) {
 	staleBase, commit := runtimeCheckout(t)
-	commit("change the Java", map[string]string{"internal/platform/android/java/dev/oneo/nsgo/Main.java": "class Main { int x; }\n"})
+	otherJar := builtJar(t, staleBase, "")
+	commit("change the Java", map[string]string{mainJava: changedJava})
 	tip := head(t, staleBase)
+	pinned := readManifest(t, staleBase)
+	jar := builtJar(t, staleBase, "")
+	releases := publishedRuntime(t, staleBase, map[string]string{"classes.dex": builtDex, "classes.jar": jar})
 	for _, tc := range []struct {
 		name  string
 		setup func(gh *fakeActions)
@@ -359,8 +409,8 @@ func TestReleaseRefusesWhatItCannotRebuild(t *testing.T) {
 		{"run never listed", func(gh *fakeActions) { gh.polls = 100 }, "appeared within 5s"},
 		{"run never finished", func(gh *fakeActions) { gh.running = 100 }, "did not finish within 20s"},
 		{"artifact without the jar", func(gh *fakeActions) { delete(gh.artifact, "classes.jar") }, "classes.jar"},
-		{"artifact without source.sha256", func(gh *fakeActions) { delete(gh.artifact, "source.sha256") }, "source.sha256"},
-		{"artifact with malformed source.sha256", func(gh *fakeActions) { gh.artifact["source.sha256"] = "not-a-hash\n" }, "holds a source.sha256 that is not a SHA-256 hash"},
+		{"artifact built from other Java", func(gh *fakeActions) { gh.artifact["classes.jar"] = otherJar }, "built from other Java"},
+		{"runtime never published", func(gh *fakeActions) { gh.artifact["classes.dex"] += " again" }, "no release of prebuilt-android-"},
 		{"artifact with something else", func(gh *fakeActions) { gh.artifact["classes.dex"] = "<html>" }, "holds a classes.dex that is not one"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -373,15 +423,17 @@ func TestReleaseRefusesWhatItCannotRebuild(t *testing.T) {
 				tip:        tip,
 				newRun:     workflowRun{ID: 1, HeadSHA: tip, Status: "queued", URL: "https://github.com/nsgo-dev/nsgo/actions/runs/1"},
 				conclusion: "success",
-				artifact:   map[string]string{"classes.dex": builtDex, "classes.jar": builtJar, "source.sha256": builtHash},
+				artifact:   map[string]string{"classes.dex": builtDex, "classes.jar": jar},
 			}
 			tc.setup(gh)
 			var slept time.Duration
-			err := release(root, "0.3.0", "2026-12-01", testRebuild(gh, &slept))
+			err := release(root, "0.3.0", "2026-12-01", testRebuild(gh, releases, &slept))
 			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "bot/android-runtime") {
 				t.Fatalf("%v, want an error containing %q that names the manual rebuild", err, tc.want)
 			}
-			assertRuntime(t, root, committedDex, committedJar)
+			if got := readManifest(t, root); got != pinned {
+				t.Errorf("pinned another runtime:\n%s", got)
+			}
 			assertUnreleased(t, root)
 		})
 	}
@@ -389,7 +441,8 @@ func TestReleaseRefusesWhatItCannotRebuild(t *testing.T) {
 
 func TestReleaseWithoutGH(t *testing.T) {
 	root, commit := runtimeCheckout(t)
-	commit("change the Java", map[string]string{"internal/platform/android/java/dev/oneo/nsgo/Main.java": "class Main { int x; }\n"})
+	commit("change the Java", map[string]string{mainJava: changedJava})
+	pinned := readManifest(t, root)
 	gitPath, err := exec.LookPath("git")
 	if err != nil {
 		t.Skip("git unavailable")
@@ -404,27 +457,61 @@ func TestReleaseWithoutGH(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "gh command is not installed") || !strings.Contains(err.Error(), "-no-runtime") {
 		t.Fatalf("%v, want an error naming the missing gh and the manual rebuild", err)
 	}
-	assertRuntime(t, root, committedDex, committedJar)
+	if got := readManifest(t, root); got != pinned {
+		t.Errorf("pinned another runtime:\n%s", got)
+	}
 	assertUnreleased(t, root)
 }
 
-// TestRuntimeCheckoutIgnoresUserGitConfig makes the runtime checkout under a user configuration that ignores the runtime's files, as a global excludes file often does for *.jar: the fixture's Git reads none of it, so the files are committed (#3077).
-func TestRuntimeCheckoutIgnoresUserGitConfig(t *testing.T) {
-	home := t.TempDir()
-	write(t, filepath.Join(home, "ignore"), "*.jar\n*.dex\n")
-	write(t, filepath.Join(home, ".gitconfig"), "[core]\n\texcludesFile = "+filepath.ToSlash(filepath.Join(home, "ignore"))+"\n")
-	write(t, filepath.Join(home, ".config", "git", "ignore"), "*.jar\n*.dex\n")
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
-	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, ".gitconfig"))
-	root, _ := runtimeCheckout(t)
-	out, err := git(root, "ls-files", runtimeDir)
+// publishedRuntime is a GitHub whose workflow published files, built from the Java at root.
+func publishedRuntime(t *testing.T, root string, files map[string]string) *fakeReleases {
+	t.Helper()
+	dir := t.TempDir()
+	for name, data := range files {
+		write(t, filepath.Join(dir, name), data)
+	}
+	r, err := runtimeRelease(root, dir, head(t, root))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"classes.dex", "classes.jar"} {
-		if !strings.Contains(out, runtimeDir+"/"+name) {
-			t.Errorf("%s is not committed:\n%s", name, out)
-		}
+	releases := &fakeReleases{t: t, tags: map[string]map[string]string{}}
+	if _, err := r.Publish(releases); err != nil {
+		t.Fatal(err)
+	}
+	return releases
+}
+
+func TestPublishRuntime(t *testing.T) {
+	root, commit := runtimeCheckout(t)
+	commit("change the Java", map[string]string{mainJava: changedJava})
+	releases := &fakeReleases{t: t, tags: map[string]map[string]string{}}
+	if err := publishRuntime(root, releases); err == nil || !strings.Contains(err.Error(), "build.sh") {
+		t.Fatalf("publishing a runtime never built: %v", err)
+	}
+	build := func(jar string) {
+		write(t, filepath.Join(root, runtimeDir, "classes.dex"), builtDex)
+		write(t, filepath.Join(root, runtimeDir, "classes.jar"), jar)
+	}
+	build(builtJar(t, root, ""))
+	if err := publishRuntime(root, releases); err != nil {
+		t.Fatal(err)
+	}
+	if len(releases.targets) != 1 || releases.targets[0] != head(t, root) {
+		t.Errorf("tagged %v, want the commit it was built at", releases.targets)
+	}
+	if stale, why, err := runtimeStale(root); err != nil || stale {
+		t.Errorf("stale after publishing: %q, %v", why, err)
+	}
+	first := readManifest(t, root)
+	// Publishing it again changes nothing, and another build of the same Java gets a release of its own.
+	if err := publishRuntime(root, releases); err != nil || len(releases.targets) != 1 || readManifest(t, root) != first {
+		t.Errorf("published again: %v, %v", releases.targets, err)
+	}
+	build(builtJar(t, root, "another build"))
+	if err := publishRuntime(root, releases); err != nil || len(releases.targets) != 2 {
+		t.Errorf("another build: %v, %v", releases.targets, err)
+	}
+	if version, err := prebuilt.Version(readManifest(t, root)); err != nil || !strings.HasSuffix(version, "-2") {
+		t.Errorf("another build's version is %q, %v", version, err)
 	}
 }

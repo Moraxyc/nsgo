@@ -35,6 +35,10 @@ const (
 	pangoStyleNormal  = 0
 	pangoStyleOblique = 1
 	pangoStyleItalic  = 2
+
+	pangoGravitySouth       = 0
+	pangoGravityEast        = 1
+	pangoGravityHintNatural = 0
 )
 
 // textSource is what a text is laid out from: plain data, so the engine
@@ -54,6 +58,10 @@ type textSource struct {
 	// around each, which places it.
 	atts  []driver.TextAttachment
 	fonts []driver.FontExtent
+	// advances are what lineAdvances read, nil before it did, and tab how
+	// far apart the tab stops are, for addLineBreaks.
+	advances []driver.Points
+	tab      driver.Points
 }
 
 // textLayout is a prepared text laid out at its final width. In windowed mode
@@ -296,11 +304,41 @@ func (w *window) measureContext(rtl bool) uintptr {
 	return w.measureMap[i]
 }
 
+// measureContextFor returns the Pango context for direction rtl and writing mode.
+func (w *window) measureContextFor(rtl, vertical bool) uintptr {
+	if !vertical {
+		return w.measureContext(rtl)
+	}
+	if w.measureVertical == 0 {
+		if w.windowed {
+			w.measureVertical = newDefaultTextContext(false)
+		} else {
+			w.measureVertical = newTextContext(false)
+		}
+		configureVerticalContext(w.measureVertical, true)
+	}
+	return w.measureVertical
+}
+
 // Keep fractional advances through shaping. Core rounds the final text box
 // to device pixels, so rounding each glyph here would distort spacing.
 func configureTextContext(context uintptr, rtl bool) {
 	pangoContextSetBaseDir(context, textDirection(rtl))
 	pangoContextSetRoundGlyphPositions(context, false)
+}
+
+func configureVerticalContext(context uintptr, vertical bool) {
+	if pangoContextSetBaseGravity == nil {
+		return
+	}
+	if vertical {
+		pangoContextSetBaseGravity(context, pangoGravityEast)
+		if pangoContextSetGravityHint != nil {
+			pangoContextSetGravityHint(context, pangoGravityHintNatural)
+		}
+		return
+	}
+	pangoContextSetBaseGravity(context, pangoGravitySouth)
 }
 
 // newDefaultTextContext creates a PangoContext backed by GTK's default
@@ -335,6 +373,10 @@ func (w *window) releaseTextContextsLocked() {
 			gObjectUnref(context)
 			w.measureMap[i] = 0
 		}
+	}
+	if w.measureVertical != 0 {
+		gObjectUnref(w.measureVertical)
+		w.measureVertical = 0
 	}
 	clear(w.extents)
 	clear(w.capHeights)
@@ -462,20 +504,21 @@ func applyLayout(l uintptr, s *textSource, width driver.Points, drawn bool) {
 	if text == "" {
 		text = " "
 	}
-	attrs := textAttributes(text, s)
-	pangoLayoutSetAttributes(l, attrs)
-	pangoAttrListUnref(attrs)
+	setAttributes(l, text, s, width)
 	pangoLayoutSetTextStr(l, text)
 	pangoLayoutSetWidth(l, s.pangoWidth(width))
 	// The text's own base direction, not its first letter's; start and
 	// end follow it.
 	pangoLayoutSetAutoDir(l, false)
+	vertical := s.style.WritingMode.IsVertical()
 	if drawn {
-		configureTextContext(pangoLayoutGetContext(l), s.style.RTL)
+		ctx := pangoLayoutGetContext(l)
+		configureTextContext(ctx, s.style.RTL && !vertical)
+		configureVerticalContext(ctx, vertical)
 		pangoLayoutContextChanged(l)
 	}
 	start, end := int32(pangoAlignLeft), int32(pangoAlignRight)
-	if s.style.RTL {
+	if s.style.RTL && !vertical {
 		start, end = end, start
 	}
 	switch s.style.Align {
@@ -499,7 +542,11 @@ func applyLayout(l uintptr, s *textSource, width driver.Points, drawn bool) {
 	}
 	if s.maxLines != 1 {
 		// A word wider than the box breaks between its characters.
-		pangoLayoutSetWrap(l, pangoWrapWordChar)
+		wrap := int32(pangoWrapWordChar)
+		if s.breaksLines() {
+			wrap = pangoWrapChar
+		}
+		pangoLayoutSetWrap(l, wrap)
 	}
 	if s.ellipsizes() {
 		mode := int32(pangoEllipsizeEnd)
@@ -514,8 +561,28 @@ func applyLayout(l uintptr, s *textSource, width driver.Points, drawn bool) {
 	}
 }
 
+// setAttributes gives l the attributes of text, s's own or the space an empty one is laid out as, wrapped at width.
+func setAttributes(l uintptr, text string, s *textSource, width driver.Points) {
+	attrs := textAttributes(text, s)
+	s.addLineBreaks(l, attrs, width)
+	pangoLayoutSetAttributes(l, attrs)
+	pangoAttrListUnref(attrs)
+}
+
 // setTabStops puts l's tab stops every eight spaces of the text's own font, letter spacing included, as CSS does: Pango's default takes the font of the first span and leaves the spacing out. Pango repeats a lone stop.
 func setTabStops(l uintptr, s *textSource) {
+	stop := tabStop(l, s)
+	if stop <= 0 {
+		return
+	}
+	tabs := pangoTabArrayNew(1, 0)
+	pangoTabArraySetTab(tabs, 0, 0 /* PANGO_TAB_LEFT */, stop)
+	pangoLayoutSetTabs(l, tabs)
+	pangoTabArrayFree(tabs)
+}
+
+// tabStop is how far apart setTabStops puts s's tab stops.
+func tabStop(l uintptr, s *textSource) int32 {
 	space := pangoLayoutNew(pangoLayoutGetContext(l))
 	attrs := pangoAttrListNew()
 	addStyle(attrs, " ", 0, 1, driver.TextStyle{Font: s.style.Font}, s.ui, nil, false, false)
@@ -525,14 +592,7 @@ func setTabStops(l uintptr, s *textSource) {
 	var width, height int32
 	pangoLayoutGetSize(space, &width, &height)
 	gObjectUnref(space)
-	stop := 8 * (width + toPango(s.style.LetterSpacing))
-	if stop <= 0 {
-		return
-	}
-	tabs := pangoTabArrayNew(1, 0)
-	pangoTabArraySetTab(tabs, 0, 0 /* PANGO_TAB_LEFT */, stop)
-	pangoLayoutSetTabs(l, tabs)
-	pangoTabArrayFree(tabs)
+	return 8 * (width + toPango(s.style.LetterSpacing))
 }
 
 // limitLines caps l at s.maxLines lines in all. Pango counts a negative
@@ -733,13 +793,22 @@ func setAttributeRange(attr uintptr, start, end uint32) {
 	*(*uint32)(unsafe.Add(cPointer(attr), 12)) = end
 }
 
-// measureLocked shapes and measures the text at width, in Pango units,
-// keeping fractional points for the core to round up to a device pixel.
-// Callers must be on the GTK main thread (windowed) or hold headlessPangoMu.
+func (p *preparedText) measuredSize(w, h int32, maxExtent driver.Points, limit int32) driver.Size {
+	sz := pangoMeasuredSize(w, h, maxExtent, limit)
+	if p.style.WritingMode.IsVertical() {
+		return driver.Size{Width: sz.Height, Height: sz.Width}
+	}
+	return sz
+}
+
+// measureLocked shapes and measures the text at width (or height for vertical
+// text), in Pango units, keeping fractional points for the core to round up to
+// a device pixel. Callers must be on the GTK main thread (windowed) or hold
+// headlessPangoMu.
 func (p *preparedText) measureLocked(width driver.Points) driver.Size {
 	limit := pangoWrapWidth(width, false)
 	if p.layout != 0 && p.hasMeasured && p.lastLimit == limit {
-		return pangoMeasuredSize(p.lastW, p.lastH, width, limit)
+		return p.measuredSize(p.lastW, p.lastH, width, limit)
 	}
 	if p.layout != 0 && limit >= 0 && (p.reflowTried || p.hasMeasured) {
 		if !p.reflowTried {
@@ -760,14 +829,17 @@ func (p *preparedText) measureLocked(width driver.Points) driver.Size {
 					h += lines[i].above + lines[i].below
 				}
 				p.lastLimit, p.lastW, p.lastH, p.hasMeasured = limit, w, h, true
-				return pangoMeasuredSize(w, h, width, limit)
+				return p.measuredSize(w, h, width, limit)
 			}
 		}
 	}
 	p.reflowValid = false
 	if p.layout == 0 {
-		p.layout = newLayout(p.w.measureContext(p.style.RTL), &p.textSource, width)
+		p.layout = newLayout(p.w.measureContextFor(p.style.RTL, p.style.WritingMode.IsVertical()), &p.textSource, width)
 	} else {
+		if p.breaksLines() {
+			setAttributes(p.layout, p.text, &p.textSource, width)
+		}
 		pangoLayoutSetWidth(p.layout, p.pangoWidth(width))
 		if p.ellipsizes() {
 			limitLines(p.layout, &p.textSource)
@@ -788,7 +860,7 @@ func (p *preparedText) measureLocked(width driver.Points) driver.Size {
 		w = indented
 	}
 	p.lastLimit, p.lastW, p.lastH, p.hasMeasured = limit, w, h, true
-	return pangoMeasuredSize(w, h, width, limit)
+	return p.measuredSize(w, h, width, limit)
 }
 
 // indentedWidth returns, in Pango units, the width the measuring layout's lines take with the indent Pango gives the first line of each paragraph, which it leaves out of the layout's size but counts when it breaks lines. It is no wider than limit.
@@ -877,7 +949,7 @@ func (p *preparedText) letterSpaced() bool {
 func (p *preparedText) Measure(maxWidth driver.Points) driver.Size {
 	limit := pangoWrapWidth(maxWidth, false)
 	if p.hasMeasured && p.lastLimit == limit {
-		size := pangoMeasuredSize(p.lastW, p.lastH, maxWidth, limit)
+		size := p.measuredSize(p.lastW, p.lastH, maxWidth, limit)
 		p.width, p.height = size.Width, size.Height
 		return size
 	}
@@ -891,12 +963,32 @@ func (p *preparedText) Measure(maxWidth driver.Points) driver.Size {
 	return size
 }
 
+func (l *textLayout) inlineLimit() driver.Points {
+	if l.style.WritingMode.IsVertical() {
+		return l.height
+	}
+	return l.width
+}
+
 // layoutLocked builds a textLayout at size on the GTK main thread (windowed)
 // or under headlessPangoMu (windowless).
 func (p *preparedText) layoutLocked(size driver.Size) *textLayout {
 	src := p.textSource
 	src.spans = append([]driver.TextSpan(nil), p.spans...)
 	l := &textLayout{textSource: src, w: p.w, width: size.Width}
+	if p.style.WritingMode.IsVertical() {
+		measured := p.measureLocked(size.Height)
+		l.width = max(size.Width, measured.Width)
+		l.height = size.Height
+		if l.height <= 0 {
+			l.height = measured.Height
+		}
+		p.placeBackgrounds(l)
+		p.placeDecorations(l)
+		p.placeAttachments(l)
+		p.placeLines(l)
+		return l
+	}
 	// Measure once at the final width so layout and drawing agree on height.
 	measured := p.measureLocked(size.Width)
 	l.height = measured.Height
@@ -968,7 +1060,7 @@ func (w *window) MeasureBatch(reqs []driver.TextMeasureRequest) ([]driver.Size, 
 		}
 		limit := pangoWrapWidth(req.MaxWidth, false)
 		if p.hasMeasured && p.lastLimit == limit {
-			size := pangoMeasuredSize(p.lastW, p.lastH, req.MaxWidth, limit)
+			size := p.measuredSize(p.lastW, p.lastH, req.MaxWidth, limit)
 			p.width, p.height = size.Width, size.Height
 			out[i] = size
 			continue
@@ -1264,9 +1356,10 @@ func (l *textLayout) caretLines(w *window) driver.CaretLayout {
 }
 
 func (l *textLayout) caretLinesLocked(w *window) driver.CaretLayout {
-	pl := pangoLayoutNew(w.measureContext(l.style.RTL))
+	vertical := l.style.WritingMode.IsVertical()
+	pl := pangoLayoutNew(w.measureContextFor(l.style.RTL, vertical))
 	defer gObjectUnref(pl)
-	applyLayout(pl, &l.textSource, l.width, true)
+	applyLayout(pl, &l.textSource, l.inlineLimit(), true)
 	alignRuns(pl, &l.textSource)
 	text := l.text
 	units := make([]int, len(text)+1) // UTF-16 offsets by byte offset
@@ -1295,11 +1388,15 @@ func (l *textLayout) caretLinesLocked(w *window) driver.CaretLayout {
 		to := from + int(*(*int32)(unsafe.Add(cPointer(at), 12)))
 		var ink, logical pangoRectangle
 		pangoLayoutIterGetLineExtents(lines, &ink, &logical)
-		logical.X += l.lineOffset(lines, l.width)
+		logical.X += l.lineOffset(lines, l.inlineLimit())
 		lineAt[at] = len(out)
-		out = append(out, driver.CaretLine{Start: unit(from), End: unit(to), RTL: l.style.RTL,
-			Box: driver.Bounds{Origin: driver.Point{X: fromPango(logical.X), Y: fromPango(logical.Y)},
-				Size: driver.Size{Width: fromPango(logical.Width), Height: fromPango(logical.Height)}}})
+		box := driver.Bounds{Origin: driver.Point{X: fromPango(logical.X), Y: fromPango(logical.Y)},
+			Size: driver.Size{Width: fromPango(logical.Width), Height: fromPango(logical.Height)}}
+		if vertical {
+			box = driver.Bounds{Origin: driver.Point{X: l.width - fromPango(logical.Y+logical.Height), Y: fromPango(logical.X)},
+				Size: driver.Size{Width: fromPango(logical.Height), Height: fromPango(logical.Width)}}
+		}
+		out = append(out, driver.CaretLine{Start: unit(from), End: unit(to), RTL: l.style.RTL && !vertical, Box: box})
 		lineTo = append(lineTo, to)
 		if !l.nextLine(lines, n) {
 			break
@@ -1365,20 +1462,27 @@ func (p *preparedText) placeLines(l *textLayout) {
 	}
 	iter := pangoLayoutGetIter(p.layout)
 	defer pangoLayoutIterFree(iter)
+	vertical := p.style.WritingMode.IsVertical()
+	inline := l.inlineLimit()
 	for n := 1; ; n++ {
 		line := pangoLayoutIterGetLine(iter)
 		from := int(*(*int32)(unsafe.Add(cPointer(line), 8)))
 		to := from + int(*(*int32)(unsafe.Add(cPointer(line), 12)))
 		var ink, logical pangoRectangle
 		pangoLayoutIterGetLineExtents(iter, &ink, &logical)
-		logical.X += p.lineOffset(iter, l.width)
+		logical.X += p.lineOffset(iter, inline)
 		x0, x1 := l.shownRange(fromPango(logical.X), fromPango(logical.X+logical.Width))
 		baseline := pangoLayoutIterGetBaseline(iter)
 		font := p.styleAt(from).Font
 		ext := p.w.fontExtentLocked(font, p.ui)
+		box := driver.Bounds{Origin: driver.Point{X: x0, Y: fromPango(logical.Y)},
+			Size: driver.Size{Width: x1 - x0, Height: fromPango(logical.Height)}}
+		if vertical {
+			box = driver.Bounds{Origin: driver.Point{X: l.width - fromPango(logical.Y+logical.Height), Y: x0},
+				Size: driver.Size{Width: fromPango(logical.Height), Height: x1 - x0}}
+		}
 		l.lines = append(l.lines, driver.TextLine{Start: min(from, len(p.text)), End: min(to, len(p.text)),
-			Bounds: driver.Bounds{Origin: driver.Point{X: x0, Y: fromPango(logical.Y)},
-				Size: driver.Size{Width: x1 - x0, Height: fromPango(logical.Height)}},
+			Bounds:   box,
 			Ascender: fromPango(baseline - logical.Y), Descender: fromPango(logical.Y + logical.Height - baseline),
 			CapHeight: p.w.capHeightLocked(font, p.ui), XHeight: ext.XHeight})
 		if !p.nextLine(iter, n) {
@@ -1430,7 +1534,7 @@ func (p *preparedText) placeBackgrounds(l *textLayout) {
 		from := int(*(*int32)(unsafe.Add(cPointer(line), 8)))
 		to := from + int(*(*int32)(unsafe.Add(cPointer(line), 12)))
 		baseline := fromPango(pangoLayoutIterGetBaseline(iter))
-		offset := p.lineOffset(iter, l.width)
+		offset := p.lineOffset(iter, l.inlineLimit())
 		for _, sp := range p.spans {
 			bg := sp.Background
 			if sp.Hidden || bg.Color&0xff == 0 {
@@ -1461,8 +1565,12 @@ func (p *preparedText) placeBackgrounds(l *textLayout) {
 				if x1 <= x0 {
 					continue
 				}
-				l.under = append(l.under, rect{x: float64(x0), y: float64(baseline - sp.Style.BaselineShift - font.Ascent + top),
-					w: float64(x1 - x0), h: h, r: max(0, min(float64(bg.Radius), h/2))})
+				rx, ry, rw, rh := float64(x0), float64(baseline-sp.Style.BaselineShift-font.Ascent+top), float64(x1-x0), h
+				if p.style.WritingMode.IsVertical() {
+					rx, ry, rw, rh = float64(l.width)-(ry+rh), rx, rh, rw
+				}
+				l.under = append(l.under, rect{x: rx, y: ry,
+					w: rw, h: rh, r: max(0, min(float64(bg.Radius), min(rw, rh)/2))})
 				l.underColors = append(l.underColors, bg.Color)
 			}
 			gFree(ranges)
@@ -1547,7 +1655,7 @@ func (p *preparedText) placeDecorations(l *textLayout) {
 		to := from + int(*(*int32)(unsafe.Add(cPointer(line), 12)))
 		baseline := float64(fromPango(pangoLayoutIterGetBaseline(iter)))
 		fonts := lineRunDescents(line)
-		offset := p.lineOffset(iter, l.width)
+		offset := p.lineOffset(iter, l.inlineLimit())
 		var pieces []decoPiece
 		for ri, r := range runs {
 			a, b := max(r.start, from), min(r.end, to, len(p.text))
@@ -1640,8 +1748,13 @@ func (l *textLayout) decorationBounds(x, y driver.Points) (grapheneRect, bool) {
 	ox, oy := float64(x), float64(y)
 	x0, y0 := math.Inf(1), math.Inf(1)
 	x1, y1 := math.Inf(-1), math.Inf(-1)
+	vertical := l.style.WritingMode.IsVertical()
+	w := float64(l.width)
 	for _, d := range l.over {
 		a, b, c, e := d.bounds()
+		if vertical {
+			a, b, c, e = w-e, a, w-b, c
+		}
 		x0, y0 = min(x0, ox+a), min(y0, oy+b)
 		x1, y1 = max(x1, ox+c), max(y1, oy+e)
 	}
@@ -1756,9 +1869,15 @@ func (p *preparedText) placeAttachments(l *textLayout) {
 			}
 		}
 		if run := pangoLayoutIterGetRun(iter); run != 0 {
-			item := *(*uintptr)(cPointer(run))
-			offset := int(*(*int32)(cPointer(item)))
-			length := int(*(*int32)(unsafe.Add(cPointer(item), 4)))
+			item := *(**pangoItem)(cPointer(run))
+			if item.analysis.flags&pangoAnalysisIsEllipsis != 0 {
+				if pangoLayoutIterNextRun(iter) == 0 {
+					break
+				}
+				continue
+			}
+			offset := int(item.offset)
+			length := int(item.length)
 			for i, at := range p.atts {
 				if at.Offset != offset || length != placeholderLen {
 					continue
@@ -1806,7 +1925,7 @@ func (p *preparedText) Release() {
 func (l *textLayout) ensure(cr uintptr) {
 	if l.layout == 0 {
 		l.layout = pangoCairoCreateLayout(cr)
-		applyLayout(l.layout, &l.textSource, l.width, true)
+		applyLayout(l.layout, &l.textSource, l.inlineLimit(), true)
 	}
 	pangoCairoUpdateLayout(cr, l.layout)
 	alignRuns(l.layout, &l.textSource)
@@ -1962,12 +2081,26 @@ func (l *textLayout) buildLayoutNode(x, y driver.Points) uintptr {
 	// last one's descenders reaches past the clip.
 	if bounds, ok := l.decorationBounds(x, y); ok {
 		cr := gtkSnapshotAppendCairo(snap, &bounds)
-		for _, d := range l.over {
-			d.draw(cr, float64(x), float64(y))
-		}
+		l.drawDecorations(cr, x, y)
 		cairoDestroy(cr)
 	}
 	return gtkSnapshotFreeToNode(snap)
+}
+
+func (l *textLayout) drawDecorations(cr uintptr, x, y driver.Points) {
+	if l.style.WritingMode.IsVertical() {
+		cairoSave(cr)
+		cairoTranslate(cr, float64(x+l.width), float64(y))
+		cairoRotate(cr, math.Pi/2)
+		for _, d := range l.over {
+			d.draw(cr, 0, 0)
+		}
+		cairoRestore(cr)
+		return
+	}
+	for _, d := range l.over {
+		d.draw(cr, float64(x), float64(y))
+	}
 }
 
 // appendGlyphs appends the glyphs of l's PangoLayout to snap with their top left at x, y, cut at the box of a clipped text.
@@ -1978,8 +2111,8 @@ func (l *textLayout) appendGlyphs(snap uintptr, x, y driver.Points) {
 		gtkSnapshotPushClip(snap, &box)
 		defer gtkSnapshotPop(snap)
 	}
-	if l.hasHidden() || l.placesLines() {
-		// Draw through Cairo what GTK would not draw as the text is: hidden runs, or lines that belong elsewhere than Pango has them.
+	if l.hasHidden() || l.placesLines() || l.style.WritingMode.IsVertical() {
+		// Draw through Cairo what GTK would not draw as the text is: hidden runs, vertical gravity, or lines that belong elsewhere than Pango has them.
 		bounds := l.contentBounds(float32(x), float32(y), float32(l.width), float32(l.height))
 		cr := gtkSnapshotAppendCairo(snap, &bounds)
 		l.drawGlyphs(cr, x, y)
@@ -2030,7 +2163,7 @@ func (l *textLayout) maskNode(x, y driver.Points) uintptr {
 	ml := &textLayout{textSource: src, width: l.width, height: l.height}
 	snap := gtkSnapshotNew()
 	ml.appendGlyphs(snap, x, y)
-	node := gtkSnapshotFreeToNode(snap)
+	node := boundInk(gtkSnapshotFreeToNode(snap), 1, inkNodes.Add(1))
 	gObjectUnref(ml.layout)
 	l.mask, l.maskX, l.maskY, l.maskReady = node, x, y, true
 	return node
@@ -2061,6 +2194,30 @@ func (l *textLayout) snapshotClippedBackground(snap uintptr, x, y driver.Points,
 	gtkSnapshotPop(snap)
 }
 
+// inkReach is how far, in device pixels, glyphs may be drawn past the bounds GTK gives their text node: FreeType's light hinting stretches a glyph by up to two pixels, and GSK moves a hinted font's baseline to the nearest whole one.
+const inkReach = 3
+
+// inkNodes counts the text layouts' nodes, each of which takes a box of its own (boundInk).
+var inkNodes atomic.Uint32
+
+// boundInk returns node, a text's glyphs, which it takes, over a clear box reaching as far as their ink may at display scale. Texts that look different need a different id.
+//
+// gsk_text_node_new bounds a text by its unhinted ink (GTK before 4.20 adds a pixel), while GSK draws hinted glyphs. It repaints what changed between two frames by the nodes' bounds, and sizes the image it draws a shadowed or tinted text into by them: the row past them of a text that changed stayed on screen (#7744), or was cut off. GSK repaints a color node whole when its color changed, so the box's color holds id, as the old and the new text may have the same bounds.
+func boundInk(node uintptr, scale float32, id uint32) uintptr {
+	if node == 0 {
+		return 0
+	}
+	var box grapheneRect
+	gskRenderNodeGetBounds(node, &box)
+	reach := inkReach / scale
+	box.x, box.y, box.w, box.h = box.x-reach, box.y-reach, box.w+2*reach, box.h+2*reach
+	snap := gtkSnapshotNew()
+	gtkSnapshotAppendColor(snap, &gdkRGBA{r: float32(id&0xffff) / 0xffff, g: float32(id>>16) / 0xffff}, &box)
+	gtkSnapshotAppendNode(snap, node)
+	gskRenderNodeUnref(node)
+	return gtkSnapshotFreeToNode(snap)
+}
+
 // snapshot appends the glyphs with their top-left at x, y to snap from l's
 // cached GskRenderNode: direct GskTextNodes built from the engine thread's
 // shaped runs on the common path (avoiding main-thread Pango re-shaping), or a
@@ -2079,6 +2236,7 @@ func (l *textLayout) snapshot(snap uintptr, x, y driver.Points, scale float32) {
 		if !ok {
 			node = l.buildLayoutNode(x, y)
 		}
+		node = boundInk(node, scale, inkNodes.Add(1))
 		l.node, l.nodeReady, l.nodeX, l.nodeY, l.nodeScale = node, true, x, y, scale
 	}
 	if l.node != 0 {
@@ -2122,13 +2280,28 @@ func (l *textLayout) draw(cr uintptr, x, y driver.Points) {
 		cairoRestore(cr)
 	}
 	// The lines shown keep their decorations whole.
-	for _, d := range l.over {
-		d.draw(cr, float64(x), float64(y))
-	}
+	l.drawDecorations(cr, x, y)
 }
 
 // drawGlyphs draws the glyphs of l's PangoLayout into cr, without the decorations NSGo draws.
 func (l *textLayout) drawGlyphs(cr uintptr, x, y driver.Points) {
+	if l.style.WritingMode.IsVertical() {
+		cairoSave(cr)
+		cairoTranslate(cr, float64(x+l.width), float64(y))
+		cairoRotate(cr, math.Pi/2)
+		pangoCairoUpdateLayout(cr, l.layout)
+		switch {
+		case l.hasHidden():
+			l.drawRuns(cr, 0, 0)
+		case l.placesLines():
+			l.drawLines(cr, 0, 0)
+		default:
+			cairoMoveTo(cr, 0, 0)
+			pangoCairoShowLayout(cr, l.layout)
+		}
+		cairoRestore(cr)
+		return
+	}
 	switch {
 	case l.hasHidden():
 		l.drawRuns(cr, x, y)
@@ -2156,7 +2329,7 @@ func (l *textLayout) drawRuns(cr uintptr, x, y driver.Points) {
 			if ellipsis || (!l.isHidden(offset) && !l.isAttachment(offset, length)) {
 				var logical pangoRectangle
 				pangoLayoutIterGetRunExtents(iter, nil, &logical)
-				logical.X += l.lineOffset(iter, l.width)
+				logical.X += l.lineOffset(iter, l.inlineLimit())
 				baseline := runBaseline(iter)
 				color := l.style.Color
 				if !ellipsis {
@@ -2185,6 +2358,9 @@ func (l *textLayout) glyphAt(x, y driver.Points) int {
 	}
 	var index, trailing int32
 	px, py := int32(x*pangoScale), int32(y*pangoScale)
+	if l.style.WritingMode.IsVertical() {
+		px, py = toPango(y), toPango(l.width-x)
+	}
 	if pangoLayoutXyToIndex(l.layout, px-l.lineOffsetAt(py), py, &index, &trailing) == 0 {
 		return -1
 	}

@@ -121,3 +121,128 @@ func TestNativeControllerForAndActiveDescendant(t *testing.T) {
 		t.Fatalf("cleared ActiveDescendant emitted notification: %+v", notified)
 	}
 }
+
+func TestNativeRowHolderActiveDescendantFocusAndSelection(t *testing.T) {
+	for _, role := range []driver.Role{driver.RoleListbox, driver.RoleTree} {
+		rowRole := driver.RoleOption
+		if role == driver.RoleTree {
+			rowRole = driver.RoleTreeItem
+		}
+		root := &view{id: 1, style: &driver.DefaultViewStyle, props: &driver.ZeroViewProps}
+		holder := &view{
+			id:     2,
+			parent: root,
+			style:  &driver.DefaultViewStyle,
+			props:  &driver.ViewProps{Role: role, Label: "Rows", Focusable: true},
+		}
+		r0 := &view{
+			id:     3,
+			parent: holder,
+			style:  &driver.DefaultViewStyle,
+			props:  &driver.ViewProps{Role: rowRole, Label: "Row 1", NoFocus: true},
+		}
+		r1 := &view{
+			id:     4,
+			parent: holder,
+			style:  &driver.DefaultViewStyle,
+			props:  &driver.ViewProps{Role: rowRole, Label: "Row 2", NoFocus: true},
+		}
+		root.children = []*view{holder}
+		holder.children = []*view{r0, r1}
+		w := &window{
+			root:         root.id,
+			views:        []*view{nil, root, holder, r0, r1},
+			controlFocus: holder,
+		}
+		root.window, holder.window, r0.window, r1.window = w, w, w, w
+
+		var focusedIDs, selectedIDs []driver.NodeID
+		var notified []string
+		prevFocus, prevSel, prevNotify := uiaFocusHook, uiaSelectedHook, uiaNotifyHook
+		uiaFocusHook = func(el *uiaElement) { focusedIDs = append(focusedIDs, el.id) }
+		uiaSelectedHook = func(el *uiaElement) { selectedIDs = append(selectedIDs, el.id) }
+		uiaNotifyHook = func(el *uiaElement, text, activity string) { notified = append(notified, text) }
+		defer func() {
+			uiaFocusHook, uiaSelectedHook, uiaNotifyHook = prevFocus, prevSel, prevNotify
+		}()
+
+		// Helper reading GetFocus provider ID.
+		getFocusID := func() driver.NodeID {
+			var ptr unsafe.Pointer
+			if code := uiaGetFocus(&w.element(0, 0).root, &ptr); code != sOK || ptr == nil {
+				t.Fatalf("role %v: uiaGetFocus code=%x ptr=%v", role, code, ptr)
+			}
+			iface := (*uiaIface)(ptr)
+			id := iface.el.id
+			iface.el.release()
+			return id
+		}
+
+		// Initially no active descendant: UIA focus is on the container.
+		if got := getFocusID(); got != holder.id {
+			t.Fatalf("role %v: initial GetFocus = %d, want holder %d", role, got, holder.id)
+		}
+
+		// Moving active descendant to r0 moves UIA focus to r0 without changing controlFocus.
+		holder.ownProps().ActiveDescendant = r0.id
+		r0.ownProps().Selected = true
+		w.uiaElementSelected(w.element(r0.id, 0))
+		w.uiaAnnounceActiveDescendant(holder, nil)
+		if got := getFocusID(); got != r0.id {
+			t.Fatalf("role %v: active r0 GetFocus = %d, want %d", role, got, r0.id)
+		}
+		if w.controlFocus != holder {
+			t.Fatalf("role %v: controlFocus moved off holder", role)
+		}
+		var hasFocus, isFocusable variant
+		uiaGetPropertyValue(&w.element(r0.id, 0).simple, propHasKeyboardFocus, &hasFocus)
+		uiaGetPropertyValue(&w.element(r0.id, 0).simple, propIsKeyboardFocusable, &isFocusable)
+		if hasFocus.val == 0 || isFocusable.val == 0 {
+			t.Fatalf("role %v: r0 focus props = focused:%v focusable:%v, want true/true", role, hasFocus.val != 0, isFocusable.val != 0)
+		}
+		var holderFocus variant
+		uiaGetPropertyValue(&w.element(holder.id, 0).simple, propHasKeyboardFocus, &holderFocus)
+		if holderFocus.val != 0 {
+			t.Fatalf("role %v: holder HasKeyboardFocus = true while r0 is active", role)
+		}
+		if len(focusedIDs) != 1 || focusedIDs[0] != r0.id {
+			t.Fatalf("role %v: focusedIDs = %v, want [%d]", role, focusedIDs, r0.id)
+		}
+		if len(selectedIDs) != 1 || selectedIDs[0] != r0.id {
+			t.Fatalf("role %v: selectedIDs = %v, want [%d]", role, selectedIDs, r0.id)
+		}
+		if len(notified) != 0 {
+			t.Fatalf("role %v: emitted notification alongside focus event: %v", role, notified)
+		}
+
+		// Moving active descendant to r1 moves UIA focus to r1.
+		holder.ownProps().ActiveDescendant = r1.id
+		r0.ownProps().Selected = false
+		r1.ownProps().Selected = true
+		w.uiaAnnounceActiveDescendant(holder, nil)
+		if got := getFocusID(); got != r1.id {
+			t.Fatalf("role %v: active r1 GetFocus = %d, want %d", role, got, r1.id)
+		}
+		if len(focusedIDs) != 2 || focusedIDs[1] != r1.id {
+			t.Fatalf("role %v: focusedIDs = %v, want [r0 r1]", role, focusedIDs)
+		}
+
+		// Clearing active descendant returns UIA focus to the container.
+		holder.ownProps().ActiveDescendant = 0
+		w.uiaAnnounceActiveDescendant(holder, nil)
+		if got := getFocusID(); got != holder.id {
+			t.Fatalf("role %v: cleared GetFocus = %d, want holder %d", role, got, holder.id)
+		}
+		if len(focusedIDs) != 3 || focusedIDs[2] != holder.id {
+			t.Fatalf("role %v: focusedIDs after clear = %v, want [r0 r1 holder]", role, focusedIDs)
+		}
+
+		// When the container does not hold keyboard focus, active-descendant updates fall back to UIA notification.
+		w.controlFocus = nil
+		holder.ownProps().ActiveDescendant = r1.id
+		w.uiaAnnounceActiveDescendant(holder, nil)
+		if len(notified) != 1 || notified[0] != "Row 2" {
+			t.Fatalf("role %v: unfocused notification = %v, want [Row 2]", role, notified)
+		}
+	}
+}

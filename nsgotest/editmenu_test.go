@@ -82,6 +82,42 @@ func TestEditMenuModelAndActions(t *testing.T) {
 	}
 }
 
+func TestDocumentHistoryActions(t *testing.T) {
+	var ref core.Ref
+	var available *core.Signal[core.EditAction]
+	var readOnly *core.Signal[bool]
+	var got []core.EditAction
+	a := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		available = core.NewSignal(cx, core.EditUndo|core.EditRedo)
+		readOnly = core.NewSignal(cx, false)
+		return core.Group{
+			core.Input{TestID: "editor", Ref: &ref, IOS: core.IOSInputProps{HistoryActions: available.Get}, ReadonlyFunc: readOnly.Get,
+				OnEditAction: func(act core.EditAction) { got = append(got, act) }},
+			core.Input{TestID: "other"},
+		}
+	}, nsgotest.Environment(core.Environment{OS: core.OSIOS, Idiom: core.IdiomTablet}))
+	run := func(f func()) {
+		a.Post(f)
+		a.Settle()
+	}
+	a.Focus("editor")
+	run(ref.Undo)
+	run(ref.Redo)
+	run(func() { available.Set(core.EditRedo) })
+	run(ref.Undo)
+	run(ref.Redo)
+	run(func() { available.Set(0) })
+	run(ref.Redo)
+	run(func() { available.Set(core.EditUndo); readOnly.Set(true) })
+	run(ref.Undo)
+	run(func() { readOnly.Set(false) })
+	a.Focus("other")
+	run(ref.Undo)
+	if !slices.Equal(got, []core.EditAction{core.EditUndo, core.EditRedo, core.EditRedo}) {
+		t.Fatalf("history actions = %v", got)
+	}
+}
+
 func TestLongPressAtAndFingerHold(t *testing.T) {
 	var events []string
 	var lastAt core.Point

@@ -2029,6 +2029,46 @@ func TestBottomSheetDismissesKeyboardOnClose(t *testing.T) {
 	})
 }
 
+// A sheet, menus and dropdowns presented as one too, takes the keyboard from the field behind it as it opens: its own field gets it, else it goes. Without a software keyboard the field keeps the focus.
+func TestSheetTakesTheKeyboardAsItOpens(t *testing.T) {
+	field := core.Input{AutoFocus: true, TestID: "field", Style: core.Style{Height: core.Pt(36)}}
+	sheet := func(kids ...core.Node) func(func() bool) core.Node {
+		return func(open func() bool) core.Node { return base.Sheet{Open: open, TestID: "sheet", Children: kids} }
+	}
+	for _, c := range []struct {
+		name     string
+		keyboard core.Points
+		layer    func(open func() bool) core.Node
+		want     string
+	}{
+		{"plain", 300, sheet(core.Text{Content: "plain"}), ""},
+		{"with a field", 300, sheet(field), "id:field"},
+		{"menu", 300, func(open func() bool) core.Node {
+			return base.Menu{Open: open, Trigger: core.Text{Content: "More"}, TestID: "sheet", Presentation: base.PresentSheet, Children: []core.Node{base.MenuItem{Children: []core.Node{core.Text{Content: "Copy"}}}}}
+		}, ""},
+		{"no software keyboard", 0, sheet(core.Text{Content: "plain"}), "id:outside"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var open *core.Signal[bool]
+			app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+				open = core.NewSignal(cx, false)
+				return core.View{Children: []core.Node{core.Input{AutoFocus: true, TestID: "outside", Style: core.Style{Height: core.Pt(36)}}, c.layer(open.Get)}}
+			}, nsgotest.Environment(core.Environment{OS: core.OSIOS, Idiom: core.IdiomPhone, KeyboardHeight: c.keyboard}), nsgotest.Size(390, 844), nsgotest.ManualFrames())
+			if !app.Find("id:outside").Focused {
+				t.Fatal("the field of the page has no focus to begin with")
+			}
+			app.Post(func() { open.Set(true) })
+			app.Settle()
+			app.Find("id:sheet")
+			for _, id := range []string{"id:outside", "id:field"} {
+				if app.Exists(id) && app.Find(id).Focused != (id == c.want) {
+					t.Errorf("%s has the focus: %v", id, app.Find(id).Focused)
+				}
+			}
+		})
+	}
+}
+
 // An input in a ContextMenu's trigger opens its menu in place of the platform's, whose items run the input's edit actions through its Ref.
 func TestContextMenuTakesItsInputsMenus(t *testing.T) {
 	var ref core.Ref
@@ -2935,4 +2975,58 @@ func TestDialogBusyAndTestIDFollowTheirSignals(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPopoverPopupLabel(t *testing.T) {
+	t.Run("static", func(t *testing.T) {
+		app := startDesktop(t, func(cx *core.Scope) core.Node {
+			return base.Popover{
+				Label:      "More",
+				PopupLabel: "Options",
+				TestID:     "trigger",
+				Trigger:    core.Text{Content: "More"},
+				Children:   []core.Node{base.Button{Label: "Action", TestID: "action", Children: []core.Node{core.Text{Content: "Action"}}}},
+			}
+		})
+		app.Press("id:trigger")
+		if got := app.Find("id:trigger").Props.Label; got != "More" {
+			t.Fatalf("trigger label = %q, want More", got)
+		}
+		dialog := app.Find("role:dialog Options")
+		if dialog.Props.Label != "Options" {
+			t.Fatalf("popup label = %q, want Options", dialog.Props.Label)
+		}
+	})
+	t.Run("reactive", func(t *testing.T) {
+		var popupLabel *core.Signal[string]
+		mounts := 0
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			popupLabel = core.NewSignal(cx, "Filters")
+			return base.Popover{
+				Label:          "Open",
+				PopupLabelFunc: popupLabel.Get,
+				TestID:         "trigger",
+				Trigger:        core.Text{Content: "Open"},
+				Children: []core.Node{core.Func(func(*core.Scope) core.Node {
+					mounts++
+					return base.Button{Label: "Apply", TestID: "apply", OnPress: func(core.PressEvent) {}, Children: []core.Node{core.Text{Content: "Apply"}}}
+				})},
+			}
+		}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop, OS: core.OSMacOS}))
+		app.Press("id:trigger")
+		before := app.Find("role:dialog Filters")
+		app.Focus("id:apply")
+		app.Post(func() { popupLabel.Set("Filtres") })
+		app.Settle()
+		after := app.Find("role:dialog Filtres")
+		if after.ID != before.ID {
+			t.Fatalf("popup remounted on PopupLabelFunc update: %v -> %v", before.ID, after.ID)
+		}
+		if !app.Find("id:apply").Focused {
+			t.Fatal("PopupLabelFunc update lost focus inside the popup")
+		}
+		if mounts != 1 {
+			t.Fatalf("popup content mounted %d times, want 1", mounts)
+		}
+	})
 }

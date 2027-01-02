@@ -511,3 +511,31 @@ func testCanvasElementsHiddenWindowTree(t *testing.T) {
 		t.Error("a shown canvas's node is not in the window's accessibility tree")
 	}
 }
+
+// TestCanvasNodeOrientation checks that a node's orientation reaches the
+// accessibilityOrientation VoiceOver reads, on the element it keeps across
+// redraws, and that clearing it leaves it unknown.
+func TestCanvasNodeOrientation(t *testing.T) { onMain(func() { testCanvasNodeOrientation(t) }) }
+
+func testCanvasNodeOrientation(t *testing.T) {
+	loadAppKit()
+	v := &view{id: 1, kind: driver.KindCanvas, native: objc.ID(classView).Send(selNew)}
+	defer func() {
+		v.releaseCanvasNodes()
+		v.native.Send(selRelease)
+	}()
+	var el objc.ID
+	for _, c := range []struct {
+		o    driver.AccessibilityOrientation
+		want int
+	}{{driver.AccessibilityVertical, 1}, {driver.AccessibilityHorizontal, 2}, {driver.AccessibilityOrientationNone, 0}} {
+		v.setCanvasNodes([]driver.CanvasNode{{ID: "gain", Role: driver.RoleAdjustable, Label: "Gain", Max: 10, Orientation: c.o}})
+		if el != 0 && v.axNodes[0] != el {
+			t.Fatalf("orientation %d replaced the node's element", c.o)
+		}
+		el = v.axNodes[0]
+		if got := objc.Send[int](el, sel("accessibilityOrientation")); got != c.want {
+			t.Errorf("orientation %d: accessibilityOrientation = %d, want %d", c.o, got, c.want)
+		}
+	}
+}

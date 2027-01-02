@@ -3,6 +3,7 @@ package driver
 import (
 	"encoding/json"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -75,6 +76,44 @@ func TestWebSubresourcesContentRules(t *testing.T) {
 		"data:image/png;base64,AAAA", "blob:https://cdn.example.com/1", "https://tracker.example/p"} {
 		if got, want := allowed(url), p.Allows(url); got != want {
 			t.Errorf("the rules allow %q: %v, Allows: %v", url, got, want)
+		}
+	}
+}
+
+// TestTopLevelRules matches each url-filter with Go's regexp, as TestWebSubresourcesContentRules does, and checks that the rules let through what Navigable does.
+func TestTopLevelRules(t *testing.T) {
+	for _, hosts := range []string{"", "*", "app.example *.shop.example 127.0.0.1 ::1"} {
+		c := &WebConfig{Restricted: true, Hosts: hosts}
+		var rules []struct {
+			Trigger struct {
+				URLFilter    string   `json:"url-filter"`
+				ResourceType []string `json:"resource-type"`
+				LoadContext  []string `json:"load-context"`
+			} `json:"trigger"`
+			Action struct {
+				Type string `json:"type"`
+			} `json:"action"`
+		}
+		if err := json.Unmarshal([]byte(c.TopLevelRules()), &rules); err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range rules {
+			if strings.Contains(r.Trigger.URLFilter, "|") || !slices.Equal(r.Trigger.ResourceType, []string{"document"}) || !slices.Equal(r.Trigger.LoadContext, []string{"top-frame"}) {
+				t.Errorf("rule %+v", r)
+			}
+		}
+		for _, url := range []string{"https://app.example/", "http://app.example:8080/x?y", "https://app.example./", "https://user:pw@app.example/",
+			"https://app.example.other/", "https://sub.app.example/", "https://other/?app.example/", "https://other/app.example/", "https://app.example:1@other/", "https://app.example@other/",
+			"https://a.b.shop.example/", "https://shop.example/", "https://notshop.example/", "http://127.0.0.1:1/", "http://[::1]:1/", "http://[::2]/"} {
+			blocked := false
+			for _, r := range rules {
+				if regexp.MustCompile("(?i)" + r.Trigger.URLFilter).MatchString(url) {
+					blocked = r.Action.Type == "block"
+				}
+			}
+			if blocked == c.Navigable(url) {
+				t.Errorf("hosts %q: the rules block %q: %v, Navigable: %v", hosts, url, blocked, !blocked)
+			}
 		}
 	}
 }

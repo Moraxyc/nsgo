@@ -52,7 +52,7 @@ ui.Field{DefaultValue: "Untitled", Style: core.Style{FontSize: 24, FontWeight: u
 
 ## Focus and events
 
-`Ref` focuses and blurs the field, moves its selection (`SetSelection`), replaces the selection or inserts at the caret as one edit (`InsertText`), ends an input method's composition (`CommitComposition`), and runs the edit menu's actions (`Cut`, `Copy`, `Paste`, `SelectAll`, `Undo`, `Redo`). `OnFocus`, `OnBlur`, `OnKeyPress`, `OnPaste` and `OnSelectionChange` follow what the user does.
+`Ref` focuses and blurs the field, moves its selection (`SetSelection`, which waits while [an input method composes](../forms.md#values-set-while-composing)), replaces the selection or inserts at the caret as one edit (`InsertText`), ends an input method's composition (`CommitComposition`), and runs the edit menu's actions (`Cut`, `Copy`, `Paste`, `SelectAll`, `Undo`, `Redo`). `OnFocus`, `OnBlur`, `OnKeyPress`, `OnPaste` and `OnSelectionChange` follow what the user does.
 
 When [sending a draft](../forms.md#sending-a-draft) mid-composition, wait for `OnCompositionChange` with `Composing: false` after `Ref.CommitComposition` before reading or clearing the field.
 

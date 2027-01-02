@@ -192,7 +192,7 @@ func neverPaced(t *Tree, n *node) bool {
 // moves reports whether n shows away from its frame: animated or
 // transformed.
 func moves(n *node) bool {
-	return n.style.Animated != nil || n.anim != nil || n.style.Transform != (Transform{}) || len(n.style.Transforms) > 0
+	return n.hasFlag(flagStyleMoves) || n.anim != nil
 }
 
 // pacesIn reports whether views made in p may wait: it is in a scroll view
@@ -238,7 +238,7 @@ func sightWithin(n *node, over float32) float32 {
 			if sc.config.Zooms() {
 				return float32(far)
 			}
-			off = sc.CullOffset()
+			off = p.cullOffset()
 			w, h := p.frame.Size.Width, p.frame.Size.Height
 			if w <= 0 || h <= 0 {
 				return float32(far)
@@ -275,7 +275,7 @@ func withinSight(n *node, over float32) bool {
 			if sc.config.Zooms() || w <= 0 || h <= 0 {
 				return true
 			}
-			off = sc.CullOffset()
+			off = p.cullOffset()
 			ox, oy := Points(over)*w, Points(over)*h
 			if r[0] < off.X-ox || r[1] < off.Y-oy || r[2] > off.X+w+ox || r[3] > off.Y+h+oy {
 				return false
@@ -386,7 +386,7 @@ func (t *Tree) syncCulled() {
 		pin(t.focus)
 	}
 	walk := func(s *node) {
-		if !s.deleted && s.created && !s.hidden && !t.detached(s) && s.scroll != nil && !s.scroll.config.Zooms() {
+		if !s.deleted && s.created && !s.hidden && !t.detached(s) && s.scroll != nil && !s.scroll.config.Zooms() && s.list == nil {
 			t.cullWalk(s, s, pinned, Point{})
 		}
 	}
@@ -422,8 +422,14 @@ func (t *Tree) cullWalk(p, scope *node, pinned map[*node]bool, origin Point) boo
 				return false
 			}
 		}
-		// A hidden view keeps what it holds as it is until it shows again.
-		if !c.created || c.hidden || scope == nil && c.scroll == nil && c.cullStamp != t.cull.stamp {
+		// A hidden view keeps what it holds as it is until it shows again:
+		// while it holds no scroll view of its own, scrolling cannot make or
+		// release anything under it, so it does not keep its ancestors from
+		// short-circuiting on scroll-only walks (cullMade).
+		if c.hidden {
+			return c.cullStamp != t.cull.stamp
+		}
+		if !c.created || scope == nil && c.scroll == nil && c.cullStamp != t.cull.stamp {
 			return false
 		}
 		if scope != nil && c.cullMade && !t.cull.full && withinSight(c, cullReclaim) {
@@ -457,13 +463,14 @@ func (t *Tree) cullWalk(p, scope *node, pinned map[*node]bool, origin Point) boo
 		}
 		return made
 	}
-	ranges := col.ranges(scope, origin)
-	for _, r := range ranges {
+	ranges, nRanges := col.ranges(scope, origin)
+	for ri := range nRanges {
+		r := ranges[ri]
 		for i := r[0]; i < r[1]; i++ {
 			visit(kids[i])
 		}
 	}
-	col.made = col.madeIn(kids, ranges)
+	col.made = col.madeIn(kids, ranges, nRanges)
 	// The rows past the ranges were not looked at.
 	return false
 }
@@ -483,8 +490,62 @@ type cullState struct {
 	// nothing else is dirty, only they are walked again.
 	scrolled []*node
 	cols     map[*node]*cullColumn
+	freeCols []*cullColumn
 	visited  int // children the walks looked at
 	reclaim  int // reclaimable walks made
+}
+
+const maxFreeCullCols = 8
+
+func (cs *cullState) recycleCol(col *cullColumn) {
+	if col == nil || len(cs.freeCols) >= maxFreeCullCols {
+		return
+	}
+	if cap(col.starts) > 4096 {
+		col.starts = nil
+		col.ends = nil
+	} else {
+		col.starts = col.starts[:0]
+		col.ends = col.ends[:0]
+	}
+	col.made = [2]int{}
+	cs.freeCols = append(cs.freeCols, col)
+}
+
+func (cs *cullState) clearCols() {
+	if len(cs.cols) == 0 {
+		return
+	}
+	for _, col := range cs.cols {
+		cs.recycleCol(col)
+	}
+	clear(cs.cols)
+}
+
+func (cs *cullState) deleteCol(p *node) {
+	if col, ok := cs.cols[p]; ok {
+		cs.recycleCol(col)
+		delete(cs.cols, p)
+	}
+}
+
+func (cs *cullState) allocCol(n int) *cullColumn {
+	var col *cullColumn
+	if nf := len(cs.freeCols); nf > 0 {
+		col = cs.freeCols[nf-1]
+		cs.freeCols[nf-1] = nil
+		cs.freeCols = cs.freeCols[:nf-1]
+	} else {
+		col = &cullColumn{}
+	}
+	if cap(col.starts) < n {
+		col.starts = make([]Points, n)
+		col.ends = make([]Points, n)
+	} else {
+		col.starts = col.starts[:n]
+		col.ends = col.ends[:n]
+	}
+	return col
 }
 
 // cullColumnMin is the fewest children a parent has for culling to note it
@@ -501,8 +562,7 @@ var cullColumnOff bool
 type cullColumn struct {
 	starts, ends []Points
 	made         [2]int // made children are in [made[0], made[1])
-	at           map[*node]int
-	horiz        bool // the axis is x, not y
+	horiz        bool   // the axis is x, not y
 }
 
 // cullColumn returns p's cached column, building it as needed, or nil when p
@@ -534,9 +594,9 @@ func (t *Tree) cullColumn(p, scope *node) *cullColumn {
 		if len(col.starts) == len(kids) {
 			return col
 		}
-		delete(t.cull.cols, p)
+		t.cull.deleteCol(p)
 	}
-	col := findCullColumn(t, kids, scope.scroll.config.Horizontal)
+	col := findCullColumn(t, &t.cull, kids, scope.scroll.config.Horizontal)
 	if col == nil {
 		return nil
 	}
@@ -550,25 +610,44 @@ func (t *Tree) cullColumn(p, scope *node) *cullColumn {
 // findCullColumn stacks kids along the scroll view's axis first, then along
 // the other one, as NSH's find_column: nil unless every child is plain and
 // in order.
-func findCullColumn(t *Tree, kids []*node, horiz bool) *cullColumn {
-	for _, horiz := range [2]bool{horiz, !horiz} {
-		col := &cullColumn{starts: make([]Points, len(kids)), ends: make([]Points, len(kids)), at: make(map[*node]int, len(kids)), horiz: horiz, made: [2]int{-1, 0}}
+func findCullColumn(t *Tree, cs *cullState, kids []*node, horiz bool) *cullColumn {
+	n := len(kids)
+	// First check that every child is plain and validate the primary axis
+	// without allocating; only check the secondary axis if all children are plain.
+	for attempt, axisHoriz := range [2]bool{horiz, !horiz} {
 		prevStart, prevEnd := Points(-math.MaxFloat32), Points(-math.MaxFloat32)
 		ok := true
-		for i, c := range kids {
+		for _, c := range kids {
 			f := c.frame
+			if attempt == 0 {
+				if c.deleted || c.kind == 0 || c.hidden || f.Size.Width <= 0 || f.Size.Height <= 0 ||
+					neverPaced(t, c) || c.hoist != nil || c.scroll != nil || c.list != nil || c.isRoot {
+					return nil
+				}
+			}
 			s, e := f.Origin.Y, f.Origin.Y+f.Size.Height
-			if horiz {
+			if axisHoriz {
 				s, e = f.Origin.X, f.Origin.X+f.Size.Width
 			}
-			plain := !c.deleted && c.kind != 0 && !c.hidden && f.Size.Width > 0 && f.Size.Height > 0 &&
-				!neverPaced(t, c) && c.hoist == nil && c.scroll == nil && c.list == nil && !c.isRoot
-			if !plain || !(s >= prevStart) || e < prevEnd {
+			if !(s >= prevStart) || e < prevEnd {
 				ok = false
 				break
 			}
 			prevStart, prevEnd = s, e
-			col.starts[i], col.ends[i], col.at[c] = s, e, i
+		}
+		if !ok {
+			continue
+		}
+		col := cs.allocCol(n)
+		col.horiz = axisHoriz
+		col.made = [2]int{-1, 0}
+		for i, c := range kids {
+			f := c.frame
+			if axisHoriz {
+				col.starts[i], col.ends[i] = f.Origin.X, f.Origin.X+f.Size.Width
+			} else {
+				col.starts[i], col.ends[i] = f.Origin.Y, f.Origin.Y+f.Size.Height
+			}
 			if c.created {
 				if col.made[0] < 0 {
 					col.made[0] = i
@@ -576,21 +655,18 @@ func findCullColumn(t *Tree, kids []*node, horiz bool) *cullColumn {
 				col.made[1] = i + 1
 			}
 		}
-		if ok {
-			if col.made[0] < 0 {
-				col.made[0] = 0
-			}
-			return col
+		if col.made[0] < 0 {
+			col.made[0] = 0
 		}
+		return col
 	}
 	return nil
 }
 
 // ranges returns the children to walk: those meeting scope's reclaim window
 // around origin, and the made ones outside it, each as [from, to).
-func (c *cullColumn) ranges(scope *node, origin Point) [][2]int {
-	sc := scope.scroll
-	off := sc.CullOffset()
+func (c *cullColumn) ranges(scope *node, origin Point) ([3][2]int, int) {
+	off := scope.cullOffset()
 	var off0, size0, org Points
 	if c.horiz {
 		off0, size0, org = off.X, scope.frame.Size.Width, origin.X
@@ -601,17 +677,21 @@ func (c *cullColumn) ranges(scope *node, origin Point) [][2]int {
 	first := sort.Search(len(c.ends), func(i int) bool { return org+c.ends[i] > near })
 	last := max(sort.Search(len(c.starts), func(i int) bool { return org+c.starts[i] >= far }), first)
 	made := c.made
-	var out [][2]int
+	var out [3][2]int
+	n := 0
 	if made[0] < made[1] && made[0] < first {
-		out = append(out, [2]int{made[0], min(made[1], first)})
+		out[n] = [2]int{made[0], min(made[1], first)}
+		n++
 	}
 	if first < last {
-		out = append(out, [2]int{first, last})
+		out[n] = [2]int{first, last}
+		n++
 	}
 	if made[0] < made[1] && made[1] > last {
-		out = append(out, [2]int{max(made[0], last), made[1]})
+		out[n] = [2]int{max(made[0], last), made[1]}
+		n++
 	}
-	return out
+	return out, n
 }
 
 // cullMadeOutside widens the column of n's parent to take in n, which a
@@ -620,25 +700,45 @@ func (t *Tree) cullMadeOutside(n *node) {
 	if len(t.cull.cols) == 0 {
 		return
 	}
-	col, ok := t.cull.cols[n.nativeParent()]
+	parent := n.nativeParent()
+	col, ok := t.cull.cols[parent]
 	if !ok {
 		return
 	}
-	i, ok := col.at[n]
-	if !ok {
+	kids := parent.nativeChildren()
+	if len(kids) != len(col.starts) {
 		return
+	}
+	s := n.frame.Origin.Y
+	if col.horiz {
+		s = n.frame.Origin.X
+	}
+	idx := -1
+	lo := sort.Search(len(col.starts), func(i int) bool { return col.starts[i] >= s })
+	for i := lo; i < len(col.starts) && col.starts[i] == s; i++ {
+		if kids[i] == n {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		idx = slices.Index(kids, n)
+		if idx < 0 {
+			return
+		}
 	}
 	if col.made[0] >= col.made[1] {
-		col.made = [2]int{i, i + 1}
+		col.made = [2]int{idx, idx + 1}
 		return
 	}
-	col.made[0], col.made[1] = min(col.made[0], i), max(col.made[1], i+1)
+	col.made[0], col.made[1] = min(col.made[0], idx), max(col.made[1], idx+1)
 }
 
 // madeIn returns the range of made children the walked ranges leave.
-func (c *cullColumn) madeIn(kids []*node, ranges [][2]int) [2]int {
+func (c *cullColumn) madeIn(kids []*node, ranges [3][2]int, nRanges int) [2]int {
 	made := [2]int{-1, 0}
-	for _, r := range ranges {
+	for ri := range nRanges {
+		r := ranges[ri]
 		for i := r[0]; i < r[1]; i++ {
 			if kids[i].created {
 				if made[0] < 0 {
@@ -654,7 +754,49 @@ func (c *cullColumn) madeIn(kids []*node, ranges [][2]int) [2]int {
 	return made
 }
 
-// settlePlaceholders sizes the placeholders of every lazy Each from the rows built beside them, dropping those whose region left the tree. A sizer can build rows (eachState.disablePlaceholders), whose own lazy Each or Element placeholders add sizers while the loop runs, so it walks the slice by index to its current end and keeps those too.
+// materializeIncompatiblePlaceholders materializes Element placeholders before
+// layout when their mounted parent cannot keep vertical height-estimated
+// placeholders (horizontal scrolls, non-vertical flex/grid/wrap containers,
+// parents with out-of-flow rows, non-culling parents, or pacing disabled).
+func (t *Tree) materializeIncompatiblePlaceholders() bool {
+	if len(t.placeholderSizers) == 0 {
+		return false
+	}
+	before := len(t.placeholderAsks)
+	live := 0
+	for i := 0; i < len(t.placeholderSizers); i++ {
+		st := t.placeholderSizers[i]
+		g, ok := st.(*placeholderParent)
+		if !ok {
+			t.placeholderSizers[live] = st
+			live++
+			continue
+		}
+		if g.parent.deleted {
+			continue
+		}
+		if t.detached(g.parent) || g.parent.hidden {
+			t.placeholderSizers[live] = st
+			live++
+			continue
+		}
+		if t.views.off || t.cullScope(g.parent) == nil || !g.parent.verticalFlowChildren() || g.parent.hasOutOfFlowRow() {
+			g.disablePlaceholders(t)
+			continue
+		}
+		t.placeholderSizers[live] = st
+		live++
+	}
+	clear(t.placeholderSizers[live:])
+	t.placeholderSizers = t.placeholderSizers[:live]
+	if len(t.placeholderAsks) == before {
+		return false
+	}
+	t.flushPlaceholderAsks()
+	return true
+}
+
+// settlePlaceholders sizes the placeholders of every lazy Each from the rows built beside them, dropping those whose region left the tree. A sizer can build rows (eachState.buildPending), whose own lazy Each or Element placeholders add sizers while the loop runs, so it walks the slice by index to its current end and keeps those too.
 func (t *Tree) settlePlaceholders() {
 	live := 0
 	for i := 0; i < len(t.placeholderSizers); i++ {
@@ -747,6 +889,7 @@ func (t *Tree) resetReleased(n *node) {
 	}
 	if sc := n.scroll; sc != nil {
 		sc.sticky = nil
+		t.stickyDirty = true
 		sc.Reset()
 		sc.deferredScroll = true
 		sc.deferredScrollAnim = false

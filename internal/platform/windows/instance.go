@@ -355,6 +355,9 @@ func receiveInstance(pipe uintptr) (launch, bool) {
 }
 
 func (i *instance) enqueue(args launch) {
+	if args.Task == "" && args.LoginOnly() {
+		return
+	}
 	i.mu.Lock()
 	if i.deliver == nil {
 		i.pending = append(i.pending, args)

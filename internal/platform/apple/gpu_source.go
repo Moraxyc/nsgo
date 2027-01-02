@@ -3,6 +3,7 @@
 package apple
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"runtime"
@@ -14,6 +15,7 @@ import (
 	"github.com/ebitengine/purego/objc"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
+	"github.com/nsgo-dev/nsgo/internal/exif"
 	"github.com/nsgo-dev/nsgo/internal/platform/imageload"
 	"github.com/nsgo-dev/nsgo/internal/platform/svgdecode"
 )
@@ -132,12 +134,14 @@ func (r *gpuRender) loadTextureSource(srcCtx context.Context, dev objc.ID, gen u
 	}
 
 	var cgImg uintptr
+	turn := 1
 	if ts.AlphaMode == driver.GPUAlphaStraight && !svgdecode.Sniff(data) {
 		cgImg, err = decodeStraightCGImage(data)
 		if err != nil {
 			emitErr(driver.GPUErrorFailed, driver.ImageDecode, err.Error())
 			return
 		}
+		turn = exif.Orientation(bytes.NewReader(data))
 	} else {
 		d, err := decode(srcCtx, data, request{scale: 1, ratio: 1, still: true})
 		if err != nil {
@@ -206,6 +210,12 @@ func (r *gpuRender) loadTextureSource(srcCtx context.Context, dev objc.ID, gen u
 		staging.Send(selRelease)
 		emitErr(driver.GPUErrorFailed, driver.ImageDecode, err.Error())
 		return
+	}
+	if turn > 1 {
+		pix := unsafe.Slice(*(**byte)(unsafe.Pointer(&ptr)), totalBytes)
+		exif.OrientPixels(pix, bytes.Clone(pix), w, h, w*4, turn)
+		w, h = exif.UprightSize(w, h, turn)
+		rowBytes = uint(w * 4)
 	}
 
 	texDesc := driver.GPUTextureDesc{

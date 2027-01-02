@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,9 +18,10 @@ import (
 	"github.com/nsgo-dev/nsgo/desktop/locales"
 	"github.com/nsgo-dev/nsgo/internal/driver"
 	"github.com/nsgo-dev/nsgo/internal/platform/apple"
+	"github.com/nsgo-dev/nsgo/internal/platform/privacy"
 )
 
-// The permission guide (desktop.GuidePermission) is an NSPanel that never takes the focus, so System Settings stays the active app while the user drags from it or follows the picker instructions. A goroutine follows System Settings through the window server (CGWindowListCopyWindowInfo), which needs no permission, 30 times a second, and has the main thread move the panel under its window as it moves, or hide it while another app is in front. On macOS 27.3 and later, where the panes' lists stopped taking a dragged app, the panel explains their + app picker and copies the app's path for it (jaywcjlove/PermissionFlow#14); before 27.3 the card holds the app out as the drag's source, whose item writes the app to the pasteboard as Finder does. Its look, its place and what it writes follow PermissionFlow through MyGo's port (NOTICE); its pointer stays the arrow.
+// The permission guide (desktop.GuidePermission) is an NSPanel that never takes the focus, so System Settings stays the active app while the user drags from it or follows the picker instructions. A goroutine follows System Settings through the window server (CGWindowListCopyWindowInfo), which needs no permission, 30 times a second, and has the main thread move the panel under its window as it moves, or hide it while another app is in front or the window does not show. On macOS 27.3 and later, where the panes' lists stopped taking a dragged app, the panel only says what to click to add the app with + (jaywcjlove/PermissionFlow#14): an icon to hold would be dragged onto the list, which refuses it; before 27.3 the card holds the app out as the drag's source, whose item writes the app to the pasteboard as Finder does. Its look, its place and what it writes follow PermissionFlow through MyGo's port (NOTICE); its pointer stays the arrow.
 
 const (
 	nsWindowStyleMaskNonactivatingPanel = 1 << 7
@@ -36,7 +38,7 @@ const (
 	nsDraggingFormationNone             = 1
 	nsImageOnly                         = 1
 	nsImageResizingModeStretch          = 1
-	nsControlSizeSmall                  = 1
+	nsImageScaleProportionallyUpOrDown  = 3
 	kCGWindowListOptionOnScreenOnly     = 1 << 0
 	kCGWindowListExcludeDesktopElements = 1 << 4
 	kCGEventSourceStateCombined         = 0
@@ -51,18 +53,20 @@ const (
 	guideIconSize     = 32
 	guideCloseSize    = 18
 	guideDragIconSize = 56
-	// guidePickerGap is the space between a picker guide's copy button and the hint beside it, in points.
-	guidePickerGap = 8
+	guideBadgeSize    = 18
+	guideBadgeGap     = 8
+	guideStepGap      = 6
+	guideCardGap      = 8
 
 	// guideTick is how often the guide follows System Settings, and guideStatusTicks how many ticks pass between looks at the status, about 250 ms.
 	guideTick        = time.Second / 30
 	guideStatusTicks = 7
+	// guideFreshTicks is how many ticks pass between processes started to ask for the permission, about 2 s.
+	guideFreshTicks = 60
 	// guideMisses is how many ticks in a row System Settings must be missing for the guide to end: it is missing for a moment as it opens or changes panes.
 	guideMisses = 12
 	// guideSettingsWait is how long System Settings may take to open.
 	guideSettingsWait = 10 * time.Second
-	// guideCopyReset is how long the copy button shows the result of a copy before returning to its title.
-	guideCopyReset = 2 * time.Second
 )
 
 // permissionGuide is one guide, which its surface's request started and its engine hears the end of.
@@ -78,25 +82,25 @@ type permissionGuide struct {
 	stop     chan struct{}
 	stopOnce sync.Once
 	quiet    atomic.Bool
+	// fresh says a process started now has the permission, which the app, refused since it launched, may have only after a restart; asking is on while one such process runs.
+	fresh, asking atomic.Bool
 
 	// The panel's state, the main thread's.
 	panel      objc.ID
 	views      guideViews
-	labelH     float64
 	shown      bool
 	dragOrigin apple.CGPoint
 	dragBegan  bool
-	// copySeq counts copy results so a timer resets only the latest one's title.
-	copySeq int
-	// copyMaxW is the widest width across the copy button's titles so switching titles never flips between beside and stacked layout.
-	copyMaxW float64
 }
 
 // guideViews are the panel's views, which its content view keeps.
 type guideViews struct {
-	border, label, close, cardBox, icon, name, hint, hand, card objc.ID
-	copyButton, pasteHint                                       objc.ID
+	border, close, cardBox, icon, name, hint, hand, card objc.ID
+	steps                                                []guideStep
 }
+
+// guideStep is a line of the guide's instructions and, when there is more than one, the numbered disc before it.
+type guideStep struct{ badge, label objc.ID }
 
 var (
 	// guideMu guards currentGuide, the guide running, which a new one ends, and liveGuides, each surface's guides yet to answer, which it silences as it closes.
@@ -181,11 +185,6 @@ func registerGuideClasses() {
 		{Cmd: sel("close:"), Fn: func(objc.ID, objc.SEL, objc.ID) {
 			if g := activeGuide; g != nil {
 				g.end()
-			}
-		}},
-		{Cmd: sel("copyPath:"), Fn: func(objc.ID, objc.SEL, objc.ID) {
-			if g := activeGuide; g != nil {
-				g.copyAppPath()
 			}
 		}},
 	})
@@ -328,12 +327,14 @@ func (g *permissionGuide) track() {
 		started = time.Now()
 		seen    bool // System Settings showed
 		misses  int  // ticks in a row it did not
-		last    guideRect
-		front   bool
+		follow  guideFollow
 	)
 	for tick := 0; ; tick++ {
-		if tick%guideStatusTicks == 0 && guidePermissionAllowed(pollGuideStatus(g.name)) {
+		if tick%guideStatusTicks == 0 && guidePermissionAllowed(g.status()) {
 			break
+		}
+		if tick%guideFreshTicks == guideFreshTicks-1 {
+			g.askFresh()
 		}
 		pid, frontmost := settingsProcess()
 		if pid != 0 {
@@ -350,9 +351,8 @@ func (g *permissionGuide) track() {
 		}
 		if g.style != guideNone && pid != 0 {
 			// While a drag is on, System Settings is in front before the window server says so.
-			show := frontmost || guideDragging.Load()
-			if frame, ok := settingsFrame(pid); ok && (frame != last || show != front) {
-				last, front = frame, show
+			frame, ok := settingsFrame(pid)
+			if show, changed := follow.next(frame, ok, frontmost || guideDragging.Load()); changed {
 				apple.OnMain(func() { g.place(frame, show) })
 			}
 		}
@@ -363,7 +363,32 @@ func (g *permissionGuide) track() {
 		}
 		break
 	}
-	g.finish(pollGuideStatus(g.name))
+	// The user may close System Settings right after turning the permission on, before the next look.
+	if g.name == driver.PermissionFullDiskAccess && !g.quiet.Load() && !guidePermissionAllowed(g.status()) && privacy.FullDiskAccessAfterRestart() {
+		g.fresh.Store(true)
+	}
+	g.finish(g.status())
+}
+
+// status is the permission's status, granted too when only a process started now has it: nothing is left for the user to give.
+func (g *permissionGuide) status() int {
+	if g.fresh.Load() {
+		return driver.PermissionGranted
+	}
+	return pollGuideStatus(g.name)
+}
+
+// askFresh asks through a process started now, off the tracker, which must keep the panel under System Settings meanwhile.
+func (g *permissionGuide) askFresh() {
+	if g.name != driver.PermissionFullDiskAccess || !g.asking.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer g.asking.Store(false)
+		if privacy.FullDiskAccessAfterRestart() {
+			g.fresh.Store(true)
+		}
+	}()
 }
 
 // finish ends the guide with status, answering its request unless its surface is gone, and has the main thread close its panel.
@@ -518,27 +543,27 @@ func paneTitle(msgs locales.Messages, name string, version driver.OSVersion) str
 	return ""
 }
 
-// pickerGuideMessage is the instructions for giving the permission through System Settings' + app picker, with guideAppMarker in place of the app's name, "" for a pane without picker guidance. macOS 27.3 stopped taking a drag in the lists of the panes that took one, following PermissionFlow's picker guidance.
-func pickerGuideMessage(msgs locales.Messages, name string) string {
+// pickerGuideSteps are the clicks that give the permission through System Settings' + app picker, in order, with guideAppMarker and guidePermissionMarker in place of the app's name and the pane's title; none for a pane without picker guidance. macOS 27.3 stopped taking a drag in the lists of the panes that took one. Full Disk Access has two: its link stops at Privacy & Security, and the system no longer lists an app it refused, so the app is always added with +.
+func pickerGuideSteps(msgs locales.Messages, name string) []string {
 	switch name {
 	case driver.PermissionAccessibility:
-		return msgs.GuidePickerAccessibility(guideAppMarker)
+		return []string{msgs.GuidePickerAccessibility(guideAppMarker)}
 	case driver.PermissionScreenRecording:
-		return msgs.GuidePickerScreenRecording(guideAppMarker)
+		return []string{msgs.GuidePickerScreenRecording(guideAppMarker)}
 	case driver.PermissionInputMonitoring:
-		return msgs.GuidePickerInputMonitoring(guideAppMarker)
+		return []string{msgs.GuidePickerInputMonitoring(guideAppMarker)}
 	case driver.PermissionFullDiskAccess:
-		return msgs.GuidePickerFullDiskAccess(guideAppMarker)
+		return []string{msgs.GuidePickerOpen(guidePermissionMarker), msgs.GuidePickerFullDiskAccess(guideAppMarker)}
 	case driver.PermissionAppManagement:
-		return msgs.GuidePickerAppManagement(guideAppMarker)
+		return []string{msgs.GuidePickerAppManagement(guideAppMarker)}
 	case driver.PermissionDeveloperTools:
-		return msgs.GuidePickerDeveloperTools(guideAppMarker)
+		return []string{msgs.GuidePickerDeveloperTools(guideAppMarker)}
 	case driver.PermissionBluetooth:
-		return msgs.GuidePickerBluetooth(guideAppMarker)
+		return []string{msgs.GuidePickerBluetooth(guideAppMarker)}
 	case driver.PermissionMediaLibrary:
-		return msgs.GuidePickerMediaLibrary(guideAppMarker)
+		return []string{msgs.GuidePickerMediaLibrary(guideAppMarker)}
 	}
-	return ""
+	return nil
 }
 
 // systemColor is NSColor's color called name, such as labelColor.
@@ -574,31 +599,21 @@ func (g *permissionGuide) build(w float64) {
 	effect.Send(sel("addSubview:"), v.border)
 	v.border.Send(selRelease)
 
-	text := objc.ID(apple.Class("NSMutableAttributedString")).Send(selAlloc).Send(sel("init"))
-	var runs []textRun
+	steps := []string{msgs.GuideDrag(guideAppMarker, guidePermissionMarker)}
 	if g.style == guidePicker {
-		runs = splitRuns(pickerGuideMessage(msgs, g.name), runMarker{guideAppMarker, g.label})
-	} else {
-		runs = splitRuns(msgs.GuideDrag(guideAppMarker, guidePermissionMarker),
-			runMarker{guideAppMarker, g.label}, runMarker{guidePermissionMarker, paneTitle(msgs, g.name, osVersion())})
+		steps = pickerGuideSteps(msgs, g.name)
 	}
-	for _, r := range runs {
-		font := objc.ID(apple.Class("NSFont")).Send(sel("systemFontOfSize:"), 13.0)
-		if r.bold {
-			font = objc.ID(apple.Class("NSFont")).Send(sel("boldSystemFontOfSize:"), 13.0)
+	for i, text := range steps {
+		var step guideStep
+		if len(steps) > 1 {
+			if step.badge = guideBadge(i + 1); step.badge != 0 {
+				effect.Send(sel("addSubview:"), step.badge)
+			}
 		}
-		attrs := objc.ID(apple.Class("NSMutableDictionary")).Send(sel("dictionary"))
-		attrs.Send(sel("setObject:forKey:"), font, apple.NSString("NSFont"))
-		attrs.Send(sel("setObject:forKey:"), systemColor("labelColor"), apple.NSString("NSColor"))
-		part := objc.ID(apple.Class("NSAttributedString")).Send(selAlloc).Send(sel("initWithString:attributes:"), apple.NSString(r.text), attrs)
-		text.Send(sel("appendAttributedString:"), part)
-		part.Send(selRelease)
+		step.label = g.guideText(msgs, text)
+		effect.Send(sel("addSubview:"), step.label)
+		v.steps = append(v.steps, step)
 	}
-	label := objc.ID(apple.Class("NSTextField")).Send(sel("wrappingLabelWithString:"), apple.NSString(""))
-	label.Send(sel("setAttributedStringValue:"), text)
-	text.Send(selRelease)
-	effect.Send(sel("addSubview:"), label)
-	v.label = label
 
 	closeButton := objc.ID(apple.Class("NSButton")).Send(selAlloc).Send(sel("initWithFrame:"), apple.CGRect{})
 	closeButton.Send(sel("setBordered:"), false)
@@ -616,14 +631,17 @@ func (g *permissionGuide) build(w float64) {
 	closeButton.Send(selRelease)
 	v.close = closeButton
 
-	if g.style == guidePicker {
-		g.buildPicker(msgs, effect)
-		g.panel = panel
-		return
+	if g.style == guideDrag {
+		g.buildCard(effect, msgs)
 	}
+	g.panel = panel
+}
 
-	// The card: a box, the app's icon and name, the hint, and over them the view the drag starts from, which gets every click on the card.
-	v.cardBox = guideBox(systemColor("controlBackgroundColor").Send(sel("colorWithAlphaComponent:"), 0.65), 10)
+// buildCard adds the card to drag to the panel's content view: a box, the app's icon and name, the hint, and over them the view the drag starts from, which gets every click on the card.
+func (g *permissionGuide) buildCard(effect objc.ID, msgs locales.Messages) {
+	v := &g.views
+	// The plain color follows the appearance; colorWithAlphaComponent: would fix it to the one of the moment, a light card under a dark panel's white text.
+	v.cardBox = guideBox(systemColor("controlBackgroundColor"), 10)
 	effect.Send(sel("addSubview:"), v.cardBox)
 	v.cardBox.Send(selRelease)
 
@@ -633,6 +651,7 @@ func (g *permissionGuide) build(w float64) {
 
 	v.name = objc.ID(apple.Class("NSTextField")).Send(sel("labelWithString:"), apple.NSString(g.label))
 	v.name.Send(sel("setFont:"), objc.ID(apple.Class("NSFont")).Send(sel("systemFontOfSize:"), 15.0))
+	v.name.Send(sel("setLineBreakMode:"), uint(nsLineBreakByTruncatingTail))
 	effect.Send(sel("addSubview:"), v.name)
 
 	v.hint = objc.ID(apple.Class("NSTextField")).Send(sel("labelWithString:"), apple.NSString(msgs.GuideDragHint()))
@@ -650,32 +669,39 @@ func (g *permissionGuide) build(w float64) {
 	v.card = objc.ID(apple.Class("NsgoPermissionDragView")).Send(selAlloc).Send(sel("initWithFrame:"), apple.CGRect{})
 	effect.Send(sel("addSubview:"), v.card)
 	v.card.Send(selRelease)
-	g.panel = panel
 }
 
-// buildPicker adds a picker guide's views: the button that copies the app's path and the hint for pasting it in the app chooser. Main thread.
-func (g *permissionGuide) buildPicker(msgs locales.Messages, effect objc.ID) {
-	v := &g.views
-	// The target lives as long as the process: buttons do not retain theirs.
-	target := objc.ID(apple.Class("NsgoPermissionGuideTarget")).Send(selAlloc).Send(sel("init"))
-	copyButton := objc.ID(apple.Class("NSButton")).Send(sel("buttonWithTitle:target:action:"),
-		apple.NSString(msgs.GuidePickerCopy()), target, sel("copyPath:"))
-	copyButton.Send(sel("setControlSize:"), uint(nsControlSizeSmall))
-	var maxW float64
-	for _, title := range []string{msgs.GuidePickerCopied(), msgs.GuidePickerFailed(), msgs.GuidePickerCopy()} {
-		copyButton.Send(sel("setTitle:"), apple.NSString(title))
-		copyButton.Send(sel("sizeToFit"))
-		maxW = max(maxW, math.Ceil(objc.Send[apple.CGRect](copyButton, sel("frame")).Size.Width))
+// guideText is a wrapping label saying text, the app's name and the pane's title in bold in place of their markers.
+func (g *permissionGuide) guideText(msgs locales.Messages, text string) objc.ID {
+	said := objc.ID(apple.Class("NSMutableAttributedString")).Send(selAlloc).Send(sel("init"))
+	for _, r := range splitRuns(text, runMarker{guideAppMarker, g.label}, runMarker{guidePermissionMarker, paneTitle(msgs, g.name, osVersion())}) {
+		font := objc.ID(apple.Class("NSFont")).Send(sel("systemFontOfSize:"), 13.0)
+		if r.bold {
+			font = objc.ID(apple.Class("NSFont")).Send(sel("boldSystemFontOfSize:"), 13.0)
+		}
+		attrs := objc.ID(apple.Class("NSMutableDictionary")).Send(sel("dictionary"))
+		attrs.Send(sel("setObject:forKey:"), font, apple.NSString("NSFont"))
+		attrs.Send(sel("setObject:forKey:"), systemColor("labelColor"), apple.NSString("NSColor"))
+		part := objc.ID(apple.Class("NSAttributedString")).Send(selAlloc).Send(sel("initWithString:attributes:"), apple.NSString(r.text), attrs)
+		said.Send(sel("appendAttributedString:"), part)
+		part.Send(selRelease)
 	}
-	g.copyMaxW = maxW
-	effect.Send(sel("addSubview:"), copyButton)
-	v.copyButton = copyButton
+	label := objc.ID(apple.Class("NSTextField")).Send(sel("wrappingLabelWithString:"), apple.NSString(""))
+	label.Send(sel("setAttributedStringValue:"), said)
+	said.Send(selRelease)
+	return label
+}
 
-	hint := objc.ID(apple.Class("NSTextField")).Send(sel("wrappingLabelWithString:"), apple.NSString(msgs.GuidePickerPaste()))
-	hint.Send(sel("setFont:"), objc.ID(apple.Class("NSFont")).Send(sel("systemFontOfSize:"), 11.0))
-	hint.Send(sel("setTextColor:"), systemColor("secondaryLabelColor"))
-	effect.Send(sel("addSubview:"), hint)
-	v.pasteHint = hint
+// guideBadge is the numbered disc before step n, or 0 where the symbol is missing.
+func guideBadge(n int) objc.ID {
+	img := guideSymbol(strconv.Itoa(n)+".circle.fill", strconv.Itoa(n))
+	if img == 0 {
+		return 0
+	}
+	badge := objc.ID(apple.Class("NSImageView")).Send(sel("imageViewWithImage:"), img)
+	badge.Send(sel("setContentTintColor:"), systemColor("controlAccentColor"))
+	badge.Send(sel("setImageScaling:"), uint(nsImageScaleProportionallyUpOrDown))
+	return badge
 }
 
 // roundedMask is an image of a rounded rectangle that stretches to any size keeping its corners, for NSVisualEffectView's maskImage.
@@ -713,57 +739,51 @@ func guideSymbol(name, description string) objc.ID {
 func (g *permissionGuide) layout(w float64) float64 {
 	v := &g.views
 	textW := w - 2*guidePadding - guideCloseSize - 6
-	v.label.Send(sel("setPreferredMaxLayoutWidth:"), textW)
-	g.labelH = math.Ceil(objc.Send[apple.CGSize](v.label, sel("fittingSize")).Height)
+	textX, stepsH := float64(guidePadding), 0.0
+	if len(v.steps) > 1 {
+		textX += guideBadgeSize + guideBadgeGap
+		textW -= guideBadgeSize + guideBadgeGap
+	}
+	heights := make([]float64, len(v.steps))
+	for i, step := range v.steps {
+		step.label.Send(sel("setPreferredMaxLayoutWidth:"), textW)
+		heights[i] = math.Ceil(objc.Send[apple.CGSize](step.label, sel("fittingSize")).Height)
+		if len(v.steps) > 1 {
+			heights[i] = max(heights[i], guideBadgeSize)
+		}
+		if i > 0 {
+			stepsH += guideStepGap
+		}
+		stepsH += heights[i]
+	}
 	set := func(view objc.ID, r guideRect) {
 		if view != 0 {
 			view.Send(sel("setFrame:"), cgRect(r))
 		}
 	}
-	if g.style == guidePicker {
-		v.copyButton.Send(sel("sizeToFit"))
-		button := objc.Send[apple.CGRect](v.copyButton, sel("frame")).Size
-		buttonW, buttonH := math.Ceil(button.Width), math.Ceil(button.Height)
-		v.pasteHint.Send(sel("setPreferredMaxLayoutWidth:"), 10000)
-		natural := objc.Send[apple.CGSize](v.pasteHint, sel("fittingSize"))
-		hintW, hintH := math.Ceil(natural.Width), math.Ceil(natural.Height)
-		var hintX, buttonY, hintY, h float64
-		if pickerHintBeside(max(buttonW, g.copyMaxW), hintW, textW) {
-			rowH := max(buttonH, hintH)
-			h = guidePadding + g.labelH + 8 + rowH + guidePadding
-			labelY := h - guidePadding - g.labelH
-			rowY := labelY - 8 - rowH
-			buttonY = rowY + (rowH-buttonH)/2
-			hintX = guidePadding + buttonW + guidePickerGap
-			hintY = rowY + (rowH-hintH)/2
-		} else {
-			v.pasteHint.Send(sel("setPreferredMaxLayoutWidth:"), textW)
-			hintH = math.Ceil(objc.Send[apple.CGSize](v.pasteHint, sel("fittingSize")).Height)
-			hintW = textW
-			h = guidePadding + g.labelH + 8 + buttonH + 4 + hintH + guidePadding
-			labelY := h - guidePadding - g.labelH
-			buttonY = labelY - 8 - buttonH
-			hintX = guidePadding
-			hintY = buttonY - 4 - hintH
-		}
-		set(v.border, guideRect{0, 0, w, h})
-		set(v.label, guideRect{guidePadding, h - guidePadding - g.labelH, textW, g.labelH})
-		set(v.close, guideRect{w - guidePadding - guideCloseSize, h - guidePadding - guideCloseSize + 2, guideCloseSize, guideCloseSize})
-		set(v.copyButton, guideRect{guidePadding, buttonY, buttonW, buttonH})
-		set(v.pasteHint, guideRect{hintX, hintY, hintW, hintH})
-		return h
+	h := guidePadding + stepsH + guidePadding
+	if g.style == guideDrag {
+		h += guideCardGap + guideCardHeight
 	}
-	h := guidePadding + g.labelH + 8 + guideCardHeight + guidePadding
-	card := guideRect{guidePadding, guidePadding, w - 2*guidePadding, guideCardHeight}
 	set(v.border, guideRect{0, 0, w, h})
-	set(v.label, guideRect{guidePadding, h - guidePadding - g.labelH, textW, g.labelH})
+	top := h - guidePadding
+	for i, step := range v.steps {
+		// One line of text stands on the badge's center.
+		lineH := math.Ceil(objc.Send[apple.CGSize](step.label, sel("fittingSize")).Height)
+		set(step.label, guideRect{textX, top - (heights[i]+lineH)/2, textW, lineH})
+		set(step.badge, guideRect{guidePadding, top - guideBadgeSize, guideBadgeSize, guideBadgeSize})
+		top -= heights[i] + guideStepGap
+	}
 	set(v.close, guideRect{w - guidePadding - guideCloseSize, h - guidePadding - guideCloseSize + 2, guideCloseSize, guideCloseSize})
-	set(v.cardBox, card)
-	set(v.icon, guideRect{card.X + 8, card.Y + (guideCardHeight-guideIconSize)/2, guideIconSize, guideIconSize})
-	set(v.name, guideRect{card.X + 8 + guideIconSize + 8, card.Y + (guideCardHeight-20)/2, card.W - guideIconSize - 70, 20})
-	set(v.hand, guideRect{card.maxX() - 38, card.Y + 20, 24, 18})
-	set(v.hint, guideRect{card.maxX() - 44, card.Y + 6, 36, 12})
-	set(v.card, card)
+	if g.style == guideDrag {
+		card := guideRect{guidePadding, guidePadding, w - 2*guidePadding, guideCardHeight}
+		set(v.cardBox, card)
+		set(v.icon, guideRect{card.X + 8, card.Y + (guideCardHeight-guideIconSize)/2, guideIconSize, guideIconSize})
+		set(v.name, guideRect{card.X + 8 + guideIconSize + 8, card.Y + (guideCardHeight-20)/2, card.W - guideIconSize - 70, 20})
+		set(v.hand, guideRect{card.maxX() - 38, card.Y + 20, 24, 18})
+		set(v.hint, guideRect{card.maxX() - 44, card.Y + 6, 36, 12})
+		set(v.card, card)
+	}
 	return h
 }
 
@@ -789,37 +809,6 @@ func (g *permissionGuide) endDrag() {
 	if g.panel != 0 {
 		g.panel.Send(sel("setIgnoresMouseEvents:"), false)
 		g.panel.Send(sel("setAlphaValue:"), 1.0)
-	}
-}
-
-// copyAppPath puts the app's path on the general pasteboard for System Settings' app chooser and shows the result on the button until it resets. Main thread.
-func (g *permissionGuide) copyAppPath() {
-	msgs := locales.In(g.lang)
-	g.copySeq++
-	seq := g.copySeq
-	if g.app != "" && setClipboardText(generalPasteboard(), g.app) {
-		g.setCopyTitle(msgs.GuidePickerCopied())
-	} else {
-		g.setCopyTitle(msgs.GuidePickerFailed())
-	}
-	time.AfterFunc(guideCopyReset, func() {
-		apple.OnMain(func() {
-			if g.panel != 0 && g.copySeq == seq {
-				g.setCopyTitle(msgs.GuidePickerCopy())
-			}
-		})
-	})
-}
-
-// setCopyTitle sets the copy button's title, fits it to the text and lays the row out again so the hint keeps its gap. Main thread.
-func (g *permissionGuide) setCopyTitle(title string) {
-	if g.views.copyButton == 0 {
-		return
-	}
-	g.views.copyButton.Send(sel("setTitle:"), apple.NSString(title))
-	g.views.copyButton.Send(sel("sizeToFit"))
-	if g.panel != 0 {
-		g.layout(objc.Send[apple.CGRect](g.panel, sel("frame")).Size.Width)
 	}
 }
 

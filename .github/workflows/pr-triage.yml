@@ -13,10 +13,11 @@ on:
     types: [checks_requested]
 
 concurrency:
-  # Every run reads the live pull request and does all of the work, so the newest push or edit replaces an older run whatever it was: a push and the body edit that declares its local CI arrive together, and the last run must be the one that labels it.
+  # Every run reads the live pull request and does all of the work, so the newest push or edit has the last run whatever it was: a push and the body edit that declares its local CI arrive together, and the last run must be the one that labels it.
+  # A run in progress finishes, about 20 seconds, instead of being cancelled: the title check is required, a cancelled one stays on the commit beside the next run's and shows the pull request as failing, and a bot edits every new pull request's body seconds after it opens. A run still waiting is replaced by a newer one and leaves nothing, as its job never started.
   # A merge group has no pull request number; its own gh-readonly-queue ref keeps it from cancelling another group's run.
   group: pr-triage-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -27,7 +28,7 @@ jobs:
   # The labeler writes the whole label set, so the steps that add a label run after it, and the Conventional Commit title check runs last so every label still updates even when the title fails.
   title:
     name: Conventional title
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     # Each labeling step has its own 2-minute limit, so a hung API call fails only that step, which continue-on-error lets pass, and the job's limit still leaves the title check its turn.
     timeout-minutes: 15
     steps:
@@ -297,22 +298,20 @@ jobs:
             } else {
               await github.rest.issues.createComment({ owner, repo, issue_number, body: text });
             }
-      - name: Warn about the Android runtime's binaries
-        # classes.dex and classes.jar, rebuilt from main, are committed only in a release's chore/release-X.Y.Z pull request, which tools/changelog release fills, or a bot/android-runtime one; one from anywhere else makes every other Android pull request conflict, as Git cannot merge binaries.
-        if: ${{ github.event_name == 'pull_request_target' && !(github.event.pull_request.head.repo.full_name == github.repository && (github.head_ref == 'bot/android-runtime' || startsWith(github.head_ref, 'chore/release-'))) }}
+      - name: Warn about prebuilt binaries
+        # Releases hold the Android runtime and libghostty-vt, and Git only the manifests that pin them, so a pull request that forces one past .gitignore is a mistake.
+        if: ${{ github.event_name == 'pull_request_target' }}
         continue-on-error: true
         timeout-minutes: 2
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
-            const runtime = 'internal/platform/android/runtime';
-            const artifacts = [`${runtime}/classes.dex`, `${runtime}/classes.jar`, `${runtime}/source.sha256`];
+            const binary = /^(internal\/platform\/android\/runtime\/classes\.(dex|jar)|base\/terminal\/internal\/library\/lib\/[^/]+\/(?!\.gitkeep$).+)$/;
             const { owner, repo } = context.repo;
             const files = await github.paginate(github.rest.pulls.listFiles, { owner, repo, pull_number: context.payload.pull_request.number, per_page: 100 });
-            const changed = files.map((f) => f.filename).filter((name) => artifacts.includes(name));
-            if (changed.length) {
-              // A warning while pull requests opened before this check still carry the binaries; it becomes an error once they have merged or dropped them.
-              core.warning(`This pull request changes ${changed.join(' and ')}, which a release's changelog pull request or a bot/android-runtime one rebuilds after merge. Drop them with: git checkout origin/main -- ${changed.join(' ')}`);
+            const added = files.filter((f) => f.status !== 'removed' && binary.test(f.filename)).map((f) => f.filename);
+            if (added.length) {
+              core.warning(`This pull request adds ${added.join(', ')}, which a prebuilt-* release holds instead (internal/prebuilt). Drop them with: git rm --cached -- ${added.join(' ')}`);
             }
 
       - name: Check Conventional Commit title

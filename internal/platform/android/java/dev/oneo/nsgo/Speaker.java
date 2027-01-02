@@ -16,7 +16,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
- * Speaking text through TextToSpeech, as core's Speak: one engine for the process, made at the first request, which binds to the system's engine asynchronously, so the requests made before it is ready wait for it. One utterance speaks at a time, a new one stopping the one before; each reports its end to the view that asked once, as finished, stopped or failed with one of driver's Speak errors. Its state is the main thread's.
+ * Speaking text through TextToSpeech, as core's Speak: one engine for the process, made at the first request with only the application context, which binds to the system's engine asynchronously, so the requests made before it is ready wait for it. One utterance speaks at a time, a new one stopping the one before; each reports its end to the engine that asked once, as finished, stopped or failed with one of driver's Speak errors. Its state is the main thread's.
  */
 final class Speaker {
     private Speaker() {}
@@ -24,19 +24,27 @@ final class Speaker {
     // What ITEM_SPEAK asks, as driver.SpeakCommand.
     static final int START = 0, STOP = 1, VOICES = 2;
 
+    @FunctionalInterface
+    interface Answer {
+        void accept(int surface, long count, boolean stopped, String error, String voices);
+    }
+
     private static TextToSpeech tts;
     /** Whether the engine bound, failed to, or is still binding. */
     private static boolean ready, failed;
     private static final ArrayList<Runnable> waiting = new ArrayList<>();
     private static final Handler main = new Handler(Looper.getMainLooper());
 
-    /** The utterance speaking: its view and request, and the ID TextToSpeech knows it by. */
-    private static NsgoView owner;
+    /** The utterance speaking: its owner engine, surface, request count, answer callback, and the ID TextToSpeech knows it by. */
+    private static Object ownerKey;
+    private static int ownerSurface;
     private static long current;
+    private static Answer ownerAnswer;
     private static String utterance;
     private static int sequence;
     /** The START waiting for the engine that is to speak, a later one or a STOP of it cancelling it. */
-    private static NsgoView pendingView;
+    private static Object pendingOwner;
+    private static int pendingSurface;
     private static long pending;
 
     /**
@@ -46,32 +54,40 @@ final class Speaker {
         return !context.getPackageManager().queryIntentServices(new Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE), 0).isEmpty();
     }
 
-    /** Carries out ITEM_SPEAK count of view, on the main thread. */
-    static void handle(NsgoView view, long count, int command, String text, String lang, String voice, float rate, float pitch) {
+    /** Carries out ITEM_SPEAK count of surface on owner, on the main thread. */
+    static void handle(Context context, Object owner, int surface, long count, int command,
+            String text, String lang, String voice, float rate, float pitch, Answer answer) {
         if (command == STOP) {
-            if (owner == view && current == count) stop();
-            if (pendingView == view && pending == count) pendingView = null;
+            if (ownerKey == owner && ownerSurface == surface && current == count) stop();
+            if (pendingOwner == owner && pendingSurface == surface && pending == count) pendingOwner = null;
             return;
         }
         if (command == START) {
             stop();
-            pendingView = view;
+            pendingOwner = owner;
+            pendingSurface = surface;
             pending = count;
         }
-        withEngine(view.getContext(), () -> {
+        withEngine(context, () -> {
             if (command == START) {
                 // Stopped, or another spoke, while the engine bound.
-                if (pendingView != view || pending != count) return;
-                pendingView = null;
+                if (pendingOwner != owner || pendingSurface != surface || pending != count) return;
+                pendingOwner = null;
             }
             if (failed) {
-                view.answerSpeak(count, false, "synthesis-unavailable", "");
+                answer.accept(surface, count, false, "synthesis-unavailable", "");
             } else if (command == VOICES) {
-                view.answerSpeak(count, false, "", voices());
+                answer.accept(surface, count, false, "", voices());
             } else {
-                start(view, count, text, lang, voice, rate, pitch);
+                start(owner, surface, count, text, lang, voice, rate, pitch, answer);
             }
         });
+    }
+
+    /** Stops any active or pending utterance belonging to owner when its engine closes. */
+    static void releaseOwner(Object owner) {
+        if (pendingOwner == owner) pendingOwner = null;
+        if (ownerKey == owner) stop();
     }
 
     /** Runs then once the engine bound or failed to. */
@@ -96,7 +112,8 @@ final class Speaker {
         }));
     }
 
-    private static void start(NsgoView view, long count, String text, String lang, String id, float rate, float pitch) {
+    private static void start(Object owner, int surface, long count, String text, String lang, String id,
+            float rate, float pitch, Answer answer) {
         stop();
         if (!id.isEmpty()) {
             Voice found = null;
@@ -106,25 +123,27 @@ final class Speaker {
                 }
             }
             if (found == null || tts.setVoice(found) != TextToSpeech.SUCCESS) {
-                view.answerSpeak(count, false, "voice-unavailable", "");
+                answer.accept(surface, count, false, "voice-unavailable", "");
                 return;
             }
         } else {
             int r = tts.setLanguage(Locale.forLanguageTag(lang));
             if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
-                view.answerSpeak(count, false, "language-unavailable", "");
+                answer.accept(surface, count, false, "language-unavailable", "");
                 return;
             }
         }
         if (text.length() > TextToSpeech.getMaxSpeechInputLength()) {
-            view.answerSpeak(count, false, "text-too-long", "");
+            answer.accept(surface, count, false, "text-too-long", "");
             return;
         }
         tts.setSpeechRate(rate);
         tts.setPitch(pitch);
         String uid = "nsgo-" + (++sequence);
-        owner = view;
+        ownerKey = owner;
+        ownerSurface = surface;
         current = count;
+        ownerAnswer = answer;
         utterance = uid;
         if (tts.speak(text, TextToSpeech.QUEUE_FLUSH, new Bundle(), uid) != TextToSpeech.SUCCESS) {
             end(uid, false, "synthesis-failed");
@@ -142,11 +161,13 @@ final class Speaker {
     /** Ends utterance uid, if it is the one speaking, reporting how. */
     private static void end(String uid, boolean stopped, String error) {
         if (!uid.equals(utterance)) return;
-        NsgoView view = owner;
+        int surface = ownerSurface;
         long count = current;
-        owner = null;
+        Answer answer = ownerAnswer;
+        ownerKey = null;
+        ownerAnswer = null;
         utterance = null;
-        view.answerSpeak(count, stopped, error, "");
+        if (answer != null) answer.accept(surface, count, stopped, error, "");
     }
 
     private static final UtteranceProgressListener listener = new UtteranceProgressListener() {

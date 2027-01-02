@@ -50,7 +50,9 @@ type SwipeAction struct {
 	LabelFunc func() string
 	// Icon is an optional glyph shown above Label on the revealed button
 	// and before Label in the context menu.
-	Icon     func() *core.SVG
+	Icon func() *core.SVG
+	// Symbol is the SF Symbol a row of the system's list shows in Icon's place on iOS, such as "trash" (FormRow.SwipeTrailing under Adapt.System).
+	Symbol   string
 	Variant  SwipeActionVariant
 	Disabled bool
 	// KeepOpen leaves the row revealed after pressing this action.

@@ -55,7 +55,7 @@ func (r *rasterizer) stroke(sub subpath, hw float64, lineCap driver.LineCap, joi
 			r.circle(pts[0], hw)
 		case driver.CapSquare:
 			p := pts[0]
-			r.convex(point{p.x - hw, p.y - hw}, point{p.x + hw, p.y - hw},
+			r.convex4(point{p.x - hw, p.y - hw}, point{p.x + hw, p.y - hw},
 				point{p.x + hw, p.y + hw}, point{p.x - hw, p.y + hw})
 		}
 		return
@@ -67,7 +67,7 @@ func (r *rasterizer) stroke(sub subpath, hw float64, lineCap driver.LineCap, joi
 	for i := range segments {
 		a, b := pts[i], pts[(i+1)%n]
 		nrm := b.sub(a).unit().perp().mul(hw)
-		r.convex(a.add(nrm), b.add(nrm), b.sub(nrm), a.sub(nrm))
+		r.convex4(a.add(nrm), b.add(nrm), b.sub(nrm), a.sub(nrm))
 	}
 	first, last := 1, n-1
 	if closed {
@@ -105,7 +105,7 @@ func (r *rasterizer) join(p, d0, d1 point, hw float64, join driver.LineJoin) {
 	case driver.JoinMiter:
 		if cos > 0 && 1/cos <= miterLimit {
 			tip := n0.add(n1).unit().mul(hw / cos)
-			r.convex(p, p.add(n0), p.add(tip), p.add(n1))
+			r.convex4(p, p.add(n0), p.add(tip), p.add(n1))
 			return
 		}
 	case driver.JoinRound:
@@ -114,7 +114,7 @@ func (r *rasterizer) join(p, d0, d1 point, hw float64, join driver.LineJoin) {
 			return
 		}
 	}
-	r.convex(p, p.add(n0), p.add(n1))
+	r.convex3(p, p.add(n0), p.add(n1))
 }
 
 // lineCap adds the cap at p of a line ending in direction d.
@@ -122,7 +122,7 @@ func (r *rasterizer) lineCap(p, d point, hw float64, lineCap driver.LineCap) {
 	switch lineCap {
 	case driver.CapSquare:
 		n, e := d.perp().mul(hw), d.mul(hw)
-		r.convex(p.add(n), p.add(n).add(e), p.sub(n).add(e), p.sub(n))
+		r.convex4(p.add(n), p.add(n).add(e), p.sub(n).add(e), p.sub(n))
 	case driver.CapRound:
 		n := d.perp().mul(hw)
 		r.sector(p, n, d.mul(hw), hw)
@@ -145,23 +145,25 @@ func (r *rasterizer) sector(p, a, b point, radius float64) {
 	a0 := math.Atan2(a.y, a.x)
 	sweep := math.Atan2(a.cross(b), a.dot(b))
 	steps := min(int(math.Ceil(math.Abs(sweep)/arcStep(radius))), 256)
-	pts := make([]point, 0, steps+2)
+	pts := r.polyTmp[:0]
 	pts = append(pts, p, p.add(a))
 	for i := 1; i < steps; i++ {
 		s, c := math.Sincos(a0 + float64(sweep*float64(i)/float64(steps)))
 		pts = append(pts, point{p.x + float64(radius*c), p.y + float64(radius*s)})
 	}
 	pts = append(pts, p.add(b))
-	r.convex(pts...)
+	r.polyTmp = pts
+	r.convexSlice(pts)
 }
 
 // circle adds a disc around p.
 func (r *rasterizer) circle(p point, radius float64) {
 	steps := min(max(int(math.Ceil(2*math.Pi/arcStep(radius))), 8), 1024)
-	pts := make([]point, steps)
-	for i := range pts {
+	pts := r.polyTmp[:0]
+	for i := range steps {
 		s, c := math.Sincos(2 * math.Pi * float64(i) / float64(steps))
-		pts[i] = point{p.x + float64(radius*c), p.y + float64(radius*s)}
+		pts = append(pts, point{p.x + float64(radius*c), p.y + float64(radius*s)})
 	}
-	r.convex(pts...)
+	r.polyTmp = pts
+	r.convexSlice(pts)
 }

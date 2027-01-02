@@ -11,7 +11,7 @@ order: 55
 nsgo dev
 ```
 
-`dev` build và mở ứng dụng, rồi build lại và khởi động lại mỗi lần bạn lưu. Trong một phiên, cửa sổ giữ nguyên vị trí và ngăn xếp điều hướng giữ các trang; `core.DevKeep` giữ trạng thái khác qua các lần khởi động lại.
+`dev` build và mở ứng dụng, rồi build lại và khởi động lại mỗi lần bạn lưu. Trong một phiên, cửa sổ giữ nguyên kích thước, chế độ toàn màn hình và, trừ trên Wayland, vị trí, còn ngăn xếp điều hướng giữ các trang; `core.DevKeep` giữ trạng thái khác qua các lần khởi động lại.
 
 Chạy ở nơi khác bằng `-target`, và chọn thiết bị bằng `-device`:
 
@@ -103,7 +103,7 @@ Chọn dữ liệu mẫu, ngôn ngữ, sáng hoặc tối, kích thước và h�
 
 Build lỗi hoặc panic khi render hiện đè lên ứng dụng, kèm nút sao chép và build lại. Command+R (Control+R ở nơi khác) build lại bất cứ lúc nào. Đầu ra của `log.Print` hiện trong terminal.
 
-`nsgo check` kiểm tra ứng dụng; `-target all` kiểm tra mọi nền tảng từ một máy Mac.
+`nsgo check` kiểm tra ứng dụng, kiểm tra danh mục bản địa hóa, cảnh báo về các lớp Tailwind tĩnh không hợp lệ và cảnh báo khi mã gọi API NSGo không được bảo vệ vốn bị đánh dấu là không hỗ trợ hoặc chỉ hỗ trợ một phần trên nền tảng đích khai báo trong `nsgo.yaml` (hoặc truyền qua `-target`); hãy bảo vệ các cách dùng có chủ đích bằng build tag của Go, kiểm tra lúc chạy (như `cx.Env().HasWebView()`, `desktop.IsAvailable(cx)`, `cx.Env().OS()`, `runtime.GOOS` hoặc `core.Show`) hoặc chú thích `// nsgo:allow-capability`. Nhiều đường dẫn đặt trước các cờ (mỗi đường dẫn là một thư mục hoặc cây `dir/...`) sẽ được kiểm tra cùng nhau khi chung một module, và lần lượt trong trường hợp khác. `-target all` kiểm tra mọi nền tảng từ một máy Mac, còn `-format json` in mọi lỗi và cảnh báo thành một tài liệu JSON duy nhất ra stdout (`version`, `ok`, `root`, `errors`, `warnings`, `diagnostics`) trong khi giữ các dòng tiến trình ở stderr.
 
 ### Log của ứng dụng Apple đã đóng gói
 

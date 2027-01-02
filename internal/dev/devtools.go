@@ -17,6 +17,7 @@ import (
 	"github.com/nsgo-dev/nsgo/internal/devtools"
 	"github.com/nsgo-dev/nsgo/internal/driver"
 	"github.com/nsgo-dev/nsgo/internal/engine"
+	"github.com/nsgo-dev/nsgo/internal/logging"
 )
 
 // devDevtools is "1" in nsgo dev -devtools's builds, set with -ldflags -X.
@@ -242,9 +243,11 @@ func causalLimit(n int) int {
 
 // devOut sends the page and the automation messages: one goroutine posts what gathered while the last post was on its way, so the graph never waits for the network.
 type devOut struct {
-	server      string
-	mu          sync.Mutex
-	pending     bytes.Buffer
+	server  string
+	mu      sync.Mutex
+	pending bytes.Buffer
+	// answer is the automation's, the only one: the server asks again only after it.
+	answer      []byte
 	wake, hurry chan struct{}
 }
 
@@ -259,8 +262,12 @@ func (o *devOut) queue(m devMessage, now bool) {
 		return
 	}
 	o.mu.Lock()
-	o.pending.Write(data)
-	o.pending.WriteByte('\n')
+	if now {
+		o.answer = append(data, '\n')
+	} else {
+		o.pending.Write(data)
+		o.pending.WriteByte('\n')
+	}
 	o.mu.Unlock()
 	select {
 	case o.wake <- struct{}{}:
@@ -274,7 +281,9 @@ func (o *devOut) queue(m devMessage, now bool) {
 	}
 }
 
+// run posts until the process ends. What a post that failed carried is lost, but for the automation's answer, which goes again until the server takes it or asks for another: the tool waits for it.
 func (o *devOut) run() {
+	failing := false
 	for range o.wake {
 		// Commits come every frame: a quarter of a second's go in one post, unless an answer hurries it.
 		wait := time.NewTimer(250 * time.Millisecond)
@@ -283,15 +292,35 @@ func (o *devOut) run() {
 		case <-o.hurry:
 			wait.Stop()
 		}
-		o.mu.Lock()
-		body := bytes.Clone(o.pending.Bytes())
-		o.pending.Reset()
-		o.mu.Unlock()
-		if len(body) == 0 {
-			continue
-		}
-		if resp, err := devtools.Fetch("POST", o.server+"/_nsgo/devtools/out", "application/x-ndjson", bytes.NewReader(body)); err == nil {
-			resp.Body.Close()
+		for delay := 250 * time.Millisecond; ; delay = min(2*delay, 2*time.Second) {
+			o.mu.Lock()
+			answer := o.answer
+			body := slices.Concat(o.pending.Bytes(), answer)
+			o.answer = nil
+			o.pending.Reset()
+			o.mu.Unlock()
+			if len(body) == 0 {
+				break
+			}
+			resp, err := devtools.Fetch("POST", o.server+"/_nsgo/devtools/out", "application/x-ndjson", bytes.NewReader(body))
+			if err == nil {
+				resp.Body.Close()
+				failing = false
+				break
+			}
+			if answer == nil {
+				break
+			}
+			if !failing {
+				logging.Errorf("nsgo dev: sending the automation's answer failed, retrying: %v", err)
+			}
+			failing = true
+			o.mu.Lock()
+			if o.answer == nil {
+				o.answer = answer
+			}
+			o.mu.Unlock()
+			time.Sleep(delay)
 		}
 	}
 }

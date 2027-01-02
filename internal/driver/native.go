@@ -269,6 +269,34 @@ const SplitViewComponent = "nsgo/split-view"
 // emits "change" with the value the user chose.
 const SwitchComponent = "nsgo/switch"
 
+// ButtonComponent is the native component iOS registers for core.SystemButton: a UIButton. Its props are "title", "icon" (a MenuIcon), "variant" ("glass", "prominent" or "plain"), "tint" and, for a prominent one, "onTint" (Colors), "size" ("small" or "large"), "disabled", "busy", "popUp", "alignStart" and "fontScale", whose change has it measured again; ItemViewMenu gives it its menu. It emits "press".
+const ButtonComponent = "nsgo/button"
+
+// SegmentedComponent is the native component iOS registers for core.SystemSegmented: a UISegmentedControl. Its props are "items" ([]SegmentItem), "selectedIndex" (negative for none), "disabled" and "fontScale", as ButtonComponent's; it emits "change" with the index the user chose, an int.
+const SegmentedComponent = "nsgo/segmented"
+
+// SegmentItem is a choice of a SegmentedComponent: its Title, or without one its Icon.
+type SegmentItem struct {
+	Title    string
+	Icon     MenuIcon
+	Disabled bool
+}
+
+// ProgressComponent is the native component iOS registers for core.SystemProgress: a UIProgressView. Its props are "value", from 0 to 1, and "tint", a Color.
+const ProgressComponent = "nsgo/progress"
+
+// SpinnerComponent is the native component iOS registers for core.SystemSpinner: a UIActivityIndicatorView. Its props are "size" ("large", else the regular one) and "tint", a Color, the system's gray when 0.
+const SpinnerComponent = "nsgo/spinner"
+
+// IsSystemControl reports whether component is one of the platform's own controls the backends register for core's System elements, which say themselves whether they are disabled ("disabled") and take a press of their own.
+func IsSystemControl(component string) bool {
+	switch component {
+	case SwitchComponent, ButtonComponent, SegmentedComponent, ProgressComponent, SpinnerComponent:
+		return true
+	}
+	return false
+}
+
 // CameraPreviewComponent is the native component macOS registers for core.CameraPreview: an AVCaptureVideoPreviewLayer of a running AVCaptureSession, filling the view. Its props are "device", a CameraDevice's ID ("" for the system's default camera), "mirrored", a bool, and "resizeMode", "cover", "contain" or "stretch". It asks for the camera permission when it first shows and emits "error" with a CameraPreviewError when it shows nothing.
 const CameraPreviewComponent = "nsgo/camera-preview"
 

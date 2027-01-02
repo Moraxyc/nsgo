@@ -59,3 +59,58 @@ func TestViewFiltersDrawOnTheLayer(t *testing.T) {
 		t.Errorf("the box still spreads red past its edge once its blur is gone (red %d)", r)
 	}
 }
+
+// TestViewShowsOnceItsOpacityFilterIsGone checks the window's pixels: a box that an opacity filter hides shows with its style's own opacity once the filter is taken away, or gives way to one that leaves alpha alone.
+func TestViewShowsOnceItsOpacityFilterIsGone(t *testing.T) {
+	fade := core.Transition{Duration: 200 * time.Millisecond, Easing: core.EaseOut}
+	boxes := []struct {
+		id     string
+		style  core.Style
+		after  []core.Filter
+		lo, hi uint32
+	}{
+		{id: "removed", lo: 240, hi: 255},
+		{id: "removed-fading", style: core.Style{Transition: fade}, lo: 240, hi: 255},
+		{id: "half", style: core.Style{Opacity: core.Alpha(0.5)}, lo: 110, hi: 145},
+		{id: "replaced", after: []core.Filter{core.Blur(2)}, lo: 240, hi: 255},
+	}
+	var setHidden func(bool)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		hidden := core.NewSignal(cx, true)
+		setHidden = hidden.Set
+		var kids []core.Node
+		for _, b := range boxes {
+			kids = append(kids, core.View{TestID: b.id, StyleFunc: func() core.Style {
+				st := core.Style{Width: core.Pt(60), Height: core.Pt(60), Background: core.RGB(0xffffff), Filters: b.after}
+				if hidden.Get() {
+					st.Filters = []core.Filter{core.Fade(0)}
+				}
+				return st.Merge(b.style)
+			}})
+		}
+		return core.View{TestID: "root", Style: core.Style{FlexGrow: 1, Background: core.RGB(0x000000), Gap: 30, Padding: core.All(80)}, Children: kids}
+	})
+	app.WaitFor("id:replaced", 5*time.Second)
+	center := func(id string) uint32 {
+		img, frame := app.Capture(), app.Find("id:"+id).WindowFrame()
+		scale := float64(img.Bounds().Dx()) / float64(app.Find("id:root").WindowFrame().Size.Width)
+		r, _, _, _ := img.At(img.Bounds().Min.X+int(float64(frame.Origin.X+30)*scale), img.Bounds().Min.Y+int(float64(frame.Origin.Y+30)*scale)).RGBA()
+		return r >> 8
+	}
+	for _, round := range []string{"first", "second"} {
+		app.Post(func() { setHidden(true) })
+		app.Advance(time.Second)
+		for _, b := range boxes {
+			if got := center(b.id); got > 8 {
+				t.Errorf("%s time, %s: the hidden box draws %d, want nothing", round, b.id, got)
+			}
+		}
+		app.Post(func() { setHidden(false) })
+		app.Advance(time.Second)
+		for _, b := range boxes {
+			if got := center(b.id); got < b.lo || got > b.hi {
+				t.Errorf("%s time, %s: the box draws %d once its opacity filter is gone, want %d to %d", round, b.id, got, b.lo, b.hi)
+			}
+		}
+	}
+}

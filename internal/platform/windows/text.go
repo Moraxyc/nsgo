@@ -417,7 +417,10 @@ func cachedTextFormat(key formatKey, axes map[string]float32) *comObject {
 		align = dwAlignJustified
 	}
 	format.call(formatSetTextAlignment, align)
-	if key.rtl {
+	if key.vertical {
+		format.call(formatSetReadingDirection, dwReadingTopToBottom)
+		format.call(formatSetFlowDirection, dwFlowRightToLeft)
+	} else if key.rtl {
 		// Leading and trailing alignments follow it.
 		format.call(formatSetReadingDirection, dwReadingRTL)
 	}
@@ -495,6 +498,8 @@ type inlineObject struct {
 	vtbl    *[7]uintptr
 	refs    int32
 	metrics inlineMetrics
+	// ends has the line end after it.
+	ends bool
 }
 
 var (
@@ -564,6 +569,9 @@ func inlineGetOverhang(o *inlineObject, out *overhangMetrics) uintptr {
 
 func inlineGetBreakConditions(o *inlineObject, before, after *uint32) uintptr {
 	*before, *after = 0, 0 // DWRITE_BREAK_CONDITION_NEUTRAL
+	if o.ends {
+		*before, *after = 2, 3 // DWRITE_BREAK_CONDITION_MAY_NOT_BREAK, DWRITE_BREAK_CONDITION_MUST_BREAK
+	}
 	return sOK
 }
 
@@ -609,6 +617,15 @@ type preparedText struct {
 	inlines        []*inlineObject
 	plain          string
 	emojiOnly      bool
+	// text, advances, tab and forced are breakLines's; breakable are the
+	// units encodeBreakable and openTabs added, and breakableWidths their own
+	// widths.
+	breakable       []uint32
+	breakableWidths []float32
+	text            string
+	advances        []driver.Points
+	tab             driver.Points
+	forced          []forcedBreak
 }
 
 // WordRange implements driver.WordBreaker with icu.dll.
@@ -623,15 +640,17 @@ func (*window) NextWord(text string, offset int, dir int) int {
 
 // Prepare implements core.TextEngine on the engine goroutine.
 func (w *window) Prepare(t *driver.AttributedText) driver.PreparedText {
-	if gp := w.prepareGrown(t); gp != nil {
-		return gp
+	if !t.Style.WritingMode.IsVertical() {
+		if gp := w.prepareGrown(t); gp != nil {
+			return gp
+		}
 	}
 	return w.prepareAlone(t)
 }
 
 func (w *window) prepareAlone(t *driver.AttributedText) *preparedText {
-	pt := &preparedText{w: w, style: t.Style, maxLines: t.MaxLines, ellipsize: t.Ellipsize, shadow: t.Shadow, hasHidden: t.HasHidden()}
-	if len(t.Spans) == 0 && len(t.Attachments) == 0 && !pt.hasHidden && pt.shadow.Color == 0 && driver.IsEmojiOnly(t.Text) {
+	pt := &preparedText{w: w, style: t.Style, text: t.Text, maxLines: t.MaxLines, ellipsize: t.Ellipsize, shadow: t.Shadow, hasHidden: t.HasHidden()}
+	if !t.Style.WritingMode.IsVertical() && len(t.Spans) == 0 && len(t.Attachments) == 0 && !pt.hasHidden && pt.shadow.Color == 0 && driver.IsEmojiOnly(t.Text) {
 		pt.plain = t.Text
 		pt.emojiOnly = true
 	}
@@ -657,7 +676,7 @@ func (w *window) prepareAlone(t *driver.AttributedText) *preparedText {
 	addRaw := func(start, end int, style driver.TextStyle, bg driver.TextBackground, hidden bool) {
 		if end > start {
 			rawRuns = append(rawRuns, rawRun{start, end, style, bg, hidden})
-			if driver.KeepAllWords(style.Font.Language) {
+			if t.Style.LineBreak == 0 && driver.KeepAllWords(style.Font.Language) {
 				for _, r := range driver.KeepAllWordRanges(t.Text[start:end]) {
 					keepAllRanges = append(keepAllRanges, [2]int{start + r[0], start + r[1]})
 				}
@@ -673,6 +692,14 @@ func (w *window) prepareAlone(t *driver.AttributedText) *preparedText {
 	addRaw(at, len(t.Text), t.Style, driver.TextBackground{}, false)
 	pt.units, pt.offsets, pt.origUTF16 = encodeKeepAllText(t.Text, keepAllRanges)
 	pt.keepAll = len(keepAllRanges) > 0
+	if t.Style.LineBreak != 0 && t.MaxLines != 1 {
+		if at := gluedStarts(t.Text); at != nil {
+			pt.units, pt.offsets, pt.origUTF16, pt.breakable = encodeBreakable(t.Text, at)
+		}
+	}
+	if t.Style.Indent > 0 {
+		pt.units, pt.offsets, pt.origUTF16, pt.breakable = openTabs(pt.units, pt.offsets, pt.origUTF16, pt.breakable)
+	}
 	// unit returns the UTF-16 offset of byte offset b.
 	unit := func(b int) uint32 {
 		lo, hi := 0, len(pt.offsets)-1
@@ -738,6 +765,8 @@ func (pt *preparedText) build() *comObject {
 	if pt.maxLines == 1 {
 		// A text limited to one line does not wrap: it is truncated.
 		wrap = dwNoWrap
+	} else if pt.breaksLines() {
+		wrap = dwCharacterWrap
 	} else if pt.keepAll {
 		// Keep Korean words whole between spaces while breaking a single word that overflows the line.
 		wrap = dwEmergencyBreak
@@ -752,7 +781,8 @@ func (pt *preparedText) build() *comObject {
 		axes:     baseAxesKey,
 		size:     max(float32(base.Size), 0.1),
 		align:    pt.style.Align,
-		rtl:      pt.style.RTL,
+		rtl:      pt.style.RTL && !pt.style.WritingMode.IsVertical(),
+		vertical: pt.style.WritingMode.IsVertical(),
 		wrap:     wrap,
 		step:     pt.step,
 		baseline: pt.baseline,
@@ -773,7 +803,7 @@ func (pt *preparedText) build() *comObject {
 		return nil
 	}
 	if slices.Contains(pt.units, '\t') {
-		setTabStops(layout, format, float32(pt.style.LetterSpacing))
+		pt.tab = driver.Points(setTabStops(layout, format, float32(pt.style.LetterSpacing)))
 	}
 	var spacing, layout4 *comObject
 	baseSize := max(float32(base.Size), 0.1)
@@ -826,13 +856,17 @@ func (pt *preparedText) build() *comObject {
 	}
 	// DirectWrite has no first-line indent: the first character of each
 	// paragraph takes it as leading spacing, which DirectWrite breaks,
-	// aligns and hit-tests with, so no offset moves.
+	// aligns and hit-tests with, so no offset moves. A tab takes none, so
+	// openTabs put a character before it, which collapseBreakable indents.
 	if indent := float32(pt.style.Indent); indent > 0 {
 		if spacing == nil {
 			spacing = layout.query(&iidDWriteTextLayout1)
 		}
 		if spacing != nil {
 			for _, at := range paragraphStarts(pt.units) {
+				if _, added := slices.BinarySearch(pt.breakable, at); added {
+					continue
+				}
 				n := uint32(1)
 				if utf16.IsSurrogate(rune(pt.units[at])) && int(at)+1 < len(pt.units) {
 					n = 2
@@ -847,42 +881,28 @@ func (pt *preparedText) build() *comObject {
 	for i, a := range pt.attachments {
 		layout.callRange(layoutSetInlineObject, 0, a.pos, 1, pt.inlines[i].ptr())
 	}
+	pt.collapseBreakable(layout)
 	return layout
 }
 
-// setTabStops puts layout's tab stops every eight spaces of format's font, letter spacing included, as CSS does: DirectWrite's default is four ems.
-func setTabStops(layout, format *comObject, letterSpacing float32) {
+// setTabStops puts layout's tab stops every eight spaces of format's font, letter spacing included, as CSS does: DirectWrite's default is four ems. It returns how far apart they are, 0 for the default.
+func setTabStops(layout, format *comObject, letterSpacing float32) float32 {
 	const n = 8
 	spaces := [n]uint16{' ', ' ', ' ', ' ', ' ', ' ', ' ', ' '}
 	var measured *comObject
 	if failed(dwriteFactory().callF(dwCreateTextLayout, 0b11000, uintptr(unsafe.Pointer(&spaces[0])), n,
 		format.ptr(), f32(unbounded), f32(unboundedHeight), uintptr(unsafe.Pointer(&measured)))) {
-		return
+		return 0
 	}
 	var m textMetrics
 	measured.call(layoutGetMetrics, uintptr(unsafe.Pointer(&m)))
 	measured.release()
-	if stop := m.widthWithTrailing + n*letterSpacing; stop > 0 {
-		layout.callF(formatSetIncrementalTabStop, 1, f32(stop))
+	stop := m.widthWithTrailing + n*letterSpacing
+	if stop <= 0 {
+		return 0
 	}
-}
-
-// paragraphStarts returns the first unit of each paragraph of units
-// that holds a character: the text's start and each unit after a line
-// break.
-func paragraphStarts(units []uint16) []uint32 {
-	var out []uint32
-	start := true
-	for i, u := range units {
-		switch {
-		case u == '\n' || u == '\r' || u == 0x2029:
-			start = true
-		case start:
-			out = append(out, uint32(i))
-			start = false
-		}
-	}
-	return out
+	layout.callF(formatSetIncrementalTabStop, 1, f32(stop))
+	return stop
 }
 
 // lineMetricsOf returns layout's lines.
@@ -994,7 +1014,84 @@ func spanEdges(layout *comObject, start, end uint32) (left, right float32) {
 	return min(a, b), max(a, b)
 }
 
+// verticalSpanEdges returns where units from start to end begin and end along
+// a vertical column (top to bottom).
+func verticalSpanEdges(layout *comObject, start, end uint32) (top, bottom float32) {
+	if end <= start {
+		return 0, 0
+	}
+	edge := func(pos uint32, trailing uintptr) float32 {
+		var x, y float32
+		var m hitTestMetrics
+		layout.call(layoutHitTestTextPosition, uintptr(pos), trailing, uintptr(unsafe.Pointer(&x)), uintptr(unsafe.Pointer(&y)),
+			uintptr(unsafe.Pointer(&m)))
+		return y
+	}
+	a, b := edge(start, 0), edge(end-1, 1)
+	return min(a, b), max(a, b)
+}
+
+func (pt *preparedText) measureVertical(maxHeight driver.Points) driver.Size {
+	if pt.layout == nil {
+		pt.layout = pt.build()
+		if pt.layout == nil {
+			return driver.Size{}
+		}
+	}
+	limit := float32(unbounded)
+	if !maxHeight.IsAuto() {
+		limit = max(float32(maxHeight), 0)
+	}
+	pt.layout.callF(layoutSetMaxWidth, 1, f32(unbounded))
+	pt.layout.callF(layoutSetMaxHeight, 1, f32(limit))
+	raw := lineMetricsOf(pt.layout)
+	boxes := pt.stack(raw)
+	shown := pt.shown(len(boxes))
+	var width, height float32
+	for _, b := range boxes[:shown] {
+		width += b.height
+	}
+	if shown < len(boxes) {
+		var preHeight, dwWidth float32
+		for _, b := range boxes[:shown] {
+			t0, t1 := verticalSpanEdges(pt.layout, b.start, pt.shownEnd(b))
+			preHeight = max(preHeight, t1-t0)
+			dwWidth += b.dwHeight
+		}
+		var trimmedHeight float32
+		var trimmedLines uint32
+		if pt.ellipsize != driver.EllipsizeClip {
+			pt.layout.callF(layoutSetMaxWidth, 1, f32(dwWidth+0.01))
+			var m textMetrics
+			pt.layout.call(layoutGetMetrics, uintptr(unsafe.Pointer(&m)))
+			pt.layout.callF(layoutSetMaxWidth, 1, f32(unbounded))
+			trimmedHeight, trimmedLines = m.height, m.lineCount
+		}
+		softWrap := shown > 0 && boxes[shown-1].newline == 0
+		height = limitedMeasureWidth(limitedMeasureInput{
+			preWidth:     preHeight,
+			trimmedWidth: trimmedHeight,
+			trimmedLines: int(trimmedLines),
+			shown:        shown,
+			limit:        limit,
+			bounded:      limit < unbounded,
+			softWrap:     softWrap,
+			ellipsize:    pt.ellipsize,
+			useCut:       pt.cut != nil,
+		})
+	} else {
+		var m textMetrics
+		pt.layout.call(layoutGetMetrics, uintptr(unsafe.Pointer(&m)))
+		firstTrimmed := len(raw) > 0 && raw[0].trimmed != 0
+		height = singlePassMeasureWidth(m.height, limit, limit < unbounded, pt.cut != nil, firstTrimmed)
+	}
+	return driver.Size{Width: driver.Points(width), Height: driver.Points(height)}
+}
+
 func (pt *preparedText) Measure(maxWidth driver.Points) driver.Size {
+	if pt.style.WritingMode.IsVertical() {
+		return pt.measureVertical(maxWidth)
+	}
 	if pt.layout == nil {
 		pt.layout = pt.build()
 		if pt.layout == nil {
@@ -1006,7 +1103,7 @@ func (pt *preparedText) Measure(maxWidth driver.Points) driver.Size {
 		limit = max(float32(maxWidth), 0)
 	}
 	pt.layout.callF(layoutSetMaxHeight, 1, f32(unboundedHeight))
-	pt.layout.callF(layoutSetMaxWidth, 1, f32(limit))
+	pt.setMaxWidth(pt.layout, limit)
 	raw := lineMetricsOf(pt.layout)
 	boxes := pt.stack(raw)
 	shown := pt.shown(len(boxes))
@@ -1017,7 +1114,7 @@ func (pt *preparedText) Measure(maxWidth driver.Points) driver.Size {
 	if shown < len(boxes) {
 		var preWidth, dwHeight float32
 		for _, b := range boxes[:shown] {
-			l, r := spanEdges(pt.layout, b.start, b.end-b.newline)
+			l, r := spanEdges(pt.layout, b.start, pt.shownEnd(b))
 			preWidth = max(preWidth, r-l)
 			dwHeight += b.dwHeight
 		}
@@ -1030,7 +1127,7 @@ func (pt *preparedText) Measure(maxWidth driver.Points) driver.Size {
 			var m textMetrics
 			pt.layout.call(layoutGetMetrics, uintptr(unsafe.Pointer(&m)))
 			pt.layout.callF(layoutSetMaxHeight, 1, f32(unboundedHeight))
-			trimmedWidth, trimmedLines = m.widthWithTrailing, m.lineCount
+			trimmedWidth, trimmedLines = pt.layoutWidth(m), m.lineCount
 		}
 		softWrap := shown > 0 && boxes[shown-1].newline == 0
 		width = limitedMeasureWidth(limitedMeasureInput{
@@ -1048,7 +1145,7 @@ func (pt *preparedText) Measure(maxWidth driver.Points) driver.Size {
 		var m textMetrics
 		pt.layout.call(layoutGetMetrics, uintptr(unsafe.Pointer(&m)))
 		firstTrimmed := len(raw) > 0 && raw[0].trimmed != 0
-		width = singlePassMeasureWidth(m.widthWithTrailing, limit, limit < unbounded, pt.cut != nil, firstTrimmed)
+		width = singlePassMeasureWidth(pt.layoutWidth(m), limit, limit < unbounded, pt.cut != nil, firstTrimmed)
 	}
 	return driver.Size{Width: driver.Points(width), Height: driver.Points(height)}
 }
@@ -1069,6 +1166,14 @@ func (pt *preparedText) byteLen() int {
 	return pt.offsets[len(pt.offsets)-1]
 }
 
+// utf16Len is the text's length in UTF-16 units, without what its layout adds.
+func (pt *preparedText) utf16Len() int {
+	if n := len(pt.origUTF16); n > 0 {
+		return pt.origUTF16[n-1]
+	}
+	return len(pt.units)
+}
+
 // measurePiece measures a finished paragraph piece (whose text ends with a
 // paragraph break), dropping DirectWrite's empty trailing line after the break.
 func (pt *preparedText) measurePiece(maxWidth driver.Points) (grownPieceMeasure, bool) {
@@ -1083,7 +1188,7 @@ func (pt *preparedText) measurePiece(maxWidth driver.Points) (grownPieceMeasure,
 		limit = max(float32(maxWidth), 0)
 	}
 	pt.layout.callF(layoutSetMaxHeight, 1, f32(unboundedHeight))
-	pt.layout.callF(layoutSetMaxWidth, 1, f32(limit))
+	pt.setMaxWidth(pt.layout, limit)
 	raw := lineMetricsOf(pt.layout)
 	boxes := pt.stack(raw)
 	if len(boxes) > 1 && boxes[len(boxes)-1].start == boxes[len(boxes)-1].end {
@@ -1096,7 +1201,7 @@ func (pt *preparedText) measurePiece(maxWidth driver.Points) (grownPieceMeasure,
 	var m textMetrics
 	pt.layout.call(layoutGetMetrics, uintptr(unsafe.Pointer(&m)))
 	firstTrimmed := len(raw) > 0 && raw[0].trimmed != 0
-	width := singlePassMeasureWidth(m.widthWithTrailing, limit, limit < unbounded, false, firstTrimmed)
+	width := singlePassMeasureWidth(pt.layoutWidth(m), limit, limit < unbounded, false, firstTrimmed)
 	return grownPieceMeasure{height: height, left: 0, right: width}, true
 }
 
@@ -1118,12 +1223,21 @@ func (pt *preparedText) layoutPiece(width driver.Points) (*textLayout, float32, 
 // Layout lays the text out at size in a layout of its own, which the
 // main thread draws and releases.
 func (pt *preparedText) Layout(size driver.Size) driver.TextLayout {
+	vertical := pt.style.WritingMode.IsVertical()
+	inlineLimit := size.Width
+	if vertical {
+		inlineLimit = size.Height
+	}
 	// The most characters that fit around the ellipsis, as a text of
 	// their own.
 	fits := func(c *driver.AttributedText) bool {
 		p := pt.w.prepareAlone(c)
 		defer p.Release()
-		return p.Measure(driver.Auto).Width <= size.Width+0.01
+		s := p.Measure(driver.Auto)
+		if vertical {
+			return s.Height <= inlineLimit+0.01
+		}
+		return s.Width <= inlineLimit+0.01
 	}
 	var cut driver.AttributedText
 	switch {
@@ -1140,8 +1254,15 @@ func (pt *preparedText) Layout(size driver.Size) driver.TextLayout {
 		if len(lines) > pt.cut.MaxLines {
 			cut = pt.cut.CutRest(lines[pt.cut.MaxLines-1].Start, fits)
 		}
-	case pt.Measure(driver.Auto).Width > size.Width:
-		cut = pt.cut.CutToFit(fits)
+	default:
+		autoSize := pt.Measure(driver.Auto)
+		exceeds := autoSize.Width > size.Width
+		if vertical {
+			exceeds = autoSize.Height > size.Height
+		}
+		if exceeds {
+			cut = pt.cut.CutToFit(fits)
+		}
 	}
 	if cut.Text != "" {
 		p := pt.w.prepareAlone(&cut)
@@ -1163,22 +1284,62 @@ func (pt *preparedText) Layout(size driver.Size) driver.TextLayout {
 }
 
 func (pt *preparedText) layoutFinal(size driver.Size, trimTrailingEmpty bool) *textLayout {
+	vertical := pt.style.WritingMode.IsVertical()
 	l := &textLayout{w: pt.w, color: pt.style.Color, offsets: pt.offsets, origUTF16: pt.origUTF16, attachments: make([]attachmentBox, len(pt.attachments)),
-		shadow: pt.shadow, hasHidden: pt.hasHidden, runs: pt.runs, style: pt.style}
+		shadow: pt.shadow, hasHidden: pt.hasHidden, runs: pt.runs, style: pt.style, vertical: vertical,
+		boxWidth: float32(size.Width), boxHeight: float32(size.Height)}
 	layout := pt.layout
 	if layout != nil {
 		pt.layout = nil
 		layout.callF(layoutSetMaxHeight, 1, f32(unboundedHeight))
 	} else {
-		layout = pt.build()
+		layout, pt.forced = pt.build(), nil
 	}
 	if layout == nil {
 		return l
 	}
 	l.layout = layout
 	l.carets.Set(l.caretLines)
+	if vertical {
+		layout.callF(layoutSetMaxWidth, 1, f32(max(float32(size.Width), 0)+0.01))
+		layout.callF(layoutSetMaxHeight, 1, f32(max(float32(size.Height), 0)+0.01))
+		boxes := pt.stack(lineMetricsOf(layout))
+		shown := pt.shown(len(boxes))
+		if shown < len(boxes) {
+			var w float32
+			for _, b := range boxes[:shown] {
+				w += b.dwHeight
+			}
+			layout.callF(layoutSetMaxWidth, 1, f32(w+0.01))
+			if float32(size.Width) > w {
+				l.drawXOffset = float32(size.Width) - w
+			}
+		}
+		l.lines = boxes[:shown]
+		if pt.maxLines > 0 && pt.ellipsize == driver.EllipsizeClip && len(l.lines) > 0 {
+			last := l.lines[len(l.lines)-1]
+			l.clip = rectF{max(float32(size.Width)-(last.top+last.height), 0), 0, float32(size.Width), float32(size.Height)}
+		}
+		if len(l.lines) > 0 {
+			l.groups = []lineGroup{{from: 0, to: len(l.lines), shift: 0}}
+		}
+		for _, r := range pt.runs {
+			if r.hidden {
+				l.hidden = append(l.hidden, textRange{r.start, r.end - r.start})
+				continue
+			}
+			if r.style.BaselineShift != 0 || visible(r.style.Color) && r.style.Color != l.color {
+				l.colors = append(l.colors, colorRange{r.start, r.end - r.start, r.style.Color, float32(r.style.BaselineShift)})
+			}
+		}
+		for _, h := range l.hidden {
+			layout.callRange(layoutSetDrawingEffect, 0, h.start, h.length, hiddenEffectObj.ptr())
+		}
+		return l
+	}
 	// A little over the width, so that rounding does not wrap what fit.
-	layout.callF(layoutSetMaxWidth, 1, f32(max(float32(size.Width), 0)+0.01))
+	pt.setMaxWidth(layout, max(float32(size.Width), 0)+0.01)
+	l.forced, pt.forced = pt.forced, nil
 	boxes := pt.stack(lineMetricsOf(layout))
 	shown := pt.shown(len(boxes))
 	if shown < len(boxes) {
@@ -1274,7 +1435,7 @@ func (pt *preparedText) layoutFinal(size driver.Size, trimTrailingEmpty bool) *t
 			if deco == 0 {
 				continue
 			}
-			from, to := max(r.start, b.start), min(r.end, b.end-b.newline)
+			from, to := max(r.start, b.start), min(r.end, l.shownEnd(b))
 			x0, x1 := spanEdges(layout, from, to)
 			x0, x1 = l.unindentRange(i, from, x0, x1)
 			if x1 <= x0 {
@@ -1462,6 +1623,8 @@ type textLayout struct {
 	// runs and style are the text's, for the fonts of its lines.
 	runs  []textRun
 	style driver.TextStyle
+	// forced are the breaks breakLines forced.
+	forced []forcedBreak
 	// clip, when not empty, cuts the lines a clipped text shows.
 	clip rectF
 	// shadow is drawn behind the glyphs: their outline recorded, then
@@ -1483,6 +1646,12 @@ type textLayout struct {
 	// lineLeft is the leftmost glyph x for single-line layouts, used to snap
 	// horizontal line origins to whole device pixels under grayscale rendering.
 	lineLeft float32
+	// vertical text metadata: physical box size and right-flush draw X offset
+	// when MaxLines trims maxWidth below boxWidth.
+	vertical    bool
+	boxWidth    float32
+	boxHeight   float32
+	drawXOffset float32
 }
 
 // HitTest implements driver.TextHitTester.
@@ -1529,6 +1698,7 @@ func (l *textLayout) caretLines() driver.CaretLayout {
 				uintptr(unsafe.Pointer(&m)))
 			end := max(m.position+m.length, pos+1)
 			if cs, ce := l.orig(pos), l.orig(end); ce > cs {
+				m.left, m.width = l.unforce(m)
 				cl.Clusters = append(cl.Clusters, driver.CaretCluster{Start: cs, End: ce,
 					Left: driver.Points(m.left), Right: driver.Points(m.left + m.width), RTL: m.bidiLevel&1 != 0})
 			}
@@ -1567,17 +1737,26 @@ func (l *textLayout) unindentRange(i int, start uint32, left, right float32) (fl
 // unindent takes the indent a paragraph's first line opens with, which
 // DirectWrite counts in its first character's box as leading spacing,
 // out of that character and the line, so its caret and selection start
-// past the indent.
+// past the indent. A tab's box starts past it already (openTabs).
 func unindent(cl *driver.CaretLine, indent driver.Points) {
 	for j := range cl.Clusters {
 		c := &cl.Clusters[j]
-		if c.Start != cl.Start || c.Right-c.Left <= indent {
+		if c.Start != cl.Start {
 			continue
 		}
+		before := c.Left - cl.Box.Origin.X
 		if c.RTL {
-			c.Right -= indent
-		} else {
-			c.Left += indent
+			before = cl.Box.Origin.X + cl.Box.Size.Width - c.Right
+		}
+		if before < indent-0.01 {
+			if c.Right-c.Left <= indent {
+				continue
+			}
+			if c.RTL {
+				c.Right -= indent
+			} else {
+				c.Left += indent
+			}
 		}
 		if cl.Box.Size.Width > indent {
 			cl.Box.Size.Width -= indent
@@ -1672,12 +1851,17 @@ func (l *textLayout) inkBounds(box driver.Bounds) rectF {
 		r = union(r, rectF{x + bg.r.left, y + bg.r.top, x + bg.r.right, y + bg.r.bottom})
 	}
 	drawn := noArea
+	textRight := x + float32(box.Size.Width)
 	textBottom := y + float32(box.Size.Height)
 	if len(l.lines) > 0 {
 		last := l.lines[len(l.lines)-1]
-		textBottom = max(textBottom, y+last.top+last.height)
+		if l.vertical {
+			textRight = max(textRight, x+last.top+last.height)
+		} else {
+			textBottom = max(textBottom, y+last.top+last.height)
+		}
 	}
-	textBox := rectF{x, y, x + float32(box.Size.Width), textBottom}
+	textBox := rectF{x, y, textRight, textBottom}
 	if !textBox.empty() {
 		drawn = union(drawn, textBox)
 	}
@@ -1751,12 +1935,13 @@ func (l *textLayout) draw(p *painter, x, y float32) {
 	if l.shadow.Color != 0 {
 		l.drawShadow(p, x, y)
 	}
+	drawX := x + l.drawXOffset
 	// Under axis-aligned transforms, snap the layout's horizontal line origin
 	// and vertical baseline onto whole device pixels by adjusting the world
 	// transform directly so fractional layout offsets and non-power-of-two DPIs
 	// (such as 1.5x) do not introduce float32 cancellation jitter or split
 	// 1 px stems across two gray columns.
-	lineLeft := x + l.lineLeft
+	lineLeft := drawX + l.lineLeft
 	saved := p.m
 	for _, g := range l.groups {
 		clip := len(l.groups) > 1
@@ -1765,7 +1950,7 @@ func (l *textLayout) draw(p *painter, x, y float32) {
 			p.pushClipRect(rectF{-unbounded, y + first.top, unbounded, y + last.top + last.height})
 		}
 		refY := y + g.shift
-		if g.from < len(l.lines) {
+		if !l.vertical && g.from < len(l.lines) {
 			refY = y + l.lines[g.from].baseline
 		}
 		snappedM, snapped := p.snapTextMatrix(lineLeft, refY)
@@ -1774,12 +1959,12 @@ func (l *textLayout) draw(p *painter, x, y float32) {
 		}
 		if l.hasHidden || len(l.shifts) != 0 {
 			ctx := textDrawContext{shifts: l.shifts, dc: p.dc, defaultBrush: p.solid(l.color), scale: float32(p.scale), colorFont: true}
-			l.layout.callF(layoutDraw, 0b1100, uintptr(unsafe.Pointer(&ctx)), textRendererObj.ptr(), f32(x), f32(y+g.shift))
+			l.layout.callF(layoutDraw, 0b1100, uintptr(unsafe.Pointer(&ctx)), textRendererObj.ptr(), f32(drawX), f32(y+g.shift))
 			runtime.KeepAlive(&ctx)
-		} else if len(l.groups) == 1 && l.drawEmojiAtlas(p, x, y+g.shift) {
+		} else if !l.vertical && len(l.groups) == 1 && l.drawEmojiAtlas(p, drawX, y+g.shift) {
 			// Drawn from the GPU color emoji atlas (or fast COLRv0 while deferred).
 		} else {
-			p.dc.callPoint(rtDrawTextLayout, x, y+g.shift, l.layout.ptr(), p.solid(l.color).ptr(), d2dDrawTextEnableColorFont)
+			p.dc.callPoint(rtDrawTextLayout, drawX, y+g.shift, l.layout.ptr(), p.solid(l.color).ptr(), d2dDrawTextEnableColorFont)
 		}
 		if snapped {
 			p.setTransform(saved)
@@ -1908,12 +2093,27 @@ func (l *textLayout) TextLines() []driver.TextLine {
 	out := make([]driver.TextLine, 0, len(l.lines))
 	end := len(l.offsets) - 1
 	for i, b := range l.lines {
+		m, size := l.fonts(b.start)
+		if l.vertical {
+			top, bottom := float32(0), float32(0)
+			if l.layout != nil {
+				top, bottom = verticalSpanEdges(l.layout, b.start, b.end-b.trailing-b.newline)
+			}
+			colLeft := l.boxWidth - (b.top + b.height)
+			out = append(out, driver.TextLine{
+				Start: l.offsets[min(int(b.start), end)], End: l.offsets[min(int(b.end), end)],
+				Bounds: driver.Bounds{Origin: driver.Point{X: driver.Points(colLeft), Y: driver.Points(top)},
+					Size: driver.Size{Width: driver.Points(b.height), Height: driver.Points(bottom - top)}},
+				Ascender: driver.Points(b.baseline - b.top), Descender: driver.Points(b.top + b.height - b.baseline),
+				CapHeight: driver.Points(m.capHeight * size), XHeight: driver.Points(m.xHeight * size),
+			})
+			continue
+		}
 		left, right := float32(0), float32(0)
 		if l.layout != nil {
 			left, right = spanEdges(l.layout, b.start, b.end-b.trailing-b.newline)
 			left, right = l.unindentRange(i, b.start, left, right)
 		}
-		m, size := l.fonts(b.start)
 		out = append(out, driver.TextLine{
 			Start: l.offsets[min(int(b.start), end)], End: l.offsets[min(int(b.end), end)],
 			Bounds: driver.Bounds{Origin: driver.Point{X: driver.Points(left), Y: driver.Points(b.top)},
@@ -1933,6 +2133,16 @@ func (l *textLayout) indexAt(x, y float32) int {
 	if l.layout == nil {
 		return -1
 	}
+	if l.vertical {
+		var trailing, inside int32
+		var m hitTestMetrics
+		l.layout.callF(layoutHitTestPoint, 0b11, f32(x-l.drawXOffset), f32(y), uintptr(unsafe.Pointer(&trailing)),
+			uintptr(unsafe.Pointer(&inside)), uintptr(unsafe.Pointer(&m)))
+		if inside == 0 || int(m.position) >= len(l.offsets) {
+			return -1
+		}
+		return l.offsets[m.position]
+	}
 	for i, b := range l.lines {
 		if y < b.top || y >= b.top+b.height {
 			continue
@@ -1942,6 +2152,9 @@ func (l *textLayout) indexAt(x, y float32) int {
 		l.layout.callF(layoutHitTestPoint, 0b11, f32(x), f32(y-b.shift), uintptr(unsafe.Pointer(&trailing)),
 			uintptr(unsafe.Pointer(&inside)), uintptr(unsafe.Pointer(&m)))
 		if inside == 0 || int(m.position) >= len(l.offsets) {
+			return -1
+		}
+		if left, width := l.unforce(m); x < left || x > left+width {
 			return -1
 		}
 		// The indent in a paragraph's first character's box is blank.

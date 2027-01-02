@@ -22,6 +22,7 @@ const (
 const (
 	tdUndo          = 22 // ITextDocument::Undo
 	tdRange         = 24 // ITextDocument::Range
+	trSetText       = 8  // ITextRange::SetText
 	trGetFont       = 18 // ITextRange::GetFont
 	tfSetLanguageID = 35 // ITextFont::SetLanguageID
 
@@ -199,34 +200,39 @@ const (
 	emGetPasswordChar uint32 = 0x00D2
 
 	// RichEdit WM_USER+ messages (Richedit.h).
-	emPosFromChar     uint32 = wmUser + 38
-	emCharFromPos     uint32 = wmUser + 39
-	emScrollCaret     uint32 = wmUser + 49
-	emExGetSel        uint32 = wmUser + 52
-	emExLineFromChar  uint32 = wmUser + 54
-	emExLimitText     uint32 = wmUser + 53
-	emExSetSel        uint32 = wmUser + 55
-	emGetCharFormat   uint32 = wmUser + 58
-	emGetEventMask    uint32 = wmUser + 59
-	emGetParaFormat   uint32 = wmUser + 61
-	emSetBkgndColor   uint32 = wmUser + 67
-	emSetCharFormat   uint32 = wmUser + 68
-	emSetEventMask    uint32 = wmUser + 69
-	emSetParaFormat   uint32 = wmUser + 71
-	emRedo            uint32 = wmUser + 84
-	emCanRedo         uint32 = wmUser + 85
-	emStopGroupTyping uint32 = wmUser + 88
-	emGetTextEx       uint32 = wmUser + 94
-	emGetTextLengthEx uint32 = wmUser + 95
-	emSetTextEx       uint32 = wmUser + 97
-	emSetLangOptions  uint32 = wmUser + 120
-	emGetLangOptions  uint32 = wmUser + 121
-	emSetEditStyle    uint32 = wmUser + 204
-	emGetEditStyle    uint32 = wmUser + 205
-	emGetScrollPos    uint32 = wmUser + 221
-	emSetScrollPos    uint32 = wmUser + 222
-	emSetEditStyleEx  uint32 = wmUser + 275
-	emGetEditStyleEx  uint32 = wmUser + 276
+	emPosFromChar          uint32 = wmUser + 38
+	emCharFromPos          uint32 = wmUser + 39
+	emScrollCaret          uint32 = wmUser + 49
+	emExGetSel             uint32 = wmUser + 52
+	emExLineFromChar       uint32 = wmUser + 54
+	emExLimitText          uint32 = wmUser + 53
+	emExSetSel             uint32 = wmUser + 55
+	emGetCharFormat        uint32 = wmUser + 58
+	emGetEventMask         uint32 = wmUser + 59
+	emGetParaFormat        uint32 = wmUser + 61
+	emSetBkgndColor        uint32 = wmUser + 67
+	emSetCharFormat        uint32 = wmUser + 68
+	emSetEventMask         uint32 = wmUser + 69
+	emSetParaFormat        uint32 = wmUser + 71
+	emRequestResize        uint32 = wmUser + 65
+	emSetZoom              uint32 = wmUser + 225
+	emSetOLECallback       uint32 = wmUser + 70
+	emRedo                 uint32 = wmUser + 84
+	emCanRedo              uint32 = wmUser + 85
+	emStopGroupTyping      uint32 = wmUser + 88
+	emGetTextEx            uint32 = wmUser + 94
+	emGetTextLengthEx      uint32 = wmUser + 95
+	emSetTextEx            uint32 = wmUser + 97
+	emSetLangOptions       uint32 = wmUser + 120
+	emGetLangOptions       uint32 = wmUser + 121
+	emSetEditStyle         uint32 = wmUser + 204
+	emGetEditStyle         uint32 = wmUser + 205
+	emGetScrollPos         uint32 = wmUser + 221
+	emSetScrollPos         uint32 = wmUser + 222
+	emSetEditStyleEx       uint32 = wmUser + 275
+	emGetEditStyleEx       uint32 = wmUser + 276
+	emSetTypographyOptions uint32 = wmUser + 202
+	emGetTypographyOptions uint32 = wmUser + 203
 
 	// RichEdit notifications (EN_* / ENM_*).
 	enChange        uint32 = 0x0300
@@ -261,6 +267,7 @@ const (
 
 	// Language options (EM_SETLANGOPTIONS / IMF_*).
 	imfAutoFont          uint32 = 0x0002
+	imfUIFonts           uint32 = 0x0020
 	imfIMECancelComplete uint32 = 0x0004
 	imfSpellChecking     uint32 = 0x0800
 	imfIMEUIIntegration  uint32 = 0x2000
@@ -452,6 +459,20 @@ func colorToColorRef(c driver.Color) uint32 {
 	return r | g<<8 | b<<16
 }
 
+// Color fonts in windowless RichEdit are opt-in, even with TXTBIT_D2DDWRITE.
+// https://devblogs.microsoft.com/math-in-office/richeditd2d-window-controls/
+const richEditColorTypography uint32 = 0x1000 | 0x2000 // TO_DEFAULTCOLOREMOJI | TO_DISPLAYFONTCOLOR
+
+// blendOverOpaque resolves a translucent color for an API accepting only COLORREF.
+func blendOverOpaque(fg, bg driver.Color) driver.Color {
+	a := uint32(fg & 0xff)
+	ia := 255 - a
+	r := ((uint32(fg>>24)&0xff)*a + (uint32(bg>>24)&0xff)*ia) / 255
+	g := ((uint32(fg>>16)&0xff)*a + (uint32(bg>>16)&0xff)*ia) / 255
+	b := ((uint32(fg>>8)&0xff)*a + (uint32(bg>>8)&0xff)*ia) / 255
+	return driver.Color(r<<24 | g<<16 | b<<8 | 0xff)
+}
+
 // textColorPaints reports whether RichEdit should draw this text.
 // COLORREF has no alpha, and core.Transparent is 0x00000100 so it stays a
 // set color: handing it to TxDrawD2D paints nearly black over the segments
@@ -463,6 +484,24 @@ func textColorPaints(c driver.Color) bool {
 // dipsToTwips converts DIPs (1/96 inch) to twips (1/1440 inch). 1440 / 96 = 15 twips per DIP.
 func dipsToTwips(d float64) int32 {
 	return int32(math.Round(d * 15))
+}
+
+// zoomRatio is an EM_SETZOOM: RichEdit lays its text out num/den as large.
+type zoomRatio struct{ num, den int32 }
+
+// richEditZoom returns the zoom that has RichEdit, which lays out at the scale the process started with, lay out a font of size twips at a window's scale.
+//
+// RichEdit rounds the zoomed size to twips, and that, to whole pixels, to measure its lines by. Where this rounds down a size that is half a pixel over, such as 13 points at 150%, the lines are too short for the glyphs, whose descenders it then cuts, so such a size gets the next twip.
+func richEditZoom(size int32, scale, started float64) zoomRatio {
+	z := zoomRatio{int32(math.Round(scale * 96)), int32(math.Round(started * 96))}
+	if z.num == z.den || size <= 0 {
+		return z
+	}
+	zoomed := math.Round(float64(size) * float64(z.num) / float64(z.den))
+	if math.Ceil(zoomed*started/15-0.5) < math.Floor(float64(size)*scale/15+0.5) {
+		return zoomRatio{int32(zoomed) + 1, size}
+	}
+	return z
 }
 
 // dipsToHimetric converts DIPs (1/96 inch) to HIMETRIC (1/2540 inch).
@@ -482,25 +521,24 @@ func richEditSingleLineYOffset(boxHeight, lineHeight float32) float32 {
 }
 
 // richEditYOffset returns the vertical offset in DIPs applied when drawing and
-// hit-testing RichEdit so its first line's baseline matches core.Text
-// (multiline) or the centered DirectWrite line box (single-line). RichEdit's
-// exact line spacing (rule 4) places glyphs at the top of the line without
-// half-leading, and some font families also get a positive top inset (line0Top)
-// on line 0 inside msftedit.dll (#3261).
+// hit-testing a RichEdit in plain text mode. A single line is centered in its
+// box as DirectWrite centers it, with half of what lineHeight leaves of the
+// font's height above it. Some font families get a positive top inset
+// (line0Top) on line 0 inside msftedit.dll, which it cancels (#3261).
 func richEditYOffset(multiline bool, boxHeight, lineHeight, fontHeight, line0Top float32) float32 {
-	var halfLeading float32
-	if lineHeight > 0 && fontHeight > 0 {
-		halfLeading = (lineHeight - fontHeight) / 2
+	if multiline {
+		return -line0Top
 	}
-	var center float32
-	if !multiline {
-		lh := lineHeight
-		if lh <= 0 {
-			lh = fontHeight
-		}
-		center = richEditSingleLineYOffset(boxHeight, lh)
+	if lineHeight <= 0 {
+		return richEditSingleLineYOffset(boxHeight, fontHeight) - line0Top
 	}
-	return center + halfLeading - line0Top
+	return richEditSingleLineYOffset(boxHeight, lineHeight) + (lineHeight-fontHeight)/2 - line0Top
+}
+
+// richTextYOffset returns the offset for an editor in rich text mode, whose lines are lineHeight tall with everything the font leaves of it above the glyphs, where a Text has half of it. RichEdit rounds the font's descent up to a pixel.
+func richTextYOffset(lineHeight, fontHeight, descent, scale, line0Top float32) float32 {
+	rounded := float32(math.Ceil(float64(descent*scale))) / scale
+	return (fontHeight-lineHeight)/2 + rounded - descent - line0Top
 }
 
 // richEditClientHeight returns the virtual client height in DIPs needed so
@@ -511,6 +549,16 @@ func richEditClientHeight(boxHeight, yOffset float32) float32 {
 		return boxHeight - yOffset
 	}
 	return boxHeight
+}
+
+// richEditRich reports whether cfg's editor is in rich text mode, the only one in which RichEdit lays lines out at a LineHeight. Its text stays plain all the same: NSGo pastes, copies and handles the formatting shortcuts itself, plainTextCallback has drags carry text alone, and readsAsRTF finds text that RichEdit would take for RTF.
+func richEditRich(cfg driver.InputConfig) bool {
+	return cfg.Multiline && cfg.Style.LineHeight > 0
+}
+
+// readsAsRTF reports whether RichEdit in rich text mode would read text as RTF.
+func readsAsRTF(text string) bool {
+	return strings.HasPrefix(text, `{\rtf`) || strings.HasPrefix(text, `{\urtf`)
 }
 
 // richEditMasked reports whether cfg masks text with password bullets. Multiline fields ignore Masked, matching the other NSGo backends.
@@ -525,10 +573,13 @@ func richEditEditable(cfg driver.InputConfig) bool {
 
 // richEditPropertyBits computes the ITextHost::TxGetPropertyBits value for cfg.
 func richEditPropertyBits(cfg driver.InputConfig) uint32 {
-	// Plain-text mode (TXTBIT_RICHTEXT omitted) keeps editing plain text while enabling Direct2D/DirectWrite rendering, selection hiding when inactive, and saving the selection across focus transitions.
+	// Plain text mode (TXTBIT_RICHTEXT omitted), or rich text mode kept to plain text (richEditRich), keeps editing plain text while enabling Direct2D/DirectWrite rendering, selection hiding when inactive, and saving the selection across focus transitions.
 	bits := txtBitD2DDWrite | txtBitHideSelection | txtBitSaveSelection
 	if cfg.Multiline {
 		bits |= txtBitMultiline | txtBitWordWrap
+	}
+	if richEditRich(cfg) {
+		bits |= txtBitRichText
 	}
 	if !richEditEditable(cfg) {
 		bits |= txtBitReadOnly
@@ -571,6 +622,9 @@ func richEditEditStyleEx(cfg driver.InputConfig) (style, mask uint32) {
 // richEditLangOptions returns the EM_SETLANGOPTIONS flags for cfg. Spell checking (IMF_SPELLCHECKING) is enabled on editable, unmasked fields unless NoAutoCorrect or HideCaret is set.
 func richEditLangOptions(cfg driver.InputConfig) uint32 {
 	opts := imfAutoFont | imfIMECancelComplete | imfIMEUIIntegration
+	if richEditRich(cfg) {
+		opts |= imfUIFonts // the fallback fonts of plain text mode
+	}
 	if richEditEditable(cfg) && !richEditMasked(cfg) && !cfg.NoAutoCorrect && !cfg.HideCaret {
 		opts |= imfSpellChecking
 	}

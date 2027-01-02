@@ -189,7 +189,7 @@ func (w ColorWell) Render(cx *core.Scope) core.Node {
 		}
 	}
 	label, labelFunc := textPair(w.Label, w.LabelFunc)
-	return base.Popover{Open: w.Open, OnOpenChange: w.OnOpenChange, Offset: 4, Margin: 8, Label: label, LabelFunc: labelFunc, TestID: w.TestID,
+	return base.Popover{Open: w.Open, OnOpenChange: w.OnOpenChange, Offset: 4, Margin: 8, Label: label, LabelFunc: labelFunc, PopupLabel: label, PopupLabelFunc: labelFunc, TestID: w.TestID,
 		Style: core.Style{Width: core.Pt(48), Height: core.Pt(32), AlignSelf: core.AlignStart, Padding: core.All(4), CornerRadius: RadiusControl / 2, BorderWidth: 1,
 			BorderColor: core.ColorBorder, FocusVisible: FocusRing(2)},
 		Trigger: core.View{Style: core.Style{FlexGrow: 1, CornerRadius: RadiusControl / 2, OverflowX: core.Hidden, OverflowY: core.Hidden, Background: 0xffffffff}, Children: []core.Node{

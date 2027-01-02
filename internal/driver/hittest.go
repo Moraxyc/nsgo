@@ -133,12 +133,12 @@ func MandatoryBreak(r rune) bool {
 	return false
 }
 
-// LineBreak is what ends a visual line.
-type LineBreak uint8
+// LineEnding is what ends a visual line.
+type LineEnding uint8
 
 const (
 	// LineSoft is a wrap: the next line goes on at the same offset.
-	LineSoft LineBreak = iota
+	LineSoft LineEnding = iota
 	// LineHard is a mandatory separator.
 	LineHard
 	// LineEnd is the text's end, with no separator.
@@ -152,7 +152,7 @@ type LineBoundary struct {
 	// trailing spaces kept: Upstream, unless the line is empty and End is
 	// Start.
 	Start, End Caret
-	Break      LineBreak
+	Break      LineEnding
 	// Separator is a hard break's length in UTF-16 units, two for CRLF.
 	Separator int
 }
@@ -193,7 +193,43 @@ func (cl CaretLayout) Boundary(i int) (LineBoundary, bool) {
 // holding the offset, the earlier of two for Upstream at a line's end;
 // past every line, the last starting at or before it; -1 without lines.
 func (cl CaretLayout) line(c Caret) int {
+	n := len(cl)
+	if n == 0 {
+		return -1
+	}
 	o := c.Offset
+	// Binary search the monotonic Start/End layout, verifying the match.
+	if n > 8 {
+		if c.Affinity == Upstream {
+			// First line with End >= o.
+			lo, hi := 0, n
+			for lo < hi {
+				mid := int(uint(lo+hi) >> 1)
+				if cl[mid].End < o {
+					lo = mid + 1
+				} else {
+					hi = mid
+				}
+			}
+			if lo < n && cl[lo].Start < o && o <= cl[lo].End {
+				return lo
+			}
+		} else {
+			// First line with End > o.
+			lo, hi := 0, n
+			for lo < hi {
+				mid := int(uint(lo+hi) >> 1)
+				if cl[mid].End <= o {
+					lo = mid + 1
+				} else {
+					hi = mid
+				}
+			}
+			if lo < n && cl[lo].Start <= o && o < cl[lo].End {
+				return lo
+			}
+		}
+	}
 	for i := range cl {
 		l := &cl[i]
 		if c.Affinity == Upstream && l.Start < o && o <= l.End || c.Affinity == Downstream && l.Start <= o && o < l.End {
@@ -206,7 +242,7 @@ func (cl CaretLayout) line(c Caret) int {
 			at = i
 		}
 	}
-	if at < 0 && len(cl) > 0 {
+	if at < 0 {
 		at = 0
 	}
 	return at
@@ -214,14 +250,31 @@ func (cl CaretLayout) line(c Caret) int {
 
 // HitTest implements TextHitTester.
 func (cl CaretLayout) HitTest(p Point) Caret {
-	if len(cl) == 0 {
+	n := len(cl)
+	if n == 0 {
 		return Caret{}
 	}
-	at := len(cl) - 1
-	for i := range cl {
-		if p.Y < cl[i].Box.Origin.Y+cl[i].Box.Size.Height {
-			at = i
-			break
+	at := n - 1
+	if n > 8 {
+		// Binary search the first line whose bottom is strictly below p.Y.
+		lo, hi := 0, n
+		for lo < hi {
+			mid := int(uint(lo+hi) >> 1)
+			if p.Y < cl[mid].Box.Origin.Y+cl[mid].Box.Size.Height {
+				hi = mid
+			} else {
+				lo = mid + 1
+			}
+		}
+		if lo < n {
+			at = lo
+		}
+	} else {
+		for i := range cl {
+			if p.Y < cl[i].Box.Origin.Y+cl[i].Box.Size.Height {
+				at = i
+				break
+			}
 		}
 	}
 	l := &cl[at]
@@ -229,20 +282,32 @@ func (cl CaretLayout) HitTest(p Point) Caret {
 		return Caret{Offset: l.Start}
 	}
 	best, offset := Points(-1), l.Start
+	maxEnd := l.Start
 	for i := range l.Clusters {
 		c := &l.Clusters[i]
-		for _, e := range [2]struct {
-			x Points
-			o int
-		}{{c.leading(), c.Start}, {c.trailing(), c.End}} {
-			if d := abs(p.X - e.x); best < 0 || d < best {
-				best, offset = d, e.o
-			}
+		if c.End > maxEnd {
+			maxEnd = c.End
+		}
+		lx, tx := c.Left, c.Right
+		if c.RTL {
+			lx, tx = tx, lx
+		}
+		if d := abs(p.X - lx); best < 0 || d < best {
+			best, offset = d, c.Start
+		}
+		if d := abs(p.X - tx); d < best {
+			best, offset = d, c.End
 		}
 	}
-	// The end of a line that wraps is the end of that line.
-	if b, _ := cl.Boundary(at); b.Break != LineHard && offset == b.End.Offset {
-		return b.End
+	// The end of a line that wraps is the end of that line (inline Boundary check).
+	if offset == maxEnd && maxEnd > l.Start {
+		after := max(l.End, maxEnd)
+		if at+1 < n {
+			after = max(cl[at+1].Start, maxEnd)
+		}
+		if after <= maxEnd {
+			return Caret{Offset: maxEnd, Affinity: Upstream}
+		}
 	}
 	return Caret{Offset: offset}
 }
@@ -258,40 +323,77 @@ func (cl CaretLayout) CaretRect(c Caret) (Bounds, bool) {
 	if l.RTL {
 		x += l.Box.Size.Width
 	}
+	clusters := l.Clusters
 	found := false
-	// The cluster after the offset, or the one before for Upstream: at a
-	// change of direction they are in two places.
-	for k := range l.Clusters {
-		k := &l.Clusters[k]
-		if k.Start == c.Offset && (c.Affinity == Downstream || !found) {
-			x, found = k.leading(), true
-		} else if k.End == c.Offset && (c.Affinity == Upstream || !found) {
-			x, found = k.trailing(), true
-		} else if !found && k.Start < c.Offset && c.Offset < k.End {
-			x = k.leading()
+	// Binary search the monotonic logical cluster list when long, then inspect
+	// the local neighborhood to preserve exact tie-breaking at direction changes.
+	startIdx := 0
+	if len(clusters) > 16 {
+		lo, hi := 0, len(clusters)
+		for lo < hi {
+			mid := int(uint(lo+hi) >> 1)
+			if clusters[mid].End < c.Offset {
+				lo = mid + 1
+			} else {
+				hi = mid
+			}
+		}
+		if lo > 0 && clusters[lo-1].End < c.Offset {
+			startIdx = lo
 		}
 	}
-	if len(l.Clusters) > 0 && !found && c.Offset >= l.Clusters[len(l.Clusters)-1].End {
-		x = l.Clusters[len(l.Clusters)-1].trailing()
+	// The cluster after the offset, or the one before for Upstream: at a
+	// change of direction they are in two places.
+	for k := startIdx; k < len(clusters); k++ {
+		clst := &clusters[k]
+		if clst.Start == c.Offset && (c.Affinity == Downstream || !found) {
+			x, found = clst.leading(), true
+		} else if clst.End == c.Offset && (c.Affinity == Upstream || !found) {
+			x, found = clst.trailing(), true
+		} else if !found && clst.Start < c.Offset && c.Offset < clst.End {
+			x = clst.leading()
+		} else if clst.Start > c.Offset {
+			break
+		}
+	}
+	if len(clusters) > 0 && !found && c.Offset >= clusters[len(clusters)-1].End {
+		x = clusters[len(clusters)-1].trailing()
 	}
 	return Bounds{Origin: Point{X: x, Y: l.Box.Origin.Y}, Size: Size{Height: l.Box.Size.Height}}, true
 }
 
 // RangeRects implements TextHitTester.
 func (cl CaretLayout) RangeRects(start, end int, out []Bounds) []Bounds {
-	if start >= end {
+	if start >= end || len(cl) == 0 {
 		return out
 	}
 	var order []int
-	for i := range cl {
+	firstLine := 0
+	if len(cl) > 8 {
+		lo, hi := 0, len(cl)
+		for lo < hi {
+			mid := int(uint(lo+hi) >> 1)
+			if cl[mid].End <= start {
+				lo = mid + 1
+			} else {
+				hi = mid
+			}
+		}
+		firstLine = lo
+	}
+	for i := firstLine; i < len(cl); i++ {
 		l := &cl[i]
-		if l.Start >= end || start >= l.End {
+		if l.Start >= end {
+			break
+		}
+		if start >= l.End {
 			continue
 		}
 		from := len(out)
+		clusters := l.Clusters
 		sorted := true
-		for k := 1; k < len(l.Clusters); k++ {
-			a, b := &l.Clusters[k-1], &l.Clusters[k]
+		for k := 1; k < len(clusters); k++ {
+			a, b := &clusters[k-1], &clusters[k]
 			if b.Left < a.Left || b.Left == a.Left && b.Right < a.Right {
 				sorted = false
 				break
@@ -300,33 +402,32 @@ func (cl CaretLayout) RangeRects(start, end int, out []Bounds) []Bounds {
 		// Visually adjacent selected clusters make one box whenever no
 		// unselected cluster sits visually between them.
 		inRun := false
-		visit := func(c *CaretCluster) {
-			if c.Start < end && start < c.End {
-				if inRun {
-					last := &out[len(out)-1]
-					right := max(last.Origin.X+last.Size.Width, c.Right)
-					last.Origin.X = min(last.Origin.X, c.Left)
-					last.Size.Width = right - last.Origin.X
-				} else {
-					out = append(out, Bounds{Origin: Point{X: c.Left, Y: l.Box.Origin.Y},
-						Size: Size{Width: c.Right - c.Left, Height: l.Box.Size.Height}})
-					inRun = true
-				}
-			} else if c.Right > c.Left {
-				inRun = false
-			}
-		}
 		if sorted {
-			for k := range l.Clusters {
-				visit(&l.Clusters[k])
+			ly, lh := l.Box.Origin.Y, l.Box.Size.Height
+			for k := range clusters {
+				c := &clusters[k]
+				if c.Start < end && start < c.End {
+					if inRun {
+						last := &out[len(out)-1]
+						right := max(last.Origin.X+last.Size.Width, c.Right)
+						last.Origin.X = min(last.Origin.X, c.Left)
+						last.Size.Width = right - last.Origin.X
+					} else {
+						out = append(out, Bounds{Origin: Point{X: c.Left, Y: ly},
+							Size: Size{Width: c.Right - c.Left, Height: lh}})
+						inRun = true
+					}
+				} else if c.Right > c.Left {
+					inRun = false
+				}
 			}
 		} else {
-			order = slices.Grow(order[:0], len(l.Clusters))[:len(l.Clusters)]
+			order = slices.Grow(order[:0], len(clusters))[:len(clusters)]
 			for k := range order {
 				order[k] = k
 			}
 			slices.SortFunc(order, func(i, j int) int {
-				a, b := &l.Clusters[i], &l.Clusters[j]
+				a, b := &clusters[i], &clusters[j]
 				switch {
 				case a.Left < b.Left:
 					return -1
@@ -339,8 +440,23 @@ func (cl CaretLayout) RangeRects(start, end int, out []Bounds) []Bounds {
 				}
 				return 0
 			})
+			ly, lh := l.Box.Origin.Y, l.Box.Size.Height
 			for _, k := range order {
-				visit(&l.Clusters[k])
+				c := &clusters[k]
+				if c.Start < end && start < c.End {
+					if inRun {
+						last := &out[len(out)-1]
+						right := max(last.Origin.X+last.Size.Width, c.Right)
+						last.Origin.X = min(last.Origin.X, c.Left)
+						last.Size.Width = right - last.Origin.X
+					} else {
+						out = append(out, Bounds{Origin: Point{X: c.Left, Y: ly},
+							Size: Size{Width: c.Right - c.Left, Height: lh}})
+						inRun = true
+					}
+				} else if c.Right > c.Left {
+					inRun = false
+				}
 			}
 		}
 		// A range that goes on past the line covers the rest of it.

@@ -1,0 +1,28 @@
+package main
+
+var Time float
+
+const third = 1.0 / 3
+
+func Fragment(dst vec4, pos vec2) vec4 {
+	on := true
+	h := uint(2654435769)
+	n := -2147483648
+	sum := third * Time
+	for i := 0; i < 64; i++ {
+		sum += float(i) * 0.1
+	}
+	for i := 10; i > -5; i -= 3 {
+		n += i
+	}
+	for i := uint(65); i >= 2; i -= 2 {
+		h = h*16777619 ^ i
+	}
+	for i := 0.5; i <= 2.25; i += 0.25 {
+		sum += i * 1e-40
+	}
+	if on && h > 1<<31 {
+		sum -= 3.141592653589793
+	}
+	return vec4(sum, float(n), float(h), 1)
+}

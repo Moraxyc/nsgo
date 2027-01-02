@@ -32,14 +32,14 @@ func layoutAnimations(cx *core.Scope) core.Node {
 	preset := core.NewSignal(cx, "spring")
 	next := 4
 	presets := map[string]core.LayoutAnimation{"spring": core.LayoutSpringPreset, "ease": core.LayoutEaseInEaseOutPreset, "linear": core.LayoutLinearPreset}
+	tiles := new(core.Ref)
 	animate := func(change func()) {
-		cx.AnimateLayout(presets[preset.GetUntracked()])
+		tiles.AnimateLayout(presets[preset.GetUntracked()])
 		change()
 	}
 	return Card{Title: tr.CompLayoutAnimation(), Description: tr.CompAnimatelayoutThenChangeTheTree(), Actions: []core.Node{ui.Badge{TextFunc: func() string { return itoa(len(items.Get())) }}}, Children: []core.Node{
 		ui.Tabs[string]{Equal: true, Options: []ui.Option[string]{{Value: "spring", Label: tr.CompSpring()}, {Value: "ease", Label: tr.CompEase()}, {Value: "linear", Label: tr.CompLinear()}}, Value: preset.Get, OnChange: preset.Set},
-		core.HStack(
-			core.Style{AlignItems: core.AlignStretch, Wrap: core.Wrap, Gap: 8, MinHeight: core.Pt(56)},
+		core.View{Ref: tiles, Style: core.Style{Direction: core.Row, AlignItems: core.AlignStretch, Wrap: core.Wrap, Gap: 8, MinHeight: core.Pt(56)}, Children: []core.Node{
 			core.Each(items.Get, func(n int) int { return n }, func(cx *core.Scope, n func() int, _ func() int) core.Node {
 				t := tileTones[core.Untracked(cx, n)%len(tileTones)]
 				return core.View{
@@ -56,7 +56,7 @@ func layoutAnimations(cx *core.Scope) core.Node {
 					},
 				}
 			}),
-		),
+		}},
 		core.HStack(
 			core.Style{AlignItems: core.AlignStretch, Gap: 8},
 			ui.Cell{Child: ui.Button{Text: tr.CompAdd(), Icon: lucide.Plus, OnPress: func() {

@@ -111,4 +111,4 @@ core.HStack(row,
 
 ## Zeiger
 
-Lass den Zeiger auf drückbaren Elementen in Ruhe: Sie behalten den Pfeil der Plattform. `Style.Cursor` ist für das, was der Pfeil nicht ausdrücken kann, etwa `core.CursorText` oder `core.CursorColResize`. `Style.CursorImage` nimmt auf Desktops und im Web ein eigenes Bild.
+Lass den Zeiger auf drückbaren Elementen in Ruhe: Sie behalten den Pfeil der Plattform. `Style.Cursor` ist für das, was der Pfeil nicht ausdrücken kann, etwa `core.CursorText` oder `core.CursorColResize`. `Style.CursorImage` nimmt auf Desktops und im Web ein eigenes Bild, mit `Image2x` und `Image3x` für hochauflösende Displays. Ein animiertes PNG, GIF oder WebP läuft, solange der Zeiger in der aktiven App auf der View steht.

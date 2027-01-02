@@ -16,7 +16,7 @@ func TestFirstSurfaceAppliesTheDestroyBatch(t *testing.T) {
 	onMainSync(func() {
 		host := objc.ID(apple.Class("UIView")).Send(selNew)
 		defer host.Send(selRelease)
-		s := &surface{native: host}
+		s := &surface{native: host, animator: driver.NewAnimator(nil)}
 		defer func() {
 			if r := recover(); r != nil {
 				t.Fatalf("applying the destroy batch to the first surface panicked: %v", r)

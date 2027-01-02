@@ -2,7 +2,8 @@ package vkgpu
 
 import (
 	"slices"
-	"strings"
+
+	"github.com/nsgo-dev/nsgo/internal/driver"
 )
 
 // Vulkan 1.2 + VK_KHR_acceleration_structure + VK_KHR_ray_query ABI constants
@@ -181,6 +182,11 @@ const (
 	vkFormatR32G32B32Sfloat        = 106
 	vkFormatR32G32B32A32Sfloat     = 109
 	vkFormatR32Sfloat              = 100
+	vkFormatR16Unorm               = 70
+	vkFormatR16Sfloat              = 76
+	vkFormatR16G16Unorm            = 77
+	vkFormatR16G16Sfloat           = 83
+	vkFormatR16G16B16A16Unorm      = 91
 	vkFormatR16G16B16A16Sfloat     = 97
 	vkFormatB10G11R11UfloatPack32  = 122
 
@@ -189,6 +195,8 @@ const (
 	vkFormatBC1RGBASrgbBlock       = 134
 	vkFormatBC3UnormBlock          = 137
 	vkFormatBC3SrgbBlock           = 138
+	vkFormatBC4UnormBlock          = 139
+	vkFormatBC5UnormBlock          = 141
 	vkFormatBC6HUfloatBlock        = 143
 	vkFormatBC6HSfloatBlock        = 144
 	vkFormatBC7UnormBlock          = 145
@@ -197,10 +205,13 @@ const (
 	vkFormatETC2R8G8B8SrgbBlock    = 148
 	vkFormatETC2R8G8B8A8UnormBlock = 151
 	vkFormatETC2R8G8B8A8SrgbBlock  = 152
+	vkFormatEACR11UnormBlock       = 153
+	vkFormatEACR11G11UnormBlock    = 155
 	vkFormatASTC4x4UnormBlock      = 157
 	vkFormatASTC4x4SrgbBlock       = 158
 
 	vkFormatFeatureSampledImageBit = 0x00000001
+	vkFormatFeatureFilterLinearBit = 0x00001000
 	vkFormatFeatureTransferSrcBit  = 0x00004000
 	vkFormatFeatureTransferDstBit  = 0x00008000
 
@@ -1024,23 +1035,7 @@ func cstrToGo(b []byte) string {
 }
 
 func isSoftwareVulkanDevice(deviceType uint32, name string) bool {
-	if deviceType == vkPhysDevCPU {
-		return true
-	}
-	low := strings.ToLower(name)
-	for _, needle := range []string{
-		"llvmpipe",
-		"lavapipe",
-		"swiftshader",
-		"softpipe",
-		"swrast",
-		"microsoft basic render driver",
-	} {
-		if strings.Contains(low, needle) {
-			return true
-		}
-	}
-	return false
+	return deviceType == vkPhysDevCPU || driver.IsSoftwareGPU(name)
 }
 
 func vkVendorName(vendorID uint32) string {

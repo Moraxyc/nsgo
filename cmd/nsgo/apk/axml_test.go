@@ -500,6 +500,9 @@ func TestEncodeManifestOverlay(t *testing.T) {
 func TestFrameworkAttributeIDs(t *testing.T) {
 	want := map[string]uint32{
 		"includeFontPadding":          0x0101015f,
+		"fontFamily":                  0x010103ac,
+		"textFontWeight":              0x01010585,
+		"textStyle":                   0x01010097,
 		"appComponentFactory":         0x0101057a,
 		"description":                 0x01010020,
 		"id":                          0x010100d0,
@@ -528,6 +531,8 @@ func TestFrameworkAttributeIDs(t *testing.T) {
 		"mimeType":                    0x01010026,
 		"scheme":                      0x01010027,
 		"host":                        0x01010028,
+		"path":                        0x0101002a,
+		"pathPrefix":                  0x0101002b,
 		"autoVerify":                  0x010104ee,
 		"exported":                    0x01010010,
 		"permission":                  0x01010006,
@@ -559,6 +564,7 @@ func TestFrameworkAttributeIDs(t *testing.T) {
 		"shortcutShortLabel":          0x01010529,
 		"shortcutLongLabel":           0x0101052a,
 		"action":                      0x0101002d,
+		"targetActivity":              0x01010202,
 		"targetPackage":               0x01010021,
 		"targetClass":                 0x0101002f,
 		"data":                        0x0101002e,
@@ -790,6 +796,115 @@ func TestEncodeManifestBackgroundRefresh(t *testing.T) {
 	}
 	if gotRefresh || !gotProcessing {
 		t.Fatalf("background.processing meta-data: refresh=%v processing=%v, want false/true", gotRefresh, gotProcessing)
+	}
+}
+
+func TestEncodeManifestUnifiedPush(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		data, err := EncodeManifest(androidruntime.Manifest, Manifest{Package: "dev.oneo.nsgo.test", UnifiedPush: enabled})
+		if err != nil {
+			t.Fatal(err)
+		}
+		root := decodeXML(t, data).root
+		finds := false
+		for _, kid := range root.child(t, "queries").kids {
+			if kid.name == "intent" && kid.child(t, "action").string(t, "name") == PushRegisterAction {
+				finds = true
+			}
+		}
+		parts := map[string]*xmlNode{}
+		for _, kid := range root.child(t, "application").kids {
+			if kid.name == "receiver" || kid.name == "service" {
+				parts[kid.string(t, "name")] = kid
+			}
+		}
+		receiver, raise, job := parts[PushReceiver], parts[PushRaiseService], parts[BackgroundRefreshService]
+		if finds != enabled || (receiver != nil) != enabled || (raise != nil) != enabled || (job != nil) != enabled {
+			t.Fatalf("push %v: the manifest finds distributors: %v, declares the receiver: %v, the raise service: %v, the job: %v", enabled, finds, receiver != nil, raise != nil, job != nil)
+		}
+		if !enabled {
+			continue
+		}
+		if receiver.value(t, "exported") == 0 || raise.value(t, "exported") == 0 {
+			t.Error("distributors, which are other apps, cannot reach the receiver or the raise service")
+		}
+		if job.value(t, "exported") != 0 || job.string(t, "permission") != "android.permission.BIND_JOB_SERVICE" {
+			t.Errorf("BackgroundRefreshService exported %d, permission %q", job.value(t, "exported"), job.string(t, "permission"))
+		}
+		got, want := "", ""
+		for _, action := range receiver.child(t, "intent-filter").kids {
+			got += action.string(t, "name") + "\n"
+		}
+		for _, name := range PushActions {
+			want += name + "\n"
+		}
+		if got != want {
+			t.Errorf("PushReceiver hears\n%swant\n%s", got, want)
+		}
+		if got := raise.child(t, "intent-filter").child(t, "action").string(t, "name"); got != PushRaiseAction {
+			t.Errorf("PushRaiseService is found by %q", got)
+		}
+		if meta := job.child(t, "meta-data"); meta.string(t, "name") != "dev.oneo.nsgo.background.push" || meta.string(t, "value") != "true" {
+			t.Errorf("the job's meta-data is %q = %q", meta.string(t, "name"), meta.string(t, "value"))
+		}
+	}
+}
+
+func TestEncodeManifestFCM(t *testing.T) {
+	for _, fcm := range []FCM{{}, {VAPID: "BInZOPTxkqsQg9OKAmIU2JWXmJC4lPNFcet0FsgmCKsVhocU96fkUgLtM4j66ceMoIBv8n0a96l8SmRJrbwPQAc", Endpoint: "https://push.example/webpush/"}} {
+		data, err := EncodeManifest(androidruntime.Manifest, Manifest{Package: "dev.oneo.nsgo.test", UnifiedPush: true, FCM: fcm})
+		if err != nil {
+			t.Fatal(err)
+		}
+		root := decodeXML(t, data).root
+		enabled := fcm.VAPID != ""
+		finds := false
+		for _, kid := range root.child(t, "queries").kids {
+			if kid.name == "package" && kid.string(t, "name") == GmsPackage {
+				finds = true
+			}
+		}
+		asks := false
+		for _, kid := range root.kids {
+			if kid.name == "uses-permission" && kid.string(t, "name") == GmsReceivePermission {
+				asks = true
+			}
+		}
+		var receiver *xmlNode
+		meta := map[string]string{}
+		for _, kid := range root.child(t, "application").kids {
+			switch {
+			case kid.name == "receiver" && kid.string(t, "name") == GmsPushReceiver:
+				receiver = kid
+			case kid.name == "meta-data":
+				meta[kid.string(t, "name")] = kid.string(t, "value")
+			}
+		}
+		if finds != enabled || asks != enabled || (receiver != nil) != enabled {
+			t.Fatalf("fcm %+v: the manifest finds GMS: %v, asks for its permission: %v, declares the receiver: %v", fcm, finds, asks, receiver != nil)
+		}
+		if !enabled {
+			if _, ok := meta[FCMVAPIDMeta]; ok {
+				t.Errorf("a manifest without FCM has %s", FCMVAPIDMeta)
+			}
+			continue
+		}
+		if receiver.value(t, "exported") == 0 || receiver.string(t, "permission") != GmsSendPermission {
+			t.Errorf("GmsPushReceiver exported %d, permission %q", receiver.value(t, "exported"), receiver.string(t, "permission"))
+		}
+		got, want := "", ""
+		for _, action := range receiver.child(t, "intent-filter").kids {
+			got += action.string(t, "name") + "\n"
+		}
+		for _, name := range GmsActions {
+			want += name + "\n"
+		}
+		if got != want {
+			t.Errorf("GmsPushReceiver hears\n%swant\n%s", got, want)
+		}
+		if meta[FCMVAPIDMeta] != fcm.VAPID || meta[FCMEndpointMeta] != fcm.Endpoint {
+			t.Errorf("meta-data %v", meta)
+		}
 	}
 }
 

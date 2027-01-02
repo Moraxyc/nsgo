@@ -23,6 +23,7 @@ func TestWebTabNavigation(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
+	keyOnNSGo(t, "js/wasm", "testdata/keytab")
 	p, err := loadForTest(filepath.Join("..", "..", "testdata", "keytab"), nil)
 	if err != nil {
 		t.Fatal(err)

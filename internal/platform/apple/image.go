@@ -4,7 +4,6 @@ package apple
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"math"
@@ -20,6 +19,7 @@ import (
 	"github.com/nsgo-dev/nsgo/internal/platform/imageload"
 	"github.com/nsgo-dev/nsgo/internal/platform/objcblock"
 	"github.com/nsgo-dev/nsgo/internal/platform/svgdecode"
+	"github.com/nsgo-dev/nsgo/internal/sysdigest"
 )
 
 var (
@@ -976,7 +976,7 @@ func (iv *ImageView) dataHash(data []byte) *[32]byte {
 		return nil
 	}
 	if len(iv.hashed) != len(data) || &iv.hashed[0] != &data[0] {
-		iv.hashed, iv.hash = data, sha256.Sum256(data)
+		iv.hashed, iv.hash = data, sysdigest.Sum256(data)
 	}
 	return &iv.hash
 }

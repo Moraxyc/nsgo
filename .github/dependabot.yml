@@ -1,5 +1,6 @@
 # Every third-party action in .github/workflows and .github/actions is pinned to a commit SHA, which nobody updates by hand; Dependabot keeps those pins current. Go modules come as one grouped pull request for minor and patch releases, so a monthly sweep stays reviewable, while each major version arrives on its own.
 # The grouped weekly docker updates track the two Ubuntu base images (ci-base and ci-linux-gstreamer128); the three child images (ci-web, ci-linux, ci-android-rt) inherit ci-base via BASE_IMAGE and rebuild whenever ci-base changes.
+# The Dockerfiles live outside .github, where GitHub accepts changes from Dependabot's github-actions updates alone: it refused every docker pull request while they were there.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -13,7 +14,7 @@ updates:
         patterns: ["*"]
 
   - package-ecosystem: docker
-    directories: [/.github/containers/*]
+    directories: [/tools/containers/*]
     schedule:
       interval: weekly
     commit-message:

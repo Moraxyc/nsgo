@@ -920,3 +920,67 @@ func TestAttachmentVerticalAlignAndShownBoxSnapToDevicePixels(t *testing.T) {
 		})
 	}
 }
+
+// Replacing or reordering equal-sized attachments in SpansFunc must still
+// place (or hide when cut by MaxLines) the new views even when the shaped text
+// and placeholder sizes match the previous commit.
+func TestSpansFuncPlacesReplacedSameSizeAttachments(t *testing.T) {
+	var tick *Signal[int]
+	a := &countedBox{id: "a"}
+	b := &countedBox{id: "b"}
+	h := newHost(t, Size{Width: 100, Height: 200}, func(cx *Scope) Node {
+		tick = NewSignal(cx, 0)
+		return View{Style: Style{FontSize: 10}, Children: []Node{
+			// Uncomparable View replaced on every tick at the same size.
+			Text{TestID: "inline", SpansFunc: func() []Span {
+				_ = tick.Get()
+				return []Span{
+					{Content: "ab "},
+					{Attachment: View{TestID: "box", Style: Style{Width: Pt(12), Height: Pt(12)}}},
+				}
+			}},
+			// Cut-off attachment past MaxLines: 1 replaced on every tick at the same size.
+			Text{TestID: "cut", MaxLines: 1, Style: Style{Width: Pt(60)}, SpansFunc: func() []Span {
+				_ = tick.Get()
+				return []Span{
+					{Content: "hello "},
+					{Attachment: View{TestID: "wide", Style: Style{Width: Pt(80), Height: Pt(12)}}},
+				}
+			}},
+			// Two equal-sized attachments swapped with unchanged surrounding text.
+			Text{TestID: "swap", SpansFunc: func() []Span {
+				if tick.Get()%2 == 0 {
+					return []Span{{Content: "x"}, {Attachment: a}, {Content: "y"}, {Attachment: b}}
+				}
+				return []Span{{Content: "x"}, {Attachment: b}, {Content: "y"}, {Attachment: a}}
+			}},
+		}}
+	})
+	h.commit()
+	firstOrigin := h.find("box").parent.frame.Origin
+	if firstOrigin.X <= 0 {
+		t.Fatalf("initial inline attachment origin = %v, want X > 0", firstOrigin)
+	}
+	if !h.find("wide").parent.attach.cut {
+		t.Fatal("initial wide attachment should be cut by MaxLines: 1")
+	}
+	wa, wb := h.find("a").parent, h.find("b").parent
+	ax0, bx0 := wa.frame.Origin.X, wb.frame.Origin.X
+	if ax0 >= bx0 {
+		t.Fatalf("initial swap origins: a=%v b=%v, want a < b", ax0, bx0)
+	}
+
+	tick.Set(1)
+	h.commit()
+	wBox := h.find("box").parent
+	if wBox.frame.Origin != firstOrigin || wBox.frame.Size != (Size{Width: 12, Height: 12}) {
+		t.Fatalf("replaced inline attachment frame = %+v, want origin %v size 12x12", wBox.frame, firstOrigin)
+	}
+	wWide := h.find("wide").parent
+	if !wWide.attach.cut || !wWide.viewStyle().Hidden {
+		t.Fatalf("replaced cut attachment: cut=%v hidden=%v, want both true", wWide.attach.cut, wWide.viewStyle().Hidden)
+	}
+	if wa.frame.Origin.X != bx0 || wb.frame.Origin.X != ax0 {
+		t.Fatalf("swapped equal-sized attachments at a=%v b=%v, want a=%v b=%v", wa.frame.Origin.X, wb.frame.Origin.X, bx0, ax0)
+	}
+}

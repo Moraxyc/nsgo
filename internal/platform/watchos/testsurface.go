@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/ebitengine/purego"
 
@@ -544,21 +545,33 @@ func (t *testSurface) Back() error {
 	return nil
 }
 
+var _ testhost.AlertInputSurface = (*testSurface)(nil)
+
 // Answer answers the alert as its button would, and takes it away.
 func (t *testSurface) Answer(id uint32, index int) error {
+	return t.answerAlert(id, index, nil)
+}
+
+// AnswerInput implements testhost.AlertInputSurface: it puts text in the
+// alert's field, as typing would, then answers it.
+func (t *testSurface) AnswerInput(id uint32, index int, text string) error {
+	return t.answerAlert(id, index, &text)
+}
+
+func (t *testSurface) answerAlert(id uint32, index int, typed *string) error {
 	var err error
 	scriptedOnMain(func() {
-		actions, ok := s.alerts.actions(id)
-		if !ok {
-			err = fmt.Errorf("no alert %d shows", id)
+		text, shown, vErr := s.alerts.validateAnswer(id, index, typed)
+		if vErr != nil {
+			err = vErr
 			return
 		}
-		if index < -1 || index >= len(actions) {
-			err = fmt.Errorf("the alert has no button %d", index)
-			return
+		var finished uint8
+		if shown {
+			finished = 1
 		}
 		s.w.op(opDismiss, driver.NodeID(id))
-		hostAlert(id, int32(index))
+		hostAlert(id, int32(index), finished, unsafe.StringData(text), len(text))
 		s.flush()
 	})
 	return err

@@ -11,6 +11,8 @@ type SuggestList struct {
 	Items   func(query string) []base.SuggestItem
 	// OnAccept hears a row accepted and returns the text it inserts, as base.SuggestList's.
 	OnAccept func(item base.SuggestItem, index int) string
+	// Several keeps the list open for a row accepted with the platform's command key down, as base.SuggestList's.
+	Several bool
 	// Leading draws what goes before row index's label, such as an icon; nothing when nil.
 	Leading   func(item base.SuggestItem, index int) core.Node
 	Placement core.Placement
@@ -45,7 +47,7 @@ var (
 func (l SuggestList) Render(cx *core.Scope) core.Node {
 	row := listRowStyle(base.PresentPopup)
 	popup, _ := pickerSurface(cx, base.PresentPopup)
-	return base.SuggestList{Suggest: l.Suggest, Items: l.Items, OnAccept: l.OnAccept, Placement: l.Placement, Align: core.AlignStart, Offset: 4, Margin: 8,
+	return base.SuggestList{Suggest: l.Suggest, Items: l.Items, OnAccept: l.OnAccept, Several: l.Several, Placement: l.Placement, Align: core.AlignStart, Offset: 4, Margin: 8,
 		PopupStyle: core.Style{Width: core.Pt(suggestWidth), MaxHeight: core.Pt(suggestHeight)}, PopupStyleFunc: popup,
 		ItemStyle: row, OnOpen: l.OnOpen, OnClose: l.OnClose, Label: l.Label, LabelFunc: l.LabelFunc, TestID: l.TestID,
 		RenderItem: func(item base.SuggestItem, index int) core.Node {

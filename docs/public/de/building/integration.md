@@ -16,9 +16,18 @@ apps:
     autostart: app.desktop
 ```
 
+Ein Flatpak kann die Einstellung standardmäßig nicht lesen: `desktop.LaunchAtLogin` liefert die letzte Antwort des Portals in diesem Lauf und nach einem Neustart false, bis die App sie erneut setzt. Um den Stand des Systems zu lesen, auch nach einer Änderung außerhalb der App, ergänze den Autostart-Ordner in `finish-args` deiner Kopie von `flatpak/<id>.yml`, denn jeder Build schreibt diese Datei neu:
+
+```yaml
+finish-args:
+  - --filesystem=xdg-config/autostart:ro
+```
+
+Das `.flatpak`, das `nsgo build` schreibt, hat diese Berechtigung nicht. Sein Nutzer kann sie mit `flatpak override --user --filesystem=xdg-config/autostart:ro <id>` erteilen.
+
 ## Dateitypen
 
-`file_types` registriert die Dokumente, die die App öffnet, auf macOS, Windows, Linux und iOS:
+`file_types` registriert die Dokumente, die die App öffnet, auf macOS, Windows, Linux, iOS, Android und HarmonyOS:
 
 ```yaml
 file_types:
@@ -38,7 +47,8 @@ desktop.OnOpenFiles(cx, func(paths []string) { open(paths[0]) })
 ```
 
 - Unter Windows und Linux öffnen sich Dateipfade unter den Startargumenten; `nsgo.LaunchFiles(parse)` lässt eine Kommandozeilen-App entscheiden, welche Argumente Dateien sind.
-- iOS kopiert Dokumente in temporäre Dateien; verschiebe sie nach `cx.DataDir()`, um sie zu behalten.
+- iOS, Android und HarmonyOS kopieren Dokumente in temporäre Dateien; verschiebe sie nach `cx.DataDir()`, um sie zu behalten.
+- Android wählt Apps nach Medientyp statt nach Endung: Mit einer eigenen Endung wird die App für jede Datei unbekannten Typs angeboten. Nenne `platforms` ohne `android`, um das zu vermeiden.
 - `desktop.AddRecentFile` fügt zu Zuletzt geöffnet und der Jump List hinzu.
 - `desktop.SetDockMenu` setzt Aktionen auf dem Dock- oder Taskleisten-Icon der App.
 - `desktop.SetAppIcon` ändert das Icon der laufenden App im Dock oder auf den Taskleisten-Schaltflächen ihrer Fenster, `nil` stellt das mitgelieferte wieder her; es gilt bis zum Beenden, also beim Start erneut setzen, und unter Linux ist `desktop.CanSetAppIcon` false.
@@ -69,6 +79,8 @@ Dasselbe `app_links` öffnet HTTPS-Links in der Android-App:
 ```yaml
 app_links: [example.com, shop.example.com]
 ```
+
+Ein Eintrag mit Pfad übernimmt nur diesen Pfad, mit `*` am Ende jeden Pfad, der so beginnt: `example.com/invite`, `example.com/orders/*`. Unter iOS bestimmt die Datei `apple-app-site-association` des Hosts die Pfade.
 
 Jeder Host liefert `/.well-known/assetlinks.json` mit der ID der App und dem Fingerabdruck des Zertifikats aus ([Anleitung von Android](https://developer.android.com/training/app-links/verify-applinks)).
 

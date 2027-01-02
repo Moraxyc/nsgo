@@ -5,7 +5,7 @@ group: Conceptos básicos
 order: 30
 ---
 
-Las animaciones se ejecutan en el reloj de fotogramas de la plataforma, así que no le cuestan nada al motor por fotograma. Con el ajuste del sistema de reducir movimiento, saltan a su final.
+Las animaciones se ejecutan en el reloj de fotogramas de la plataforma, así que no le cuestan nada al motor por fotograma. Con el ajuste del sistema de reducir movimiento, las animaciones finitas saltan a su final y las infinitas se quedan quietas.
 
 ## Transiciones
 
@@ -25,10 +25,11 @@ core.View{Style: core.Style{
 
 ## Animación de diseño
 
-`cx.AnimateLayout` anima los movimientos, inserciones y eliminaciones del siguiente cambio, como `LayoutAnimation` de React Native:
+`Ref.AnimateLayout` anima lo que el siguiente cambio mueve, inserta y elimina en un elemento, y lo que eso empuja o redimensiona a su alrededor:
 
 ```go
-cx.AnimateLayout(core.LayoutAnimation{
+panel := &core.Ref{} // core.View{Ref: panel, …}
+panel.AnimateLayout(core.LayoutAnimation{
 	Update: &core.LayoutTransition{
 		Curve:        core.LayoutSpring,
 		Response:     280 * time.Millisecond,
@@ -37,6 +38,8 @@ cx.AnimateLayout(core.LayoutAnimation{
 })
 open.Set(!open.Get())
 ```
+
+Lo demás que cambie a la vez queda en su sitio al instante. La llamada vale solo para el siguiente cambio, así que haz ambos en el mismo turno. Las vistas que se empujan entre sí se mueven juntas, con el `Update` de la última llamada.
 
 `core.LayoutEaseInEaseOutPreset` y los demás presets cubren las curvas habituales.
 
@@ -56,6 +59,7 @@ core.View{Style: core.Style{Animated: &core.AnimatedStyle{Opacity: fade}}}
 
 - `Timing`, `Spring` y `Decay` mueven un valor; `Sequence`, `Parallel`, `Stagger` y `Loop` los combinan.
 - `cx.StartAnimation` devuelve una ejecución que puedes detener con `Stop` o reiniciar con `Reset`.
+- Con movimiento reducido, las animaciones finitas terminan al instante y llaman a `done(true)`; una ejecución sin fin se queda quieta, y un `Decay` sin `Velocity` se detiene donde está. Define `Animation.KeepTime` cuando una ejecución deba conservar su tiempo, como hace `ui.HoldToConfirm`.
 - `core.Interpolate` convierte un valor a otro rango o a un color:
 
 ```go

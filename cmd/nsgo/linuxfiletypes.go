@@ -68,10 +68,8 @@ func (p *project) linuxRegisters() bool {
 	return len(p.URLSchemes) > 0 || slices.ContainsFunc(p.FileTypes, func(f fileType) bool { return f.On("linux") })
 }
 
-// linuxCacheScript refreshes desktop registration after install and uninstall. A machine without a desktop can install the package too.
-const linuxCacheScript = `#!/bin/sh
-set -e
-if command -v update-mime-database >/dev/null 2>&1; then
+// linuxCacheCommands refresh desktop registration after install and uninstall. A machine without a desktop can install the package too.
+const linuxCacheCommands = `if command -v update-mime-database >/dev/null 2>&1; then
   update-mime-database /usr/share/mime
 fi
 if command -v update-desktop-database >/dev/null 2>&1; then

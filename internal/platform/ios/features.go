@@ -52,10 +52,12 @@ type webViewOps struct {
 }
 
 type nativeOps struct {
-	configure  func(*surface, *view, *driver.NativeConfig)
-	command    func(*view, string, any)
-	close      func(*view)
-	switchView func(driver.NativeComponent) objc.ID
+	newTable  func(*view)
+	configure func(*surface, *view, *driver.NativeConfig)
+	command   func(*view, string, any)
+	close     func(*view)
+	// controlView is the UIKit control of a system control's component, or 0.
+	controlView func(driver.NativeComponent) objc.ID
 }
 
 type gpuOps struct {
@@ -208,6 +210,10 @@ func (*surface) EnableWebView() {
 				v.snapshotWeb(it)
 				return
 			}
+			if it.WebCommand == driver.WebFindText {
+				v.findWeb(it)
+				return
+			}
 			if v.web == nil {
 				return
 			}
@@ -236,8 +242,18 @@ func (*surface) EnableNative() {
 		return
 	}
 	natives.Store(&nativeOps{
-		configure: (*surface).configureNative,
+		newTable: newTable,
+		configure: func(s *surface, v *view, c *driver.NativeConfig) {
+			if v.table != nil {
+				v.table.configure(c)
+				return
+			}
+			s.configureNative(v, c)
+		},
 		command: func(v *view, name string, data any) {
+			if v.table != nil {
+				v.table.command(name, data)
+			}
 			if v.component != nil {
 				v.component.Command(name, data)
 			}
@@ -249,21 +265,22 @@ func (*surface) EnableNative() {
 				v.component = nil
 			}
 		},
-		switchView: func(c driver.NativeComponent) objc.ID {
-			if sw, ok := c.(*uiSwitch); ok {
-				return sw.view
+		controlView: func(c driver.NativeComponent) objc.ID {
+			if ctl, ok := c.(uiControl); ok {
+				return ctl.control()
 			}
 			return 0
 		},
 	})
 }
 
-func switchViewOf(c driver.NativeComponent) objc.ID {
+// controlViewOf is the UIKit control of c, a system control's component (uiControl), which assistive technology reads in its element's place, or 0.
+func controlViewOf(c driver.NativeComponent) objc.ID {
 	if c == nil {
 		return 0
 	}
 	if nh := natives.Load(); nh != nil {
-		return nh.switchView(c)
+		return nh.controlView(c)
 	}
 	return 0
 }

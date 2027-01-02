@@ -5,10 +5,13 @@ package watchos
 import (
 	"fmt"
 	"os"
+	"sync/atomic"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/internal/testhost"
 )
+
+var testRealServices atomic.Bool
 
 // The test host: nsgo test -target watchos_simulator runs each test in
 // the app, launched in a watch simulator, and drives it through
@@ -39,7 +42,7 @@ func (host) Main(run func() int) {
 }
 
 func (host) Open(root func(cx *core.Scope) core.Node, o testhost.Options) (testhost.Surface, error) {
-	test := &testOpen{options: o}
+	test := &testOpen{options: o, realServices: testRealServices.Load()}
 	onMainSync(func() {
 		s.app = root
 		s.started = true

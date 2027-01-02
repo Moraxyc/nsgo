@@ -37,6 +37,9 @@ func RunTextIMECorpus(t *testing.T, opts ...Option) {
 	t.Run("ValueSetMidComposition", func(t *testing.T) {
 		ContractTextIMEValueSetMidComposition(t, opts...)
 	})
+	t.Run("SelectionSetMidComposition", func(t *testing.T) {
+		ContractTextIMESelectionSetMidComposition(t, opts...)
+	})
 	t.Run("WindowTeardownMidComposition", func(t *testing.T) {
 		ContractTextIMEWindowTeardownMidComposition(t, opts...)
 	})
@@ -544,11 +547,14 @@ func ContractTextIMEExternalValueUpdateMidComposition(t *testing.T, opts ...Opti
 // ContractTextIMEValueSetMidComposition verifies what becomes of a Value the
 // app sets while an input method composes. A composition that ends with nothing
 // committed leaves the value the app set last, which no OnChange reports back
-// as typed. A commit of text the app has not heard is a newer edit: the app
-// hears it, and the field shows what the app makes of it. Text committed as it
-// was composed, as when the focus leaves, is news only on Windows, on Linux and
-// headless, where the app hears it no sooner: elsewhere the app's value stands,
-// so a draft cleared as it is sent stays cleared.
+// as typed. A commit of text the app has not heard is an edit of the text
+// from before that value: the app hears it made to its value, and the field
+// shows what the app makes of it. HarmonyOS does not say what the field showed
+// (driver.Event.Shown), and the app hears the field's text there, without its
+// value. Text committed as it was composed, as when the focus leaves, is news
+// only on Windows, on Linux and headless without InlineComposition, where the
+// app hears it no sooner: elsewhere the app's value stands, so a draft cleared
+// as it is sent stays cleared.
 func ContractTextIMEValueSetMidComposition(t *testing.T, opts ...Option) {
 	t.Helper()
 
@@ -556,9 +562,11 @@ func ContractTextIMEValueSetMidComposition(t *testing.T, opts ...Option) {
 		mu        sync.Mutex
 		log       []string
 		value     *core.Signal[string]
+		upper     *core.Signal[string]
 		selection core.TextRange
 		follows   = &core.Ref{}
 		rejects   = &core.Ref{}
+		rewrites  = &core.Ref{}
 	)
 	add := func(s string) {
 		mu.Lock()
@@ -594,24 +602,35 @@ func ContractTextIMEValueSetMidComposition(t *testing.T, opts ...Option) {
 	}
 	app := Start(t, func(cx *core.Scope) core.Node {
 		value = core.NewSignal(cx, "")
+		upper = core.NewSignal(cx, "")
 		return core.View{
 			Style: core.Style{Padding: core.All(12), Gap: 8},
 			Children: []core.Node{
 				field("follows", follows, value.Get, value.Set),
 				field("rejects", rejects, func() string { return "fixed" }, func(string) {}),
+				field("rewrites", rewrites, upper.Get, func(s string) { upper.Set(strings.ToUpper(s)) }),
 				core.View{
 					TestID: "send", Style: core.Style{Width: core.Pt(60), Height: core.Pt(30)},
 					OnPress: func(core.PressEvent) { value.Set("") },
 				},
 			},
 		}
-	}, contractOpts(opts, Size(340, 180))...)
+	}, contractOpts(opts, Size(340, 230))...)
 
 	// What text committed as it was composed leaves: the app's value where the app has heard the text, else the commit.
-	inText := slices.Contains([]string{"macos", "ios", "ios_simulator", "tvos", "tvos_simulator", "android", "web"}, Target())
-	asComposed, heardFollows, heardRejects := "startni", []string{"change startni", "end"}, []string{"change fixedni", "end"}
+	inText := slices.Contains([]string{"macos", "ios", "ios_simulator", "tvos", "tvos_simulator", "android", "web"}, Target()) || Target() == "" && app.inlineComposition
+	// rebased is what a commit makes of the value "the app's" set after "start".
+	rebased := func(committed string) string {
+		if Target() == "harmonyos" {
+			return "start" + committed
+		}
+		return "the app's" + committed
+	}
+	asComposed, heardFollows, heardRejects := rebased("ni"), []string{"change " + rebased("ni"), "end"}, []string{"change fixedni", "end"}
+	heardRewriteCancel, heardRewriteAsComposed := []string{"end"}, []string{"change STARTni", "end"}
 	if inText {
 		asComposed, heardFollows, heardRejects = "the app's", []string{"end"}, []string{"end"}
+		heardRewriteCancel, heardRewriteAsComposed = []string{"change START", "end"}, []string{"end"}
 	}
 
 	set := func(s string) func(string) {
@@ -644,10 +663,13 @@ func ContractTextIMEValueSetMidComposition(t *testing.T, opts ...Option) {
 		{"cancelled, the text from before", "follows", []step{compose("ni"), set("one"), set("start")}, []step{compose("")}, "start", []string{"end"}},
 		{"deleted", "follows", []step{compose("ni"), compose("n"), set("the app's")}, []step{compose("")}, "the app's", []string{"end"}},
 		{"cancelled, the app rejects", "rejects", []step{compose("ni"), compose("nih")}, []step{compose("")}, "fixed", []string{"end"}},
-		{"committed", "follows", []step{compose("ni"), set("the app's")}, []step{commit("你")}, "start你", []string{"change start你", "end"}},
+		{"cancelled, the app rewrites", "rewrites", []step{compose("ni")}, []step{compose("")}, "START", heardRewriteCancel},
+		{"committed", "follows", []step{compose("ni"), set("the app's")}, []step{commit("你")}, rebased("你"), []string{"change " + rebased("你"), "end"}},
 		{"committed as composed", "follows", []step{compose("ni"), set("the app's")}, []step{commit("ni")}, asComposed, heardFollows},
 		{"committed, the app rejects", "rejects", []step{compose("ni")}, []step{commit("你")}, "fixed", []string{"change fixed你", "end"}},
 		{"committed as composed, the app rejects", "rejects", []step{compose("ni")}, []step{commit("ni")}, "fixed", heardRejects},
+		{"committed, the app rewrites", "rewrites", []step{compose("ni")}, []step{commit("你")}, "START你", []string{"change START你", "end"}},
+		{"committed as composed, the app rewrites", "rewrites", []step{compose("ni")}, []step{commit("ni")}, "STARTNI", heardRewriteAsComposed},
 		{"the focus lost", "follows", []step{compose("ni"), set("the app's")}, []step{post(follows.Blur)}, asComposed, heardFollows},
 		{"sent, then committed as composed", "follows", []step{compose("ni"), send}, []step{commit("ni")}, "", []string{"end"}},
 		{"sent, then the focus lost", "follows", []step{compose("ni"), send}, []step{post(follows.Blur)}, "", []string{"end"}},
@@ -657,10 +679,16 @@ func ContractTextIMEValueSetMidComposition(t *testing.T, opts ...Option) {
 			continue // The press may end the composition itself, before OnPress.
 		}
 		id, ref, start := "id:"+c.field, follows, "start"
-		if c.field == "rejects" {
+		switch c.field {
+		case "rejects":
 			ref, start = rejects, "fixed"
+		case "rewrites":
+			ref, start = rewrites, "START"
 		}
-		app.Post(func() { value.Set("start") })
+		app.Post(func() {
+			value.Set("start")
+			upper.Set("START")
+		})
 		app.Settle()
 		app.Post(func() {
 			ref.Focus()
@@ -679,7 +707,7 @@ func ContractTextIMEValueSetMidComposition(t *testing.T, opts ...Option) {
 		}
 		app.Settle()
 		got := heard()
-		if Target() == "" && len(got) > len(c.heard) {
+		if Target() == "" && !inText && len(got) > len(c.heard) {
 			// Headless, a commit types its characters one by one.
 			got = got[len(got)-len(c.heard):]
 		}
@@ -690,9 +718,13 @@ func ContractTextIMEValueSetMidComposition(t *testing.T, opts ...Option) {
 		if v.Text != c.want {
 			t.Errorf("%s: the field holds %q, want %q", c.name, v.Text, c.want)
 		}
-		if c.field == "follows" {
+		if c.field == "follows" || c.field == "rewrites" {
+			sig := value
+			if c.field == "rewrites" {
+				sig = upper
+			}
 			var got string
-			app.Post(func() { got = value.GetUntracked() })
+			app.Post(func() { got = sig.GetUntracked() })
 			app.Settle()
 			if got != c.want {
 				t.Errorf("%s: the app holds %q, want %q", c.name, got, c.want)
@@ -718,6 +750,118 @@ func ContractTextIMEValueSetMidComposition(t *testing.T, opts ...Option) {
 		if len(changes) != 1 || strings.Replace(changes[0], "!", "", 1) != c.want {
 			t.Errorf("%s: typing after it reported %q, want one change of %q", c.name, changes, c.want)
 		}
+	}
+}
+
+// ContractTextIMESelectionSetMidComposition verifies that a selection the app sets while an input method composes, alone or after a Value, leaves the composition be, and that the field takes it, after the value, as the composition ends, unless the text was edited or a value set since.
+func ContractTextIMESelectionSetMidComposition(t *testing.T, opts ...Option) {
+	t.Helper()
+
+	var (
+		mu    sync.Mutex
+		text  string // the app heard last
+		ended int
+		value *core.Signal[string]
+		ref   = &core.Ref{}
+	)
+	app := Start(t, func(cx *core.Scope) core.Node {
+		value = core.NewSignal(cx, "")
+		return core.View{
+			Style: core.Style{Padding: core.All(12)},
+			Children: []core.Node{core.Input{
+				TestID: "field", Ref: ref, Value: value.Get,
+				Style: core.Style{Width: core.Pt(300), Height: core.Pt(36)},
+				OnChange: func(s string) {
+					mu.Lock()
+					text = s
+					mu.Unlock()
+					value.Set(s)
+				},
+				OnCompositionChange: func(c core.Composition) {
+					if !c.Composing {
+						mu.Lock()
+						ended++
+						mu.Unlock()
+					}
+				},
+			}},
+		}
+	}, contractOpts(opts, Size(340, 120))...)
+
+	const id = "id:field"
+	// In a field that keeps the composition in its text, cancelling it is an edit, and committing it as composed is none.
+	inText := slices.Contains([]string{"macos", "ios", "ios_simulator", "tvos", "tvos_simulator", "android", "web"}, Target()) || Target() == "" && app.inlineComposition
+	pick := func(in, out string) string {
+		if inText {
+			return in
+		}
+		return out
+	}
+	cancel := func() { app.Compose(id, "") }
+	commit := func(s string) func() { return func() { app.Commit(id, s) } }
+	end := func() { app.Post(ref.CommitComposition) }
+	const selectsFirst = "cancelled, with a value after the selection"
+	for _, c := range []struct {
+		name, value string // the app's value, "" for none
+		end         func()
+		want        string // once a "!" is typed at the caret
+	}{
+		{"cancelled", "", cancel, pick("start!", "s!tart")},
+		{"committed", "", commit("你"), "start你!"},
+		{"committed as composed", "", commit("ni"), pick("s!tartni", "startni!")},
+		{"ended by the app", "", end, pick("s!tartni", "startni!")},
+		{"cancelled, with a value", "the app's", cancel, "t!he app's"},
+		{"committed, with a value", "the app's", commit("你"), "the app's你!"},
+		{"committed as composed, with a value", "the app's", commit("ni"), pick("t!he app's", "the app'sni!")},
+		{"ended by the app, with a value", "the app's", end, "t!he app's"},
+		{selectsFirst, "the app's", cancel, "the app's!"},
+	} {
+		app.Post(func() { value.Set("start") })
+		app.Settle()
+		app.Post(func() {
+			ref.Focus()
+			ref.SetSelection(5, 5)
+		})
+		app.Settle()
+		app.Compose(id, "ni")
+		app.Settle()
+		mu.Lock()
+		before := ended
+		mu.Unlock()
+		setValue := func() {
+			if c.value != "" {
+				value.Set(c.value)
+			}
+		}
+		app.Post(func() {
+			if c.name != selectsFirst {
+				setValue()
+			}
+			ref.SetSelection(0, 0)
+			ref.SetSelection(1, 1)
+		})
+		app.Settle()
+		if c.name == selectsFirst {
+			app.Post(setValue)
+			app.Settle()
+		}
+		mu.Lock()
+		if ended != before {
+			t.Errorf("%s: the selection ended the composition", c.name)
+		}
+		mu.Unlock()
+		c.end()
+		app.Settle()
+		app.Type(id, "!")
+		app.Settle()
+		mu.Lock()
+		if text != c.want {
+			t.Errorf("%s: typing after it left %q, want %q", c.name, text, c.want)
+		}
+		if ended != before+1 {
+			t.Errorf("%s: the composition ended %d times", c.name, ended-before)
+		}
+		mu.Unlock()
 	}
 }
 

@@ -32,9 +32,13 @@ func (*surface) MeasureSymbol(c driver.SymbolConfig) (driver.SymbolMetrics, bool
 }
 
 // configureNative shows a SymbolComponent's config in the host; watchOS
-// has no other native components, which show as empty boxes.
+// has no other native components, reporting errors.ErrUnsupported for them.
 func (s *surface) configureNative(v *view, c *driver.NativeConfig) {
+	if c == nil {
+		return
+	}
 	if c.Component != driver.SymbolComponent {
+		v.report(unsupportedNativeEvent(v.id))
 		return
 	}
 	config, ok := c.Props["symbol"].(driver.SymbolConfig)

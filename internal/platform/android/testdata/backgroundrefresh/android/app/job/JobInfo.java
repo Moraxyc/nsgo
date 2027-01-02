@@ -12,6 +12,7 @@ public class JobInfo {
     int networkType;
     boolean requiresCharging;
     boolean persisted;
+    boolean expedited;
 
     JobInfo(int id, ComponentName service) {
         this.id = id;
@@ -24,6 +25,7 @@ public class JobInfo {
     public long getMinLatencyMillis() { return minLatency; }
     public int getNetworkType() { return networkType; }
     public boolean isRequireCharging() { return requiresCharging; }
+    public boolean isExpedited() { return expedited; }
     public ComponentName getService() { return service; }
 
     public static final class Builder {
@@ -34,6 +36,7 @@ public class JobInfo {
         public Builder setRequiredNetworkType(int type) { job.networkType = type; return this; }
         public Builder setRequiresCharging(boolean charging) { job.requiresCharging = charging; return this; }
         public Builder setPersisted(boolean persisted) { job.persisted = persisted; return this; }
+        public Builder setExpedited(boolean expedited) { job.expedited = expedited; return this; }
         public JobInfo build() { return job; }
     }
 }

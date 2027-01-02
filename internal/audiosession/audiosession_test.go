@@ -1,6 +1,7 @@
 package audiosession
 
 import (
+	"errors"
 	"slices"
 	"sync"
 	"testing"
@@ -16,7 +17,7 @@ func recordMoves(t *testing.T, after time.Duration, block func(move)) func() []m
 	var mu sync.Mutex
 	var moves []move
 	oldApply, oldAfter := apply, deactivateAfter
-	apply = func(from, to Level) error {
+	apply = func(from, to Level, _ OutputRoute) error {
 		if block != nil {
 			block(move{from, to})
 		}
@@ -115,76 +116,163 @@ func TestReleaseDefersDeactivation(t *testing.T) {
 	}
 }
 
-func TestVoiceChatArbitrationAndRoute(t *testing.T) {
-	moves := recordMoves(t, time.Millisecond, nil)
-	var routeMoves []struct {
-		level Level
-		route OutputRoute
-	}
-	oldApplyRoute := applyRoute
-	applyRoute = func(applied Level, route OutputRoute) error {
-		routeMoves = append(routeMoves, struct {
-			level Level
-			route OutputRoute
-		}{applied, route})
-		return nil
+// recordRoutes has apply record the routes VoiceChat is set with.
+func recordRoutes(t *testing.T, fail func(OutputRoute) error) func() []OutputRoute {
+	t.Helper()
+	recordMoves(t, time.Millisecond, nil)
+	recorded := apply
+	var mu sync.Mutex
+	var routes []OutputRoute
+	apply = func(from, to Level, route OutputRoute) error {
+		if to == VoiceChat {
+			if fail != nil {
+				if err := fail(route); err != nil {
+					return err
+				}
+			}
+			mu.Lock()
+			routes = append(routes, route)
+			mu.Unlock()
+		}
+		return recorded(from, to, route)
 	}
 	t.Cleanup(func() {
 		holders.Lock()
-		holders.route = RouteDefault
-		holders.Unlock()
-		applyRoute = oldApplyRoute
+		defer holders.Unlock()
+		holders.route, holders.calls = RouteDefault, nil
 	})
+	return func() []OutputRoute {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(routes)
+	}
+}
 
-	// Setting a route while inactive stores it and applies it once a session activates.
+func hold(t *testing.T, level Level) func() {
+	t.Helper()
+	release, err := Hold(level)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return release
+}
+
+// The loudspeaker replaces the receiver alone: DefaultToSpeaker leaves the sound to a connected headset, and Bluetooth ones stay allowed.
+func TestVoiceOptions(t *testing.T) {
+	for route, want := range map[OutputRoute]uint{
+		RouteDefault:   optionBluetooth,
+		RouteSpeaker:   optionBluetooth | optionSpeaker,
+		RouteEarpiece:  0,
+		RouteBluetooth: optionBluetooth,
+	} {
+		if got := voiceOptions(route); got != want {
+			t.Errorf("voiceOptions(%v) = %#x, want %#x", route, got, want)
+		}
+	}
+}
+
+func TestVoiceChatArbitrationAndRoute(t *testing.T) {
+	routes := recordRoutes(t, nil)
+	// A route set while no session is active applies with the next VoiceChat, and other levels do not take it.
 	if err := SetOutputRoute(RouteSpeaker); err != nil {
-		t.Fatalf("SetOutputRoute(Speaker) inactive = %v", err)
-	}
-	if CurrentOutputRoute() != RouteSpeaker {
-		t.Fatalf("CurrentOutputRoute = %v, want RouteSpeaker", CurrentOutputRoute())
-	}
-	if len(routeMoves) != 0 {
-		t.Fatalf("route applied while inactive: %+v", routeMoves)
-	}
-
-	// Recording + VoiceChat -> VoiceChat wins (keeping AEC/VoiceChat active while mic records).
-	rec, err := Hold(Recording)
-	if err != nil {
 		t.Fatal(err)
 	}
-	vc, err := Hold(VoiceChat)
-	if err != nil {
-		t.Fatal(err)
+	rec := hold(t, Recording)
+	if got := routes(); len(got) != 0 {
+		t.Fatalf("routes without a call = %v", got)
 	}
+	// VoiceChat beats Recording, so that opening the microphone in a call keeps its echo cancellation.
+	vc := hold(t, VoiceChat)
 	if got := level(); got != VoiceChat {
 		t.Fatalf("level with Recording+VoiceChat = %v, want VoiceChat", got)
 	}
-	if err := SetOutputRoute(RouteEarpiece); err != nil {
-		t.Fatalf("SetOutputRoute(Earpiece) = %v", err)
+	for _, route := range []OutputRoute{RouteEarpiece, RouteEarpiece, RouteBluetooth} {
+		if err := SetOutputRoute(route); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := SetOutputRoute(RouteBluetooth); err != nil {
-		t.Fatalf("SetOutputRoute(Bluetooth) = %v", err)
-	}
-	// Dictation still beats VoiceChat.
-	dict, err := Hold(Dictation)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// Dictation beats VoiceChat, which has its route again afterwards.
+	dict := hold(t, Dictation)
 	if got := level(); got != Dictation {
 		t.Fatalf("level with Dictation+VoiceChat = %v, want Dictation", got)
 	}
 	dict()
 	vc()
 	rec()
-	waitFor(t, func() bool { return holders.applied == 0 })
+	if got, want := routes(), []OutputRoute{RouteSpeaker, RouteEarpiece, RouteBluetooth, RouteBluetooth}; !slices.Equal(got, want) {
+		t.Fatalf("routes = %v, want %v", got, want)
+	}
+}
 
-	wantMoves := []move{{0, Recording}, {Recording, VoiceChat}, {VoiceChat, Dictation}, {Dictation, VoiceChat}, {VoiceChat, Recording}, {Recording, 0}}
-	if got := moves(); !slices.Equal(got, wantMoves) {
-		t.Fatalf("moves = %v, want %v", got, wantMoves)
+// A call's route ends with the call, also for one that starts before the session is deactivated.
+func TestRouteEndsWithItsCall(t *testing.T) {
+	routes := recordRoutes(t, nil)
+	deactivateAfter = 50 * time.Millisecond
+	first := NewCall(RouteSpeaker)
+	release := hold(t, VoiceChat)
+	release()
+	first.End()
+	second := NewCall(RouteDefault)
+	release = hold(t, VoiceChat)
+	if got, want := routes(), []OutputRoute{RouteSpeaker, RouteDefault}; !slices.Equal(got, want) {
+		t.Fatalf("routes = %v, want %v", got, want)
 	}
-	if len(routeMoves) < 3 || routeMoves[0].route != RouteSpeaker || routeMoves[len(routeMoves)-2].route != RouteBluetooth {
-		t.Fatalf("unexpected route moves: %+v", routeMoves)
+	release()
+	second.End()
+}
+
+// The newest call has its route, and gives it back to the one before. A call that names none takes the app's preferred route.
+func TestRouteOfTheNewestCall(t *testing.T) {
+	routes := recordRoutes(t, nil)
+	if err := SetOutputRoute(RouteBluetooth); err != nil {
+		t.Fatal(err)
 	}
+	release := hold(t, VoiceChat)
+	defer release()
+	plain := NewCall(RouteDefault)
+	loud := NewCall(RouteSpeaker)
+	if err := loud.SetRoute(RouteEarpiece); err != nil {
+		t.Fatal(err)
+	}
+	loud.End()
+	if err := loud.SetRoute(RouteSpeaker); err != nil {
+		t.Fatal(err)
+	}
+	// Default chosen during a call is the system's own choice, not the preferred route.
+	if err := plain.SetRoute(RouteDefault); err != nil {
+		t.Fatal(err)
+	}
+	plain.End()
+	if got, want := routes(), []OutputRoute{RouteBluetooth, RouteSpeaker, RouteEarpiece, RouteBluetooth, RouteDefault, RouteBluetooth}; !slices.Equal(got, want) {
+		t.Fatalf("routes = %v, want %v", got, want)
+	}
+}
+
+// A route that the system refuses leaves the one before.
+func TestRefusedRouteKeepsTheOneBefore(t *testing.T) {
+	refused := errors.New("refused")
+	routes := recordRoutes(t, func(r OutputRoute) error {
+		if r == RouteEarpiece {
+			return refused
+		}
+		return nil
+	})
+	call := NewCall(RouteSpeaker)
+	release := hold(t, VoiceChat)
+	if err := call.SetRoute(RouteEarpiece); !errors.Is(err, refused) {
+		t.Fatalf("SetRoute = %v, want the refusal", err)
+	}
+	if err := SetOutputRoute(RouteEarpiece); !errors.Is(err, refused) {
+		t.Fatalf("SetOutputRoute = %v, want the refusal", err)
+	}
+	// The next activation asks for the loudspeaker again.
+	MarkInterrupted()
+	hold(t, VoiceChat)()
+	if got, want := routes(), []OutputRoute{RouteSpeaker, RouteSpeaker}; !slices.Equal(got, want) || CurrentOutputRoute() != RouteDefault {
+		t.Fatalf("routes = %v, want %v, preferred %v", got, want, CurrentOutputRoute())
+	}
+	release()
+	call.End()
 }
 
 // A hold of another level before the deactivation runs moves the session from the level it still has.

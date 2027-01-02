@@ -56,7 +56,7 @@ view := terminal.View{
 
 ## Ratón y menús
 
-- Los programas que piden el ratón reciben clics y arrastres; Mayús sigue seleccionando. Si `MouseReporting` devuelve false, el ratón se usa para seleccionar.
+- Los programas que piden el ratón reciben clics y arrastres; Mayús sigue seleccionando salvo que el programa la pida; `MouseShiftCapture` cambia ese comportamiento. Si `MouseReporting` devuelve false, el ratón se usa para seleccionar.
 - `ReadOnly: true` muestra la salida del programa sin enviarle teclas, pegados, el ratón ni el foco; seleccionar, copiar, buscar y desplazarse siguen funcionando.
 - El clic derecho abre Copiar, Pegar, Seleccionar todo y Borrar. `RightClickAction` lo cambia.
 - Los programas pueden mostrar imágenes con el protocolo Kitty; `Options.ImageLimit` limita su memoria.

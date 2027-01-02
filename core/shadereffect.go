@@ -49,7 +49,7 @@ type ShaderEffect struct {
 	PausedFunc func() bool
 	// OnError receives an error when the program cannot run, the
 	// platform does not draw shaders (matching errors.ErrUnsupported) or,
-	// on Linux, there is no GPU memory to draw this one.
+	// on Linux and Android, there is no GPU memory to draw this one.
 	OnError   func(err error)
 	Class     string
 	Style     Style
@@ -86,7 +86,7 @@ type ShaderTransition struct {
 	PausedFunc      func() bool
 	// OnError receives an error when the program cannot run, the
 	// platform does not draw shaders (matching errors.ErrUnsupported) or,
-	// on Linux, there is no GPU memory to draw this one.
+	// on Linux and Android, there is no GPU memory to draw this one.
 	OnError   func(err error)
 	Class     string
 	Style     Style
@@ -262,7 +262,7 @@ func (t *Tree) bindFx(cx *Scope, n *node, cfg fxBind) {
 		}
 		return
 	}
-	fx.clock = t.bindClock(cx, p, cfg.paused, cfg.pausedFunc)
+	fx.clock = t.bindClock(cx, p, 0, cfg.paused, cfg.pausedFunc)
 	if cfg.role.Transitions() {
 		fx.value = NewAnimatedValue(cx, 0)
 	}

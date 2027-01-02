@@ -81,6 +81,18 @@ type Options struct {
 	// OnCommandMark runs on a goroutine of the terminal when the shell reports
 	// an OSC 133 prompt or command boundary (A, B, C, or D).
 	OnCommandMark func(mark CommandMark)
+	// OnProgress runs on a goroutine of the terminal when the program reports
+	// progress (OSC 9;4), outside the terminal's lock. progress is -1 when
+	// the report carries no percentage.
+	OnProgress func(state ProgressState, progress int)
+	// OnProgramStatus runs on a goroutine of the terminal when the program
+	// reports its status (OSC 7501), outside the terminal's lock. The
+	// terminal answers OSC 7501 support queries whether or not this is set.
+	OnProgramStatus func(status ProgramStatus)
+	// OnReset runs on a goroutine of the terminal after the program performs
+	// a full reset (RIS, ESC c), outside the terminal's lock. The title and
+	// directory are cleared when it runs.
+	OnReset func()
 }
 
 // Modes is a snapshot of a terminal's active protocol and screen modes.
@@ -188,7 +200,25 @@ type events struct {
 	notifications []notification
 	clipboard     []func()
 	marks         []CommandMark
+	reports       []report
 }
+
+// report is an OSC 9;4 progress report, OSC 7501 program status report or
+// full reset, in the order the library emitted them.
+type report struct {
+	kind     reportKind
+	progress ProgressState
+	amount   int
+	status   ProgramStatus
+}
+
+type reportKind uint8
+
+const (
+	reportProgress reportKind = iota
+	reportProgramStatus
+	reportReset
+)
 
 var load struct {
 	once sync.Once
@@ -200,10 +230,11 @@ var load struct {
 // as when a release-repackaged app carries neither a beside library nor
 // an embedded build but the system package provides one. New calls it;
 // call it earlier to report a missing library before showing a terminal.
+// Its error is errors.ErrUnsupported where no build of the library runs.
 func Load() error {
 	load.once.Do(func() {
 		if !vt.Supported {
-			load.err = fmt.Errorf("terminal: not supported on %s/%s", runtime.GOOS, runtime.GOARCH)
+			load.err = fmt.Errorf("terminal: %s/%s: %w", runtime.GOOS, runtime.GOARCH, errors.ErrUnsupported)
 			return
 		}
 		var path string
@@ -220,7 +251,7 @@ func Load() error {
 	return load.err
 }
 
-// LibraryPath returns the embedded module identity in a browser, or the libghostty-vt the native terminal loads, the first of: the file $NSGO_GHOSTTY_VT names; the one beside the executable, or in its iOS or Catalyst GhosttyVT.framework or macOS Frameworks; the build the package embeds for the platform, written once into the user's cache (<cache>/nsgo/libghostty-vt/<sha256>/). On Linux this may error (no beside or embedded library) while Load still succeeds through the system libghostty-vt.so.1.
+// LibraryPath returns the embedded module identity in a browser, or the libghostty-vt the native terminal loads, the first of: the file $NSGO_GHOSTTY_VT names; the one beside the executable, or in its iOS or Catalyst GhosttyVT.framework or macOS Frameworks; the build the package embeds for the platform, written once into the user's cache (<cache>/nsgo/libghostty-vt/<sha256>/); or, for a build by the plain go command that embeds none, the one nsgo fetch -download put in $NSGO_DOWNLOADS_DIR or <cache>/nsgo/downloads. On Linux this may error (no beside or embedded library) while Load still succeeds through the system libghostty-vt.so.1.
 func LibraryPath() (string, error) { return library.Find() }
 
 // New makes a terminal running opts.Command, or connected to opts.Conn.
@@ -232,7 +263,7 @@ func New(opts Options) (*Terminal, error) {
 	}
 	t := &Terminal{opts: opts, done: make(chan struct{}), size: gridSize{80, 24, 8, 16}}
 	var err error
-	t.term, err = vt.NewTerminal(80, 24, vt.Effects{
+	effects := vt.Effects{
 		WritePTY: func(p []byte) {
 			if t.in.pushKind(bytes.Clone(p), inputNormal) == pushRefused {
 				t.events.bells++
@@ -249,8 +280,31 @@ func New(opts Options) (*Terminal, error) {
 		Notify: func(title, body string) {
 			t.events.notifications = append(t.events.notifications, notification{title: title, body: body})
 		},
+		Progress: func(state, progress int) {
+			t.events.reports = append(t.events.reports, report{kind: reportProgress, progress: ProgressState(state), amount: progress})
+		},
+		ProgramStatus: func(status vt.ProgramStatus) {
+			t.events.reports = append(t.events.reports, report{kind: reportProgramStatus, status: ProgramStatus{
+				State:    ProgramStatusState(status.State),
+				Kind:     ProgramStatusKind(status.Kind),
+				Progress: status.Progress,
+				ID:       status.ID,
+				App:      status.App,
+				Title:    status.Title,
+				Message:  status.Message,
+			}})
+		},
+		Reset: func() {
+			t.clearMarks()
+			t.events.reports = append(t.events.reports, report{kind: reportReset})
+		},
 		SemanticPrompt: t.handleSemanticPrompt,
-	})
+		MoveRows:       t.moveRows,
+	}
+	if runtime.GOOS == "windows" {
+		effects.AllowFile = func(path string) bool { return localOnWindows(filepath.Clean(path)) }
+	}
+	t.term, err = vt.NewTerminal(80, 24, effects)
 	if err != nil {
 		return nil, err
 	}
@@ -486,6 +540,14 @@ func (t *Terminal) write(p []byte) {
 				dir, dirChanged = d, true
 			}
 		}
+		for _, r := range ev.reports {
+			if r.kind == reportReset {
+				// The library does not report the cleared directory, so
+				// resynchronize it for the next report.
+				t.lastDir = fileURLPath(t.term.Pwd())
+				break
+			}
+		}
 	}
 	t.mu.Unlock()
 	if len(p) > 0 && t.opts.OnOutput != nil {
@@ -496,6 +558,22 @@ func (t *Terminal) write(p []byte) {
 	}
 	if dirChanged && t.opts.OnDir != nil {
 		t.opts.OnDir(dir)
+	}
+	for _, r := range ev.reports {
+		switch r.kind {
+		case reportProgress:
+			if t.opts.OnProgress != nil {
+				t.opts.OnProgress(r.progress, r.amount)
+			}
+		case reportProgramStatus:
+			if t.opts.OnProgramStatus != nil {
+				t.opts.OnProgramStatus(r.status)
+			}
+		case reportReset:
+			if t.opts.OnReset != nil {
+				t.opts.OnReset()
+			}
+		}
 	}
 	for _, dispatch := range ev.clipboard {
 		dispatch()
@@ -676,7 +754,7 @@ func (t *Terminal) Reset() {
 		t.contentGen++
 		t.held = false
 		t.lastDir = fileURLPath(t.term.Pwd())
-		t.syncMarks()
+		t.clearMarks()
 	}
 	t.mu.Unlock()
 	t.redraw()
@@ -728,7 +806,6 @@ func (t *Terminal) ClearScreen() bool {
 	// the rows deleted.
 	t.term.Write([]byte(seq))
 	t.contentGen++
-	t.syncMarks()
 	t.mu.Unlock()
 	t.redraw()
 	return true
@@ -919,6 +996,7 @@ func (t *Terminal) Close() error {
 				t.keys.Free()
 				t.keys = nil
 			}
+			t.clearMarks()
 			t.rs.Free()
 			t.term.Free()
 			t.term, t.rs = nil, nil
@@ -993,6 +1071,7 @@ func (t *Terminal) resize(s gridSize) {
 		}
 	}
 	t.term.Resize(s.cols, s.rows, s.cellW, s.cellH)
+	t.marks.pastCols = 0 // back to the same columns is a reflow too
 	t.contentGen++
 }
 

@@ -30,6 +30,7 @@ type testDragState struct {
 	location   apple.CGPoint
 	mask       uint
 	window     objc.ID
+	source     objc.ID
 }
 
 var (
@@ -45,6 +46,7 @@ func testDragInfoClass() objc.Class {
 			{Cmd: sel("draggingLocation"), Fn: func(objc.ID, objc.SEL) apple.CGPoint { return activeDragInfo.location }},
 			{Cmd: sel("draggingSourceOperationMask"), Fn: func(objc.ID, objc.SEL) uint { return activeDragInfo.mask }},
 			{Cmd: sel("draggingDestinationWindow"), Fn: func(objc.ID, objc.SEL) objc.ID { return activeDragInfo.window }},
+			{Cmd: sel("draggingSource"), Fn: func(objc.ID, objc.SEL) objc.ID { return activeDragInfo.source }},
 		})
 	})
 	return classTestDragInfo

@@ -51,7 +51,13 @@ func takeActivity(activity objc.ID) bool {
 	if url == 0 {
 		return false
 	}
-	return recordOpenedURL(apple.GoString(url.Send(sel("absoluteString"))))
+	link := apple.GoString(url.Send(sel("absoluteString")))
+	if !recordOpenedURL(link) {
+		return false
+	}
+	// OpenedURL keeps still for a link pressed again, so OnOpenLinks hears each press.
+	deliverLink(link)
+	return true
 }
 
 // deliverLink dispatches link to core.Scope.OnOpenLinks, queueing it for

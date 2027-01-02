@@ -51,6 +51,10 @@ type Motion struct {
 	entering bool
 	// generation tells a motion's end from an older one's.
 	generation int
+	// run and stopTimer are the active motion's animation and fallback
+	// timer, owned by cx so re-running the open effect never cancels them.
+	run       *core.AnimationRun
+	stopTimer func() bool
 }
 
 // NewMotion returns a motion following open, its panel on side.
@@ -66,8 +70,9 @@ func NewMotion(cx *core.Scope, open func() bool, side core.Placement) *Motion {
 	m.remaining = remaining
 	m.x = core.Mul(m.awayX, remaining)
 	m.y = core.Add(core.Mul(m.awayY, remaining), down)
+	isOpen := core.NewMemo(cx, open)
 	cx.Effect(func() {
-		o := open()
+		o := isOpen.Get()
 		cx.Untrack(func() { m.follow(o) })
 	})
 	return m
@@ -99,6 +104,10 @@ func (m *Motion) follow(open bool) {
 		if m.shown.GetUntracked() {
 			return
 		}
+		if core.Untracked(m.cx, m.cx.Env().KeyboardHeight) > 0 {
+			// Before the content is mounted: a field in it with AutoFocus asks for the focus after this, and keeps the keyboard up.
+			m.cx.DismissKeyboard()
+		}
 		m.fade.Set(0)
 		m.drag.Set(0)
 		m.shown.Set(true)
@@ -124,15 +133,22 @@ func (m *Motion) follow(open bool) {
 	out := core.TimingConfig{Duration: sheetOut, Easing: core.BezierEasing(core.EaseIn)}
 	gone := func() {
 		if m.generation == gen && m.closing.GetUntracked() {
+			m.stop()
 			m.closing.Set(false)
 			m.shown.Set(false)
 		}
 	}
 	// Gone when the platform reports the motion's end, or after its time
-	// on one that reports none.
-	m.cx.StartAnimation(core.Parallel(core.Timing(m.drag, 0, out), core.Timing(m.fade, 0, out)),
-		func(bool) { gone() })
-	m.cx.AfterFunc(sheetOut, gone)
+	// on one that reports none. Run under cx, not the open effect's owner,
+	// so re-running the effect cannot cancel the motion or its fallback.
+	m.cx.Run(func() {
+		run := m.cx.StartAnimation(core.Parallel(core.Timing(m.drag, 0, out), core.Timing(m.fade, 0, out)),
+			func(bool) { gone() })
+		if m.generation == gen && m.closing.GetUntracked() {
+			m.run = run
+			m.stopTimer = m.cx.AfterFunc(sheetOut, gone)
+		}
+	})
 }
 
 // laidOut gives the panel's size, which it comes in from.
@@ -156,18 +172,50 @@ func (m *Motion) comeIn() {
 		return
 	}
 	in := core.TimingConfig{Duration: sheetIn, Easing: core.BezierEasing(core.EaseOut)}
-	there := func() {
+	finished := false
+	there := func(fromAnim bool) {
 		if m.generation == gen && !m.closing.GetUntracked() && m.shown.GetUntracked() {
+			m.clearTimer()
+			if fromAnim {
+				finished = true
+				m.run = nil
+			}
 			m.settled.Set(true)
 		}
 	}
-	m.cx.StartAnimation(core.Parallel(core.Timing(m.drag, m.rest, in), core.Timing(m.fade, 1, in)),
-		func(bool) { there() })
-	m.cx.AfterFunc(sheetIn, there)
+	// Run under cx, not the open effect's or Show's owner, so re-running
+	// the open effect cannot cancel the motion or its fallback.
+	m.cx.Run(func() {
+		run := m.cx.StartAnimation(core.Parallel(core.Timing(m.drag, m.rest, in), core.Timing(m.fade, 1, in)),
+			func(bool) { there(true) })
+		if !finished && m.generation == gen && !m.closing.GetUntracked() && m.shown.GetUntracked() {
+			m.run = run
+			if !m.settled.GetUntracked() {
+				m.stopTimer = m.cx.AfterFunc(sheetIn, func() { there(false) })
+			}
+		}
+	})
+}
+
+func (m *Motion) clearTimer() {
+	if m.stopTimer != nil {
+		m.stopTimer()
+		m.stopTimer = nil
+	}
+}
+
+func (m *Motion) stop() {
+	m.clearTimer()
+	if m.run != nil {
+		r := m.run
+		m.run = nil
+		r.Stop()
+	}
 }
 
 func (m *Motion) next() int {
 	m.generation++
+	m.stop()
 	return m.generation
 }
 
@@ -263,7 +311,8 @@ type Layer struct {
 	Swiped func()
 	Cancel func()
 	// Confirm, when set, is what Return does while the sheet is shown.
-	Confirm                      func()
+	Confirm func()
+	// Role is what screen readers announce the panel as, one that groups what is inside. None: they pass over the panel and its Label to its content.
 	Role                         core.Role
 	Label                        string
 	LabelFunc                    func() string
@@ -288,6 +337,10 @@ type Layer struct {
 	Grabber *Grabber
 	// PanelRef, when set, attaches to the sheet's panel view.
 	PanelRef *core.Ref
+	// OnFocusIn and OnFocusOut hear the keyboard focus enter and leave the panel, as View's.
+	OnFocusIn, OnFocusOut func()
+	// LaidOut runs after the panel lays out.
+	LaidOut func()
 	// Layer styles the overlay holding the backdrop and the panel.
 	Layer parts.Part
 	// Bounds, when set, confines the layer overlay (both backdrop and panel)
@@ -357,6 +410,10 @@ func (l Layer) Node() core.Node {
 		}
 		// The panel takes Starting until its motion in settles and Ending once it closes, reading them as the motion goes, as the Show's content is built once.
 		var wasKB core.Points = -1
+		panelRef := l.PanelRef
+		if panelRef == nil {
+			panelRef = new(core.Ref)
+		}
 		panelFn := func() core.Style {
 			var s core.Style
 			if l.Panel.Fn != nil {
@@ -393,7 +450,7 @@ func (l Layer) Node() core.Node {
 				}
 				if wasKB >= 0 && wasKB != kb {
 					d := core.Untracked(cx, env.KeyboardDuration)
-					cx.AnimateLayout(core.LayoutAnimation{Update: &core.LayoutTransition{Curve: core.LayoutKeyboard, Duration: d}})
+					panelRef.AnimateLayout(core.LayoutAnimation{Update: &core.LayoutTransition{Curve: core.LayoutKeyboard, Duration: d}})
 				}
 				wasKB = kb
 				if kb > 0 {
@@ -416,14 +473,15 @@ func (l Layer) Node() core.Node {
 			}
 		}
 		panel := core.View{
-			Ref:   l.PanelRef,
-			Class: l.Panel.Class, ClassFunc: panelClassFn,
+			Ref:        panelRef,
+			FocusScope: true,
+			Class:      l.Panel.Class, ClassFunc: panelClassFn,
 			Style: panelPlace(l.Side).Merge(l.Panel.Style).Merge(core.Style{Animated: &core.AnimatedStyle{
 				TranslateX: m.x, TranslateY: translateY}}),
 			StyleFunc: panelFn, Role: l.Role, Label: l.Label, LabelFunc: l.LabelFunc, AccessibilityDescription: l.AccessibilityDescription,
 			AccessibilityDescriptionFunc: l.AccessibilityDescriptionFunc, Busy: l.Busy, TestID: l.TestID, TestIDFunc: l.TestIDFunc, Children: content,
 			// Its blank space takes presses, which would reach the backdrop.
-			OnPress: func(core.PressEvent) {}, NoFocus: true,
+			OnPress: func(core.PressEvent) {}, NoFocus: true, OnFocusIn: l.OnFocusIn, OnFocusOut: l.OnFocusOut,
 			OnLayout: func(b core.Bounds) {
 				height = max(b.Size.Height, 1)
 				extent.Set(float64(height))
@@ -434,7 +492,14 @@ func (l Layer) Node() core.Node {
 					m.rest = core.Untracked(cx, d.target)
 				}
 				m.laidOut(b.Size)
+				if l.LaidOut != nil {
+					l.LaidOut()
+				}
 			},
+		}
+		if l.Role == core.RoleNone {
+			// Its press is the pointer's alone. Left to its props, the press would make it an accessibility element, which hides what is inside from VoiceOver; a role makes it a container.
+			panel.ImportantForAccessibility = core.ImportantNo
 		}
 		if d != nil && (l.Swipe || len(slices.Compact(slices.Sorted(slices.Values(core.Untracked(cx, d.heights))))) >= 2) {
 			panel.PanValues = core.AnimatedXY{Y: m.drag}

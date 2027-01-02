@@ -1,14 +1,22 @@
 name: Set up Go
 description: Installs go.mod's Go and restores the module and build caches and, when requested, the pinned downloads that cache.yml saves on main.
 
-# A pull request or merge group can read a cache main saved, but what it saves itself only its own later runs can read. setup-go's own cache saved one per pull request and per runner image that main had none for, and those filled the repository's 10 GB and evicted each other, so the jobs only restore here and cache.yml alone saves, on main.
+# A pull request or merge group can read a cache main saved, but what it saves itself only its own later runs can read. setup-go's own cache saved one per pull request and per runner image that main had none for, and those filled the repository's 10 GB and evicted each other, so the jobs only restore here, and only cache.yml and two of check.yml's vets save, on main.
 # The newest cache for the same go.mod and go.sum comes first; failing that, the newest of any, whose modules and compiled packages still mostly match.
 
 inputs:
   go-cache:
-    description: "Whether to restore the Go module and build caches; cache.yml builds the ones it saves from empty."
+    description: "Whether to restore the Go module and build caches."
     required: false
     default: "true"
+  cache-name:
+    description: "The name of a Go cache of the job's own, which the same job saves on main (.github/actions/save-go-cache), for a container job that builds what the shared container cache does not hold. Until main has one it restores the shared cache."
+    required: false
+    default: ""
+  renew:
+    description: "Whether the job saves the Go caches again after adding to them, as jobs on main do (.github/actions/save-go-cache): it dates what it restored back, so that saving can drop what the job did not use."
+    required: false
+    default: "false"
   downloads:
     description: "Whether to restore .nsgo/ci-downloads and set NSGO_DOWNLOADS_DIR."
     required: false
@@ -19,7 +27,7 @@ outputs:
     description: "Whether the Go cache matched the exact key."
     value: ${{ steps.go-cache.outputs.cache-hit || steps.go-mod-cache.outputs.cache-hit }}
   go-cache-key:
-    description: "The key of this runner's Go cache for this commit, which cache.yml saves."
+    description: "The key of this runner's Go cache for this commit, which save-go-cache saves."
     value: ${{ steps.paths.outputs.key }}
   go-cache-prefix:
     description: "The prefix every key of this runner's Go caches starts with."
@@ -53,14 +61,16 @@ runs:
       with:
         go-version-file: go.mod
         cache: false
-    # Container jobs normalize GOMODCACHE and GOCACHE under $RUNNER_WORKSPACE (/__w/nsgo), where GOROOT (/usr/local/go) and GITHUB_WORKSPACE (/__w/nsgo/nsgo) are identical on both GitHub-hosted and Cirun runners, so one go-container- cache serves both.
-    # Bare self-hosted Linux jobs (the Cirun Android emulator and CodeQL Go jobs, outside a container) run as another user in another work directory with another GOROOT, so GOCACHE from GitHub-hosted runners would miss there; instead they restore a module-only cache (go-mod-Linux-X64-) at /tmp/nsgo-gomod, which cache.yml saves on ubuntu-24.04.
+    # Container jobs normalize GOMODCACHE and GOCACHE under $RUNNER_WORKSPACE (/__w/nsgo), where GOROOT (/usr/local/go) and GITHUB_WORKSPACE (/__w/nsgo/nsgo) are the same on every runner, so one go-container- cache serves them all.
+    # Bare self-hosted Linux jobs (Blacksmith's, such as CodeQL's Go scan, outside a container) run as another user in another work directory with another GOROOT, so GOCACHE from GitHub-hosted runners would miss there; instead they restore a module-only cache (go-mod-Linux-X64-) at /tmp/nsgo-gomod, which cache.yml saves on ubuntu-24.04.
     - name: Name the Go caches
       id: paths
       shell: bash
       env:
         PREFIX: go-${{ runner.environment == 'self-hosted' && 'self-hosted-' || '' }}${{ runner.os }}-${{ runner.arch }}-
         CONTAINER_PREFIX: go-container-${{ runner.os }}-${{ runner.arch }}-
+        # The name comes first: a restore key matches by prefix, so a name after the shared one would also match the shared cache's.
+        NAMED_PREFIX: ${{ inputs.cache-name && format('go-{0}-{1}-{2}-', inputs.cache-name, runner.os, runner.arch) || '' }}
         MOD_PREFIX: go-mod-${{ runner.os }}-${{ runner.arch }}-
         RUNNER_ENV: ${{ runner.environment }}
         MODULES: ${{ hashFiles('go.mod', 'go.sum') }}
@@ -77,6 +87,12 @@ runs:
           prefix="$CONTAINER_PREFIX"
           modules="$prefix$MODULES-"
           key="$prefix$MODULES-$SHA"
+          if [ -n "$NAMED_PREFIX" ]; then
+            printf 'shared<<END\n%s\n%s\nEND\n' "$modules" "$prefix" >> "$GITHUB_OUTPUT"
+            prefix="$NAMED_PREFIX"
+            modules="$prefix$MODULES-"
+            key="$prefix$MODULES-$SHA"
+          fi
         elif [ "${RUNNER_OS:-}" = "Linux" ] && [ "$RUNNER_ENV" = "self-hosted" ]; then
           mod="/tmp/nsgo-gomod"
           mkdir -p "$mod"
@@ -111,6 +127,17 @@ runs:
         restore-keys: |
           ${{ steps.paths.outputs.modules }}
           ${{ steps.paths.outputs.prefix }}
+          ${{ steps.paths.outputs.shared }}
+    # A module cache for another go.mod goes, as nothing tells which of its modules this one still uses; the job downloads its own again in seconds.
+    - name: Date the restored Go caches back
+      if: inputs.renew == 'true' && steps.go-cache.outputs.cache-matched-key != ''
+      shell: bash
+      env:
+        SAME_MODULES: ${{ startsWith(steps.go-cache.outputs.cache-matched-key, steps.paths.outputs.modules) }}
+      run: |
+        set -euo pipefail
+        .github/scripts/go-cache.sh age
+        if [ "$SAME_MODULES" != true ]; then go clean -modcache; fi
     - name: Restore the Go module cache
       id: go-mod-cache
       if: inputs.go-cache == 'true' && steps.paths.outputs.mod_only == 'true'
@@ -119,14 +146,14 @@ runs:
         path: ${{ steps.paths.outputs.mod }}
         key: ${{ steps.paths.outputs.key }}
         restore-keys: ${{ steps.paths.outputs.prefix }}
-    # The release archives nsgo build packages, such as AppImage's runtime, which nsgo fetch lists. nsgo keeps them in NSGO_DOWNLOADS_DIR and verifies each against its pinned checksum, so a cache for older pins only adds the files that changed. They are the same files on every system, so one cache serves all three. They live in the checkout's ignored .nsgo/ because actions/cache rejects paths with '..', and an absolute path would be a different string, and so a different cache version, on each system.
+    # The files nsgo downloads to build and test, such as AppImage's runtime, libghostty-vt and the Android runtime, which nsgo fetch lists. nsgo keeps them in NSGO_DOWNLOADS_DIR and verifies each against its pinned checksum, so a cache for older pins only adds the files that changed. They are the same files on every system, so one cache serves all three. They live in the checkout's ignored .nsgo/ because actions/cache rejects paths with '..', and an absolute path would be a different string, and so a different cache version, on each system.
     - name: Restore the pinned downloads
       id: downloads-cache
       if: inputs.downloads == 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: .nsgo/ci-downloads
-        key: nsgo-downloads-${{ hashFiles('cmd/nsgo/updates.go', 'cmd/nsgo/appimage.go') }}
+        key: nsgo-downloads-${{ hashFiles('cmd/nsgo/updates.go', 'cmd/nsgo/appimage.go', 'internal/prebuilt/ghostty.txt', 'internal/platform/android/runtime/prebuilt.txt') }}
         restore-keys: nsgo-downloads-
         enableCrossOsArchive: true
     - name: Point nsgo at the pinned downloads

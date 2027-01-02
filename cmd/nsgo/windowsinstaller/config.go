@@ -17,6 +17,7 @@ type Manifest struct {
 	Files, Dirs                       []string
 	BeforeUninstall                   []string // arguments the uninstaller runs Exe with before removing anything
 	RemoveOnUninstall                 []string // relative to the application's roaming data directory
+	RemoveCacheOnUninstall            []string // relative to the application's local cache directory
 	FileTypes                         []FileType
 	URLSchemes                        []string
 	Names                             []Name
@@ -99,20 +100,11 @@ func (m Manifest) Validate() error {
 	if m.ID == "" || strings.ContainsAny(m.ID, "\\/\x00") || m.Name == "" || strings.ContainsRune(m.Name, 0) || !ValidPath(m.Exe) || strings.Contains(m.Exe, "/") {
 		return errors.New("invalid installer identity or executable")
 	}
-	if len(m.RemoveOnUninstall) != 0 {
-		for _, name := range append([]string{m.ID}, m.RemoveOnUninstall...) {
-			if !ValidPath(name) || strings.ContainsAny(name, "*?\"<>|\r\n") {
-				return fmt.Errorf("invalid uninstall data path %q", name)
-			}
-			if _, err := filepath.Localize(name); err != nil {
-				return fmt.Errorf("invalid uninstall data path %q: %w", name, err)
-			}
-			for part := range strings.SplitSeq(name, "/") {
-				if strings.HasSuffix(part, ".") || strings.HasSuffix(part, " ") {
-					return fmt.Errorf("invalid uninstall data path %q", name)
-				}
-			}
-		}
+	if err := m.validateUninstallPaths(m.RemoveOnUninstall, "data"); err != nil {
+		return err
+	}
+	if err := m.validateUninstallPaths(m.RemoveCacheOnUninstall, "cache"); err != nil {
+		return err
 	}
 	seen := map[string]bool{}
 	for _, name := range m.Files {
@@ -143,6 +135,27 @@ func (m Manifest) Validate() error {
 	for _, scheme := range m.URLSchemes {
 		if scheme == "" || strings.ContainsAny(scheme, "\\/\x00") {
 			return errors.New("invalid installer URL scheme")
+		}
+	}
+	return nil
+}
+
+// validateUninstallPaths refuses paths under the app's own directory that could leave it or name an invalid Windows file.
+func (m Manifest) validateUninstallPaths(paths []string, kind string) error {
+	if len(paths) == 0 {
+		return nil
+	}
+	for _, name := range append([]string{m.ID}, paths...) {
+		if !ValidPath(name) || strings.ContainsAny(name, "*?\"<>|\r\n") {
+			return fmt.Errorf("invalid uninstall %s path %q", kind, name)
+		}
+		if _, err := filepath.Localize(name); err != nil {
+			return fmt.Errorf("invalid uninstall %s path %q: %w", kind, name, err)
+		}
+		for part := range strings.SplitSeq(name, "/") {
+			if strings.HasSuffix(part, ".") || strings.HasSuffix(part, " ") {
+				return fmt.Errorf("invalid uninstall %s path %q", kind, name)
+			}
 		}
 	}
 	return nil

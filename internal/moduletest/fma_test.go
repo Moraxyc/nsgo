@@ -27,7 +27,7 @@ var fmaFree = []struct {
 	{"darwin", "internal/driver", `lerpColor|\(\*CanvasGradient\)\.(At|average)|ColorMatrix\.Then|Filter\.Matrix|repeatStops|bisect|\(\*ScrollEdge\)\.softStops|FadeStops|decodeCompressedBlock|svgAlpha|svgFit|svgMatrix\.(mul|apply)|\(\*svgParser\)\.(gradientWith|length|paint|paintMarker|emitPath)|svgBounds|quadAt|cubicAt|quadExtrema|cubicExtrema|appendCorner|appendSVGArc|appendPathData`, []string{"driver.lerpColor", "driver.(*CanvasGradient).At", "driver.(*CanvasGradient).average", "driver.ColorMatrix.Then", "driver.Filter.Matrix", "driver.repeatStops", "driver.bisect", "driver.(*ScrollEdge).softStops", "driver.FadeStops", "driver.decodeCompressedBlock", "driver.svgAlpha", "driver.svgFit", "driver.svgMatrix.mul", "driver.svgBounds", "driver.(*svgParser).gradientWith", "driver.(*svgParser).paint", "driver.(*svgParser).emitPath", "driver.appendCorner", "driver.appendSVGArc", "driver.appendPathData"}},
 	{"darwin", "internal/platform/apple", `FadeImage`, []string{"apple.FadeImage"}},
 	{"darwin", "internal/platform/macos", `gray|packSRGBColor|packSRGBOpaque|\(\*surface\)\.pickScreenColor`, []string{"macos.gray", "macos.packSRGBColor", "macos.packSRGBOpaque", "macos.(*surface).pickScreenColor.func1"}},
-	{"darwin", "internal/platform/canvasmesh", `.+`, []string{"canvasmesh.tintPixel", "canvasmesh.Device", "canvasmesh.setup", "canvasmesh.edge.clipRow", "canvasmesh.(*triangle).draw", "canvasmesh.(*triangle).drawWide"}},
+	{"darwin", "internal/platform/canvasmesh", `.+`, []string{"canvasmesh.tintPixel", "canvasmesh.Visible", "canvasmesh.Fit", "canvasmesh.Target.Pixels", "canvasmesh.spanOf", "canvasmesh.Map", "canvasmesh.unmap", "canvasmesh.setup", "canvasmesh.edge.clipRow", "canvasmesh.(*triangle).draw", "canvasmesh.(*triangle).drawWide"}},
 	{"darwin", "internal/platform/svgdecode", `.+`, []string{"svgdecode.FitPremultiplied", "svgdecode.(*rasterizer).fill", "svgdecode.(*rasterizer).stroke", "svgdecode.(*player).flatten", "svgdecode.(*player).ellipseArc", "svgdecode.(*player).cover.func1", "svgdecode.(*source).at", "svgdecode.radialOffset"}},
 	{"darwin", "internal/platform/ios", `packTint`, []string{"ios.packTint"}},
 	{"android", "internal/platform/android", `tonalPalette\.tone|toLab|fromLab`, []string{"android.tonalPalette.tone", "android.toLab", "android.fromLab"}},
@@ -49,6 +49,9 @@ func TestColorMathEmitsNoFusedMultiplyAdd(t *testing.T) {
 			build := exec.Command("go", "build", "-buildvcs=false", "-o", archive, "./"+c.pkg)
 			build.Dir = moduleRoot
 			build.Env = append(os.Environ(), "GOOS="+c.goos, "GOARCH=arm64", "CGO_ENABLED=0")
+			if _, err := fullmatrix.Inputs(build.Dir, build.Env, "./"+c.pkg); err != nil {
+				t.Fatal(err)
+			}
 			if out, err := build.CombinedOutput(); err != nil {
 				t.Fatalf("go build ./%s: %v\n%s", c.pkg, err, out)
 			}

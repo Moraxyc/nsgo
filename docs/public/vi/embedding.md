@@ -56,6 +56,45 @@ view.register(component: "host.badge") { context in Badge(context) }
 - Manifest quyền riêng tư của host khai báo các API mà NSGo dùng: `CA92.1`, `C617.1` và `35F9.1` (framework `-dynamic` mang manifest riêng).
 - Ứng dụng dùng `base/terminal` cũng cần `GhosttyVT.xcframework`, với **Embed & Sign**.
 
+### Widget
+
+Với ứng dụng có `widgets` hoặc Hoạt động trực tiếp, bản build iOS còn ghi ra `<Name>Widgets`. Một target của bạn ký phần mở rộng trong đó, bằng bundle ID, đội và App Group của bạn:
+
+1. Thêm một target **Widget Extension** và xóa các tệp Xcode đặt trong đó.
+2. Cho nó đúng một giai đoạn **Run Script**, `"$SRCROOT/EmbeddedWidgets/copy-extension.sh"`.
+3. Đặt các thiết lập build này:
+
+   ```
+   // The project
+   NSGO_APP_GROUP = group.com.example.host
+   NSGO_APP_GROUP[sdk=macosx*] = $(DEVELOPMENT_TEAM).com.example.host  // Mac Catalyst
+
+   // The widget extension target
+   INFOPLIST_FILE = EmbeddedWidgets/Widgets-Info.plist
+   CODE_SIGN_ENTITLEMENTS = EmbeddedWidgets/Widgets.entitlements
+   ENABLE_APP_SANDBOX = YES
+   ENTITLEMENTS_DESTINATION = Signature
+   CODE_SIGN_INJECT_BASE_ENTITLEMENTS[sdk=iphonesimulator*] = NO
+   ENABLE_USER_SCRIPT_SANDBOXING = NO
+   ```
+
+4. Cho target ứng dụng cùng App Group đó, và đưa các mục của `App-Info.plist` vào Info.plist của nó.
+5. Thêm `NSGoWidgetKit.xcframework` vào target ứng dụng, với **Embed & Sign**.
+6. Với nút trong widget và Hoạt động trực tiếp, đưa intent của chúng vào ứng dụng; nếu đã có `AppIntentsPackage` thì thêm vào đó:
+
+   ```swift
+   import AppIntents
+   import NSGoWidgetKit
+
+   @available(iOS 17.0, *)
+   struct HostIntents: AppIntentsPackage {
+   	static var includedPackages: [any AppIntentsPackage.Type] { [NSGoWidgetIntents.self] }
+   }
+   ```
+
+- Chạm vào widget mở ứng dụng của bạn bằng liên kết của mục, theo một URL scheme của bạn; chuyển nó đi bằng `view.send`.
+- Với Mac Catalyst, bật **Mac Catalyst** và **App Sandbox** (`ENABLE_APP_SANDBOX = YES`) trên target ứng dụng và tiện ích widget, đồng thời đặt `NSGO_APP_GROUP[sdk=macosx*]` thành một App Group có tiền tố nhóm như `$(DEVELOPMENT_TEAM).com.example.host` (không dùng `$(TeamIdentifierPrefix)` vì Xcode để trống nó trong `Info.plist`). Live Activities chỉ có trên iOS.
+
 ## Android
 
 Thêm AAR và giữ thư viện native ở dạng giải nén:
@@ -106,10 +145,13 @@ app.attachToEngine(engine);
 engine.destroy();
 ```
 
+- Để ứng dụng tiếp tục chạy khi activity của nó được tạo lại, hãy giữ engine trong một dịch vụ tiền cảnh. View mới tiếp tục từ chỗ view cũ đã gỡ; view gắn cạnh một view khác mở bề mặt riêng, mà `destroySurface()` kết thúc. Lưu `surfaceId()` của mỗi view cùng `engineId()` của engine: activity được tạo lại sẽ trả cho mỗi view bề mặt của nó bằng `attachToEngine(engine, surfaceId)`. Khi tạo lại, hãy gỡ các view cũ bằng `detachFromEngine()`. Các view dùng chung những signal mà hàm của ứng dụng tạo trước `nsgo.SetMainView` ([ví dụ](https://github.com/nsgo-dev/nsgo/tree/main/examples/embed-android)).
+- Khi không có view nào được gắn, thông báo, Now Playing, đầu ra PCM, khung hình video, thay đổi mạng cùng camera và micrô đã được cho phép vẫn hoạt động. Những việc chỉ activity làm được, như xin quyền hoặc bắt đầu `microphone.RecordWAV`, sẽ thất bại ngay.
 - `setBackgroundVideoPlaybackEnabled(true)` giữ `core.Video` phát ở nền, với dịch vụ `mediaPlayback` của riêng bạn.
 - Để kiểm tra cập nhật của Google Play, thêm `com.google.android.play:app-update:2.1.0` và giữ các lớp của nó ([quy tắc](https://github.com/nsgo-dev/nsgo/blob/main/internal/platform/android/runtime/play-review.pro)).
 - Với `mobile.asset_packs`, include từng mô-đun mà bản dựng ghi vào `asset-packs/` trong settings của Gradle, liệt kê chúng trong `assetPacks` của ứng dụng và thêm `com.google.android.play:asset-delivery` để đọc được gói `fast-follow` ngay khi Play tải xong ([gói tài nguyên của cửa hàng](building/stores.md#gói-tài-nguyên-của-cửa-hàng)).
 - Với phiên đăng nhập, khai báo scheme callback trên activity và chuyển tiếp liên kết của nó tới `view.openLink`.
+- AAR không đăng ký `file_types`: hãy khai báo bộ lọc `VIEW` riêng trên activity và mở tài liệu trong ứng dụng chủ.
 - `widgets` của ứng dụng nằm trong AAR, được bản build của host gộp vào: host không phải viết provider. Chạm vào widget sẽ mở activity khởi chạy của host với liên kết của mục làm dữ liệu intent; chuyển nó tới `view.openLink` trong `onCreate` và `onNewIntent`. Để mở activity khác, ghi tên đầy đủ của nó trong `<meta-data android:name="dev.oneo.nsgo.widget.activity" android:value="…" />` của application; chạm sẽ đưa activity đó lên đầu task và đóng các activity phía trên. NSGo có runtime Android đi kèm cũ hơn tính năng widget trong host nhúng sẽ bỏ widget khỏi AAR kèm cảnh báo.
 
 ## Máy tính

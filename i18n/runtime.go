@@ -122,7 +122,7 @@ type compiledMessage struct {
 	nodes  []rtNode
 	estLen int
 	// eval is evalNodes, set only where Merge compiles a message: a call of it from Format would link the date formats and their tables of every locale into apps that merge no translations.
-	eval func(b *strings.Builder, nodes []rtNode, lang, hc string, args []any, pound *float64)
+	eval func(b *strings.Builder, nodes []rtNode, lang, hc string, args []any, pound float64, hasPound bool)
 }
 
 // Text returns the runtime override for zero-argument key in lang, if one
@@ -154,7 +154,7 @@ func (o *Overlay) Format(lang, hc, key string, args ...any) (string, bool) {
 		if m.estLen > 0 {
 			b.Grow(m.estLen)
 		}
-		m.eval(&b, m.nodes, lang, hc, args, nil)
+		m.eval(&b, m.nodes, lang, hc, args, 0, false)
 		return b.String(), true
 	}
 	return m.text, true
@@ -269,9 +269,7 @@ func (c *Catalog) MatchFor(cx *core.Scope, locale string) string {
 	if ov == nil || len(ov.extraLangs) == 0 {
 		return c.Match(locale)
 	}
-	c.mu.RLock()
-	gen := c.langsGen
-	c.mu.RUnlock()
+	gen := c.langsGen.Load()
 	if sc.matchGen != gen || sc.matchLangsVer != lv {
 		sc.matchGen = gen
 		sc.matchLangsVer = lv
@@ -298,9 +296,7 @@ func (c *Catalog) MatchOverlay(o *Overlay, locale string) string {
 	if o == nil || len(o.extraLangs) == 0 {
 		return c.Match(locale)
 	}
-	c.mu.RLock()
-	gen := c.langsGen
-	c.mu.RUnlock()
+	gen := c.langsGen.Load()
 	if snap := o.matchSnap.Load(); snap != nil && snap.cat == c && snap.gen == gen {
 		if lang, ok := snap.matched[locale]; ok {
 			return lang
@@ -561,7 +557,14 @@ func estimateNodesLen(nodes []rtNode) int {
 		case rtArg:
 			total += 8
 		case rtChoice:
-			total += estimateNodesLen(n.other)
+			best := estimateNodesLen(n.other)
+			for _, c := range n.exact {
+				best = max(best, estimateNodesLen(c.nodes))
+			}
+			for _, c := range n.cases {
+				best = max(best, estimateNodesLen(c.nodes))
+			}
+			total += best
 		}
 	}
 	return total
@@ -649,14 +652,14 @@ func runtimeDateOptions(a icumsg.Arg) DateOptions {
 	}
 }
 
-func evalNodes(b *strings.Builder, nodes []rtNode, lang, hc string, args []any, pound *float64) {
+func evalNodes(b *strings.Builder, nodes []rtNode, lang, hc string, args []any, pound float64, hasPound bool) {
 	for _, n := range nodes {
 		switch n := n.(type) {
 		case rtText:
 			b.WriteString(string(n))
 		case rtPound:
-			if pound != nil {
-				b.WriteString(FormatNumber(lang, *pound))
+			if hasPound {
+				b.WriteString(FormatNumber(lang, pound))
 			}
 		case rtArg:
 			var v any
@@ -697,7 +700,7 @@ func evalNodes(b *strings.Builder, nodes []rtNode, lang, hc string, args []any, 
 						break
 					}
 				}
-				evalNodes(b, chosen, lang, hc, args, pound)
+				evalNodes(b, chosen, lang, hc, args, pound, hasPound)
 				continue
 			}
 			raw := asFloat(v)
@@ -705,7 +708,7 @@ func evalNodes(b *strings.Builder, nodes []rtNode, lang, hc string, args []any, 
 			matched := false
 			for _, c := range n.exact {
 				if raw == c.val {
-					evalNodes(b, c.nodes, lang, hc, args, &adj)
+					evalNodes(b, c.nodes, lang, hc, args, adj, true)
 					matched = true
 					break
 				}
@@ -723,7 +726,7 @@ func evalNodes(b *strings.Builder, nodes []rtNode, lang, hc string, args []any, 
 			if n.hasPlural[cat] {
 				chosen = n.pluralCases[cat]
 			}
-			evalNodes(b, chosen, lang, hc, args, &adj)
+			evalNodes(b, chosen, lang, hc, args, adj, true)
 		}
 	}
 }

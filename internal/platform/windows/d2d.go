@@ -195,6 +195,7 @@ const (
 	formatSetParagraphAlignment = 4
 	formatSetWordWrapping       = 5
 	formatSetReadingDirection   = 6
+	formatSetFlowDirection      = 7
 	formatSetIncrementalTabStop = 8
 	formatSetTrimming           = 9
 	formatSetLineSpacing        = 10
@@ -213,6 +214,7 @@ const (
 	layoutGetLineMetrics      = 59
 	layoutGetMetrics          = 60
 	layoutGetOverhangMetrics  = 61
+	layoutGetClusterMetrics   = 62
 	layoutHitTestPoint        = 64
 	layoutHitTestTextPosition = 65
 	layoutHitTestTextRange    = 66
@@ -287,7 +289,10 @@ const (
 	dwWrap               = 0
 	dwNoWrap             = 1
 	dwEmergencyBreak     = 2 // DWRITE_WORD_WRAPPING_EMERGENCY_BREAK
+	dwCharacterWrap      = 4 // DWRITE_WORD_WRAPPING_CHARACTER
 	dwReadingRTL         = 1 // DWRITE_READING_DIRECTION_RIGHT_TO_LEFT
+	dwReadingTopToBottom = 2 // DWRITE_READING_DIRECTION_TOP_TO_BOTTOM
+	dwFlowRightToLeft    = 3 // DWRITE_FLOW_DIRECTION_RIGHT_TO_LEFT
 	dwLineSpacingUniform = 1
 	dwTrimmingNone       = 0
 	dwTrimmingCharacter  = 1
@@ -400,6 +405,12 @@ type lineMetrics struct {
 	length, trailingWhitespace, newline uint32
 	height, baseline                    float32
 	trimmed                             int32
+}
+
+// clusterMetrics is DWRITE_CLUSTER_METRICS.
+type clusterMetrics struct {
+	width         float32
+	length, flags uint16
 }
 
 // hitTestMetrics is DWRITE_HIT_TEST_METRICS.
